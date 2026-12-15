@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.14 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.15 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -283,7 +283,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 | **F7** Grupy przedszkolne i rodzinne | sprawy do załatwienia z wiadomości jako propozycje zadań i wpisów do zatwierdzenia | 4 |
 | **F8** Pamięć ustaleń | przypomnienie ustaleń z gośćmi przed ich następną wizytą (U13, U16) | 4 |
 | **F13** Rozmowa tekstowa | pytania i polecenia na Signalu, także spoza domu (zasady trybu `AWAY`) | 4 |
-| **F18** Rejestr wydatków | paragony i faktury: zdjęcia i pliki na Signalu, e-paragony z aplikacji (Moja Biedronka — JSON; Lidl Plus — import automatyczny w etapie 5), wpisy głosowe; kategorie i zakres, potwierdzenia na Signalu, zestawienia i raport miesięczny (pkt 1.13) | 4 |
+| **F18** Rejestr wydatków | paragony i faktury: zdjęcia i pliki na Signalu, e-paragony z aplikacji (Moja Biedronka — JSON; Lidl Plus — import automatyczny w etapie 5), wpisy głosowe; kategorie i zakres (prezenty w sejfie kupującego, bez śladów), potwierdzenia na Signalu, zestawienia i raport miesięczny (pkt 1.13) | 4 |
 | **F19** Koszty mediów | prąd, gaz i woda z liczników w HA i stawek z faktur (z opłatami stałymi); prognoza do końca okresu, porównanie z fakturą (pkt 1.13) | 4 |
 | **F21** Lista zakupów i zapasy | wspólna lista w HA, dopisywanie głosem; sugestie i ostrzeżenia, że coś się kończy, na podstawie historii paragonów (pkt 1.13) | 4 |
 | **F2** Nietypowe zużycie | przepływ wody w nocy, nietypowe zużycie gazu (z uwzględnieniem temperatury na zewnątrz), wzrost stałego poboru prądu, pozostawiony piekarnik, kody błędów kotła; liczniki i stawki wspólne z F19 | 5 |
@@ -299,6 +299,12 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 
 * **Rejestr wydatków (F18):** Przemek i Marta wysyłają Alfredowi na Signalu zdjęcia lub skany paragonów i faktur oraz e-paragony z aplikacji sklepów (Moja Biedronka: plik JSON). E-paragony z Lidl Plus Alfred pobiera sam, przez nieoficjalne API, które może przestać działać. Wydatki bez paragonu domownik podaje głosem albo tekstem (*„zapisz: fryzjer 80 zł”*). Każda pozycja dostaje kategorię. Alfred potwierdza zapis na Signalu, a poprawki domowników stają się regułami.
 * **Zakres:** wydatki wspólne (jedzenie, chemia, Romek, kot, media, auto, dom) są `HOUSEHOLD`, pozostałe (np. zdrowie, prezenty) trafiają do sejfu osoby, która przysłała paragon: zakres `PRIVATE:<user_id>` w rejestrze wydatków, a każdy odczyt trafia do dziennika dostępów sejfu (U14). Przy niepewności obowiązuje *Fail-Safe Private* (pkt 1.2 pkt 6).
+* **Prezenty i inne wydatki w sejfie:** prezent dla małżonka jest w sejfie kupującego — druga osoba nie dowie się od Alfreda, czy, kiedy, gdzie i za ile go kupiono. Prezenty dla Romka od rodziców są wspólne, z flagą `HIDE_FROM_CHILDREN`. Zabezpieczenia ([DESIGN-wydatki.md](DESIGN-wydatki.md), rozdz. 4.1):
+  * oznaczenie przy wysyłaniu (*„prezent dla Marty”*) albo w odpowiedzi na potwierdzenie;
+  * **okno na poprawkę:** nowy paragon przez 12 h (do ustawienia) widzi tylko wysyłający, chyba że wcześniej go potwierdzi;
+  * **okresy prezentowe:** przed urodzinami, imieninami, rocznicą i świętami pozycje typowe dla prezentów nie stają się wspólne same — Alfred pyta kupującego;
+  * **bez śladów:** z paragonu mieszanego druga osoba widzi tylko pozycje wspólne i ich sumę (bez sumy paragonu i oryginału); sumy, budżety, statystyki, listy sklepów i historia cen powstają tylko z wpisów widocznych dla pytającego; Alfred nie wspomina o istnieniu wpisów w sejfie;
+  * poza Alfredem prezent mogą zdradzić wspólne konto bankowe, wspólne konto w aplikacji sklepu czy powiadomienia o paczkach — tego Alfred nie ukryje.
 * **Koszty mediów (F19):** prąd, gaz i woda szacowane na bieżąco z liczników w Home Assistant (pomiar 3 faz w rozdzielni, gazomierz, wodomierz) i stawek odczytanych z faktur, łącznie z opłatami stałymi; prognoza do końca okresu i porównanie z fakturą.
 * **Auto (F20):** tankowania, spalanie, koszt na kilometr, serwisy i przypomnienia o przeglądach.
 * **Lista zakupów i zapasy (F21):** wspólna lista w Home Assistant. Na podstawie historii paragonów spożywczych Alfred szacuje, co się kończy, dopisuje sugestie i przypomina o nich (briefing, wejście do sklepu). To statystyka bez modelu językowego. Pozycje prywatne (np. prezent) nie trafiają do listy w HA, tylko do sejfu właściciela.
@@ -763,10 +769,10 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Wydatki i zakupy** (pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md)). Zakres (`scope`) i właściciel (`owner_id`) działają jak w `memory_l3`; filtry zakresu są w zapytaniach narzędzi (pkt 4.3).
   * `expense_documents`: `(doc_id PK, owner_id, source ['signal'|'lidl_plus'|'email'], kind ['photo'|'pdf'|'json'], file_ref, sha256 UNIQUE, received_at, status ['queued'|'parsed'|'needs_review'|'confirmed'|'duplicate'], confidence)` — oryginały tylko w lokalnym magazynie.
   * `merchants`: `(merchant_id PK, nip, name, default_category, ha_zone)`.
-  * `receipts`: `(receipt_id PK, doc_id FK, merchant_id FK, purchased_at, total, payment_method, scope, owner_id, flags TEXT[], dedup_key UNIQUE)` — `dedup_key` ze sklepu, daty z godziną i sumy.
+  * `receipts`: `(receipt_id PK, doc_id FK, merchant_id FK, purchased_at, total, payment_method, scope, owner_id, flags TEXT[], shared_after, dedup_key UNIQUE)` — `dedup_key` ze sklepu, daty z godziną i sumy. `scope` = `HOUSEHOLD` tylko wtedy, gdy wszystkie pozycje są wspólne; paragon mieszany ma zakres sejfu wysyłającego, a druga osoba widzi wyłącznie jego pozycje wspólne, bez `total` i oryginału. `shared_after` — koniec okna na poprawkę albo chwila potwierdzenia (pkt 1.13).
   * `products`: `(product_id PK, name, product_group, default_category, unit, aliases TEXT[], track_stock BOOLEAN, priority)`.
   * `receipt_items`: `(item_id PK, receipt_id FK, raw_name, product_id FK NULL, quantity, unit_price, discount, amount, vat_rate, category, scope)`.
-  * `expenses`: `(expense_id PK, receipt_id FK NULL, spent_at, amount, category, scope, owner_id, flags TEXT[], source ['receipt'|'invoice'|'voice'], note)` — rejestr: paragony rozłożone na kategorie, faktury i wpisy głosowe.
+  * `expenses`: `(expense_id PK, receipt_id FK NULL, spent_at, amount, category, scope, owner_id, flags TEXT[] ['GIFT'|'HIDE_FROM_CHILDREN'], shared_after, source ['receipt'|'invoice'|'voice'], note)` — rejestr: paragony rozłożone na kategorie, faktury i wpisy głosowe.
   * `utility_tariffs`: `(tariff_id PK, utility ['power'|'gas'|'water'], component, unit, price_net, vat_rate, tariff_zone, valid_from, valid_to, source_doc_id)`.
   * `utility_periods`: `(period_id PK, utility, period_from, period_to, usage, estimated_cost, invoiced_cost, invoice_doc_id)`.
   * `vehicles`: `(vehicle_id PK, name, fuel_type, ha_entity NULL)`; `vehicle_log`: `(entry_id PK, vehicle_id FK, ts, kind ['fuel'|'service'|'inspection'|'insurance'|'tires'], odometer_km, liters, amount, receipt_id FK NULL, note)`.
@@ -787,8 +793,8 @@ Dostępność narzędzi zależy od kanału odpowiedzi (pkt 1.2): na kanale publi
 | `send_signal_message` | `recipient ['przemek'\|'marta']`, `text`, `confirmed` | `SOLO_*`, `FAMILY` | tak | tylko z konta Alfreda i tylko do domowników; wiadomość do drugiego domownika po potwierdzeniu treści przez proszącego; z kont domowników nic nie wysyła (pkt 1.5) |
 | `manage_person` | `action ['register'\|'update'\|'set_category'\|'forget']`, `entity_id`, `name`, `category`, `is_child`, `relation` | każdy tryb, w którym można wywołać Alfreda | tak | wywołuje tylko Przemek lub Marta; wiąże wektory twarzy, głosu i wyglądu śladu z rejestrem osób i generuje formy imienia (do poprawienia); `forget` usuwa biometrię |
 | `get_utility_meters` | `meter_type ['power_3phase'\|'gas'\|'water'\|'all']` | `SOLO_*`, `FAMILY` | tak | odczyt liczników z HA |
-| `query_expenses` | `period`, `category`, `merchant`, `group_by` | `SOLO_*`: wspólne i właściciela; `FAMILY`: wspólne; pozostałe tryby: niedostępne | wspólne i pytającego | tylko sumy i pozycje, nigdy zdjęcia; przy dzieciach bez `HIDE_FROM_CHILDREN`; odczyt wydatków z sejfu trafia do `vault_access_log` |
-| `log_expense` | `amount`, `category`, `merchant`, `date`, `scope_hint ['self'\|'household']`, `note` | `SOLO_*`, `FAMILY` | tak | zakres według kategorii (pkt 1.13); przy niepewności sejf mówiącego |
+| `query_expenses` | `period`, `category`, `merchant`, `group_by` | `SOLO_*`: wspólne i właściciela; `FAMILY`: wspólne; pozostałe tryby: niedostępne | wspólne i pytającego | tylko sumy i pozycje, nigdy zdjęcia; przy dzieciach bez `HIDE_FROM_CHILDREN`; odczyt wydatków z sejfu trafia do `vault_access_log`; wpisy z sejfu innej osoby i cudze wpisy przed `shared_after` są pomijane bez śladu — także w sumach, liczbie paragonów, listach sklepów i historii cen (pkt 1.13) |
+| `log_expense` | `amount`, `category`, `merchant`, `date`, `scope_hint ['self'\|'household']`, `gift_for`, `note` | `SOLO_*`, `FAMILY` | tak | zakres według kategorii (pkt 1.13); przy niepewności sejf mówiącego; `gift_for` = małżonek → sejf kupującego z flagą `GIFT` i potwierdzenie tylko dżinglem albo kanałem prywatnym; `gift_for` = Romek → `HOUSEHOLD` z `HIDE_FROM_CHILDREN` |
 | `get_utility_costs` | `utility ['power'\|'gas'\|'water'\|'all']`, `period` | `SOLO_*`, `FAMILY` | tak | szacunek, prognoza i porównanie z fakturą |
 | `log_fuel` | `vehicle`, `liters`, `amount`, `odometer_km`, `station` | `SOLO_*`, `FAMILY` | tak | — |
 | `get_vehicle_stats` | `vehicle`, `period` | `SOLO_*`, `FAMILY` | tak | spalanie, koszt na kilometr, terminy serwisów |
@@ -907,7 +913,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 12 | Modele Gemini | które modele i poziomy są dostępne w projekcie (Argon albo Hydrogen, `xhigh`) | pkt 1.7 |
 | 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
 | 14 | Pozycje urządzeń | `E1001` (półka przy wejściu) | pkt 2.2 |
-| 15 | Wydatki i zakupy | aplikacje sklepów i czyje konta (Lidl Plus, Moja Biedronka, inne); dostawcy mediów i taryfa prądu (najprościej zdjęcia ostatnich faktur); auto i integracja z HA; domyślne zakresy kategorii; lista zakupów w HA czy w innej aplikacji; budżety kategorii; poczta — jak w nr 7 | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
+| 15 | Wydatki i zakupy | aplikacje sklepów i czyje konta (Lidl Plus, Moja Biedronka, inne); dostawcy mediów i taryfa prądu (najprościej zdjęcia ostatnich faktur); auto i integracja z HA; domyślne zakresy kategorii; lista zakupów w HA czy w innej aplikacji; budżety kategorii; poczta — jak w nr 7; okresy prezentowe (skąd daty urodzin, imienin i rocznicy) i długość okna na poprawkę | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
 
 ---
 
@@ -946,3 +952,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.12 | 2026-12-15 | Sejfy na razie bez szyfrowania: to fakty L3 z zakresem `PRIVATE:<user_id>`, poza repozytorium git, z dziennikiem dostępów; tabela `vault_entries` usunięta. Szyfrowanie można dodać później. |
 | 2.13 | 2026-12-15 | Zakup nowej karty graficznej odłożony do spadku cen: projekt działa na RX 5500 XT, zamiana poleceń na tekst zostaje na GPU, a transkrypcja rozmów do L1 przechodzi na CPU (np. Parakeet TDT 0.6B v3); Titan Z oceniony jako mało przydatny. Domofon: unifon jest Wasz, docelowo moduł ESPHome z otwieraniem drzwi klatki przez domownika z aplikacji HA (Alfred nadal nie może otwierać); powiadomienia ze zdjęciem z Dahua; decyzja o działaniu przycisku dzwonka odłożona. |
 | 2.14 | 2026-12-15 | **Wydatki, media i zakupy** (nowy pkt 1.13, funkcje F18–F21, osobny dokument [DESIGN-wydatki.md](DESIGN-wydatki.md)): paragony i faktury ze zdjęć i plików na Signalu, e-paragony z Moja Biedronka (JSON) i Lidl Plus (nieoficjalne API, konektor na Galileo), kategorie i zakresy z *Fail-Safe Private*; koszty mediów z liczników HA i stawek z faktur; tankowania i serwisy; lista zakupów w HA z sugestiami na podstawie historii paragonów. Zdjęcia paragonów i faktur oraz treść e-maili dopisane do `STRICT_LOCAL`; odczyt lokalnym modelem w tle z obsługą obrazu (gniazdo 2). Nowe tabele (pkt 4.2), narzędzia (pkt 4.3), pkt 3.3.J i moduł 13 (dotychczasowe moduły 13–15 mają numery 14–16). |
+| 2.15 | 2026-12-15 | Prezenty i inne wydatki w sejfie (pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) rozdz. 4.1): prezent dla małżonka w sejfie kupującego (flaga `GIFT`), prezenty dla Romka wspólne z `HIDE_FROM_CHILDREN`; okno na poprawkę (12 h), okresy prezentowe przed okazjami, zasada „bez śladów” (paragony mieszane, sumy, statystyki, listy sklepów, historia cen). Kolumny `shared_after` w `receipts` i `expenses`, parametr `gift_for` w `log_expense`. |

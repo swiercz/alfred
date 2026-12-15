@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: Wydatki, media i lista zakupów
 
-**Wersja:** 0.1 (propozycja)  
+**Wersja:** 0.2 (propozycja)  
 **Data:** 2026-12-15  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (prywatność), 1.8, 1.12 (funkcje F18–F21), 1.13, 3.3.A, 3.3.J, 4.2, 4.3, sekcja 5 (moduł 13)
 
@@ -66,7 +66,7 @@ flowchart LR
    * **sklep** — po NIP-ie i nazwie (np. wszystkie Biedronki jako jeden sklep z kategorią „spożywcze”);
    * **produkt** — skróty z paragonu zamieniane na nazwy produktów (np. „MLEKO LAC.3,2%1L” → „mleko 3,2% 1 l”, grupa „mleko”). Tabela mapowań rośnie z czasem: nowe skróty proponuje model w tle, poprawki domowników stają się regułami.
 5. **Kategorie i zakres** — rozdz. 4.
-6. **Potwierdzenie** na Signalu, np. *„Biedronka, 12.12, 187,43 zł: spożywcze 152,10 zł, chemia 23,99 zł, kot 11,34 zł. Zapisane jako wspólne.”* Odpowiedź na wiadomość (*„to prywatne”*, *„karma to kot, nie spożywcze”*) poprawia wpis i uczy reguły.
+6. **Potwierdzenie** na Signalu, np. *„Biedronka, 12.12, 187,43 zł: spożywcze 152,10 zł, chemia 23,99 zł, kot 11,34 zł — wspólne.”* Odpowiedź (*„ok”*, *„to prezent”*, *„to prywatne”*, *„karma to kot, nie spożywcze”*) zatwierdza albo poprawia wpis i uczy reguły. Do potwierdzenia albo końca okna na poprawkę paragon widzi tylko wysyłający (rozdz. 4.1).
 7. **Gwarancje:** paragony za sprzęt (elektronika, AGD, narzędzia) Alfred oznacza jako dowód zakupu i na życzenie przypomina przed końcem dwuletniej odpowiedzialności sprzedawcy. Trafiają też do archiwum dokumentów (F10). Zdjęcie chroni przed wyblaknięciem papieru termicznego.
 
 ## 4. Kategorie i zakres widoczności
@@ -75,7 +75,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | spożywcze | nabiał, pieczywo, mięso, warzywa i owoce, napoje, słodycze | `HOUSEHOLD` |
 | chemia i higiena | środki czystości, kosmetyki codzienne | `HOUSEHOLD` |
-| dziecko (Romek) | pieluchy, ubranka, przedszkole | `HOUSEHOLD` |
+| dziecko (Romek) | pieluchy, ubranka, zabawki, przedszkole | `HOUSEHOLD` |
 | kot | karma, żwirek, weterynarz | `HOUSEHOLD` |
 | media | gaz, prąd, woda, internet, telefon | `HOUSEHOLD` |
 | auto | paliwo, serwis, przeglądy, ubezpieczenie, parkingi | `HOUSEHOLD` |
@@ -84,8 +84,38 @@ flowchart LR
 | ubrania dorosłych, elektronika, hobby, rozrywka, restauracje, prezenty, inne | | `PRIVATE:<właściciel>` |
 
 * **Zasada *Fail-Safe Private*** (DESIGN.md, pkt 1.2): gdy kategoria jest niepewna, wpis trafia do sejfu właściciela. Domownik może zmienić zakres jednym poleceniem (*„ten paragon jest wspólny”*).
-* **Prezenty:** pozycje wyglądające na prezent (np. zabawki przed świętami) dostają zakres prywatny i flagę `HIDE_FROM_CHILDREN`.
+* **Prezenty** — rozdz. 4.1.
 * **Kategorie są dwupoziomowe:** paragon dostaje kategorię sklepu (np. stacja paliw → auto), a każda pozycja — własną (paragon z hipermarketu rozkłada się na spożywcze, chemię, kota i dom).
+
+### 4.1. Prezenty i inne wydatki w sejfie
+
+Prezent dla małżonka jest w sejfie kupującego: druga osoba nie dowie się od Alfreda, czy, kiedy, gdzie i za ile go kupiono. To samo dotyczy każdego wydatku, który domownik oznaczy jako prywatny.
+
+| Prezent dla | Zakres | Kto widzi |
+| :--- | :--- | :--- |
+| Marty (kupuje Przemek) albo Przemka (kupuje Marta) | sejf kupującego, flaga `GIFT` | tylko kupujący |
+| Romka (od rodziców, np. od Mikołaja) | `HOUSEHOLD`, flaga `HIDE_FROM_CHILDREN` | oboje rodzice; nigdy na głos przy dzieciach |
+| innych osób (rodzina, znajomi) | sejf kupującego; *„prezent od nas”* → `HOUSEHOLD` | kupujący albo oboje |
+
+**Jak prezent trafia do sejfu:**
+1. **Oznaczenie na Signalu:** zdjęcie z dopiskiem *„prezent dla Marty”* (albo *„do sejfu”*) albo odpowiedź na potwierdzenie (*„to prezent”*). Głosem najlepiej w trybie `SOLO_<kupujący>` — przy innych osobach i tak usłyszą polecenie; Alfred potwierdza wtedy tylko dżinglem.
+2. **Okno na poprawkę:** nowy paragon (zdjęcie, plik albo import z Lidl Plus) przez pierwsze 12 h widzi tylko wysyłający albo właściciel konta w aplikacji. Potwierdzenie (*„ok”*) udostępnia część wspólną od razu. Długość okna można ustawić osobno dla każdego domownika.
+3. **Okresy prezentowe:** przez ok. 4 tygodnie przed urodzinami, imieninami i rocznicą (daty z kalendarza albo z sejfu) oraz przed walentynkami, Dniem Kobiet, Mikołajkami i świętami pozycje typowe dla prezentów (kwiaty, alkohol, słodycze, kosmetyki, biżuteria, ubrania, książki, elektronika, dekoracje, zabawki) nie stają się wspólne same, także po końcu okna. Alfred pyta kupującego (*„Świeca za 89 zł — wspólne czy prezent?”*).
+4. **Plany z sejfu:** jeśli w sejfie kupującego jest plan prezentu (np. *„kupić Marcie kolczyki”*), pasująca pozycja trafia do sejfu sama (lokalny model w tle).
+5. ***Fail-Safe Private*:** niepewna kategoria → sejf kupującego (rozdz. 4).
+
+**Bez śladów** — z tego, co widzi druga osoba, nie da się wywnioskować zakupu:
+* **paragon mieszany** (np. zakupy spożywcze i perfumy): druga osoba widzi tylko pozycje wspólne i ich sumę — bez sumy paragonu, kwoty płatności, liczby pozycji i bez pozycji „inne”;
+* **paragon w całości prywatny** nie pojawia się w żadnym widoku wspólnym — ani jako wpis ukryty, ani w liczbie paragonów;
+* **oryginał** (zdjęcie, PDF, JSON) druga osoba widzi tylko wtedy, gdy wszystkie pozycje są wspólne;
+* **sumy, budżety, statystyki, listy sklepów i produktów oraz historia cen** powstają wyłącznie z wpisów widocznych dla pytającego — sklep, w którym kupiono tylko prezent, w widoku Marty nie istnieje;
+* **statystyka zapasów** (rozdz. 7) liczy tylko pozycje wspólne, więc czekolada kupiona na prezent nie zmieni sugestii;
+* Alfred **nie wspomina** drugiej osobie o istnieniu wpisów w sejfie: mówi o „wydatkach wspólnych”, a nie „pominąłem prywatne”;
+* **raport miesięczny** dla obojga powstaje po zamknięciu okien na poprawkę; część prywatna idzie osobno do właściciela.
+
+**Granice:** Alfred ukrywa tylko to, co sam przetwarza. Prezent mogą zdradzić: wspólne konto bankowe albo karta, wspólne konto w aplikacji sklepu, wspólna skrzynka e-mail, konto w sklepie internetowym i powiadomienia o paczkach. Na prezenty najlepiej używać własnej karty i własnego konta w aplikacji (albo żadnego).
+
+**Dodatek (opcjonalnie):** w sejfie pomysły na prezenty zapisywane przez kupującego (*„zapisz pomysł na prezent dla Marty: …”*), budżet okazji i historia (co, kiedy i za ile), żeby się nie powtarzać. Przed okazją przypomnienie kanałem prywatnym.
 
 ## 5. Koszty mediów
 
@@ -119,7 +149,7 @@ flowchart LR
 3. Gdy ta data wypada przed najbliższymi zwykłymi zakupami (Alfred uczy się, w które dni robicie zakupy), dodaje produkt do listy jako **sugestię**.
 4. Ważniejsze zapasy (karma i żwirek dla kota, rzeczy dla Romka, kawa) ostrzega wcześniej.
 
-To czysta statystyka w bazie, bez modelu językowego — tania i przewidywalna. **Na start** Alfred bierze historię z Lidl Plus (automatycznie) i starsze e-paragony z Biedronki, więc sugestie mogą działać od pierwszych dni.
+To czysta statystyka w bazie, bez modelu językowego — tania i przewidywalna. Liczy tylko pozycje wspólne (rozdz. 4.1). Kupione pozycje z listy Alfred odhacza na podstawie paragonu. **Na start** Alfred bierze historię z Lidl Plus (automatycznie) i starsze e-paragony z Biedronki, więc sugestie mogą działać od pierwszych dni.
 
 **Uczenie się:**
 * *„Mamy jeszcze”* albo odrzucenie sugestii — wydłuża szacowany odstęp;
@@ -131,7 +161,7 @@ To czysta statystyka w bazie, bez modelu językowego — tania i przewidywalna. 
 * gdy domownik wejdzie do sklepu (strefy w HA na podstawie lokalizacji telefonu, np. najbliższy Lidl i Biedronka) — lista na telefon;
 * na pytanie: *„Alfred, co trzeba kupić?”*.
 
-**Ceny:** historia cen produktów w sklepach pozwala podpowiedzieć, gdzie coś było ostatnio taniej (dodatek, nie w pierwszej wersji).
+**Ceny:** historia cen produktów w sklepach pozwala podpowiedzieć, gdzie coś było ostatnio taniej (dodatek, nie w pierwszej wersji). Korzysta tylko z wpisów widocznych dla pytającego (rozdz. 4.1).
 
 ## 8. Interakcja — przykłady
 
@@ -147,6 +177,7 @@ To czysta statystyka w bazie, bez modelu językowego — tania i przewidywalna. 
 ## 9. Prywatność i kanały
 
 * **Tylko lokalnie:** zdjęcia, skany i pliki paragonów oraz faktur (mogą zawierać np. fragmenty numerów kart). Dopisane do listy `STRICT_LOCAL` w DESIGN.md, pkt 1.2.
+* **Prezenty i inne wydatki w sejfie:** okno na poprawkę, okresy prezentowe i zasada „bez śladów” — rozdz. 4.1.
 * **Dane zsyntetyzowane** (pozycje, sumy, zestawienia, lista zakupów) mogą trafić do Gemini w zakresie kanału odpowiedzi; dane z sejfu — tylko w zapytaniach właściciela (D1).
 * **Kanały publiczne:**
   * zestawienia wydatków wspólnych — w trybach `SOLO_*` i `FAMILY` (przy dzieciach bez pozycji z flagą `HIDE_FROM_CHILDREN`); w pozostałych trybach Alfred odpowiada kanałem prywatnym (*„Wysłałem Ci na zegarek”*, pkt 1.2);
@@ -191,6 +222,11 @@ Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — d
 7. Lidl Plus przestaje odpowiadać → alert samokontroli (F17); reszta działa.
 8. Ten sam paragon z Lidla wysłany jako zdjęcie i pobrany z Lidl Plus → jeden wpis.
 9. Paragon z apteki wysłany przez Martę → zakres `PRIVATE:marta`; nie ma go w zestawieniach wspólnych ani w odpowiedziach dla Przemka.
+10. Paragon mieszany (zakupy spożywcze i perfumy dla Marty) → Marta widzi tylko pozycje spożywcze i ich sumę; nie widzi sumy paragonu ani oryginału.
+11. Marta pyta: *„Ile wydaliśmy w grudniu?”* i *„W jakich sklepach Przemek robił zakupy?”* → tylko wpisy wspólne; jubiler się nie pojawia, a Alfred nie wspomina o pominiętych wpisach.
+12. Lidl Plus importuje paragon Przemka ze świecą trzy tygodnie przed urodzinami Marty → świeca nie staje się wspólna po 12 h; Alfred pyta Przemka na Signalu.
+13. Marta pyta o cenę perfum, które Przemek kupił jej w prezencie → historia cen bez wpisów z sejfu Przemka.
+14. Przemek wysyła paragon o 18:00, a Marta o 18:30 pyta: *„Ile wydaliśmy dziś?”* → bez tego paragonu (okno na poprawkę), chyba że Przemek już go potwierdził.
 
 ## 14. Pytania
 
@@ -201,3 +237,4 @@ Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — d
 5. Czy domyślne zakresy z rozdz. 4 pasują (co wspólne, co prywatne)?
 6. Czy lista zakupów ma być w Home Assistant, czy w innej aplikacji (np. Bring!, Google Keep)?
 7. Czy chcecie miesięczne budżety kategorii z ostrzeżeniem po przekroczeniu?
+8. Okresy prezentowe (rozdz. 4.1): czy Alfred ma brać daty urodzin, imienin i rocznicy z kalendarza, czy je wpiszecie? Czy 4 tygodnie przed okazją i okno na poprawkę 12 h pasują?
