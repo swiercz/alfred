@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.12 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.13 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -134,7 +134,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 * **ZABRONIONE BEZWZGLĘDNIE (Hard Block w warstwie narzędziowej MCP):**
   * **ZAKAZ rozbrajania alarmu** (żadne polecenie głosowe, tekstowe ani reguła AI nie może wywołać komendy rozbrojenia na sterowniku PLC).
   * **ZAKAZ otwierania/odryglowywania zamka Nuki** (`unlock` / `unlatch` zablokowane na poziomie białej listy usług HA).
-* **Domyślny zakaz (U19):** wszystko, czego nie ma na liście dozwolonych, jest zablokowane. Bezwzględnie zablokowane są też: otwieranie drzwi klatki lub bramy przez domofon ([DESIGN-domofon.md](DESIGN-domofon.md)), wyłączanie wejść alarmowych z dozoru, wyłączanie czujników, kamer, nagrywania, syren i automatyzacji oraz zmiana kodów.
+* **Domyślny zakaz (U19):** wszystko, czego nie ma na liście dozwolonych, jest zablokowane. Bezwzględnie zablokowane są też: otwieranie drzwi klatki lub bramy przez domofon — może to zrobić tylko domownik w aplikacji Home Assistant, z potwierdzeniem ([DESIGN-domofon.md](DESIGN-domofon.md)), wyłączanie wejść alarmowych z dozoru, wyłączanie czujników, kamer, nagrywania, syren i automatyzacji oraz zmiana kodów.
 * **Zakresy wartości:** temperatura w pokojach 16–24 °C, klimatyzacja 18–28 °C, ciepła woda 50–60 °C bez możliwości wyłączenia okresowego przegrzewania przeciw bakteriom Legionella, ochrona przed zamarzaniem, limit liczby zmian w czasie.
 * **Blokady kolejności:** winda projektora rusza dopiero po wystygnięciu projektora.
 * **Uzbrajanie alarmu:** najpierw sprawdzenie, czy drzwi balkonowe są zamknięte i kto jest w domu (gdy ktoś jest — uzbrojenie częściowe). Z własnej inicjatywy Alfred może uzbrojenie tylko zaproponować i czeka na potwierdzenie.
@@ -210,11 +210,11 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
   5. wywołanie Gemini (pkt 1.7) i strumieniowa synteza mowy.
 * **Przetwarzanie w tle** — wszystko inne; nikt nie czeka na wynik:
   * ciągła percepcja: śledzenie osób, ponowna identyfikacja, rejestr obecności i tryb mieszkania (na CPU Newtona, w czasie rzeczywistym, niezależnie od ścieżki krytycznej);
-  * transkrypcja rozmów do L1 (na GPU, z niższym priorytetem niż polecenia; bez wideorozmów i rozmów telefonicznych — pkt 1.10);
+  * transkrypcja rozmów do L1 (na CPU, do czasu wymiany karty graficznej; bez wideorozmów i rozmów telefonicznych — pkt 1.10);
   * synteza L2, analiza wyzwalaczy Wingmana, przenoszenie faktów do L3, podsumowania wiadomości i briefingi — lokalny model językowy na CPU Newtona, a do redakcji opcjonalnie Gemini na danych zsyntetyzowanych (tańsze modele, tryb wsadowy);
   * **przygotowanie kontekstu dla ścieżki krytycznej:** tło na bieżąco utrzymuje zsyntetyzowany „kontekst gotowy do użycia” (kto jest obecny i w jakiej kategorii, co robi, stan bieżącej rozmowy z L2, najbliższe wydarzenia), odświeżany przy każdej zmianie i co ok. 30–60 s.
 * **Priorytety:** ścieżka krytyczna > percepcja > tło. Zadania w tle są dzielone na krótkie kroki i ustępują ścieżce krytycznej zarówno GPU, jak i limitów Gemini.
-* **Podział zasobów Newtona:** GPU — zamiana mowy na tekst i krótkie klasyfikacje w ścieżce krytycznej; jedno gniazdo CPU — percepcja i śledzenie; drugie, dziś wolne gniazdo CPU — lokalny model językowy do zadań w tle (szczegóły — sekcja 3).
+* **Podział zasobów Newtona:** GPU — zamiana poleceń na tekst i krótkie klasyfikacje w ścieżce krytycznej; jedno gniazdo CPU — percepcja, śledzenie i transkrypcja rozmów do L1; drugie, dziś wolne gniazdo CPU — lokalny model językowy do zadań w tle (szczegóły — sekcja 3). Zakup nowej karty graficznej jest odłożony do spadku cen (pkt 3.3.A).
 
 ### 1.9. Wymagania niefunkcjonalne
 
@@ -283,7 +283,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 | **F13** Rozmowa tekstowa | pytania i polecenia na Signalu, także spoza domu (zasady trybu `AWAY`) | 4 |
 | **F2** Nietypowe zużycie | przepływ wody w nocy, nietypowe zużycie gazu, pozostawiony piekarnik, kody błędów kotła | 5 |
 | **F9** Przypomnienia zależne od sytuacji | *„gdy Marta wróci”*, *„gdy wyjdę”*; przy wyjściu tablet albo `E1001` przypomina o parasolu czy paczce | 5 |
-| **F12** Dzwonek, domofon i goście | przycisk dzwonka przy drzwiach mieszkania (już w HA): dźwięk w mieszkaniu i powiadomienia od razu (automatyzacja HA, etap 1), komunikat Alfreda, obraz z Dahua na tablecie i rozpoznanie osoby (etap 3); wywołanie z domofonu przy wejściu do budynku (etap 5); drzwi zawsze otwiera człowiek ([DESIGN-domofon.md](DESIGN-domofon.md)) | 1, 3 i 5 |
+| **F12** Dzwonek, domofon i goście | przycisk dzwonka przy drzwiach mieszkania (już w HA): co ma robić — decyzja odłożona (propozycja w [DESIGN-domofon.md](DESIGN-domofon.md)); powiadomienia ze zdjęciem z Dahua (telefon pobiera je z HA, poza domem przez VPN); wywołanie z domofonu i zdalne otwieranie drzwi klatki przez domownika z aplikacji HA (moduł ESPHome w unifonie); Alfred nigdy nie otwiera drzwi | 5 (dzwonek — po decyzji) |
 | **F15** Tryb pracy i spotkania | już w pkt 1.10 | — |
 | **F5** Zaufani opiekunowie | krótka lista poleceń dla opiekunów w trybie `CARETAKER`, włączana przez rodziców osobno dla każdej osoby (wyjątek od pkt 1.1) | po pierwszej wersji |
 | **F10** Archiwum dokumentów | gwarancje, faktury, instrukcje; OCR i indeksowanie w nocy | po pierwszej wersji |
@@ -373,12 +373,13 @@ Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt
 SERWEROWNIA NA POLITECHNICE
   Newton (Supermicro 4U, 2× Xeon E5-2698 v4, 512 GB RAM, zasilacz 1200 W, Proxmox VE)
   ├── VM-AI-Context
-  │   ├── GPU (dziś RX 5500 XT 4 GB; propozycja: GeForce RTX 3060 12 GB, pkt 3.3.A)
-  │   │   ├── zamiana mowy na tekst: polecenia (PRIORITY_WAKE) przed transkrypcją rozmów do L1
+  │   ├── GPU RX 5500 XT 4 GB (zakup nowej karty odłożony do spadku cen, pkt 3.3.A)
+  │   │   ├── zamiana poleceń na tekst (PRIORITY_WAKE)
   │   │   ├── mały model klasyfikujący polecenia (ścieżka krytyczna)
   │   │   └── po wymianie karty: modele percepcji (YOLO-Pose, twarze) i szybki model lokalny
   │   ├── CPU, gniazdo 1: percepcja i ścieżka krytyczna
   │   │   ├── tracker osób: fuzja kamer i mmWave, ECAPA-TDNN, tryb mieszkania
+  │   │   ├── transkrypcja rozmów do L1 (Parakeet TDT 0.6B v3, do czasu wymiany karty)
   │   │   ├── bramka audio (VAD, słowo „Alfred”, arbitraż), orkiestrator, router Gemini,
   │   │   │   filtr na wyjściu (egress_guard), Piper
   │   │   └── Redis (L1 tylko w RAM, stan bieżący), PostgreSQL (L2, L3, rejestr osób, sejfy, archiwa)
@@ -483,7 +484,7 @@ flowchart TD
    * głos samego Alfreda słyszany przez inne węzły — po znaczniku czasu odtwarzania i profilu głosu Alfreda;
    * telewizor i druga strona wideorozmowy — głos, którego nie da się przypisać żadnej śledzonej osobie w zasięgu węzła (pozycja i głos);
    * gdy gra Denon albo projektor, węzły bez sygnału wzorcowego (stół, aneks, tablet) mają wyższy próg słowa wybudzającego (U5).
-6. **Zamiana mowy na tekst (GPU):** dwie kolejki — polecenia (`PRIORITY_WAKE`) zawsze przed transkrypcją rozmów. Pod obciążeniem transkrypcja do L1 może się opóźnić o kilka sekund.
+6. **Zamiana mowy na tekst:** polecenia (`PRIORITY_WAKE`) — whisper na GPU, z pierwszeństwem; rozmowy do L1 — szybki model na CPU (np. Parakeet TDT 0.6B v3, który obsługuje polski), dopóki nie ma większej karty graficznej. Pod obciążeniem transkrypcja do L1 może się opóźnić o kilka sekund. Jakość obu modeli porównujemy na nagraniach domowników.
 7. **Kto mówi:** `ECAPA-TDNN`, pozycja z trackera i — jeśli węzeł go podaje — kierunek głosu wskazują osobę mówiącą (*Speaker-to-Location Binding*, pkt 1.1).
 8. **L1** (`Redis`, osobna instancja bez zapisu na dysk, okno 5 min): `[19:42] Przemek (stół): …`, `[19:43] Gość Tomek (stół): …`. L1 nigdy nie opuszcza Newtona.
 9. **L2** (model w tle, CPU — gniazdo 2, co 15–30 s): przyrostowa synteza bieżącej rozmowy (ok. 400 tokenów) — temat, stanowiska rozmówców, ustalenia, otwarte pytania. Ten sam przebieg zasila wyzwalacze Wingmana (pkt 1.3). Do chmury może trafić tylko L2.
@@ -541,13 +542,13 @@ flowchart TD
 ### 3.3. Szczegółowy opis pozostałych podsystemów
 
 #### A. Podział zasobów
-Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i analizę Wingmana, a briefingi i zadania wsadowe są przypisane Galileo. Modele językowe do tych zadań działają na Newtonie (pkt 1.8), a Galileo tylko uruchamia zadania według harmonogramu.
+Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i analizę Wingmana, a briefingi i zadania wsadowe są przypisane Galileo. Modele językowe do tych zadań działają na Newtonie (pkt 1.8), a Galileo tylko uruchamia zadania według harmonogramu. **Zakup nowej karty graficznej jest odłożony do spadku cen:** projekt działa na obecnym RX 5500 XT, a transkrypcja rozmów do L1 idzie na CPU.
 
 | Zasób | Zadania | Uwagi |
 | :--- | :--- | :--- |
-| GPU — dziś RX 5500 XT 4 GB (Vulkan) | zamiana mowy na tekst (polecenia przed transkrypcją L1); mały model klasyfikujący ścieżki krytycznej (ok. 1–2 mld parametrów, Q4) | razem do ok. 3,5 GB VRAM — na granicy, do zmierzenia |
-| GPU — propozycja: używany **GeForce RTX 3060 12 GB** (ok. 1,1–1,45 tys. zł) | to samo oraz modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W wystarcza; obudowa 4U jest duża, a w razie potrzeby karta może stać poziomo na przedłużce PCIe; do sprawdzenia: przekazanie karty do VM w Proxmoksie. Porównanie kart: [docs/gpu.md](docs/gpu.md) |
-| CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), `ECAPA-TDNN`, bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper; do czasu wymiany GPU także modele percepcji | ścieżka krytyczna i percepcja mają pierwszeństwo |
+| GPU — RX 5500 XT 4 GB (Vulkan), **na razie bez wymiany** | zamiana poleceń na tekst (whisper); mały model klasyfikujący ścieżki krytycznej (ok. 1–1,5 mld parametrów, Q4) | ok. 3 GB VRAM — do zmierzenia; transkrypcja rozmów nie zajmuje GPU |
+| GPU — później, gdy karty stanieją (propozycja: używany **GeForce RTX 3060 12 GB**) | to samo oraz transkrypcja rozmów, modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W i duża obudowa pozwalają na każdą kartę. Titan Z pomógłby niewiele (architektura z 2014 r., tylko stary sterownik). Porównanie: [docs/gpu.md](docs/gpu.md) |
+| CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), modele percepcji, `ECAPA-TDNN`, transkrypcja rozmów do L1 (Parakeet TDT 0.6B v3, ONNX INT8), bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper | ścieżka krytyczna i percepcja mają pierwszeństwo; obciążenie do zmierzenia — w razie potrzeby część transkrypcji na gnieździe 2 |
 | CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE ok. 30B/A3B, Q4, ok. 6–12 tokenów/s — do zmierzenia): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA) |
 | RAM 512 GB | model w tle ok. 20–25 GB, bazy, bufory | duży zapas |
 | Galileo (Athlon II X4, Proxmox VE, LXC) | `signal-cli-rest-api`, mostki WhatsApp i Messenger (tylko odczyt), harmonogram zadań (`cron`), który uruchamia zadania na Newtonie | sam nie uruchamia modeli (brak AVX i SSE4.2); obrazy kontenerów muszą działać na podstawowym x86-64 |
@@ -676,13 +677,11 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * Dostęp dla Gemini — przez narzędzie `get_calendar_events` (pkt 4.3).
 
 #### I. Domofon (szczegóły: [DESIGN-domofon.md](DESIGN-domofon.md))
-* Unifon **ACO INS-UP720B** (jeden przycisk otwierania) pracuje na cyfrowej magistrali dwużyłowej ACO, dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku i nie jest połączony z Home Assistant.
-* **Przycisk dzwonka przy drzwiach mieszkania** to osobne urządzenie, już w Home Assistant, które dziś nic nie uruchamia. Wystarczy automatyzacja, bez nowego sprzętu.
-* **Propozycja:**
-  * etap 0: dzwonek przy drzwiach mieszkania — od razu automatyzacja w Home Assistant (dźwięk i napis na Ulanzi, mignięcie lamp, powiadomienia), a po uruchomieniu węzłów audio komunikat Alfreda zgodny z trybem i rozpoznanie osoby przez Dahua;
-  * etap 1: wywołanie z domofonu rozpoznawane po dźwięku dzwonka unifonu (strumień z tabletu albo z małego satelity przy unifonie), bez ingerencji w urządzenie;
-  * etap 2: moduł ESPHome w unifonie — wykrywanie wywołania przez transoptor i opcjonalnie przekaźnik półprzewodnikowy równolegle do przycisku otwierania.
-* **Alfred** odróżnia dzwonek przy drzwiach (osoba stoi pod drzwiami i widzi ją Dahua) od wywołania z domofonu (osoba jest na dole). Ogłasza zdarzenie zgodnie z trybem mieszkania, pokazuje obraz z Dahua na tablecie i wysyła powiadomienie na zegarki. Drzwi klatki otwiera wyłącznie człowiek — Alfred ma to zablokowane (pkt 1.4).
+* Unifon **ACO INS-UP720B** (jeden przycisk otwierania; Wasz, więc zmiany w nim są możliwe) pracuje na cyfrowej magistrali dwużyłowej ACO, dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku i nie jest połączony z Home Assistant.
+* **Docelowo:** moduł ESPHome w unifonie — wykrywanie wywołania przez transoptor i przekaźnik półprzewodnikowy równolegle do przycisku otwierania. Drzwi klatki otwiera domownik w aplikacji Home Assistant, z potwierdzeniem (także spoza domu, przez VPN). Alfred nie może ich otworzyć (pkt 1.4).
+* **Szybki start (opcjonalnie):** do czasu montażu modułu wywołanie można rozpoznawać po dźwięku dzwonka unifonu (strumień z tabletu albo z małego satelity przy unifonie).
+* **Przycisk dzwonka przy drzwiach mieszkania** jest już w Home Assistant, ale dziś nic nie uruchamia. Co ma robić — decyzja odłożona (propozycja w dokumencie domofonu).
+* **Alfred** odróżnia dzwonek przy drzwiach (osoba stoi pod drzwiami i widzi ją Dahua) od wywołania z domofonu (osoba jest na dole). Ogłasza zdarzenie zgodnie z trybem mieszkania, pokazuje obraz z Dahua na tablecie i wysyła powiadomienie na telefony i zegarki — ze zdjęciem z Dahua, które telefon pobiera bezpośrednio z Home Assistant.
 
 ---
 
@@ -771,7 +770,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 **Etap 0 — fundamenty (bez chmury)**
 
 1. **Moduł 1: Infrastruktura.**
-   * Newton: wymiana GPU (jeśli przyjęta, pkt 3.3.A) i przekazanie karty do `VM-AI-Context`; PostgreSQL; Redis z osobną instancją L1 bez zapisu na dysk; model w tle przypięty do gniazda 2.
+   * Newton: obecny RX 5500 XT przekazany do `VM-AI-Context` (zakup nowej karty odłożony, pkt 3.3.A); PostgreSQL; Redis z osobną instancją L1 bez zapisu na dysk; model w tle przypięty do gniazda 2.
    * Sieć i bezpieczeństwo: VLAN-y, lista dozwolonych adresów, szyfrowanie dysków z odblokowaniem Clevis/Tang, sekrety, kopie zapasowe (krzyżowo QNAP ↔ Newton).
    * Galileo: kontenery LXC z `signal-cli-rest-api` (konto Alfreda i archiwizacja konta Przemka), mostki WhatsApp i Messenger (tylko odczyt), `cron`.
    * Podstawowa samokontrola (F17).
@@ -792,15 +791,13 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
    * Pilotaż: Everything Presence Pro na M1 i M2 (szkło) oraz czujnik w łazience (M4): strefy i wykluczenia.
    * Zakup i montaż pozostałych czujników, łączenie śladów z kamerą.
    * Alert z M1 przy uzbrojonym alarmie.
-5. **Moduł 5: Pilne alarmy (F1) i dzwonek do drzwi (F12).**
-   * Czujnik dymu i czujniki zalania: automatyzacje w Home Assistant — powiadomienia krytyczne i miganie lamp, a po uruchomieniu węzłów audio także komunikaty we wszystkich pomieszczeniach.
-   * Przycisk dzwonka przy drzwiach mieszkania (dziś nic nie robi): dźwięk i napis na Ulanzi, mignięcie lamp, powiadomienia na zegarki. Komunikat Alfreda i obraz z Dahua dochodzą w etapie 3.
+5. **Moduł 5: Pilne alarmy (F1).** Czujnik dymu i czujniki zalania: automatyzacje w Home Assistant — powiadomienia krytyczne i miganie lamp, a po uruchomieniu węzłów audio także komunikaty we wszystkich pomieszczeniach.
 
 **Etap 2 — dźwięk**
 
 6. **Moduł 6: Węzły audio i bramka.**
    * Węzły: Raspberry Pi przy stole, Brix z XVF3800 i sygnałem z Denona przy RTV, Wyse w biurze, satelity ESPHome w aneksie i sypialni, tablet.
-   * `audio_gateway`: VAD, słowo „Alfred” (własny model), arbitraż, kolejki zamiany mowy na tekst.
+   * `audio_gateway`: VAD, słowo „Alfred” (własny model), arbitraż; zamiana poleceń na tekst na GPU i transkrypcja rozmów na CPU (porównanie jakości na nagraniach domowników).
    * `ECAPA-TDNN` powiązane z trackerem, odrzucanie głosu Alfreda i TV, L1.
 7. **Moduł 7: Tryb rozmowy zdalnej.** `call_detector`, przycisk na biurku, lokalne wykrywanie słowa na Wyse, usuwanie ostatnich ~60 s z L1/L2, nakładka `REMOTE_AUDIENCE`. Testy: żaden fragment rozmowy nie trafia do L1, L2 ani L3.
 
@@ -814,7 +811,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
    * `context:snapshot` (tło) i `brain_loader` według kanału.
    * Router Gemini: modele, poziomy, limity, model zastępczy, budżet, przypięte wersje, testy regresji (także odmiana imion).
    * Pętla narzędziowa z HA MCP, mediator (U6), dygresje (U7), ochrona przed wstrzykiwaniem poleceń (U20).
-10. **Moduł 10: Odpowiedź.** Strumieniowanie do ElevenLabs Flash v2.5, Piper jako zapas, `[CHIME_CONFIRM]`, `---SIGNAL---` (rozmowa z Alfredem na Signalu), kontrola tuż przed wypowiedzeniem, router powiadomień `notify_wingman`, komunikaty w pomieszczeniu adresata (F11), komunikat o dzwonku przy drzwiach zgodny z trybem i rozpoznanie osoby przez Dahua (F12).
+10. **Moduł 10: Odpowiedź.** Strumieniowanie do ElevenLabs Flash v2.5, Piper jako zapas, `[CHIME_CONFIRM]`, `---SIGNAL---` (rozmowa z Alfredem na Signalu), kontrola tuż przed wypowiedzeniem, router powiadomień `notify_wingman`, komunikaty w pomieszczeniu adresata (F11).
 
 **Etap 4 — tło, pamięć i wiadomości**
 
@@ -830,7 +827,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 **Etap 5 — interfejsy i dom**
 
 13. **Moduł 13: Tablet i wyświetlacze.** Widok osobisty z rozpoznawaniem żywej osoby (U15), treści `E1001`, `E1002` i `Ulanzi` według trybu, ikona „słucham” (U17), przypomnienia zależne od sytuacji (F9), nietypowe zużycie (F2), reszta panelu prywatności (F16) i raport stanu (F17), propozycje uzbrojenia alarmu.
-14. **Moduł 14: Domofon (F12).** Wywołanie z kasety przy wejściu do budynku: etapy 1–2 według [DESIGN-domofon.md](DESIGN-domofon.md).
+14. **Moduł 14: Domofon i dzwonek (F12).** Moduł ESPHome w unifonie (wykrywanie wywołania, otwieranie drzwi klatki przez domownika z aplikacji HA), komunikaty Alfreda i powiadomienia ze zdjęciem z Dahua; dzwonek przy drzwiach mieszkania — po decyzji. Szczegóły: [DESIGN-domofon.md](DESIGN-domofon.md).
 
 **Etap 6 — odbiór**
 
@@ -850,7 +847,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | :--- | :--- | :--- | :--- |
 | 1 | Mikrofony | modele Echo (wejście liniowe, Bluetooth) i czy Brix ma Bluetooth; satelita w kuchni na blacie czy na szafkach; test usuwania echa z sygnałem z kanału centralnego Denona | pkt 3.3.C, [docs/mikrofony.md](docs/mikrofony.md) |
 | 2 | Czujniki mmWave | zatwierdzenie modelu i wariantu (zalecany albo oszczędny); kabel sieciowy (PoE) albo gniazdko w miejscach montażu i czy switch w schowku ma PoE; położenie wanny lub prysznica (M4) | pkt 2.2, [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md) |
-| 3 | GPU | zgoda na zakup: GeForce RTX 3060 12 GB albo — jeśli model w tle ma działać na GPU — RTX 3090 24 GB (w dużej obudowie, w razie potrzeby na przedłużce PCIe); czy RX 5500 XT zostaje jako zapas | pkt 3.3.A, [docs/gpu.md](docs/gpu.md) |
+| 3 | GPU | zakup odłożony do spadku cen; do tego czasu transkrypcja rozmów na CPU — sprawdzić jakość i obciążenie; Titan Z najwyżej jako darmowy test | pkt 3.3.A, [docs/gpu.md](docs/gpu.md) |
 | 4 | Czujniki bezpieczeństwa | czujniki czadu i gazu do kotłowni (może później); położenie pralki, zmywarki i czujników temperatury w łazience i schowku | pkt 2.2, 1.12 |
 | 5 | Kot i robot | miejsca kota (kuweta, miski, legowisko); stacja dokująca robota; czy integracja HA podaje pozycję robota | pkt 1.6, 3.2 krok 1 |
 | 6 | Nagrania z kamer | retencja (propozycja: Reolink 7 dni, Dahua 72 h); czy Tapo też nagrywa na QNAP; maska prywatności Dahua; czy chmura producentów jest wyłączona | pkt 1.9 |
@@ -858,7 +855,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 8 | Sejf Marty (U14) | zgoda Marty na model: sejf w bazie, na razie bez szyfrowania, z dziennikiem dostępów (administratorem jest tylko Przemek); szyfrowanie — ewentualnie później | pkt 1.2, 3.3.B |
 | 9 | Signal (U21) | numer telefonu dla konta Alfreda | pkt 1.5 |
 | 10 | Sieć i zasilanie | UPS w schowku i łącze zapasowe; czy dyski Newtona są dziś szyfrowane | pkt 1.9, 3.3.G |
-| 11 | Domofon i dzwonek | czy unifon jest Wasz i czy zarządca zgodzi się na zmiany w nim; czy chcecie zdalnego otwierania drzwi klatki przez człowieka; czy rozmowy z gościem z telefonu (acoGO!, chmura ACO); nazwa i rodzaj encji przycisku dzwonka w HA | pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md) |
+| 11 | Domofon i dzwonek | przycisk dzwonka przy drzwiach: nazwa encji i co ma robić (decyzja odłożona); czy rozmowy z gościem z telefonu (acoGO!, chmura ACO) | pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md) |
 | 12 | Modele Gemini | które modele i poziomy są dostępne w projekcie (Argon albo Hydrogen, `xhigh`) | pkt 1.7 |
 | 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
 | 14 | Pozycje urządzeń | `E1001` (półka przy wejściu) | pkt 2.2 |
@@ -896,3 +893,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.10 | 2026-12-15 | **Odpowiedzi na pytania z analizy sekcji 1 (Q1–Q11, D1–D4).** Ciągły nasłuch w salonie, biurze i sypialni; pokój Romka i łazienka bez mikrofonów (D3). Dane z sejfów mogą trafić do Gemini w zapytaniach właściciela (D1). Prawdziwe imiona i poprawna odmiana (D2). Uwagi U1–U22 wpisane w pkt 1.1–1.10, funkcje F1–F17 przypisane do etapów (nowy pkt 1.12, D4). Kalendarze Google, a służbowy tylko przez zapytanie o zajętość. Osobny numer Signal dla Alfreda (U21). Sejfy szyfrowane w bazie zamiast w gicie (U14). **Sekcja 2:** Galileo (Proxmox, LXC), zasilacz 1200 W, dostęp do Newtona tylko dla Przemka, łącze 1 Gb/s / 300 Mb/s, położenie Dell Wyse i czujników temperatury, Echo w zagłówku łóżka, stolik w salonie, czujniki zalania i dymu, brak zestawu głośnomówiącego, Brix bez roli, domofon niepodłączony do HA. **Sekcja 3:** nowy układ węzłów audio (wszystkie z ciągłym nasłuchem, przetwarzanie na Newtonie, sygnał wzorcowy z Denona przy RTV), propozycja GPU (RTX 3060 12 GB), Clevis/Tang, domofon (pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md)). Konkretne modele czujników mmWave. |
 | 2.11 | 2026-12-15 | Odmiana imion: liczy się poprawny i naturalny efekt, do Gemini trafiają prawdziwe imiona (D2). Czujniki dymu i zalania są w Home Assistant; czujniki czadu i gazu — później. Obudowa Newtona: duża 4U, karta graficzna w razie potrzeby poziomo na przedłużce PCIe. Brix (2 porty USB, cichy) jako host węzła przy RTV; sygnał wzorcowy z Denona przez konwerter z izolacją transformatorową na kanale centralnym. Gniazdko przy stole jest. Domofon: unifon INS-UP720B dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku; osobny przycisk dzwonka przy drzwiach mieszkania jest w HA, ale nic nie robi — dostaje automatyzację w etapie 1 i komunikat Alfreda w etapie 3 (F12). Plan urządzeń: unifon i przycisk dzwonka. |
 | 2.12 | 2026-12-15 | Sejfy na razie bez szyfrowania: to fakty L3 z zakresem `PRIVATE:<user_id>`, poza repozytorium git, z dziennikiem dostępów; tabela `vault_entries` usunięta. Szyfrowanie można dodać później. |
+| 2.13 | 2026-12-15 | Zakup nowej karty graficznej odłożony do spadku cen: projekt działa na RX 5500 XT, zamiana poleceń na tekst zostaje na GPU, a transkrypcja rozmów do L1 przechodzi na CPU (np. Parakeet TDT 0.6B v3); Titan Z oceniony jako mało przydatny. Domofon: unifon jest Wasz, docelowo moduł ESPHome z otwieraniem drzwi klatki przez domownika z aplikacji HA (Alfred nadal nie może otwierać); powiadomienia ze zdjęciem z Dahua; decyzja o działaniu przycisku dzwonka odłożona. |

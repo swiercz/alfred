@@ -2,9 +2,27 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
+## 0. Decyzja (15.12): zakup odłożony
+
+Karty są teraz bardzo drogie, więc zakup odkładamy do spadku cen. Do tego czasu Alfred działa na RX 5500 XT:
+- **GPU:** tylko zamiana poleceń na tekst (whisper) i mały model klasyfikujący — razem ok. 3 GB pamięci;
+- **transkrypcja rozmów do L1 — na CPU,** szybkim modelem Parakeet TDT 0.6B v3. Model obsługuje polski, a w wersji INT8 przetwarza mowę wielokrotnie szybciej niż w czasie rzeczywistym na zwykłym procesorze. Jakość i obciążenie Newtona trzeba sprawdzić na nagraniach domowników;
+- **modele percepcji i tryb awaryjny bez Gemini — na CPU,** wolniej i z zapowiedzią.
+
+Bez nowej karty brakuje tylko szybkiego modelu lokalnego (tryb awaryjny jest wolny) i zapasu na percepcję na GPU. Nie blokuje to pierwszej wersji.
+
+## 0a. Czy pomoże Titan Z?
+
+Niewiele. GeForce GTX Titan Z (2014) to dwa układy Kepler GK110B, każdy z własnymi 6 GB pamięci — razem 12 GB, ale nie jako wspólna pula.
+- Obsługuje go tylko stary sterownik NVIDIA z serii 470 i CUDA 11. Nowe biblioteki (PyTorch, CTranslate2, aktualny llama.cpp z CUDA) już go nie wspierają; zostają Vulkan albo nieoficjalne poprawki.
+- Każdy z układów ma moc zbliżoną do RX 5500 XT: więcej przepustowości pamięci, ale bez szybkich obliczeń FP16 i rdzeni tensorowych.
+- Pobiera do 375 W.
+
+Jedyna realna korzyść to dwa osobne układy po 6 GB, np. zamiana mowy na tekst na jednym i model klasyfikujący na drugim. Jeśli dostaniesz go za darmo, można go przetestować (Vulkan na sterowniku 470 w maszynie wirtualnej), ale nie warto za niego płacić ani opierać na nim projektu. Przy transkrypcji rozmów na CPU nie jest potrzebny.
+
 ## 1. W skrócie
 
-- **Rekomendacja: używany GeForce RTX 3060 12 GB** (ok. 1,1–1,45 tys. zł). Daje najlepszą relację ceny do możliwości:
+- **Rekomendacja na później, gdy ceny spadną: używany GeForce RTX 3060 12 GB** (dziś ok. 1,1–1,45 tys. zł). Daje najlepszą relację ceny do możliwości:
   - 3 razy więcej pamięci niż obecny RX 5500 XT;
   - CUDA, czyli najlepiej wspierane biblioteki do zamiany mowy na tekst, analizy obrazu i modeli językowych;
   - ok. 170 W, 2 sloty, ok. 24 cm długości.

@@ -20,7 +20,7 @@
 > - **Q6 kalendarze:** wszędzie Google; służbowy tylko przez zapytanie o zajętość. Poczta — otwarte.
 > - **Q7 łącze:** 1 Gb/s pobieranie, 300 Mb/s wysyłanie. UPS i łącze zapasowe — otwarte.
 > - **Q8 Newton:** dostęp ma tylko Przemek; drugi serwer to Galileo (Proxmox z kontenerami LXC). Szyfrowanie dysków — otwarte.
-> - **Q9 GPU:** wymiana możliwa (zasilacz be quiet! 1200 W, duża obudowa 4U, w razie potrzeby przedłużka PCIe); propozycja: [gpu.md](gpu.md).
+> - **Q9 GPU:** wymiana możliwa (zasilacz be quiet! 1200 W, duża obudowa 4U, w razie potrzeby przedłużka PCIe); propozycja: [gpu.md](gpu.md). Zakup odłożony do spadku cen; do tego czasu transkrypcja rozmów na CPU.
 > - **Q10 zestaw głośnomówiący:** nie ma; w biurze proponuję Jabra Speak2 40 przy Wyse.
 > - **Q11 Brix:** bez roli; propozycja: host węzła audio przy RTV.
 > - **D1:** dane z sejfów mogą trafić do Gemini, w zapytaniach właściciela.
