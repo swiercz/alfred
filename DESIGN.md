@@ -11,67 +11,92 @@
 ## 1. Wymagania Biznesowe i Funkcjonalne
 
 ### 1.1. Cel systemu, persona, domownicy i goście
-* **Rola systemu:** Alfred — inteligentny, taktowny, proaktywny i dyskretny majordomus/concierge domowy dla **Przemka** i **Marty** (oraz ich 3-letniego dziecka).
+* **Rola systemu:** Alfred — inteligentny, taktowny, proaktywny i dyskretny majordomus/concierge domowy dla **Przemka** i **Marty** (oraz ich 3-letniego syna **Romka**).
 * **Zasada równoważności profili (*Multi-User Symmetric Privacy*):**
   * System projektujemy od początku w architekturze **symetrycznej dla obu dorosłych domowników** (Przemek oraz Marta).
   * Każdy dorosły domownik posiada własną przestrzeń prywatną (*Sejf Osobisty*), własne kanały komunikacji tekstowej, własne powiadomienia dyskretne (*Silent Wingman*), własny układ dashboardu na tablecie oraz własną identyfikację głosową, wizyjną i przestrzenną.
   * W etapie 1 uruchamiamy pełny profil dla Przemka, ale baza danych, pliki `.md` oraz router powiadomień muszą być sparametryzowane pod `user_id` (`przemek` / `marta`), aby dodanie profilu Marty było kwestią konfiguracji, a nie przepisywania kodu.
+* **Kategorie osób:** Alfred rozróżnia **Domowników** (Przemek, Marta, Romek), **Rodzinę**, **Gości** i **Obcych** (np. kurier, fachowiec, każda osoba nierozpoznana). Niezależnie od kategorii osoba może być **Dzieckiem** (Romek, a także dzieci rodziny i gości). Zasady dla kategorii — pkt 1.6.
 * **Wyłączność wywoływania głosowego (*Resident-Only Wake Authorization*):**
   * **Głosowo wywołać Alfreda (hasłem *„Alfred...”*) mogą wyłącznie Przemek lub Marta.**
-  * Każde wykrycie słowa wybudzającego jest natychmiast weryfikowane przez bramkę tożsamości (`ECAPA-TDNN` + powiązanie mówcy z obiektem `TrackedPerson` na mapie mieszkania).
-  * Jeśli hasło *„Alfred”* wypowie gość (lub dziecko / głos z telewizora), system **ignoruje wywołanie** (brak reakcji głosowej i brak odtwarzania fillera/dżingla). Dopiero po wywołaniu przez Przemka lub Martę Alfred wchodzi w interakcję i może zwracać się bezpośrednio również do gości.
-* **Zunifikowane śledzenie wszystkich osób w mieszkaniu (*Unified Multi-Entity Tracking*):**
-  * Każda osoba przebywająca w mieszkaniu — **zarówno domownicy (Przemek, Marta, dziecko), jak i rozpoznani goście oraz osoby nieznane** — jest śledzona jako jednolity obiekt `TrackedPerson` w czasie rzeczywistym:
-    1. **Tożsamość (`identity`):** `resident:przemek`, `resident:marta`, `resident:child`, `guest:<id>:<imię>` (z lokalnej tabeli `known_guests`) lub `guest:unknown_<nr>`.
-    2. **Lokalizacja (`zone` & `coords_xy`):** Strefa (np. `aneks_kuchenny`, `salon_rtv`, `stol_jadalny`, `przedpokoj_wejscie`, `biuro`, `sypialnia`, `pokoj_dziecka`) oraz współrzędne $(x, y)$ na rzucie mieszkania 94 m².
+  * Każde wykrycie słowa wybudzającego jest natychmiast weryfikowane przez bramkę tożsamości (`ECAPA-TDNN` + powiązanie mówcy ze śledzoną osobą `TrackedPerson`, pkt 1.6).
+  * Jeśli hasło *„Alfred”* wypowie ktokolwiek inny (Romek lub inne dziecko, członek rodziny, gość, osoba obca) albo padnie ono z telewizora, system **ignoruje wywołanie** (brak reakcji głosowej i brak odtwarzania fillera/dżingla). Dopiero po wywołaniu przez Przemka lub Martę Alfred wchodzi w interakcję i może zwracać się bezpośrednio również do pozostałych obecnych.
+* **Śledzenie wszystkich osób w mieszkaniu (*Unified Multi-Entity Tracking*):**
+  * Każda osoba przebywająca w mieszkaniu — domownicy, rodzina, goście i osoby obce — jest śledzona **na bieżąco** jako obiekt `TrackedPerson`. Czujniki mmWave w każdym pomieszczeniu prowadzą ślad pozycji każdej osoby, a kamery i głos przypisują do tego śladu tożsamość (*sticky identity*). Szczegóły — pkt 1.6. Każdy obiekt zawiera:
+    1. **Tożsamość i kategorię (`identity`, `category`):** `resident:przemek`, `resident:marta`, `resident:romek`, `family:<id>:<imię>`, `guest:<id>:<imię>` (z lokalnego rejestru osób) lub `stranger:<nr>` (osoba obca lub nierozpoznana); do tego flaga `is_child` i pewność identyfikacji (`identity_confidence`).
+    2. **Lokalizacja (`zone` & `coords_xy`):** Strefa (`przedpokoj_wejscie`, `korytarz`, `salon_rtv`, `stol_jadalny`, `aneks_kuchenny`, `balkon`, `lazienka`, `schowek`, `pokoj_dziecka`, `biuro`, `sypialnia`) oraz współrzędne $(x, y)$ na rzucie mieszkania (pkt 2.2). W łazience zapisywana jest tylko strefa, bez pozycji.
     3. **Aktualna czynność (`activity`):** Wyznaczana lokalnie z pozy ciała (`YOLO-Pose`), strefy i stanu urządzeń HA (np. `cooking`, `working_at_desk`, `watching_tv`, `dining_talking`, `entering_exiting`).
     4. **Kto aktualnie mówi (`active_speaker`):** Powiązanie każdej wypowiedzi z osobą mówiącą (**Speaker-to-Location Binding**) poprzez fuzję biometrii głosu (`ECAPA-TDNN`), mikrofonu kierunkowego aktywnego węzła oraz pozycji $(x, y)$.
 * **Rola Mediatora i Fact-Checkera w dyskusjach:**
   * Alfred prowadzi ciągły, lokalny nasłuch kontekstowy rozmów w mieszkaniu (zapisywany wyłącznie lokalnie w buforach L1/L2 na serwerze na Politechnice).
   * Kiedy w trakcie ożywionej dyskusji (między Przemkiem a Martą lub przy stole z gośćmi) Przemek lub Marta wywoła Alfreda (np. *„Alfred, kto ma rację?”*, *„Alfred, co Ty o tym sądzisz?”*, *„Alfred, sprawdź jak to było”*), Alfred:
-    1. Wykorzystuje pełny przebieg bieżącej rozmowy z **L1 + L2** (wie, o czym była mowa przez ostatnie minuty i jakie stanowiska zajęli rozmówcy).
-    2. Zachowuje się jak **taktowny mediator i bezstronny fact-checker**: weryfikuje fakty (z wyszukiwarki, kalendarza lub — jeśli pozwala na to tryb społeczny — z pamięci L3 i archiwum wiadomości), porządkuje argumenty obu stron i udziela zwięzłej, dyplomatycznej odpowiedzi bez faworyzowania żadnego z rozmówców.
+    1. Wykorzystuje przebieg bieżącej rozmowy: wie, o czym była mowa przez ostatnie minuty i jakie stanowiska zajęli rozmówcy. Stanowiska stron syntetyzuje lokalnie w tle (**L2**); do chmury trafia wyłącznie ta synteza, nigdy surowa transkrypcja z **L1** (pkt 1.2).
+    2. Zachowuje się jak **taktowny mediator i bezstronny fact-checker**: weryfikuje fakty (z wyszukiwarki, kalendarza lub — w zakresie dozwolonym na głos w bieżącym trybie mieszkania — z pamięci L3 i archiwum wiadomości), porządkuje argumenty obu stron i udziela zwięzłej, dyplomatycznej odpowiedzi bez faworyzowania żadnego z rozmówców.
 * **Kontekstowa dygresja proaktywna (*Tactful By-the-Way*):**
   * Po udzieleniu odpowiedzi na wywołanie Przemka lub Marty, Alfred może opcjonalnie dodać na końcu jedno krótkie zdanie proaktywne (np. *„A tak przy okazji, skoro wspominacie o piątku — pamiętajcie o wspólnym wyjściu na kolację o 19:00”*).
   * **Dwa twarde warunki bezpieczeństwa dla dygresji:**
     1. **Warunek wspólnego audytorium (*All-Present Audience Rule*):** Temat dygresji musi dotyczyć i być w pełni jawny dla **wszystkich osób aktualnie obecnych w mieszkaniu** (`present_people`). Jeśli w domu są goście (np. Tomek i Kasia), dygresja może dotyczyć wyłącznie sprawy wspólnej dla domowników **i** tych konkretnych gości (np. wspólnego wyjścia z nimi lub neutralnej sprawy logistycznej).
     2. **Warunek powiązania tematycznego (*Topical Relevance*):** Dygresja musi logicznie nawiązywać do bieżącego wątku rozmowy (brak losowych wtrąceń nie na temat).
 * **Styl komunikacji, szybkość reakcji i potwierdzenia (*Progressive Elaboration* & *Earcons*):**
-  * **Mówienie „od ogółu do szczegółu” (*Progressive Elaboration*):** Każda wypowiedź głosowa jest budowana od krótkiej konkluzji w **Zdaniu 1** (6–10 słów — np. *„Tak, w piątek wieczorem macie wolne.”*), po którym następują **1–2 zdania rozwinięcia** (np. *„Ostatni wpis w kalendarzu Marty kończy się o siedemnastej.”*). Dzięki temu pierwszy fragment tekstu trafia do syntezy **ElevenLabs Flash v2.5 WS** natychmiast po pierwszym znaku interpunkcyjnym, skracając czas do pierwszego słowa (**TTFS**) poniżej `0,6 s`.
+  * **Mówienie „od ogółu do szczegółu” (*Progressive Elaboration*):** Każda wypowiedź głosowa jest budowana od krótkiej konkluzji w **Zdaniu 1** (6–10 słów — np. *„Tak, w piątek wieczorem macie wolne.”*), po którym następują **1–2 zdania rozwinięcia** (np. *„Ostatni wpis w kalendarzu Marty kończy się o siedemnastej.”*). Dzięki temu pierwszy fragment tekstu trafia do syntezy **ElevenLabs Flash v2.5 WS** natychmiast po pierwszym znaku interpunkcyjnym, skracając czas do pierwszego słowa (**TTFS**, liczony od pierwszego fragmentu tekstu z Gemini) poniżej `0,6 s`. Cele opóźnień dla całej ścieżki — pkt 1.9.
   * **Potwierdzenia prostych poleceń (Dżingiel / Earcon vs Słowo):**
     * **Pojedyncze, proste polecenia wykonawcze (*One-Shot Action* — brak otwartej wymiany zdań):** Gdy Przemek lub Marta wydaje izolowaną komendę automatyki (np. *„Alfred, zgaś światło w kuchni”*, *„Alfred, opuść ekran”*, *„Alfred, zamknij drzwi”*) i w ciągu ostatnich 15 sekund nie toczyła się bezpośrednia rozmowa z Alfredem, Alfred po wykonaniu akcji może odpowiedzieć wyłącznie krótkim, dyskretnym **dźwiękiem potwierdzającym (dżingiel / earcon `confirm_chime.wav`)** z lokalnego bufora RAM — bez zbędnego gadania (chyba że akcja się nie powiodła lub wymaga wyjaśnienia).
     * **Aktywna wymiana zdań z Alfredem (*Active Dialogue Turn*):** Gdy trwa wieloturowa rozmowa/wymiana z Alfredem (np. *„Alfred, przygaś tutaj... a jeszcze wyłącz telewizor”*), Alfred rezygnuje z samego dżingla i potwierdza naturalnym, krótkim zwrotem mówionym (np. *„Zrobione.”*, *„Już wyłączam.”*, *„Załatwione.”*).
   * **Kanał tekstowy (Signal + Smartwatch):** Szczegółowe raporty, porównania, linki, podsumowania wątków grupowych, szkice wiadomości oraz dyskretne podpowiedzi (*Silent Wingman*). Zero czytania linków, tabel ani długich list na głos.
 
 ### 1.2. Wymagania prywatności, izolacji i bezpieczeństwa (`STRICT_LOCAL` & `EYES_ONLY`)
-1. **Przetwarzanie lokalne i minimalizacja danych w chmurze (`STRICT_LOCAL`):**
-   * Surowy strumień audio z mikrofonów, pełne transkrypcje rozmów, strumienie wideo z kamer, wektory biometryczne twarzy/głosu (domowników i gości), surowa telemetria śledzenia $(x, y)$ oraz pełne archiwum wiadomości (Signal, WhatsApp, Facebook Messenger) **nigdy nie opuszczają infrastruktury lokalnej / VPN**.
-   * Lokalny model językowy (`Qwen` na GPU w serwerowni na Politechnice) działa jako brama sanityzująca: oczyszcza, anonimizuje i kompresuje kontekst przed wysłaniem zapytania do chmurowego API (Gemini).
-2. **Globalne tryby społeczne dla CAŁEGO mieszkania (`APARTMENT_SOCIAL_MODE`):**
-   * Tryb społeczny jest stanem **globalnym dla całego mieszkania (~94 m²)** wyznaczanym automatycznie ze zbioru aktywnych obiektów `TrackedPerson` w lokalu:
-     * **`SOLO_PRZEMEK`:** W całym mieszkaniu jedyną wykrytą osobą jest `resident:przemek`. Pełny dostęp do pamięci L1, L2, L3 oraz sejfu `PRZEMEK_EYES_ONLY` na wszystkich kanałach (głos + ekrany).
-     * **`SOLO_MARTA`:** W całym mieszkaniu jedyną wykrytą osobą jest `resident:marta`. Pełny dostęp do pamięci L1, L2, L3 oraz sejfu `MARTA_EYES_ONLY` na wszystkich kanałach.
-     * **`FAMILY`:** W mieszkaniu obecni są **oboje małżonkowie** lub jeden z rodziców z **dzieckiem** (brak osób z rolą `guest`). Dostęp do L1, L2 oraz wspólnej pamięci domu L3 (`HOUSEHOLD`). **Twarda blokada obu sejfów osobistych** na głośnikach w całym mieszkaniu oraz na ekranach pasywnych (`E1001`, `E1002`, `Ulanzi TC001`).
-     * **`GUESTS`:** W mieszkaniu przebywa **jakakolwiek osoba z rolą `guest`** (rozpoznany gość z rejestru lub osoba nieznana).
-       * **Dozwolone w trybie `GUESTS`:** Pełny dostęp do bieżącego strumienia rozmowy **L1**, kroczącego stanu bieżącej dyskusji **L2** oraz **bieżącej mapy aktywności osób w mieszkaniu** (kto, gdzie jest, co robi i kto mówi), powitania gości po imieniu, rola mediatora/fact-checkera na bazie bieżącej rozmowy i wiedzy ogólnej, dygresje dotyczące wszystkich obecnych oraz sterowanie oświetleniem/klimatem/kinem.
-       * **Zablokowane w trybie `GUESTS`:** Pamięć długoterminowa **L3**, archiwum wiadomości (Signal, WhatsApp, Messenger), sejfy osobiste (`EYES_ONLY`) oraz dane finansowe/prywatne na głośnikach i ekranach pasywnych.
-3. **Warunkowy widok osobisty na tablecie przy wejściu (*Face-Gated Tablet UI*):**
-   * Niezależnie od globalnego trybu w mieszkaniu (`FAMILY` lub `GUESTS`), **tablet Xiaomi Pad 7 przy drzwiach wejściowych** może wyświetlić wybrane, bezpieczne wizualnie informacje prywatne (np. prywatny kalendarz, spersonalizowany układ panelu sterowania i skrótów stanu domu) **wyłącznie w momencie, gdy przednia kamera tabletu aktywnie rozpoznaje twarz konkretnego dorosłego domownika (`Przemek` lub `Marta`) stojącego bezpośrednio przed ekranem**, a w kadrze za jego plecami nie stoi osoba trzecia (*shoulder-surfing protection*).
+1. **Co nigdy nie opuszcza infrastruktury lokalnej / VPN (`STRICT_LOCAL`):**
+   * surowy dźwięk z mikrofonów i obraz z kamer,
+   * **surowe transkrypcje rozmów** — bufor L1 i każdy dosłowny zapis wypowiedzi,
+   * **surowa treść wiadomości** (Signal, WhatsApp, Facebook Messenger),
+   * dane biometryczne i identyfikacyjne wszystkich osób: wektory twarzy, głosu, sylwetki i wyglądu,
+   * surowa telemetria śledzenia (pozycje $(x, y)$ z kamer i czujników mmWave),
+   * kody dostępu i hasła (alarm, Nuki, konta).
+2. **Co może trafić do chmury (Gemini, ElevenLabs, powiadomienia push):**
+   * informacje **zsyntetyzowane**: streszczenia, wyciągnięte fakty, stanowiska rozmówców, odpowiedzi;
+   * treść polecenia, które Przemek lub Marta skierowali bezpośrednio do Alfreda.
+   * Syntezę surowych danych wykonują lokalne modele na Newtonie, w tle (pkt 1.8); chmura dostaje wyłącznie wynik syntezy.
+   * **Kontrola na wyjściu:** każde zapytanie do chmury przechodzi przez deterministyczny filtr, który blokuje dosłowne fragmenty transkrypcji L1 i wiadomości (np. ciągi co najmniej 8 kolejnych słów zgodnych ze źródłem, z wyjątkiem bieżącego polecenia) oraz kody dostępu. Każde wywołanie trafia do dziennika wysyłek (czas, model, cel, rozmiar).
+3. **Kanały publiczne i prywatne:**
+   * Ograniczenia trybów mieszkania (pkt 4) dotyczą wyłącznie **kanałów publicznych**: głosu w mieszkaniu, wyświetlaczy E-ink `E1001` i `E1002`, matrycy `Ulanzi TC001` oraz tabletu, przed którym nie rozpoznano domownika.
+   * **Kanały prywatne** — zegarek (*Silent Wingman*), Signal 1:1 / *Note to Self* i tablet z rozpoznaną twarzą domownika (pkt 5) — zawsze mogą przekazać odbiorcy dane `HOUSEHOLD` i jego własny sejf, niezależnie od trybu mieszkania.
+4. **Tryby mieszkania dla kanałów publicznych (`APARTMENT_SOCIAL_MODE`):**
+   * Tryb jest wspólny dla całego mieszkania i wynika ze śledzenia osób (pkt 1.6). Wyznacza go **najmniej zaufana kategoria wśród obecnych**: Obcy < Goście < Rodzina < Domownicy. Osoba stojąca w otwartych drzwiach wejściowych liczy się jako obecna.
+   * Osoba nierozpoznana to **Obcy**. Gdy tożsamość jest niepewna (np. po minięciu się dwóch osób), przyjmowana jest najmniej zaufana z możliwych kategorii — do czasu ponownej identyfikacji.
+   * **Szybko zaostrzaj, powoli luzuj:** przejście do trybu bardziej restrykcyjnego następuje natychmiast (≤ 1 s), do mniej restrykcyjnego dopiero po ok. 2 min spójnych danych.
+
+   | Tryb | Kiedy | Co wolno na kanałach publicznych |
+   | :--- | :--- | :--- |
+   | `AWAY` | nikogo nie ma w mieszkaniu | cisza; tylko alarmy |
+   | `SOLO_PRZEMEK` / `SOLO_MARTA` | w mieszkaniu jest wyłącznie ta osoba | L1, L2, L3 i sejf tej osoby (`PRZEMEK_EYES_ONLY` / `MARTA_EYES_ONLY`) |
+   | `FAMILY` | wyłącznie domownicy (oboje dorośli albo jedno z nich z Romkiem) | L1, L2 i wspólna pamięć domu L3 (`HOUSEHOLD`); **twarda blokada obu sejfów** |
+   | `RELATIVES` | domownicy i rodzina, bez gości i obcych | L1, L2, a z L3 tylko informacje oznaczone jako dostępne dla rodziny; sejfy zablokowane |
+   | `GUESTS` | co najmniej jeden gość, brak obcych | bieżąca rozmowa (L1, L2), mapa obecności i aktywności, powitania gości po imieniu, mediator na bazie bieżącej rozmowy i wiedzy ogólnej, dygresje dotyczące wszystkich obecnych, sterowanie oświetleniem/klimatem/kinem. **Zablokowane:** L3, archiwum wiadomości, sejfy, dane finansowe i prywatne |
+   | `STRANGERS` | co najmniej jedna osoba obca (np. kurier w drzwiach, fachowiec) | tylko komunikaty neutralne i potwierdzenia poleceń (dżingiel); bez imion, spraw domowych i treści rozmów |
+   | `CARETAKER` | Romek z członkiem rodziny lub gościem, bez dorosłych domowników | jak `RELATIVES` albo `GUESTS` (zależnie od kategorii opiekuna) oraz informacje potrzebne do opieki nad Romkiem, oznaczone przez rodziców |
+   | `INTRUSION` | osoba obca lub nierozpoznana, gdy w mieszkaniu nie ma nikogo znanego (domownika, rodziny ani gościa) albo gdy alarm jest uzbrojony | cisza w mieszkaniu; natychmiastowy alert do Przemka i Marty kanałem prywatnym |
+
+   * **Nakładki na tryb:**
+     * `CHILDREN_PRESENT` — gdy obecne jest jakiekolwiek dziecko (w tym Romek): na kanałach publicznych bez treści nieodpowiednich dla dzieci i bez tematów ukrywanych przed dziećmi (np. prezenty od Mikołaja).
+     * `REMOTE_AUDIENCE` — trwa wideorozmowa lub rozmowa telefoniczna (pkt 1.10): kanały publiczne jak w `GUESTS`, a w pomieszczeniu rozmowy Alfred milczy (przy biurku także w sypialni za szklaną ścianką).
+5. **Warunkowy widok osobisty na tablecie przy wejściu (*Face-Gated Tablet UI*):**
+   * Niezależnie od trybu mieszkania, **tablet Xiaomi Pad 7 przy drzwiach wejściowych** może wyświetlić wybrane, bezpieczne wizualnie informacje prywatne (np. prywatny kalendarz, spersonalizowany układ panelu sterowania i skrótów stanu domu) **wyłącznie w momencie, gdy przednia kamera tabletu aktywnie rozpoznaje twarz konkretnego dorosłego domownika (`Przemek` lub `Marta`) stojącego bezpośrednio przed ekranem**, a w kadrze za jego plecami nie stoi osoba trzecia (*shoulder-surfing protection*).
    * Gdy domownik odchodzi od tabletu (brak twarzy w kadrze > 3 s) lub obok pojawia się inna osoba, ekran natychmiast wraca do neutralnego widoku wspólnego.
-4. **Sejfy osobiste (`PRZEMEK_EYES_ONLY` / `MARTA_EYES_ONLY`) i auto-klasyfikacja:**
-   * Alfred **nie może ujawnić głosowo przy małżonku** tematów poufnych drugiego małżonka (np. zakupu prezentu, niespodzianki, prywatnych spraw finansowych/zawodowych).
-   * Lokalny `Qwen` automatycznie klasyfikuje każdą nową informację jako `HOUSEHOLD` lub `PRIVATE:<user_id>` (zasada *Fail-Safe Private*: przy pewności `< 80%` domyślnie utajnia).
+6. **Sejfy osobiste (`PRZEMEK_EYES_ONLY` / `MARTA_EYES_ONLY`) i auto-klasyfikacja:**
+   * Alfred **nie może ujawnić na kanale publicznym** tematów poufnych jednego z małżonków (np. zakupu prezentu, niespodzianki, prywatnych spraw finansowych/zawodowych), gdy obecny jest ktokolwiek poza właścicielem sejfu. Na kanałach prywatnych właściciel ma dostęp do swojego sejfu zawsze.
+   * Lokalny model językowy (w tle, pkt 1.8) automatycznie klasyfikuje każdą nową informację jako `HOUSEHOLD` lub `PRIVATE:<user_id>` (zasada *Fail-Safe Private*: przy pewności `< 80%` domyślnie utajnia). Dodatkowo oznacza informacje dostępne dla rodziny (`RELATIVES`) i ukrywane przed dziećmi (`HIDE_FROM_CHILDREN`).
 
 ### 1.3. Dyskretny Sufler na Nadgarstku (*Silent Wingman* — Przemek & Marta)
 * **Cel funkcji:** Ciche, wibracyjne podpowiedzi wysyłane w czasie rzeczywistym bezpośrednio na zegarek **Przemka (Apple Watch)** i/lub **Marty (Garmin Venu 3S przez iPhone)** w trakcie toczącej się w mieszkaniu rozmowy, bez przerywania dyskusji i bez ujawniania informacji na głos.
+* **Kanał prywatny:** zegarek jest kanałem prywatnym (pkt 1.2), więc Wingman może korzystać z L3, archiwum wiadomości i sejfu odbiorcy w każdym trybie mieszkania. Obowiązują warunek obecności i limity opisane niżej.
 * **Symetryczna obsługa obojga domowników:**
   * Każdy dorosły domownik posiada własną kolejkę i filtr *Wingmana* (`wingman:przemek`, `wingman:marta`).
   * W zależności od kontekstu dyskusji Alfred może wysłać podpowiedź:
     * **Wyłącznie do Przemka** (np. fakt z jego sejfu `PRZEMEK_EYES_ONLY`, prywatna wiadomość z jego Signala, konflikt w jego kalendarzu służbowym),
     * **Wyłącznie do Marty** (np. fakt z jej sejfu `MARTA_EYES_ONLY`, konflikt w jej grafiku, informacja skierowana tylko do niej),
-    * **Do obojga jednocześnie** (np. w trybie `GUESTS`, gdy goście proponują termin wyjazdu, a Alfred dyskretnie podpowiada zarówno Przemkowi, jak i Marcie na ich zegarki: *„Uwaga: w ten weekend macie wesele kuzyna i szczepienie dziecka”* — bez krępowania gości na głos!).
-* **Wyzwalacze *Silent Wingman* (analizowane w tle przez lokalnego Qwena co 15–30 s):**
-  1. **Mostkowanie informacji z zablokowanego L3 w trybie `GUESTS`:** Gdy goście pytają o coś, co znajduje się w pamięci domu lub na grupach WhatsApp/Messenger/Signal (np. daty, ustalenia, adresy), a głosowo L3 jest zablokowane, Alfred po cichu podrzuca odpowiedź na zegarek Przemka/Marty, aby mogli sami odpowiedzieć.
+    * **Do obojga jednocześnie** (np. w trybie `GUESTS`, gdy goście proponują termin wyjazdu, a Alfred dyskretnie podpowiada zarówno Przemkowi, jak i Marcie na ich zegarki: *„Uwaga: w ten weekend macie wesele kuzyna i szczepienie Romka”* — bez krępowania gości na głos!).
+* **Wyzwalacze *Silent Wingman* (analizowane w tle, pkt 1.8 — lokalnie na Newtonie; do zredagowania podpowiedzi opcjonalnie Gemini na danych zsyntetyzowanych):**
+  1. **Mostkowanie informacji niedostępnych na kanałach publicznych:** Gdy goście pytają o coś, co znajduje się w pamięci domu lub na grupach WhatsApp/Messenger/Signal (np. daty, ustalenia, adresy), a w bieżącym trybie nie wolno tego powiedzieć na głos, Alfred po cichu podrzuca odpowiedź na zegarek Przemka/Marty, aby mogli sami odpowiedzieć.
   2. **Wykrycie konfliktu w kalendarzu lub zadaniach:** Gdy podczas rozmowy pada propozycja terminu kolidującego z istniejącym wpisem w kalendarzu Przemka lub Marty.
   3. **Cichy Fact-Check w trakcie sporu:** Gdy w dyskusji pada błędna data, kwota lub fakt historyczny z archiwum wiadomości/dokumentów, a nikt jeszcze nie wywołał Alfreda na głos.
   4. **Pilna wiadomość przychodząca (Signal / WhatsApp / Messenger):** Gdy w trakcie spotkania z goścmi przyjdzie ważna wiadomość (np. z przedszkola lub od kuriera), Alfred wysyła 1-zdaniowe streszczenie na zegarek właściwego domownika.
@@ -97,9 +122,106 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 * **Signal (*Linked Device* — dwukierunkowy z ograniczeniami):**
   * Pełny odbiór i lokalna archiwizacja w `PostgreSQL` (czaty 1-na-1 i grupowe).
   * Autonomiczna wysyłka wyłącznie do `Note to Self`; wysyłka do małżonka wyłącznie po potwierdzeniu głosowym; wszystkie pozostałe czaty ściśle *Read-Only* (generowanie szkiców).
+  * Rozmowy 1:1 i `Note to Self` są kanałami prywatnymi w rozumieniu pkt 1.2.
 * **WhatsApp oraz Facebook Messenger (ściśle *Read-Only* — lokalna archiwizacja i podsumowania):**
   * Dostęp **wyłącznie do odczytu** wątków (grupy przedszkolne, szkolne, sąsiedzkie, rodzinne, ekipy).
   * **ZAKAZ wysyłania wiadomości** na WhatsApp oraz Facebook Messenger (brak uprawnień zapisu w konektorach).
+
+### 1.6. Kategorie osób, śledzenie i identyfikacja
+1. **Kategorie osób:**
+
+   | Kategoria | Kto | Może wywołać Alfreda | Profil biometryczny | Tryb mieszkania (pkt 1.2) |
+   | :--- | :--- | :--- | :--- | :--- |
+   | **Domownicy** | Przemek, Marta (dorośli), Romek (dziecko) | tylko Przemek i Marta | stały; profil głosu Romka odnawiany co ok. 3 miesiące | `SOLO_*`, `FAMILY` |
+   | **Rodzina** | np. dziadkowie, rodzeństwo | nie | stały, w rejestrze osób | `RELATIVES` |
+   | **Goście** | znajomi (np. Tomek, Kasia) | nie | zarejestrowani: stały; pozostali: tylko na czas wizyty | `GUESTS` |
+   | **Obcy** | kurier, fachowiec, każda osoba nierozpoznana | nie | tylko na czas wizyty, usuwany po 24 h | `STRANGERS`, `INTRUSION` |
+
+   * **Dzieci** to cecha (`is_child`), a nie osobna kategoria: dzieckiem jest Romek (domownik), ale także dziecko rodziny lub gości. Obecność dowolnego dziecka włącza nakładkę `CHILDREN_PRESENT`.
+   * Nowa osoba jest **Obcym**, dopóki jej twarz lub głos nie zostaną dopasowane do rejestru albo Przemek lub Marta nie przypiszą jej kategorii (np. *„Alfred, to babcia Ela”* → Rodzina, *„to Tomek, nasz znajomy”* → Gość). Kategorie nadają i zmieniają wyłącznie Przemek i Marta.
+2. **Śledzenie każdej osoby na bieżąco:**
+   * **Ślad pozycji:** czujniki mmWave w każdym pomieszczeniu prowadzą ciągły ślad $(x, y)$ każdej osoby. W strefie otwartej ślady z mmWave są łączone ze śladami z kamery Reolink. Drzwi wewnętrzne są zwykle uchylone, więc przejścia między pomieszczeniami wykrywają strefy przy drzwiach w czujnikach mmWave; kontaktrony (drzwi wejściowe, łazienkowe i balkonowe) i czujki ruchu PIR systemu alarmowego są sygnałami pomocniczymi. Przy przejściu ślad przechodzi do następnego pomieszczenia razem z tożsamością.
+   * **Tożsamość przypisana do śladu (*sticky identity*):** kamery — Dahua na korytarzu kamienicy przed drzwiami wejściowymi, tablet przy drzwiach od wewnątrz i Reolink w salonie — rozpoznają osobę i przypisują tożsamość do jej śladu. Tożsamość zostaje przy śladzie także w pomieszczeniach bez kamer.
+   * **Kamera na korytarzu kamienicy (Dahua):** obejmuje część wspólną budynku, dlatego rozpoznawanie twarzy działa tylko dla osób przy naszych drzwiach (dzwonek domofonu, otwarcie drzwi, wejście lub wyjście z mieszkania). Osoby, które tylko przechodzą korytarzem (np. sąsiedzi), nie są rozpoznawane ani zapisywane.
+   * **Cechy identyfikujące:** twarz, głos (`ECAPA-TDNN`, gdy osoba mówi), sylwetka i sposób poruszania się (wzrost i proporcje z `YOLO-Pose`) oraz wygląd i ubiór (wektor wyglądu ważny w obrębie dnia lub wizyty). Te same mechanizmy dotyczą rodziny, gości i obcych.
+   * **Ponowna identyfikacja:** okresowo (np. co ok. 30 s dla każdego śladu widocznego dla kamery) oraz po zdarzeniach grożących zamianą śladów: minięciu się osób blisko siebie (poniżej ok. 0,5–0,8 m), zasłonięciu, wejściu do pomieszczenia lub wyjściu z pola widzenia kamery. Jeśli po takim zdarzeniu tożsamość jest niepewna, ślad dostaje status „niepewna” (pkt 1.2) do czasu potwierdzenia twarzą lub głosem.
+   * **Łazienka:** śledzenie tylko na poziomie strefy (obecność, bez zapisu pozycji).
+   * **Ograniczenie czujników:** jeden czujnik mmWave śledzi zwykle 3–5 osób. Przy większej grupie w strefie otwartej podstawą śledzenia jest kamera, a mmWave ją uzupełnia.
+   * Ślady, wektory biometryczne i wektory wyglądu to dane `STRICT_LOCAL` (pkt 1.2).
+
+### 1.7. Modele Gemini, poziomy rozumowania i limity
+* Alfred korzysta z kilku modeli Gemini (**Argon, Neon, Carbon**) i poziomów rozumowania (**low / medium / high / max**), dobierając kombinację do zadania tak, by nie zużywać tokenów bez potrzeby. Przypisanie zadań do modeli jest konfiguracją, a nie kodem.
+  > Do potwierdzenia w konsoli projektu: według dokumentacji z grudnia 2026 Argon jest wycofywany i przekierowywany na Carbon (w cenie Carbona), najlżejszym modelem rodziny jest Hydrogen, a poziom „max” nazywa się w API `xhigh` i jest dostępny tylko w Neonie i Hydrogenie. „Szybki model” w tabeli poniżej to Argon albo — jeśli to się potwierdzi — Hydrogen.
+* **Zasady doboru:**
+  * domyślnie najtańsza kombinacja, która wystarcza do zadania;
+  * wyższy poziom rozumowania tylko wtedy, gdy domownik o to prosi (*„Alfred, przemyśl to dokładnie”*), lokalny klasyfikator oceni pytanie jako złożone albo poprzednia próba się nie powiodła;
+  * w ścieżce krytycznej (pkt 1.8) poziom musi mieścić się w celach opóźnień z pkt 1.9; dłuższe rozumowanie tylko z zapowiedzią głosową (*„Muszę to przemyśleć, wynik wyślę na Signal”*);
+  * `max` wyłącznie w tle albo na wyraźne polecenie.
+* **Przypisanie startowe (do strojenia):**
+
+  | Zadanie | Ścieżka | Domyślnie | Zastępczo (po wyczerpaniu limitu) |
+  | :--- | :--- | :--- | :--- |
+  | krótkie pytanie, potwierdzenie, odpowiedź w trwającym dialogu | krytyczna | szybki model / low | Neon / low |
+  | polecenie z kilkoma narzędziami (kalendarz, HA, wiadomości) | krytyczna | Neon / medium | Carbon / low |
+  | mediator, fact-check, rozumowanie wieloetapowe | krytyczna | Carbon / medium | Neon / high |
+  | analiza na prośbę (*„przemyśl dokładnie”*) | krytyczna, wynik na Signal | Carbon / high | Neon / max |
+  | redakcja podpowiedzi Wingmana, podsumowań i briefingu (z danych zsyntetyzowanych) | tło | Neon / low | szybki model / low albo tylko model lokalny |
+  | porządkowanie pamięci, raporty okresowe | tło, wsadowo | Carbon / high | Neon / high albo odłożenie do odnowienia limitu |
+
+* **Limity i przełączanie na model zastępczy:**
+  * Limity Gemini są liczone osobno dla każdego modelu (zapytania na minutę, tokeny na minutę, zapytania na dzień); dzienne odnawiają się o północy czasu pacyficznego (ok. 9:00 w Polsce).
+  * Po błędzie wyczerpania limitu (HTTP 429) lub przeciążenia (503) ścieżka krytyczna od razu przechodzi na model zastępczy, bez długiego ponawiania. Zadania w tle ponawiają z odczekaniem albo czekają na odnowienie limitu.
+  * Model z wyczerpanym limitem dziennym jest wyłączany z użycia do czasu odnowienia.
+  * Alfred sam liczy zużycie i przełącza model zawczasu, zanim dostanie błąd.
+  * **Rezerwa dla ścieżki krytycznej:** zadania w tle mogą zużyć najwyżej ustaloną część limitu każdego modelu (np. 50%).
+* **Oszczędzanie tokenów:** pamięć podręczna stałej części promptu (persona, zasady, definicje narzędzi), tryb wsadowy (*Batch API*) dla zadań w tle, krótkie konteksty zsyntetyzowane lokalnie; dzienny i miesięczny budżet z ostrzeżeniem przy 80% i automatycznym obniżaniem poziomów po jego przekroczeniu.
+
+### 1.8. Ścieżka krytyczna i przetwarzanie w tle
+* **Ścieżka krytyczna** — uruchamiana wyłącznie po wywołaniu Alfreda przez Przemka lub Martę; tylko tu ktoś czeka na wynik:
+  1. potwierdzenie słowa wybudzającego i tożsamości mówcy,
+  2. zamiana polecenia na tekst z najwyższym priorytetem na GPU (`PRIORITY_WAKE`),
+  3. krótka lokalna klasyfikacja polecenia: proste polecenie domowe → wykonanie lokalne i dżingiel, reszta → Gemini,
+  4. złożenie kontekstu z danych przygotowanych wcześniej w tle (bez uruchamiania dużych modeli lokalnych),
+  5. wywołanie Gemini (pkt 1.7) i strumieniowa synteza mowy.
+* **Przetwarzanie w tle** — wszystko inne; nikt nie czeka na wynik:
+  * ciągła percepcja: śledzenie osób, ponowna identyfikacja, rejestr obecności i tryb mieszkania (na CPU Newtona, w czasie rzeczywistym, niezależnie od ścieżki krytycznej);
+  * transkrypcja rozmów do L1 (na GPU, z niższym priorytetem niż polecenia; bez wideorozmów i rozmów telefonicznych — pkt 1.10);
+  * synteza L2, analiza wyzwalaczy Wingmana, przenoszenie faktów do L3, podsumowania wiadomości i briefingi — lokalny model językowy na CPU Newtona, a do redakcji opcjonalnie Gemini na danych zsyntetyzowanych (tańsze modele, tryb wsadowy);
+  * **przygotowanie kontekstu dla ścieżki krytycznej:** tło na bieżąco utrzymuje zsyntetyzowany „kontekst gotowy do użycia” (kto jest obecny i w jakiej kategorii, co robi, stan bieżącej rozmowy z L2, najbliższe wydarzenia), odświeżany przy każdej zmianie i co ok. 30–60 s.
+* **Priorytety:** ścieżka krytyczna > percepcja > tło. Zadania w tle są dzielone na krótkie kroki i ustępują ścieżce krytycznej zarówno GPU, jak i limitów Gemini.
+* **Podział zasobów Newtona:** GPU — zamiana mowy na tekst i krótkie klasyfikacje w ścieżce krytycznej; jedno gniazdo CPU — percepcja i śledzenie; drugie, dziś wolne gniazdo CPU — lokalny model językowy do zadań w tle (szczegóły — sekcja 3).
+
+### 1.9. Wymagania niefunkcjonalne
+
+| Obszar | Wymaganie |
+| :--- | :--- |
+| Opóźnienia (od końca wypowiedzi; mediana / 95. percentyl) | sygnał wizualny „słucham” ≤ 0,3 s od słowa wybudzającego; dżingiel po lokalnym poleceniu ≤ 1,0 / 1,8 s; wtrącenie (*„Już sprawdzam…”*), jeśli po 1,2 s nic nie gra; pierwsze słowo odpowiedzi z Gemini (szybki model, poziom low) ≤ 2,0 / 3,5 s; TTFS < 0,6 s (pkt 1.1); podpowiedź Wingmana ≤ 20 s |
+| Prywatność | zero wycieków surowej transkrypcji i treści wiadomości (filtr na wyjściu, pkt 1.2); żaden fragment wideorozmowy ani rozmowy telefonicznej w L1, L2 i L3 (pkt 1.10); zero ujawnień niezgodnych z trybem w scenariuszach testowych; zaostrzenie trybu ≤ 1 s, złagodzenie po ok. 2 min |
+| Śledzenie i identyfikacja | śledzone wszystkie osoby w mieszkaniu; zamiana tożsamości po minięciu się wykryta i poprawiona w ≤ 10 s (twarz lub głos); słowo wybudzające: ≤ 1 fałszywe wybudzenie na dobę na urządzenie przy włączonym TV i ≤ 5% nierozpoznanych wywołań domowników; weryfikacja mówcy: ≤ 1% osób spoza domowników przyjętych jako domownik |
+| Pojemność | co najmniej 12 osób jednocześnie (impreza), 2 równoległe rozmowy z Alfredem (Przemek i Marta), 4 strumienie audio |
+| Przechowywanie danych | L1: tylko RAM, 5 min; L2: do końca rozmowy + 24 h; L3: do usunięcia przez właściciela; wektory wyglądu (ubiór): w obrębie dnia lub wizyty; profile obcych: 24 h; zarejestrowani goście: 12 miesięcy od ostatniej wizyty; archiwum wiadomości: np. 24 miesiące; dziennik wysyłek do chmury: 90 dni; logi aplikacji bez treści rozmów i danych osobowych |
+| Bezpieczeństwo infrastruktury | szyfrowanie dysków Newtona (serwerownia nie jest wyłącznie nasza); hasła i klucze poza repozytorium; szyfrowane połączenia między usługami |
+| Koszty | miesięczny budżet na Gemini i ElevenLabs; ostrzeżenie przy 80%; po przekroczeniu niższe poziomy rozumowania i tańsze modele (pkt 1.7) |
+| Testowalność | symulator śledzonych osób i nagrane wypowiedzi; scenariusze prywatności uruchamiane automatycznie przy każdej zmianie zasad (`brain/`, `safety_policy.py`) |
+
+### 1.10. Wideorozmowy i rozmowy telefoniczne
+Przemek często prowadzi wideorozmowy przy biurku. Ich treść nie może trafić do transkrypcji, pamięci ani kontekstu Alfreda.
+1. **Wykrywanie rozmowy** (wystarczy jeden sygnał). Na komputerze służbowym nie można instalować żadnego oprogramowania, więc Alfred nie dowie się wprost, że mikrofon lub kamera są włączone. Sygnały:
+   * **zasada osoby samotnej** (podstawowy mechanizm): domownik, który jest sam w pomieszczeniu i mówi dłużej, nie zwracając się do Alfreda, jest traktowany jak uczestnik rozmowy zdalnej. Biuro i sypialnia liczą się tu jako osobne pomieszczenia. Dotyczy to także rozmów telefonicznych w dowolnym pomieszczeniu;
+   * przy biurku słychać głos, który nie należy do żadnej śledzonej osoby (druga strona rozmowy z głośników komputera);
+   * w kalendarzu trwa spotkanie z linkiem do wideokonferencji (o ile Alfred ma dostęp do tego kalendarza);
+   * domownik włącza tryb ręcznie: przyciskiem na biurku, skrótem na zegarku lub telefonie albo poleceniem *„Alfred, mam rozmowę”* wypowiedzianym przed dołączeniem do rozmowy.
+2. **W trakcie rozmowy:**
+   * węzeł audio w biurze (Wyse) nie wysyła dźwięku do Newtona — lokalnie działa tylko wykrywanie słowa „Alfred”, więc nic z rozmowy nie trafia do L1, L2 ani L3;
+   * drzwi są zwykle uchylone, więc wypowiedzi rozmawiającej osoby wychwycone przez inne mikrofony są odrzucane na podstawie głosu i pozycji śledzonej osoby;
+   * głos drugiej strony z głośników komputera nie należy do żadnej śledzonej osoby, więc również jest odrzucany;
+   * Alfred nie mówi w biurze ani w sypialni za szklaną ścianką; na wywołanie odpowiada na zegarek lub Signal, a polecenia domowe potwierdza bez dźwięku (np. krótkim mignięciem światła);
+   * `E1002` przy biurku pokazuje treść neutralną, bo może być widoczny w kadrze kamery;
+   * `Ulanzi TC001` w salonie pokazuje „Przemek: rozmowa”, żeby pozostali domownicy wiedzieli, że trzeba być ciszej;
+   * pilne sprawy (domofon, wiadomość z przedszkola) trafiają tylko na zegarek;
+   * opcjonalnie: scena oświetlenia do kamery z kinkietów Hue.
+3. **Koniec rozmowy:** tryb wyłącza się ok. 1 minuty po zgaśnięciu wszystkich sygnałów (koniec mówienia, cisza po drugiej stronie, koniec spotkania w kalendarzu, ręczne wyłączenie).
+4. Te same zasady obowiązują Martę (np. rozmowy telefoniczne w dowolnym pomieszczeniu).
 
 ---
 
@@ -116,27 +238,48 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
   * Drugi serwer fizyczny w serwerowni na Politechnice (12 GB RAM) — dedykowany jako izolowany host dla mostków komunikacyjnych i kolektorów danych w trybie *Read-Only* (`signal-cli-rest-api`, kontenery bridge dla **WhatsApp** i **Facebook Messenger**, harmonogramy porannych briefingów i zadania wsadowe).
 
 ### 2.2. Mieszkanie (~94 m², Wrocław, ul. Boczna) — Rozkład stref i węzły sprzętowe
-1. **Strefa otwarta (Open Space: Salon 52 m² + Aneks kuchenny + Przedpokój):**
-   * **Wejście:** Drzwi wejściowe z zamkiem **Nuki** (odcisk palca / klawiatura), drzwi balkonowe (kontaktrony Aqara) oraz **słuchawka domofonu Aco INS-UP 720** przy wejściu.
+
+**Rzut mieszkania** (źródło: zwymiarowany plan w PDF — str. 1: wymiary i przeznaczenie pomieszczeń, str. 2: układ mebli i pozycja kamery; stan na 2026-12-15). Określenia „góra / dół / lewo / prawo” odnoszą się do rzutu (góra = ściana z drzwiami wejściowymi), a nie do stron świata.
+
+| Pomieszczenie | Pow. | Wejście | Okna | Umeblowanie / strefy aktywności |
+| :--- | :--- | :--- | :--- | :--- |
+| **Salon** (open space z aneksem kuchennym i przedpokojem) | 46,5 m² | drzwi wejściowe w górnej ścianie, między szafą przy wejściu a łazienką | dwa okna w dolnej ścianie; drzwi balkonowe obok jadalni | przedpokój: szafa 135×66 tuż przy drzwiach wejściowych; strefa RTV: szafka RTV przy ścianie wspólnej z biurem, narożnik (240 + 170) zwrócony do RTV; jadalnia: stół 200×105 z 6 krzesłami; aneks: lodówka przy ścianie łazienki, zabudowa kuchenna wzdłuż prawej ściany aż do drzwi balkonowych (zlew w części bliżej lodówki, płyta indukcyjna w części bliżej balkonu) |
+| **Pokój dziecka** | 14,4 m² | drzwi z korytarza obok schowka | okno w lewej ścianie | łóżko 140×70, szafa 150×65, biureczko z szufladami 310×45 pod oknem |
+| **Sypialnia + Biuro** — jedno pomieszczenie podzielone szklaną ścianką loftową z podwójnymi drzwiami przesuwnymi | 20 m² | biuro: drzwi w skośnej ścianie od korytarza; sypialnia: **wyłącznie przez biuro** | okno tylko w części sypialnianej; biuro bez okna | sypialnia (270 cm od ściany z oknem do ścianki): łóżko 180×200, komoda 85×50; biuro: biurko 245×70 na dwa stanowiska przy ścianie zewnętrznej, regały 120×30 i 70×50, szafa 150×60 |
+| **Łazienka** | 6,9 m² | drzwi z przedpokoju | na rzucie bez okna | — |
+| **Schowek** (szafa sterownicza, pkt 2) | 3,1 m² | drzwi z korytarza | — | — |
+| **Balkon** | 2,9 m² | drzwi balkonowe z salonu | — | — |
+
+**Ściany działowe:** między pokojem dziecka a sypialnią/biurem — cegła dziurawka na sztorc; między łazienką a salonem — zabudowa z płyt g-k; między sypialnią a biurem — szklana ścianka loftowa z podwójnymi drzwiami przesuwnymi.
+
+**Czujniki i drzwi w całym mieszkaniu:**
+* czujniki temperatury i wilgotności **Aqara** w każdym pomieszczeniu (w podzielonym pokoju osobno w biurze i w sypialni);
+* czujki ruchu **PIR** systemu alarmowego (PLC) pod sufitem w każdym pokoju — w salonie obok kamery Reolink, w pozostałych pokojach przy drzwiach; w podzielonym pokoju czujka jest tylko w biurze, a sypialnia za szklaną ścianką nie ma własnej (szczegóły w pkt 4);
+* kontaktrony na drzwiach wejściowych, łazienkowych i balkonowych;
+* drzwi wewnętrzne są zwykle lekko uchylone; drzwi do pokoju Romka są zamknięte, gdy Romek śpi.
+
+1. **Strefa otwarta (Open Space: Salon 46,5 m² łącznie z aneksem kuchennym i przedpokojem):**
+   * **Wejście:** Drzwi wejściowe z zamkiem **Nuki** (odcisk palca / klawiatura) i kontaktronem, drzwi balkonowe (kontaktrony Aqara) oraz **słuchawka domofonu Aco INS-UP 720** przy wejściu. Przed drzwiami, **poza mieszkaniem**, na suficie korytarza kamienicy wisi kamera **Dahua**: patrzy na drzwi wejściowe pod kątem ok. 30° od ich osi i widzi osoby przychodzące oraz wychodzące (wychodzące od przodu); służy do detekcji i rozpoznawania twarzy domowników i gości przy wejściu.
    * **Kino domowe i multimedia (szafka RTV w salonie):** Amplituner **Denon AVR-X2800H**, kolumny **Polk Audio**, telewizor, **projektor na windzie sufitowej**, **ekran projekcyjny** (sterowane z szafy w schowku), dekoder **Octagon SF8008**, konsola **PS5**.
-   * **Klimat i sensory:** Klimatyzator **AUX**, czujniki temperatury/wilgotności **Aqara** (w każdym pomieszczeniu), kamera szerokokątna **Reolink Duo 2V** (mapowanie 2D $(x, y)$, śledzenie trajektorii i rozpoznawanie aktywności/pozy `YOLO-Pose` wszystkich osób), kamera wejściowa **Dahua** (detekcja i rozpoznawanie twarzy domowników/gości przy wejściu).
+   * **Klimat i sensory:** Klimatyzator **AUX** (jednostka wewnętrzna pod sufitem, na środku ściany pod kamerą Reolink, nad narożnikiem stołu jadalnego), czujniki temperatury/wilgotności **Aqara** (w każdym pomieszczeniu), kamera szerokokątna **Reolink Duo 2V** (180°; mapowanie 2D $(x, y)$, śledzenie trajektorii i rozpoznawanie aktywności/pozy `YOLO-Pose` wszystkich osób), czujka ruchu PIR systemu alarmowego (pod sufitem, obok kamery Reolink).
+   * **Montaż i pole widzenia Reolinka:** narożnik ściany przy stole jadalnym, obok drzwi balkonowych, pod sufitem na wysokości 280 cm; kamera patrzy po przekątnej salonu na wprost na szafę przy drzwiach wejściowych. Według rzutu (do sprawdzenia na obrazie z kamery) w kadrze są: przedpokój z drzwiami wejściowymi, dojścia do łazienki, schowka, pokoju dziecka i biura, strefa RTV z narożnikiem (siedzący widoczni z boku lub od tyłu), lewa strona i szczyt stołu jadalnego (twarze od przodu lub z ukosa) oraz cała zabudowa kuchenna z lodówką, zlewem i płytą indukcyjną (płytę widać — potwierdzone). Poza kadrem lub na jego krawędzi: wnętrza pokoi, łazienki i schowka, drzwi balkonowe i balkon oraz prawa strona stołu tuż przy kamerze.
    * **Głos i wyświetlacze w Open Space:**
      * Głośnik/mikrofon **Amazon Alexa** na szafce RTV.
      * Matryca LED **Ulanzi TC001** na szafce RTV.
      * Wyświetlacz **E-ink `E1001`** na półce przy drzwiach wejściowych.
-     * *(Planowane)* Tablet ścienny **Xiaomi Pad 7** (Kiosk Mode / *Fully Kiosk Browser* + *HA Assist Satellite*) przy drzwiach wejściowych obok domofonu **Aco INS-UP 720**: **węzeł audio (4 mikrofony + 4 głośniki + lokalny bufor RAM fillerów i dżingli potwierdzających + Edge VAD/AEC + `openWakeWord`)**, ekran sterowania domem oraz **przednia kamera IP z lokalnym rozpoznawaniem twarzy** (identyfikująca każdego domownika i gościa oraz odblokowująca prywatny układ/kalendarz dla patrzącego domownika).
-     * *(Planowane)* Czujniki obecności mmWave (np. Aqara FP2) — architektura gotowa na wpięcie wieloobiektowych współrzędnych $(x, y)$.
+     * *(Planowane)* Tablet ścienny **Xiaomi Pad 7** (Kiosk Mode / *Fully Kiosk Browser* + *HA Assist Satellite*) przy drzwiach wejściowych obok domofonu **Aco INS-UP 720** (po lewej stronie drzwi, patrząc od wewnątrz — między drzwiami a szafą): **węzeł audio (4 mikrofony + 4 głośniki + lokalny bufor RAM fillerów i dżingli potwierdzających + Edge VAD/AEC + `openWakeWord`)**, ekran sterowania domem oraz **przednia kamera IP z lokalnym rozpoznawaniem twarzy** (identyfikująca każdego domownika i gościa oraz odblokowująca prywatny układ/kalendarz dla patrzącego domownika).
+     * *(Planowane)* Czujniki mmWave w każdym pomieszczeniu, śledzące jednocześnie wiele osób ze współrzędnymi $(x, y)$ i działające lokalnie, bez chmury (pkt 1.6). Aqara FP2 lokalnie podaje tylko zajętość stref, bez współrzędnych, więc do śledzenia pozycji się nie nadaje. Liczba i rozmieszczenie — do zatwierdzenia (propozycja: 7 czujników).
 2. **Schowek (Szafa sterownicza i teletechniczna mieszkania):**
    * **Sterowanie budynkowe:** Ekspander/kontroler **Kincony T16M** (główna logika oświetlenia), sterownik **PLC** (system alarmowy — komunikacja **Modbus RTU / Modbus TCP**, moduły przekaźnikowe do obwodów, moduły wejść binarnych z włączników ściennych, możliwość współsterowania oświetleniem i failover), sterowanie **windą projektora i ekranem**.
    * **Obliczenia lokalne i sieć:** Serwer **QNAP TS-453D** (hostuje **Home Assistant** z serwerem **MCP** oraz **Jellyfin**), mikrokomputer **Gigabyte Brix J3160**, router, switche zarządzalne, Access Point Wi-Fi, rozdzielnia sieciowa z patchpanelem oraz główna rozdzielnia elektryczna (z pomiarem zużycia energii na 3 fazach).
-3. **Biuro:**
+3. **Biuro** (część pomieszczenia *Sypialnia + Biuro* od strony korytarza, bez okna; za szklaną ścianką loftową z podwójnymi drzwiami przesuwnymi jest sypialnia):
    * Podwójne biurko do pracy z dwoma kinkietami **Philips Hue RGB** na ścianie.
    * **Dell Wyse J4105** (w szafce biurowej) — obsługa e-papieru (*Larapaper*), lokalny bufor RAM dla natychmiastowych mikro-fillerów audio i **dżingli potwierdzających (`confirm_chime.wav`)**, odbiornik bezprzewodowego zestawu głośnomówiącego (mikrofony + głośnik) oraz **lokalny filtr brzegowy audio (`Silero VAD` + `AEC` + `openWakeWord`)** wycinający ciszę/szumy tła przed wysłaniem głosu przez VPN.
    * Wyświetlacz **E-ink `E1002`** na półce obok blatu biurka.
-   * Czujnik temperatury **Aqara**.
+   * Czujnik temperatury **Aqara** (osobny od sypialni) i czujka ruchu PIR systemu alarmowego przy drzwiach.
 4. **Sypialnia i Pokój dziecka:**
-   * **Sypialnia:** Drugi głośnik/mikrofon **Amazon Alexa**, czujnik temperatury **Aqara**.
-   * **Pokój dziecka:** Czujnik temperatury **Aqara**, kamera **TP-Link Tapo** (odizolowana sieciowo VLAN, wyłączona z przetwarzania przez Alfreda).
+   * **Sypialnia** (za szklaną ścianką loftową, dostępna wyłącznie przez biuro; okno w ścianie zewnętrznej): Drugi głośnik/mikrofon **Amazon Alexa**, czujnik temperatury **Aqara** (osobny od biura). **Brak czujki PIR alarmu:** szkło nie przepuszcza podczerwieni, więc czujka w biurze nie widzi sypialni, gdy drzwi przesuwne są zamknięte — to luka w ochronie alarmowej. Przewodowej czujki nie będzie; ewentualnie bezprzewodowa.
+   * **Pokój dziecka** (pokój Romka, 14,4 m², osobne drzwi z korytarza, zamknięte, gdy Romek śpi): Czujnik temperatury **Aqara**, czujka ruchu PIR systemu alarmowego przy drzwiach, kamera **TP-Link Tapo** na blacie biurka w rogu pokoju od strony sypialni (odizolowana sieciowo VLAN, wyłączona z przetwarzania przez Alfreda).
 
 ### 2.3. Piwnica (Kotłownia i opomiarowanie budynku)
 * **Ogrzewanie i CWU:** Kocioł gazowy **Viessmann**, zasobnik ciepłej wody użytkowej (CWU), rozdzielacz ogrzewania podłogowego z siłownikami/zaworami.
