@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.11 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.12 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -99,7 +99,7 @@
    * Alfred **nie może ujawnić na kanale publicznym** tematów poufnych jednego z małżonków (np. zakupu prezentu, niespodzianki, prywatnych spraw finansowych/zawodowych), gdy obecny jest ktokolwiek poza właścicielem sejfu. Na kanałach prywatnych właściciel ma dostęp do swojego sejfu zawsze.
    * Lokalny model językowy (w tle, pkt 1.8) automatycznie klasyfikuje każdą nową informację jako `HOUSEHOLD` lub `PRIVATE:<user_id>` (zasada *Fail-Safe Private*: przy pewności `< 80%` domyślnie utajnia). Dodatkowo oznacza informacje dostępne dla rodziny (`RELATIVES`) i ukrywane przed dziećmi (`HIDE_FROM_CHILDREN`).
    * **Kto zna informację (U13):** fakty mogą mieć listy `known_to` (kto zna) i `hidden_from` (przed kim ukryć). Informacja powiedziana przy Marcie jest znana Marcie, a ustalenia z gośćmi — także tym gościom. Przykład: niespodzianka dla Marty przygotowywana z Tomkiem i Kasią ma `known_to: przemek, tomek, kasia` i `hidden_from: marta`, więc Alfred może o niej rozmawiać przy tej trójce, także w trybie `GUESTS`, jeśli nikt inny nie jest obecny. Polecenie *„zapamiętaj”* zapisuje informację w sejfie mówiącego, a *„zapamiętaj dla nas”* — jako wspólną. Reguły słownikowe i model mogą zakres tylko zawęzić, nigdy poszerzyć.
-   * **Przechowywanie sejfów (U14):** sejfy nie są w repozytorium git, tylko w bazie, szyfrowane osobnym kluczem każdej osoby. Właściciel widzi dziennik dostępów, a usunięcie jest rzeczywiste, bez śladów w historii. Administratorem Newtona jest wyłącznie Przemek, więc wobec niego równość dostępu do sejfu Marty wynika z umowy, a nie z kryptografii — dziennik dostępów czyni ją sprawdzalną.
+   * **Przechowywanie sejfów (U14):** sejfy nie są w repozytorium git, tylko w bazie — jako fakty L3 z zakresem `PRIVATE:<user_id>`. Na razie bez szyfrowania (można je dodać później). Właściciel widzi dziennik dostępów, a usunięcie jest rzeczywiste, bez śladów w historii. Administratorem Newtona jest wyłącznie Przemek, więc równość dostępu do sejfu Marty wynika z umowy — dziennik dostępów czyni ją sprawdzalną.
 7. **Goście a nasłuch (U17):** dyskretna ikona „słucham” na `Ulanzi TC001`, informacja na `E1001`, tryb prywatny na prośbę gościa lub domownika (*„Alfred, tryb prywatny”* — ciągły nasłuch wstrzymany do odwołania albo do wyjścia gości, zostaje tylko wykrywanie słowa wybudzającego) oraz usunięcie profilu gościa na jego żądanie.
 
 ### 1.3. Dyskretny Sufler na Nadgarstku (*Silent Wingman* — Przemek & Marta)
@@ -563,7 +563,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * **Listy osób:** `known_to` i `hidden_from` (pkt 1.2 pkt 6, U13).
   * Zakres, flagi i listy nadaje model w tle (*Fail-Safe Private*); domownik może je zmienić.
 * **Z L2 do L3 (U16):** po rozmowie model w tle wyciąga ustalenia i pyta o nie w rozmowie na Signalu, np. *„Zapisać: wyjazd w Bieszczady z Tomkiem i Kasią 15.03?”*. Do L3 trafiają dopiero po potwierdzeniu. Polecenie *„zapamiętaj”* zapisuje od razu.
-* **Sejfy (U14):** wpisy sejfów są w bazie (`vault_entries`), szyfrowane osobnym kluczem każdej osoby (np. `age`), poza repozytorium git. Każdy odczyt trafia do dziennika (`vault_access_log`), który widzi właściciel. Usunięcie jest rzeczywiste.
+* **Sejfy (U14):** sejf to fakty L3 z zakresem `PRIVATE:<user_id>` (tabela `memory_l3`), poza repozytorium git. Na razie bez szyfrowania; gdyby wróciło, fakty z zakresem `PRIVATE` przejdą do osobnej, szyfrowanej tabeli. Każdy odczyt faktu z sejfu trafia do dziennika (`vault_access_log`), który widzi właściciel. Usunięcie jest rzeczywiste.
 * **Wyszukiwanie:**
   * pełnotekstowe: `tsvector` ze słownikiem polskim ispell/hunspell (PostgreSQL nie ma wbudowanego polskiego), ranking BM25 przez rozszerzenie (wybór przy implementacji; sprawdzić obsługę polskiej odmiany);
   * opcjonalnie wektorowe: `pgvector` i wielojęzyczny model osadzeń.
@@ -728,8 +728,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * profil głosu Romka odnawiany co ok. 3 miesiące.
 * `memory_l2`: `(session_id PK, zone, started_at, updated_at, participants JSONB, active_topic, positions JSONB, rolling_summary TEXT, expires_at)`.
 * `memory_l3`: `(fact_id PK, scope ['HOUSEHOLD'|'PRIVATE:przemek'|'PRIVATE:marta'], flags TEXT[] ['RELATIVES'|'HIDE_FROM_CHILDREN'|'CARETAKER'], known_to TEXT[], hidden_from TEXT[], owner_id, category, content TEXT, source, confidence, confirmed BOOLEAN, search_tsv TSVECTOR, embedding VECTOR NULL, created_at, expires_at)` — indeks `GIN` na `search_tsv`.
-* `vault_entries` (sejfy, U14): `(entry_id PK, owner_id, ciphertext BYTEA, key_id, created_at, deleted_at)` — treść szyfrowana kluczem właściciela; wyszukiwanie po odszyfrowaniu w pamięci procesu.
-* `vault_access_log`: `(id, ts, owner_id, accessor, purpose, channel)` — widoczny dla właściciela sejfu.
+* `vault_access_log` (sejfy, U14): `(id, ts, owner_id, fact_id, accessor, purpose, channel)` — każdy odczyt faktu z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
 * `messages_archive` (tylko lokalnie, nigdy do narzędzi Gemini): `(msg_id PK, platform ['signal'|'whatsapp'|'messenger'], chat_id, chat_name, is_group BOOLEAN, sender_name, owner_user_id, scope, content TEXT, search_tsv TSVECTOR, sent_at)`.
 * `message_digests` (dane zsyntetyzowane dla narzędzi): `(digest_id PK, platform, chat_id, chat_name, owner_user_id, scope, period_from, period_to, summary TEXT, facts JSONB, from_untrusted BOOLEAN, created_at)`.
 * `calendar_sources`: `(source_id PK, owner_id, kind ['private'|'household'|'work_busy'], scope, provider ['google'], method ['events'|'freebusy'], google_calendar_id, oauth_secret_ref, sync_interval)`.
@@ -777,7 +776,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
    * Galileo: kontenery LXC z `signal-cli-rest-api` (konto Alfreda i archiwizacja konta Przemka), mostki WhatsApp i Messenger (tylko odczyt), `cron`.
    * Podstawowa samokontrola (F17).
 2. **Moduł 2: Rejestr osób, sejfy, konfiguracja i polityki.**
-   * Tabele `persons` (z formami imion i rodzajem gramatycznym), `biometric_profiles`, `vault_entries` i `vault_access_log`.
+   * Tabele `persons` (z formami imion i rodzajem gramatycznym), `biometric_profiles` i `vault_access_log` (sejfy to fakty L3 z zakresem `PRIVATE`, na razie bez szyfrowania).
    * Konfiguracja mieszkania: strefy, węzły, czujniki, kot, robot.
    * `SafetyPolicy` (biała lista HA, zakresy wartości, twarde blokady) oraz `egress_guard` z `egress_log` — gotowe, zanim cokolwiek trafi do chmury.
    * Rejestracja twarzy i głosu Przemka i Marty (U1).
@@ -856,7 +855,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 5 | Kot i robot | miejsca kota (kuweta, miski, legowisko); stacja dokująca robota; czy integracja HA podaje pozycję robota | pkt 1.6, 3.2 krok 1 |
 | 6 | Nagrania z kamer | retencja (propozycja: Reolink 7 dni, Dahua 72 h); czy Tapo też nagrywa na QNAP; maska prywatności Dahua; czy chmura producentów jest wyłączona | pkt 1.9 |
 | 7 | Kalendarze i poczta | zakres zajętości służbowej; zgoda na użycie zajętości z kalendarzy prywatnych do wspólnego planowania; czy dodać pocztę (IMAP, tylko odczyt) | pkt 1.11 |
-| 8 | Sejf Marty (U14) | zgoda Marty na model z szyfrowaniem i dziennikiem dostępów (administratorem jest tylko Przemek) | pkt 1.2, 3.3.B |
+| 8 | Sejf Marty (U14) | zgoda Marty na model: sejf w bazie, na razie bez szyfrowania, z dziennikiem dostępów (administratorem jest tylko Przemek); szyfrowanie — ewentualnie później | pkt 1.2, 3.3.B |
 | 9 | Signal (U21) | numer telefonu dla konta Alfreda | pkt 1.5 |
 | 10 | Sieć i zasilanie | UPS w schowku i łącze zapasowe; czy dyski Newtona są dziś szyfrowane | pkt 1.9, 3.3.G |
 | 11 | Domofon i dzwonek | czy unifon jest Wasz i czy zarządca zgodzi się na zmiany w nim; czy chcecie zdalnego otwierania drzwi klatki przez człowieka; czy rozmowy z gościem z telefonu (acoGO!, chmura ACO); nazwa i rodzaj encji przycisku dzwonka w HA | pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md) |
@@ -879,7 +878,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 * **L1 / L2 / L3** — surowa transkrypcja (5 min, tylko w RAM) / synteza bieżącej rozmowy / długoterminowa pamięć faktów.
 * **Dane zsyntetyzowane** — streszczenia, fakty, stanowiska i odpowiedzi przygotowane lokalnie. Tylko one mogą trafić do chmury (pkt 1.2).
 * **`STRICT_LOCAL`** — dane, które nigdy nie opuszczają infrastruktury lokalnej (pkt 1.2).
-* **Sejf** — prywatne dane jednego dorosłego domownika (`PRIVATE:<user_id>`), szyfrowane jego kluczem (pkt 3.3.B).
+* **Sejf** — prywatne fakty jednego dorosłego domownika (`PRIVATE:<user_id>`), dostępne tylko dla niego; na razie bez szyfrowania (pkt 3.3.B).
 * **Ścieżka krytyczna / tło** — przetwarzanie po wywołaniu Alfreda, na którego wynik ktoś czeka / całe pozostałe przetwarzanie (pkt 1.8).
 * **Kontekst gotowy do użycia** (`context:snapshot`) — zsyntetyzowany stan domu, który tło przygotowuje dla ścieżki krytycznej.
 * **Węzeł audio** — urządzenie z mikrofonem i głośnikiem, które wysyła dźwięk do bramki audio na Newtonie w sposób ciągły. **Satelita** — węzeł audio na ESP32 (Home Assistant Voice), bez komputera-hosta (pkt 3.3.C).
@@ -896,3 +895,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.9 | 2026-12-15 | **Sekcja 1:** Romek jako domownik; kategorie osób (Domownicy, Rodzina, Goście, Obcy) i cecha `is_child`; śledzenie każdej osoby czujnikami mmWave, z tożsamością z kamer i głosu; do chmury trafiają tylko dane zsyntetyzowane, przez filtr na wyjściu; ograniczenia tylko na kanałach publicznych; 9 trybów mieszkania i 2 nakładki; modele Gemini, poziomy rozumowania i model zastępczy; ścieżka krytyczna i tło; wymagania niefunkcjonalne; wideorozmowy; kalendarze (pkt 1.11); kot i robot. **Sekcja 2:** rzut i plany mieszkania, pomieszczenia, ściany i czujniki; Dahua poza mieszkaniem; nazwa „Newton”; nagrania z kamer na QNAP z kopią na Newtonie; planowane węzły audio. **Sekcje 3–5:** przepisane zgodnie z sekcjami 1–2. **Nowe sekcje:** 6 (otwarte kwestie), 7 (słownik pojęć), 8 (historia zmian). Analizy i plany: katalog [docs/](docs/README.md). |
 | 2.10 | 2026-12-15 | **Odpowiedzi na pytania z analizy sekcji 1 (Q1–Q11, D1–D4).** Ciągły nasłuch w salonie, biurze i sypialni; pokój Romka i łazienka bez mikrofonów (D3). Dane z sejfów mogą trafić do Gemini w zapytaniach właściciela (D1). Prawdziwe imiona i poprawna odmiana (D2). Uwagi U1–U22 wpisane w pkt 1.1–1.10, funkcje F1–F17 przypisane do etapów (nowy pkt 1.12, D4). Kalendarze Google, a służbowy tylko przez zapytanie o zajętość. Osobny numer Signal dla Alfreda (U21). Sejfy szyfrowane w bazie zamiast w gicie (U14). **Sekcja 2:** Galileo (Proxmox, LXC), zasilacz 1200 W, dostęp do Newtona tylko dla Przemka, łącze 1 Gb/s / 300 Mb/s, położenie Dell Wyse i czujników temperatury, Echo w zagłówku łóżka, stolik w salonie, czujniki zalania i dymu, brak zestawu głośnomówiącego, Brix bez roli, domofon niepodłączony do HA. **Sekcja 3:** nowy układ węzłów audio (wszystkie z ciągłym nasłuchem, przetwarzanie na Newtonie, sygnał wzorcowy z Denona przy RTV), propozycja GPU (RTX 3060 12 GB), Clevis/Tang, domofon (pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md)). Konkretne modele czujników mmWave. |
 | 2.11 | 2026-12-15 | Odmiana imion: liczy się poprawny i naturalny efekt, do Gemini trafiają prawdziwe imiona (D2). Czujniki dymu i zalania są w Home Assistant; czujniki czadu i gazu — później. Obudowa Newtona: duża 4U, karta graficzna w razie potrzeby poziomo na przedłużce PCIe. Brix (2 porty USB, cichy) jako host węzła przy RTV; sygnał wzorcowy z Denona przez konwerter z izolacją transformatorową na kanale centralnym. Gniazdko przy stole jest. Domofon: unifon INS-UP720B dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku; osobny przycisk dzwonka przy drzwiach mieszkania jest w HA, ale nic nie robi — dostaje automatyzację w etapie 1 i komunikat Alfreda w etapie 3 (F12). Plan urządzeń: unifon i przycisk dzwonka. |
+| 2.12 | 2026-12-15 | Sejfy na razie bez szyfrowania: to fakty L3 z zakresem `PRIVATE:<user_id>`, poza repozytorium git, z dziennikiem dostępów; tabela `vault_entries` usunięta. Szyfrowanie można dodać później. |
