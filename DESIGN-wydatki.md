@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: Wydatki, media i lista zakupów
 
-**Wersja:** 0.4 (propozycja)  
+**Wersja:** 0.5 (propozycja)  
 **Data:** 2026-12-15  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (prywatność), 1.8, 1.12 (funkcje F18–F22), 1.13, 2.3 (rozliczenia mediów), 3.3.A, 3.3.J, 4.2, 4.3, sekcja 5 (moduł 13)
 
@@ -143,10 +143,13 @@ Prezent dla małżonka jest w sejfie kupującego: druga osoba nie dowie się od 
 Alfred zbiera pomysły na prezenty i podsuwa je przed okazjami.
 
 * **Skąd:** z rozmów w domu (lokalny model w tle wyłapuje je przy syntezie L2 i klasyfikacji faktów: *„chciałabym…”*, *„przydałby mi się…”*, coś się zepsuło, nowe zainteresowanie), z komunikatorów kupującego (np. link do produktu wysłany przez Martę Przemkowi) i z pomysłów zapisanych ręcznie (*„zapisz pomysł na prezent dla Marty: …”*).
-* **Granice źródeł:** tylko to, co Alfred i tak może pokazać kupującemu — rozmowy, przy których był, jego własne komunikatory i wspólna pamięć domu. Nigdy sejf obdarowywanej osoby ani rozmowy, przy których kupującego nie było. To drugie można włączyć tylko za zgodą obojga (działa wtedy w obie strony): Alfred podaje sam pomysł, bez cytatu i źródła.
+* **Granice źródeł:**
+  * zawsze: to, co Alfred i tak może pokazać kupującemu — rozmowy, przy których był, jego własne komunikatory i wspólna pamięć domu;
+  * **rozmowy w domu pod nieobecność kupującego — włączone za zgodą obojga**, w obie strony. Alfred wyodrębnia wtedy sam pomysł (rzecz, której ktoś sobie życzy) i podaje go bez cytatu, źródła i daty; reszta rozmowy zostaje tam, gdzie była (np. w sejfie);
+  * nigdy: wpisy, które obdarowywana osoba sama zapisała w swoim sejfie; wszystko ukryte przed kupującym (`hidden_from`), w tym plany prezentów dla niego samego; tematy wrażliwe (zdrowie, finanse, sprawy intymne, konflikty); wypowiedzi z prośbą o dyskrecję (*„nie mów Przemkowi”*); rozmowy w trybie prywatnym (wtedy Alfred i tak nie słucha).
 * **Gdzie:** pomysły dla małżonka trafiają do sejfu kupującego (flaga `GIFT`, ukryte przed obdarowywanym); pomysły dla Romka (np. z jego próśb) są wspólne, z flagą `HIDE_FROM_CHILDREN`; dla rodziny i znajomych — do sejfu tego, kto słyszał, albo wspólne, jeśli słyszeliście oboje.
 * **Kiedy:** bez powiadomień w chwili usłyszenia (zegarek może zobaczyć druga osoba). Zestawienie przychodzi kanałem prywatnym na początku okresu prezentowego (rozdz. 4.1: ok. 4 tygodnie przed okazją) albo na pytanie (*„Alfred, masz pomysł na prezent dla Marty?”* — na Signalu albo w trybie `SOLO_<kupujący>`).
-* **Zestawienie:** pomysł, kiedy i w jakiej sytuacji padł (bez dosłownych cytatów), orientacyjna cena (wyszukiwarka, zapytanie bez danych osobowych) i historia prezentów — co, kiedy i za ile (z wydatków z flagą `GIFT`), żeby się nie powtarzać.
+* **Zestawienie:** pomysł (a gdy kupujący był przy rozmowie — także kiedy i w jakiej sytuacji padł, bez dosłownych cytatów), orientacyjna cena (wyszukiwarka, zapytanie bez danych osobowych) i historia prezentów — co, kiedy i za ile (z wydatków z flagą `GIFT`), żeby się nie powtarzać.
 * **Uczenie się:** *„to nie jest pomysł”* usuwa wpis, a kupiony prezent zamyka pomysł. Pomysły nie znikają na podstawie prywatnych zakupów obdarowywanej osoby — to też byłby ślad (rozdz. 4.1).
 
 ## 5. Koszty mediów i opłaty za mieszkanie
@@ -170,14 +173,13 @@ Alfred zbiera pomysły na prezenty i podsuwa je przed okazjami.
 
 ## 6. Auta: tankowania i serwisy
 
-**Auta:** Audi A6 C7 Avant 2.0 TDI (2017) i Opel Astra H kombi 1.7 CDTI (2007), oba z silnikiem Diesla. Żadne nie jest połączone z Home Assistant.
+**Auta:** Audi A6 C7 Avant 2.0 TDI (2017) i Opel Astra H kombi 1.7 CDTI (2007), oba z silnikiem Diesla. Żadne nie jest połączone z Home Assistant ani nie ma aktywnej łączności z producentem (Audi — bez usług Audi connect), więc przebieg wpisujemy ręcznie.
 
 * **Tankowanie:** paragon ze stacji (zdjęcie albo aplikacja) daje litry, cenę za litr, kwotę i stację. Przy pierwszych tankowaniach Alfred pyta na Signalu, które to auto (*„Audi czy Astra?”*), potem uczy się (kto tankuje, gdzie, ile litrów) i pyta tylko przy wątpliwościach.
 * **Przebieg:** głosem, na Signalu (*„Audi, przebieg 123 456”*) albo zdjęciem licznika — model z obsługą obrazu odczyta liczbę. Między wpisami Alfred szacuje przebieg ze średniej dziennej, więc przypomnienia zależne od przebiegu działają bez ciągłego dopytywania.
 * **Wyniki** dla każdego auta: spalanie (l/100 km), koszt na kilometr, wydatki na paliwo w miesiącu. Wyraźny wzrost spalania Alfred zgłasza jako możliwą usterkę (rozdz. 8).
 * **Terminy:** OC (raz w roku), przegląd techniczny (oba auta co roku), wymiana opon (sezonowo), serwis olejowy i inne naprawy według faktur z serwisu (następny termin albo przebieg). Daty wystarczy podać raz albo wysłać zdjęcie polisy czy zaświadczenia z przeglądu. Alfred przypomina z wyprzedzeniem — o OC na tyle wcześnie, żeby zdążyć porównać oferty. Terminy trafiają do `03_RECURRING_AND_SEASONAL.md`.
 * **Serwisy:** faktury z serwisu (olej, opony, naprawy, przeglądy) trafiają do kategorii „auto: serwis”, osobno dla każdego auta.
-* **Na później:** jeśli Audi ma aktywne usługi Audi connect (aplikacja myAudi), przebieg i poziom paliwa da się pobierać do HA przez integrację społecznościową (do sprawdzenia). Astra H nie ma łączności.
 
 ## 7. Lista zakupów i zapasy
 
@@ -213,7 +215,7 @@ Zamiast budżetów Alfred sam zauważa, że coś kosztuje więcej niż zwykle:
 * **rachunki** — faktura wyższa niż prognoza albo niż rok wcześniej (gaz — przy podobnej temperaturze), nowa albo wyższa pozycja w naliczeniu wspólnoty;
 * **auta** — wyższe niż zwykle spalanie albo koszt na kilometr.
 
-Ostrzeżenia o wydatkach wspólnych dostaje Przemek (Marta — jeśli zechce), o prywatnych — tylko właściciel. Idą kanałem prywatnym, najwyżej jedno na kategorię w miesiącu, a podsumowanie trafia też do raportu miesięcznego. Typowe poziomy Alfred liczy tylko z wpisów widocznych dla odbiorcy (rozdz. 4.1).
+Ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek, o prywatnych — tylko właściciel. Idą kanałem prywatnym, najwyżej jedno na kategorię w miesiącu, a podsumowanie trafia też do raportu miesięcznego. Typowe poziomy Alfred liczy tylko z wpisów widocznych dla odbiorcy (rozdz. 4.1).
 
 ## 9. Interakcja — przykłady
 
@@ -291,15 +293,17 @@ Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — d
 18. Zużycie prądu w strefach G13 policzone z HA → zgodne z fakturą Tauronu (różnica do ok. 3%); większa różnica → zgłoszenie.
 19. Rachunki za gaz, wspólnotę i internet z terminami w tym samym tygodniu → jedno zestawienie przelewów dla Przemka (Marta nic nie dostaje); *„zapłacone”* zamyka wszystkie.
 20. Marta mówi przy kolacji, przy Przemku: *„przydałyby mi się nowe słuchawki”* → pomysł w sejfie Przemka, bez powiadomienia w tej chwili; pojawia się w zestawieniu 4 tygodnie przed jej urodzinami.
-21. Marta mówi to samo przez telefon, gdy Przemka nie ma w domu → pomysł nie powstaje (bez zgody obojga na szersze źródła).
+21. Marta mówi to samo przez telefon, gdy Przemka nie ma w domu → pomysł trafia do sejfu Przemka, ale bez cytatu, źródła i daty (zgoda obojga na szersze źródła).
 22. Wydatki na jedzenie w połowie miesiąca o 40% wyższe niż zwykle → jedno ostrzeżenie dla Przemka w tym miesiącu.
+23. Marta mówi mamie przez telefon, gdy Przemka nie ma: *„kupię Przemkowi zegarek”* → to plan prezentu Marty (jej sejf, ukryty przed Przemkiem); Przemek nie dostaje żadnej wskazówki.
+24. Marta mówi przez telefon o sprawach zdrowotnych albo z prośbą *„nie mów Przemkowi”* → żaden pomysł nie powstaje.
 
 ## 15. Pytania
 
 1. ~~Aplikacje sklepów~~ — Lidl Plus i Moja Biedronka, osobne konta Przemka i Marty.
 2. ~~Poczta~~ — tak: faktury za media i internet, rozliczenia wspólnoty, Allegro, Amazon (rozdz. 2.1).
 3. ~~Dostawcy mediów~~ — Tauron (G13), myORLEN (dawniej PGNiG), woda przez wspólnotę (wodomierz ze zdalnym odczytem); do zarządcy idą też opłaty za części wspólne, śmieci i fundusz remontowy.
-4. ~~Auto~~ — dwa auta: Audi A6 C7 Avant 2.0 TDI (2017) i Opel Astra H kombi 1.7 CDTI (2007), bez HA. Czy Audi ma aktywne usługi Audi connect (aplikacja myAudi)?
+4. ~~Auto~~ — dwa auta: Audi A6 C7 Avant 2.0 TDI (2017) i Opel Astra H kombi 1.7 CDTI (2007), bez HA i bez Audi connect; przebieg ręcznie.
 5. ~~Domyślne zakresy~~ — zostają jak w rozdz. 4.
 6. ~~Lista zakupów~~ — w Home Assistant, bez innej aplikacji.
 7. ~~Budżety~~ — nie; zamiast nich ostrzeżenia o nietypowych kosztach (rozdz. 8).
@@ -307,5 +311,5 @@ Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — d
 9. ~~Poczta~~ — Gmail u obojga; osobna skrzynka Alfreda — tak (rozdz. 2.1).
 10. ~~Płatności~~ — płaci Przemek, zwykle kilkoma przelewami naraz; prąd dwa razy w roku, gaz co miesiąc ręcznie.
 11. ~~Wodomierz~~ — jeszcze nie jest w HA; Przemek zintegruje go później (rozdz. 5).
-12. Pomysły na prezenty z rozmów, przy których kupującego nie było — czy oboje chcecie to włączyć (rozdz. 4.2)?
-13. Czy ostrzeżenia o wydatkach wspólnych ma dostawać także Marta?
+12. ~~Pomysły z rozmów pod nieobecność kupującego~~ — tak, za zgodą obojga (rozdz. 4.2).
+13. ~~Ostrzeżenia dla Marty~~ — nie; ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek.
