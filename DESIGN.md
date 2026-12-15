@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.10 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.11 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -49,7 +49,7 @@
   * **Kanał tekstowy (Signal + Smartwatch):** Szczegółowe raporty, porównania, linki, podsumowania wątków grupowych, szkice wiadomości oraz dyskretne podpowiedzi (*Silent Wingman*). Zero czytania linków, tabel ani długich list na głos.
 * **Polszczyzna (U8, D2):**
   * Alfred poprawnie odmienia polskie imiona domowników, rodziny i gości (np. *Przemek — Przemka — Przemkowi — z Przemkiem — Przemku*, *Marta — Marty — Marcie — z Martą — Marto*, *Romek — Romka — Romkowi — Romku*) i zna ich rodzaj gramatyczny. Formy przypadków i wołacz są zapisane w rejestrze osób (pkt 4.2). Generuje je lokalnie analizator morfologiczny (np. Morfeusz 2), a domownik może je poprawić.
-  * Do Gemini trafiają prawdziwe imiona, bez zamiany na pseudonimy, bo zamiana utrudniłaby poprawną odmianę.
+  * Liczy się efekt: w odpowiedziach Alfreda imiona są odmienione poprawnie i naturalnie, w formach, których używają domownicy (np. *Romek*, nie *Roman*). Dlatego do Gemini trafiają prawdziwe imiona, bez zamiany na pseudonimy — zamiana utrudniałaby naturalną odmianę (D2). Odmianę sprawdzają testy regresji po każdej zmianie modelu (pkt 3.3.D).
   * Dla każdej osoby można ustawić formę zwracania się („ty” albo „Pan/Pani”). Do nierozpoznanych osób Alfred zwraca się formami neutralnymi. Witanie gości po imieniu jest włączane osobno dla każdej osoby, bo rozpoznawanie twarzy bywa dla gości niepokojące.
 * **Naturalna rozmowa (U9, po pierwszej wersji):** przerwanie Alfreda w pół zdania (*„Alfred, stop”*), krótkie okno, w którym ta sama zweryfikowana osoba mówi dalej bez słowa wybudzającego, ściszanie Denona, gdy Alfred mówi, i cichszy głos w nocy.
 
@@ -165,7 +165,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 2. **Śledzenie każdej osoby na bieżąco:**
    * **Ślad pozycji:** czujniki mmWave w każdym pomieszczeniu prowadzą ciągły ślad $(x, y)$ każdej osoby. W strefie otwartej ślady z mmWave są łączone ze śladami z kamery Reolink. Drzwi wewnętrzne są zwykle uchylone, więc przejścia między pomieszczeniami wykrywają strefy przy drzwiach w czujnikach mmWave; kontaktrony (drzwi wejściowe, łazienkowe i balkonowe) i czujki ruchu PIR systemu alarmowego są sygnałami pomocniczymi. Przy przejściu ślad przechodzi do następnego pomieszczenia razem z tożsamością.
    * **Tożsamość przypisana do śladu (*sticky identity*):** kamery — Dahua na korytarzu kamienicy przed drzwiami wejściowymi, tablet przy drzwiach od wewnątrz i Reolink w salonie — rozpoznają osobę i przypisują tożsamość do jej śladu. Tożsamość zostaje przy śladzie także w pomieszczeniach bez kamer.
-   * **Kamera na korytarzu kamienicy (Dahua):** obejmuje część wspólną budynku, dlatego rozpoznawanie twarzy działa tylko dla osób przy naszych drzwiach (dzwonek domofonu, otwarcie drzwi, wejście lub wyjście z mieszkania). Osoby, które tylko przechodzą korytarzem (np. sąsiedzi), nie są rozpoznawane ani zapisywane. Rejestrator nagrywa z tej kamery tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza (propozycja, pkt 1.9).
+   * **Kamera na korytarzu kamienicy (Dahua):** obejmuje część wspólną budynku, dlatego rozpoznawanie twarzy działa tylko dla osób przy naszych drzwiach (naciśnięcie dzwonka przy drzwiach mieszkania, osoba podchodząca pod drzwi w ciągu kilku minut po wywołaniu z domofonu, otwarcie drzwi, wejście lub wyjście z mieszkania). Osoby, które tylko przechodzą korytarzem (np. sąsiedzi), nie są rozpoznawane ani zapisywane. Rejestrator nagrywa z tej kamery tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza (propozycja, pkt 1.9).
    * **Cechy identyfikujące:** twarz, głos (`ECAPA-TDNN`, gdy osoba mówi), sylwetka i sposób poruszania się (wzrost i proporcje z `YOLO-Pose`) oraz wygląd i ubiór (wektor wyglądu ważny w obrębie dnia lub wizyty). Te same mechanizmy dotyczą rodziny, gości i obcych.
    * **Ponowna identyfikacja:** okresowo (np. co ok. 30 s dla każdego śladu widocznego dla kamery) oraz po zdarzeniach grożących zamianą śladów: minięciu się osób blisko siebie (poniżej ok. 0,5–0,8 m), zasłonięciu, wejściu do pomieszczenia lub wyjściu z pola widzenia kamery. Jeśli po takim zdarzeniu tożsamość jest niepewna, ślad dostaje status „niepewna” (pkt 1.2) do czasu potwierdzenia twarzą lub głosem.
    * **Łazienka:** śledzenie tylko na poziomie strefy (obecność, bez zapisu pozycji).
@@ -283,7 +283,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 | **F13** Rozmowa tekstowa | pytania i polecenia na Signalu, także spoza domu (zasady trybu `AWAY`) | 4 |
 | **F2** Nietypowe zużycie | przepływ wody w nocy, nietypowe zużycie gazu, pozostawiony piekarnik, kody błędów kotła | 5 |
 | **F9** Przypomnienia zależne od sytuacji | *„gdy Marta wróci”*, *„gdy wyjdę”*; przy wyjściu tablet albo `E1001` przypomina o parasolu czy paczce | 5 |
-| **F12** Domofon i goście | wykrycie dzwonka, komunikat, obraz z Dahua na tablecie; drzwi zawsze otwiera człowiek ([DESIGN-domofon.md](DESIGN-domofon.md)) | 5 |
+| **F12** Dzwonek, domofon i goście | przycisk dzwonka przy drzwiach mieszkania (już w HA): dźwięk w mieszkaniu i powiadomienia od razu (automatyzacja HA, etap 1), komunikat Alfreda, obraz z Dahua na tablecie i rozpoznanie osoby (etap 3); wywołanie z domofonu przy wejściu do budynku (etap 5); drzwi zawsze otwiera człowiek ([DESIGN-domofon.md](DESIGN-domofon.md)) | 1, 3 i 5 |
 | **F15** Tryb pracy i spotkania | już w pkt 1.10 | — |
 | **F5** Zaufani opiekunowie | krótka lista poleceń dla opiekunów w trybie `CARETAKER`, włączana przez rodziców osobno dla każdej osoby (wyjątek od pkt 1.1) | po pierwszej wersji |
 | **F10** Archiwum dokumentów | gwarancje, faktury, instrukcje; OCR i indeksowanie w nocy | po pierwszej wersji |
@@ -297,6 +297,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 * **Serwer główny „Newton” (Supermicro 4U):**
   * Procesory: **2x Intel Xeon E5-2698 v4** (40 rdzeni / 80 wątków), **512 GB RAM ECC**.
   * Zasilacz: standardowy zasilacz komputerowy **be quiet! 1200 W** — pozwala na wymianę karty graficznej (propozycja w pkt 3.3.A).
+  * Obudowa: duża obudowa 4U; kartę graficzną można w razie potrzeby zamontować poziomo na przedłużce PCIe (riser).
   * Dostęp fizyczny i administracyjny ma wyłącznie Przemek.
   * Hypervisor: **Proxmox VE** — hostuje maszynę wirtualną **`VM-AI-Context`** (główny orkiestrator Alfreda, `PostgreSQL`, `Redis`, `whisper.cpp`, `llama.cpp`, silnik śledzenia wieloobiektowego, baza wektorów biometrycznych) oraz VM **TrueNAS** (pula ZFS 40 TB udostępniana w trybie `read-only`). VM TrueNAS przechowuje też kopię zapasową nagrań z kamer z QNAP-a w mieszkaniu.
   * GPU: **AMD Radeon RX 5500 XT (4 GB VRAM)** pracujący na stosie **Vulkan**, na stałe przypisany do:
@@ -328,14 +329,14 @@ Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt
 
 **Czujniki i drzwi w całym mieszkaniu:**
 * czujniki temperatury i wilgotności **Aqara** w każdym pomieszczeniu: w salonie na małym okrągłym stoliku między RTV a narożnikiem, w biurze na środku biurka, w sypialni na komodzie, w pokoju Romka na boku szafy od strony drzwi (w łazience i schowku — położenie do uzupełnienia);
-* czujniki zalania **pod pralką** (schowek) i **pod zmywarką** (aneks), czujnik dymu **Aqara** obok klimatyzatora; czujników czadu i gazu nie ma (kocioł gazowy stoi w piwnicy);
+* czujniki zalania **pod pralką** (schowek) i **pod zmywarką** (aneks), czujnik dymu **Aqara** obok klimatyzatora — wszystkie w Home Assistant, jak pozostałe urządzenia Aqara; czujników czadu i gazu nie ma (kocioł gazowy stoi w piwnicy; może później);
 * czujki ruchu **PIR** systemu alarmowego (PLC) pod sufitem w każdym pokoju — w salonie obok kamery Reolink, w pozostałych pokojach przy drzwiach; w podzielonym pokoju czujka jest tylko w biurze, a sypialnia za szklaną ścianką nie ma własnej (szczegóły w pkt 4);
 * kontaktrony na drzwiach wejściowych, łazienkowych i balkonowych;
 * drzwi wewnętrzne są zwykle lekko uchylone; drzwi do pokoju Romka są zamknięte, gdy Romek śpi;
 * w mieszkaniu jest **kot**; robot sprzątający **Xiaomi** jest uruchamiany rzadko (położenie stacji dokującej oraz miejsc kota — kuwety, misek, legowiska — do uzupełnienia).
 
 1. **Strefa otwarta (Open Space: Salon 46,5 m² łącznie z aneksem kuchennym i przedpokojem):**
-   * **Wejście:** Drzwi wejściowe z zamkiem **Nuki** (odcisk palca / klawiatura) i kontaktronem, drzwi balkonowe (kontaktrony Aqara) oraz **słuchawka domofonu Aco INS-UP 720** przy wejściu (cyfrowy unifon ACO, niepodłączony do Home Assistant; propozycja integracji: [DESIGN-domofon.md](DESIGN-domofon.md)). Przed drzwiami, **poza mieszkaniem**, na suficie korytarza kamienicy wisi kamera **Dahua**: patrzy na drzwi wejściowe pod kątem ok. 30° od ich osi i widzi osoby przychodzące oraz wychodzące (wychodzące od przodu); służy do detekcji i rozpoznawania twarzy domowników i gości przy wejściu.
+   * **Wejście:** Drzwi wejściowe z zamkiem **Nuki** (odcisk palca / klawiatura) i kontaktronem, drzwi balkonowe (kontaktrony Aqara) oraz **słuchawka domofonu Aco INS-UP 720** przy wejściu: wariant **INS-UP720B** z jednym przyciskiem otwierania, dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku; cyfrowy unifon ACO, niepodłączony do Home Assistant (propozycja integracji: [DESIGN-domofon.md](DESIGN-domofon.md)). Przy drzwiach mieszkania, od strony korytarza, jest osobny **przycisk dzwonka** — jest w Home Assistant, ale dziś nic nie uruchamia, więc w mieszkaniu nic nie dzwoni. Przed drzwiami, **poza mieszkaniem**, na suficie korytarza kamienicy wisi kamera **Dahua**: patrzy na drzwi wejściowe pod kątem ok. 30° od ich osi i widzi osoby przychodzące oraz wychodzące (wychodzące od przodu); służy do detekcji i rozpoznawania twarzy domowników i gości przy wejściu.
    * **Kino domowe i multimedia (szafka RTV w salonie):** Amplituner **Denon AVR-X2800H**, kolumny **Polk Audio**, telewizor, **projektor na windzie sufitowej**, **ekran projekcyjny** (sterowane z szafy w schowku), dekoder **Octagon SF8008**, konsola **PS5**.
    * **Klimat i sensory:** Klimatyzator **AUX** (jednostka wewnętrzna pod sufitem, na środku ściany pod kamerą Reolink, nad narożnikiem stołu jadalnego), czujniki temperatury/wilgotności **Aqara** (w każdym pomieszczeniu), kamera szerokokątna **Reolink Duo 2V** (180°; mapowanie 2D $(x, y)$, śledzenie trajektorii i rozpoznawanie aktywności/pozy `YOLO-Pose` wszystkich osób), czujka ruchu PIR systemu alarmowego (pod sufitem, obok kamery Reolink).
    * **Montaż i pole widzenia Reolinka:** narożnik ściany przy stole jadalnym, obok drzwi balkonowych, pod sufitem na wysokości 280 cm; kamera patrzy po przekątnej salonu na wprost na szafę przy drzwiach wejściowych. Według rzutu (do sprawdzenia na obrazie z kamery) w kadrze są: przedpokój z drzwiami wejściowymi, dojścia do łazienki, schowka, pokoju dziecka i biura, strefa RTV z narożnikiem (siedzący widoczni z boku lub od tyłu), lewa strona i szczyt stołu jadalnego (twarze od przodu lub z ukosa) oraz cała zabudowa kuchenna z lodówką, zlewem i płytą indukcyjną (płytę widać — potwierdzone). Poza kadrem lub na jego krawędzi: wnętrza pokoi, łazienki i schowka, drzwi balkonowe i balkon oraz prawa strona stołu tuż przy kamerze.
@@ -348,7 +349,7 @@ Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt
      * *(Planowane)* Czujniki mmWave w każdym pomieszczeniu, śledzące jednocześnie wiele osób ze współrzędnymi $(x, y)$ i działające lokalnie, bez chmury (pkt 1.6). Aqara FP2 lokalnie podaje tylko zajętość stref, bez współrzędnych, więc do śledzenia pozycji się nie nadaje. Pokrycie całego mieszkania: 7 czujników (M1–M7); propozycja modelu — **Everything Presence Pro**, w łazience prostszy czujnik obecności ([docs/czujniki-mmwave.md](docs/czujniki-mmwave.md)).
 2. **Schowek (Szafa sterownicza i teletechniczna mieszkania):**
    * **Sterowanie budynkowe:** Ekspander/kontroler **Kincony T16M** (główna logika oświetlenia), sterownik **PLC** (system alarmowy — komunikacja **Modbus RTU / Modbus TCP**, moduły przekaźnikowe do obwodów, moduły wejść binarnych z włączników ściennych, możliwość współsterowania oświetleniem i failover), sterowanie **windą projektora i ekranem**.
-   * **Obliczenia lokalne i sieć:** Serwer **QNAP TS-453D** (hostuje **Home Assistant** z serwerem **MCP**, **Jellyfin** oraz rejestrator nagrań z kamer; kopia zapasowa nagrań trafia na Newtona, do VM TrueNAS), mikrokomputer **Gigabyte Brix J3160** (obecnie bez roli; propozycja — host węzła audio przy RTV, pkt 3.3.C), router (łącze internetowe 1 Gb/s pobieranie, 300 Mb/s wysyłanie), switche zarządzalne, Access Point Wi-Fi, rozdzielnia sieciowa z patchpanelem oraz główna rozdzielnia elektryczna (z pomiarem zużycia energii na 3 fazach).
+   * **Obliczenia lokalne i sieć:** Serwer **QNAP TS-453D** (hostuje **Home Assistant** z serwerem **MCP**, **Jellyfin** oraz rejestrator nagrań z kamer; kopia zapasowa nagrań trafia na Newtona, do VM TrueNAS), mikrokomputer **Gigabyte Brix J3160** (obecnie bez roli; 2 porty USB, cichy; propozycja — host węzła audio przy RTV, pkt 3.3.C), router (łącze internetowe 1 Gb/s pobieranie, 300 Mb/s wysyłanie), switche zarządzalne, Access Point Wi-Fi, rozdzielnia sieciowa z patchpanelem oraz główna rozdzielnia elektryczna (z pomiarem zużycia energii na 3 fazach).
 3. **Biuro** (część pomieszczenia *Sypialnia + Biuro* od strony korytarza, bez okna; za szklaną ścianką loftową z podwójnymi drzwiami przesuwnymi jest sypialnia):
    * Podwójne biurko do pracy z dwoma kinkietami **Philips Hue RGB** na ścianie.
    * **Dell Wyse J4105** na półce przy biurku (obok `E1002`) — obsługa e-papieru (*Larapaper*); planowany host węzła audio biura z mikrofonem na biurku (pkt 3.3.C). Zestawu głośnomówiącego w biurze nie ma. Wyse można przenieść do schowka, ale przy mikrofonie podłączonym przez USB powinien zostać przy biurku.
@@ -405,7 +406,7 @@ MIESZKANIE (ul. Boczna, łącze 1 Gb/s / 300 Mb/s): sieci zaufana, IoT bez inter
   Kamery: Reolink Duo 2V (salon), kamera tabletu, Dahua (korytarz kamienicy, poza mieszkaniem),
           Tapo (pokój Romka, poza Alfredem)
   Czujniki: mmWave M1–M7 (propozycja: Everything Presence Pro), PIR alarmu (przez PLC), kontaktrony,
-            Aqara (temperatura, dym, zalanie), Nuki, domofon Aco (pkt 3.3.I)
+            Aqara (temperatura, dym, zalanie), Nuki, przycisk dzwonka, domofon Aco (pkt 3.3.I)
   Wyjścia: głośniki węzłów audio, tablet, E1001, E1002, Ulanzi TC001, Hue, automatyka HA
   Echo (RTV, sypialnia): co najwyżej głośnik; robot Xiaomi: Alfred czyta tylko jego stan z HA
 PIWNICA: Viessmann, CWU, podłogówka, Kincony KC868-A16v3, gazomierz, wodomierz
@@ -446,7 +447,7 @@ flowchart TD
    * Reolink Duo 2V: obraz salonu (sylwetki, poza, twarze, wygląd);
    * kamera tabletu: twarz osoby przed ekranem;
    * Dahua: twarze wyłącznie przy naszych drzwiach (pkt 1.6);
-   * Home Assistant: Nuki (otwarcie drzwi, a jeśli integracja to przekazuje — także czyj odcisk palca lub kod), kontaktrony, czujki PIR alarmu (z PLC), obecność telefonów domowników, domofon Aco (pkt 3.3.I), stan TV i Denona, stan alarmu, stan robota Xiaomi;
+   * Home Assistant: Nuki (otwarcie drzwi, a jeśli integracja to przekazuje — także czyj odcisk palca lub kod), kontaktrony, czujki PIR alarmu (z PLC), obecność telefonów domowników, przycisk dzwonka przy drzwiach mieszkania, domofon Aco (pkt 3.3.I), stan TV i Denona, stan alarmu, stan robota Xiaomi;
    * kamera Tapo w pokoju Romka nie jest przetwarzana.
 2. **Fuzja śladów:** ślady mmWave i detekcje z kamery są łączone po pozycji i czasie w jeden obiekt `TrackedEntity`: osobę (`TrackedPerson`, pkt 1.1), zwierzę albo robota.
    * **Kalibracja Reolinka:** obraz Duo 2V jest panoramą sklejoną z dwóch obiektywów, więc jedna macierz homografii nie wystarczy. Mapowanie obrazu na rzut opiera się na siatce punktów kalibracyjnych na podłodze, osobno dla każdej połowy obrazu.
@@ -545,13 +546,13 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 | Zasób | Zadania | Uwagi |
 | :--- | :--- | :--- |
 | GPU — dziś RX 5500 XT 4 GB (Vulkan) | zamiana mowy na tekst (polecenia przed transkrypcją L1); mały model klasyfikujący ścieżki krytycznej (ok. 1–2 mld parametrów, Q4) | razem do ok. 3,5 GB VRAM — na granicy, do zmierzenia |
-| GPU — propozycja: używany **GeForce RTX 3060 12 GB** (ok. 1,1–1,45 tys. zł) | to samo oraz modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W wystarcza; do sprawdzenia: miejsce w obudowie (2 sloty, ok. 24 cm) i przekazanie karty do VM w Proxmoksie. Porównanie kart: [docs/gpu.md](docs/gpu.md) |
+| GPU — propozycja: używany **GeForce RTX 3060 12 GB** (ok. 1,1–1,45 tys. zł) | to samo oraz modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W wystarcza; obudowa 4U jest duża, a w razie potrzeby karta może stać poziomo na przedłużce PCIe; do sprawdzenia: przekazanie karty do VM w Proxmoksie. Porównanie kart: [docs/gpu.md](docs/gpu.md) |
 | CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), `ECAPA-TDNN`, bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper; do czasu wymiany GPU także modele percepcji | ścieżka krytyczna i percepcja mają pierwszeństwo |
 | CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE ok. 30B/A3B, Q4, ok. 6–12 tokenów/s — do zmierzenia): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA) |
 | RAM 512 GB | model w tle ok. 20–25 GB, bazy, bufory | duży zapas |
 | Galileo (Athlon II X4, Proxmox VE, LXC) | `signal-cli-rest-api`, mostki WhatsApp i Messenger (tylko odczyt), harmonogram zadań (`cron`), który uruchamia zadania na Newtonie | sam nie uruchamia modeli (brak AVX i SSE4.2); obrazy kontenerów muszą działać na podstawowym x86-64 |
 | QNAP TS-453D | Home Assistant + MCP, rejestrator nagrań z kamer, Jellyfin; propozycje: kopia zapasowa baz Alfreda i serwer Tang (pkt 3.3.G) | nagrania mają kopię na Newtonie (VM TrueNAS) |
-| Gigabyte Brix J3160 | propozycja: host węzła audio przy RTV (pkt 3.3.C) | dziś bez roli |
+| Gigabyte Brix J3160 | propozycja: host węzła audio przy RTV (pkt 3.3.C) | dziś bez roli; 2 porty USB (macierz i karta dźwiękowa), cichy |
 
 #### B. Pamięć L1–L3, sejfy i baza wiedzy `.md`
 * **L1** — `Redis` (osobna instancja bez zapisu na dysk), okno 5 min: surowy przebieg rozmów z mówcą i strefą. Używana tylko lokalnie (synteza L2, analiza Wingmana). Nigdy nie opuszcza Newtona.
@@ -585,7 +586,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   | `tablet_entrance` | Xiaomi Pad 7 (planowany) | kamera przednia rozpoznaje twarz; widok osobisty (pkt 1.2) |
   | `table_dining` | Jabra Speak2 40 + Raspberry Pi Zero 2 W pod blatem | zbiera głos do 2,3 m; przycisk wyciszenia |
   | `kitchen` | Home Assistant Voice | z dala od okapu |
-  | `rtv` | ReSpeaker XVF3800 (USB) + Brix + karta dźwiękowa USB z wejściem liniowym | sygnał wzorcowy z Denona: wyjście Zone 2 (gdy źródło gra PCM 2.0) albo konwerter z wyjść głośnikowych FL, C i FR; głośnik Alfreda: mały głośnik aktywny przy macierzy |
+  | `rtv` | ReSpeaker XVF3800 (USB) + Brix + karta dźwiękowa USB z wejściem liniowym | sygnał wzorcowy z Denona: konwerter z izolacją transformatorową, podłączony równolegle do zacisków kanału centralnego — bezpieczny dla wzmacniacza i bez wpływu na dźwięk z kolumn ([docs/mikrofony.md](docs/mikrofony.md)); głośnik Alfreda: mały głośnik przy macierzy |
   | `office` | Jabra Speak2 40 na biurku + Dell Wyse na półce | w trakcie rozmowy zdalnej słowo „Alfred” wykrywa lokalnie Wyse (pkt 1.10) |
   | `bedroom` | Home Assistant Voice na półeczce w zagłówku | fizyczny wyłącznik mikrofonu |
 
@@ -675,11 +676,13 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * Dostęp dla Gemini — przez narzędzie `get_calendar_events` (pkt 4.3).
 
 #### I. Domofon (szczegóły: [DESIGN-domofon.md](DESIGN-domofon.md))
-* Unifon ACO INS-UP 720 pracuje na cyfrowej magistrali dwużyłowej ACO i dziś nie jest połączony z Home Assistant.
+* Unifon **ACO INS-UP720B** (jeden przycisk otwierania) pracuje na cyfrowej magistrali dwużyłowej ACO, dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku i nie jest połączony z Home Assistant.
+* **Przycisk dzwonka przy drzwiach mieszkania** to osobne urządzenie, już w Home Assistant, które dziś nic nie uruchamia. Wystarczy automatyzacja, bez nowego sprzętu.
 * **Propozycja:**
-  * etap 1: wykrywanie dzwonka czujnikiem akustycznym obok unifonu, bez ingerencji w urządzenie;
-  * etap 2: moduł ESPHome w unifonie — wykrywanie dzwonka przez transoptor i opcjonalnie przekaźnik półprzewodnikowy równolegle do przycisku otwierania.
-* **Alfred** dostaje zdarzenie „dzwonek”, ogłasza je zgodnie z trybem mieszkania, pokazuje obraz z kamery Dahua na tablecie i wysyła powiadomienie na zegarki. Drzwi klatki otwiera wyłącznie człowiek — Alfred ma to zablokowane (pkt 1.4).
+  * etap 0: dzwonek przy drzwiach mieszkania — od razu automatyzacja w Home Assistant (dźwięk i napis na Ulanzi, mignięcie lamp, powiadomienia), a po uruchomieniu węzłów audio komunikat Alfreda zgodny z trybem i rozpoznanie osoby przez Dahua;
+  * etap 1: wywołanie z domofonu rozpoznawane po dźwięku dzwonka unifonu (strumień z tabletu albo z małego satelity przy unifonie), bez ingerencji w urządzenie;
+  * etap 2: moduł ESPHome w unifonie — wykrywanie wywołania przez transoptor i opcjonalnie przekaźnik półprzewodnikowy równolegle do przycisku otwierania.
+* **Alfred** odróżnia dzwonek przy drzwiach (osoba stoi pod drzwiami i widzi ją Dahua) od wywołania z domofonu (osoba jest na dole). Ogłasza zdarzenie zgodnie z trybem mieszkania, pokazuje obraz z Dahua na tablecie i wysyła powiadomienie na zegarki. Drzwi klatki otwiera wyłącznie człowiek — Alfred ma to zablokowane (pkt 1.4).
 
 ---
 
@@ -790,7 +793,9 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
    * Pilotaż: Everything Presence Pro na M1 i M2 (szkło) oraz czujnik w łazience (M4): strefy i wykluczenia.
    * Zakup i montaż pozostałych czujników, łączenie śladów z kamerą.
    * Alert z M1 przy uzbrojonym alarmie.
-5. **Moduł 5: Pilne alarmy (F1).** Automatyzacje w Home Assistant dla czujnika dymu i czujników zalania, komunikaty Alfreda we wszystkich pomieszczeniach, powiadomienia krytyczne, miganie lamp.
+5. **Moduł 5: Pilne alarmy (F1) i dzwonek do drzwi (F12).**
+   * Czujnik dymu i czujniki zalania: automatyzacje w Home Assistant — powiadomienia krytyczne i miganie lamp, a po uruchomieniu węzłów audio także komunikaty we wszystkich pomieszczeniach.
+   * Przycisk dzwonka przy drzwiach mieszkania (dziś nic nie robi): dźwięk i napis na Ulanzi, mignięcie lamp, powiadomienia na zegarki. Komunikat Alfreda i obraz z Dahua dochodzą w etapie 3.
 
 **Etap 2 — dźwięk**
 
@@ -810,7 +815,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
    * `context:snapshot` (tło) i `brain_loader` według kanału.
    * Router Gemini: modele, poziomy, limity, model zastępczy, budżet, przypięte wersje, testy regresji (także odmiana imion).
    * Pętla narzędziowa z HA MCP, mediator (U6), dygresje (U7), ochrona przed wstrzykiwaniem poleceń (U20).
-10. **Moduł 10: Odpowiedź.** Strumieniowanie do ElevenLabs Flash v2.5, Piper jako zapas, `[CHIME_CONFIRM]`, `---SIGNAL---` (rozmowa z Alfredem na Signalu), kontrola tuż przed wypowiedzeniem, router powiadomień `notify_wingman`, komunikaty w pomieszczeniu adresata (F11).
+10. **Moduł 10: Odpowiedź.** Strumieniowanie do ElevenLabs Flash v2.5, Piper jako zapas, `[CHIME_CONFIRM]`, `---SIGNAL---` (rozmowa z Alfredem na Signalu), kontrola tuż przed wypowiedzeniem, router powiadomień `notify_wingman`, komunikaty w pomieszczeniu adresata (F11), komunikat o dzwonku przy drzwiach zgodny z trybem i rozpoznanie osoby przez Dahua (F12).
 
 **Etap 4 — tło, pamięć i wiadomości**
 
@@ -826,7 +831,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 **Etap 5 — interfejsy i dom**
 
 13. **Moduł 13: Tablet i wyświetlacze.** Widok osobisty z rozpoznawaniem żywej osoby (U15), treści `E1001`, `E1002` i `Ulanzi` według trybu, ikona „słucham” (U17), przypomnienia zależne od sytuacji (F9), nietypowe zużycie (F2), reszta panelu prywatności (F16) i raport stanu (F17), propozycje uzbrojenia alarmu.
-14. **Moduł 14: Domofon (F12).** Według [DESIGN-domofon.md](DESIGN-domofon.md).
+14. **Moduł 14: Domofon (F12).** Wywołanie z kasety przy wejściu do budynku: etapy 1–2 według [DESIGN-domofon.md](DESIGN-domofon.md).
 
 **Etap 6 — odbiór**
 
@@ -844,21 +849,20 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 
 | Nr | Temat | Do ustalenia | Gdzie |
 | :--- | :--- | :--- | :--- |
-| 1 | Mikrofony | gniazdko i kabel sieciowy przy stole; czy Brix ma co najmniej 2 porty USB i jest cichy; sygnał z Denona: Zone 2 czy konwerter z wyjść głośnikowych; modele Echo (wejście liniowe, Bluetooth); satelita w kuchni na blacie czy na szafkach | pkt 3.3.C, [docs/mikrofony.md](docs/mikrofony.md) |
-| 2 | Czujniki mmWave | zatwierdzenie modelu i wariantu (zalecany albo oszczędny); kabel sieciowy (PoE) albo gniazdko w miejscach montażu; położenie wanny lub prysznica (M4) | pkt 2.2, [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md) |
-| 3 | GPU | zgoda na wymianę; miejsce w obudowie (2 sloty, ok. 24 cm); czy RX 5500 XT zostaje jako zapas | pkt 3.3.A, [docs/gpu.md](docs/gpu.md) |
-| 4 | Czujniki bezpieczeństwa | czy czujniki dymu i zalania są w Home Assistant; zakup czujników czadu i gazu do kotłowni; położenie pralki, zmywarki i czujników temperatury w łazience i schowku | pkt 2.2, 1.12 |
+| 1 | Mikrofony | modele Echo (wejście liniowe, Bluetooth) i czy Brix ma Bluetooth; satelita w kuchni na blacie czy na szafkach; test usuwania echa z sygnałem z kanału centralnego Denona | pkt 3.3.C, [docs/mikrofony.md](docs/mikrofony.md) |
+| 2 | Czujniki mmWave | zatwierdzenie modelu i wariantu (zalecany albo oszczędny); kabel sieciowy (PoE) albo gniazdko w miejscach montażu i czy switch w schowku ma PoE; położenie wanny lub prysznica (M4) | pkt 2.2, [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md) |
+| 3 | GPU | zgoda na zakup: GeForce RTX 3060 12 GB albo — jeśli model w tle ma działać na GPU — RTX 3090 24 GB (w dużej obudowie, w razie potrzeby na przedłużce PCIe); czy RX 5500 XT zostaje jako zapas | pkt 3.3.A, [docs/gpu.md](docs/gpu.md) |
+| 4 | Czujniki bezpieczeństwa | czujniki czadu i gazu do kotłowni (może później); położenie pralki, zmywarki i czujników temperatury w łazience i schowku | pkt 2.2, 1.12 |
 | 5 | Kot i robot | miejsca kota (kuweta, miski, legowisko); stacja dokująca robota; czy integracja HA podaje pozycję robota | pkt 1.6, 3.2 krok 1 |
 | 6 | Nagrania z kamer | retencja (propozycja: Reolink 7 dni, Dahua 72 h); czy Tapo też nagrywa na QNAP; maska prywatności Dahua; czy chmura producentów jest wyłączona | pkt 1.9 |
 | 7 | Kalendarze i poczta | zakres zajętości służbowej; zgoda na użycie zajętości z kalendarzy prywatnych do wspólnego planowania; czy dodać pocztę (IMAP, tylko odczyt) | pkt 1.11 |
-| 8 | Imiona w Gemini (D2) | potwierdzić: wysyłamy prawdziwe imiona, a Alfred dba o poprawną odmianę | pkt 1.1 |
-| 9 | Sejf Marty (U14) | zgoda Marty na model z szyfrowaniem i dziennikiem dostępów (administratorem jest tylko Przemek) | pkt 1.2, 3.3.B |
-| 10 | Signal (U21) | numer telefonu dla konta Alfreda | pkt 1.5 |
-| 11 | Sieć i zasilanie | UPS w schowku i łącze zapasowe; czy dyski Newtona są dziś szyfrowane | pkt 1.9, 3.3.G |
-| 12 | Domofon | pytania z [DESIGN-domofon.md](DESIGN-domofon.md): wariant unifonu, dzwonek przy drzwiach mieszkania, otwieranie przez człowieka z aplikacji | pkt 3.3.I |
-| 13 | Modele Gemini | które modele i poziomy są dostępne w projekcie (Argon albo Hydrogen, `xhigh`) | pkt 1.7 |
-| 14 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
-| 15 | Pozycje urządzeń | `E1001` (półka przy wejściu) | pkt 2.2 |
+| 8 | Sejf Marty (U14) | zgoda Marty na model z szyfrowaniem i dziennikiem dostępów (administratorem jest tylko Przemek) | pkt 1.2, 3.3.B |
+| 9 | Signal (U21) | numer telefonu dla konta Alfreda | pkt 1.5 |
+| 10 | Sieć i zasilanie | UPS w schowku i łącze zapasowe; czy dyski Newtona są dziś szyfrowane | pkt 1.9, 3.3.G |
+| 11 | Domofon i dzwonek | czy unifon jest Wasz i czy zarządca zgodzi się na zmiany w nim; czy chcecie zdalnego otwierania drzwi klatki przez człowieka; czy rozmowy z gościem z telefonu (acoGO!, chmura ACO); nazwa i rodzaj encji przycisku dzwonka w HA | pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md) |
+| 12 | Modele Gemini | które modele i poziomy są dostępne w projekcie (Argon albo Hydrogen, `xhigh`) | pkt 1.7 |
+| 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
+| 14 | Pozycje urządzeń | `E1001` (półka przy wejściu) | pkt 2.2 |
 
 ---
 
@@ -891,3 +895,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.8 | 2026-12-14 | Pierwsza pełna wersja dokumentu. |
 | 2.9 | 2026-12-15 | **Sekcja 1:** Romek jako domownik; kategorie osób (Domownicy, Rodzina, Goście, Obcy) i cecha `is_child`; śledzenie każdej osoby czujnikami mmWave, z tożsamością z kamer i głosu; do chmury trafiają tylko dane zsyntetyzowane, przez filtr na wyjściu; ograniczenia tylko na kanałach publicznych; 9 trybów mieszkania i 2 nakładki; modele Gemini, poziomy rozumowania i model zastępczy; ścieżka krytyczna i tło; wymagania niefunkcjonalne; wideorozmowy; kalendarze (pkt 1.11); kot i robot. **Sekcja 2:** rzut i plany mieszkania, pomieszczenia, ściany i czujniki; Dahua poza mieszkaniem; nazwa „Newton”; nagrania z kamer na QNAP z kopią na Newtonie; planowane węzły audio. **Sekcje 3–5:** przepisane zgodnie z sekcjami 1–2. **Nowe sekcje:** 6 (otwarte kwestie), 7 (słownik pojęć), 8 (historia zmian). Analizy i plany: katalog [docs/](docs/README.md). |
 | 2.10 | 2026-12-15 | **Odpowiedzi na pytania z analizy sekcji 1 (Q1–Q11, D1–D4).** Ciągły nasłuch w salonie, biurze i sypialni; pokój Romka i łazienka bez mikrofonów (D3). Dane z sejfów mogą trafić do Gemini w zapytaniach właściciela (D1). Prawdziwe imiona i poprawna odmiana (D2). Uwagi U1–U22 wpisane w pkt 1.1–1.10, funkcje F1–F17 przypisane do etapów (nowy pkt 1.12, D4). Kalendarze Google, a służbowy tylko przez zapytanie o zajętość. Osobny numer Signal dla Alfreda (U21). Sejfy szyfrowane w bazie zamiast w gicie (U14). **Sekcja 2:** Galileo (Proxmox, LXC), zasilacz 1200 W, dostęp do Newtona tylko dla Przemka, łącze 1 Gb/s / 300 Mb/s, położenie Dell Wyse i czujników temperatury, Echo w zagłówku łóżka, stolik w salonie, czujniki zalania i dymu, brak zestawu głośnomówiącego, Brix bez roli, domofon niepodłączony do HA. **Sekcja 3:** nowy układ węzłów audio (wszystkie z ciągłym nasłuchem, przetwarzanie na Newtonie, sygnał wzorcowy z Denona przy RTV), propozycja GPU (RTX 3060 12 GB), Clevis/Tang, domofon (pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md)). Konkretne modele czujników mmWave. |
+| 2.11 | 2026-12-15 | Odmiana imion: liczy się poprawny i naturalny efekt, do Gemini trafiają prawdziwe imiona (D2). Czujniki dymu i zalania są w Home Assistant; czujniki czadu i gazu — później. Obudowa Newtona: duża 4U, karta graficzna w razie potrzeby poziomo na przedłużce PCIe. Brix (2 porty USB, cichy) jako host węzła przy RTV; sygnał wzorcowy z Denona przez konwerter z izolacją transformatorową na kanale centralnym. Gniazdko przy stole jest. Domofon: unifon INS-UP720B dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku; osobny przycisk dzwonka przy drzwiach mieszkania jest w HA, ale nic nie robi — dostaje automatyzację w etapie 1 i komunikat Alfreda w etapie 3 (F12). Plan urządzeń: unifon i przycisk dzwonka. |

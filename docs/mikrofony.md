@@ -8,6 +8,8 @@
 > - Brix jest wolny (Q11);
 > - łącze w mieszkaniu ma 300 Mb/s w górę (Q7).
 >
+> **Aktualizacja (15.12, 19:15):** przy stole jest gniazdko; Brix ma 2 porty USB i jest cichy; sygnał z Denona przez konwerter — tak, jeśli niczego nie uszkodzi i nie pogorszy dźwięku z kolumn (warunki w rozdz. 3).
+>
 > Odległości pochodzą z rzutu mieszkania (dokładność ok. ±0,3 m), a ceny z polskich sklepów (grudzień 2026). Ceny są orientacyjne. Wymagania: [DESIGN.md](../DESIGN.md), pkt 1.1, 1.8–1.10 i 3.3.C.
 
 ![Propozycja węzłów audio](img/schemat_audio.png)
@@ -24,7 +26,7 @@
 | A2 | stół jadalny | Jabra Speak2 40 + Raspberry Pi Zero 2 W pod blatem | ok. 430–450 zł + ok. 160 zł (zestaw z zasilaczem) |
 | A3 | biuro, na biurku między stanowiskami | Jabra Speak2 40 + Dell Wyse na półce (już jest) | ok. 430–450 zł |
 | A4 | aneks | Home Assistant Voice | ok. 299 zł |
-| A5 | szafka RTV | ReSpeaker XVF3800 (USB, z obudową) + Brix (już jest) + karta dźwiękowa USB z wejściem liniowym + mały głośnik aktywny; ewentualnie konwerter z wyjść głośnikowych | ok. 300 zł + 60–150 zł + 100–150 zł (+ ok. 50 zł) |
+| A5 | szafka RTV | ReSpeaker XVF3800 (USB, z obudową) + Brix (już jest, 2 porty USB) + karta dźwiękowa USB z wejściem liniowym + konwerter z wyjścia głośnikowego z izolacją transformatorową + mały głośnik przy macierzy | ok. 300 zł + 60–150 zł + 50–150 zł + 30–150 zł |
 | A6 | sypialnia, półeczka w zagłówku | Home Assistant Voice | ok. 299 zł |
 | | | **razem** | **ok. 2,1–2,4 tys. zł** |
 
@@ -41,23 +43,23 @@
 
 ## 3. Szafka RTV: sygnał wzorcowy z Denona
 
-- **Jak działa usuwanie echa:** XVF3800 usuwa z mikrofonów to, co dostaje jako sygnał wzorcowy przez USB. Host (Brix) wysyła do macierzy dwa kanały:
+- **Host:** Brix w szafce RTV. Ma 2 porty USB — jeden na macierz XVF3800, drugi na kartę dźwiękową z wejściem liniowym — i jest cichy. Potrzebuje jeszcze kabla sieciowego.
+- **Jak działa usuwanie echa:** XVF3800 usuwa z mikrofonów to, co dostaje jako sygnał wzorcowy przez USB. Ma dwa kanały wzorcowe:
   - lewy — głos Alfreda, który gra z małego głośnika podłączonego do macierzy;
-  - prawy — dźwięk z Denona, niepodłączony do żadnego głośnika.
+  - prawy — dźwięk z kanału centralnego Denona, niepodłączony do żadnego głośnika.
   
-  Do sprawdzenia: konfiguracja dwukanałowego sygnału wzorcowego w XVF3800.
-- **Skąd wziąć dźwięk z Denona:**
-
-  | Sposób | Zalety | Wady |
-  | :--- | :--- | :--- |
-  | wyjście Zone 2 (pre-out) w trybie „Source” | bez ingerencji w przewody głośnikowe | źródła HDMI trafiają tam tylko jako PCM 2.0, więc filmy i PS5 z dźwiękiem wielokanałowym nie trafią |
-  | **konwerter z wyjść głośnikowych** (high-to-low) na kanałach FL, C i FR — **rekomendacja** | zawsze dokładnie to, co grają kolumny, niezależnie od formatu | trzeba wpiąć konwerter w przewody głośnikowe przy szafce |
-
+  Do sprawdzenia przy uruchamianiu: konfiguracja dwukanałowego sygnału wzorcowego w XVF3800.
+- **Dlaczego kanał centralny:** w filmach i serialach prawie wszystkie dialogi idą przez kanał centralny, a to one najbardziej przeszkadzają — budzą Alfreda i trafiałyby do transkrypcji. Muzykę i efekty z kolumn przednich tłumią kształtowanie wiązki i tłumienie szumu, a głosy z telewizora i tak są odrzucane, bo nie należą do żadnej śledzonej osoby. Jeśli to nie wystarczy, zostaje usuwanie echa programowo na Newtonie z kanałami FL, C i FR (wtedy potrzebna jest karta z 3–4 wejściami).
+- **Dlaczego nie Zone 2:** wyjście Zone 2 powtarza źródła HDMI tylko jako PCM 2.0. Trzeba by przestawić telewizor i PS5 na stereo, a to pogorszyłoby dźwięk kina domowego.
+- **Konwerter jest bezpieczny i nie zmienia dźwięku z kolumn, jeśli spełnia trzy warunki:**
+  1. **Izolacja transformatorowa** między wejściem głośnikowym a wyjściem liniowym. Wtedy nic nie łączy masy komputera z wyjściem wzmacniacza. W niektórych wzmacniaczach na zacisku „−” jest napięcie, a nie masa — bez izolacji połączenie z masą komputera mogłoby uruchomić zabezpieczenie albo uszkodzić wzmacniacz. Izolacja usuwa też ryzyko przydźwięku z pętli masy.
+  2. **Wysoka impedancja wejściowa**, co najmniej ok. 1 kΩ. Kolumna ma 4–8 Ω, więc konwerter pobiera poniżej 1% prądu: wzmacniacz tego nie odczuje, a dźwięk z kolumn się nie zmieni.
+  3. **Regulacja poziomu wyjścia.** Przy dużej głośności na zaciskach głośnikowych jest kilkadziesiąt woltów, więc poziom trzeba ustawić tak, żeby karta dźwiękowa nie przesterowała.
+- **Podłączenie:** przy wyłączonym amplitunerze, równolegle do zacisków kanału centralnego w Denonie — cienkimi przewodami razem z istniejącymi albo przez wtyki bananowe z otworem z tyłu. Przewodów głośnikowych nie trzeba przecinać, a całość da się w każdej chwili odłączyć.
 - **Efekt:**
   - węzeł przy RTV słucha w sposób ciągły;
   - dialogi z filmów nie trafiają do L1;
   - słowo „Alfred” działa przy włączonym telewizorze.
-- **Host:** Brix stoi w szafce RTV. Potrzebuje co najmniej dwóch portów USB (macierz i karta dźwiękowa) i kabla sieciowego. Jeśli jest za głośny albo ma za mało portów — używany Dell Wyse 5070 (ok. 250–400 zł).
 
 ## 4. Stół i biuro: Jabra Speak2 40
 
@@ -68,7 +70,7 @@
   - odporność na zachlapanie (IP64) i przycisk wyciszenia, który widzą goście;
   - działa na Linuksie bez sterowników (USB Audio Class).
 - **Wady:** zbiera głos do 2,3 m (dla stołu i biurka wystarczy). Ma kabel 80 cm, więc host musi stać blisko.
-- **Stół:** Raspberry Pi Zero 2 W pod blatem — tani, mały i cichy. Przetwarzanie odbywa się na Newtonie, więc wystarczy mu przekazywać dźwięk. Potrzebne jest zasilanie 5 V przy stole; Wi-Fi wystarczy.
+- **Stół:** Raspberry Pi Zero 2 W pod blatem — tani, mały i cichy. Przetwarzanie odbywa się na Newtonie, więc wystarczy mu przekazywać dźwięk. Gniazdko przy stole jest, a Wi-Fi wystarczy.
 - **Biuro:** Jabra na biurku między stanowiskami, podłączona do Dell Wyse na półce przy biurku. Dlatego Wyse powinien zostać przy biurku, a nie trafić do schowka.
 - **Tańsza alternatywa:** EMEET Luna (ok. 230–300 zł), ze słabszym dźwiękiem.
 
@@ -94,8 +96,8 @@
 
 ## 8. Pytania
 
-1. Czy przy stole jest gniazdko? Raspberry Pi wystarczy Wi-Fi, ale potrzebuje zasilania.
-2. Brix: ile ma portów USB, czy ma Bluetooth i czy jest cichy?
-3. Denon: czy wolno wpiąć konwerter w przewody głośnikowe FL, C i FR? A może wystarczy wyjście Zone 2?
+1. ~~Gniazdko przy stole~~ — jest.
+2. ~~Brix~~ — 2 porty USB, cichy. Czy ma Bluetooth? (Przyda się tylko wtedy, gdy Echo przy RTV ma grać głos Alfreda.)
+3. ~~Denon~~ — konwerter z izolacją transformatorową na kanale centralnym (rozdz. 3).
 4. Jakie modele Echo stoją przy RTV i w sypialni (czy mają wejście liniowe)?
 5. Kuchnia: satelita na blacie czy na szafkach górnych? Gdzie jest okap?

@@ -395,6 +395,10 @@ tag(ax, (370, 424), "PIR", 0.55, 0.25, color="#b05a12")
 tag(ax, (430, 507), "PIR", 0.45, 0.35, color="#b05a12")
 mark(ax, (575, 271), "s", 9, "#2e7d32")
 tag(ax, (575, 271), "tablet", -0.9, 0.3, color="#1b5e20")
+mark(ax, (575, 286), "s", 6, "#6d4c41", ec="white")
+tag(ax, (575, 286), "unifon ACO", 0.85, -0.3, color="#5d4037")
+mark(ax, (662, 226), "o", 6, "#6d4c41", ec="white")
+tag(ax, (662, 226), "przycisk dzwonka (w HA)", -0.25, 0.76, color="#5d4037")
 mark(ax, (128, 420), "X", 9, "#8d99a6")
 tag(ax, (128, 420), "Tapo (poza Alfredem)", 0.95, 0.45, color="#56636f")
 for xy in [(612, 263), (706, 315), (900, 581)]:
@@ -451,10 +455,14 @@ legend = [
            label="czujnik zalania (pod pralką i zmywarką)"),
     Line2D([], [], marker="p", color="none", markerfacecolor="#e0e0e0", markeredgecolor="#424242", markersize=9,
            label="czujnik dymu Aqara"),
+    Line2D([], [], marker="s", color="none", markerfacecolor="#6d4c41", markeredgecolor="white", markersize=7,
+           label="unifon domofonu ACO INS-UP720B"),
+    Line2D([], [], marker="o", color="none", markerfacecolor="#6d4c41", markeredgecolor="white", markersize=7,
+           label="przycisk dzwonka przy drzwiach (w HA)"),
     Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2)), label="klimatyzator AUX (pod sufitem)"),
 ]
 ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=7.8, frameon=False)
-ax.text(0.0, -0.19, "Bez pozycji na planie: E-ink E1001 (półka przy wejściu). Kamera Dahua jest poza mieszkaniem, na korytarzu "
+ax.text(0.0, -0.205, "Bez pozycji na planie: E-ink E1001 (półka przy wejściu). Kamera Dahua jest poza mieszkaniem, na korytarzu "
         "kamienicy (nie zaznaczona). Położenie pralki, zmywarki i czujników temperatury w łazience i schowku — "
         "orientacyjne.\nSypialnia nie ma czujki PIR (przewodowej nie będzie, ewentualnie bezprzewodowa). Szkło nie "
         "przepuszcza podczerwieni, więc czujka w biurze nie widzi sypialni przy zamkniętych drzwiach przesuwnych.",

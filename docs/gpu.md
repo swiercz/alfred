@@ -23,7 +23,7 @@
 | Intel Arc B580 (nowa) | 12 GB | 1,5–1,9 tys. zł | nowa, z gwarancją | słabsze wsparcie bibliotek (SYCL, Vulkan) |
 | Radeon RX 9060 XT (nowa) | 16 GB | 2,9–3,5 tys. zł | 16 GB, nowa | ROCm i Vulkan — mniej gotowych narzędzi niż dla CUDA |
 | GeForce RTX 5060 Ti (nowa) | 16 GB | 3,6–3,95 tys. zł | 16 GB, CUDA, 180 W | droga (wysokie ceny pamięci w 2026) |
-| GeForce RTX 3090 (używana) | 24 GB | 4–6,3 tys. zł | model w tle (MoE 30B) w całości na GPU, wielokrotnie szybciej niż na CPU | 350 W, 3 sloty, ok. 31 cm — może się nie zmieścić w obudowie |
+| GeForce RTX 3090 (używana) | 24 GB | 4–6,3 tys. zł | model w tle (MoE 30B) w całości na GPU, wielokrotnie szybciej niż na CPU | 350 W, 3 sloty, ok. 31 cm (w dużej obudowie się zmieści) |
 
 ## 3. Co zmieści się w 12 GB (szacunek)
 
@@ -39,11 +39,13 @@ Model w tle (MoE ok. 30B) zostaje na drugim gnieździe CPU, jak w DESIGN.md, pkt
 
 ## 4. Do sprawdzenia przed zakupem
 
-- miejsce w obudowie 4U: długość karty, 2 sloty, przepływ powietrza;
+- ~~miejsce w obudowie~~ — obudowa 4U jest duża, a w razie potrzeby karta może stać poziomo na przedłużce PCIe (riser). Przedłużka powinna być ekranowana i przeznaczona co najmniej do PCIe 3.0, a karta musi mieć dopływ chłodnego powietrza;
 - wolne złącze PCIe x16 (platforma Broadwell ma PCIe 3.0 — to wystarczy);
 - przewód zasilania PCIe 8-pin z zasilacza be quiet! 1200 W;
 - przekazanie karty do maszyny wirtualnej w Proxmoksie (IOMMU / VT-d). Karty NVIDIA działają w maszynach wirtualnych bez obejść od sterowników 465;
 - co z RX 5500 XT: zapas albo karta dla innej maszyny wirtualnej.
+
+Duża obudowa zmienia jedno: **RTX 3090 24 GB też się zmieści**, więc o wyborze decyduje już tylko budżet. RTX 3060 wystarczy do wszystkiego z pkt 3; RTX 3090 przyda się, jeśli model w tle ma działać na GPU zamiast na drugim gnieździe CPU.
 
 ## 5. Wpływ na DESIGN.md
 

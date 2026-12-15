@@ -1,6 +1,6 @@
 # Dokumentacja projektu Alfred
 
-Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobny dokument projektowy integracji domofonu: [DESIGN-domofon.md](../DESIGN-domofon.md).
+Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobny dokument projektowy integracji domofonu i dzwonka: [DESIGN-domofon.md](../DESIGN-domofon.md).
 
 ![Plan mieszkania z umeblowaniem](img/plan_mieszkania.png)
 

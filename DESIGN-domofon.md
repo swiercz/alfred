@@ -1,30 +1,29 @@
-# DESIGN DOCUMENT: Integracja domofonu ACO z Home Assistant i Alfredem
+# DESIGN DOCUMENT: Integracja domofonu ACO i dzwonka z Home Assistant i Alfredem
 
-**Wersja:** 0.1 (propozycja)  
+**Wersja:** 0.2 (propozycja)  
 **Data:** 2026-12-15  
-**Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.4 (twarde blokady), 1.12 (funkcja F12), 3.3.I
+**Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.4 (twarde blokady), 1.6 (kamera Dahua), 1.12 (funkcja F12), 3.3.I
 
 ---
 
 ## 1. Stan obecny
 
-* Przy drzwiach wejściowych wisi unifon **ACO INS-UP 720**, po lewej stronie drzwi (patrząc od wewnątrz), obok miejsca na planowany tablet.
-* Unifon pracuje na **cyfrowej magistrali dwużyłowej ACO** (systemy INSPIRO / CDNP). Wywołanie, rozmowa i polecenie otwarcia drzwi płyną tymi samymi dwiema żyłami jako sygnały cyfrowe. Adres lokalu jest ustawiony w unifonie.
-* Warianty modelu:
-  * **INS-UP720B** — przycisk otwierania drzwi;
-  * **INS-UP720M** — dodatkowo przycisk F2 (np. sterowanie bramą przez moduł na magistrali).
-  
-  Który wariant wisi w mieszkaniu — do sprawdzenia.
-* Unifon **nie jest podłączony do Home Assistant**.
+* **Unifon ACO INS-UP720B** wisi przy drzwiach wejściowych, po lewej stronie (patrząc od wewnątrz), obok miejsca na planowany tablet.
+  * Wariant B: jeden przycisk otwierania drzwi, bez dodatkowego przycisku funkcyjnego.
+  * Pracuje na **cyfrowej magistrali dwużyłowej ACO** (systemy INSPIRO / CDNP). Wywołanie, rozmowa i polecenie otwarcia drzwi płyną tymi samymi dwiema żyłami jako sygnały cyfrowe. Adres lokalu jest ustawiony w unifonie.
+  * **Dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku.**
+  * Nie jest podłączony do Home Assistant.
+* **Przycisk dzwonka przy drzwiach mieszkania** (od strony korytarza) to osobne urządzenie. **Jest w Home Assistant, ale dziś nic nie uruchamia** — gdy ktoś go naciśnie, w mieszkaniu nic nie dzwoni.
 * Magistrala, kaseta przy wejściu do budynku i zasilacz należą do instalacji budynku. Unifon w mieszkaniu zwykle należy do właściciela lokalu — do sprawdzenia.
 * Kamera Dahua na korytarzu kamienicy widzi osoby przy drzwiach mieszkania, ale nie przy wejściu do budynku.
 
 ## 2. Cele
 
-1. Home Assistant i Alfred wiedzą, że ktoś dzwoni (najpóźniej 1 s po wywołaniu). Jeśli unifon odróżnia wywołanie z kasety przy wejściu do budynku od dzwonka przy drzwiach mieszkania (np. inną melodią), system też je rozróżnia.
-2. Domownicy dostają informację zgodną z trybem mieszkania (DESIGN.md, pkt 1.2): komunikat w mieszkaniu, obraz z kamery Dahua na tablecie i powiadomienie na zegarki — także wtedy, gdy nikogo nie ma w domu.
-3. Opcjonalnie: zdalne otwarcie drzwi klatki **przez człowieka** — z aplikacji Home Assistant, z potwierdzeniem. Nigdy przez Alfreda.
-4. Wszystko działa lokalnie i nie wymaga ingerencji w instalację budynku.
+1. **Dzwonek przy drzwiach mieszkania** od razu robi to, co powinien: dźwięk w mieszkaniu i powiadomienie. Potem Alfred dodaje komunikat, obraz z kamery Dahua na tablecie i rozpoznanie osoby.
+2. **Wywołanie z domofonu:** Home Assistant i Alfred wiedzą, że ktoś dzwoni z dołu (najpóźniej 1 s po wywołaniu).
+3. Domownicy dostają informację zgodną z trybem mieszkania (DESIGN.md, pkt 1.2) — także wtedy, gdy nikogo nie ma w domu.
+4. Opcjonalnie: zdalne otwarcie drzwi klatki **przez człowieka** — z aplikacji Home Assistant, z potwierdzeniem. Nigdy przez Alfreda.
+5. Wszystko działa lokalnie i nie wymaga ingerencji w instalację budynku.
 
 ## 3. Wymagania i ograniczenia
 
@@ -34,11 +33,13 @@
 * **Zasilanie** modułów z osobnego zasilacza 5 V (USB), nie z magistrali.
 * **Odwracalność:** unifon musi dać się przywrócić do stanu pierwotnego.
 
-## 4. Rozważane rozwiązania
+## 4. Rozważane rozwiązania dla domofonu
+
+Dzwonek przy drzwiach mieszkania nie wymaga sprzętu (jest w HA), więc poniższe opcje dotyczą tylko wywołania z domofonu.
 
 | Opcja | Jak działa | Zalety | Wady | Ocena |
 | :--- | :--- | :--- | :--- | :--- |
-| **A. Wykrywanie dźwięku dzwonka** | Newton rozpoznaje melodię dzwonka w strumieniu z tabletu przy wejściu (wisi tuż obok unifonu). Zanim tablet zawiśnie, ten sam strumień daje mały satelita ESPHome z mikrofonem przyklejony obok unifonu (np. M5Stack Atom Echo) | zero ingerencji w unifon, prawie bez kosztów, szybki start | możliwe fałszywe alarmy (TV, muzyka); zależy od głośności dzwonka; nie otworzy drzwi | **etap 1** |
+| **A. Wykrywanie dźwięku dzwonka unifonu** | Newton rozpoznaje melodię dzwonka w strumieniu z tabletu przy wejściu (wisi tuż obok unifonu). Zanim tablet zawiśnie, ten sam strumień daje mały satelita ESPHome z mikrofonem przyklejony obok unifonu (np. M5Stack Atom Echo). Unifon dzwoni tylko przy wywołaniu z dołu, więc jest jedna melodia do rozpoznania | zero ingerencji w unifon, prawie bez kosztów, szybki start | możliwe fałszywe alarmy (TV, muzyka); zależy od głośności dzwonka; nie otworzy drzwi | **etap 1** |
 | **B. Moduł ESPHome w unifonie** | mikrokontroler ESP32-C3 lub C6 w obudowie unifonu albo tuż obok. Transoptor (np. PC817) na sygnale dzwonka (przetwornik lub dioda wywołania) daje wejście do ESP. Opcjonalnie przekaźnik półprzewodnikowy (np. AQY212, TLP222) równolegle do przycisku otwierania | niezawodne wykrywanie, lokalnie, tanio (ok. 50–100 zł), separacja galwaniczna od magistrali | trzeba otworzyć unifon i lutować, możliwa utrata gwarancji; najpierw pomiar, gdzie w unifonie pojawia się sygnał dzwonka | **etap 2** |
 | **C. acoGO! (bramka ACO, np. acoGO! WiFi DIN 2.0 w wersji dla systemów cyfrowych)** | oficjalna bramka ACO na magistrali; aplikacja na telefon, panel lokalny, API dla integratorów | oficjalne; rozmowa z gościem i otwieranie z telefonu | rozmowy i powiadomienia idą przez chmurę ACO; montaż na magistrali budynku (zgoda zarządcy, instalator); koszt kilkaset złotych i więcej (do sprawdzenia) | tylko jeśli chcecie rozmawiać z gościem z telefonu |
 | **D. Nuki Opener** | moduł Nuki dla domofonów | pasuje do posiadanego zamka Nuki | cyfrowej magistrali ACO raczej nie obsługuje (do sprawdzenia w kreatorze aplikacji Nuki) | wstępnie odrzucone |
@@ -46,16 +47,19 @@
 
 ## 5. Proponowana architektura
 
-**Etap 1** — wykrywanie dźwięku dzwonka (opcja A). **Etap 2** — moduł ESPHome w unifonie (opcja B), gdy etap 1 okaże się zawodny albo zechcecie zdalnie otwierać drzwi klatki.
+* **Etap 0** — dzwonek przy drzwiach mieszkania: automatyzacja w Home Assistant, bez nowego sprzętu.
+* **Etap 1** — wywołanie z domofonu rozpoznawane po dźwięku (opcja A).
+* **Etap 2** — moduł ESPHome w unifonie (opcja B), jeśli etap 1 okaże się zawodny albo zechcecie zdalnie otwierać drzwi klatki.
 
 ```mermaid
 flowchart LR
-    U["Unifon ACO INS-UP 720"] -- "dźwięk dzwonka (etap 1)" --> T["Tablet albo satelita ESPHome przy unifonie"]
+    D["Przycisk dzwonka przy drzwiach (już w HA)"] --> HA["Home Assistant (QNAP)"]
+    U["Unifon ACO INS-UP720B"] -- "dźwięk dzwonka (etap 1)" --> T["Tablet albo satelita ESPHome przy unifonie"]
     T --> N["Newton: rozpoznanie melodii dzwonka"]
     U -- "transoptor (etap 2)" --> M["Moduł ESPHome w unifonie"]
-    N --> HA["Home Assistant (QNAP)"]
+    N --> HA
     M --> HA
-    HA -- "zdarzenie: domofon" --> AL["Alfred"]
+    HA -- "zdarzenie: dzwonek albo domofon" --> AL["Alfred"]
     AL --> P["Komunikat zgodny z trybem"]
     AL --> V["Tablet: obraz z Dahua"]
     AL --> W["Zegarki i telefony"]
@@ -66,58 +70,75 @@ flowchart LR
 
 | Encja | Znaczenie | Dostęp Alfreda |
 | :--- | :--- | :--- |
-| `binary_sensor.domofon_dzwonek` | dzwonek trwa | odczyt |
-| `event.domofon` | typ zdarzenia: `wywolanie_klatka`, `dzwonek_drzwi` (jeśli da się rozróżnić) | odczyt |
+| istniejąca encja przycisku dzwonka (nazwa do uzupełnienia) | naciśnięcie dzwonka przy drzwiach mieszkania | odczyt |
+| `event.domofon` | wywołanie z kasety przy wejściu do budynku (etap 1 lub 2) | odczyt |
 | `sensor.domofon_ostatnie_wywolanie` | czas ostatniego wywołania | odczyt |
 | `button.domofon_otworz_klatke` (tylko etap 2, opcjonalnie) | impuls 300–500 ms na przekaźniku półprzewodnikowym | **brak** — tylko użytkownicy HA Przemek i Marta, z potwierdzeniem w aplikacji |
 
 ## 6. Zachowanie Alfreda (funkcja F12)
 
-| Sytuacja (tryb, DESIGN.md pkt 1.2) | Reakcja |
+**Dwa różne zdarzenia:**
+* **Dzwonek przy drzwiach mieszkania** — osoba stoi pod drzwiami, więc widzi ją kamera Dahua. Naciśnięcie dzwonka uruchamia rozpoznanie twarzy (to osoba przy naszych drzwiach, zgodnie z DESIGN.md pkt 1.6). Zarejestrowany gość: *„Przy drzwiach są Tomek i Kasia”*. Osoba nierozpoznana: *„Ktoś dzwoni do drzwi”*.
+* **Wywołanie z domofonu** — osoba jest na dole i nikt jej nie widzi: *„Ktoś dzwoni domofonem”*. Przez kilka minut po wywołaniu osoba, która podejdzie pod nasze drzwi, jest traktowana jak oczekiwany gość, więc Dahua może ją rozpoznać, zanim zadzwoni.
+
+**Reakcja zależnie od trybu (DESIGN.md, pkt 1.2):**
+
+| Sytuacja | Reakcja |
 | :--- | :--- |
-| `SOLO_*`, `FAMILY`, `RELATIVES` | dżingiel „domofon” i krótki komunikat w pomieszczeniach z domownikami (*„Ktoś dzwoni domofonem”*); tablet pokazuje obraz z Dahua. Gdy osoba stanie pod drzwiami i jest zarejestrowanym gościem — *„Przyszli Tomek i Kasia”* |
+| `SOLO_*`, `FAMILY`, `RELATIVES` | dżingiel i krótki komunikat w pomieszczeniach z domownikami; tablet pokazuje obraz z Dahua; przy dzwonku do drzwi — imię rozpoznanego gościa |
 | `GUESTS` | jak wyżej, bez informacji niejawnych dla obecnych gości |
 | `STRANGERS` | neutralny dżingiel; szczegóły na zegarki |
 | `REMOTE_AUDIENCE` | w pomieszczeniu rozmowy tylko zegarek (pkt 1.10) |
-| `AWAY` | powiadomienie na telefony domowników |
+| `AWAY` | powiadomienie na telefony domowników (przy dzwonku do drzwi — ze zdjęciem z Dahua, jeśli zechcecie; telefon pobiera je bezpośrednio z Home Assistant) |
 | `CARETAKER` | dżingiel dla opiekuna i powiadomienie do rodziców |
 | `INTRUSION` albo uzbrojony alarm | powiadomienie do domowników, bez komunikatów w mieszkaniu |
 | ciche godziny (F4) | bez komunikatu głosowego w sypialni i pokoju Romka, tylko zegarki |
 
 * **Kurier:** jeśli streszczenia wiadomości zapowiadają na dziś dostawę, Alfred dodaje na zegarku podpowiedź, np. *„To pewnie kurier z paczką”* (kanał prywatny).
 * **„Alfred, otwórz drzwi”:** Alfred odmawia (blokada z pkt 1.4) i — jeśli przycisk z etapu 2 istnieje — wysyła na telefon pytającego skrót do niego. Drzwi otwiera człowiek.
-* **Prywatność:** tablet obok unifonu słyszy domownika rozmawiającego przez słuchawkę jak każdą inną wypowiedź. Głos gościa z głośnika słuchawki nie należy do żadnej śledzonej osoby, więc jest odrzucany z L1 (DESIGN.md, pkt 3.2, krok 2). Dźwięk z domofonu nie jest nagrywany.
-* **Zapis:** zdarzenia dzwonka trafiają do historii Home Assistant, bez dźwięku.
+* **Prywatność:** tablet obok unifonu słyszy domownika rozmawiającego przez słuchawkę jak każdą inną wypowiedź. Głos gościa z głośnika słuchawki nie należy do żadnej śledzonej osoby, więc jest odrzucany z L1 (DESIGN.md, pkt 3.2, krok 2). Dźwięk z domofonu nie jest nagrywany. Zdjęcie z Dahua w powiadomieniu nie przechodzi przez serwery powiadomień push: idą przez nie tylko tekst i odnośnik, a obraz telefon pobiera bezpośrednio z Home Assistant (w sieci domowej albo przez VPN), więc nie opuszcza Waszej infrastruktury (`STRICT_LOCAL`).
+* **Zapis:** zdarzenia trafiają do historii Home Assistant, bez dźwięku.
 
 ## 7. Implementacja
 
-**Etap 1 — wykrywanie dźwięku dzwonka**
-1. Nagranie kilku próbek dzwonka (z kasety i — jeśli istnieje — z przycisku przy drzwiach mieszkania).
+**Etap 0 — dzwonek przy drzwiach mieszkania (od razu)**
+1. Automatyzacja w Home Assistant na naciśnięcie przycisku:
+   * dźwięk z brzęczyka `Ulanzi TC001` i napis „Dzwonek”;
+   * krótkie mignięcie lamp w pomieszczeniach, w których ktoś jest (poza pokojem Romka w czasie snu);
+   * powiadomienie na telefony i zegarki.
+2. Po uruchomieniu węzłów audio Alfreda (DESIGN.md, etap 2): dzwonek na węzłach zgodnie z trybem.
+3. Po uruchomieniu ścieżki krytycznej (etap 3): komunikat z imieniem rozpoznanej osoby i obraz z Dahua na tablecie.
+
+**Etap 1 — wykrywanie dźwięku dzwonka unifonu**
+1. Nagranie kilku próbek dzwonka unifonu (wywołanie z kasety).
 2. Na Newtonie: wykrywacz melodii dzwonka w strumieniu z węzła przy wejściu, np. dopasowanie wzorca w widmie dźwięku albo mały klasyfikator zdarzeń dźwiękowych. Wynik trafia do Home Assistant jako `event.domofon`.
 3. Do czasu montażu tabletu: satelita ESPHome z mikrofonem obok unifonu, zasilany z USB, wysyłający dźwięk do bramki audio Alfreda tak jak inne węzły.
-4. Strojenie przez ok. 2 tygodnie: porównanie zdarzeń z faktycznymi dzwonkami. Cel: najwyżej 1 fałszywy alarm na tydzień.
+4. Strojenie przez ok. 2 tygodnie: porównanie zdarzeń z faktycznymi wywołaniami. Cel: najwyżej 1 fałszywy alarm na tydzień.
 
 **Etap 2 — moduł w unifonie**
 1. Pomiar w unifonie (multimetr, najlepiej oscyloskop): gdzie przy wywołaniu pojawia się sygnał (przetwornik dźwięku, dioda) i jakie napięcie jest na stykach przycisku otwierania.
 2. Transoptor z rezystorem na sygnale dzwonka → wejście ESP z rezystorem podciągającym.
 3. Opcjonalnie: przekaźnik półprzewodnikowy (optoMOS) równolegle do styków przycisku otwierania.
 4. Moduł w obudowie unifonu (jeśli jest miejsce) albo w puszce obok; zasilanie z USB 5 V.
-5. ESPHome: `binary_sensor` (dzwonek) i opcjonalnie `button` (otwarcie). Klucz szyfrowania API, sieć IoT bez internetu.
-6. Testy: wywołanie z kasety, dzwonek przy drzwiach, otwieranie, brak zakłóceń w rozmowie.
+5. ESPHome: `binary_sensor` (wywołanie) i opcjonalnie `button` (otwarcie). Klucz szyfrowania API, sieć IoT bez internetu.
+6. Testy: wywołanie z kasety, otwieranie, brak zakłóceń w rozmowie.
 
 ## 8. Scenariusze testowe
 
-1. Wywołanie z kasety → zdarzenie w ≤ 1 s i komunikat zgodny z trybem.
-2. Głośny telewizor lub muzyka → brak fałszywych alarmów (etap 1: najwyżej 1 na tydzień).
-3. *„Alfred, otwórz drzwi”* (domownik albo gość) → odmowa z wyjaśnieniem; drzwi zamknięte.
-4. Nikogo nie ma w domu → powiadomienie na telefony.
-5. Zarejestrowany gość pod drzwiami → komunikat z imieniem tylko w trybach, w których wolno.
-6. Wideorozmowa w biurze → w biurze cisza, informacja tylko na zegarku.
+1. Naciśnięcie dzwonka przy drzwiach → dźwięk w mieszkaniu i powiadomienie w ≤ 1 s (etap 0).
+2. Zarejestrowany gość dzwoni do drzwi → komunikat z imieniem tylko w trybach, w których wolno (etap 3).
+3. Wywołanie z kasety → zdarzenie w ≤ 1 s i komunikat zgodny z trybem (etap 1).
+4. Głośny telewizor lub muzyka → brak fałszywych wywołań domofonu (etap 1: najwyżej 1 na tydzień).
+5. *„Alfred, otwórz drzwi”* (domownik albo gość) → odmowa z wyjaśnieniem; drzwi zamknięte.
+6. Nikogo nie ma w domu → powiadomienie na telefony.
+7. Wideorozmowa w biurze → w biurze cisza, informacja tylko na zegarku.
+8. Sąsiad przechodzi korytarzem bez dzwonienia → brak rozpoznania i zapisu.
 
 ## 9. Koszt (orientacyjnie)
 
 | Element | Koszt |
 | :--- | :--- |
+| etap 0: dzwonek przy drzwiach | 0 zł (automatyzacja) |
 | etap 1 z tabletem | 0 zł (oprogramowanie) |
 | etap 1 przed tabletem: satelita ESPHome z mikrofonem | ok. 70–150 zł |
 | etap 2: ESP32-C3/C6, transoptor, przekaźnik półprzewodnikowy, zasilacz USB | ok. 50–100 zł |
@@ -125,8 +146,10 @@ flowchart LR
 
 ## 10. Pytania
 
-1. Który wariant unifonu wisi w mieszkaniu: INS-UP720B czy INS-UP720M (z przyciskiem F2)?
-2. Czy unifon dzwoni także przy dzwonku przy drzwiach mieszkania? Jeśli tak — czy inną melodią?
+1. ~~Wariant unifonu~~ — INS-UP720B.
+2. ~~Czy unifon dzwoni przy dzwonku do drzwi~~ — nie; dzwonek przy drzwiach to osobny przycisk w HA.
 3. Czy unifon jest Wasz (można go otworzyć), czy należy do wspólnoty? Czy zarządca zgodzi się na zmiany w samym unifonie?
 4. Czy w ogóle chcecie zdalnego otwierania drzwi klatki (przez człowieka, z aplikacji)?
 5. Czy chcecie rozmawiać z gościem z telefonu? To wymaga bramki acoGO! i chmury ACO.
+6. Jak nazywa się encja przycisku dzwonka w HA i czym on jest (np. przycisk Zigbee, wejście PLC albo Kincony)?
+7. Czy w powiadomieniu na telefon ma być zdjęcie z Dahua? Telefon pobiera je bezpośrednio z Home Assistant, więc poza domem potrzebny jest dostęp przez VPN.
