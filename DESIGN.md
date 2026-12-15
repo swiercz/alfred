@@ -239,7 +239,13 @@ Przemek często prowadzi wideorozmowy przy biurku. Ich treść nie może trafić
 
 ### 2.2. Mieszkanie (~94 m², Wrocław, ul. Boczna) — Rozkład stref i węzły sprzętowe
 
-**Rzut mieszkania** (źródło: zwymiarowany plan w PDF — str. 1: wymiary i przeznaczenie pomieszczeń, str. 2: układ mebli i pozycja kamery; stan na 2026-12-15). Określenia „góra / dół / lewo / prawo” odnoszą się do rzutu (góra = ściana z drzwiami wejściowymi), a nie do stron świata.
+**Rzut mieszkania** (źródło: [plan z oznaczeniami](docs/plan/zrodla/Mieszkanie_z_oznaczeniami.pdf) — str. 1: wymiary i przeznaczenie pomieszczeń, str. 2: układ mebli i pozycja kamery; plan oryginalny: [PDF](docs/plan/zrodla/Mieszkanie_oryginalny.pdf), [DWG](docs/plan/zrodla/Mieszkanie.dwg); stan na 2026-12-15). Określenia „góra / dół / lewo / prawo” odnoszą się do rzutu (góra = ściana z drzwiami wejściowymi), a nie do stron świata.
+
+![Plan mieszkania — umeblowanie](docs/img/plan_mieszkania.png)
+
+![Plan mieszkania — urządzenia i czujniki](docs/img/plan_urzadzenia.png)
+
+Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt [docs/plan/generuj_plany.py](docs/plan/generuj_plany.py). Propozycja rozmieszczenia czujników mmWave: [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md).
 
 | Pomieszczenie | Pow. | Wejście | Okna | Umeblowanie / strefy aktywności |
 | :--- | :--- | :--- | :--- | :--- |

@@ -26,4 +26,12 @@ Plany są przerysowane z planu w PDF (wymiary przybliżone). Generuje je skrypt 
 python docs/plan/generuj_plany.py
 ```
 
+### Plany źródłowe
+
+| Plik | Co zawiera |
+| :--- | :--- |
+| [plan/zrodla/Mieszkanie_z_oznaczeniami.pdf](plan/zrodla/Mieszkanie_z_oznaczeniami.pdf) | plan z poprawkami Przemka: str. 1 — wymiary i przeznaczenie pomieszczeń (szklana ścianka), str. 2 — meble, kamera Reolink, zlew, płyta, tablet |
+| [plan/zrodla/Mieszkanie_oryginalny.pdf](plan/zrodla/Mieszkanie_oryginalny.pdf) | plan oryginalny z pierwotnymi nazwami pomieszczeń (np. „Pokój 20 m²” = dziś sypialnia z biurem) |
+| [plan/zrodla/Mieszkanie.dwg](plan/zrodla/Mieszkanie.dwg) | plik CAD planu oryginalnego (AutoCAD 2013–2017) |
+
 > **Uwaga:** plany pokazują rozmieszczenie kamer i czujek alarmu oraz ich martwe pola. Repozytorium powinno pozostać prywatne.
