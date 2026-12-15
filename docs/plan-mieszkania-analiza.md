@@ -5,6 +5,8 @@
 > Fakty z planu wpisałem do [DESIGN.md, pkt 2.2](../DESIGN.md). Poniższej analizy i propozycji tam nie wpisywałem.
 >
 > **Aktualizacja:** kamera widzi zlew i płytę indukcyjną, więc nie trzeba jej obracać. Reolink wisi na wysokości 280 cm, sypialnia z biurem ma 20 m², znane jest miejsce tabletu, a kamera Dahua wisi poza mieszkaniem, na korytarzu kamienicy. Rozmieszczenie czujników mmWave opisałem w osobnym pliku: [czujniki_mmwave.md](czujniki-mmwave.md).
+>
+> **Aktualizacja 2 (15.12, wieczorem):** w biurze nie ma zestawu głośnomówiącego, a ciągły nasłuch ma działać w salonie, biurze i sypialni. Aktualna propozycja węzłów audio: [mikrofony.md](mikrofony.md).
 
 ![Plan z urządzeniami i czujnikami](img/plan_urzadzenia.png)
 

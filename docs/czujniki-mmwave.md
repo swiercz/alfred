@@ -10,7 +10,7 @@
 
 ## 1. W skrócie
 
-- **Całe mieszkanie pokrywa 7 czujników mmWave** (M1–M7). Jeden z nich, w korytarzu, jest opcjonalny.
+- **Całe mieszkanie pokrywa 7 czujników mmWave** (M1–M7). Wybrany wariant: pełny (Q3: „chcę pokryć całe mieszkanie”). Propozycja modeli — rozdz. 4a.
 - **W schowku i na balkonie mmWave nie ma sensu.** W schowku wentylatory QNAP-a i routera dawałyby fałszywą obecność, bo radar reaguje na każdy poruszający się element. Balkon jest na zewnątrz, za szybą. W schowku wystarczy czujnik temperatury, a balkon obsługuje kontaktron na drzwiach balkonowych — oba już są.
 - Można zacząć od mniejszej liczby:
 
@@ -18,7 +18,7 @@
 | :--- | :--- | :--- |
 | Minimum | M1, M2, M3, M4 (4 szt.) | wszystkie pomieszczenia, których nie widzi żadna kamera |
 | Zalecany | + M6 (5 szt.) | do tego to, czego nie widzi Reolink (okolica drzwi balkonowych), oraz liczenie osób w kuchni i jadalni niezależnie od kamery |
-| Pełny | + M5, M7 (7 szt.) | całe mieszkanie także przy wyłączonych kamerach, np. gdy goście poproszą o tryb prywatny (U17) |
+| **Pełny — wybrany** | + M5, M7 (7 szt.) | całe mieszkanie także przy wyłączonych kamerach, np. gdy goście poproszą o tryb prywatny (U17) |
 
 ## 2. Rozmieszczenie
 
@@ -30,7 +30,7 @@
 | **M4 Łazienka** | ściana g-k od strony salonu, od wewnątrz łazienki, w jej dolnej części | ok. 2,0–2,2 m; w stronę ścian zewnętrznych | całą łazienkę | ściana g-k jest za czujnikiem; skraj wiązki obejmuje przedpokój przy drzwiach łazienki, więc trzeba go wykluczyć; montaż z dala od wody; do systemu trafia tylko informacja „zajęta / wolna” |
 | **M5 Salon (RTV)** | ściana RTV nad telewizorem | ok. 2,0–2,2 m; w stronę narożnika i stołu | narożnik (także osobę leżącą, którą oparcie częściowo zasłania przed kamerą), środek salonu, lewą stronę stołu | za czujnikiem jest gruba ściana biura |
 | **M6 Aneks i jadalnia** | narożnik nad początkiem zabudowy kuchennej, obok lodówki, na ścianie zewnętrznej; uchwyt ustawiony ukośnie | ok. 2,3–2,4 m (nad szafkami); w stronę stołu i drzwi balkonowych, w dół | zlew, płytę, stół z obu stron, drzwi balkonowe, przedpokój przy łazience, a na skraju wejście | za czujnikiem jest ściana zewnętrzna; skraj wiązki sięga dolnej części łazienki (częściowo zasłania ją lodówka), więc trzeba ją wykluczyć; przez szybę drzwi balkonowych może wykrywać osoby na balkonie, do sprawdzenia |
-| **M7 Korytarz** (opcja) | przy końcu szafy przy wejściu, w rogu przy schowku | ok. 2,0 m; w stronę drzwi do pokoju dziecka, biura i schowka | przejścia do pokoi prywatnych | wiązka wchodzi do schowka (wentylatory), pokoju dziecka i biura, więc trzeba je wykluczyć; przydaje się głównie wtedy, gdy kamery są wyłączone |
+| **M7 Korytarz** | przy końcu szafy przy wejściu, w rogu przy schowku | ok. 2,0 m; w stronę drzwi do pokoju dziecka, biura i schowka | przejścia do pokoi prywatnych | wiązka wchodzi do schowka (wentylatory), pokoju dziecka i biura, więc trzeba je wykluczyć; przydaje się głównie wtedy, gdy kamery są wyłączone |
 
 **Wysokość:** proponuję montaż na ścianach, nie na suficie. Sufit ma ok. 2,8–2,9 m, a np. Aqara FP2 jest przewidziany do montażu sufitowego na wysokości 2,5–2,8 m, więc byłby na granicy zakresu.
 
@@ -66,6 +66,38 @@ Czego wymaga Alfred:
 - czy strefy skutecznie odcinają sąsiednie pomieszczenie;
 - czy czujnik nie „gubi” osoby śpiącej albo leżącej w wannie.
 
+## 4a. Propozycja konkretnych modeli (15.12)
+
+**Rekomendacja: Everything Presence Pro** (Everything Smart Technology) w M1, M2, M3, M5, M6 i M7, a w łazience (M4) prostszy czujnik obecności.
+
+| Cecha | Everything Presence Pro |
+| :--- | :--- |
+| radary | dwa, 24 GHz: śledzący (Hi-Link LD2450 — do 3 osób ze współrzędnymi $(x, y)$, do ok. 6 m) i wykrywający osoby nieruchome (DFRobot SEN0609) |
+| dodatkowo | czujnik ruchu PIR, temperatura, wilgotność, natężenie światła; wyjście przekaźnikowe i styk sabotażowy (np. do linii alarmu) |
+| strefy | do 4 stref wykrywania i 2 stref wykluczonych |
+| zasilanie i łączność | PoE (802.3af) z Ethernetem albo USB-C z Wi-Fi; Bluetooth (np. jako pośrednik Bluetooth dla Home Assistant) |
+| oprogramowanie | ESPHome, działa w pełni lokalnie, bez chmury |
+| cena | ok. 67 GBP, czyli ok. 350–450 zł za sztukę z wysyłką z Wielkiej Brytanii (cło i VAT do sprawdzenia) |
+
+**Dlaczego ten model:**
+- łączy to, czego Alfred potrzebuje w jednym urządzeniu: współrzędne osób do łączenia z obrazem z kamery i do bilansu osób oraz wykrywanie osoby nieruchomej (śpiącej, pracującej przy biurku);
+- PIR daje natychmiastową reakcję na ruch, a radar statyczny pilnuje, żeby osoba nie „znikła”, gdy siedzi bez ruchu;
+- PoE oznacza jeden kabel (zasilanie i sieć) i brak obciążenia Wi-Fi. Wymaga switcha PoE albo zasilaczy PoE w schowku. Bez kabla sieciowego czujnik działa z USB-C i Wi-Fi;
+- ESPHome i lokalne działanie spełniają `STRICT_LOCAL`.
+
+**Ograniczenia:** radar śledzący obsługuje do 3 osób na czujnik. Przy imprezie podstawą śledzenia w salonie jest kamera (DESIGN.md, pkt 1.6). Czujnik nie odróżni kota od człowieka — robi to tracker (bilans osób, kamera; DESIGN.md, pkt 3.2, krok 1).
+
+**Łazienka (M4):** wystarczy obecność, bez współrzędnych. Propozycja: **Apollo MSR-2** (radar LD2410B wykrywający osoby nieruchome, ESPHome, USB-C, ok. 200 zł). Można też użyć Everything Presence Pro dla jednolitości i przekazywać tylko „zajęta / wolna”.
+
+**Warianty kosztów:**
+
+| Wariant | Skład | Koszt (orientacyjnie) |
+| :--- | :--- | :--- |
+| zalecany | 6 × Everything Presence Pro + Apollo MSR-2 w łazience | ok. 2,3–2,9 tys. zł |
+| oszczędny | Everything Presence Pro w sypialni, biurze i pokoju Romka (M1–M3); w salonie (M5–M7) Apollo MTR-1 (sam radar śledzący LD2450, USB-C, ok. 160–250 zł), bo osoby nieruchome widzi tam kamera; Apollo MSR-2 w łazience | ok. 1,7–2,3 tys. zł |
+
+**Pilotaż przed zakupem wszystkich:** Everything Presence Pro na M1 i M2 (szkło między sypialnią a biurem) oraz czujnik w łazience (ściana g-k). Sprawdzić, czy strefy odcinają sąsiednie pomieszczenie i czy czujnik nie „gubi” osoby śpiącej.
+
 ## 5. Kontaktrony, czujki PIR i pozostałe czujniki
 
 - **Kontaktrony** są na drzwiach wejściowych, łazienkowych i balkonowych. Więcej nie trzeba: drzwi wewnętrzne są zwykle lekko uchylone, więc kontaktron i tak nie zarejestrowałby przejścia. Przejścia między pomieszczeniami wykrywają strefy przy drzwiach w czujnikach mmWave.
@@ -98,5 +130,5 @@ Czego wymaga Alfred:
 1. Klimatyzator AUX: odpowiedziane. Wisi pod kamerą nad narożnikiem stołu; jego okolicę wykluczamy strefami w M5 i M6 (zaznaczone na schemacie).
 2. Robot sprzątający: odpowiedziane. Jest robot Xiaomi (uruchamiany rzadko) i kot. Oba obsługuje DESIGN.md (pkt 1.6 i 3.2, krok 1); do ustalenia zostało położenie stacji robota i miejsc kota.
 3. Gdzie w łazience jest wanna lub prysznic? Od tego zależy dokładne miejsce M4 względem stref mokrych.
-4. Czy w proponowanych miejscach są gniazdka albo kabel sieciowy? Od tego zależy, czy wybrać czujniki na Wi-Fi, czy z PoE.
+4. Czy w proponowanych miejscach są gniazdka albo kabel sieciowy? Od tego zależy, czy Everything Presence Pro będzie zasilany przez PoE, czy z USB-C. Czy switch w schowku ma PoE?
 5. Czy wpisać tę propozycję do DESIGN.md? Strefy `lazienka`, `schowek`, `balkon` i `korytarz` są już w pkt 1.1. Lista czujników trafi do pkt 2.2 po zatwierdzeniu (DESIGN.md, sekcja 6).

@@ -11,6 +11,23 @@
 > - **Nowe:** kategorie osób (pkt 1.6), modele Gemini z poziomami rozumowania i przełączaniem na model zastępczy (pkt 1.7).
 > - **Otwarte:** pozostałe uwagi U* i funkcje F* poniżej, o ile nie zostały wymienione wyżej.
 
+> **Status odpowiedzi na pytania z rozdz. 7 (15.12, 18:30) — wpisane do [DESIGN.md](../DESIGN.md), wersja 2.10:**
+> - **Q1 Alexa:** Echo co najwyżej jako głośnik, tylko lokalnie, bez komunikatów Alexy. Mikrofony Alfreda: [mikrofony.md](mikrofony.md).
+> - **Q2 Denon:** sygnał wzorcowy trafia do węzła na szafce RTV (ReSpeaker XVF3800).
+> - **Q3 mmWave:** całe mieszkanie (7 czujników); propozycja modeli: [czujniki-mmwave.md](czujniki-mmwave.md), rozdz. 4a.
+> - **Q4 czujniki:** zalanie pod pralką i zmywarką, dym obok klimatyzatora. Czujników czadu i gazu nie ma (otwarte).
+> - **Q5 domofon:** niepodłączony do HA; propozycja integracji: [DESIGN-domofon.md](../DESIGN-domofon.md).
+> - **Q6 kalendarze:** wszędzie Google; służbowy tylko przez zapytanie o zajętość. Poczta — otwarte.
+> - **Q7 łącze:** 1 Gb/s pobieranie, 300 Mb/s wysyłanie. UPS i łącze zapasowe — otwarte.
+> - **Q8 Newton:** dostęp ma tylko Przemek; drugi serwer to Galileo (Proxmox z kontenerami LXC). Szyfrowanie dysków — otwarte.
+> - **Q9 GPU:** wymiana możliwa (zasilacz be quiet! 1200 W); propozycja: [gpu.md](gpu.md).
+> - **Q10 zestaw głośnomówiący:** nie ma; w biurze proponuję Jabra Speak2 40 przy Wyse.
+> - **Q11 Brix:** bez roli; propozycja: host węzła audio przy RTV.
+> - **D1:** dane z sejfów mogą trafić do Gemini, w zapytaniach właściciela.
+> - **D2:** polskie imiona poprawnie odmienione; do Gemini trafiają prawdziwe imiona (do potwierdzenia).
+> - **D3:** ciągły nasłuch co najmniej w salonie, biurze i sypialni; pokój Romka i łazienka bez mikrofonów.
+> - **D4:** uwagi U1–U22 wpisane w pkt 1.1–1.10, funkcje F1–F17 przypisane do etapów (pkt 1.12).
+
 > **Zakres:** sekcja 1 w [DESIGN.md](https://github.com/swiercz/alfred/blob/00c0f2d/DESIGN.md#L11-L102). Niczego w dokumencie nie zmieniałem, sekcji 2 też nie. Braki sprzętowe zebrałem jako pytania w rozdz. 7.
 > Identyfikatory (`U*` uwagi, `R*` reguły, `F*` funkcje, `N*` wymagania niefunkcjonalne, `Q*`/`D*` pytania) pozwalają odpowiedzieć krótko, np. „przyjmuję U10–U14, F1, F6, odrzucam F14”.
 >

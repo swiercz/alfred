@@ -224,19 +224,22 @@ def draw_base(ax, alpha=1.0):
     label(ax, (130, 300), "biureczko", size=6.5, rot=90)
     chair(ax, 162, 340, a)
 
-    # Sypialnia
+    # Sypialnia (lozko z zaglowkiem z wbudowanymi poleczkami)
     rect(ax, 130, 527, 235, 643, facecolor="white", edgecolor="#8a8a8a", linewidth=0.9, alpha=a)
-    rect(ax, 133, 530, 232, 610, facecolor="#dfe9f3", edgecolor="#a9bccd", linewidth=0.6, alpha=a)
-    rrect(ax, 137, 618, 180, 638, rad=0.05, facecolor="white", edgecolor="#9a9a9a", linewidth=0.6, alpha=a)
-    rrect(ax, 186, 618, 229, 638, rad=0.05, facecolor="white", edgecolor="#9a9a9a", linewidth=0.6, alpha=a)
+    rect(ax, 133, 530, 232, 606, facecolor="#dfe9f3", edgecolor="#a9bccd", linewidth=0.6, alpha=a)
+    rrect(ax, 137, 611, 180, 631, rad=0.05, facecolor="white", edgecolor="#9a9a9a", linewidth=0.6, alpha=a)
+    rrect(ax, 186, 611, 229, 631, rad=0.05, facecolor="white", edgecolor="#9a9a9a", linewidth=0.6, alpha=a)
+    rect(ax, 130, 633, 235, 643, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.8, alpha=a)
+    for xx in (165, 200):
+        line(ax, (xx, 633), (xx, 643), color=WOOD_EDGE, lw=0.5, alpha=a)
     label(ax, (182, 570), "łóżko 180×200", size=6.5)
     rect(ax, 155, 437, 204, 466, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
-    label(ax, (180, 452), "komoda", size=6)
+    label(ax, (180, 458), "komoda", size=6)
 
     # Biuro
     wardrobe(ax, 278, 437, 365, 472, a)
     rect(ax, 272, 602, 412, 643, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
-    label(ax, (342, 623), "biurko (2 stanowiska)", size=6.3)
+    label(ax, (342, 631), "biurko (2 stanowiska)", size=6.3)
     chair(ax, 302, 589, a, s=9)
     chair(ax, 374, 589, a, s=9)
     rect(ax, 421, 520, 447, 604, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
@@ -266,6 +269,10 @@ def draw_base(ax, alpha=1.0):
     for (p1, p2) in [((590, 507), (590, 540)), ((622, 507), (622, 540)), ((600, 576), (652, 576))]:
         line(ax, p1, p2, color="#76848d", lw=0.6, alpha=a)
     label(ax, (600, 524), "narożnik", size=6.5)
+    table_xy = P(560, 585)
+    ax.add_patch(matplotlib.patches.Circle(table_xy, 13 * S, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9,
+                                           zorder=3, alpha=a))
+    label(ax, (560, 606), "stolik", size=5.5)
 
     rect(ax, 735, 498, 807, 622, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
     label(ax, (771, 560), "stół", size=6.5)
@@ -392,19 +399,28 @@ mark(ax, (128, 420), "X", 9, "#8d99a6")
 tag(ax, (128, 420), "Tapo (poza Alfredem)", 0.95, 0.45, color="#56636f")
 for xy in [(612, 263), (706, 315), (900, 581)]:
     mark(ax, xy, "s", 6, "#7b2cbf", ec="white", lw=0.6)
-for xy in [(760, 356), (300, 427), (240, 441), (445, 560), (850, 226), (410, 256)]:
+for xy in [(560, 585), (345, 341), (180, 445), (342, 611), (850, 226), (508, 336)]:
     x, y = mark(ax, xy, "o", 9, "white", ec="#c0392b", lw=1.2)
     ax.text(x, y, "T", ha="center", va="center", fontsize=5.5, color="#c0392b", fontweight="bold", zorder=13)
-mark(ax, (490, 520), "o", 8, "#3cc1e6")
-tag(ax, (490, 520), "Alexa", 0.65, 0.3, color="#1d7fa3")
+for xy in [(490, 520), (150, 638)]:
+    mark(ax, xy, "o", 8, "#3cc1e6")
+tag(ax, (490, 520), "Echo", 0.65, 0.3, color="#1d7fa3")
+tag(ax, (150, 638), "Echo (półka w zagłówku)", 0.35, 0.62, color="#1d7fa3")
 mark(ax, (490, 630), "s", 7, "#ffb703")
 tag(ax, (490, 630), "Ulanzi", -0.65, -0.1, color="#9a6b00")
-mark(ax, (429, 624), "s", 7, "#4a4a4a", ec="white")
-tag(ax, (429, 624), "E1002", 0.15, -0.55, color="#333333")
+mark(ax, (430, 616), "s", 7, "#4a4a4a", ec="white")
+tag(ax, (430, 616), "E1002", -0.07, -1.5, color="#333333")
+mark(ax, (430, 636), "s", 7, "#34495e", ec="white")
+tag(ax, (430, 636), "Dell Wyse (półka przy biurku)", 1.45, -1.45, color="#34495e")
 for xy in [(305, 641), (378, 641)]:
     mark(ax, xy, "o", 7, "#ffd60a", ec="#9a7d00")
 tag(ax, (341, 641), "kinkiety Hue", 0.0, -0.42, color="#7a6400")
-label(ax, (452, 334), "QNAP · PLC · Kincony\nrouter · switche", size=5.6, color="#555555")
+for xy, txt, off in [((922, 425), "zalanie (zmywarka)", (-1.3, 0.2)), ((414, 262), "zalanie (pralka)", (0.35, 1.0))]:
+    mark(ax, xy, "v", 8, "#1e88e5")
+    tag(ax, xy, txt, off[0], off[1], color="#1565c0")
+mark(ax, (788, 612), "p", 9, "#e0e0e0", ec="#424242")
+tag(ax, (788, 612), "czujnik dymu", -0.2, -1.5, color="#424242")
+label(ax, (455, 339), "QNAP · PLC · Kincony\nrouter · switche", size=5.6, color="#555555")
 
 legend = [
     Line2D([], [], marker="*", color="none", markerfacecolor="#d62828", markeredgecolor="black", markersize=13,
@@ -416,26 +432,32 @@ legend = [
     Line2D([], [], marker="s", color="none", markerfacecolor="#7b2cbf", markeredgecolor="white", markersize=7,
            label="kontaktron (wejście, łazienka, balkon)"),
     Line2D([], [], marker="o", color="none", markerfacecolor="white", markeredgecolor="#c0392b", markersize=8,
-           label="czujnik temp./wilg. Aqara (pozycja orientacyjna)"),
+           label="czujnik temp./wilg. Aqara"),
     Line2D([], [], marker="s", color="none", markerfacecolor="#2e7d32", markeredgecolor="black", markersize=8,
            label="tablet Xiaomi Pad 7 (planowany)"),
     Line2D([], [], marker="X", color="none", markerfacecolor="#8d99a6", markeredgecolor="black", markersize=8,
            label="kamera Tapo (wyłączona z Alfreda)"),
     Line2D([], [], marker="o", color="none", markerfacecolor="#3cc1e6", markeredgecolor="black", markersize=8,
-           label="Alexa (szafka RTV)"),
+           label="Amazon Echo (RTV, sypialnia; co najwyżej głośnik)"),
     Line2D([], [], marker="s", color="none", markerfacecolor="#ffb703", markeredgecolor="black", markersize=7,
            label="Ulanzi TC001"),
     Line2D([], [], marker="s", color="none", markerfacecolor="#4a4a4a", markeredgecolor="white", markersize=7,
            label="E-ink E1002"),
+    Line2D([], [], marker="s", color="none", markerfacecolor="#34495e", markeredgecolor="white", markersize=7,
+           label="Dell Wyse J4105"),
     Line2D([], [], marker="o", color="none", markerfacecolor="#ffd60a", markeredgecolor="#9a7d00", markersize=7,
            label="kinkiety Philips Hue"),
+    Line2D([], [], marker="v", color="none", markerfacecolor="#1e88e5", markeredgecolor="black", markersize=8,
+           label="czujnik zalania (pod pralką i zmywarką)"),
+    Line2D([], [], marker="p", color="none", markerfacecolor="#e0e0e0", markeredgecolor="#424242", markersize=9,
+           label="czujnik dymu Aqara"),
     Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2)), label="klimatyzator AUX (pod sufitem)"),
 ]
 ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=7.8, frameon=False)
-ax.text(0.0, -0.16, "Bez pozycji na planie: Alexa w sypialni, E-ink E1001 (półka przy wejściu), "
-        "Dell Wyse (szafka w biurze). Kamera Dahua jest poza mieszkaniem, na korytarzu kamienicy (nie zaznaczona).\n"
-        "Sypialnia nie ma czujki PIR (przewodowej nie będzie, ewentualnie bezprzewodowa). Szkło nie przepuszcza "
-        "podczerwieni, więc czujka w biurze nie widzi sypialni przy zamkniętych drzwiach przesuwnych.",
+ax.text(0.0, -0.19, "Bez pozycji na planie: E-ink E1001 (półka przy wejściu). Kamera Dahua jest poza mieszkaniem, na korytarzu "
+        "kamienicy (nie zaznaczona). Położenie pralki, zmywarki i czujników temperatury w łazience i schowku — "
+        "orientacyjne.\nSypialnia nie ma czujki PIR (przewodowej nie będzie, ewentualnie bezprzewodowa). Szkło nie "
+        "przepuszcza podczerwieni, więc czujka w biurze nie widzi sypialni przy zamkniętych drzwiach przesuwnych.",
         transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
 finish(ax, "Plan mieszkania — urządzenia i czujniki (stan obecny)", SUB)
 fig.savefig(OUT / "plan_urzadzenia.png", bbox_inches="tight", facecolor="white")
@@ -458,7 +480,7 @@ sensors = [
     ("M4", 762, 344, 80, 3.6, "lazienka", False, (0.0, 0.32)),
     ("M5", 483, 548, 0, 6.0, "salon", False, (-0.4, 0.0)),
     ("M6", 921, 323, 225, 6.0, "salon", False, (0.38, 0.12)),
-    ("M7", 530, 366, 200, 4.0, "salon", True, (-0.75, -0.3)),
+    ("M7", 530, 366, 200, 4.0, "salon", False, (-0.75, -0.3)),
 ]
 spill = {"M1": ["biuro", "dziecko"], "M2": ["sypialnia", "dziecko"], "M3": ["sypialnia", "biuro", "schowek"],
          "M4": ["salon"], "M6": ["lazienka", "balkon"], "M7": ["dziecko", "biuro", "schowek"]}
@@ -489,44 +511,53 @@ legend = [
     Patch(facecolor="none", edgecolor="#2a9d8f", hatch="////", label="wiązka w sąsiednim pomieszczeniu (do zamaskowania)"),
     Line2D([], [], color=GLASS, lw=3, label="szklana ścianka z drzwiami przesuwnymi"),
     Line2D([], [], marker="o", color="none", markerfacecolor="#1d6f65", markeredgecolor="white", markersize=10,
-           label="czujnik mmWave (propozycja)"),
+           label="czujnik mmWave (propozycja: Everything Presence Pro; M4 — czujnik obecności)"),
     Line2D([], [], marker="s", color="none", markerfacecolor="#2e7d32", markeredgecolor="black", markersize=8,
            label="tablet przy drzwiach"),
     Line2D([], [], color="#d62828", lw=1.1, ls=(0, (3, 2)), label="ruchome żaluzje klimatyzatora (strefa wykluczona)"),
 ]
 ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=8, frameon=False)
-finish(ax, "Propozycja rozmieszczenia czujników mmWave", SUB)
+finish(ax, "Propozycja rozmieszczenia czujników mmWave (całe mieszkanie)", SUB)
 fig.savefig(OUT / "schemat_mmwave.png", bbox_inches="tight", facecolor="white")
 plt.close(fig)
 
 # 4) Propozycja wezlow audio (mikrofony i glosniki Alfreda)
 fig, ax = new_fig()
 rooms = draw_base(ax, alpha=0.5)
-CONT, WAKE = "#1f6feb", "#8e44ad"
+NODE = "#1f6feb"
+# Strefy bez mikrofonow (prywatnosc): pokoj Romka i lazienka
+for room in ("dziecko", "lazienka"):
+    h = Polygon(pts(ROOMS[room]), closed=True, facecolor="none", edgecolor="#8a8a8a", hatch="xx", linewidth=0,
+                alpha=0.55, zorder=3.7)
+    ax.add_patch(h)
+label(ax, (250, 400), "bez mikrofonów", size=7, color="#6b6b6b", style="italic")
+label(ax, (762, 322), "bez mikrofonów", size=7, color="#6b6b6b", style="italic")
+MARKERS = {"konf": ("o", 11), "macierz": ("H", 12), "satelita": ("D", 9), "tablet": ("s", 10)}
 audio_nodes = [
-    # (kod, x, y, zasieg w m, pomieszczenie, wezel ciagly, przesuniecie etykiety w m)
-    ("A1", 575, 271, 3.0, "salon", True, (0.0, -0.42)),
-    ("A2", 771, 560, 2.3, "salon", True, (0.0, 0.42)),
-    ("A3", 342, 612, 2.0, "biuro", True, (0.0, 0.42)),
-    ("A4", 925, 440, 3.0, "salon", False, (-0.5, 0.0)),
-    ("A5", 490, 525, 3.0, "salon", False, (0.5, 0.0)),
-    ("A6", 252, 628, 3.0, "sypialnia", False, (0.0, 0.42)),
+    # (kod, x, y, zasieg w m, pomieszczenie, rodzaj urzadzenia, przesuniecie etykiety w m)
+    ("A1", 575, 271, 3.0, "salon", "tablet", (0.0, -0.42)),
+    ("A2", 771, 560, 2.3, "salon", "konf", (0.0, 0.42)),
+    ("A3", 342, 612, 2.3, "biuro", "konf", (0.0, 0.42)),
+    ("A4", 925, 440, 3.0, "salon", "satelita", (-0.5, 0.0)),
+    ("A5", 490, 540, 4.0, "salon", "macierz", (0.5, 0.0)),
+    ("A6", 215, 638, 3.0, "sypialnia", "satelita", (0.0, 0.45)),
 ]
-for code, x, y, rng, room, cont, off in audio_nodes:
+for code, x, y, rng, room, kind, off in audio_nodes:
     c = P(x, y)
-    col = CONT if cont else WAKE
-    area = matplotlib.patches.Circle(c, rng, facecolor=col, alpha=0.16 if cont else 0.10, edgecolor="none",
-                                     zorder=3.8)
+    area = matplotlib.patches.Circle(c, rng, facecolor=NODE, alpha=0.14, edgecolor="none", zorder=3.8)
     ax.add_patch(area)
     area.set_clip_path(rooms[room])
-    edge = matplotlib.patches.Circle(c, rng, facecolor="none", edgecolor=col, linewidth=1.0,
-                                     linestyle="solid" if cont else (0, (4, 3)), alpha=0.8, zorder=3.9)
+    edge = matplotlib.patches.Circle(c, rng, facecolor="none", edgecolor=NODE, linewidth=1.0, alpha=0.8, zorder=3.9)
     ax.add_patch(edge)
     edge.set_clip_path(rooms[room])
-    ax.plot(*c, marker="o" if cont else "D", markersize=11 if cont else 9, color=col, markeredgecolor="white",
-            markeredgewidth=1.5, zorder=11)
-    ax.text(c[0] + off[0], c[1] + off[1], code, ha="center", va="center", fontsize=9, fontweight="bold", color=col,
+    mk, ms = MARKERS[kind]
+    ax.plot(*c, marker=mk, markersize=ms, color=NODE, markeredgecolor="white", markeredgewidth=1.5, zorder=11)
+    ax.text(c[0] + off[0], c[1] + off[1], code, ha="center", va="center", fontsize=9, fontweight="bold", color=NODE,
             zorder=12, bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.85))
+for xy in [(490, 515), (150, 638)]:
+    mark(ax, xy, "o", 7, "#b0bec5", ec="#546e7a")
+tag(ax, (490, 515), "Echo", -0.75, 0.25, color="#546e7a")
+tag(ax, (150, 638), "Echo", -0.25, 0.6, color="#546e7a")
 # Odleglosci od srodka stolu: dlaczego jeden mikrofon nie wystarczy na cala strefe otwarta
 for (tx, ty), txt, t, (lx, ly) in [((931, 489.5), "≈ 3,0 m", 0.5, (0.0, 0.18)),
                                    ((916.5, 383.5), "≈ 3,9 m", 0.4, (-0.34, 0.0)),
@@ -536,22 +567,27 @@ for (tx, ty), txt, t, (lx, ly) in [((931, 489.5), "≈ 3,0 m", 0.5, (0.0, 0.18))
     ax.text(x1 + (x2 - x1) * t + lx, y1 + (y2 - y1) * t + ly, txt, ha="center", va="center", fontsize=7.5,
             color="#333333", zorder=12, path_effects=HALO)
 legend = [
-    Line2D([], [], marker="o", color="none", markerfacecolor=CONT, markeredgecolor="white", markersize=10,
-           label="węzeł ciągły: wysyła wykrytą mowę (L1) i słowo „Alfred”"),
-    Line2D([], [], marker="D", color="none", markerfacecolor=WAKE, markeredgecolor="white", markersize=8,
-           label="satelita: nic nie wysyła przed słowem „Alfred”"),
-    Patch(facecolor=CONT, alpha=0.3, label="zasięg węzła ciągłego (orientacyjnie)"),
-    Patch(facecolor=WAKE, alpha=0.2, edgecolor=WAKE, linestyle=(0, (4, 3)),
-          label="zasięg słowa wybudzającego (orientacyjnie)"),
+    Line2D([], [], marker="o", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=10,
+           label="mikrofon konferencyjny Jabra Speak2 40"),
+    Line2D([], [], marker="H", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=11,
+           label="ReSpeaker XVF3800 z sygnałem z Denona"),
+    Line2D([], [], marker="D", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=8,
+           label="satelita Home Assistant Voice"),
+    Line2D([], [], marker="s", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=9,
+           label="tablet przy wejściu (planowany)"),
+    Line2D([], [], marker="o", color="none", markerfacecolor="#b0bec5", markeredgecolor="#546e7a", markersize=7,
+           label="Amazon Echo — co najwyżej głośnik"),
+    Patch(facecolor=NODE, alpha=0.25, label="zasięg węzła (orientacyjnie)"),
+    Patch(facecolor="none", edgecolor="#8a8a8a", hatch="xx", label="bez mikrofonów"),
     Line2D([], [], color="#555555", lw=0.9, ls=(0, (2, 2)), label="odległość od środka stołu"),
 ]
 ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=8, frameon=False)
-ax.text(0.0, -0.105,
-        "A1 tablet przy wejściu (planowany) · A2 stół: mikrofon konferencyjny Jabra Speak2 40 + mini-PC pod blatem · "
-        "A3 biuro: Dell Wyse + zestaw głośnomówiący (w trakcie rozmowy tylko słowo)\n"
-        "A4 aneks, A5 szafka RTV, A6 sypialnia przy łóżku: satelity Home Assistant Voice. Zasięgi: Jabra do 2,3 m "
-        "(dane producenta), satelity ok. 3 m. Pozycje A3 i A6 orientacyjne.\n"
-        "Alexy (RTV, sypialnia) nie są częścią Alfreda. Uzasadnienie i ceny: docs/mikrofony.md.",
+ax.text(0.0, -0.125,
+        "A1 tablet przy wejściu · A2 stół: Jabra Speak2 40 + Raspberry Pi Zero 2 W pod blatem · A3 biuro: Jabra Speak2 40 "
+        "na biurku + Dell Wyse na półce · A4 aneks i A6 sypialnia (półka w zagłówku): Home Assistant Voice\n"
+        "A5 szafka RTV: ReSpeaker XVF3800 + Brix z sygnałem wzorcowym z Denona. Wszystkie węzły słuchają w sposób ciągły "
+        "(salon, biuro, sypialnia). Zasięgi orientacyjne: Jabra do 2,3 m (dane producenta), XVF3800 do 5 m,\n"
+        "pozostałe ok. 3 m. Echo: co najwyżej głośnik. Uzasadnienie i ceny: docs/mikrofony.md.",
         transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
 finish(ax, "Propozycja węzłów audio Alfreda", SUB)
 fig.savefig(OUT / "schemat_audio.png", bbox_inches="tight", facecolor="white")
