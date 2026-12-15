@@ -11,6 +11,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md).
 | [analiza-sekcji-1.md](analiza-sekcji-1.md) | Analiza wymagań z sekcji 1 (DESIGN.md v2.8): budżet obliczeniowy Newtona, co może trafić do chmury, uwagi U1–U22, propozycje funkcji F1–F17, wymagania niefunkcjonalne. Na początku status decyzji. |
 | [plan-mieszkania-analiza.md](plan-mieszkania-analiza.md) | Plan mieszkania pod kątem Alfreda: co widzi kamera, gdzie brakuje mikrofonów, strefy, wnioski. |
 | [czujniki-mmwave.md](czujniki-mmwave.md) | Propozycja rozmieszczenia czujników mmWave (M1–M7), wpływ ścian, wybór czujników. |
+| [przeglad-calosci.md](przeglad-calosci.md) | Przegląd całego DESIGN.md po zmianach z 15.12: sprzeczności między sekcjami, luki sprzętowe, uzupełnienia, otwarte punkty. |
 
 ## Plany mieszkania
 
