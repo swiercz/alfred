@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.13 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.14 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -57,10 +57,11 @@
 1. **Co nigdy nie opuszcza infrastruktury lokalnej / VPN (`STRICT_LOCAL`):**
    * surowy dźwięk z mikrofonów i obraz z kamer, w tym nagrania (rejestrator na QNAP, kopia zapasowa na Newtonie),
    * **surowe transkrypcje rozmów** — bufor L1 i każdy dosłowny zapis wypowiedzi,
-   * **surowa treść wiadomości** (Signal, WhatsApp, Facebook Messenger),
+   * **surowa treść wiadomości** (Signal, WhatsApp, Facebook Messenger, a jeśli Alfred dostanie dostęp do poczty — także e-maili),
    * dane biometryczne i identyfikacyjne wszystkich osób: wektory twarzy, głosu, sylwetki i wyglądu,
    * surowa telemetria śledzenia (pozycje $(x, y)$ z kamer i czujników mmWave),
    * kody dostępu i hasła (alarm, Nuki, konta),
+   * zdjęcia, skany i pliki paragonów oraz faktur (pkt 1.13),
    * tytuły, opisy, uczestnicy i linki spotkań z kalendarza służbowego Przemka — Alfred w ogóle ich nie przechowuje (pkt 1.11).
 2. **Co może trafić do chmury (Gemini, ElevenLabs, powiadomienia push):**
    * informacje **zsyntetyzowane**: streszczenia, wyciągnięte fakty, stanowiska rozmówców, odpowiedzi;
@@ -99,7 +100,7 @@
    * Alfred **nie może ujawnić na kanale publicznym** tematów poufnych jednego z małżonków (np. zakupu prezentu, niespodzianki, prywatnych spraw finansowych/zawodowych), gdy obecny jest ktokolwiek poza właścicielem sejfu. Na kanałach prywatnych właściciel ma dostęp do swojego sejfu zawsze.
    * Lokalny model językowy (w tle, pkt 1.8) automatycznie klasyfikuje każdą nową informację jako `HOUSEHOLD` lub `PRIVATE:<user_id>` (zasada *Fail-Safe Private*: przy pewności `< 80%` domyślnie utajnia). Dodatkowo oznacza informacje dostępne dla rodziny (`RELATIVES`) i ukrywane przed dziećmi (`HIDE_FROM_CHILDREN`).
    * **Kto zna informację (U13):** fakty mogą mieć listy `known_to` (kto zna) i `hidden_from` (przed kim ukryć). Informacja powiedziana przy Marcie jest znana Marcie, a ustalenia z gośćmi — także tym gościom. Przykład: niespodzianka dla Marty przygotowywana z Tomkiem i Kasią ma `known_to: przemek, tomek, kasia` i `hidden_from: marta`, więc Alfred może o niej rozmawiać przy tej trójce, także w trybie `GUESTS`, jeśli nikt inny nie jest obecny. Polecenie *„zapamiętaj”* zapisuje informację w sejfie mówiącego, a *„zapamiętaj dla nas”* — jako wspólną. Reguły słownikowe i model mogą zakres tylko zawęzić, nigdy poszerzyć.
-   * **Przechowywanie sejfów (U14):** sejfy nie są w repozytorium git, tylko w bazie — jako fakty L3 z zakresem `PRIVATE:<user_id>`. Na razie bez szyfrowania (można je dodać później). Właściciel widzi dziennik dostępów, a usunięcie jest rzeczywiste, bez śladów w historii. Administratorem Newtona jest wyłącznie Przemek, więc równość dostępu do sejfu Marty wynika z umowy — dziennik dostępów czyni ją sprawdzalną.
+   * **Przechowywanie sejfów (U14):** sejfy nie są w repozytorium git, tylko w bazie — jako fakty L3 (i wydatki prywatne, pkt 1.13) z zakresem `PRIVATE:<user_id>`. Na razie bez szyfrowania (można je dodać później). Właściciel widzi dziennik dostępów, a usunięcie jest rzeczywiste, bez śladów w historii. Administratorem Newtona jest wyłącznie Przemek, więc równość dostępu do sejfu Marty wynika z umowy — dziennik dostępów czyni ją sprawdzalną.
 7. **Goście a nasłuch (U17):** dyskretna ikona „słucham” na `Ulanzi TC001`, informacja na `E1001`, tryb prywatny na prośbę gościa lub domownika (*„Alfred, tryb prywatny”* — ciągły nasłuch wstrzymany do odwołania albo do wyjścia gości, zostaje tylko wykrywanie słowa wybudzającego) oraz usunięcie profilu gościa na jego żądanie.
 
 ### 1.3. Dyskretny Sufler na Nadgarstku (*Silent Wingman* — Przemek & Marta)
@@ -212,6 +213,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
   * ciągła percepcja: śledzenie osób, ponowna identyfikacja, rejestr obecności i tryb mieszkania (na CPU Newtona, w czasie rzeczywistym, niezależnie od ścieżki krytycznej);
   * transkrypcja rozmów do L1 (na CPU, do czasu wymiany karty graficznej; bez wideorozmów i rozmów telefonicznych — pkt 1.10);
   * synteza L2, analiza wyzwalaczy Wingmana, przenoszenie faktów do L3, podsumowania wiadomości i briefingi — lokalny model językowy na CPU Newtona, a do redakcji opcjonalnie Gemini na danych zsyntetyzowanych (tańsze modele, tryb wsadowy);
+  * odczyt paragonów i faktur (lokalny model z obsługą obrazu, najniższy priorytet), statystyka zapasów i koszty mediów (pkt 1.13);
   * **przygotowanie kontekstu dla ścieżki krytycznej:** tło na bieżąco utrzymuje zsyntetyzowany „kontekst gotowy do użycia” (kto jest obecny i w jakiej kategorii, co robi, stan bieżącej rozmowy z L2, najbliższe wydarzenia), odświeżany przy każdej zmianie i co ok. 30–60 s.
 * **Priorytety:** ścieżka krytyczna > percepcja > tło. Zadania w tle są dzielone na krótkie kroki i ustępują ścieżce krytycznej zarówno GPU, jak i limitów Gemini.
 * **Podział zasobów Newtona:** GPU — zamiana poleceń na tekst i krótkie klasyfikacje w ścieżce krytycznej; jedno gniazdo CPU — percepcja, śledzenie i transkrypcja rozmów do L1; drugie, dziś wolne gniazdo CPU — lokalny model językowy do zadań w tle (szczegóły — sekcja 3). Zakup nowej karty graficznej jest odłożony do spadku cen (pkt 3.3.A).
@@ -225,7 +227,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 | Śledzenie i identyfikacja | śledzone wszystkie osoby w mieszkaniu; zamiana tożsamości po minięciu się wykryta i poprawiona w ≤ 10 s (twarz lub głos); słowo wybudzające: ≤ 1 fałszywe wybudzenie na dobę na urządzenie przy włączonym TV i ≤ 5% nierozpoznanych wywołań domowników; weryfikacja mówcy: ≤ 1% osób spoza domowników przyjętych jako domownik |
 | Pojemność | co najmniej 12 osób jednocześnie (impreza), 2 równoległe rozmowy z Alfredem (Przemek i Marta), 6 węzłów audio wysyłających dźwięk w sposób ciągły (pkt 3.3.C); przy dużej liczbie osób percepcja zwalnia, żeby nie opóźniać odpowiedzi |
 | Przepustowość | łącze w mieszkaniu: 1 Gb/s pobieranie, 300 Mb/s wysyłanie (pkt 2.2); obraz z kamer i dźwięk z węzłów audio do Newtona to łącznie ok. 15–30 Mb/s, więc łącze nie jest ograniczeniem |
-| Przechowywanie danych | L1: tylko RAM, 5 min; L2: do końca rozmowy + 24 h; L3: do usunięcia przez właściciela; wektory wyglądu (ubiór): w obrębie dnia lub wizyty; profile obcych: 24 h; zarejestrowani goście: 12 miesięcy od ostatniej wizyty; archiwum wiadomości: np. 24 miesiące; dziennik wysyłek do chmury: 90 dni; dziennik akcji (narzędzia zmieniające stan): 90 dni; kalendarz służbowy: tylko bloki zajętości (pkt 1.11); logi aplikacji bez treści rozmów i danych osobowych |
+| Przechowywanie danych | L1: tylko RAM, 5 min; L2: do końca rozmowy + 24 h; L3: do usunięcia przez właściciela; wektory wyglądu (ubiór): w obrębie dnia lub wizyty; profile obcych: 24 h; zarejestrowani goście: 12 miesięcy od ostatniej wizyty; archiwum wiadomości: np. 24 miesiące; dziennik wysyłek do chmury: 90 dni; dziennik akcji (narzędzia zmieniające stan): 90 dni; kalendarz służbowy: tylko bloki zajętości (pkt 1.11); oryginały paragonów i faktur: propozycja 5 lat (pkt 1.13); logi aplikacji bez treści rozmów i danych osobowych |
 | Nagrania z kamer | rejestrator na QNAP, kopia zapasowa na Newtonie (VM TrueNAS), bez chmury producentów; retencja — propozycja do potwierdzenia: Reolink 7 dni, Dahua 72 h i tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza; kopia przechowywana nie dłużej niż oryginał; dostęp mają tylko Przemek i Marta; Alfred korzysta wyłącznie z obrazu na żywo. Kamera Dahua obejmuje część wspólną budynku, więc jej nagrania nie korzystają z wyłączenia RODO dla celów czysto osobistych (do sprawdzenia: oznaczenie kamery, uzgodnienie z zarządcą) |
 | Bezpieczeństwo infrastruktury | szyfrowanie dysków Newtona (serwerownia nie jest wyłącznie nasza), także kopii nagrań na VM TrueNAS; odblokowanie dysków po restarcie tylko przy połączeniu z mieszkaniem (Clevis/Tang, pkt 3.3.G); kamery i urządzenia IoT w osobnych sieciach (VLAN) bez dostępu do internetu; maszyna wirtualna Alfreda łączy się z internetem tylko z listą dozwolonych usług (pkt 3.3.E); hasła i klucze poza repozytorium; szyfrowane połączenia między usługami; szyfrowane kopie zapasowe baz (pkt 3.3.G) |
 | Koszty | miesięczny budżet na Gemini i ElevenLabs; ostrzeżenie przy 80%; po przekroczeniu niższe poziomy rozumowania i tańsze modele (pkt 1.7) |
@@ -267,7 +269,7 @@ Przemek często prowadzi wideorozmowy przy biurku. Ich treść nie może trafić
 
 ### 1.12. Funkcje dodatkowe i etapy (D4)
 
-Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md), rozdz. 4) przypisane do etapów z sekcji 5. Uwagi U1–U22 są wpisane bezpośrednio w punktach 1.1–1.10 (z identyfikatorem w nawiasie).
+Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md), rozdz. 4) przypisane do etapów z sekcji 5. Funkcje F18–F21 (wydatki i zakupy) opisuje pkt 1.13. Uwagi U1–U22 są wpisane bezpośrednio w punktach 1.1–1.10 (z identyfikatorem w nawiasie).
 
 | Funkcja | Co robi | Etap |
 | :--- | :--- | :--- |
@@ -281,13 +283,29 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 | **F7** Grupy przedszkolne i rodzinne | sprawy do załatwienia z wiadomości jako propozycje zadań i wpisów do zatwierdzenia | 4 |
 | **F8** Pamięć ustaleń | przypomnienie ustaleń z gośćmi przed ich następną wizytą (U13, U16) | 4 |
 | **F13** Rozmowa tekstowa | pytania i polecenia na Signalu, także spoza domu (zasady trybu `AWAY`) | 4 |
-| **F2** Nietypowe zużycie | przepływ wody w nocy, nietypowe zużycie gazu, pozostawiony piekarnik, kody błędów kotła | 5 |
+| **F18** Rejestr wydatków | paragony i faktury: zdjęcia i pliki na Signalu, e-paragony z aplikacji (Moja Biedronka — JSON; Lidl Plus — import automatyczny w etapie 5), wpisy głosowe; kategorie i zakres, potwierdzenia na Signalu, zestawienia i raport miesięczny (pkt 1.13) | 4 |
+| **F19** Koszty mediów | prąd, gaz i woda z liczników w HA i stawek z faktur (z opłatami stałymi); prognoza do końca okresu, porównanie z fakturą (pkt 1.13) | 4 |
+| **F21** Lista zakupów i zapasy | wspólna lista w HA, dopisywanie głosem; sugestie i ostrzeżenia, że coś się kończy, na podstawie historii paragonów (pkt 1.13) | 4 |
+| **F2** Nietypowe zużycie | przepływ wody w nocy, nietypowe zużycie gazu (z uwzględnieniem temperatury na zewnątrz), wzrost stałego poboru prądu, pozostawiony piekarnik, kody błędów kotła; liczniki i stawki wspólne z F19 | 5 |
 | **F9** Przypomnienia zależne od sytuacji | *„gdy Marta wróci”*, *„gdy wyjdę”*; przy wyjściu tablet albo `E1001` przypomina o parasolu czy paczce | 5 |
 | **F12** Dzwonek, domofon i goście | przycisk dzwonka przy drzwiach mieszkania (już w HA): co ma robić — decyzja odłożona (propozycja w [DESIGN-domofon.md](DESIGN-domofon.md)); powiadomienia ze zdjęciem z Dahua (telefon pobiera je z HA, poza domem przez VPN); wywołanie z domofonu i zdalne otwieranie drzwi klatki przez domownika z aplikacji HA (moduł ESPHome w unifonie); Alfred nigdy nie otwiera drzwi | 5 (dzwonek — po decyzji) |
+| **F20** Auto | tankowania, spalanie, koszt na kilometr, serwisy i przypomnienia o przeglądach (pkt 1.13) | 5 |
 | **F15** Tryb pracy i spotkania | już w pkt 1.10 | — |
 | **F5** Zaufani opiekunowie | krótka lista poleceń dla opiekunów w trybie `CARETAKER`, włączana przez rodziców osobno dla każdej osoby (wyjątek od pkt 1.1) | po pierwszej wersji |
-| **F10** Archiwum dokumentów | gwarancje, faktury, instrukcje; OCR i indeksowanie w nocy | po pierwszej wersji |
+| **F10** Archiwum dokumentów | gwarancje, faktury, instrukcje; OCR i indeksowanie w nocy; korzysta z magazynu i odczytu dokumentów z F18 (paragony za sprzęt jako dowód zakupu) | po pierwszej wersji |
 | **F14** Szept Alfreda | lokalny, cichszy głos Piper dla treści z sejfu | po pierwszej wersji |
+
+### 1.13. Wydatki, media i zakupy (szczegóły: [DESIGN-wydatki.md](DESIGN-wydatki.md))
+
+* **Rejestr wydatków (F18):** Przemek i Marta wysyłają Alfredowi na Signalu zdjęcia lub skany paragonów i faktur oraz e-paragony z aplikacji sklepów (Moja Biedronka: plik JSON). E-paragony z Lidl Plus Alfred pobiera sam, przez nieoficjalne API, które może przestać działać. Wydatki bez paragonu domownik podaje głosem albo tekstem (*„zapisz: fryzjer 80 zł”*). Każda pozycja dostaje kategorię. Alfred potwierdza zapis na Signalu, a poprawki domowników stają się regułami.
+* **Zakres:** wydatki wspólne (jedzenie, chemia, Romek, kot, media, auto, dom) są `HOUSEHOLD`, pozostałe (np. zdrowie, prezenty) trafiają do sejfu osoby, która przysłała paragon: zakres `PRIVATE:<user_id>` w rejestrze wydatków, a każdy odczyt trafia do dziennika dostępów sejfu (U14). Przy niepewności obowiązuje *Fail-Safe Private* (pkt 1.2 pkt 6).
+* **Koszty mediów (F19):** prąd, gaz i woda szacowane na bieżąco z liczników w Home Assistant (pomiar 3 faz w rozdzielni, gazomierz, wodomierz) i stawek odczytanych z faktur, łącznie z opłatami stałymi; prognoza do końca okresu i porównanie z fakturą.
+* **Auto (F20):** tankowania, spalanie, koszt na kilometr, serwisy i przypomnienia o przeglądach.
+* **Lista zakupów i zapasy (F21):** wspólna lista w Home Assistant. Na podstawie historii paragonów spożywczych Alfred szacuje, co się kończy, dopisuje sugestie i przypomina o nich (briefing, wejście do sklepu). To statystyka bez modelu językowego. Pozycje prywatne (np. prezent) nie trafiają do listy w HA, tylko do sejfu właściciela.
+* **Prywatność:**
+  * zdjęcia, skany i pliki paragonów i faktur są `STRICT_LOCAL` (pkt 1.2); odczytuje je lokalny model w tle na Newtonie;
+  * do Gemini mogą trafić pozycje, sumy i zestawienia jako dane zsyntetyzowane;
+  * na kanałach publicznych zestawienia wspólne są dostępne tylko w trybach `SOLO_*` i `FAMILY`, wydatki prywatne — tylko w `SOLO_<właściciel>`, a lista zakupów — w `SOLO_*`, `FAMILY` i `RELATIVES`.
 
 ---
 
@@ -501,7 +519,7 @@ flowchart TD
 
 #### Krok 4: Reakcja lokalna i kontekst
 1. **Klasyfikacja polecenia** (GPU: mały model i reguły; cel ok. 100 ms, do zmierzenia):
-   * **proste polecenie domowe** (światło, scena, ekran projekcyjny, klimat, minutnik, *„mam rozmowę”*, *„tryb prywatny”*, *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*) → wbudowane rozpoznawanie intencji Home Assistant (polskie zdania) albo lokalna obsługa w orkiestratorze, tylko dla encji z białej listy Alfreda → wykonanie → dżingiel (≤ 1,0 / 1,8 s, pkt 1.9);
+   * **proste polecenie domowe** (światło, scena, ekran projekcyjny, klimat, minutnik, dopisanie do listy zakupów, *„mam rozmowę”*, *„tryb prywatny”*, *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*) → wbudowane rozpoznawanie intencji Home Assistant (polskie zdania) albo lokalna obsługa w orkiestratorze, tylko dla encji z białej listy Alfreda → wykonanie → dżingiel (≤ 1,0 / 1,8 s, pkt 1.9);
    * **pozostałe** → Gemini, z modelem i poziomem rozumowania według pkt 1.7.
 2. **Wtrącenie:** jeśli 1,2 s po końcu wypowiedzi nic nie gra, węzeł odtwarza z bufora krótkie *„Już sprawdzam…”*.
 3. **Kontekst** składany jest deterministycznie, bez uruchamiania dużych modeli lokalnych:
@@ -549,9 +567,9 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 | GPU — RX 5500 XT 4 GB (Vulkan), **na razie bez wymiany** | zamiana poleceń na tekst (whisper); mały model klasyfikujący ścieżki krytycznej (ok. 1–1,5 mld parametrów, Q4) | ok. 3 GB VRAM — do zmierzenia; transkrypcja rozmów nie zajmuje GPU |
 | GPU — później, gdy karty stanieją (propozycja: używany **GeForce RTX 3060 12 GB**) | to samo oraz transkrypcja rozmów, modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W i duża obudowa pozwalają na każdą kartę. Titan Z pomógłby niewiele (architektura z 2014 r., tylko stary sterownik). Porównanie: [docs/gpu.md](docs/gpu.md) |
 | CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), modele percepcji, `ECAPA-TDNN`, transkrypcja rozmów do L1 (Parakeet TDT 0.6B v3, ONNX INT8), bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper | ścieżka krytyczna i percepcja mają pierwszeństwo; obciążenie do zmierzenia — w razie potrzeby część transkrypcji na gnieździe 2 |
-| CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE ok. 30B/A3B, Q4, ok. 6–12 tokenów/s — do zmierzenia): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA) |
+| CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE ok. 30B/A3B, Q4, ok. 6–12 tokenów/s — do zmierzenia): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; odczyt zdjęć paragonów i faktur z najniższym priorytetem (pkt 3.3.J); tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA); najlepiej model w wariancie z obsługą obrazu (np. Qwen3-VL-30B-A3B), żeby paragony nie wymagały drugiego modelu |
 | RAM 512 GB | model w tle ok. 20–25 GB, bazy, bufory | duży zapas |
-| Galileo (Athlon II X4, Proxmox VE, LXC) | `signal-cli-rest-api`, mostki WhatsApp i Messenger (tylko odczyt), harmonogram zadań (`cron`), który uruchamia zadania na Newtonie | sam nie uruchamia modeli (brak AVX i SSE4.2); obrazy kontenerów muszą działać na podstawowym x86-64 |
+| Galileo (Athlon II X4, Proxmox VE, LXC) | `signal-cli-rest-api`, mostki WhatsApp i Messenger (tylko odczyt), konektor Lidl Plus (pkt 3.3.J), harmonogram zadań (`cron`), który uruchamia zadania na Newtonie | sam nie uruchamia modeli (brak AVX i SSE4.2); obrazy kontenerów muszą działać na podstawowym x86-64 |
 | QNAP TS-453D | Home Assistant + MCP, rejestrator nagrań z kamer, Jellyfin; propozycje: kopia zapasowa baz Alfreda i serwer Tang (pkt 3.3.G) | nagrania mają kopię na Newtonie (VM TrueNAS) |
 | Gigabyte Brix J3160 | propozycja: host węzła audio przy RTV (pkt 3.3.C) | dziś bez roli; 2 porty USB (macierz i karta dźwiękowa), cichy |
 
@@ -656,7 +674,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Sieć:**
   * osobne VLAN-y bez dostępu do internetu: IoT (czujniki mmWave, Aqara, satelity ESPHome, Tapo) i kamery; do tego sieć zaufana;
   * chmura producentów kamer wyłączona;
-  * `VM-AI-Context` łączy się z internetem tylko przez `egress_guard`, a Galileo — tylko z serwerami komunikatorów.
+  * `VM-AI-Context` łączy się z internetem tylko przez `egress_guard`, a Galileo — tylko z serwerami komunikatorów i Lidl Plus (opcjonalnie także z serwerem poczty, pkt 3.3.J).
 * **Szyfrowanie:**
   * dyski Newtona (pkt 1.9); propozycja: odblokowanie po restarcie przez Clevis/Tang, z serwerem Tang w mieszkaniu (kontener na QNAP). Newton uruchomi się sam tylko wtedy, gdy przez VPN połączy się z mieszkaniem, więc wyniesiony z serwerowni nie odszyfruje dysków;
   * połączenia między usługami (TLS, klucze API ESPHome), sekrety poza repozytorium.
@@ -664,7 +682,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Wstrzykiwanie poleceń** — krok 5 pkt 5.
 * **Samokontrola (F17):** monitorowanie VPN, mostków komunikatorów (U22), połączenia Signala, kamer, czujników, pamięci i kolejek GPU oraz kosztów API; komunikat, gdy coś przestaje działać.
 * **Kopie zapasowe:**
-  * **co:** bazy PostgreSQL (rejestr osób, L3, sejfy, archiwum wiadomości, kalendarze) i pliki `brain/` — codziennie, szyfrowane;
+  * **co:** bazy PostgreSQL (rejestr osób, L3, sejfy, archiwum wiadomości, kalendarze, rejestr wydatków), oryginały paragonów i faktur oraz pliki `brain/` — codziennie, szyfrowane;
   * **gdzie** (propozycja): na QNAP w mieszkaniu, czyli krzyżowo — nagrania z QNAP-a trafiają na Newtona, a bazy Alfreda z Newtona na QNAP. Kopia na tym samym serwerze nie chroni przed jego awarią;
   * **rotacja:** np. 30 dni, więc usunięte dane znikają z kopii najpóźniej po tym czasie;
   * L1 (Redis) nie jest kopiowana.
@@ -682,6 +700,13 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Szybki start (opcjonalnie):** do czasu montażu modułu wywołanie można rozpoznawać po dźwięku dzwonka unifonu (strumień z tabletu albo z małego satelity przy unifonie).
 * **Przycisk dzwonka przy drzwiach mieszkania** jest już w Home Assistant, ale dziś nic nie uruchamia. Co ma robić — decyzja odłożona (propozycja w dokumencie domofonu).
 * **Alfred** odróżnia dzwonek przy drzwiach (osoba stoi pod drzwiami i widzi ją Dahua) od wywołania z domofonu (osoba jest na dole). Ogłasza zdarzenie zgodnie z trybem mieszkania, pokazuje obraz z Dahua na tablecie i wysyła powiadomienie na telefony i zegarki — ze zdjęciem z Dahua, które telefon pobiera bezpośrednio z Home Assistant.
+
+#### J. Wydatki i zakupy (implementacja pkt 1.13, szczegóły: [DESIGN-wydatki.md](DESIGN-wydatki.md))
+* **Przyjęcie dokumentów:** załączniki z rozmowy 1:1 z Alfredem na Signalu i pliki z konektorów trafiają do kolejki dokumentów i lokalnego magazynu. Oryginały zostają lokalnie; duplikaty (ten sam paragon ze zdjęcia i z aplikacji) są scalane.
+* **Odczyt:** JSON z aplikacji — parser; PDF z warstwą tekstu — wyciągnięcie tekstu i model w tle; zdjęcia i skany — model w tle z obsługą obrazu (pkt 3.3.A), zapasowo OCR. Kontrola sum, NIP-u i stawek VAT; przy niepewności Alfred pyta na Signalu.
+* **Konektor Lidl Plus:** kontener LXC na Galileo (biblioteka `lidl-plus`, token odświeżania jako sekret). Łączy się z internetem tylko z serwerami Lidla; jego działanie monitoruje samokontrola (F17).
+* **Home Assistant:** lista zakupów `todo.lista_zakupow` (dopisywanie z szybkiej ścieżki lokalnej, sugestie Alfreda), czujniki kosztów mediów wystawiane przez Alfreda do wykresów, strefy sklepów (lokalizacja telefonów) do przypomnień.
+* **Obliczenia:** statystyka zapasów, koszty mediów i raporty to zapytania SQL i zwykły kod — bez modeli i bez GPU.
 
 ---
 
@@ -727,7 +752,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * profil głosu Romka odnawiany co ok. 3 miesiące.
 * `memory_l2`: `(session_id PK, zone, started_at, updated_at, participants JSONB, active_topic, positions JSONB, rolling_summary TEXT, expires_at)`.
 * `memory_l3`: `(fact_id PK, scope ['HOUSEHOLD'|'PRIVATE:przemek'|'PRIVATE:marta'], flags TEXT[] ['RELATIVES'|'HIDE_FROM_CHILDREN'|'CARETAKER'], known_to TEXT[], hidden_from TEXT[], owner_id, category, content TEXT, source, confidence, confirmed BOOLEAN, search_tsv TSVECTOR, embedding VECTOR NULL, created_at, expires_at)` — indeks `GIN` na `search_tsv`.
-* `vault_access_log` (sejfy, U14): `(id, ts, owner_id, fact_id, accessor, purpose, channel)` — każdy odczyt faktu z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
+* `vault_access_log` (sejfy, U14): `(id, ts, owner_id, record_type ['fact'|'expense'], record_id, accessor, purpose, channel)` — każdy odczyt faktu albo wydatku z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
 * `messages_archive` (tylko lokalnie, nigdy do narzędzi Gemini): `(msg_id PK, platform ['signal'|'whatsapp'|'messenger'], chat_id, chat_name, is_group BOOLEAN, sender_name, owner_user_id, scope, content TEXT, search_tsv TSVECTOR, sent_at)`.
 * `message_digests` (dane zsyntetyzowane dla narzędzi): `(digest_id PK, platform, chat_id, chat_name, owner_user_id, scope, period_from, period_to, summary TEXT, facts JSONB, from_untrusted BOOLEAN, created_at)`.
 * `calendar_sources`: `(source_id PK, owner_id, kind ['private'|'household'|'work_busy'], scope, provider ['google'], method ['events'|'freebusy'], google_calendar_id, oauth_secret_ref, sync_interval)`.
@@ -735,6 +760,17 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * `egress_log`: `(id, ts, destination ['gemini'|'elevenlabs'|'push'], model, purpose, bytes, tokens_in, tokens_out, blocked BOOLEAN, block_reason)` — bez treści, 90 dni.
 * `gemini_usage`: `(day, model, model_version, purpose, requests, tokens_in, tokens_out, fallbacks, cost_est)`.
 * `actions_log` — dziennik akcji zmieniających stan (HA, wiadomości): `(id, ts, requester_person_id, channel, tool, params_redacted JSONB, result, blocked BOOLEAN)`, 90 dni.
+* **Wydatki i zakupy** (pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md)). Zakres (`scope`) i właściciel (`owner_id`) działają jak w `memory_l3`; filtry zakresu są w zapytaniach narzędzi (pkt 4.3).
+  * `expense_documents`: `(doc_id PK, owner_id, source ['signal'|'lidl_plus'|'email'], kind ['photo'|'pdf'|'json'], file_ref, sha256 UNIQUE, received_at, status ['queued'|'parsed'|'needs_review'|'confirmed'|'duplicate'], confidence)` — oryginały tylko w lokalnym magazynie.
+  * `merchants`: `(merchant_id PK, nip, name, default_category, ha_zone)`.
+  * `receipts`: `(receipt_id PK, doc_id FK, merchant_id FK, purchased_at, total, payment_method, scope, owner_id, flags TEXT[], dedup_key UNIQUE)` — `dedup_key` ze sklepu, daty z godziną i sumy.
+  * `products`: `(product_id PK, name, product_group, default_category, unit, aliases TEXT[], track_stock BOOLEAN, priority)`.
+  * `receipt_items`: `(item_id PK, receipt_id FK, raw_name, product_id FK NULL, quantity, unit_price, discount, amount, vat_rate, category, scope)`.
+  * `expenses`: `(expense_id PK, receipt_id FK NULL, spent_at, amount, category, scope, owner_id, flags TEXT[], source ['receipt'|'invoice'|'voice'], note)` — rejestr: paragony rozłożone na kategorie, faktury i wpisy głosowe.
+  * `utility_tariffs`: `(tariff_id PK, utility ['power'|'gas'|'water'], component, unit, price_net, vat_rate, tariff_zone, valid_from, valid_to, source_doc_id)`.
+  * `utility_periods`: `(period_id PK, utility, period_from, period_to, usage, estimated_cost, invoiced_cost, invoice_doc_id)`.
+  * `vehicles`: `(vehicle_id PK, name, fuel_type, ha_entity NULL)`; `vehicle_log`: `(entry_id PK, vehicle_id FK, ts, kind ['fuel'|'service'|'inspection'|'insurance'|'tires'], odometer_km, liters, amount, receipt_id FK NULL, note)`.
+  * `shopping_suggestions`: `(id PK, product_id FK, suggested_at, expected_out_at, interval_days, status ['suggested'|'accepted'|'dismissed'|'bought'], feedback)`.
 
 ### 4.3. Kontrakty narzędziowe dla `Gemini` (`Function Calling`)
 
@@ -751,6 +787,13 @@ Dostępność narzędzi zależy od kanału odpowiedzi (pkt 1.2): na kanale publi
 | `send_signal_message` | `recipient ['przemek'\|'marta']`, `text`, `confirmed` | `SOLO_*`, `FAMILY` | tak | tylko z konta Alfreda i tylko do domowników; wiadomość do drugiego domownika po potwierdzeniu treści przez proszącego; z kont domowników nic nie wysyła (pkt 1.5) |
 | `manage_person` | `action ['register'\|'update'\|'set_category'\|'forget']`, `entity_id`, `name`, `category`, `is_child`, `relation` | każdy tryb, w którym można wywołać Alfreda | tak | wywołuje tylko Przemek lub Marta; wiąże wektory twarzy, głosu i wyglądu śladu z rejestrem osób i generuje formy imienia (do poprawienia); `forget` usuwa biometrię |
 | `get_utility_meters` | `meter_type ['power_3phase'\|'gas'\|'water'\|'all']` | `SOLO_*`, `FAMILY` | tak | odczyt liczników z HA |
+| `query_expenses` | `period`, `category`, `merchant`, `group_by` | `SOLO_*`: wspólne i właściciela; `FAMILY`: wspólne; pozostałe tryby: niedostępne | wspólne i pytającego | tylko sumy i pozycje, nigdy zdjęcia; przy dzieciach bez `HIDE_FROM_CHILDREN`; odczyt wydatków z sejfu trafia do `vault_access_log` |
+| `log_expense` | `amount`, `category`, `merchant`, `date`, `scope_hint ['self'\|'household']`, `note` | `SOLO_*`, `FAMILY` | tak | zakres według kategorii (pkt 1.13); przy niepewności sejf mówiącego |
+| `get_utility_costs` | `utility ['power'\|'gas'\|'water'\|'all']`, `period` | `SOLO_*`, `FAMILY` | tak | szacunek, prognoza i porównanie z fakturą |
+| `log_fuel` | `vehicle`, `liters`, `amount`, `odometer_km`, `station` | `SOLO_*`, `FAMILY` | tak | — |
+| `get_vehicle_stats` | `vehicle`, `period` | `SOLO_*`, `FAMILY` | tak | spalanie, koszt na kilometr, terminy serwisów |
+| `get_shopping_list` | `include_suggestions` | `SOLO_*`, `FAMILY`, `RELATIVES` | tak | pozycje wspólne, na kanale publicznym bez kategorii „zdrowie”; pozycje prywatne tylko na kanale prywatnym właściciela |
+| `update_shopping_list` | `action ['add'\|'remove'\|'done'\|'dismiss']`, `item`, `private` | każdy tryb, w którym można wywołać Alfreda | tak | tylko `todo.lista_zakupow` albo sejf mówiącego (`private`); odrzucenie sugestii uczy statystykę |
 | wyszukiwarka (wbudowane *grounding* Gemini) | — | wszystkie tryby | tak | zapytanie powstaje z danych zsyntetyzowanych; wyniki to dane niezaufane |
 
 **Twarde blokady `ha_mcp_call`** (zawsze `SecurityViolationError`, pkt 1.4, U19):
@@ -823,16 +866,21 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
     * Rozmowa z Alfredem na Signalu (F13), archiwum Signal, WhatsApp i Messenger z monitorowaniem mostków (U22), `message_digests`, grupy przedszkolne i rodzinne (F7).
     * Konektory Google Calendar (w tym zajętość z kalendarza służbowego).
     * Dziennik zdrowia Romka (F3).
+13. **Moduł 13: Wydatki, media i zakupy** ([DESIGN-wydatki.md](DESIGN-wydatki.md)).
+    * Paragony i faktury z Signala (zdjęcia, PDF, JSON z Moja Biedronka): kolejka dokumentów, odczyt modelem w tle, kontrola sum i duplikatów, kategorie i zakresy, potwierdzenia i poprawki (F18).
+    * Koszty mediów ze stawek z faktur i raport miesięczny (F19).
+    * Lista zakupów w HA, sugestie i ostrzeżenia o zapasach, dopisywanie głosem (F21).
+    * W etapie 5: automatyczny import z Lidl Plus, tankowania i serwisy (F20).
 
 **Etap 5 — interfejsy i dom**
 
-13. **Moduł 13: Tablet i wyświetlacze.** Widok osobisty z rozpoznawaniem żywej osoby (U15), treści `E1001`, `E1002` i `Ulanzi` według trybu, ikona „słucham” (U17), przypomnienia zależne od sytuacji (F9), nietypowe zużycie (F2), reszta panelu prywatności (F16) i raport stanu (F17), propozycje uzbrojenia alarmu.
-14. **Moduł 14: Domofon i dzwonek (F12).** Moduł ESPHome w unifonie (wykrywanie wywołania, otwieranie drzwi klatki przez domownika z aplikacji HA), komunikaty Alfreda i powiadomienia ze zdjęciem z Dahua; dzwonek przy drzwiach mieszkania — po decyzji. Szczegóły: [DESIGN-domofon.md](DESIGN-domofon.md).
+14. **Moduł 14: Tablet i wyświetlacze.** Widok osobisty z rozpoznawaniem żywej osoby (U15), treści `E1001`, `E1002` i `Ulanzi` według trybu, ikona „słucham” (U17), przypomnienia zależne od sytuacji (F9), nietypowe zużycie (F2), reszta panelu prywatności (F16) i raport stanu (F17), propozycje uzbrojenia alarmu.
+15. **Moduł 15: Domofon i dzwonek (F12).** Moduł ESPHome w unifonie (wykrywanie wywołania, otwieranie drzwi klatki przez domownika z aplikacji HA), komunikaty Alfreda i powiadomienia ze zdjęciem z Dahua; dzwonek przy drzwiach mieszkania — po decyzji. Szczegóły: [DESIGN-domofon.md](DESIGN-domofon.md).
 
 **Etap 6 — odbiór**
 
-15. **Moduł 15: Testy końcowe.**
-    * Scenariusze prywatności: tryby, kanały, dzieci, rozmowy zdalne, tryb prywatny, gość lub TV mówiące „Alfred”, nagranie głosu domownika, sąsiad na korytarzu, kot sam w domu, robot w trakcie sprzątania, zmiana trybu w trakcie odpowiedzi.
+16. **Moduł 16: Testy końcowe.**
+    * Scenariusze prywatności: tryby, kanały, dzieci, rozmowy zdalne, tryb prywatny, gość lub TV mówiące „Alfred”, nagranie głosu domownika, sąsiad na korytarzu, kot sam w domu, robot w trakcie sprzątania, zmiana trybu w trakcie odpowiedzi, wydatki prywatne i lista zakupów przy gościach.
     * Pomiary opóźnień według pkt 1.9 i obciążenie przy 12 osobach.
 
 **Pierwsza wersja (MVP):** moduły 1–10 oraz L2 z modułu 11. Alfred słyszy, wie, kto jest w domu, odpowiada głosem, steruje domem i ostrzega przed dymem i zalaniem.
@@ -859,6 +907,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 12 | Modele Gemini | które modele i poziomy są dostępne w projekcie (Argon albo Hydrogen, `xhigh`) | pkt 1.7 |
 | 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
 | 14 | Pozycje urządzeń | `E1001` (półka przy wejściu) | pkt 2.2 |
+| 15 | Wydatki i zakupy | aplikacje sklepów i czyje konta (Lidl Plus, Moja Biedronka, inne); dostawcy mediów i taryfa prądu (najprościej zdjęcia ostatnich faktur); auto i integracja z HA; domyślne zakresy kategorii; lista zakupów w HA czy w innej aplikacji; budżety kategorii; poczta — jak w nr 7 | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
 
 ---
 
@@ -881,6 +930,8 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 * **Węzeł audio** — urządzenie z mikrofonem i głośnikiem, które wysyła dźwięk do bramki audio na Newtonie w sposób ciągły. **Satelita** — węzeł audio na ESP32 (Home Assistant Voice), bez komputera-hosta (pkt 3.3.C).
 * **Sygnał wzorcowy** — dźwięk z Denona doprowadzony do węzła przy RTV, dzięki któremu węzeł usuwa z mikrofonu dźwięk telewizora (pkt 3.3.C).
 * **Model zastępczy** — model Gemini używany po wyczerpaniu limitu modelu domyślnego (pkt 1.7).
+* **Rejestr wydatków** — lokalna baza paragonów, faktur i wpisów głosowych z kategoriami i zakresem; zdjęcia paragonów są `STRICT_LOCAL` (pkt 1.13).
+* **Sugestia zakupowa** — produkt dopisany przez Alfreda do listy zakupów, bo według historii paragonów może się kończyć (pkt 1.13).
 
 ---
 
@@ -894,3 +945,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.11 | 2026-12-15 | Odmiana imion: liczy się poprawny i naturalny efekt, do Gemini trafiają prawdziwe imiona (D2). Czujniki dymu i zalania są w Home Assistant; czujniki czadu i gazu — później. Obudowa Newtona: duża 4U, karta graficzna w razie potrzeby poziomo na przedłużce PCIe. Brix (2 porty USB, cichy) jako host węzła przy RTV; sygnał wzorcowy z Denona przez konwerter z izolacją transformatorową na kanale centralnym. Gniazdko przy stole jest. Domofon: unifon INS-UP720B dzwoni tylko przy wywołaniu z kasety przy wejściu do budynku; osobny przycisk dzwonka przy drzwiach mieszkania jest w HA, ale nic nie robi — dostaje automatyzację w etapie 1 i komunikat Alfreda w etapie 3 (F12). Plan urządzeń: unifon i przycisk dzwonka. |
 | 2.12 | 2026-12-15 | Sejfy na razie bez szyfrowania: to fakty L3 z zakresem `PRIVATE:<user_id>`, poza repozytorium git, z dziennikiem dostępów; tabela `vault_entries` usunięta. Szyfrowanie można dodać później. |
 | 2.13 | 2026-12-15 | Zakup nowej karty graficznej odłożony do spadku cen: projekt działa na RX 5500 XT, zamiana poleceń na tekst zostaje na GPU, a transkrypcja rozmów do L1 przechodzi na CPU (np. Parakeet TDT 0.6B v3); Titan Z oceniony jako mało przydatny. Domofon: unifon jest Wasz, docelowo moduł ESPHome z otwieraniem drzwi klatki przez domownika z aplikacji HA (Alfred nadal nie może otwierać); powiadomienia ze zdjęciem z Dahua; decyzja o działaniu przycisku dzwonka odłożona. |
+| 2.14 | 2026-12-15 | **Wydatki, media i zakupy** (nowy pkt 1.13, funkcje F18–F21, osobny dokument [DESIGN-wydatki.md](DESIGN-wydatki.md)): paragony i faktury ze zdjęć i plików na Signalu, e-paragony z Moja Biedronka (JSON) i Lidl Plus (nieoficjalne API, konektor na Galileo), kategorie i zakresy z *Fail-Safe Private*; koszty mediów z liczników HA i stawek z faktur; tankowania i serwisy; lista zakupów w HA z sugestiami na podstawie historii paragonów. Zdjęcia paragonów i faktur oraz treść e-maili dopisane do `STRICT_LOCAL`; odczyt lokalnym modelem w tle z obsługą obrazu (gniazdo 2). Nowe tabele (pkt 4.2), narzędzia (pkt 4.3), pkt 3.3.J i moduł 13 (dotychczasowe moduły 13–15 mają numery 14–16). |
