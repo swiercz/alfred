@@ -96,7 +96,7 @@ Czego wymaga Alfred:
 ## 8. Pytania
 
 1. Klimatyzator AUX: odpowiedziane. Wisi pod kamerą nad narożnikiem stołu; jego okolicę wykluczamy strefami w M5 i M6 (zaznaczone na schemacie).
-2. Czy macie robota sprzątającego?
+2. Robot sprzątający: odpowiedziane. Jest robot Xiaomi (uruchamiany rzadko) i kot. Oba obsługuje DESIGN.md (pkt 1.6 i 3.2, krok 1); do ustalenia zostało położenie stacji robota i miejsc kota.
 3. Gdzie w łazience jest wanna lub prysznic? Od tego zależy dokładne miejsce M4 względem stref mokrych.
 4. Czy w proponowanych miejscach są gniazdka albo kabel sieciowy? Od tego zależy, czy wybrać czujniki na Wi-Fi, czy z PoE.
-5. Czy wpisać tę propozycję do DESIGN.md? W pkt 2.2 dodałbym listę czujników, a w pkt 1.1 nowe strefy: `lazienka`, `schowek`, `balkon`, `korytarz`.
+5. Czy wpisać tę propozycję do DESIGN.md? Strefy `lazienka`, `schowek`, `balkon` i `korytarz` są już w pkt 1.1. Lista czujników trafi do pkt 2.2 po zatwierdzeniu (DESIGN.md, sekcja 6).

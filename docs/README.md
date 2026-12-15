@@ -12,6 +12,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md).
 | [plan-mieszkania-analiza.md](plan-mieszkania-analiza.md) | Plan mieszkania pod kątem Alfreda: co widzi kamera, gdzie brakuje mikrofonów, strefy, wnioski. |
 | [czujniki-mmwave.md](czujniki-mmwave.md) | Propozycja rozmieszczenia czujników mmWave (M1–M7), wpływ ścian, wybór czujników. |
 | [przeglad-calosci.md](przeglad-calosci.md) | Przegląd całego DESIGN.md po zmianach z 15.12: sprzeczności między sekcjami, luki sprzętowe, uzupełnienia, otwarte punkty. |
+| [mikrofony.md](mikrofony.md) | Propozycja mikrofonów i głośników Alfreda (best value): mikrofon konferencyjny przy stole, satelity w aneksie, przy RTV i w sypialni; porównanie opcji, odległości, koszty. |
 
 ## Plany mieszkania
 
@@ -20,6 +21,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md).
 | [img/plan_mieszkania.png](img/plan_mieszkania.png) | umeblowanie |
 | [img/plan_urzadzenia.png](img/plan_urzadzenia.png) | urządzenia i czujniki (stan obecny) |
 | [img/schemat_mmwave.png](img/schemat_mmwave.png) | propozycja czujników mmWave |
+| [img/schemat_audio.png](img/schemat_audio.png) | propozycja węzłów audio (mikrofony i głośniki Alfreda) |
 
 Plany są przerysowane z planu w PDF (wymiary przybliżone). Generuje je skrypt [plan/generuj_plany.py](plan/generuj_plany.py):
 

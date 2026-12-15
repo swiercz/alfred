@@ -498,4 +498,62 @@ ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3,
 finish(ax, "Propozycja rozmieszczenia czujników mmWave", SUB)
 fig.savefig(OUT / "schemat_mmwave.png", bbox_inches="tight", facecolor="white")
 plt.close(fig)
+
+# 4) Propozycja wezlow audio (mikrofony i glosniki Alfreda)
+fig, ax = new_fig()
+rooms = draw_base(ax, alpha=0.5)
+CONT, WAKE = "#1f6feb", "#8e44ad"
+audio_nodes = [
+    # (kod, x, y, zasieg w m, pomieszczenie, wezel ciagly, przesuniecie etykiety w m)
+    ("A1", 575, 271, 3.0, "salon", True, (0.0, -0.42)),
+    ("A2", 771, 560, 2.3, "salon", True, (0.0, 0.42)),
+    ("A3", 342, 612, 2.0, "biuro", True, (0.0, 0.42)),
+    ("A4", 925, 440, 3.0, "salon", False, (-0.5, 0.0)),
+    ("A5", 490, 525, 3.0, "salon", False, (0.5, 0.0)),
+    ("A6", 252, 628, 3.0, "sypialnia", False, (0.0, 0.42)),
+]
+for code, x, y, rng, room, cont, off in audio_nodes:
+    c = P(x, y)
+    col = CONT if cont else WAKE
+    area = matplotlib.patches.Circle(c, rng, facecolor=col, alpha=0.16 if cont else 0.10, edgecolor="none",
+                                     zorder=3.8)
+    ax.add_patch(area)
+    area.set_clip_path(rooms[room])
+    edge = matplotlib.patches.Circle(c, rng, facecolor="none", edgecolor=col, linewidth=1.0,
+                                     linestyle="solid" if cont else (0, (4, 3)), alpha=0.8, zorder=3.9)
+    ax.add_patch(edge)
+    edge.set_clip_path(rooms[room])
+    ax.plot(*c, marker="o" if cont else "D", markersize=11 if cont else 9, color=col, markeredgecolor="white",
+            markeredgewidth=1.5, zorder=11)
+    ax.text(c[0] + off[0], c[1] + off[1], code, ha="center", va="center", fontsize=9, fontweight="bold", color=col,
+            zorder=12, bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.85))
+# Odleglosci od srodka stolu: dlaczego jeden mikrofon nie wystarczy na cala strefe otwarta
+for (tx, ty), txt, t, (lx, ly) in [((931, 489.5), "≈ 3,0 m", 0.5, (0.0, 0.18)),
+                                   ((916.5, 383.5), "≈ 3,9 m", 0.4, (-0.34, 0.0)),
+                                   ((494, 577), "≈ 4,8 m", 0.5, (0.0, 0.18))]:
+    (x1, y1), (x2, y2) = P(771, 560), P(tx, ty)
+    ax.plot([x1, x2], [y1, y2], color="#555555", lw=0.9, ls=(0, (2, 2)), zorder=10)
+    ax.text(x1 + (x2 - x1) * t + lx, y1 + (y2 - y1) * t + ly, txt, ha="center", va="center", fontsize=7.5,
+            color="#333333", zorder=12, path_effects=HALO)
+legend = [
+    Line2D([], [], marker="o", color="none", markerfacecolor=CONT, markeredgecolor="white", markersize=10,
+           label="węzeł ciągły: wysyła wykrytą mowę (L1) i słowo „Alfred”"),
+    Line2D([], [], marker="D", color="none", markerfacecolor=WAKE, markeredgecolor="white", markersize=8,
+           label="satelita: nic nie wysyła przed słowem „Alfred”"),
+    Patch(facecolor=CONT, alpha=0.3, label="zasięg węzła ciągłego (orientacyjnie)"),
+    Patch(facecolor=WAKE, alpha=0.2, edgecolor=WAKE, linestyle=(0, (4, 3)),
+          label="zasięg słowa wybudzającego (orientacyjnie)"),
+    Line2D([], [], color="#555555", lw=0.9, ls=(0, (2, 2)), label="odległość od środka stołu"),
+]
+ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=8, frameon=False)
+ax.text(0.0, -0.105,
+        "A1 tablet przy wejściu (planowany) · A2 stół: mikrofon konferencyjny Jabra Speak2 40 + mini-PC pod blatem · "
+        "A3 biuro: Dell Wyse + zestaw głośnomówiący (w trakcie rozmowy tylko słowo)\n"
+        "A4 aneks, A5 szafka RTV, A6 sypialnia przy łóżku: satelity Home Assistant Voice. Zasięgi: Jabra do 2,3 m "
+        "(dane producenta), satelity ok. 3 m. Pozycje A3 i A6 orientacyjne.\n"
+        "Alexy (RTV, sypialnia) nie są częścią Alfreda. Uzasadnienie i ceny: docs/mikrofony.md.",
+        transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
+finish(ax, "Propozycja węzłów audio Alfreda", SUB)
+fig.savefig(OUT / "schemat_audio.png", bbox_inches="tight", facecolor="white")
+plt.close(fig)
 print("ok")

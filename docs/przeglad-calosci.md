@@ -3,6 +3,8 @@
 > **Zakres:** cały [DESIGN.md](../DESIGN.md) po dzisiejszych zmianach (sekcja 1 przebudowana, pkt 2.2 uzupełniony o rzut, czujniki i plany).
 >
 > **Priorytety:** `P0` — sprzeczność albo luka, która zablokuje implementację lub zepsuje główną funkcję · `P1` — ważne usprawnienie · `P2` — dopracowanie.
+>
+> **Status (15.12, wersja 2.9):** odpowiedzi na pytania z rozdz. 6 i poprawki z rozdz. 1–3 są już w [DESIGN.md](../DESIGN.md) (historia zmian w sekcji 8). Mikrofony: [mikrofony.md](mikrofony.md). Punkty, które pozostały otwarte, przeniosłem do sekcji 6 DESIGN.md.
 
 ## 0. Najważniejsze wnioski
 
