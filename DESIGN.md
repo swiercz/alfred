@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.16 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.17 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -269,7 +269,7 @@ Przemek często prowadzi wideorozmowy przy biurku. Ich treść nie może trafić
 
 ### 1.12. Funkcje dodatkowe i etapy (D4)
 
-Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md), rozdz. 4) przypisane do etapów z sekcji 5. Funkcje F18–F21 (wydatki i zakupy) opisuje pkt 1.13. Uwagi U1–U22 są wpisane bezpośrednio w punktach 1.1–1.10 (z identyfikatorem w nawiasie).
+Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md), rozdz. 4) przypisane do etapów z sekcji 5. Funkcje F18–F22 (wydatki, zakupy i prezenty) opisuje pkt 1.13. Uwagi U1–U22 są wpisane bezpośrednio w punktach 1.1–1.10 (z identyfikatorem w nawiasie).
 
 | Funkcja | Co robi | Etap |
 | :--- | :--- | :--- |
@@ -283,13 +283,14 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 | **F7** Grupy przedszkolne i rodzinne | sprawy do załatwienia z wiadomości jako propozycje zadań i wpisów do zatwierdzenia | 4 |
 | **F8** Pamięć ustaleń | przypomnienie ustaleń z gośćmi przed ich następną wizytą (U13, U16) | 4 |
 | **F13** Rozmowa tekstowa | pytania i polecenia na Signalu, także spoza domu (zasady trybu `AWAY`) | 4 |
-| **F18** Rejestr wydatków | paragony i faktury: zdjęcia i pliki na Signalu, e-paragony z aplikacji (Moja Biedronka — JSON; Lidl Plus — import automatyczny z obu kont w etapie 5), faktury, rozliczenia wspólnoty i zamówienia (Allegro, Amazon) z e-maila, wpisy głosowe; kategorie i zakres (prezenty w sejfie kupującego, bez śladów), potwierdzenia na Signalu, terminy płatności i ostrzeżenia przed fałszywymi fakturami, zestawienia i raport miesięczny (pkt 1.13) | 4 |
-| **F19** Koszty mediów | prąd (Tauron G13 — zużycie w strefach), gaz (myORLEN), woda i opłaty dla wspólnoty: liczniki z HA i stawki z faktur (z opłatami stałymi); prognoza do końca okresu i rozliczeń (dopłata albo zwrot), porównanie z dokumentem, przypomnienie o samoodczycie gazomierza (pkt 1.13) | 4 |
+| **F18** Rejestr wydatków | paragony i faktury: zdjęcia i pliki na Signalu, e-paragony z aplikacji (Moja Biedronka — JSON; Lidl Plus — import automatyczny z obu kont w etapie 5), faktury, rozliczenia wspólnoty i zamówienia (Allegro, Amazon) z e-maila, wpisy głosowe; kategorie i zakres (prezenty w sejfie kupującego, bez śladów), potwierdzenia na Signalu, terminy płatności: zestawienia przelewów dla płacącego i ostrzeżenia przed fałszywymi fakturami, ostrzeżenia o kosztach wyższych niż zwykle, raport miesięczny (pkt 1.13) | 4 |
+| **F19** Koszty mediów | prąd (Tauron G13 — zużycie w strefach, rozliczenie dwa razy w roku), gaz (myORLEN), woda (wodomierz — po integracji z HA) i opłaty dla wspólnoty: liczniki z HA i stawki z faktur (z opłatami stałymi); prognoza do końca okresu i rozliczeń (dopłata albo zwrot), porównanie z dokumentem, przypomnienie o samoodczycie gazomierza (pkt 1.13) | 4 |
 | **F21** Lista zakupów i zapasy | wspólna lista w HA, dopisywanie głosem; sugestie i ostrzeżenia, że coś się kończy, na podstawie historii paragonów (pkt 1.13) | 4 |
-| **F2** Nietypowe zużycie | przepływ wody w nocy, nietypowe zużycie gazu (z uwzględnieniem temperatury na zewnątrz), wzrost stałego poboru prądu, pozostawiony piekarnik, kody błędów kotła; liczniki i stawki wspólne z F19 | 5 |
+| **F2** Nietypowe zużycie | przepływ wody w nocy (po integracji wodomierza), nietypowe zużycie gazu (z uwzględnieniem temperatury na zewnątrz), wzrost stałego poboru prądu, pozostawiony piekarnik, kody błędów kotła; liczniki i stawki wspólne z F19 | 5 |
 | **F9** Przypomnienia zależne od sytuacji | *„gdy Marta wróci”*, *„gdy wyjdę”*; przy wyjściu tablet albo `E1001` przypomina o parasolu czy paczce | 5 |
 | **F12** Dzwonek, domofon i goście | przycisk dzwonka przy drzwiach mieszkania (już w HA): co ma robić — decyzja odłożona (propozycja w [DESIGN-domofon.md](DESIGN-domofon.md)); powiadomienia ze zdjęciem z Dahua (telefon pobiera je z HA, poza domem przez VPN); wywołanie z domofonu i zdalne otwieranie drzwi klatki przez domownika z aplikacji HA (moduł ESPHome w unifonie); Alfred nigdy nie otwiera drzwi | 5 (dzwonek — po decyzji) |
-| **F20** Auto | przebieg i poziom paliwa z integracji auta w HA; tankowania, spalanie, koszt na kilometr, serwisy i przypomnienia o przeglądach (pkt 1.13) | 5 |
+| **F20** Auta | Audi A6 C7 Avant i Opel Astra H, bez integracji z HA: przebieg głosem, na Signalu albo ze zdjęcia licznika; tankowania, spalanie i koszt na kilometr dla każdego auta, serwisy, terminy OC i przeglądów (pkt 1.13) | 5 |
+| **F22** Pomysły na prezenty | z rozmów, przy których był kupujący, z jego komunikatorów i z wpisów ręcznych; w sejfie kupującego (dla Romka — wspólne, ukryte przed dziećmi); zestawienie przed okazją z historią prezentów (pkt 1.13) | 5 |
 | **F15** Tryb pracy i spotkania | już w pkt 1.10 | — |
 | **F5** Zaufani opiekunowie | krótka lista poleceń dla opiekunów w trybie `CARETAKER`, włączana przez rodziców osobno dla każdej osoby (wyjątek od pkt 1.1) | po pierwszej wersji |
 | **F10** Archiwum dokumentów | gwarancje, faktury, instrukcje; OCR i indeksowanie w nocy; korzysta z magazynu i odczytu dokumentów z F18 (paragony za sprzęt jako dowód zakupu) | po pierwszej wersji |
@@ -297,16 +298,17 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 
 ### 1.13. Wydatki, media i zakupy (szczegóły: [DESIGN-wydatki.md](DESIGN-wydatki.md))
 
-* **Rejestr wydatków (F18):** Przemek i Marta wysyłają Alfredowi na Signalu zdjęcia lub skany paragonów i faktur oraz e-paragony z aplikacji sklepów (Moja Biedronka: plik JSON). E-paragony z Lidl Plus Alfred pobiera sam z obu kont (Przemka i Marty), przez nieoficjalne API, które może przestać działać. Faktury (Tauron, myORLEN, internet), naliczenia i rozliczenia wspólnoty oraz zamówienia z Allegro i Amazona przychodzą e-mailem: reguły w Waszych skrzynkach przekazują wybrane wiadomości do osobnej skrzynki Alfreda, więc Alfred nie ma dostępu do Waszej poczty. Z faktur Alfred bierze też terminy płatności i ostrzega, gdy numer konta różni się od poprzednich (fałszywa faktura). Wydatki bez paragonu domownik podaje głosem albo tekstem (*„zapisz: fryzjer 80 zł”*). Każda pozycja dostaje kategorię. Alfred potwierdza zapis na Signalu, a poprawki domowników stają się regułami.
+* **Rejestr wydatków (F18):** Przemek i Marta wysyłają Alfredowi na Signalu zdjęcia lub skany paragonów i faktur oraz e-paragony z aplikacji sklepów (Moja Biedronka: plik JSON). E-paragony z Lidl Plus Alfred pobiera sam z obu kont (Przemka i Marty), przez nieoficjalne API, które może przestać działać. Faktury (Tauron, myORLEN, internet), naliczenia i rozliczenia wspólnoty oraz zamówienia z Allegro i Amazona przychodzą e-mailem: reguły w Waszych skrzynkach przekazują wybrane wiadomości do osobnej skrzynki Alfreda, więc Alfred nie ma dostępu do Waszej poczty. Rachunki płaci Przemek, zwykle kilkoma przelewami naraz, więc tylko on dostaje przed swoim dniem płatności zestawienie przelewów (z kodami QR). Alfred ostrzega, gdy numer konta różni się od poprzednich (fałszywa faktura), a zamiast budżetów — gdy wydatki są wyższe niż zwykle. Wydatki bez paragonu domownik podaje głosem albo tekstem (*„zapisz: fryzjer 80 zł”*). Każda pozycja dostaje kategorię. Alfred potwierdza zapis na Signalu, a poprawki domowników stają się regułami.
 * **Zakres:** wydatki wspólne (jedzenie, chemia, Romek, kot, media, auto, dom) są `HOUSEHOLD`, pozostałe (np. zdrowie, prezenty) trafiają do sejfu osoby, która przysłała paragon: zakres `PRIVATE:<user_id>` w rejestrze wydatków, a każdy odczyt trafia do dziennika dostępów sejfu (U14). Przy niepewności obowiązuje *Fail-Safe Private* (pkt 1.2 pkt 6).
 * **Prezenty i inne wydatki w sejfie:** prezent dla małżonka jest w sejfie kupującego — druga osoba nie dowie się od Alfreda, czy, kiedy, gdzie i za ile go kupiono. Prezenty dla Romka od rodziców są wspólne, z flagą `HIDE_FROM_CHILDREN`. Zabezpieczenia ([DESIGN-wydatki.md](DESIGN-wydatki.md), rozdz. 4.1):
   * oznaczenie przy wysyłaniu (*„prezent dla Marty”*) albo w odpowiedzi na potwierdzenie;
   * **okno na poprawkę:** nowy paragon przez 12 h (do ustawienia) widzi tylko wysyłający, chyba że wcześniej go potwierdzi;
   * **okresy prezentowe:** przed urodzinami, imieninami, rocznicą i świętami pozycje typowe dla prezentów nie stają się wspólne same — Alfred pyta kupującego;
   * **bez śladów:** z paragonu mieszanego druga osoba widzi tylko pozycje wspólne i ich sumę (bez sumy paragonu i oryginału); sumy, budżety, statystyki, listy sklepów i historia cen powstają tylko z wpisów widocznych dla pytającego; Alfred nie wspomina o istnieniu wpisów w sejfie;
+  * **pomysły na prezenty (F22):** Alfred zbiera je z rozmów, przy których był kupujący, z jego komunikatorów i z wpisów ręcznych, trzyma w sejfie kupującego i podsuwa przed okazją; nigdy z sejfu obdarowywanej osoby ani z rozmów bez kupującego (to drugie tylko za zgodą obojga);
   * poza Alfredem prezent mogą zdradzić wspólne konto bankowe, wspólne konto w aplikacji sklepu czy powiadomienia o paczkach — tego Alfred nie ukryje.
-* **Koszty mediów (F19):** prąd (Tauron, taryfa G13 — zużycie rozdzielone na strefy według godzin), gaz (myORLEN, dawniej PGNiG), woda i ścieki oraz stałe opłaty dla wspólnoty (części wspólne, fundusz remontowy, śmieci) — z liczników w Home Assistant (pomiar 3 faz w rozdzielni, gazomierz, wodomierz) i stawek z faktur i naliczeń, łącznie z opłatami stałymi. Prognoza do końca okresu i rozliczeń (dopłata albo zwrot), porównanie z dokumentem, przypomnienie o samoodczycie gazomierza z gotowym stanem z HA.
-* **Auto (F20):** przebieg i poziom paliwa z integracji auta w Home Assistant; tankowania, spalanie, koszt na kilometr, serwisy i przypomnienia o przeglądach.
+* **Koszty mediów (F19):** prąd (Tauron, taryfa G13 — zużycie rozdzielone na strefy według godzin), gaz (myORLEN, dawniej PGNiG), woda i ścieki oraz stałe opłaty dla wspólnoty (części wspólne, fundusz remontowy, śmieci) — z liczników w Home Assistant (pomiar 3 faz w rozdzielni, gazomierz; wodomierz po integracji) i stawek z faktur i naliczeń, łącznie z opłatami stałymi. Prognoza do końca okresu i rozliczeń (prąd jest rozliczany dwa razy w roku — Alfred zapowiada kwotę z wyprzedzeniem; dopłata albo zwrot), porównanie z dokumentem, przypomnienie o samoodczycie gazomierza z gotowym stanem z HA.
+* **Auta (F20):** Audi A6 C7 Avant i Opel Astra H, bez integracji z Home Assistant — przebieg głosem, na Signalu albo ze zdjęcia licznika; tankowania, spalanie i koszt na kilometr dla każdego auta, serwisy, terminy OC i przeglądów technicznych.
 * **Lista zakupów i zapasy (F21):** wspólna lista w Home Assistant. Na podstawie historii paragonów spożywczych Alfred szacuje, co się kończy, dopisuje sugestie i przypomina o nich (briefing, wejście do sklepu). To statystyka bez modelu językowego. Pozycje prywatne (np. prezent) nie trafiają do listy w HA, tylko do sejfu właściciela.
 * **Prywatność:**
   * zdjęcia, skany i pliki paragonów i faktur są `STRICT_LOCAL` (pkt 1.2); odczytuje je lokalny model w tle na Newtonie;
@@ -385,7 +387,7 @@ Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt
 
 ### 2.3. Piwnica (Kotłownia i opomiarowanie budynku)
 * **Ogrzewanie i CWU:** Kocioł gazowy **Viessmann**, zasobnik ciepłej wody użytkowej (CWU), rozdzielacz ogrzewania podłogowego z siłownikami/zaworami.
-* **Sterowanie i liczniki:** Kontroler **Kincony KC868-A16v3**, odczyt **gazomierza** oraz **wodomierza** zintegrowany z Home Assistant na QNAP-ie.
+* **Sterowanie i liczniki:** Kontroler **Kincony KC868-A16v3**, odczyt **gazomierza** zintegrowany z Home Assistant na QNAP-ie. **Wodomierz** (ze zdalnym odczytem, rozliczany przez wspólnotę) nie jest jeszcze w Home Assistant — integracja planowana (propozycja: [DESIGN-wydatki.md](DESIGN-wydatki.md), rozdz. 5).
 * **Rozliczenia mediów:** prąd — Tauron, taryfa G13; gaz — myORLEN (dawniej PGNiG); woda i ścieki — wspólnota mieszkaniowa przez zarządcę (zaliczki i rozliczenie według wodomierza ze zdalnym odczytem), razem z opłatami za części wspólne, śmieci i fundusz remontowy.
 
 ---
@@ -712,7 +714,9 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Przyjęcie dokumentów:** załączniki z rozmowy 1:1 z Alfredem na Signalu, wiadomości ze skrzynki Alfreda i pliki z konektorów trafiają do kolejki dokumentów i lokalnego magazynu. Oryginały zostają lokalnie; duplikaty (ten sam paragon ze zdjęcia i z aplikacji) są scalane. Pliki są otwierane w izolowanym kontenerze bez dostępu do sieci.
 * **Odczyt:** JSON z aplikacji — parser; PDF z warstwą tekstu — wyciągnięcie tekstu i model w tle; zdjęcia i skany — model w tle z obsługą obrazu (pkt 3.3.A), zapasowo OCR. Kontrola sum, NIP-u i stawek VAT; przy niepewności Alfred pyta na Signalu.
 * **Konektor Lidl Plus:** kontener LXC na Galileo (biblioteka `lidl-plus`, tokeny odświeżania obu kont jako sekrety). Łączy się z internetem tylko z serwerami Lidla; jego działanie monitoruje samokontrola (F17).
-* **Konektor poczty:** kontener LXC na Galileo pobiera przez IMAP (TLS) wiadomości wyłącznie z osobnej skrzynki Alfreda, do której reguły w skrzynkach Przemka i Marty przekazują wybrane wiadomości (właściciel — po adresie z plusem). Przetwarza tylko nadawców z listy, z poprawnym podpisem domeny (DKIM/ARC); po imporcie usuwa wiadomości ze skrzynki. Alfred nie wysyła e-maili. Szczegóły: [DESIGN-wydatki.md](DESIGN-wydatki.md), rozdz. 2.1.
+* **Konektor poczty:** kontener LXC na Galileo pobiera przez IMAP (TLS) wiadomości wyłącznie z osobnej skrzynki Alfreda, do której reguły w skrzynkach Przemka i Marty przekazują wybrane wiadomości (właściciel — po adresie z plusem). Przetwarza tylko nadawców z listy, z poprawnym podpisem domeny (DKIM/ARC); po imporcie usuwa wiadomości ze skrzynki. Alfred nie wysyła e-maili. Szczegóły i powód, dla którego Gemini nie dostaje dostępu do skrzynek: [DESIGN-wydatki.md](DESIGN-wydatki.md), rozdz. 2.1.
+* **Rachunki i przelewy:** zestawienie przelewów (odbiorcy, numery kont sprawdzone z historią, kwoty, tytuły, kody QR w standardzie ZBP) powstaje lokalnie i idzie prosto na Signal Przemka — bez Gemini.
+* **Ostrzeżenia o nietypowych kosztach** to statystyka w bazie; **pomysły na prezenty** oznacza model w tle przy klasyfikacji faktów (moduł 11).
 * **Home Assistant:** lista zakupów `todo.lista_zakupow` (dopisywanie z szybkiej ścieżki lokalnej, sugestie Alfreda), czujniki kosztów mediów wystawiane przez Alfreda do wykresów, strefy sklepów (lokalizacja telefonów) do przypomnień.
 * **Obliczenia:** statystyka zapasów, koszty mediów i raporty to zapytania SQL i zwykły kod — bez modeli i bez GPU.
 
@@ -760,7 +764,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * profil głosu Romka odnawiany co ok. 3 miesiące.
 * `memory_l2`: `(session_id PK, zone, started_at, updated_at, participants JSONB, active_topic, positions JSONB, rolling_summary TEXT, expires_at)`.
 * `memory_l3`: `(fact_id PK, scope ['HOUSEHOLD'|'PRIVATE:przemek'|'PRIVATE:marta'], flags TEXT[] ['RELATIVES'|'HIDE_FROM_CHILDREN'|'CARETAKER'], known_to TEXT[], hidden_from TEXT[], owner_id, category, content TEXT, source, confidence, confirmed BOOLEAN, search_tsv TSVECTOR, embedding VECTOR NULL, created_at, expires_at)` — indeks `GIN` na `search_tsv`.
-* `vault_access_log` (sejfy, U14): `(id, ts, owner_id, record_type ['fact'|'expense'], record_id, accessor, purpose, channel)` — każdy odczyt faktu albo wydatku z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
+* `vault_access_log` (sejfy, U14): `(id, ts, owner_id, record_type ['fact'|'expense'|'gift_idea'], record_id, accessor, purpose, channel)` — każdy odczyt faktu, wydatku albo pomysłu na prezent z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
 * `messages_archive` (tylko lokalnie, nigdy do narzędzi Gemini): `(msg_id PK, platform ['signal'|'whatsapp'|'messenger'], chat_id, chat_name, is_group BOOLEAN, sender_name, owner_user_id, scope, content TEXT, search_tsv TSVECTOR, sent_at)`.
 * `message_digests` (dane zsyntetyzowane dla narzędzi): `(digest_id PK, platform, chat_id, chat_name, owner_user_id, scope, period_from, period_to, summary TEXT, facts JSONB, from_untrusted BOOLEAN, created_at)`.
 * `calendar_sources`: `(source_id PK, owner_id, kind ['private'|'household'|'work_busy'], scope, provider ['google'], method ['events'|'freebusy'], google_calendar_id, oauth_secret_ref, sync_interval)`.
@@ -774,12 +778,13 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * `receipts`: `(receipt_id PK, doc_id FK, merchant_id FK, purchased_at, total, payment_method, scope, owner_id, flags TEXT[], shared_after, dedup_key UNIQUE)` — `dedup_key` ze sklepu, daty z godziną i sumy. `scope` = `HOUSEHOLD` tylko wtedy, gdy wszystkie pozycje są wspólne; paragon mieszany ma zakres sejfu wysyłającego, a druga osoba widzi wyłącznie jego pozycje wspólne, bez `total` i oryginału. `shared_after` — koniec okna na poprawkę albo chwila potwierdzenia (pkt 1.13).
   * `products`: `(product_id PK, name, product_group, default_category, unit, aliases TEXT[], track_stock BOOLEAN, priority)`.
   * `receipt_items`: `(item_id PK, receipt_id FK, raw_name, product_id FK NULL, quantity, unit_price, discount, amount, vat_rate, category, scope)`.
-  * `expenses`: `(expense_id PK, receipt_id FK NULL, spent_at, amount, category, scope, owner_id, flags TEXT[] ['GIFT'|'HIDE_FROM_CHILDREN'], shared_after, source ['receipt'|'invoice'|'voice'], note)` — rejestr: paragony rozłożone na kategorie, faktury i wpisy głosowe.
+  * `expenses`: `(expense_id PK, receipt_id FK NULL, spent_at, amount, category, scope, owner_id, flags TEXT[] ['GIFT'|'HIDE_FROM_CHILDREN'], gift_for NULL, shared_after, source ['receipt'|'invoice'|'voice'], note)` — rejestr: paragony rozłożone na kategorie, faktury i wpisy głosowe.
   * `bills`: `(bill_id PK, doc_id FK, supplier, kind ['invoice'|'forecast'|'settlement'|'charge_notice'], period_from, period_to, amount, due_date, bank_account, payment ['manual'|'direct_debit'|'standing_order'], paid_at, scope, owner_id)` — faktury, faktury prognozowe, rozliczenia i naliczenia wspólnoty; `bank_account` porównywany z poprzednimi rachunkami dostawcy (ostrzeżenie przed fałszywą fakturą).
   * `utility_tariffs`: `(tariff_id PK, utility ['power'|'gas'|'water'|'housing'], component, unit, price_net, vat_rate, tariff_zone, valid_from, valid_to, source_doc_id)`.
   * `utility_periods`: `(period_id PK, utility, period_from, period_to, usage, usage_by_zone JSONB, estimated_cost, billed_cost, paid_advances, bill_id FK)` — `usage_by_zone` dla stref G13 (godziny stref w konfiguracji), `paid_advances` do prognozy rozliczenia.
   * `vehicles`: `(vehicle_id PK, name, fuel_type, ha_entity NULL)`; `vehicle_log`: `(entry_id PK, vehicle_id FK, ts, kind ['fuel'|'service'|'inspection'|'insurance'|'tires'], odometer_km, liters, amount, receipt_id FK NULL, note)`.
   * `shopping_suggestions`: `(id PK, product_id FK, suggested_at, expected_out_at, interval_days, status ['suggested'|'accepted'|'dismissed'|'bought'], feedback)`.
+  * `gift_ideas`: `(idea_id PK, giver_id, recipient_person_id, idea TEXT, context TEXT, source ['conversation'|'messenger'|'manual'], noted_at, price_hint, status ['new'|'shortlisted'|'bought'|'dismissed'], scope, flags TEXT[], hidden_from TEXT[])` — `context` to synteza sytuacji, bez dosłownych cytatów; pomysły dla małżonka mają zakres sejfu kupującego, dla Romka — `HOUSEHOLD` z `HIDE_FROM_CHILDREN`.
 
 ### 4.3. Kontrakty narzędziowe dla `Gemini` (`Function Calling`)
 
@@ -805,6 +810,8 @@ Dostępność narzędzi zależy od kanału odpowiedzi (pkt 1.2): na kanale publi
 | `get_vehicle_stats` | `vehicle`, `period` | `SOLO_*`, `FAMILY` | tak | spalanie, koszt na kilometr, terminy serwisów |
 | `get_shopping_list` | `include_suggestions` | `SOLO_*`, `FAMILY`, `RELATIVES` | tak | pozycje wspólne, na kanale publicznym bez kategorii „zdrowie”; pozycje prywatne tylko na kanale prywatnym właściciela |
 | `update_shopping_list` | `action ['add'\|'remove'\|'done'\|'dismiss']`, `item`, `private` | każdy tryb, w którym można wywołać Alfreda | tak | tylko `todo.lista_zakupow` albo sejf mówiącego (`private`); odrzucenie sugestii uczy statystykę |
+| `get_gift_ideas` | `recipient`, `occasion` | pomysły dla małżonka: tylko `SOLO_<kupujący>`; dla Romka: `SOLO_*` i `FAMILY` bez nakładki `CHILDREN_PRESENT` | własne i wspólne | nigdy z sejfu obdarowywanej osoby; odczyt trafia do `vault_access_log` |
+| `save_gift_idea` | `recipient`, `idea` | `SOLO_*`, `FAMILY` | tak | zapis w sejfie mówiącego (dla Romka — wspólny z `HIDE_FROM_CHILDREN`); potwierdzenie tylko dżinglem albo kanałem prywatnym |
 | wyszukiwarka (wbudowane *grounding* Gemini) | — | wszystkie tryby | tak | zapytanie powstaje z danych zsyntetyzowanych; wyniki to dane niezaufane |
 
 **Twarde blokady `ha_mcp_call`** (zawsze `SecurityViolationError`, pkt 1.4, U19):
@@ -879,10 +886,10 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
     * Dziennik zdrowia Romka (F3).
 13. **Moduł 13: Wydatki, media i zakupy** ([DESIGN-wydatki.md](DESIGN-wydatki.md)).
     * Paragony z Signala (zdjęcia, PDF, JSON z Moja Biedronka): kolejka dokumentów, odczyt modelem w tle, kontrola sum i duplikatów, kategorie i zakresy, prezenty w sejfie, potwierdzenia i poprawki (F18).
-    * Poczta: skrzynka Alfreda z regułami przekazywania, faktury, naliczenia i rozliczenia wspólnoty, zamówienia z Allegro i Amazona, terminy płatności, ostrzeżenia przed fałszywymi fakturami (F18).
+    * Poczta: skrzynka Alfreda z regułami przekazywania, faktury, naliczenia i rozliczenia wspólnoty, zamówienia z Allegro i Amazona, terminy płatności i zestawienia przelewów, ostrzeżenia przed fałszywymi fakturami (F18).
     * Koszty mediów: strefy G13, gaz, woda i opłaty dla wspólnoty, prognozy rozliczeń, raport miesięczny (F19).
     * Lista zakupów w HA, sugestie i ostrzeżenia o zapasach, dopisywanie głosem (F21).
-    * W etapie 5: automatyczny import z Lidl Plus (oba konta), auto z integracji HA — tankowania i serwisy (F20), podpowiedzi G13.
+    * W etapie 5: automatyczny import z Lidl Plus (oba konta), auta — tankowania, przebieg, terminy OC, przeglądów i serwisów (F20), pomysły na prezenty (F22), ostrzeżenia o nietypowych kosztach, podpowiedzi G13.
 
 **Etap 5 — interfejsy i dom**
 
@@ -919,7 +926,7 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 12 | Modele Gemini | które modele i poziomy są dostępne w projekcie (Argon albo Hydrogen, `xhigh`) | pkt 1.7 |
 | 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
 | 14 | Pozycje urządzeń | `E1001` (półka przy wejściu) | pkt 2.2 |
-| 15 | Wydatki i zakupy | poczta: czy oboje macie Gmaila i zgoda na osobną skrzynkę Alfreda z regułami przekazywania; jak płacicie rachunki (ręcznie, polecenie zapłaty, zlecenie stałe); marka auta i czy jest już w HA; czy wodomierz w HA to ten, który wspólnota odczytuje zdalnie; budżety kategorii; okresy prezentowe (skąd daty urodzin, imienin i rocznicy) i długość okna na poprawkę | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
+| 15 | Wydatki i zakupy | integracja wodomierza (model, klucz AES — gdy Przemek będzie ją robił); czy Audi ma aktywne usługi Audi connect; pomysły na prezenty z rozmów bez kupującego — zgoda obojga; czy ostrzeżenia o wydatkach wspólnych ma dostawać też Marta | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
 
 ---
 
@@ -960,3 +967,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.14 | 2026-12-15 | **Wydatki, media i zakupy** (nowy pkt 1.13, funkcje F18–F21, osobny dokument [DESIGN-wydatki.md](DESIGN-wydatki.md)): paragony i faktury ze zdjęć i plików na Signalu, e-paragony z Moja Biedronka (JSON) i Lidl Plus (nieoficjalne API, konektor na Galileo), kategorie i zakresy z *Fail-Safe Private*; koszty mediów z liczników HA i stawek z faktur; tankowania i serwisy; lista zakupów w HA z sugestiami na podstawie historii paragonów. Zdjęcia paragonów i faktur oraz treść e-maili dopisane do `STRICT_LOCAL`; odczyt lokalnym modelem w tle z obsługą obrazu (gniazdo 2). Nowe tabele (pkt 4.2), narzędzia (pkt 4.3), pkt 3.3.J i moduł 13 (dotychczasowe moduły 13–15 mają numery 14–16). |
 | 2.15 | 2026-12-15 | Prezenty i inne wydatki w sejfie (pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) rozdz. 4.1): prezent dla małżonka w sejfie kupującego (flaga `GIFT`), prezenty dla Romka wspólne z `HIDE_FROM_CHILDREN`; okno na poprawkę (12 h), okresy prezentowe przed okazjami, zasada „bez śladów” (paragony mieszane, sumy, statystyki, listy sklepów, historia cen). Kolumny `shared_after` w `receipts` i `expenses`, parametr `gift_for` w `log_expense`. |
 | 2.16 | 2026-12-15 | Odpowiedzi do wydatków ([DESIGN-wydatki.md](DESIGN-wydatki.md) v0.3): Lidl Plus i Moja Biedronka na osobnych kontach Przemka i Marty; poczta przez osobną skrzynkę Alfreda, do której reguły w Waszych skrzynkach przekazują faktury (Tauron, myORLEN, internet), naliczenia i rozliczenia wspólnoty oraz zamówienia z Allegro i Amazona; terminy płatności i ostrzeżenia przed fałszywymi fakturami. Media: Tauron G13 (strefy według godzin), myORLEN (dawniej PGNiG), woda oraz opłaty za części wspólne, śmieci i fundusz remontowy przez wspólnotę; prognozy rozliczeń i przypomnienie o samoodczycie gazomierza. Auto z integracji HA. Lista zakupów zostaje w HA, domyślne zakresy bez zmian. Pkt 2.3: rozliczenia mediów. Nowa tabela `bills`, narzędzia `get_bills` i `mark_bill_paid`. |
+| 2.17 | 2026-12-15 | Poczta: Gmail u obojga, osobna skrzynka Alfreda; uzasadnienie, dlaczego Gemini nie dostaje dostępu do skrzynek. Rachunki płaci Przemek kilkoma przelewami naraz: zestawienie przelewów z kodami QR (standard ZBP) tylko dla niego; prąd rozliczany dwa razy w roku — zapowiedź kwoty. Auta: Audi A6 C7 Avant 2.0 TDI (2017) i Opel Astra H 1.7 CDTI (2007), bez HA — przebieg ręcznie, terminy OC i przeglądów. Wodomierz jeszcze nie jest w HA (poprawka pkt 2.3, propozycja integracji przez wireless M-Bus). Zamiast budżetów ostrzeżenia o nietypowych kosztach. Nowa funkcja F22 — pomysły na prezenty z rozmów i komunikatorów, w granicach dostępu kupującego. Tabela `gift_ideas`, kolumna `expenses.gift_for`, narzędzia `get_gift_ideas` i `save_gift_idea`. |
