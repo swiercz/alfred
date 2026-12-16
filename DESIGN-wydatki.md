@@ -1,8 +1,8 @@
 # DESIGN DOCUMENT: Wydatki, media i lista zakupów
 
-**Wersja:** 0.5 (propozycja)  
-**Data:** 2026-12-15  
-**Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (prywatność), 1.8, 1.12 (funkcje F18–F22), 1.13, 2.3 (rozliczenia mediów), 3.3.A, 3.3.J, 4.2, 4.3, sekcja 5 (moduł 13)
+**Wersja:** 0.6 (propozycja; etapy według nowego planu z DESIGN.md, testy F22 bez rozmów telefonicznych)  
+**Data:** 2026-12-16  
+**Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (prywatność), 1.8, 1.12 (funkcje F18–F22), 1.13, 2.3 (rozliczenia mediów), 3.3.A, 3.3.J, 4.2, 4.3, sekcja 5 (moduł 14)
 
 ---
 
@@ -145,7 +145,7 @@ Alfred zbiera pomysły na prezenty i podsuwa je przed okazjami.
 * **Skąd:** z rozmów w domu (lokalny model w tle wyłapuje je przy syntezie L2 i klasyfikacji faktów: *„chciałabym…”*, *„przydałby mi się…”*, coś się zepsuło, nowe zainteresowanie), z komunikatorów kupującego (np. link do produktu wysłany przez Martę Przemkowi) i z pomysłów zapisanych ręcznie (*„zapisz pomysł na prezent dla Marty: …”*).
 * **Granice źródeł:**
   * zawsze: to, co Alfred i tak może pokazać kupującemu — rozmowy, przy których był, jego własne komunikatory i wspólna pamięć domu;
-  * **rozmowy w domu pod nieobecność kupującego — włączone za zgodą obojga**, w obie strony. Alfred wyodrębnia wtedy sam pomysł (rzecz, której ktoś sobie życzy) i podaje go bez cytatu, źródła i daty; reszta rozmowy zostaje tam, gdzie była (np. w sejfie);
+  * **rozmowy w domu pod nieobecność kupującego — za zgodą obojga** (Przemek: tak; domyślnie wyłączone do zgody Marty, DESIGN.md sekcja 6 pkt 8), w obie strony. Alfred wyodrębnia wtedy sam pomysł (rzecz, której ktoś sobie życzy) i podaje go bez cytatu, źródła i daty; reszta rozmowy zostaje tam, gdzie była (np. w sejfie);
   * nigdy: wpisy, które obdarowywana osoba sama zapisała w swoim sejfie; wszystko ukryte przed kupującym (`hidden_from`), w tym plany prezentów dla niego samego; tematy wrażliwe (zdrowie, finanse, sprawy intymne, konflikty); wypowiedzi z prośbą o dyskrecję (*„nie mów Przemkowi”*); rozmowy w trybie prywatnym (wtedy Alfred i tak nie słucha).
 * **Gdzie:** pomysły dla małżonka trafiają do sejfu kupującego (flaga `GIFT`, ukryte przed obdarowywanym); pomysły dla Romka (np. z jego próśb) są wspólne, z flagą `HIDE_FROM_CHILDREN`; dla rodziny i znajomych — do sejfu tego, kto słyszał, albo wspólne, jeśli słyszeliście oboje.
 * **Kiedy:** bez powiadomień w chwili usłyszenia (zegarek może zobaczyć druga osoba). Zestawienie przychodzi kanałem prywatnym na początku okresu prezentowego (rozdz. 4.1: ok. 4 tygodnie przed okazją) albo na pytanie (*„Alfred, masz pomysł na prezent dla Marty?”* — na Signalu albo w trybie `SOLO_<kupujący>`).
@@ -263,7 +263,7 @@ Narzędzia dla Gemini (DESIGN.md, pkt 4.3): `query_expenses`, `log_expense`, `ge
 
 ## 13. Kolejność wdrożenia
 
-Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — do etapu 5.
+Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 14), kroki 4–5 — do końca etapu 4.
 
 1. Paragony ze zdjęć i JSON z Biedronki na Signalu, rejestr wydatków, kategorie i zakresy, prezenty w sejfie, potwierdzenia i poprawki.
 2. Poczta (skrzynka Alfreda i reguły przekazywania): faktury, naliczenia i rozliczenia wspólnoty, zamówienia z Allegro i Amazona, terminy płatności i zestawienia przelewów (z kodami QR); koszty mediów (strefy G13, gaz, woda), prognozy rozliczeń, raport miesięczny.
@@ -293,10 +293,11 @@ Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — d
 18. Zużycie prądu w strefach G13 policzone z HA → zgodne z fakturą Tauronu (różnica do ok. 3%); większa różnica → zgłoszenie.
 19. Rachunki za gaz, wspólnotę i internet z terminami w tym samym tygodniu → jedno zestawienie przelewów dla Przemka (Marta nic nie dostaje); *„zapłacone”* zamyka wszystkie.
 20. Marta mówi przy kolacji, przy Przemku: *„przydałyby mi się nowe słuchawki”* → pomysł w sejfie Przemka, bez powiadomienia w tej chwili; pojawia się w zestawieniu 4 tygodnie przed jej urodzinami.
-21. Marta mówi to samo przez telefon, gdy Przemka nie ma w domu → pomysł trafia do sejfu Przemka, ale bez cytatu, źródła i daty (zgoda obojga na szersze źródła).
+21. Marta mówi to samo przy siostrze, gdy Przemka nie ma w domu → pomysł trafia do sejfu Przemka, ale bez cytatu, źródła i daty (po zgodzie obojga na to źródło).
 22. Wydatki na jedzenie w połowie miesiąca o 40% wyższe niż zwykle → jedno ostrzeżenie dla Przemka w tym miesiącu.
-23. Marta mówi mamie przez telefon, gdy Przemka nie ma: *„kupię Przemkowi zegarek”* → to plan prezentu Marty (jej sejf, ukryty przed Przemkiem); Przemek nie dostaje żadnej wskazówki.
-24. Marta mówi przez telefon o sprawach zdrowotnych albo z prośbą *„nie mów Przemkowi”* → żaden pomysł nie powstaje.
+23. Marta mówi mamie w czasie jej wizyty, gdy Przemka nie ma: *„kupię Przemkowi zegarek”* → to plan prezentu Marty (jej sejf, ukryty przed Przemkiem); Przemek nie dostaje żadnej wskazówki.
+24. Marta mówi przy gościu o sprawach zdrowotnych albo z prośbą *„nie mów Przemkowi”* → żaden pomysł nie powstaje.
+25. Marta rozmawia przez telefon, także o prezentach → nic nie trafia do L1, L2, L3 ani do `gift_ideas` (DESIGN.md pkt 1.10).
 
 ## 15. Pytania
 
@@ -311,5 +312,5 @@ Kroki 1–3 należą do etapu 4 planu z DESIGN.md (moduł 13), kroki 4–5 — d
 9. ~~Poczta~~ — Gmail u obojga; osobna skrzynka Alfreda — tak (rozdz. 2.1).
 10. ~~Płatności~~ — płaci Przemek, zwykle kilkoma przelewami naraz; prąd dwa razy w roku, gaz co miesiąc ręcznie.
 11. ~~Wodomierz~~ — jeszcze nie jest w HA; Przemek zintegruje go później (rozdz. 5).
-12. ~~Pomysły z rozmów pod nieobecność kupującego~~ — tak, za zgodą obojga (rozdz. 4.2).
+12. ~~Pomysły z rozmów pod nieobecność kupującego~~ — tak, za zgodą obojga (rozdz. 4.2); Przemek się zgodził, zgoda Marty — DESIGN.md sekcja 6 pkt 8.
 13. ~~Ostrzeżenia dla Marty~~ — nie; ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek.

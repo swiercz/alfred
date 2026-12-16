@@ -2,6 +2,23 @@
 
 > Przegląd całego [DESIGN.md](../DESIGN.md), [DESIGN-domofon.md](../DESIGN-domofon.md), [DESIGN-wydatki.md](../DESIGN-wydatki.md), dokumentów w `docs/` i danych planu mieszkania. Cztery perspektywy: spójność dokumentu, prywatność i bezpieczeństwo, architektura i niezawodność, nowe funkcje i wygoda. Każde ustalenie jest sprawdzone w tekście; numery linii dotyczą DESIGN.md v2.21. Liczby oznaczone „szac.” to szacunki do potwierdzenia pomiarem. Fakty prawne to wskazówki, nie porada prawna. Poprzedni przegląd ([przeglad-calosci.md](przeglad-calosci.md)) jest już uwzględniony w dokumencie.
 
+## Decyzje Przemka (16.12, wpisane do DESIGN.md v2.22)
+
+| Punkt | Decyzja |
+| :--- | :--- |
+| P1 | Rozpoznawanie twarzy na Dahua zostaje. Sąsiedzi są Obcymi, bez powiązania z tożsamością, chyba że są częstymi gośćmi. Dahua nie ma mikrofonu. |
+| P2 | Nagrania Reolinka i Tapo z dźwiękiem w QVR Pro (z kopią na Newtonie) to osobny proces i zostają. Mikrofony kamer będą źródłami dźwięku dla Alfreda, także w pokoju Romka (polecenia). |
+| P4 | Romek nie zostaje sam dłużej niż kilka minut — bez osobnego stanu i alertów. |
+| P5 | Czujniki dymu w pokoju Romka i w sypialni — bez odpowiedzi; dopisane do DESIGN.md, sekcja 6 pkt 4. |
+| P6 | Alfreda wywołują tylko osoby z listy: dostęp pełny (Przemek, Marta) i podstawowy (np. siostra: proste polecenia i wiedza ogólna). Pamięć domu (L1–L3) głosem tylko dla Przemka i Marty. Gość prosi o tryb prywatny domownika. |
+| P7 | Plan Google AI Ultra. Według dokumentacji Antigravity plan ten nie obejmuje wywołań z własnych programów, więc Alfred potrzebuje płatnego Gemini API albo projektu Google Cloud (DESIGN.md, sekcja 6 pkt 12). Wysyłanie danych z sejfów w zadaniach w tle — nadal otwarte. |
+| P8 | Poprawione: scenariusze 21, 23 i 24 bez rozmów telefonicznych, nowy test negatywny 25 (DESIGN-wydatki.md v0.6). |
+| W3 | Zastąpione planem Przemka (DESIGN.md, sekcja 5): przygotowanie → śledzenie i identyfikacja z podglądem na planie → głos (polecenia HA i wiedza ogólna) → ciągła transkrypcja i pamięć → pełna funkcjonalność → kontekst mówcy → zdarzenia niewerbalne. Rozwiązuje to też S2 i S6. |
+| W11 | UPS już jest: w schowku (QNAP i sieć) i w serwerowni (Newton). |
+| S9, S13, S23 | Poprawione (zgoda Marty na pomysły z rozmów, nieaktualny odsyłacz, fazy domofonu D0–D2). |
+
+Pozostałe punkty czekają na decyzje albo na wdrożenie.
+
 ## 0. Najważniejsze wnioski
 
 1. **Dwa ryzyka prawne leżą poza Alfredem.**

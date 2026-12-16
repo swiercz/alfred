@@ -1,7 +1,7 @@
 # DESIGN DOCUMENT: Integracja domofonu ACO i dzwonka z Home Assistant i Alfredem
 
-**Wersja:** 0.3 (propozycja)  
-**Data:** 2026-12-15  
+**Wersja:** 0.4 (propozycja; fazy D0–D2 zamiast etapów)  
+**Data:** 2026-12-16  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.4 (twarde blokady), 1.6 (kamera Dahua), 1.12 (funkcja F12), 3.3.I
 
 ---
@@ -47,16 +47,16 @@ Dzwonek przy drzwiach mieszkania nie wymaga sprzętu (jest w HA), więc poniższ
 
 ## 5. Proponowana architektura
 
-* **Etap 0** — dzwonek przy drzwiach mieszkania: co ma robić — **decyzja odłożona**; propozycja w rozdz. 7.
-* **Etap 1 (opcjonalny)** — wywołanie z domofonu rozpoznawane po dźwięku (opcja A), jako szybki start do czasu montażu modułu.
-* **Etap 2 (docelowy)** — moduł ESPHome w unifonie (opcja B): niezawodne wykrywanie wywołania i otwieranie drzwi klatki przez domownika.
+* **Faza D0** — dzwonek przy drzwiach mieszkania: co ma robić — **decyzja odłożona**; propozycja w rozdz. 7.
+* **Faza D1 (opcjonalna)** — wywołanie z domofonu rozpoznawane po dźwięku (opcja A), jako szybki start do czasu montażu modułu.
+* **Faza D2 (docelowa)** — moduł ESPHome w unifonie (opcja B): niezawodne wykrywanie wywołania i otwieranie drzwi klatki przez domownika.
 
 ```mermaid
 flowchart LR
     D["Przycisk dzwonka przy drzwiach (już w HA)"] --> HA["Home Assistant (QNAP)"]
-    U["Unifon ACO INS-UP720B"] -- "dźwięk dzwonka (etap 1)" --> T["Tablet albo satelita ESPHome przy unifonie"]
+    U["Unifon ACO INS-UP720B"] -- "dźwięk dzwonka (faza D1)" --> T["Tablet albo satelita ESPHome przy unifonie"]
     T --> N["Newton: rozpoznanie melodii dzwonka"]
-    U -- "transoptor (etap 2)" --> M["Moduł ESPHome w unifonie"]
+    U -- "transoptor (faza D2)" --> M["Moduł ESPHome w unifonie"]
     N --> HA
     M --> HA
     HA -- "zdarzenie: dzwonek albo domofon" --> AL["Alfred"]
@@ -71,9 +71,9 @@ flowchart LR
 | Encja | Znaczenie | Dostęp Alfreda |
 | :--- | :--- | :--- |
 | istniejąca encja przycisku dzwonka (nazwa do uzupełnienia) | naciśnięcie dzwonka przy drzwiach mieszkania | odczyt |
-| `event.domofon` | wywołanie z kasety przy wejściu do budynku (etap 1 lub 2) | odczyt |
+| `event.domofon` | wywołanie z kasety przy wejściu do budynku (faza D1 lub D2) | odczyt |
 | `sensor.domofon_ostatnie_wywolanie` | czas ostatniego wywołania | odczyt |
-| `button.domofon_otworz_klatke` (etap 2) | impuls 300–500 ms na przekaźniku półprzewodnikowym | **brak** — tylko użytkownicy HA Przemek i Marta, z potwierdzeniem w aplikacji |
+| `button.domofon_otworz_klatke` (faza D2) | impuls 300–500 ms na przekaźniku półprzewodnikowym | **brak** — tylko użytkownicy HA Przemek i Marta, z potwierdzeniem w aplikacji |
 
 ## 6. Zachowanie Alfreda (funkcja F12)
 
@@ -102,21 +102,23 @@ flowchart LR
 
 ## 7. Implementacja
 
-**Etap 0 — dzwonek przy drzwiach mieszkania (propozycja; decyzja odłożona)**
+Fazy D0–D2 należą do etapu 4 planu z DESIGN.md (moduł 16).
+
+**Faza D0 — dzwonek przy drzwiach mieszkania (propozycja; decyzja odłożona)**
 1. Automatyzacja w Home Assistant na naciśnięcie przycisku:
    * dźwięk z brzęczyka `Ulanzi TC001` i napis „Dzwonek”;
    * krótkie mignięcie lamp w pomieszczeniach, w których ktoś jest (poza pokojem Romka w czasie snu);
    * powiadomienie na telefony i zegarki.
 2. Po uruchomieniu węzłów audio Alfreda (DESIGN.md, etap 2): dzwonek na węzłach zgodnie z trybem.
-3. Po uruchomieniu ścieżki krytycznej (etap 3): komunikat z imieniem rozpoznanej osoby i obraz z Dahua na tablecie.
+3. Po uruchomieniu tabletu i rozpoznawania osób w Alfredzie (DESIGN.md, etapy 1 i 4): komunikat z imieniem rozpoznanej osoby i obraz z Dahua na tablecie.
 
-**Etap 1 (opcjonalny) — wykrywanie dźwięku dzwonka unifonu**
+**Faza D1 (opcjonalna) — wykrywanie dźwięku dzwonka unifonu**
 1. Nagranie kilku próbek dzwonka unifonu (wywołanie z kasety).
 2. Na Newtonie: wykrywacz melodii dzwonka w strumieniu z węzła przy wejściu, np. dopasowanie wzorca w widmie dźwięku albo mały klasyfikator zdarzeń dźwiękowych. Wynik trafia do Home Assistant jako `event.domofon`.
 3. Do czasu montażu tabletu: satelita ESPHome z mikrofonem obok unifonu, zasilany z USB, wysyłający dźwięk do bramki audio Alfreda tak jak inne węzły.
 4. Strojenie przez ok. 2 tygodnie: porównanie zdarzeń z faktycznymi wywołaniami. Cel: najwyżej 1 fałszywy alarm na tydzień.
 
-**Etap 2 (docelowy) — moduł w unifonie**
+**Faza D2 (docelowa) — moduł w unifonie**
 1. Pomiar w unifonie (multimetr, najlepiej oscyloskop): gdzie przy wywołaniu pojawia się sygnał (przetwornik dźwięku, dioda) i jakie napięcie jest na stykach przycisku otwierania.
 2. Transoptor z rezystorem na sygnale dzwonka → wejście ESP z rezystorem podciągającym.
 3. Przekaźnik półprzewodnikowy (optoMOS) równolegle do styków przycisku otwierania.
@@ -126,10 +128,10 @@ flowchart LR
 
 ## 8. Scenariusze testowe
 
-1. Naciśnięcie dzwonka przy drzwiach → dźwięk w mieszkaniu i powiadomienie w ≤ 1 s (etap 0, po decyzji).
-2. Zarejestrowany gość dzwoni do drzwi → komunikat z imieniem tylko w trybach, w których wolno (etap 3).
-3. Wywołanie z kasety → zdarzenie w ≤ 1 s i komunikat zgodny z trybem (etap 1 lub 2).
-4. Głośny telewizor lub muzyka → brak fałszywych wywołań domofonu (etap 1: najwyżej 1 na tydzień).
+1. Naciśnięcie dzwonka przy drzwiach → dźwięk w mieszkaniu i powiadomienie w ≤ 1 s (faza D0, po decyzji).
+2. Zarejestrowany gość dzwoni do drzwi → komunikat z imieniem tylko w trybach, w których wolno (DESIGN.md, etap 4).
+3. Wywołanie z kasety → zdarzenie w ≤ 1 s i komunikat zgodny z trybem (faza D1 lub D2).
+4. Głośny telewizor lub muzyka → brak fałszywych wywołań domofonu (faza D1: najwyżej 1 na tydzień).
 5. *„Alfred, otwórz drzwi”* (domownik albo gość) → odmowa z wyjaśnieniem; drzwi zamknięte.
 6. Domownik otwiera drzwi klatki z aplikacji → potwierdzenie, impuls na przekaźniku, wpis w dzienniku; żadna automatyzacja nie może tego zrobić sama.
 7. Nikogo nie ma w domu → powiadomienie na telefony.
@@ -140,10 +142,10 @@ flowchart LR
 
 | Element | Koszt |
 | :--- | :--- |
-| etap 0: dzwonek przy drzwiach | 0 zł (automatyzacja) |
-| etap 1 z tabletem | 0 zł (oprogramowanie) |
-| etap 1 przed tabletem: satelita ESPHome z mikrofonem | ok. 70–150 zł |
-| etap 2: ESP32-C3/C6, transoptor, przekaźnik półprzewodnikowy, zasilacz USB | ok. 50–100 zł |
+| faza D0: dzwonek przy drzwiach | 0 zł (automatyzacja) |
+| faza D1 z tabletem | 0 zł (oprogramowanie) |
+| faza D1 przed tabletem: satelita ESPHome z mikrofonem | ok. 70–150 zł |
+| faza D2: ESP32-C3/C6, transoptor, przekaźnik półprzewodnikowy, zasilacz USB | ok. 50–100 zł |
 | opcja C: bramka acoGO! z montażem | kilkaset złotych i więcej (do sprawdzenia) |
 
 ## 10. Pytania

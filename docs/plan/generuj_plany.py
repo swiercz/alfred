@@ -593,7 +593,7 @@ for (xy, face, room, rng, off) in PIRY:
 kamera(ax, (808, 567), 118)
 tag(ax, (808, 567), "Reolink 180° (280 cm)", 1.15, 0.5, color="#9d0208")
 kamera(ax, (128, 420), 36, s=0.24, fc="#c3ccd4", ec="#56636f")
-tag(ax, (128, 420), "Tapo (poza Alfredem)", 0.95, 0.45, color="#56636f")
+tag(ax, (128, 420), "Tapo (mikrofon: polecenia)", 0.95, 0.45, color="#56636f")
 mark(ax, (575, 271), "s", 9, "#2e7d32")
 tag(ax, (575, 271), "tablet", -0.9, 0.3, color="#1b5e20")
 mark(ax, (575, 286), "s", 6, "#6d4c41", ec="white")
@@ -633,7 +633,7 @@ legenda(ax, [
     (Patch(facecolor="#ff5a5f", alpha=0.25), "pole widzenia Reolinka (orientacyjnie)"),
     (Ikona("pir", "#f08c2e", "#7a3d00"), "czujka ruchu PIR alarmu (pod sufitem)"),
     (Patch(facecolor="#f4a261", alpha=0.3), "zasięg PIR: ok. 110–120° (orientacyjnie; szkło blokuje podczerwień)"),
-    (Ikona("kamera", "#c3ccd4", "#56636f"), "kamera Tapo (wyłączona z Alfreda)"),
+    (Ikona("kamera", "#c3ccd4", "#56636f"), "kamera Tapo (dla Alfreda tylko mikrofon)"),
     (Line2D([], [], marker="s", color="none", markerfacecolor="#7b2cbf", markeredgecolor="white", markersize=7),
      "kontaktron (wejście, łazienka, balkon)"),
     (Line2D([], [], marker="o", color="none", markerfacecolor="white", markeredgecolor="#c0392b", markersize=8),
@@ -661,7 +661,8 @@ legenda(ax, [
             markeredgewidth=1.2), "gniazdko Aqara — grzałka grzejnika w łazience"),
     (Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2))), "klimatyzator AUX (pod sufitem)"),
 ])
-ax.text(0.0, -0.225, "Kamera Dahua jest poza mieszkaniem, na korytarzu kamienicy (nie zaznaczona). Położenie zmywarki, "
+ax.text(0.0, -0.225, "Kamera Dahua (bez mikrofonu) jest poza mieszkaniem, na korytarzu kamienicy (nie zaznaczona). Reolink i Tapo "
+        "nagrywają obraz z dźwiękiem w QVR Pro na QNAP-ie. Położenie zmywarki, "
         "czujników temperatury w łazience i schowku oraz gniazdka Aqara — orientacyjne.\nSypialnia nie ma czujki PIR "
         "(przewodowej nie będzie, ewentualnie bezprzewodowa). Szkło nie przepuszcza podczerwieni, więc czujka w biurze "
         "nie widzi sypialni przy zamkniętych drzwiach przesuwnych.",
@@ -732,13 +733,15 @@ plt.close(fig)
 fig, ax = new_fig()
 rooms = draw_base(ax, alpha=0.5)
 NODE = "#1f6feb"
-# Strefy bez mikrofonow (prywatnosc): pokoj Romka i lazienka
-for room in ("dziecko", "lazienka"):
-    h = Polygon(pts(ROOMS[room]), closed=True, facecolor="none", edgecolor="#8a8a8a", hatch="xx", linewidth=0,
-                alpha=0.55, zorder=3.7)
-    ax.add_patch(h)
-label(ax, (250, 400), "bez mikrofonów", size=7, color="#6b6b6b", style="italic")
-label(ax, (762, 322), "bez mikrofonów", size=7, color="#6b6b6b", style="italic")
+# Lazienka bez mikrofonow; pokoj Romka: mikrofon kamery Tapo tylko do polecen (bez ciaglej transkrypcji)
+h = Polygon(pts(ROOMS["lazienka"]), closed=True, facecolor="none", edgecolor="#8a8a8a", hatch="xx", linewidth=0,
+            alpha=0.55, zorder=3.7)
+ax.add_patch(h)
+h = Polygon(pts(ROOMS["dziecko"]), closed=True, facecolor="none", edgecolor="#9aa5b1", hatch="//", linewidth=0,
+            alpha=0.5, zorder=3.7)
+ax.add_patch(h)
+label(ax, (250, 400), "tylko polecenia (mikrofon Tapo)", size=7, color="#56636f", style="italic")
+label(ax, (762, 300), "bez mikrofonów", size=7, color="#6b6b6b", style="italic")
 MARKERS = {"konf": ("o", 11), "macierz": ("H", 12), "satelita": ("D", 9), "tablet": ("s", 10)}
 audio_nodes = [
     # (kod, x, y, zasieg w m, pomieszczenie, rodzaj urzadzenia, przesuniecie etykiety w m)
@@ -765,6 +768,18 @@ for xy in [(490, 515), (150, 638)]:
     mark(ax, xy, "o", 7, "#b0bec5", ec="#546e7a")
 tag(ax, (490, 515), "Echo", -0.75, 0.25, color="#546e7a")
 tag(ax, (150, 638), "Echo", -0.25, 0.6, color="#546e7a")
+# Mikrofony kamer: A7 Reolink (salon, pomocniczo), A8 Tapo (pokoj Romka, tylko polecenia)
+for code, xy, kier, rng, room, off in [("A7", (808, 567), 118, 4.0, "salon", (0.55, -0.35)),
+                                       ("A8", (128, 420), 36, 3.5, "dziecko", (0.5, 0.42))]:
+    c = P(*xy)
+    for fc, ec, a in ((NODE, "none", 0.10), ("none", NODE, 0.6)):
+        circ = matplotlib.patches.Circle(c, rng, facecolor=fc, edgecolor=ec, linewidth=0.9, alpha=a, zorder=3.8,
+                                         linestyle=(0, (4, 2)))
+        ax.add_patch(circ)
+        circ.set_clip_path(rooms[room])
+    kamera(ax, xy, kier, s=0.26, fc=NODE, ec="#0b3a8f")
+    ax.text(c[0] + off[0], c[1] + off[1], code, ha="center", va="center", fontsize=9, fontweight="bold", color=NODE,
+            zorder=12, bbox=dict(boxstyle="round,pad=0.15", facecolor="white", edgecolor="none", alpha=0.85))
 # Odleglosci od srodka stolu: dlaczego jeden mikrofon nie wystarczy na cala strefe otwarta
 for (tx, ty), txt, t, (lx, ly) in [((931, 489.5), "≈ 3,0 m", 0.5, (0.0, 0.18)),
                                    ((916.5, 383.5), "≈ 3,9 m", 0.4, (-0.34, 0.0)),
@@ -773,28 +788,30 @@ for (tx, ty), txt, t, (lx, ly) in [((931, 489.5), "≈ 3,0 m", 0.5, (0.0, 0.18))
     ax.plot([x1, x2], [y1, y2], color="#555555", lw=0.9, ls=(0, (2, 2)), zorder=10)
     ax.text(x1 + (x2 - x1) * t + lx, y1 + (y2 - y1) * t + ly, txt, ha="center", va="center", fontsize=7.5,
             color="#333333", zorder=12, path_effects=HALO)
-legend = [
-    Line2D([], [], marker="o", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=10,
-           label="mikrofon konferencyjny Jabra Speak2 40"),
-    Line2D([], [], marker="H", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=11,
-           label="ReSpeaker XVF3800 z sygnałem z Denona"),
-    Line2D([], [], marker="D", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=8,
-           label="satelita Home Assistant Voice"),
-    Line2D([], [], marker="s", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=9,
-           label="tablet przy wejściu (planowany)"),
-    Line2D([], [], marker="o", color="none", markerfacecolor="#b0bec5", markeredgecolor="#546e7a", markersize=7,
-           label="Amazon Echo — co najwyżej głośnik"),
-    Patch(facecolor=NODE, alpha=0.25, label="zasięg węzła (orientacyjnie)"),
-    Patch(facecolor="none", edgecolor="#8a8a8a", hatch="xx", label="bez mikrofonów"),
-    Line2D([], [], color="#555555", lw=0.9, ls=(0, (2, 2)), label="odległość od środka stołu"),
-]
-ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=8, frameon=False)
-ax.text(0.0, -0.125,
+legenda(ax, [
+    (Line2D([], [], marker="o", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=10),
+     "mikrofon konferencyjny Jabra Speak2 40"),
+    (Line2D([], [], marker="H", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=11),
+     "ReSpeaker XVF3800 z sygnałem z Denona"),
+    (Line2D([], [], marker="D", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=8),
+     "satelita Home Assistant Voice"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor=NODE, markeredgecolor="white", markersize=9),
+     "tablet przy wejściu (planowany)"),
+    (Ikona("kamera", NODE, "#0b3a8f"), "mikrofon kamery: A7 Reolink (pomocniczo), A8 Tapo (tylko polecenia)"),
+    (Line2D([], [], marker="o", color="none", markerfacecolor="#b0bec5", markeredgecolor="#546e7a", markersize=7),
+     "Amazon Echo — co najwyżej głośnik"),
+    (Patch(facecolor=NODE, alpha=0.25), "zasięg węzła (orientacyjnie)"),
+    (Patch(facecolor="none", edgecolor="#8a8a8a", hatch="xx"), "bez mikrofonów (łazienka)"),
+    (Patch(facecolor="none", edgecolor="#9aa5b1", hatch="//"), "tylko polecenia, bez ciągłej transkrypcji"),
+    (Line2D([], [], color="#555555", lw=0.9, ls=(0, (2, 2))), "odległość od środka stołu"),
+], fontsize=8)
+ax.text(0.0, -0.145,
         "A1 tablet przy wejściu · A2 stół: Jabra Speak2 40 + Raspberry Pi Zero 2 W pod blatem · A3 biuro: Jabra Speak2 40 "
         "na biurku + Dell Wyse na półce · A4 aneks i A6 sypialnia (półka w zagłówku): Home Assistant Voice\n"
-        "A5 szafka RTV: ReSpeaker XVF3800 + Brix z sygnałem wzorcowym z Denona. Wszystkie węzły słuchają w sposób ciągły "
-        "(salon, biuro, sypialnia). Zasięgi orientacyjne: Jabra do 2,3 m (dane producenta), XVF3800 do 5 m,\n"
-        "pozostałe ok. 3 m. Echo: co najwyżej głośnik. Uzasadnienie i ceny: docs/mikrofony.md.",
+        "A5 szafka RTV: ReSpeaker XVF3800 + Brix z sygnałem wzorcowym z Denona · A7, A8: mikrofony kamer (strumień RTSP; "
+        "odpowiedź gra najbliższy głośnik albo zegarek). Ciągły nasłuch: salon, biuro, sypialnia.\n"
+        "Zasięgi orientacyjne: Jabra do 2,3 m (dane producenta), XVF3800 do 5 m, pozostałe ok. 3–4 m. Echo: co najwyżej "
+        "głośnik. Uzasadnienie i ceny: docs/mikrofony.md.",
         transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
 finish(ax, "Propozycja węzłów audio Alfreda", SUB)
 fig.savefig(OUT / "schemat_audio.png", bbox_inches="tight", facecolor="white")
