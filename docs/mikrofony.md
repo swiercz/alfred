@@ -10,7 +10,7 @@
 >
 > **Aktualizacja (15.12, 19:15):** przy stole jest gniazdko; Brix ma 2 porty USB i jest cichy; sygnał z Denona przez konwerter — tak, jeśli niczego nie uszkodzi i nie pogorszy dźwięku z kolumn (warunki w rozdz. 3).
 >
-> **Aktualizacja (16.12):** mikrofony kamer też są źródłami dla Alfreda — Reolink w salonie (pomocniczo) i Tapo w pokoju Romka (tylko słowo „Alfred” i polecenia, bez ciągłej transkrypcji); nagrania kamer z dźwiękiem w QVR Pro są osobnym procesem (DESIGN.md pkt 1.9 i 3.3.C).
+> **Aktualizacja (16.12):** mikrofony kamer też są źródłami dla Alfreda — Reolink w salonie (pomocniczo) i Tapo w pokoju Romka (polecenia i ciągła transkrypcja); nagrania kamer z dźwiękiem w QVR Pro są osobnym procesem (DESIGN.md pkt 1.9 i 3.3.C).
 >
 > Odległości pochodzą z rzutu mieszkania (dokładność ok. ±0,3 m), a ceny z polskich sklepów (grudzień 2026). Ceny są orientacyjne. Wymagania: [DESIGN.md](../DESIGN.md), pkt 1.1, 1.8–1.10 i 3.3.C.
 
@@ -19,7 +19,7 @@
 ## 1. W skrócie
 
 - **Wszystkie węzły słuchają w sposób ciągły i wysyłają dźwięk do Newtona.** Wykrywanie mowy i słowa „Alfred” działa centralnie, na Newtonie: jeden model i jedna konfiguracja dla wszystkich węzłów. Sześć strumieni po ok. 256 kb/s to ok. 1,5 Mb/s, czyli przy 300 Mb/s w górę bez znaczenia.
-- **Łazienka** nie ma mikrofonów. **W pokoju Romka** mikrofon kamery Tapo służy tylko do poleceń (np. *„Alfred, zgaś światło”*), bez ciągłej transkrypcji.
+- **Łazienka** nie ma mikrofonów. **W pokoju Romka** mikrofon kamery Tapo służy do poleceń (np. *„Alfred, zgaś światło”*) i ciągłej transkrypcji.
 - **Mikrofony kamer** (A7 — Reolink w salonie, A8 — Tapo w pokoju Romka) dają dźwięk ze strumienia RTSP, bez zakupu sprzętu. Mają węższe pasmo (8–16 kHz), opóźnienie strumienia i nie usuwają echa, a odpowiedź gra najbliższy głośnik Alfreda albo zegarek. Jakość do sprawdzenia w etapie 0 i 2.
 - **Amazon Echo** może być co najwyżej głośnikiem i tylko przez lokalne połączenie (Bluetooth albo wejście liniowe), nigdy przez komunikaty Alexy.
 

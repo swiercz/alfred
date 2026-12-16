@@ -38,7 +38,7 @@
       skala: 0.0172,
       poczatek: [112, 643],
       zrodlo: 'Przerysowane z planu PDF z oznaczeniami (docs/plan/zrodla); wymiary w cm — warstwa „Wymiary”.',
-      aktualizacja: '2026-12-16 (DESIGN.md v2.22)'
+      aktualizacja: '2026-12-16 (DESIGN.md v2.23)'
     },
     kolory: K,
     widok: [45, 150, 1005, 600],
@@ -48,7 +48,7 @@
     pomieszczenia: [
       { id: 'dziecko', nazwa: 'Pokój Romka', pow: '14,4 m²', etykieta: [250, 372],
         poly: [[112, 247], [362, 247], [362, 358], [392, 358], [392, 430], [112, 430]],
-        opis: 'Osobne drzwi z korytarza (prawe, otwierane na stronę salonu; zamknięte, gdy Romek śpi); okno w lewej ścianie. Ściana z sypialnią i biurem: cegła dziurawka na sztorc. Łóżko 140×70, szafa 150×65, biureczko 310×45 pod oknem. Podłogówka frezowana (pętla F, ok. 2 cm pod posadzką). Mikrofon kamery Tapo: tylko polecenia dla Alfreda, bez ciągłej transkrypcji.' },
+        opis: 'Osobne drzwi z korytarza (prawe, otwierane na stronę salonu; zamknięte, gdy Romek śpi); okno w lewej ścianie. Ściana z sypialnią i biurem: cegła dziurawka na sztorc. Łóżko 140×70, szafa 150×65, biureczko 310×45 pod oknem. Podłogówka frezowana (pętla F, ok. 2 cm pod posadzką). Mikrofon kamery Tapo: polecenia i ciągła transkrypcja; z kamery także pojedyncze klatki do identyfikacji osób.' },
       { id: 'sypialnia', nazwa: 'Sypialnia', etykieta: [190, 508],
         poly: [[112, 437], [270, 437], [270, 643], [112, 643]],
         opis: 'Część sypialniana pomieszczenia 20 m² (270 cm od ściany z oknem do szklanej ścianki), dostępna wyłącznie przez biuro. Łóżko 180×200 z półeczkami w zagłówku, komoda 85×50. Brak czujki PIR — szkło blokuje podczerwień. Podłogówka frezowana (pętla G, ok. 2 cm pod posadzką).' },
@@ -205,7 +205,7 @@
           { wzor: 'zasieg', kolor: '#f4a261', tekst: 'zasięg PIR: ok. 110–120° (szkło blokuje podczerwień)' },
           { symbol: 'kwadrat', kolor: '#7b2cbf', obrys: '#fff', tekst: 'kontaktron' },
           { symbol: 'kwadrat', kolor: '#37474f', obrys: '#fff', tekst: 'zamek Nuki' },
-          { symbol: 'kamera', kolor: '#c3ccd4', obrys: '#56636f', rozmiar: 15, tekst: 'kamera Tapo (dla Alfreda tylko mikrofon)' },
+          { symbol: 'kamera', kolor: '#c3ccd4', obrys: '#56636f', rozmiar: 15, tekst: 'kamera Tapo (klatki i dźwięk dla Alfreda)' },
           { symbol: 'kamera', kolor: '#eeeeee', obrys: '#7f1d1d', rozmiar: 15, tekst: 'kamera Dahua (poza mieszkaniem)' },
           { symbol: 'kwadrat', kolor: '#6d4c41', obrys: '#fff', tekst: 'unifon domofonu ACO' },
           { symbol: 'kolo', kolor: '#6d4c41', obrys: '#fff', tekst: 'przycisk dzwonka (w HA)' }
@@ -265,7 +265,7 @@
           { wzor: 'linia', kolor: '#d62828', dash: '4 3', tekst: 'strefa wykluczona (żaluzje klimatyzatora)' }
         ] },
       { id: 'audio', nazwa: 'Audio Alfreda (propozycja)', kolor: NODE,
-        opis: 'Węzły A1–A6 z ciągłym nasłuchem w salonie, biurze i sypialni oraz mikrofony kamer: A7 (Reolink, pomocniczo) i A8 (Tapo w pokoju Romka, tylko polecenia); uzasadnienie w docs/mikrofony.md.',
+        opis: 'Węzły A1–A6 z ciągłym nasłuchem w salonie, biurze i sypialni oraz mikrofony kamer: A7 (Reolink, pomocniczo) i A8 (Tapo, pokój Romka); uzasadnienie w docs/mikrofony.md.',
         legenda: [
           { symbol: 'kolo', kolor: NODE, obrys: '#fff', tekst: 'mikrofon konferencyjny Jabra Speak2 40' },
           { symbol: 'szesciokat', kolor: NODE, obrys: '#fff', tekst: 'ReSpeaker XVF3800 z sygnałem z Denona' },
@@ -274,14 +274,12 @@
           { symbol: 'kamera', kolor: NODE, obrys: '#0b3a8f', rozmiar: 15, tekst: 'mikrofon kamery (A7, A8)' },
           { wzor: 'zasieg', kolor: NODE, tekst: 'zasięg węzła (orientacyjnie)' },
           { wzor: 'krata', kolor: '#8a8a8a', tekst: 'bez mikrofonów (łazienka)' },
-          { wzor: 'kreski', kolor: '#9aa5b1', tekst: 'tylko polecenia (pokój Romka)' },
           { wzor: 'linia', kolor: '#555555', dash: '3 3', tekst: 'odległość od środka stołu' }
         ] },
       { id: 'prywatnosc', nazwa: 'Prywatność i strefy', kolor: '#8e44ad',
-        opis: 'Łazienka bez mikrofonów, pokój Romka tylko z poleceniami, cisza podczas wideorozmowy przy biurku i uwagi o prywatności.',
+        opis: 'Łazienka bez mikrofonów, cisza podczas wideorozmowy przy biurku i uwagi o prywatności.',
         legenda: [
           { wzor: 'krata', kolor: '#8a8a8a', tekst: 'bez mikrofonów (łazienka)' },
-          { wzor: 'kreski', kolor: '#9aa5b1', tekst: 'tylko polecenia, bez ciągłej transkrypcji (pokój Romka)' },
           { wzor: 'kreski', kolor: '#8e44ad', tekst: 'cisza podczas wideorozmowy przy biurku' },
           { wzor: 'tekst', kolor: PRYW, tekst: 'uwagi o prywatności' }
         ] }
@@ -344,8 +342,8 @@
         linki: [L('DESIGN.md — pkt 1.4', DESIGN)] },
       { typ: 'urzadzenie', id: 'tapo', warstwy: ['bezpieczenstwo', 'prywatnosc'], status: 'istnieje',
         nazwa: 'Kamera TP-Link Tapo', xy: [128, 420], symbol: 'kamera', kierunek: 36, kolor: '#c3ccd4', obrys: '#56636f', rozmiar: 14,
-        etykieta: { tekst: 'Tapo (mikrofon: polecenia)', dx: 55, dy: -26, kolor: '#56636f' },
-        opis: 'Na blacie biurka, w rogu pokoju od strony sypialni. Odizolowana sieciowo (VLAN). Nagrania z dźwiękiem w QVR Pro na QNAP-ie (kopia na Newtonie). Dla Alfreda tylko mikrofon: słowo „Alfred” i polecenia, bez ciągłej transkrypcji (A8); obrazu Alfred nie przetwarza.' },
+        etykieta: { tekst: 'Tapo (klatki i dźwięk)', dx: 55, dy: -26, kolor: '#56636f' },
+        opis: 'Na blacie biurka, w rogu pokoju od strony sypialni. Odizolowana sieciowo (VLAN). Nagrania z dźwiękiem w QVR Pro na QNAP-ie (kopia na Newtonie). Alfred bierze z niej pojedyncze klatki do identyfikacji osób (etap 1) oraz dźwięk do poleceń i transkrypcji (A8).' },
       { typ: 'urzadzenie', id: 'dahua', warstwy: ['bezpieczenstwo'], status: 'istnieje', orientacyjnie: true,
         nazwa: 'Kamera Dahua — korytarz kamienicy', xy: [585, 190], symbol: 'kamera', kierunek: -57, kolor: '#eeeeee', obrys: '#7f1d1d', rozmiar: 15,
         etykieta: { tekst: 'Dahua (korytarz)', dx: -50, dy: -6, kolor: '#7f1d1d' },
@@ -622,10 +620,6 @@
         pomieszczenia: ['lazienka'], wzor: 'krata', kolor: '#8a8a8a',
         etykiety: [{ xy: [868, 291], t: 'bez mikrofonów' }],
         opis: 'Łazienka nie ma mikrofonów Alfreda; czujnik obecności podaje tylko „zajęta / wolna”.' },
-      { typ: 'strefa', id: 'tylko-polecenia', warstwy: ['audio', 'prywatnosc'], nazwa: 'Tylko polecenia',
-        pomieszczenia: ['dziecko'], wzor: 'kreski', kolor: '#9aa5b1',
-        etykiety: [{ xy: [300, 410], t: 'tylko polecenia' }],
-        opis: 'W pokoju Romka mikrofon kamery Tapo służy tylko do poleceń dla Alfreda (np. „Alfred, zgaś światło”), bez ciągłej transkrypcji — do potwierdzenia (DESIGN.md, sekcja 6 pkt 17).' },
       { typ: 'urzadzenie', id: 'A7', warstwy: ['audio'], status: 'planowane',
         nazwa: 'A7 — mikrofon kamery Reolink (salon)', model: 'strumień dźwięku RTSP z kamery', xy: [808, 567],
         symbol: 'kamera', kierunek: 118, kolor: NODE, obrys: '#0b3a8f', rozmiar: 15,
@@ -638,7 +632,7 @@
         symbol: 'kamera', kierunek: 36, kolor: NODE, obrys: '#0b3a8f', rozmiar: 14,
         etykieta: { tekst: 'A8', dx: 26, dy: 4, kolor: NODE, bold: true, ramka: true, size: 9 },
         zasieg: { ksztalt: 'kolo', r_m: 3.5, przyciecie: 'dziecko', kolor: NODE, krycie: 0.10, obrys: true },
-        opis: 'Tylko słowo „Alfred” i polecenia (np. „Alfred, zgaś światło”), bez ciągłej transkrypcji. Kamera nie odtwarza głosu Alfreda — odpowiedź gra najbliższy głośnik albo zegarek.',
+        opis: 'Słowo „Alfred”, polecenia (np. „Alfred, zgaś światło”) i ciągła transkrypcja (od etapu 3). Kamera nie odtwarza głosu Alfreda — odpowiedź gra najbliższy głośnik albo zegarek.',
         linki: [L('Mikrofony i głośniki Alfreda', MIKROFONY), L('DESIGN.md — pkt 3.3.C', DESIGN)] },
       { typ: 'linia', id: 'odl-plyta', warstwy: ['audio'], nazwa: 'Odległość od stołu do płyty',
         od: [771, 560], do: [931, 489.5], tekst: '≈ 3,0 m', t: 0.5, dx: 0, dy: -10 },
