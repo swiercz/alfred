@@ -12,6 +12,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [plan-mieszkania-analiza.md](plan-mieszkania-analiza.md) | Plan mieszkania pod kątem Alfreda: co widzi kamera, gdzie brakuje mikrofonów, strefy, wnioski. |
 | [czujniki-mmwave.md](czujniki-mmwave.md) | Propozycja rozmieszczenia czujników mmWave (M1–M7, całe mieszkanie), wpływ ścian, konkretne modele (Everything Presence Pro) i koszty. |
 | [przeglad-calosci.md](przeglad-calosci.md) | Przegląd całego DESIGN.md po zmianach z 15.12: sprzeczności między sekcjami, luki sprzętowe, uzupełnienia, otwarte punkty. |
+| [przeglad-usprawnienia.md](przeglad-usprawnienia.md) | Przegląd DESIGN.md v2.21 z czterech stron (spójność, prywatność i bezpieczeństwo, architektura i niezawodność, nowe funkcje): pilne decyzje (biometria na Dahua, mikrofony kamer, blokady w HA, bezpieczeństwo dziecka), wykonalność na obecnym sprzęcie, 18 nowych funkcji, 25 poprawek spójności, pytania. |
 | [mikrofony.md](mikrofony.md) | Propozycja mikrofonów i głośników Alfreda (wersja 2): ciągły nasłuch w salonie, biurze i sypialni, przetwarzanie na Newtonie, sygnał wzorcowy z Denona przy RTV, Echo co najwyżej jako głośnik; sprzęt i koszty. |
 | [gpu.md](gpu.md) | Propozycja wymiany karty graficznej w Newtonie (używany GeForce RTX 3060 12 GB) i porównanie kart. |
 
