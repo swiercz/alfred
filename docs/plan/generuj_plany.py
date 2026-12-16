@@ -577,12 +577,15 @@ rx, ry = P(808, 567)
 w = Wedge((rx, ry), 9.0, 28, 208, facecolor="#ff5a5f", alpha=0.10, edgecolor="none", zorder=2.8)
 ax.add_patch(w)
 w.set_clip_path(rooms["salon"])
-# Czujki PIR alarmu: (pozycja, kierunek, pomieszczenie, zasieg w m, przesuniecie etykiety w m)
+# Czujki PIR alarmu: pokrycie ok. 110-120 stopni (rysujemy 115), zasieg orientacyjny.
+# (pozycja, kierunek, pomieszczenie, zasieg w m, przesuniecie etykiety w m)
+PIR_KAT = 115
 PIRY = [((796, 552), 125, "salon", 9.0, (-0.6, 0.3)), ((370, 424), 140, "dziecko", 6.0, (0.55, 0.25)),
         ((381, 458), 253, "biuro", 6.0, (-0.55, -0.32))]
 for (xy, face, room, rng, off) in PIRY:
     x, y = P(*xy)
-    pw = Wedge((x, y), rng, face - 45, face + 45, facecolor="#f4a261", alpha=0.12, edgecolor="none", zorder=2.9)
+    pw = Wedge((x, y), rng, face - PIR_KAT / 2, face + PIR_KAT / 2, facecolor="#f4a261", alpha=0.12, edgecolor="none",
+               zorder=2.9)
     ax.add_patch(pw)
     pw.set_clip_path(rooms[room])
     pir(ax, xy, face)
@@ -629,7 +632,7 @@ legenda(ax, [
     (Ikona("kamera", "#d62828", "#5c0a0a"), "kamera Reolink 180° (pod sufitem)"),
     (Patch(facecolor="#ff5a5f", alpha=0.25), "pole widzenia Reolinka (orientacyjnie)"),
     (Ikona("pir", "#f08c2e", "#7a3d00"), "czujka ruchu PIR alarmu (pod sufitem)"),
-    (Patch(facecolor="#f4a261", alpha=0.3), "zasięg PIR (orientacyjnie; szkło blokuje podczerwień)"),
+    (Patch(facecolor="#f4a261", alpha=0.3), "zasięg PIR: ok. 110–120° (orientacyjnie; szkło blokuje podczerwień)"),
     (Ikona("kamera", "#c3ccd4", "#56636f"), "kamera Tapo (wyłączona z Alfreda)"),
     (Line2D([], [], marker="s", color="none", markerfacecolor="#7b2cbf", markeredgecolor="white", markersize=7),
      "kontaktron (wejście, łazienka, balkon)"),

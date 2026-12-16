@@ -101,7 +101,7 @@ Czego wymaga Alfred:
 ## 5. Kontaktrony, czujki PIR i pozostałe czujniki
 
 - **Kontaktrony** są na drzwiach wejściowych, łazienkowych i balkonowych. Więcej nie trzeba: drzwi wewnętrzne są zwykle lekko uchylone, więc kontaktron i tak nie zarejestrowałby przejścia. Przejścia między pomieszczeniami wykrywają strefy przy drzwiach w czujnikach mmWave.
-- **Czujki ruchu PIR systemu alarmowego** (pod sufitem w każdym pokoju: w salonie obok Reolinka, w pozostałych pokojach przy drzwiach) można odczytywać przez PLC i wykorzystać jako dodatkowy sygnał ruchu. Szkło nie przepuszcza podczerwieni, a sypialnia nie ma własnej czujki (przewodowej nie będzie), więc przy zamkniętych drzwiach przesuwnych alarm jej nie widzi. Lukę częściowo zapełni M1: gdy alarm jest uzbrojony, a M1 wykryje kogoś w sypialni, Alfred wysyła alert domownikom (to powiadomienie, nie linia alarmu). Alternatywa: bezprzewodowa czujka włączona do alarmu.
+- **Czujki ruchu PIR systemu alarmowego** (pod sufitem w każdym pokoju, pokrycie ok. 110–120°: w salonie obok Reolinka, w pozostałych pokojach przy drzwiach) można odczytywać przez PLC i wykorzystać jako dodatkowy sygnał ruchu. Szkło nie przepuszcza podczerwieni, a sypialnia nie ma własnej czujki (przewodowej nie będzie), więc przy zamkniętych drzwiach przesuwnych alarm jej nie widzi. Lukę częściowo zapełni M1: gdy alarm jest uzbrojony, a M1 wykryje kogoś w sypialni, Alfred wysyła alert domownikom (to powiadomienie, nie linia alarmu). Alternatywa: bezprzewodowa czujka włączona do alarmu.
 - **Czujniki temperatury i wilgotności Aqara** są w każdym pomieszczeniu, także osobno w biurze i w sypialni.
 - **Drzwi do pokoju Romka** są zamknięte, gdy Romek śpi. Kontaktron na tych drzwiach byłby prostym sygnałem „Romek śpi” (opcjonalnie).
 
