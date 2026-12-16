@@ -49,17 +49,17 @@ Kamera wisi pod sufitem (280 cm) na narożniku ściany przy stole jadalnym i pat
 
 | Element | Jak to odczytałem |
 | :--- | :--- |
-| Drzwi wejściowe | w górnej ścianie, między szafą 135×66 a łazienką |
+| Drzwi wejściowe | w górnej ścianie, między szafą 135×66 a łazienką; otwierane na zewnątrz (potwierdzone) |
 | Pokój dziecka | wejście z korytarza, obok schowka |
 | Biuro | wejście przez drzwi w skośnej ścianie od korytarza; brak okna |
 | Sypialnia | wejście tylko przez biuro (drzwi przesuwne w szklanej ściance); okno w ścianie zewnętrznej |
-| Łazienka | wejście z przedpokoju; na planie bez okna |
+| Łazienka | wejście z przedpokoju; na planie bez okna; prysznic walk-in w prawej części (potwierdzone) |
 | Salon 46,5 m² | obejmuje aneks i przedpokój. W DESIGN.md było 52 m², zmieniłem na 46,5 m². Czy 52 m² nie obejmowało też schowka i balkonu? 46,5 + 3,1 + 2,9 ≈ 52,5 |
 | Sypialnia + Biuro | 20 m² (potwierdzone) |
 
 ## 4. Pytania
 
-1. Kamera Dahua i tablet: odpowiedziane (Dahua wisi poza mieszkaniem, na korytarzu kamienicy). Zostaje pytanie, gdzie wisi wyświetlacz E1001.
+1. Kamera Dahua i tablet: odpowiedziane (Dahua wisi poza mieszkaniem, na korytarzu kamienicy). E1001: odpowiedziane — półka ścienna po prawej stronie drzwi wejściowych (patrząc od mieszkania).
 2. Płyta i zlew: odpowiedziane, kamera widzi oba.
 3. Wysokość Reolinka: 280 cm.
 4. Klimatyzator AUX: odpowiedziane. Wisi pod sufitem na środku ściany pod kamerą, nad narożnikiem stołu.

@@ -27,7 +27,7 @@
 | **M1 Sypialnia** | ściana zewnętrzna nad wezgłowiem łóżka | ok. 1,6–1,8 m; skierowany w stronę ściany z pokojem dziecka, lekko w dół | łóżko (każdą stronę osobno) i resztę sypialni | przez szkło widzi biuro, a na końcu zasięgu skraj pokoju dziecka; te obszary trzeba wykluczyć strefami |
 | **M2 Biuro** | narożnik przy regale 70×50 | ok. 2,0 m; po przekątnej, w stronę drzwi do biura | oba stanowiska przy biurku (każde osobno), drzwi do biura, drzwi przesuwne | przez szkło widzi sypialnię, a przez ścianę z dziurawki część pokoju dziecka; trzeba je wykluczyć |
 | **M3 Pokój dziecka** | narożnik przy drzwiach, na ścianie z dziurawki | co najmniej 1,8 m (poza zasięgiem dziecka); po przekątnej, w stronę łóżka i okna | łóżko, biureczko, podłogę | ściana z dziurawki jest za czujnikiem; skraj wiązki wchodzi do sypialni lub biura oraz do schowka, więc trzeba je wykluczyć; kabel schowany w listwie |
-| **M4 Łazienka** | ściana g-k od strony salonu, od wewnątrz łazienki, w jej dolnej części | ok. 2,0–2,2 m; w stronę ścian zewnętrznych | całą łazienkę | ściana g-k jest za czujnikiem; skraj wiązki obejmuje przedpokój przy drzwiach łazienki, więc trzeba go wykluczyć; montaż z dala od wody; do systemu trafia tylko informacja „zajęta / wolna” |
+| **M4 Łazienka** | ściana g-k od strony salonu, od wewnątrz łazienki, w jej dolnej części, nad umywalką (ok. 2 m od prysznica walk-in) | ok. 2,0–2,2 m; w stronę ścian zewnętrznych | całą łazienkę | ściana g-k jest za czujnikiem; skraj wiązki obejmuje przedpokój przy drzwiach łazienki, więc trzeba go wykluczyć; montaż z dala od wody; do systemu trafia tylko informacja „zajęta / wolna” |
 | **M5 Salon (RTV)** | ściana RTV nad telewizorem | ok. 2,0–2,2 m; w stronę narożnika i stołu | narożnik (także osobę leżącą, którą oparcie częściowo zasłania przed kamerą), środek salonu, lewą stronę stołu | za czujnikiem jest gruba ściana biura |
 | **M6 Aneks i jadalnia** | narożnik nad początkiem zabudowy kuchennej, obok lodówki, na ścianie zewnętrznej; uchwyt ustawiony ukośnie | ok. 2,3–2,4 m (nad szafkami); w stronę stołu i drzwi balkonowych, w dół | zlew, płytę, stół z obu stron, drzwi balkonowe, przedpokój przy łazience, a na skraju wejście | za czujnikiem jest ściana zewnętrzna; skraj wiązki sięga dolnej części łazienki (częściowo zasłania ją lodówka), więc trzeba ją wykluczyć; przez szybę drzwi balkonowych może wykrywać osoby na balkonie, do sprawdzenia |
 | **M7 Korytarz** | przy końcu szafy przy wejściu, w rogu przy schowku | ok. 2,0 m; w stronę drzwi do pokoju dziecka, biura i schowka | przejścia do pokoi prywatnych | wiązka wchodzi do schowka (wentylatory), pokoju dziecka i biura, więc trzeba je wykluczyć; przydaje się głównie wtedy, gdy kamery są wyłączone |
@@ -49,7 +49,7 @@
 
 Czego wymaga Alfred:
 - **Praca lokalna, bez chmury (STRICT_LOCAL).** Pozycje osób to surowe dane (klasa S4) i nie mogą wychodzić poza sieć domową.
-- **Wykrywanie osoby nieruchomej**: śpiącej, pracującej przy biurku, leżącej w wannie. Samo wykrywanie ruchu nie wystarczy.
+- **Wykrywanie osoby nieruchomej**: śpiącej, pracującej przy biurku, stojącej pod prysznicem. Samo wykrywanie ruchu nie wystarczy.
 - **Strefy definiowane w samym czujniku**, żeby odciąć to, co widać przez szkło i ściany.
 - **Współrzędne (x, y)** tam, gdzie dane łączymy z obrazem z kamery, czyli w salonie. W pokojach bez kamer wystarczą strefy.
 
@@ -64,7 +64,7 @@ Czego wymaga Alfred:
 
 **Przed zakupem wszystkich czujników:** proponuję test na 2–3 sztukach, M1 + M2 (szkło) i M4 (g-k). Warto sprawdzić dwie rzeczy:
 - czy strefy skutecznie odcinają sąsiednie pomieszczenie;
-- czy czujnik nie „gubi” osoby śpiącej albo leżącej w wannie.
+- czy czujnik nie „gubi” osoby śpiącej albo stojącej pod prysznicem.
 
 ## 4a. Propozycja konkretnych modeli (15.12)
 
@@ -113,7 +113,7 @@ Czego wymaga Alfred:
   - z łazienki zapisujemy tylko stan „zajęta / wolna”, bez historii pozycji, bo czas i częstotliwość korzystania z łazienki mówią coś o zdrowiu.
 - **Sieć:** czujniki w osobnej sieci VLAN dla urządzeń IoT, bez dostępu do internetu. W ESPHome włączone szyfrowanie komunikacji (klucz API).
 - **Pokój dziecka:** czujnik i kabel poza zasięgiem dziecka (co najmniej 1,8 m, kabel w listwie albo w ścianie). Luźny kabel przy łóżku dziecka grozi zaplątaniem. Radar mmWave ma bardzo małą moc, ale nie jest medycznym monitorem oddechu.
-- **Łazienka:** czujnik poza strefami 0–2 wokół wanny lub prysznica (strefy mokre według norm instalacji w łazienkach). Zasilacz 5 V poza łazienką albo w miejscu, gdzie jest dozwolony.
+- **Łazienka:** czujnik poza strefami 0–2 wokół prysznica (strefy mokre według norm instalacji w łazienkach). Prysznic walk-in jest w prawej części łazienki, za szklaną ścianką, a M4 nad umywalką — ok. 2 m od niego. Zasilacz 5 V poza łazienką albo w miejscu, gdzie jest dozwolony.
 - **Ruchome przedmioty, które trzeba wykluczyć strefami**, bo radar wziąłby je za ludzi: żaluzje klimatyzatora (wisi pod kamerą nad narożnikiem stołu, w zasięgu M5 i M6), okap, zasłony poruszane nawiewem, robot sprzątający, opuszczany ekran projekcyjny.
 - **Zasilanie:** czujnik zasilany przez USB potrzebuje gniazdka albo przewodu w miejscu montażu, ok. 2 m nad podłogą. Jeśli w danym miejscu jest kabel sieciowy, wersja PoE zapewnia przez niego zasilanie i połączenie (bez Wi-Fi).
 
@@ -129,6 +129,6 @@ Czego wymaga Alfred:
 
 1. Klimatyzator AUX: odpowiedziane. Wisi pod kamerą nad narożnikiem stołu; jego okolicę wykluczamy strefami w M5 i M6 (zaznaczone na schemacie).
 2. Robot sprzątający: odpowiedziane. Jest robot Xiaomi (uruchamiany rzadko) i kot. Oba obsługuje DESIGN.md (pkt 1.6 i 3.2, krok 1); do ustalenia zostało położenie stacji robota i miejsc kota.
-3. Gdzie w łazience jest wanna lub prysznic? Od tego zależy dokładne miejsce M4 względem stref mokrych.
+3. Wanna czy prysznic w łazience: odpowiedziane. Prysznic walk-in w prawej części łazienki (za szklaną ścianką). M4 nad umywalką jest ok. 2 m od niego, czyli poza strefami mokrymi.
 4. Czy w proponowanych miejscach są gniazdka albo kabel sieciowy? Od tego zależy, czy Everything Presence Pro będzie zasilany przez PoE, czy z USB-C. Czy switch w schowku ma PoE?
 5. Czy wpisać tę propozycję do DESIGN.md? Strefy `lazienka`, `schowek`, `balkon` i `korytarz` są już w pkt 1.1. Lista czujników trafi do pkt 2.2 po zatwierdzeniu (DESIGN.md, sekcja 6).

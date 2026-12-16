@@ -1,13 +1,17 @@
-"""Generuje plany mieszkania do docs/img: umeblowanie, urzadzenia i czujniki, propozycja mmWave.
+"""Generuje plany mieszkania do docs/img: umeblowanie, urzadzenia i czujniki, wymiary, oswietlenie,
+ogrzewanie, propozycje mmWave i audio. Zapisuje tez docs/plan/interaktywny/warstwy.js.
 
 Uzycie (z katalogu glownego repozytorium):  python docs/plan/generuj_plany.py   (wymaga matplotlib)
 
 Geometria odczytana z rzutu PDF (piksele strony ~1300x920), skala ~1,72 cm/px
 (kalibracja: sypialnia+biuro = 20 m2, wymiar 270 cm, salon wychodzi ~45 m2 wobec 46,5 m2).
 
-Te same wspolrzedne ma interaktywny plan z warstwami (docs/plan/interaktywny/dane.js) -
+Wymiary, punkty swietlne, petle podlogowki i rozklad lazienki sa w docs/plan/warstwy.json - jedno zrodlo
+dla obrazow PNG i planu interaktywnego (skrypt przepisuje je do interaktywny/warstwy.js).
+Urzadzenia maja te same wspolrzedne w interaktywnym planie (docs/plan/interaktywny/dane.js) -
 przy zmianie polozenia urzadzen popraw oba pliki.
 """
+import json
 import math
 
 from pathlib import Path
@@ -20,11 +24,31 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
+from matplotlib.legend_handler import HandlerBase
 from matplotlib.lines import Line2D
-from matplotlib.patches import Arc, FancyBboxPatch, Patch, Polygon, Rectangle, Wedge
+from matplotlib.patches import Arc, Circle, Ellipse, FancyBboxPatch, Patch, Polygon, Rectangle, Wedge
 from matplotlib.transforms import Affine2D
 
 matplotlib.rcParams["hatch.linewidth"] = 0.6
+
+# Wymiary, punkty świetlne, pętle podłogówki i rozkład łazienki (wspólne z planem interaktywnym)
+DANE = json.loads((Path(__file__).resolve().parent / "warstwy.json").read_text(encoding="utf-8"))
+
+
+def zwarty_json(d):
+    """JSON z jednym elementem list i słowników najwyższego poziomu w linii (czytelne różnice w gicie)."""
+    linie = []
+    for i, (k, v) in enumerate(d.items()):
+        kon = "," if i < len(d) - 1 else ""
+        if isinstance(v, list):
+            el = ["  " + json.dumps(e, ensure_ascii=False) for e in v]
+            linie.append(f" {json.dumps(k)}: [\n" + ",\n".join(el) + f"\n ]{kon}")
+        elif isinstance(v, dict):
+            el = [f"  {json.dumps(kk, ensure_ascii=False)}: {json.dumps(vv, ensure_ascii=False)}" for kk, vv in v.items()]
+            linie.append(f" {json.dumps(k)}: {{\n" + ",\n".join(el) + f"\n }}{kon}")
+        else:
+            linie.append(f" {json.dumps(k)}: {json.dumps(v, ensure_ascii=False)}{kon}")
+    return "{\n" + "\n".join(linie) + "\n}"
 
 S = 0.0172
 X0, Y0 = 112, 643
@@ -68,8 +92,8 @@ LABELS = {
     "dziecko": ("Pokój Romka", "14,4 m²", (250, 372)),
     "sypialnia": ("Sypialnia", None, (190, 508)),
     "biuro": ("Biuro", "sypialnia + biuro: 20 m²", (352, 530)),
-    "lazienka": ("Łazienka", "6,9 m²", (812, 262)),
-    "schowek": ("Schowek", "3,1 m²", (445, 292)),
+    "lazienka": ("Łazienka", "6,9 m²", (790, 262)),
+    "schowek": ("Schowek", "3,1 m²", (437, 262)),
     "salon": ("Salon z aneksem", "46,5 m²", (690, 425)),
     "balkon": ("Balkon", "2,9 m²", (918, 640)),
 }
@@ -101,12 +125,13 @@ def label(ax, xy, text, size=7, color="#5a5a5a", rot=0, z=6, weight="normal", st
             fontweight=weight, fontstyle=style, path_effects=HALO)
 
 
-def wardrobe(ax, x1, y1, x2, y2, alpha, text="szafa"):
+def wardrobe(ax, x1, y1, x2, y2, alpha, text="szafa", opis=True):
     rect(ax, x1, y1, x2, y2, facecolor=WARD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=alpha)
     line(ax, (x1, y1), (x2, y2), color=WARD_LINE, lw=0.7, alpha=alpha)
     line(ax, (x1, y2), (x2, y1), color=WARD_LINE, lw=0.7, alpha=alpha)
     tall = (y2 - y1) > 1.5 * (x2 - x1)
-    label(ax, ((x1 + x2) / 2, (y1 + y2) / 2), text, size=6.5, rot=90 if tall else 0)
+    if opis:
+        label(ax, ((x1 + x2) / 2, (y1 + y2) / 2), text, size=6.5, rot=90 if tall else 0)
 
 
 def chair(ax, cx, cy, alpha, s=8):
@@ -159,8 +184,153 @@ def ac_unit(ax, text="klimatyzator", color="#5b7c99"):
         label(ax, (783, 634), text, size=6, color=color, style="italic")
 
 
-def draw_base(ax, alpha=1.0):
-    """Sciany, podlogi, okna, drzwi, meble. alpha < 1 wycisza meble pod warstwy z urzadzeniami."""
+# --- Ikony (kamera, czujka PIR, punkty swietlne) i wymiary ---------------------------------------------------
+KAMERA_KORPUS = [(-0.5, -0.32), (0.18, -0.32), (0.18, 0.32), (-0.5, 0.32)]
+KAMERA_OBIEKTYW = [(0.18, -0.18), (0.55, -0.34), (0.55, 0.34), (0.18, 0.18)]
+PIR_PODSTAWA = [(-0.45, -0.5), (-0.2, -0.5), (-0.2, 0.5), (-0.45, 0.5)]
+
+
+def _obrot(lokalne, kier, s, cx, cy):
+    """Punkty ikony (jednostka = rozmiar s, ikona skierowana w +x) obrocone o kier stopni (y w gore)."""
+    c, si = math.cos(math.radians(kier)), math.sin(math.radians(kier))
+    return [(cx + s * (x * c - y * si), cy + s * (x * si + y * c)) for (x, y) in lokalne]
+
+
+def art_kamera(cx, cy, kier, s, fc, ec, **kw):
+    """Kamera: korpus i obiektyw skierowany w strone kier."""
+    return [Polygon(_obrot(KAMERA_KORPUS, kier, s, cx, cy), closed=True, facecolor=fc, edgecolor=ec, linewidth=0.8,
+                    joinstyle="round", **kw),
+            Polygon(_obrot(KAMERA_OBIEKTYW, kier, s, cx, cy), closed=True, facecolor=ec, edgecolor=ec, linewidth=0.8,
+                    joinstyle="round", **kw)]
+
+
+def art_pir(cx, cy, kier, s, fc, ec, **kw):
+    """Czujka PIR: podstawa przy scianie i kopulka z soczewka skierowana w strone kier."""
+    bx, by = _obrot([(-0.2, 0.0)], kier, s, cx, cy)[0]
+    return [Polygon(_obrot(PIR_PODSTAWA, kier, s, cx, cy), closed=True, facecolor=ec, edgecolor=ec, linewidth=0.6,
+                    **kw),
+            Wedge((bx, by), 0.5 * s, kier - 90, kier + 90, facecolor=fc, edgecolor=ec, linewidth=0.8, **kw),
+            Wedge((bx, by), 0.27 * s, kier - 90, kier + 90, facecolor="none", edgecolor=ec, linewidth=0.5, **kw)]
+
+
+def art_oczko(cx, cy, r, **kw):
+    """Oczko wpuszczane w sufit podwieszany."""
+    return [Circle((cx, cy), r, facecolor="#ffe14d", edgecolor="#8a6d00", linewidth=0.7, **kw),
+            Circle((cx, cy), r * 0.38, facecolor="#fffbe0", edgecolor="none", **kw)]
+
+
+def art_lampa(cx, cy, r, **kw):
+    """Lampa wiszaca: symbol punktu swietlnego (kolko z krzyzykiem)."""
+    d = r * 0.62
+    return [Circle((cx, cy), r, facecolor="white", edgecolor="#d62828", linewidth=1.1, **kw),
+            Line2D([cx - d, cx + d], [cy - d, cy + d], color="#d62828", lw=1.0, **kw),
+            Line2D([cx - d, cx + d], [cy + d, cy - d], color="#d62828", lw=1.0, **kw)]
+
+
+def art_kinkiet(cx, cy, r, **kw):
+    """Kinkiet: polkole przy scianie (sciana ponizej punktu)."""
+    return [Wedge((cx, cy), r, 0, 180, facecolor="#ffd60a", edgecolor="#9a7d00", linewidth=0.8, **kw)]
+
+
+def dodaj(ax, artysci):
+    for a in artysci:
+        if isinstance(a, Line2D):
+            ax.add_line(a)
+        else:
+            ax.add_patch(a)
+
+
+def kamera(ax, xy, kier, s=0.30, fc="#d62828", ec="#5c0a0a", z=12):
+    """Kamera skierowana w strone kier (stopnie, 0 = w prawo, przeciwnie do ruchu wskazowek zegara)."""
+    dodaj(ax, art_kamera(*P(*xy), kier, s, fc, ec, zorder=z))
+
+
+def pir(ax, xy, kier, s=0.24, fc="#f08c2e", ec="#7a3d00", z=12):
+    dodaj(ax, art_pir(*P(*xy), kier, s, fc, ec, zorder=z))
+
+
+def oczko(ax, xy, z=11):
+    dodaj(ax, art_oczko(*P(*xy), 3.4 * S, zorder=z))
+
+
+def lampa(ax, xy, z=11):
+    dodaj(ax, art_lampa(*P(*xy), 5.5 * S, zorder=z))
+
+
+def kinkiet(ax, xy, z=11):
+    dodaj(ax, art_kinkiet(*P(*xy), 6 * S, zorder=z))
+
+
+class Ikona:
+    """Uchwyt legendy rysujacy ikone (kamera, pir, oczko, lampa, kinkiet)."""
+
+    def __init__(self, rodzaj, fc=None, ec=None):
+        self.rodzaj, self.fc, self.ec = rodzaj, fc, ec
+
+
+class IkonaHandler(HandlerBase):
+    def create_artists(self, legend, orig, xdescent, ydescent, width, height, fontsize, trans):
+        cx, cy = width / 2 - xdescent, height / 2 - ydescent
+        if orig.rodzaj == "kamera":
+            return art_kamera(cx, cy, 0, height * 1.75, orig.fc, orig.ec, transform=trans)
+        if orig.rodzaj == "pir":
+            return art_pir(cx + height * 0.2, cy, 0, height * 1.6, orig.fc, orig.ec, transform=trans)
+        if orig.rodzaj == "oczko":
+            return art_oczko(cx, cy, height * 0.62, transform=trans)
+        if orig.rodzaj == "lampa":
+            return art_lampa(cx, cy, height * 0.85, transform=trans)
+        if orig.rodzaj == "kinkiet":
+            return art_kinkiet(cx, cy - height * 0.35, height * 0.9, transform=trans)
+        return []
+
+
+def legenda(ax, pozycje, ncol=3, fontsize=7.8):
+    """pozycje: lista (uchwyt, etykieta); uchwyt Ikona rysuje ikone zamiast znacznika."""
+    return ax.legend([p[0] for p in pozycje], [p[1] for p in pozycje], handler_map={Ikona: IkonaHandler()},
+                     loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=ncol, fontsize=fontsize, frameon=False)
+
+
+KOLOR_WYMIARU = {"sciana": "#1f4fd8", "otwor": "#1c8a3a", "uzytkownik": "#b00020"}
+
+
+def wymiar(ax, d, size=6.0, z=9):
+    """Wymiar z planu PDF: linia wymiarowa ze strzalkami, linie pomocnicze od krawedzi sciany, wartosc w cm."""
+    kolor = KOLOR_WYMIARU[d["rodzaj"]]
+    for e, p in ((d["e1"], d["p1"]), (d["e2"], d["p2"])):
+        (ex, ey), (px, py) = P(*e), P(*p)
+        dl = math.hypot(px - ex, py - ey)
+        if dl > 1e-9:
+            ux, uy = (px - ex) / dl, (py - ey) / dl
+            ax.plot([ex, px + ux * 1.5 * S], [ey, py + uy * 1.5 * S], color=kolor, lw=0.4, alpha=0.75, zorder=z)
+    (x1, y1), (x2, y2) = P(*d["p1"]), P(*d["p2"])
+    ax.annotate("", xy=(x2, y2), xytext=(x1, y1), zorder=z,
+                arrowprops=dict(arrowstyle="<|-|>,head_length=0.5,head_width=0.18", color=kolor, lw=0.55,
+                                shrinkA=0, shrinkB=0, mutation_scale=6))
+    tx, ty = P(*d["t"])
+    ax.text(tx, ty, d["tekst"], ha="center", va="center", fontsize=size, color=kolor, rotation=-d["rot"],
+            rotation_mode="anchor", zorder=z + 0.5,
+            bbox=dict(boxstyle="round,pad=0.12,rounding_size=0.25", facecolor="white", edgecolor="none", alpha=0.9))
+
+
+# Czujniki temperatury i wilgotnosci Aqara (lazienka i schowek - polozenie orientacyjne)
+TEMP = [(560, 585), (345, 341), (180, 445), (342, 611), (850, 228), (508, 336)]
+
+
+def czujnik_temp(ax, xy, z=12):
+    x, y = P(*xy)
+    ax.plot(x, y, marker="o", markersize=9, markerfacecolor="white", markeredgecolor="#c0392b", markeredgewidth=1.2,
+            linestyle="none", zorder=z)
+    ax.text(x, y, "T", ha="center", va="center", fontsize=5.5, color="#c0392b", fontweight="bold", zorder=z + 1)
+
+
+def _nic(*args, **kwargs):
+    return None
+
+
+def draw_base(ax, alpha=1.0, opisy=True):
+    """Sciany, podlogi, okna, drzwi, meble. alpha < 1 wycisza meble pod warstwy z urzadzeniami;
+    opisy=False pomija podpisy mebli i stref (zostaja nazwy pomieszczen)."""
+    lab = label if opisy else _nic
     ax.add_patch(Polygon(pts(OUTER), closed=True, facecolor=WALL, edgecolor=WALL, linewidth=1.0, zorder=1))
     room_patch = {}
     for key, poly in ROOMS.items():
@@ -204,11 +374,12 @@ def draw_base(ax, alpha=1.0):
     rect(ax, 432, 351, 485, 359, facecolor=FLOOR, edgecolor="none", z=2.5)
     ax.add_patch(Polygon(pts([(416.4, 443.6), (459.2, 487.1), (439.4, 507.8), (395.3, 465.8)]), closed=True,
                          facecolor=FLOOR, edgecolor="none", zorder=2.5))
-    door(ax, (650, 266), (590, 266), 90, ccw=True)          # wejsciowe
-    door(ax, (395, 418), (395, 362), 30, ccw=True)          # pokoj Romka
-    door(ax, (706, 343), (706, 287), 30, ccw=False)         # lazienka
-    door(ax, (485, 355), (432, 355), 30, ccw=True)          # schowek
-    door(ax, (439.4, 507.8), (395.3, 465.8), 30, ccw=True)  # biuro
+    # Drzwi wewnętrzne: prawe, otwierane na stronę salonu; wejściowe: na zewnątrz (na korytarz kamienicy)
+    door(ax, (650, 232), (590, 232), 90, ccw=False)         # wejsciowe
+    door(ax, (398, 362), (398, 418), 90, ccw=True)          # pokoj Romka
+    door(ax, (700, 343), (700, 287), 90, ccw=True)          # lazienka
+    door(ax, (485, 358), (432, 358), 90, ccw=True)          # schowek
+    door(ax, (416.4, 443.6), (459.2, 487.1), 90, ccw=True)  # biuro
 
     # Szklana scianka z drzwiami przesuwnymi
     line(ax, (270, 437), (270, 470), color=GLASS, lw=2.6, z=4)
@@ -221,10 +392,10 @@ def draw_base(ax, alpha=1.0):
     rect(ax, 200, 247, 290, 290, facecolor="white", edgecolor="#8a8a8a", linewidth=0.9, alpha=a)
     rect(ax, 226, 250, 287, 287, facecolor="#dfe9f3", edgecolor="#a9bccd", linewidth=0.6, alpha=a)
     rrect(ax, 204, 252, 222, 285, rad=0.04, facecolor="white", edgecolor="#9a9a9a", linewidth=0.6, alpha=a)
-    label(ax, (256, 268), "łóżko", size=6.5)
-    wardrobe(ax, 318, 247, 362, 338, a)
+    lab(ax, (256, 268), "łóżko", size=6.5)
+    wardrobe(ax, 318, 247, 362, 338, a, opis=opisy)
     rect(ax, 112, 247, 148, 428, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
-    label(ax, (130, 300), "biureczko", size=6.5, rot=90)
+    lab(ax, (130, 300), "biureczko", size=6.5, rot=90)
     chair(ax, 162, 340, a)
 
     # Sypialnia (lozko z zaglowkiem z wbudowanymi poleczkami)
@@ -235,33 +406,55 @@ def draw_base(ax, alpha=1.0):
     rect(ax, 130, 633, 235, 643, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.8, alpha=a)
     for xx in (165, 200):
         line(ax, (xx, 633), (xx, 643), color=WOOD_EDGE, lw=0.5, alpha=a)
-    label(ax, (182, 570), "łóżko 180×200", size=6.5)
+    lab(ax, (182, 570), "łóżko 180×200", size=6.5)
     rect(ax, 155, 437, 204, 466, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
-    label(ax, (180, 458), "komoda", size=6)
+    lab(ax, (180, 458), "komoda", size=6)
 
     # Biuro
-    wardrobe(ax, 278, 437, 365, 472, a)
+    wardrobe(ax, 278, 437, 365, 472, a, opis=opisy)
     rect(ax, 272, 602, 412, 643, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
-    label(ax, (342, 631), "biurko (2 stanowiska)", size=6.3)
+    lab(ax, (342, 631), "biurko (2 stanowiska)", size=6.3)
     chair(ax, 302, 589, a, s=9)
     chair(ax, 374, 589, a, s=9)
     rect(ax, 421, 520, 447, 604, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
     for yy in range(534, 604, 14):
         line(ax, (421, yy), (447, yy), color=WOOD_EDGE, lw=0.5, alpha=a)
-    label(ax, (434, 562), "regał", size=6, rot=90)
+    lab(ax, (434, 562), "regał", size=6, rot=90)
     rect(ax, 412, 606, 447, 643, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
 
-    # Wymiar 270 cm
-    (dx1, dy), (dx2, _) = P(112, 488), P(270, 488)
-    ax.annotate("", xy=(dx1, dy), xytext=(dx2, dy), zorder=6,
-                arrowprops=dict(arrowstyle="<->", color="#6b6b6b", lw=0.8, shrinkA=0, shrinkB=0))
-    ax.text((dx1 + dx2) / 2, dy + 0.06, "270 cm", ha="center", va="bottom", fontsize=6.5, color="#6b6b6b",
-            zorder=6, path_effects=HALO)
+    # Lazienka (rozklad ze szkicu Przemka): stelaz WC z miska, dwie szafki, umywalka, prysznic walk-in, grzejnik
+    L = DANE["lazienka"]
+    sanit = dict(facecolor="white", edgecolor="#8a8a8a", linewidth=0.8, alpha=a)
+    st = L["stelaz"]
+    rect(ax, *st, **sanit)
+    lab(ax, ((st[0] + st[2]) / 2, (st[1] + st[3]) / 2), "stelaż WC", size=4.6)
+    for sz in L["szafki"]:
+        rect(ax, *sz, **sanit)
+        lab(ax, ((sz[0] + sz[2]) / 2, (sz[1] + sz[3]) / 2), "szafka", size=5)
+    wc = L["wc"]
+    ax.add_patch(Ellipse(P(wc["cx"], wc["cy"]), 2 * wc["rx"] * S, 2 * wc["ry"] * S, zorder=3, **sanit))
+    lab(ax, (wc["cx"], wc["cy"]), "WC", size=5)
+    u = L["umywalka"]
+    rect(ax, *u, **sanit)
+    ax.add_patch(Ellipse(P((u[0] + u[2]) / 2, (u[1] + u[3]) / 2 + 1), (u[2] - u[0] - 10) * S, (u[3] - u[1] - 7) * S,
+                         facecolor="#dfe9f3", edgecolor="#a9bccd", linewidth=0.6, zorder=3.1, alpha=a))
+    lab(ax, ((u[0] + u[2]) / 2, u[1] - 6), "umywalka", size=5)
+    line(ax, *L["prysznic"]["szklo"], color=GLASS, lw=2.2, z=4)
+    lab(ax, L["prysznic"]["etykieta"], "prysznic\nwalk-in", size=5.5)
+    g = L["grzejnik"]
+    rect(ax, *g, facecolor="#f7c6dc", edgecolor="#d63384", linewidth=0.9, z=3.2)
+    lab(ax, ((g[0] + g[2]) / 2, g[1] - 6), "grzejnik", size=5, color="#a4245f")
+
+    # Schowek: pralka w lewym rogu tuz za drzwiami
+    rect(ax, 399, 317, 431, 351, **sanit)
+    ax.add_patch(Circle(P(415, 334), 10 * S, facecolor="#dfe9f3", edgecolor="#8a8a8a", linewidth=0.6, zorder=3.1,
+                        alpha=a))
+    lab(ax, (415, 311), "pralka", size=5.5)
 
     # Salon: RTV, naroznik, stol, przedpokoj
     rect(ax, 480, 505, 500, 640, facecolor="#a47e56", edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
     rect(ax, 488, 545, 494, 610, facecolor="#1f1f1f", edgecolor="none", alpha=a)
-    label(ax, (507, 578), "TV", size=6, rot=90)
+    lab(ax, (507, 578), "TV", size=6, rot=90)
     sofa = [(545, 497), (662, 497), (662, 622), (600, 622), (600, 540), (545, 540)]
     ax.add_patch(Polygon(pts(sofa), closed=True, facecolor="#c7d0d6", edgecolor="#76848d", linewidth=0.9, zorder=3,
                          alpha=a))
@@ -271,26 +464,26 @@ def draw_base(ax, alpha=1.0):
     rect(ax, 600, 614, 652, 622, facecolor="#98a7b1", edgecolor="none", z=3.1, alpha=a)
     for (p1, p2) in [((590, 507), (590, 540)), ((622, 507), (622, 540)), ((600, 576), (652, 576))]:
         line(ax, p1, p2, color="#76848d", lw=0.6, alpha=a)
-    label(ax, (600, 524), "narożnik", size=6.5)
+    lab(ax, (600, 524), "narożnik", size=6.5)
     table_xy = P(560, 585)
     ax.add_patch(matplotlib.patches.Circle(table_xy, 13 * S, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9,
                                            zorder=3, alpha=a))
-    label(ax, (560, 606), "stolik", size=5.5)
+    lab(ax, (560, 606), "stolik", size=5.5)
 
     rect(ax, 735, 498, 807, 622, facecolor=WOOD, edgecolor=WOOD_EDGE, linewidth=0.9, alpha=a)
-    label(ax, (771, 560), "stół", size=6.5)
+    lab(ax, (771, 560), "stół", size=6.5)
     for (cx, cy) in [(722, 518), (722, 556), (722, 594), (771, 487), (818, 518), (818, 548)]:
         chair(ax, cx, cy, a)
 
-    wardrobe(ax, 532, 265, 570, 355, a)
-    ac_unit(ax)
+    wardrobe(ax, 532, 265, 570, 355, a, opis=opisy)
+    ac_unit(ax, text="klimatyzator" if opisy else None)
 
     # Aneks kuchenny
     counter = [(852, 322), (925, 318), (965, 563), (935, 560), (918, 548), (893, 352), (852, 352)]
     ax.add_patch(Polygon(pts(counter), closed=True, facecolor="#d6d6d6", edgecolor="#7f7f7f", linewidth=0.9,
                          zorder=3, alpha=a))
     rect(ax, 818, 318, 852, 352, facecolor="#fbfbfb", edgecolor="#7f7f7f", linewidth=0.9, alpha=a)
-    label(ax, (835, 335), "lodówka", size=5.5)
+    lab(ax, (835, 335), "lodówka", size=5.5)
     ang = 7.3
     sx, sy = P(916.5, 383.5)
     w, h = 27 * S, 23 * S
@@ -308,9 +501,9 @@ def draw_base(ax, alpha=1.0):
         c = matplotlib.patches.Circle((cxk + ox, cyk + oy), r, facecolor="none", edgecolor="#8a8a8a", linewidth=0.7,
                                       zorder=3.7, alpha=a)
         rotated(ax, c, (931, 489.5), ang)
-    label(ax, (888, 386), "zlew", size=6, color="#3f6d8c")
-    label(ax, (896, 490), "płyta", size=6, color="#7a6400")
-    label(ax, (935, 440), "zabudowa kuchenna", size=6, rot=-82)
+    lab(ax, (888, 386), "zlew", size=6, color="#3f6d8c")
+    lab(ax, (896, 490), "płyta", size=6, color="#7a6400")
+    lab(ax, (935, 440), "zabudowa kuchenna", size=6, rot=-82)
 
     # Etykiety pomieszczen i stref
     for key, (name, sub, pos) in LABELS.items():
@@ -320,11 +513,11 @@ def draw_base(ax, alpha=1.0):
         if sub:
             ax.text(x, y - 0.27, sub, ha="center", va="center", fontsize=8, color="#555555", zorder=7,
                     path_effects=HALO)
-    label(ax, (614, 345), "przedpokój", size=7.5, style="italic", color="#6d6d6d")
-    label(ax, (452, 398), "korytarz", size=7.5, style="italic", color="#6d6d6d")
-    label(ax, (862, 452), "aneks\nkuchenny", size=7.5, style="italic", color="#6d6d6d")
-    ex, ey = P(612, 224)
-    ax.text(ex, ey + 0.05, "WEJŚCIE", ha="center", va="bottom", fontsize=8, fontweight="bold", color="#5d4037",
+    lab(ax, (614, 345), "przedpokój", size=7.5, style="italic", color="#6d6d6d")
+    lab(ax, (452, 398), "korytarz", size=7.5, style="italic", color="#6d6d6d")
+    lab(ax, (862, 452), "aneks\nkuchenny", size=7.5, style="italic", color="#6d6d6d")
+    ex, ey = P(621, 213)
+    ax.text(ex, ey, "WEJŚCIE", ha="center", va="center", fontsize=7.5, fontweight="bold", color="#5d4037",
             zorder=7, path_effects=HALO)
     return room_patch
 
@@ -341,7 +534,7 @@ def finish(ax, title, subtitle):
             ha="left")
     ax.text(0.0, 1.012, subtitle, transform=ax.transAxes, fontsize=8.5, color="#666666", va="bottom", ha="left")
     xmin, ymin = P(55, 760)
-    xmax, ymax = P(1045, 178)
+    xmax, ymax = P(1045, 160)
     ax.set_xlim(xmin, xmax)
     ax.set_ylim(ymin, ymax)
 
@@ -353,8 +546,8 @@ def new_fig():
     return fig, ax
 
 
-SUB = ("Schemat odwzorowany z planu PDF (wymiary przybliżone, ok. 1,7 cm/px). Góra rysunku = ściana z drzwiami "
-       "wejściowymi; kierunki otwierania drzwi orientacyjne.")
+SUB = ("Schemat odwzorowany z planu PDF (ok. 1,7 cm/px; wymiary w cm — plan wymiarów). Góra rysunku = ściana z drzwiami "
+       "wejściowymi. Drzwi wewnętrzne prawe, otwierane do salonu; wejściowe — na zewnątrz.")
 
 # 1) Plan z umeblowaniem
 fig, ax = new_fig()
@@ -384,31 +577,32 @@ rx, ry = P(808, 567)
 w = Wedge((rx, ry), 9.0, 28, 208, facecolor="#ff5a5f", alpha=0.10, edgecolor="none", zorder=2.8)
 ax.add_patch(w)
 w.set_clip_path(rooms["salon"])
-for (xy, face, room, rng) in [((796, 552), 125, "salon", 9.0), ((370, 424), 140, "dziecko", 6.0),
-                              ((430, 507), 210, "biuro", 6.0)]:
+# Czujki PIR alarmu: (pozycja, kierunek, pomieszczenie, zasieg w m, przesuniecie etykiety w m)
+PIRY = [((796, 552), 125, "salon", 9.0, (-0.6, 0.3)), ((370, 424), 140, "dziecko", 6.0, (0.55, 0.25)),
+        ((381, 458), 253, "biuro", 6.0, (-0.55, -0.32))]
+for (xy, face, room, rng, off) in PIRY:
     x, y = P(*xy)
     pw = Wedge((x, y), rng, face - 45, face + 45, facecolor="#f4a261", alpha=0.12, edgecolor="none", zorder=2.9)
     ax.add_patch(pw)
     pw.set_clip_path(rooms[room])
-    mark(ax, xy, "h", 9, "#f08c2e")
-mark(ax, (808, 567), "*", 19, "#d62828")
+    pir(ax, xy, face)
+    tag(ax, xy, "PIR", off[0], off[1], color="#b05a12")
+kamera(ax, (808, 567), 118)
 tag(ax, (808, 567), "Reolink 180° (280 cm)", 1.15, 0.5, color="#9d0208")
-tag(ax, (796, 552), "PIR", -0.55, 0.35, color="#b05a12")
-tag(ax, (370, 424), "PIR", 0.55, 0.25, color="#b05a12")
-tag(ax, (430, 507), "PIR", 0.45, 0.35, color="#b05a12")
+kamera(ax, (128, 420), 36, s=0.24, fc="#c3ccd4", ec="#56636f")
+tag(ax, (128, 420), "Tapo (poza Alfredem)", 0.95, 0.45, color="#56636f")
 mark(ax, (575, 271), "s", 9, "#2e7d32")
 tag(ax, (575, 271), "tablet", -0.9, 0.3, color="#1b5e20")
 mark(ax, (575, 286), "s", 6, "#6d4c41", ec="white")
 tag(ax, (575, 286), "unifon ACO", 0.85, -0.3, color="#5d4037")
-mark(ax, (662, 226), "o", 6, "#6d4c41", ec="white")
-tag(ax, (662, 226), "przycisk dzwonka (w HA)", -0.25, 0.76, color="#5d4037")
-mark(ax, (128, 420), "X", 9, "#8d99a6")
-tag(ax, (128, 420), "Tapo (poza Alfredem)", 0.95, 0.45, color="#56636f")
+mark(ax, (566, 229), "o", 6, "#6d4c41", ec="white")
+tag(ax, (566, 229), "przycisk dzwonka (w HA)", -0.75, 0.55, color="#5d4037")
+mark(ax, (672, 268), "s", 7, "#4a4a4a", ec="white")
+tag(ax, (672, 268), "E1001 (półka)", 0.25, -0.62, color="#333333")
 for xy in [(612, 263), (706, 315), (900, 581)]:
     mark(ax, xy, "s", 6, "#7b2cbf", ec="white", lw=0.6)
-for xy in [(560, 585), (345, 341), (180, 445), (342, 611), (850, 226), (508, 336)]:
-    x, y = mark(ax, xy, "o", 9, "white", ec="#c0392b", lw=1.2)
-    ax.text(x, y, "T", ha="center", va="center", fontsize=5.5, color="#c0392b", fontweight="bold", zorder=13)
+for xy in TEMP:
+    czujnik_temp(ax, xy)
 for xy in [(490, 520), (150, 638)]:
     mark(ax, xy, "o", 8, "#3cc1e6")
 tag(ax, (490, 520), "Echo", 0.65, 0.3, color="#1d7fa3")
@@ -420,55 +614,54 @@ tag(ax, (430, 616), "E1002", -0.07, -1.5, color="#333333")
 mark(ax, (430, 636), "s", 7, "#34495e", ec="white")
 tag(ax, (430, 636), "Dell Wyse (półka przy biurku)", 1.45, -1.45, color="#34495e")
 for xy in [(305, 641), (378, 641)]:
-    mark(ax, xy, "o", 7, "#ffd60a", ec="#9a7d00")
+    kinkiet(ax, (xy[0], 643))
 tag(ax, (341, 641), "kinkiety Hue", 0.0, -0.42, color="#7a6400")
-for xy, txt, off in [((922, 425), "zalanie (zmywarka)", (-1.3, 0.2)), ((414, 262), "zalanie (pralka)", (0.35, 1.0))]:
+for xy, txt, off in [((922, 425), "zalanie (zmywarka)", (-1.3, 0.2)), ((415, 334), "zalanie (pralka)", (-0.8, 1.05))]:
     mark(ax, xy, "v", 8, "#1e88e5")
     tag(ax, xy, txt, off[0], off[1], color="#1565c0")
 mark(ax, (788, 612), "p", 9, "#e0e0e0", ec="#424242")
 tag(ax, (788, 612), "czujnik dymu", -0.2, -1.5, color="#424242")
-label(ax, (455, 339), "QNAP · PLC · Kincony\nrouter · switche", size=5.6, color="#555555")
+mark(ax, (860, 291), "s", 6.5, "white", ec="#d63384", lw=1.2)
+tag(ax, (860, 291), "gniazdko Aqara (grzałka)", 0.55, -0.62, color="#a4245f")
+label(ax, (462, 341), "QNAP · PLC · Kincony\nrouter · switche", size=5.6, color="#555555")
 
-legend = [
-    Line2D([], [], marker="*", color="none", markerfacecolor="#d62828", markeredgecolor="black", markersize=13,
-           label="kamera Reolink 180°"),
-    Patch(facecolor="#ff5a5f", alpha=0.25, label="pole widzenia Reolinka (orientacyjnie)"),
-    Line2D([], [], marker="h", color="none", markerfacecolor="#f08c2e", markeredgecolor="black", markersize=9,
-           label="czujka ruchu PIR alarmu (pod sufitem)"),
-    Patch(facecolor="#f4a261", alpha=0.3, label="zasięg PIR (orientacyjnie; szkło blokuje podczerwień)"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#7b2cbf", markeredgecolor="white", markersize=7,
-           label="kontaktron (wejście, łazienka, balkon)"),
-    Line2D([], [], marker="o", color="none", markerfacecolor="white", markeredgecolor="#c0392b", markersize=8,
-           label="czujnik temp./wilg. Aqara"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#2e7d32", markeredgecolor="black", markersize=8,
-           label="tablet Xiaomi Pad 7 (planowany)"),
-    Line2D([], [], marker="X", color="none", markerfacecolor="#8d99a6", markeredgecolor="black", markersize=8,
-           label="kamera Tapo (wyłączona z Alfreda)"),
-    Line2D([], [], marker="o", color="none", markerfacecolor="#3cc1e6", markeredgecolor="black", markersize=8,
-           label="Amazon Echo (RTV, sypialnia; co najwyżej głośnik)"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#ffb703", markeredgecolor="black", markersize=7,
-           label="Ulanzi TC001"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#4a4a4a", markeredgecolor="white", markersize=7,
-           label="E-ink E1002"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#34495e", markeredgecolor="white", markersize=7,
-           label="Dell Wyse J4105"),
-    Line2D([], [], marker="o", color="none", markerfacecolor="#ffd60a", markeredgecolor="#9a7d00", markersize=7,
-           label="kinkiety Philips Hue"),
-    Line2D([], [], marker="v", color="none", markerfacecolor="#1e88e5", markeredgecolor="black", markersize=8,
-           label="czujnik zalania (pod pralką i zmywarką)"),
-    Line2D([], [], marker="p", color="none", markerfacecolor="#e0e0e0", markeredgecolor="#424242", markersize=9,
-           label="czujnik dymu Aqara"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#6d4c41", markeredgecolor="white", markersize=7,
-           label="unifon domofonu ACO INS-UP720B"),
-    Line2D([], [], marker="o", color="none", markerfacecolor="#6d4c41", markeredgecolor="white", markersize=7,
-           label="przycisk dzwonka przy drzwiach (w HA)"),
-    Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2)), label="klimatyzator AUX (pod sufitem)"),
-]
-ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=7.8, frameon=False)
-ax.text(0.0, -0.205, "Bez pozycji na planie: E-ink E1001 (półka przy wejściu). Kamera Dahua jest poza mieszkaniem, na korytarzu "
-        "kamienicy (nie zaznaczona). Położenie pralki, zmywarki i czujników temperatury w łazience i schowku — "
-        "orientacyjne.\nSypialnia nie ma czujki PIR (przewodowej nie będzie, ewentualnie bezprzewodowa). Szkło nie "
-        "przepuszcza podczerwieni, więc czujka w biurze nie widzi sypialni przy zamkniętych drzwiach przesuwnych.",
+legenda(ax, [
+    (Ikona("kamera", "#d62828", "#5c0a0a"), "kamera Reolink 180° (pod sufitem)"),
+    (Patch(facecolor="#ff5a5f", alpha=0.25), "pole widzenia Reolinka (orientacyjnie)"),
+    (Ikona("pir", "#f08c2e", "#7a3d00"), "czujka ruchu PIR alarmu (pod sufitem)"),
+    (Patch(facecolor="#f4a261", alpha=0.3), "zasięg PIR (orientacyjnie; szkło blokuje podczerwień)"),
+    (Ikona("kamera", "#c3ccd4", "#56636f"), "kamera Tapo (wyłączona z Alfreda)"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#7b2cbf", markeredgecolor="white", markersize=7),
+     "kontaktron (wejście, łazienka, balkon)"),
+    (Line2D([], [], marker="o", color="none", markerfacecolor="white", markeredgecolor="#c0392b", markersize=8),
+     "czujnik temp./wilg. Aqara"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#2e7d32", markeredgecolor="black", markersize=8),
+     "tablet Xiaomi Pad 7 (planowany)"),
+    (Line2D([], [], marker="o", color="none", markerfacecolor="#3cc1e6", markeredgecolor="black", markersize=8),
+     "Amazon Echo (RTV, sypialnia; co najwyżej głośnik)"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#ffb703", markeredgecolor="black", markersize=7),
+     "Ulanzi TC001"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#4a4a4a", markeredgecolor="white", markersize=7),
+     "E-ink E1001 (przy wejściu), E1002 (biuro)"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#34495e", markeredgecolor="white", markersize=7),
+     "Dell Wyse J4105"),
+    (Ikona("kinkiet"), "kinkiety Philips Hue"),
+    (Line2D([], [], marker="v", color="none", markerfacecolor="#1e88e5", markeredgecolor="black", markersize=8),
+     "czujnik zalania (pod pralką i zmywarką)"),
+    (Line2D([], [], marker="p", color="none", markerfacecolor="#e0e0e0", markeredgecolor="#424242", markersize=9),
+     "czujnik dymu Aqara"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#6d4c41", markeredgecolor="white", markersize=7),
+     "unifon domofonu ACO INS-UP720B"),
+    (Line2D([], [], marker="o", color="none", markerfacecolor="#6d4c41", markeredgecolor="white", markersize=7),
+     "przycisk dzwonka przy drzwiach (w HA)"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="white", markeredgecolor="#d63384", markersize=7,
+            markeredgewidth=1.2), "gniazdko Aqara — grzałka grzejnika w łazience"),
+    (Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2))), "klimatyzator AUX (pod sufitem)"),
+])
+ax.text(0.0, -0.225, "Kamera Dahua jest poza mieszkaniem, na korytarzu kamienicy (nie zaznaczona). Położenie zmywarki, "
+        "czujników temperatury w łazience i schowku oraz gniazdka Aqara — orientacyjne.\nSypialnia nie ma czujki PIR "
+        "(przewodowej nie będzie, ewentualnie bezprzewodowa). Szkło nie przepuszcza podczerwieni, więc czujka w biurze "
+        "nie widzi sypialni przy zamkniętych drzwiach przesuwnych.",
         transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
 finish(ax, "Plan mieszkania — urządzenia i czujniki (stan obecny)", SUB)
 fig.savefig(OUT / "plan_urzadzenia.png", bbox_inches="tight", facecolor="white")
@@ -480,7 +673,7 @@ rooms = draw_base(ax, alpha=0.5)
 w = Wedge((rx, ry), 8.5, 28, 208, facecolor="#ff6b6b", alpha=0.10, edgecolor="none", zorder=2.8)
 ax.add_patch(w)
 w.set_clip_path(rooms["salon"])
-mark(ax, (808, 567), "*", 18, "#d62828")
+kamera(ax, (808, 567), 118)
 tag(ax, (808, 567), "Reolink 180°", 1.0, 0.5, color="#9d0208")
 mark(ax, (575, 271), "s", 8, "#2e7d32")
 tag(ax, (575, 271), "tablet", -0.9, 0.3, color="#1b5e20")
@@ -516,18 +709,18 @@ acx, acy = P(805, 604)
 ax.add_patch(matplotlib.patches.Circle((acx, acy), 0.55, facecolor="none", edgecolor="#d62828", linewidth=1.1,
                                        linestyle=(0, (3, 2)), zorder=12))
 tag(ax, (805, 604), "klimatyzator: wykluczyć strefą", -1.2, -0.75, color="#b02a2a")
-legend = [
-    Patch(facecolor="#ff6b6b", alpha=0.25, label="Reolink 180°: pole widzenia (orientacyjnie)"),
-    Patch(facecolor="#2a9d8f", alpha=0.4, label="mmWave: zasięg w swoim pomieszczeniu"),
-    Patch(facecolor="none", edgecolor="#2a9d8f", hatch="////", label="wiązka w sąsiednim pomieszczeniu (do zamaskowania)"),
-    Line2D([], [], color=GLASS, lw=3, label="szklana ścianka z drzwiami przesuwnymi"),
-    Line2D([], [], marker="o", color="none", markerfacecolor="#1d6f65", markeredgecolor="white", markersize=10,
-           label="czujnik mmWave (propozycja: Everything Presence Pro; M4 — czujnik obecności)"),
-    Line2D([], [], marker="s", color="none", markerfacecolor="#2e7d32", markeredgecolor="black", markersize=8,
-           label="tablet przy drzwiach"),
-    Line2D([], [], color="#d62828", lw=1.1, ls=(0, (3, 2)), label="ruchome żaluzje klimatyzatora (strefa wykluczona)"),
-]
-ax.legend(handles=legend, loc="upper left", bbox_to_anchor=(0.0, -0.01), ncol=3, fontsize=8, frameon=False)
+legenda(ax, [
+    (Ikona("kamera", "#d62828", "#5c0a0a"), "kamera Reolink 180°"),
+    (Patch(facecolor="#ff6b6b", alpha=0.25), "Reolink 180°: pole widzenia (orientacyjnie)"),
+    (Patch(facecolor="#2a9d8f", alpha=0.4), "mmWave: zasięg w swoim pomieszczeniu"),
+    (Patch(facecolor="none", edgecolor="#2a9d8f", hatch="////"), "wiązka w sąsiednim pomieszczeniu (do zamaskowania)"),
+    (Line2D([], [], color=GLASS, lw=3), "szklana ścianka z drzwiami przesuwnymi"),
+    (Line2D([], [], marker="o", color="none", markerfacecolor="#1d6f65", markeredgecolor="white", markersize=10),
+     "czujnik mmWave (propozycja: Everything Presence Pro; M4 — czujnik obecności)"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="#2e7d32", markeredgecolor="black", markersize=8),
+     "tablet przy drzwiach"),
+    (Line2D([], [], color="#d62828", lw=1.1, ls=(0, (3, 2))), "ruchome żaluzje klimatyzatora (strefa wykluczona)"),
+], fontsize=8)
 finish(ax, "Propozycja rozmieszczenia czujników mmWave (całe mieszkanie)", SUB)
 fig.savefig(OUT / "schemat_mmwave.png", bbox_inches="tight", facecolor="white")
 plt.close(fig)
@@ -603,4 +796,99 @@ ax.text(0.0, -0.125,
 finish(ax, "Propozycja węzłów audio Alfreda", SUB)
 fig.savefig(OUT / "schemat_audio.png", bbox_inches="tight", facecolor="white")
 plt.close(fig)
+# 5) Wymiary z planu PDF
+fig, ax = new_fig()
+draw_base(ax, alpha=0.22, opisy=False)
+for d in DANE["wymiary"]:
+    wymiar(ax, d)
+legenda(ax, [
+    (Line2D([], [], color=KOLOR_WYMIARU["sciana"], lw=1.2), "wymiar ściany (cm)"),
+    (Line2D([], [], color=KOLOR_WYMIARU["otwor"], lw=1.2), "wymiar otworu: okno, drzwi (cm)"),
+    (Line2D([], [], color=KOLOR_WYMIARU["uzytkownik"], lw=1.2),
+     "270 cm — od ściany z oknem do szklanej ścianki (dopisane przez Przemka)"),
+    (Line2D([], [], color=GLASS, lw=3), "szklana ścianka z drzwiami przesuwnymi"),
+], fontsize=8)
+ax.text(0.0, -0.075, "Liczby przepisane z planu PDF (str. 1; kolory jak w oryginale). Rysunek jest przerysowany z "
+        "dokładnością ok. 2–6 cm, więc wymiarem jest liczba, nie długość odcinka na rysunku.",
+        transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
+finish(ax, "Plan mieszkania — wymiary (cm)", SUB)
+fig.savefig(OUT / "plan_wymiary.png", bbox_inches="tight", facecolor="white")
+plt.close(fig)
+
+# 6) Oswietlenie: oczka, lampy wiszace, kinkiety
+fig, ax = new_fig()
+draw_base(ax, alpha=0.45)
+NAZWY_POM = {"salon": "salon z aneksem", "dziecko": "pokój Romka", "lazienka": "łazienka", "sypialnia": "sypialnia",
+             "biuro": "biuro", "schowek": "schowek"}
+for lista in DANE["oczka"].values():
+    for xy in lista:
+        oczko(ax, xy)
+for lp in DANE["lampy"]:
+    lampa(ax, lp["xy"])
+KINKIETY = [(305, 643), (378, 643)]
+for xy in KINKIETY:
+    kinkiet(ax, xy)
+tag(ax, (341, 641), "kinkiety Hue", 0.0, -0.42, color="#7a6400")
+n_oczek = sum(len(v) for v in DANE["oczka"].values())
+legenda(ax, [
+    (Ikona("oczko"), f"oczko fi60 wpuszczane w sufit ({n_oczek} szt.)"),
+    (Ikona("lampa"), f"lampa wisząca ({len(DANE['lampy'])} szt.: pokój Romka, sypialnia, nad stołem)"),
+    (Ikona("kinkiet"), f"kinkiet Philips Hue RGB na ścianie ({len(KINKIETY)} szt., biuro)"),
+], fontsize=8)
+ax.text(0.0, -0.06, "Oczka według pomieszczeń: " + " · ".join(
+    f"{NAZWY_POM[k]} {len(v)}" for k, v in sorted(DANE["oczka"].items(), key=lambda kv: -len(kv[1]))) +
+        ". Sterowanie obwodami: Kincony T16M ze sterownikiem PLC (schowek), kinkiety przez Philips Hue.",
+        transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
+finish(ax, "Plan mieszkania — oświetlenie",
+       "Sufit podwieszany z płyt g-k w całym mieszkaniu. Położenie punktów świetlnych orientacyjne (ze szkicu Przemka).")
+fig.savefig(OUT / "plan_oswietlenie.png", bbox_inches="tight", facecolor="white")
+plt.close(fig)
+
+# 7) Ogrzewanie: petle podlogowki, grzejnik w lazience, klimatyzator, czujniki temperatury
+fig, ax = new_fig()
+rooms = draw_base(ax, alpha=0.3, opisy=False)
+PETLA = {"tradycyjna": ("#e4572e", "---", "~7 cm"), "frezowana": ("#7b2cbf", "....", "~2 cm")}
+for p in DANE["petle"]:
+    kol, hatch, gl = PETLA[p["typ"]]
+    ax.add_patch(Polygon(pts(p["poly"]), closed=True, facecolor=kol, edgecolor="none", alpha=0.13, zorder=3.6))
+    ax.add_patch(Polygon(pts(p["poly"]), closed=True, facecolor="none", edgecolor=kol, hatch=hatch, linewidth=0,
+                         alpha=0.45, zorder=3.7))
+    ax.add_patch(Polygon(pts(p["poly"]), closed=True, facecolor="none", edgecolor=kol, linewidth=1.2,
+                         linestyle=(0, (5, 2)), zorder=3.8))
+    lx, ly = P(*p["etykieta"])
+    ax.text(lx, ly, p["id"], ha="center", va="center", fontsize=17, fontweight="bold", color=kol, zorder=9,
+            path_effects=[pe.withStroke(linewidth=3.5, foreground="white")])
+    ax.text(lx, ly - 0.36, gl, ha="center", va="center", fontsize=7, color=kol, zorder=9, path_effects=HALO)
+g = DANE["lazienka"]["grzejnik"]
+tag(ax, ((g[0] + g[2]) / 2, g[3]), "grzejnik (CO + grzałka)", -1.25, -0.55, color="#a4245f")
+mark(ax, (860, 291), "s", 6.5, "white", ec="#d63384", lw=1.2)
+tag(ax, (860, 291), "gniazdko Aqara", 0.75, -0.75, color="#a4245f")
+for xy in TEMP:
+    czujnik_temp(ax, xy)
+label(ax, (783, 634), "klimatyzator", size=6, color="#5b7c99", style="italic")
+legenda(ax, [
+    (Patch(facecolor="#e4572e", alpha=0.35, edgecolor="#e4572e", hatch="---"),
+     "podłogówka tradycyjna (rury w jastrychu, ~7 cm pod posadzką): A–E"),
+    (Patch(facecolor="#7b2cbf", alpha=0.35, edgecolor="#7b2cbf", hatch="...."),
+     "podłogówka frezowana (wylewka samopoziomująca, ~2 cm pod posadzką): F–H"),
+    (Patch(facecolor="#f7c6dc", edgecolor="#d63384"), "grzejnik łazienkowy: obieg CO + grzałka elektryczna"),
+    (Line2D([], [], marker="s", color="none", markerfacecolor="white", markeredgecolor="#d63384", markersize=7,
+            markeredgewidth=1.2), "gniazdko Aqara — sterowanie grzałką (położenie orientacyjne)"),
+    (Line2D([], [], marker="o", color="none", markerfacecolor="white", markeredgecolor="#c0392b", markersize=8),
+     "czujnik temp./wilg. Aqara"),
+    (Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2))), "klimatyzator AUX (pod sufitem)"),
+], fontsize=8)
+ax.text(0.0, -0.1, "Kocioł Viessmann, rozdzielacz podłogówki z siłownikami i sterownik Kincony KC868-A16v3 są w kotłowni "
+        "w piwnicy. Przebieg i granice pętli orientacyjne (ze szkicu Przemka).\nPętle F–H leżą ok. 2 cm pod posadzką — "
+        "nie wiercić w podłodze w sypialni, biurze i pokoju Romka (progi, meble, listwy).",
+        transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
+finish(ax, "Ogrzewanie — pętle podłogówki, grzejnik i klimatyzacja",
+       "Pętle A–E: podłogówka tradycyjna pod jastrychem; F–H: podłogówka frezowana w wylewce samopoziomującej.")
+fig.savefig(OUT / "schemat_ogrzewanie.png", bbox_inches="tight", facecolor="white")
+plt.close(fig)
+
+# Dane warstw dla planu interaktywnego (jedno zrodlo: warstwy.json)
+(Path(__file__).resolve().parent / "interaktywny" / "warstwy.js").write_text(
+    "// Wygenerowane przez docs/plan/generuj_plany.py z docs/plan/warstwy.json \u2014 nie edytuj r\u0119cznie.\n"
+    "window.PLAN_WARSTWY = " + zwarty_json(DANE) + ";\n", encoding="utf-8")
 print("ok")

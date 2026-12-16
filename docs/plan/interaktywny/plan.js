@@ -133,6 +133,27 @@
     return 'url(#' + id + ')';
   }
 
+  // smukły grot linii wymiarowej (jak w planie PDF)
+  function grotWymiaru(kolor) {
+    const id = 'grotw-' + idKoloru(kolor);
+    if (!document.getElementById(id)) {
+      const m = el('marker', { id, viewBox: '0 0 10 10', refX: 10, refY: 5, markerWidth: 7, markerHeight: 7,
+        orient: 'auto-start-reverse', markerUnits: 'strokeWidth' }, defs);
+      el('path', { d: 'M 0 1.8 L 10 5 L 0 8.2 z', fill: kolor }, m);
+    }
+    return 'url(#' + id + ')';
+  }
+
+  // rury ogrzewania podłogowego: poziome linie co ok. 10 cm
+  function wzorRury(kolor) {
+    const id = 'rury-' + idKoloru(kolor);
+    if (!document.getElementById(id)) {
+      const p = el('pattern', { id, width: 8, height: 5.8, patternUnits: 'userSpaceOnUse' }, defs);
+      el('line', { x1: 0, y1: 2.9, x2: 8, y2: 2.9, stroke: kolor, 'stroke-width': 0.9, 'stroke-opacity': 0.5 }, p);
+    }
+    return 'url(#' + id + ')';
+  }
+
   (function podlogi() {
     const t = 0.3 / S;                         // płytki 30 × 30 cm
     const p = el('pattern', { id: 'wzor-plytki', width: t, height: t, patternUnits: 'userSpaceOnUse', x: 712, y: 222 }, defs);
@@ -149,7 +170,7 @@
   })();
 
   const G = {};
-  ['podklad', 'meble', 'pokoje', 'zasiegi', 'strefy', 'opisy', 'linie', 'urzadzenia', 'linijka'].forEach((n) => {
+  ['podklad', 'meble', 'pokoje', 'obszary', 'zasiegi', 'strefy', 'opisy', 'linie', 'urzadzenia', 'linijka'].forEach((n) => {
     G[n] = el('g', { id: 'g-' + n }, svg);
   });
 
@@ -202,6 +223,9 @@
       case 'circle':
         return el('circle', { cx: pr.cx, cy: pr.cy, r: pr.r, fill: pr.fill || 'none', stroke: pr.stroke || 'none',
           'stroke-width': pr.sw, 'stroke-dasharray': pr.dash }, parent);
+      case 'ellipse':
+        return el('ellipse', { cx: pr.cx, cy: pr.cy, rx: pr.rx, ry: pr.ry, fill: pr.fill || 'none', stroke: pr.stroke || 'none',
+          'stroke-width': pr.sw }, parent);
       case 'line':
         return el('line', { x1: pr.x1, y1: pr.y1, x2: pr.x2, y2: pr.y2, stroke: pr.stroke || '#555',
           'stroke-width': pr.sw || 1, 'stroke-dasharray': pr.dash, 'stroke-linecap': 'butt' }, parent);
@@ -282,6 +306,11 @@
     return 'M ' + p.map((q) => (x + q[0]).toFixed(2) + ' ' + (y + q[1]).toFixed(2)).join(' L ') + ' Z';
   }
 
+  function kierunek(def, domyslny) { return typeof def.kierunek === 'number' ? def.kierunek : (domyslny || 0); }
+
+  // punkty ikony w układzie lokalnym (jednostka = rozmiar, ikona skierowana w prawo)
+  function lokalne(x, y, s, lista) { return pts(lista.map((p) => [(x + p[0] * s).toFixed(2), (y + p[1] * s).toFixed(2)])); }
+
   function symbol(def, parent) {
     const x = def.xy[0], y = def.xy[1];
     const s = def.rozmiar || 9, r = s / 2;
@@ -321,6 +350,45 @@
           const yy = y - r * 1.3 + i * s * 1.3 / 4;
           el('line', { x1: x - r + 2, y1: yy, x2: x + r - 2, y2: yy, stroke: '#cfd8dc', 'stroke-width': 0.9 }, g);
         }
+        break;
+      }
+      case 'kamera': {
+        // korpus i obiektyw skierowany zgodnie z polem „kierunek” (0° = w prawo, 90° = w górę rysunku)
+        const g = el('g', { class: 'ksztalt', transform: `rotate(${-kierunek(def)} ${x} ${y})` }, parent);
+        el('polygon', { points: lokalne(x, y, s, [[-0.5, -0.32], [0.18, -0.32], [0.18, 0.32], [-0.5, 0.32]]), fill,
+          stroke: obrys, 'stroke-width': 0.9, 'stroke-linejoin': 'round' }, g);
+        el('polygon', { points: lokalne(x, y, s, [[0.18, -0.18], [0.55, -0.34], [0.55, 0.34], [0.18, 0.18]]), fill: obrys,
+          stroke: obrys, 'stroke-width': 0.9, 'stroke-linejoin': 'round' }, g);
+        break;
+      }
+      case 'pir': {
+        // czujka PIR: podstawa przy ścianie i kopułka z soczewką skierowana w stronę dozorowanego obszaru
+        const g = el('g', { class: 'ksztalt', transform: `rotate(${-kierunek(def)} ${x} ${y})` }, parent);
+        const bx = x - 0.2 * s, R = 0.5 * s, r2 = 0.27 * s;
+        el('rect', { x: x - 0.45 * s, y: y - R, width: 0.25 * s, height: s, fill: obrys, stroke: obrys, 'stroke-width': 0.6 }, g);
+        el('path', { d: `M ${bx} ${y - R} A ${R} ${R} 0 0 1 ${bx} ${y + R} Z`, fill, stroke: obrys, 'stroke-width': 0.9,
+          'stroke-linejoin': 'round' }, g);
+        el('path', { d: `M ${bx} ${y - r2} A ${r2} ${r2} 0 0 1 ${bx} ${y + r2}`, fill: 'none', stroke: obrys, 'stroke-width': 0.6 }, g);
+        break;
+      }
+      case 'oczko':
+        el('circle', { cx: x, cy: y, r, fill: def.kolor || '#ffe14d', stroke: def.obrys || '#8a6d00', 'stroke-width': 0.7,
+          class: 'ksztalt' }, parent);
+        el('circle', { cx: x, cy: y, r: r * 0.38, fill: '#fffbe0' }, parent);
+        break;
+      case 'lampa': {
+        // lampa wisząca: symbol punktu świetlnego (kółko z krzyżykiem)
+        const k = def.obrys || '#d62828', d = r * 0.62;
+        const g = el('g', { class: 'ksztalt' }, parent);
+        el('circle', { cx: x, cy: y, r, fill: '#fff', stroke: k, 'stroke-width': 1.2 }, g);
+        el('path', { d: `M ${x - d} ${y - d} L ${x + d} ${y + d} M ${x - d} ${y + d} L ${x + d} ${y - d}`, stroke: k,
+          'stroke-width': 1.1 }, g);
+        break;
+      }
+      case 'kinkiet': {
+        // kinkiet: półkole płaską stroną przy ścianie, wypukłe w stronę pomieszczenia (domyślnie w górę)
+        const g = el('g', { class: 'ksztalt', transform: `rotate(${-kierunek(def, 90)} ${x} ${y})` }, parent);
+        el('path', { d: `M ${x} ${y - r} A ${r} ${r} 0 0 1 ${x} ${y + r} Z`, fill, stroke: obrys, 'stroke-width': 0.9 }, g);
         break;
       }
       default:
@@ -528,6 +596,50 @@
     return g;
   }
 
+  // wymiar z planu PDF: linie pomocnicze od krawędzi ściany, linia wymiarowa z grotami, wartość w cm
+  function rysujWymiar(def) {
+    const g = el('g', { class: 'wymiar', 'data-id': def.id }, G.linie);
+    const k = def.kolor || '#1f4fd8';
+    [[def.e1, def.p1], [def.e2, def.p2]].forEach((para) => {
+      const e = para[0], p = para[1];
+      const dl = Math.hypot(p[0] - e[0], p[1] - e[1]);
+      if (dl < 1e-6) return;
+      const ux = (p[0] - e[0]) / dl, uy = (p[1] - e[1]) / dl;
+      el('line', { x1: e[0], y1: e[1], x2: p[0] + ux * 1.5, y2: p[1] + uy * 1.5, stroke: k, 'stroke-width': 0.45,
+        'stroke-opacity': 0.75 }, g);
+    });
+    el('line', { x1: def.p1[0], y1: def.p1[1], x2: def.p2[0], y2: def.p2[1], stroke: k, 'stroke-width': 0.7,
+      'marker-start': grotWymiaru(k), 'marker-end': grotWymiaru(k) }, g);
+    // szeroki, niewidoczny pas ułatwia najechanie na cienką linię
+    el('line', { x1: def.p1[0], y1: def.p1[1], x2: def.p2[0], y2: def.p2[1], stroke: 'transparent', 'stroke-width': 7,
+      class: 'pas' }, g);
+    tekst({ x: def.t[0], y: def.t[1], t: def.tekst, size: 6.6, color: k, rot: def.rot || null }, g);
+    podepnijInfo(g, def);
+    return g;
+  }
+
+  // grupa jednakowych punktów (np. oczka w jednym pomieszczeniu) — jeden wpis w wyszukiwarce i karcie
+  function rysujPunkty(def) {
+    const g = el('g', { class: 'punkty', 'data-id': def.id }, G.urzadzenia);
+    def.punkty.forEach((p) => symbol({ xy: p, symbol: def.symbol, kolor: def.kolor, obrys: def.obrys, rozmiar: def.rozmiar || 7 }, g));
+    podepnijInfo(g, def);
+    return g;
+  }
+
+  // obszar na podłodze (pętla ogrzewania podłogowego): wypełnienie, wzór rur, obrys, litera i podpis
+  function rysujObszar(def) {
+    const g = el('g', { class: 'obszar', 'data-id': def.id }, G.obszary);
+    el('polygon', { points: pts(def.poly), fill: def.kolor, 'fill-opacity': 0.12, stroke: 'none' }, g);
+    el('polygon', { points: pts(def.poly), fill: wzorRury(def.kolor), stroke: def.kolor, 'stroke-width': 1.2,
+      'stroke-dasharray': def.dash || '6 3', 'stroke-linejoin': 'round', class: 'obrys' }, g);
+    if (def.etykieta) {
+      tekst({ x: def.etykieta[0], y: def.etykieta[1], t: def.litera, size: 19, bold: true, color: def.kolor }, g);
+      if (def.podpis) tekst({ x: def.etykieta[0], y: def.etykieta[1] + 19, t: def.podpis, size: 7.6, color: def.kolor }, g);
+    }
+    podepnijInfo(g, def);
+    return g;
+  }
+
   function podepnijInfo(g, def) {
     g.addEventListener('pointerenter', (e) => {
       if (trybLinijki()) return;
@@ -542,8 +654,15 @@
     });
   }
 
+  // kolejność rysowania w obrębie grupy: sprzęty rysowane kształtem (pralka, zmywarka) pod znacznikami czujników
+  function kolejnoscRysowania(def) {
+    if (def.typ === 'urzadzenie' && def.rysunek && !def.symbol) return 0;
+    if (def.typ === 'punkty') return 1;
+    return 2;
+  }
+
   function rysujElementy() {
-    D.elementy.forEach((def) => {
+    D.elementy.slice().sort((a, b) => kolejnoscRysowania(a) - kolejnoscRysowania(b)).forEach((def) => {
       const wpis = { def, g: null, gz: null };
       if (def.typ === 'urzadzenie') {
         wpis.g = rysujUrzadzenie(def);
@@ -551,6 +670,9 @@
       } else if (def.typ === 'strefa') wpis.g = rysujStrefe(def);
       else if (def.typ === 'linia') wpis.g = rysujLinie(def);
       else if (def.typ === 'notatka') wpis.g = rysujNotatke(def);
+      else if (def.typ === 'wymiar') wpis.g = rysujWymiar(def);
+      else if (def.typ === 'punkty') wpis.g = rysujPunkty(def);
+      else if (def.typ === 'obszar') wpis.g = rysujObszar(def);
       if (wpis.g) rejestr.push(wpis);
     });
   }
@@ -578,8 +700,13 @@
     zapiszAdres();
   }
 
-  function liczUrzadzenia(idWarstwy) {
-    return D.elementy.filter((d) => d.typ === 'urzadzenie' && d.warstwy.indexOf(idWarstwy) >= 0).length;
+  // liczba elementów warstwy: urządzenia, wymiary, pętle i pojedyncze punkty świetlne
+  function liczElementy(idWarstwy) {
+    return D.elementy.filter((d) => d.warstwy.indexOf(idWarstwy) >= 0).reduce((n, d) => {
+      if (d.typ === 'urzadzenie' || d.typ === 'wymiar' || d.typ === 'obszar') return n + 1;
+      if (d.typ === 'punkty') return n + d.punkty.length;
+      return n;
+    }, 0);
   }
 
   // ===================================================================== panel
@@ -603,8 +730,8 @@
       checkboxyWarstw.set(w.id, cb);
       h('span', { class: 'probka', style: 'background:' + w.kolor }, lab);
       h('span', { class: 'nazwa' }, lab, w.nazwa);
-      const n = liczUrzadzenia(w.id);
-      if (n) h('span', { class: 'licznik', title: 'liczba urządzeń w warstwie' }, lab, String(n));
+      const n = liczElementy(w.id);
+      if (n) h('span', { class: 'licznik', title: 'liczba elementów w warstwie' }, lab, String(n));
     });
 
     document.getElementById('warstwy-wszystkie').addEventListener('click', () => {
@@ -636,7 +763,7 @@
     const stopka = document.getElementById('stopka');
     stopka.innerHTML =
       `<p>${esc(D.meta.zrodlo)} Skala: 1 px rzutu ≈ ${liczba(S * 100, 2)} cm. Góra rysunku = ściana z drzwiami wejściowymi.</p>` +
-      `<p>Aktualizacja: ${esc(D.meta.aktualizacja)}. Dane: <code>dane.js</code>.</p>` +
+      `<p>Aktualizacja: ${esc(D.meta.aktualizacja)}. Dane: <code>dane.js</code> oraz <code>warstwy.js</code> (wymiary, światła, ogrzewanie — generowane z <code>warstwy.json</code>).</p>` +
       '<p><kbd>/</kbd> szukaj · <kbd>R</kbd> linijka · <kbd>F</kbd> dopasuj · <kbd>+</kbd> <kbd>−</kbd> zoom · <kbd>Esc</kbd> zamknij</p>';
   }
 
@@ -676,7 +803,16 @@
   function rysujProbke(it, parent, cx, cy) {
     if (it.symbol) {
       symbol({ xy: [cx, cy], symbol: it.symbol, kolor: it.kolor, obrys: it.obrys, rozmiar: it.rozmiar || 10,
-        litera: it.litera, status: it.status, orientacyjnie: it.orientacyjnie }, parent);
+        litera: it.litera, status: it.status, orientacyjnie: it.orientacyjnie, kierunek: it.kierunek }, parent);
+    } else if (it.wzor === 'wymiar') {
+      el('line', { x1: cx - 9, y1: cy - 5, x2: cx - 9, y2: cy + 3, stroke: it.kolor, 'stroke-width': 0.7 }, parent);
+      el('line', { x1: cx + 9, y1: cy - 5, x2: cx + 9, y2: cy + 3, stroke: it.kolor, 'stroke-width': 0.7 }, parent);
+      el('line', { x1: cx - 9, y1: cy, x2: cx + 9, y2: cy, stroke: it.kolor, 'stroke-width': 1,
+        'marker-start': grotWymiaru(it.kolor), 'marker-end': grotWymiaru(it.kolor) }, parent);
+    } else if (it.wzor === 'obszar') {
+      el('rect', { x: cx - 9, y: cy - 7, width: 18, height: 14, rx: 1.5, fill: it.kolor, 'fill-opacity': 0.14 }, parent);
+      el('rect', { x: cx - 9, y: cy - 7, width: 18, height: 14, rx: 1.5, fill: wzorRury(it.kolor), stroke: it.kolor,
+        'stroke-width': 1, 'stroke-dasharray': it.dash || '4 2' }, parent);
     } else if (it.wzor === 'zasieg') {
       el('rect', { x: cx - 9, y: cy - 6, width: 18, height: 12, rx: 2, fill: it.kolor, 'fill-opacity': 0.32 }, parent);
     } else if (it.wzor === 'kreski' || it.wzor === 'krata') {
@@ -843,7 +979,8 @@
   function pokazPokoj(p) {
     ustawWybrany(null);
     ustawPokoj(p.id);
-    const urz = D.elementy.filter((d) => d.typ === 'urzadzenie' && pokojDla(d) === p);
+    const urz = D.elementy.filter((d) => (d.typ === 'urzadzenie' || d.typ === 'punkty' || d.typ === 'obszar') &&
+      pokojDla(d) === p);
     const grupy = new Map();
     urz.forEach((d) => {
       const w = d.warstwy[0];
@@ -1123,6 +1260,8 @@
     aktywne.forEach((w) => w.legenda.forEach((it) => {
       if (it.wzor === 'kreski') wzorKreski(it.kolor);
       if (it.wzor === 'krata') wzorKrata(it.kolor);
+      if (it.wzor === 'obszar') wzorRury(it.kolor);
+      if (it.wzor === 'wymiar') grotWymiaru(it.kolor);
     }));
     const kopia = svg.cloneNode(true);
     kopia.setAttribute('xmlns', NS);

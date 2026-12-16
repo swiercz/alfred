@@ -21,11 +21,11 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 
 [plan/interaktywny/index.html](plan/interaktywny/index.html) — otwórz w przeglądarce (działa z pliku, bez serwera i bez internetu).
 
-* **Warstwy:** meble, opisy i wymiary, kamery i alarm, czujniki (temperatura, zalanie, dym), ekrany i głośniki, kino domowe, oświetlenie i klimatyzacja, instalacje i sieć, czujniki mmWave (propozycja), węzły audio (propozycja), prywatność i strefy. Gotowe widoki: stan obecny, umeblowanie, mmWave, audio, prywatność, wszystko.
+* **Warstwy:** meble, opisy, wymiary (wszystkie wymiary z planu PDF), kamery i alarm, czujniki (temperatura, zalanie, dym), ekrany i głośniki, kino domowe, oświetlenie (oczka, lampy wiszące, kinkiety), ogrzewanie i klimatyzacja (pętle podłogówki, grzejnik, klimatyzator), instalacje i sieć, czujniki mmWave (propozycja), węzły audio (propozycja), prywatność i strefy. Gotowe widoki: stan obecny, umeblowanie, wymiary, oświetlenie, ogrzewanie, mmWave, audio, prywatność, wszystko.
 * **Filtry:** status urządzeń (istniejące, planowane, propozycje), zasięgi i pola widzenia, etykiety, krycie mebli.
-* **Szczegóły:** kliknięcie urządzenia pokazuje opis, status, pomieszczenie, położenie w metrach i odnośniki do dokumentów; kliknięcie pomieszczenia — listę urządzeń w nim.
+* **Szczegóły:** kliknięcie urządzenia pokazuje opis, status, pomieszczenie, położenie w metrach i odnośniki do dokumentów; kliknięcie pomieszczenia — listę urządzeń, grup oświetlenia i pętli podłogówki; najechanie na wymiar — jego wartość i rodzaj.
 * **Narzędzia:** wyszukiwarka (<kbd>/</kbd>), zoom i przesuwanie (kółko, przeciąganie, szczypanie), linijka do mierzenia odległości (<kbd>R</kbd>), eksport do SVG i PNG z legendą, druk. Adres strony zapamiętuje widok i wybrane urządzenie, np. `index.html#widok=audio&u=A2`.
-* **Dane:** [plan/interaktywny/dane.js](plan/interaktywny/dane.js) — geometria, warstwy i urządzenia, w tych samych współrzędnych co skrypt obrazów PNG. Przy zmianie położenia urządzeń popraw oba pliki.
+* **Dane:** [plan/interaktywny/dane.js](plan/interaktywny/dane.js) — geometria, warstwy i urządzenia, w tych samych współrzędnych co skrypt obrazów PNG. Przy zmianie położenia urządzeń popraw oba pliki. Wymiary, punkty świetlne, pętle podłogówki i rozkład łazienki mają jedno źródło: [plan/warstwy.json](plan/warstwy.json) — skrypt PNG czyta je bezpośrednio i zapisuje kopię dla planu interaktywnego (`interaktywny/warstwy.js`, nie edytuj ręcznie).
 
 > **Uwaga:** plan pokazuje kamery, czujki i ich martwe pola — otwieraj go lokalnie, nie publikuj (np. przez GitHub Pages).
 
@@ -33,12 +33,15 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 
 | Plik | Co pokazuje |
 | :--- | :--- |
-| [img/plan_mieszkania.png](img/plan_mieszkania.png) | umeblowanie |
+| [img/plan_mieszkania.png](img/plan_mieszkania.png) | umeblowanie (z rozkładem łazienki i kierunkami otwierania drzwi) |
 | [img/plan_urzadzenia.png](img/plan_urzadzenia.png) | urządzenia i czujniki (stan obecny) |
+| [img/plan_wymiary.png](img/plan_wymiary.png) | wszystkie wymiary z planu PDF (cm): ściany, otwory, 270 cm do szklanej ścianki |
+| [img/plan_oswietlenie.png](img/plan_oswietlenie.png) | oczka fi60, lampy wiszące i kinkiety Hue (sufit podwieszany g-k) |
+| [img/schemat_ogrzewanie.png](img/schemat_ogrzewanie.png) | pętle podłogówki A–H (tradycyjne i frezowane), grzejnik w łazience, klimatyzator, czujniki temperatury |
 | [img/schemat_mmwave.png](img/schemat_mmwave.png) | propozycja czujników mmWave |
 | [img/schemat_audio.png](img/schemat_audio.png) | propozycja węzłów audio (mikrofony i głośniki Alfreda) |
 
-Plany są przerysowane z planu w PDF (wymiary przybliżone). Generuje je skrypt [plan/generuj_plany.py](plan/generuj_plany.py):
+Plany są przerysowane z planu w PDF (ok. 1,7 cm/px; wymiary w cm — na planie wymiarów). Generuje je skrypt [plan/generuj_plany.py](plan/generuj_plany.py) — uruchom go też po każdej zmianie [plan/warstwy.json](plan/warstwy.json):
 
 ```
 python docs/plan/generuj_plany.py
