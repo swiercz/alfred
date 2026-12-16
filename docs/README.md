@@ -17,6 +17,20 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 
 ## Plany mieszkania
 
+### Interaktywny plan z warstwami
+
+[plan/interaktywny/index.html](plan/interaktywny/index.html) — otwórz w przeglądarce (działa z pliku, bez serwera i bez internetu).
+
+* **Warstwy:** meble, opisy i wymiary, kamery i alarm, czujniki (temperatura, zalanie, dym), ekrany i głośniki, kino domowe, oświetlenie i klimatyzacja, instalacje i sieć, czujniki mmWave (propozycja), węzły audio (propozycja), prywatność i strefy. Gotowe widoki: stan obecny, umeblowanie, mmWave, audio, prywatność, wszystko.
+* **Filtry:** status urządzeń (istniejące, planowane, propozycje), zasięgi i pola widzenia, etykiety, krycie mebli.
+* **Szczegóły:** kliknięcie urządzenia pokazuje opis, status, pomieszczenie, położenie w metrach i odnośniki do dokumentów; kliknięcie pomieszczenia — listę urządzeń w nim.
+* **Narzędzia:** wyszukiwarka (<kbd>/</kbd>), zoom i przesuwanie (kółko, przeciąganie, szczypanie), linijka do mierzenia odległości (<kbd>R</kbd>), eksport do SVG i PNG z legendą, druk. Adres strony zapamiętuje widok i wybrane urządzenie, np. `index.html#widok=audio&u=A2`.
+* **Dane:** [plan/interaktywny/dane.js](plan/interaktywny/dane.js) — geometria, warstwy i urządzenia, w tych samych współrzędnych co skrypt obrazów PNG. Przy zmianie położenia urządzeń popraw oba pliki.
+
+> **Uwaga:** plan pokazuje kamery, czujki i ich martwe pola — otwieraj go lokalnie, nie publikuj (np. przez GitHub Pages).
+
+### Obrazy
+
 | Plik | Co pokazuje |
 | :--- | :--- |
 | [img/plan_mieszkania.png](img/plan_mieszkania.png) | umeblowanie |

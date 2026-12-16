@@ -4,6 +4,9 @@ Uzycie (z katalogu glownego repozytorium):  python docs/plan/generuj_plany.py   
 
 Geometria odczytana z rzutu PDF (piksele strony ~1300x920), skala ~1,72 cm/px
 (kalibracja: sypialnia+biuro = 20 m2, wymiar 270 cm, salon wychodzi ~45 m2 wobec 46,5 m2).
+
+Te same wspolrzedne ma interaktywny plan z warstwami (docs/plan/interaktywny/dane.js) -
+przy zmianie polozenia urzadzen popraw oba pliki.
 """
 import math
 

@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.18 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.19 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-15  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -340,7 +340,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 
 ![Plan mieszkania — urządzenia i czujniki](docs/img/plan_urzadzenia.png)
 
-Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt [docs/plan/generuj_plany.py](docs/plan/generuj_plany.py). Propozycja rozmieszczenia czujników mmWave: [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md). Propozycja mikrofonów i głośników Alfreda: [docs/mikrofony.md](docs/mikrofony.md).
+Plany powyżej są przerysowane z PDF (wymiary przybliżone); generuje je skrypt [docs/plan/generuj_plany.py](docs/plan/generuj_plany.py). **Interaktywny plan z warstwami** (urządzenia, czujniki, propozycje mmWave i audio, instalacje, prywatność; wyszukiwarka, linijka, eksport): [docs/plan/interaktywny/index.html](docs/plan/interaktywny/index.html) — otwórz lokalnie w przeglądarce. Propozycja rozmieszczenia czujników mmWave: [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md). Propozycja mikrofonów i głośników Alfreda: [docs/mikrofony.md](docs/mikrofony.md).
 
 | Pomieszczenie | Pow. | Wejście | Okna | Umeblowanie / strefy aktywności |
 | :--- | :--- | :--- | :--- | :--- |
@@ -969,3 +969,4 @@ Testy scenariuszy prywatności powstają od pierwszego modułu i są rozbudowywa
 | 2.16 | 2026-12-15 | Odpowiedzi do wydatków ([DESIGN-wydatki.md](DESIGN-wydatki.md) v0.3): Lidl Plus i Moja Biedronka na osobnych kontach Przemka i Marty; poczta przez osobną skrzynkę Alfreda, do której reguły w Waszych skrzynkach przekazują faktury (Tauron, myORLEN, internet), naliczenia i rozliczenia wspólnoty oraz zamówienia z Allegro i Amazona; terminy płatności i ostrzeżenia przed fałszywymi fakturami. Media: Tauron G13 (strefy według godzin), myORLEN (dawniej PGNiG), woda oraz opłaty za części wspólne, śmieci i fundusz remontowy przez wspólnotę; prognozy rozliczeń i przypomnienie o samoodczycie gazomierza. Auto z integracji HA. Lista zakupów zostaje w HA, domyślne zakresy bez zmian. Pkt 2.3: rozliczenia mediów. Nowa tabela `bills`, narzędzia `get_bills` i `mark_bill_paid`. |
 | 2.17 | 2026-12-15 | Poczta: Gmail u obojga, osobna skrzynka Alfreda; uzasadnienie, dlaczego Gemini nie dostaje dostępu do skrzynek. Rachunki płaci Przemek kilkoma przelewami naraz: zestawienie przelewów z kodami QR (standard ZBP) tylko dla niego; prąd rozliczany dwa razy w roku — zapowiedź kwoty. Auta: Audi A6 C7 Avant 2.0 TDI (2017) i Opel Astra H 1.7 CDTI (2007), bez HA — przebieg ręcznie, terminy OC i przeglądów. Wodomierz jeszcze nie jest w HA (poprawka pkt 2.3, propozycja integracji przez wireless M-Bus). Zamiast budżetów ostrzeżenia o nietypowych kosztach. Nowa funkcja F22 — pomysły na prezenty z rozmów i komunikatorów, w granicach dostępu kupującego. Tabela `gift_ideas`, kolumna `expenses.gift_for`, narzędzia `get_gift_ideas` i `save_gift_idea`. |
 | 2.18 | 2026-12-15 | Pomysły na prezenty także z rozmów w domu pod nieobecność kupującego — za zgodą obojga, w obie strony: sam pomysł, bez cytatu, źródła i daty; nigdy z wpisów w sejfie obdarowywanej osoby, z tematów wrażliwych, z wypowiedzi z prośbą o dyskrecję ani z planów prezentów dla samego kupującego (kolumna `gift_ideas.giver_present`). Ostrzeżenia o wydatkach wspólnych tylko dla Przemka. Audi bez usług Audi connect — przebieg obu aut wpisywany ręcznie. |
+| 2.19 | 2026-12-16 | Interaktywny plan mieszkania (HTML, CSS, JS) z warstwami: meble, opisy, kamery i alarm, czujniki, ekrany i głośniki, kino domowe, oświetlenie i klimatyzacja, instalacje i sieć, mmWave, audio, prywatność — [docs/plan/interaktywny/index.html](docs/plan/interaktywny/index.html); odnośnik w pkt 2.2. |
