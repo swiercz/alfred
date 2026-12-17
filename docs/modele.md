@@ -2,6 +2,8 @@
 
 > Analiza do DESIGN.md v2.24 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md.
 >
+> **Optymalizacja obliczeń (17.12):** jak tańsze mechanizmy — reguły, wyszukiwanie, osadzenia i małe klasyfikatory — odciążają Qwena i Gemini w każdym przepływie: [optymalizacja.md](optymalizacja.md).
+>
 > **Ogrzewanie pominięte (decyzje z 17.12):** kocioł Viessmann pracuje w trybie pogodowym i utrzymuje w mieszkaniu stałą temperaturę. Ogrzewanie, CWU i grzałka w łazience działają niezależnie od Alfreda, który tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant (DESIGN.md v2.26) — bez modeli cieplnych i planowania ogrzewania.
 
 ## 0. W skrócie

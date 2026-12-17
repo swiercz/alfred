@@ -16,6 +16,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [mikrofony.md](mikrofony.md) | Propozycja mikrofonów i głośników Alfreda (wersja 2): ciągły nasłuch w salonie, biurze i sypialni, przetwarzanie na Newtonie, sygnał wzorcowy z Denona przy RTV, Echo co najwyżej jako głośnik; sprzęt i koszty. |
 | [gpu.md](gpu.md) | Propozycja wymiany karty graficznej w Newtonie (używany GeForce RTX 3060 12 GB) i porównanie kart. |
 | [modele.md](modele.md) | Modele decyzyjne, predykcyjne i małe klasyfikatory obok modeli językowych: zasady, gdzie mają sens (tożsamość jako prawdopodobieństwo, router modeli, zapasy, koszty, filtry przed modelem w tle), gdzie ich nie używać, kolejność, Gemini Decisions API. |
+| [optymalizacja.md](optymalizacja.md) | Optymalizacja obliczeń na Newtonie: kaskada od reguł, parserów i wyszukiwania przez osadzenia i małe klasyfikatory do Qwena i Gemini. L2 jako stan z przyrostami, polecenia i proste pytania bez modeli językowych, wyszukiwanie hybrydowe (BM25 i wektory), paragony przez OCR i parser, percepcja z klatek kluczowych, warianty użycia GPU, prywatność pamięci promptu, budżet przed i po, pomiary. |
 
 ## Plany mieszkania
 
