@@ -17,6 +17,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [gpu.md](gpu.md) | Propozycja wymiany karty graficznej w Newtonie (używany GeForce RTX 3060 12 GB) i porównanie kart. |
 | [modele.md](modele.md) | Modele decyzyjne, predykcyjne i małe klasyfikatory obok modeli językowych: zasady, gdzie mają sens (tożsamość jako prawdopodobieństwo, router modeli, zapasy, koszty, filtry przed modelem w tle), gdzie ich nie używać, kolejność, Gemini Decisions API. |
 | [optymalizacja.md](optymalizacja.md) | Optymalizacja obliczeń na Newtonie: kaskada od reguł, parserów i wyszukiwania przez osadzenia i małe klasyfikatory do Qwena i Gemini. L2 jako stan z przyrostami, polecenia i proste pytania bez modeli językowych, wyszukiwanie hybrydowe (BM25 i wektory), paragony przez OCR i parser, percepcja z klatek kluczowych, warianty użycia GPU, wybór modelu lokalnego (Qwen3.5, Gemma 4, Bielik), prywatność pamięci promptu, budżet przed i po, pomiary. |
+| [transkrypcja.md](transkrypcja.md) | Rozpoznawanie mowy: zastosowania (polecenia, rozmowy do L1, notatki i wiadomości głosowe), porównanie modeli po polsku (Parakeet, Canary, Whisper, Cohere, Nemotron, Voxtral), proponowany przebieg z drugim przejściem i słownikiem domu, co waży więcej niż model, plan pomiaru. |
 
 ## Plany mieszkania
 
