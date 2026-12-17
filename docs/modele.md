@@ -1,6 +1,8 @@
 # Modele decyzyjne, predykcyjne i inne — gdzie mają sens w Alfredzie
 
 > Analiza do DESIGN.md v2.24 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md.
+>
+> **Ogrzewanie pominięte (decyzja z 17.12):** kocioł Viessmann pracuje w trybie pogodowym i utrzymuje w mieszkaniu stałą temperaturę, a sterowanie ogrzewaniem jest niezależne od Alfreda — bez modeli cieplnych i planowania ogrzewania.
 
 ## 0. W skrócie
 
@@ -24,7 +26,7 @@ Model językowy powinien być interfejsem i rozumowaniem w trudnych przypadkach,
 ## 1. Zasady
 
 1. **Twarde reguły zostają regułami.** Blokady (pkt 1.4), zgody i zasady prywatności to jawne tabele decyzyjne z testami, nigdy model uczony.
-2. **Model proponuje albo stroi w dozwolonych granicach.** Akcje z fizycznym skutkiem (ogrzewanie, światło) mieszczą się w zakresach z pkt 1.4. Wszystko inne to propozycja do potwierdzenia.
+2. **Model proponuje albo stroi w dozwolonych granicach.** Akcje z fizycznym skutkiem (np. światło, klimatyzacja) mieszczą się w zakresach z pkt 1.4. Wszystko inne to propozycja do potwierdzenia.
 3. **Prawdopodobieństwa skalibrowane, koszty asymetryczne.** Decyzja minimalizuje oczekiwany koszt: ujawnienie sejfu przy obcym kosztuje nieporównanie więcej niż niepotrzebne przełączenie odpowiedzi na zegarek. Każda decyzja trafia do dziennika razem z prawdopodobieństwem.
 4. **Zrozumiałość ważniejsza od ostatniego procenta trafności.** Regresja logistyczna, drzewa decyzyjne, proste modele fizyczne. Alfred musi umieć odpowiedzieć na „dlaczego?”.
 5. **Mało danych — to jedno gospodarstwo.** Start od rozsądnych założeń i reguł, powolne uczenie (aktualizacja bayesowska, uczenie przyrostowe), zawsze z bezpiecznym zachowaniem zapasowym.
@@ -46,8 +48,7 @@ Model językowy powinien być interfejsem i rozumowaniem w trudnych przypadkach,
 
 | Gdzie | Model | Zysk |
 | :--- | :--- | :--- |
-| **Ogrzewanie** (N5 z przeglądu) | Model cieplny dla każdej pętli lub pomieszczenia (szary model RC): temperatura teraz, na zewnątrz, zawór, słońce, liczba osób → temperatura za godzinę. Parametry dopasowane do danych z czujników Aqara i zaworów. Na tej podstawie planowanie z wyprzedzeniem: pętle w jastrychu — godziny, frezowane — 30–60 min, z prognozą pogody i strefami G13. | Ciepło na czas, mniej przegrzewania; łatwe wyjaśnienie *„dlaczego w łazience zimno?”*. |
-| **Obecność i powroty** (za zgodą) | Prawdopodobieństwo obecności dla pory i dnia tygodnia (tygodniowy histogram, kalendarz). | Dogrzanie przed powrotem, kontekst gotowy wcześniej, „ostatni wychodzi”. |
+| **Obecność i powroty** (za zgodą) | Prawdopodobieństwo obecności dla pory i dnia tygodnia (tygodniowy histogram, kalendarz). | Kontekst gotowy wcześniej, „ostatni wychodzi”, przypomnienia przy wyjściu (F9). |
 | **Zapasy** (F21) | Dla każdego produktu model odstępów między zakupami i ilości (z sezonowością) → prawdopodobieństwo, że produkt się kończy. | Trafniejsze i tańsze niż model językowy; podaje pewność. |
 | **Koszty i zużycie** (F2, F19) | Regresja: gaz w zależności od stopniodni, prąd od pory i strefy G13. Reszty z regresji wykrywają anomalie. | Prognoza rozliczenia i ostrzeżenia bez fałszywych alarmów przy mrozie. |
 | **Sen Romka** (F4) | Przewidywana pora zasypiania z M3 i wieczornego rytuału; tylko bieżące agregaty. | Ciche godziny bez ręcznego włączania. |
@@ -82,7 +83,6 @@ Model językowy powinien być interfejsem i rozumowaniem w trudnych przypadkach,
 2. **Etap 2:** lokalny klasyfikator poleceń — cel opóźnienia i mniej tokenów.
 3. **Etap 3:** filtry przed modelem w tle: kandydaci do L3 i Wingmana, tematy wrażliwe, rozmowa zdalna.
 4. **Etap 4:**
-   - model cieplny i planowanie ogrzewania;
    - prognozy zużycia i zapasów;
    - model użyteczności powiadomień;
    - router modeli;
@@ -103,4 +103,4 @@ Model językowy powinien być interfejsem i rozumowaniem w trudnych przypadkach,
 1. Czy wpisać to do DESIGN.md?
 2. Modele nawyków (obecność, powroty, sen Romka) — tak, za zgodą każdej osoby, czy na razie bez nich?
 3. Gemini Decisions API — rozważamy jako drugą opinię w chmurze (tylko dane zsyntetyzowane), gdy zapadnie decyzja o rozliczeniu Gemini API?
-4. Co z predykcji najpierw: ogrzewanie, zapasy czy koszty?
+4. Co z predykcji najpierw: zapasy czy koszty?
