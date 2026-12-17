@@ -1,7 +1,7 @@
 # DESIGN DOCUMENT: Integracja domofonu ACO i dzwonka z Home Assistant i Alfredem
 
-**Wersja:** 0.4 (propozycja; fazy D0–D2 zamiast etapów)  
-**Data:** 2026-12-16  
+**Wersja:** 0.5 (propozycja; Ulanzi poza projektem Alfreda)  
+**Data:** 2026-12-17  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.4 (twarde blokady), 1.6 (kamera Dahua), 1.12 (funkcja F12), 3.3.I
 
 ---
@@ -106,7 +106,7 @@ Fazy D0–D2 należą do etapu 4 planu z DESIGN.md (moduł 16).
 
 **Faza D0 — dzwonek przy drzwiach mieszkania (propozycja; decyzja odłożona)**
 1. Automatyzacja w Home Assistant na naciśnięcie przycisku:
-   * dźwięk z brzęczyka `Ulanzi TC001` i napis „Dzwonek”;
+   * zdarzenie dzwonka w HA, które mogą pokazać inne urządzenia (np. brzęczyk Ulanzi — konfiguracja poza projektem Alfreda);
    * krótkie mignięcie lamp w pomieszczeniach, w których ktoś jest (poza pokojem Romka w czasie snu);
    * powiadomienie na telefony i zegarki.
 2. Po uruchomieniu węzłów audio Alfreda (DESIGN.md, etap 2): dzwonek na węzłach zgodnie z trybem.

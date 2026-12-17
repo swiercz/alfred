@@ -2,7 +2,7 @@
 
 > Przegląd całego [DESIGN.md](../DESIGN.md), [DESIGN-domofon.md](../DESIGN-domofon.md), [DESIGN-wydatki.md](../DESIGN-wydatki.md), dokumentów w `docs/` i danych planu mieszkania. Cztery perspektywy: spójność dokumentu, prywatność i bezpieczeństwo, architektura i niezawodność, nowe funkcje i wygoda. Każde ustalenie jest sprawdzone w tekście; numery linii dotyczą DESIGN.md v2.21. Liczby oznaczone „szac.” to szacunki do potwierdzenia pomiarem. Fakty prawne to wskazówki, nie porada prawna. Poprzedni przegląd ([przeglad-calosci.md](przeglad-calosci.md)) jest już uwzględniony w dokumencie.
 
-## Decyzje Przemka (16.12, wpisane do DESIGN.md v2.22–2.23)
+## Decyzje Przemka (16–17.12, wpisane do DESIGN.md v2.22–2.24)
 
 | Punkt | Decyzja |
 | :--- | :--- |
@@ -16,6 +16,7 @@
 | W3 | Zastąpione planem Przemka (DESIGN.md, sekcja 5): przygotowanie → śledzenie i identyfikacja z podglądem na planie → głos (polecenia HA i wiedza ogólna) → ciągła transkrypcja i pamięć → pełna funkcjonalność → kontekst mówcy → zdarzenia niewerbalne. Rozwiązuje to też S2 i S6. |
 | W11 | UPS już jest: w schowku (QNAP i sieć) i w serwerowni (Newton). |
 | S9, S13, S23 | Poprawione (zgoda Marty na pomysły z rozmów, nieaktualny odsyłacz, fazy domofonu D0–D2). |
+| W5, U-c (17.12) | Wyświetlacze e-ink i Ulanzi wyłączone z projektu Alfreda (e-ink: pogoda i kalendarz co 15 min). Alfred publikuje neutralny status — bez imion i treści — w MQTT, Home Assistant i webhookach (DESIGN.md pkt 3.3.K); Ulanzi pokazuje go poza projektem. |
 
 Pozostałe punkty czekają na decyzje albo na wdrożenie.
 

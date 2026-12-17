@@ -1,7 +1,7 @@
 # DESIGN DOCUMENT: Wydatki, media i lista zakupów
 
-**Wersja:** 0.6 (propozycja; etapy według nowego planu z DESIGN.md, testy F22 bez rozmów telefonicznych)  
-**Data:** 2026-12-16  
+**Wersja:** 0.7 (propozycja; bez wyświetlaczy e-ink, które nie należą już do projektu Alfreda)  
+**Data:** 2026-12-17  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (prywatność), 1.8, 1.12 (funkcje F18–F22), 1.13, 2.3 (rozliczenia mediów), 3.3.A, 3.3.J, 4.2, 4.3, sekcja 5 (moduł 14)
 
 ---
@@ -242,7 +242,7 @@ Ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek, o prywatnych — tylk
 * **Kanały publiczne:**
   * zestawienia wydatków wspólnych — w trybach `SOLO_*` i `FAMILY` (przy dzieciach bez pozycji z flagą `HIDE_FROM_CHILDREN`); w pozostałych trybach Alfred odpowiada kanałem prywatnym (*„Wysłałem Ci na zegarek”*, pkt 1.2);
   * wydatki prywatne — na kanale publicznym tylko w trybie `SOLO_<właściciel>`;
-  * lista zakupów — pozycje wspólne w trybach `SOLO_*`, `FAMILY` i `RELATIVES`, bez kategorii „zdrowie”; w pozostałych trybach nie jest pokazywana na `E1001` ani czytana na głos.
+  * lista zakupów — pozycje wspólne w trybach `SOLO_*`, `FAMILY` i `RELATIVES`, bez kategorii „zdrowie”; w pozostałych trybach nie jest czytana na głos.
 * **E-mail:** Alfred ma dostęp tylko do własnej skrzynki, do której Wasze reguły przekazują wybrane wiadomości (rozdz. 2.1). Ich treść jest traktowana jak surowe wiadomości (`STRICT_LOCAL`); do rejestru trafiają tylko faktury, rozliczenia i zamówienia.
 * **Konta Lidl Plus** (Przemka i Marty) obsługuje kontener na Galileo z dostępem do internetu tylko do serwerów Lidla. Tokeny odświeżania i dostęp do skrzynki Alfreda są sekretami poza repozytorium.
 * **Przechowywanie:** oryginały paragonów i faktur — propozycja: 5 lat (gwarancje, reklamacje, rozliczenia); rejestr wydatków — do usunięcia przez właściciela; kopia zapasowa razem z bazami Alfreda (DESIGN.md, pkt 3.3.G).
