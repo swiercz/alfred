@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.26 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.27 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-16  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -23,6 +23,7 @@
   * Jeśli hasło *„Alfred”* wypowie ktokolwiek spoza listy (Romek lub inne dziecko, członek rodziny, gość, osoba obca) albo padnie ono z telewizora, system **ignoruje wywołanie** (brak reakcji głosowej i brak odtwarzania fillera/dżingla). Dopiero po wywołaniu przez osobę z listy Alfred wchodzi w interakcję i może zwracać się bezpośrednio również do pozostałych obecnych.
   * **Dwa poziomy pewności (U2):** pełne uprawnienia tylko wtedy, gdy zgadzają się głos i pozycja mówcy (kamera, mmWave albo kierunek głosu). Gdy potwierdzony jest tylko głos, Alfred wykonuje proste polecenia domowe, ale nie ujawnia danych z sejfów ani spraw domowych. Chroni to przed odtworzeniem nagrania głosu domownika, np. z głośnika telefonu.
   * Słowo wybudzające obejmuje formy *„Alfred”* i *„Alfredzie”* (wołacz). Profile głosu dostosowują się do zmian, np. chrypki albo przeziębienia.
+  * **„Naciśnij i mów” na iPhonie (F23):** zamiast słowa „Alfred” Przemek i Marta mogą użyć skrótu na swoim iPhonie (przycisk czynności, przycisk na ekranie blokady albo widżet) i powiedzieć polecenie do telefonu, w domu i poza nim. Nagranie z bliska jest lepiej rozpoznawane, a odpowiedź przychodzi kanałem prywatnym, na telefon albo zegarek; na głos w pomieszczeniu tylko na prośbę i zgodnie z trybem mieszkania. Telefon jest przypisany do osoby, a głos jest dodatkowo weryfikowany (pkt 3.2, krok 3; szczegóły — pkt 3.3.C).
 * **Śledzenie wszystkich osób w mieszkaniu (*Unified Multi-Entity Tracking*):**
   * Każda osoba przebywająca w mieszkaniu — domownicy, rodzina, goście i osoby obce — jest śledzona **na bieżąco** jako obiekt `TrackedPerson`. Czujniki mmWave w każdym pomieszczeniu prowadzą ślad pozycji każdej osoby, a kamery i głos przypisują do tego śladu tożsamość (*sticky identity*). Szczegóły — pkt 1.6. Każdy obiekt zawiera:
     1. **Tożsamość i kategorię (`identity`, `category`):** `resident:przemek`, `resident:marta`, `resident:romek`, `family:<id>:<imię>`, `guest:<id>:<imię>` (z lokalnego rejestru osób) lub `stranger:<nr>` (osoba obca lub nierozpoznana); do tego flaga `is_child` i pewność identyfikacji (`identity_confidence`).
@@ -55,9 +56,9 @@
 
 ### 1.2. Wymagania prywatności, izolacji i bezpieczeństwa (`STRICT_LOCAL` & `EYES_ONLY`)
 1. **Co nigdy nie opuszcza infrastruktury lokalnej / VPN (`STRICT_LOCAL`):**
-   * surowy dźwięk z mikrofonów i obraz z kamer, w tym nagrania z dźwiękiem (QVR Pro na QNAP, kopia zapasowa na Newtonie),
+   * surowy dźwięk z mikrofonów i obraz z kamer, w tym nagrania z dźwiękiem (QVR Pro na QNAP, kopia zapasowa na Newtonie), nagrania z „naciśnij i mów” i notatki głosowe,
    * **surowe transkrypcje rozmów** — bufor L1 i każdy dosłowny zapis wypowiedzi,
-   * **surowa treść wiadomości** (Signal, WhatsApp, Facebook Messenger oraz e-maile przekazane Alfredowi — pkt 1.13),
+   * **surowa treść wiadomości** (Signal, WhatsApp, Facebook Messenger oraz e-maile przekazane Alfredowi — pkt 1.13), także wiadomości głosowe i ich transkrypcje,
    * dane biometryczne i identyfikacyjne wszystkich osób: wektory twarzy, głosu, sylwetki i wyglądu,
    * surowa telemetria śledzenia (pozycje $(x, y)$ z kamer i czujników mmWave),
    * kody dostępu i hasła (alarm, Nuki, konta),
@@ -65,13 +66,13 @@
    * tytuły, opisy, uczestnicy i linki spotkań z kalendarza służbowego Przemka — Alfred w ogóle ich nie przechowuje (pkt 1.11).
 2. **Co może trafić do chmury (Gemini, ElevenLabs, powiadomienia push):**
    * informacje **zsyntetyzowane**: streszczenia, wyciągnięte fakty, stanowiska rozmówców, odpowiedzi;
-   * treść polecenia, które Przemek lub Marta skierowali bezpośrednio do Alfreda.
+   * treść polecenia, które Przemek lub Marta skierowali bezpośrednio do Alfreda — także tekst rozpoznany z notatki głosowej i z „naciśnij i mów”.
    * Syntezę surowych danych wykonują lokalne modele na Newtonie, w tle (pkt 1.8); chmura dostaje wyłącznie wynik syntezy.
    * Dane z sejfów mogą trafić do Gemini jako dane zsyntetyzowane, ale tylko w zapytaniach właściciela sejfu: na jego kanale prywatnym albo na kanale publicznym w trybie `SOLO_<właściciel>` (D1).
    * **Kontrola na wyjściu:** każde zapytanie do chmury przechodzi przez deterministyczny filtr, który blokuje dosłowne fragmenty transkrypcji L1 i wiadomości (np. ciągi co najmniej 8 kolejnych słów zgodnych ze źródłem, z wyjątkiem bieżącego polecenia) oraz kody dostępu. Każde wywołanie trafia do dziennika wysyłek (czas, model, cel, rozmiar).
 3. **Kanały publiczne i prywatne:**
    * Ograniczenia trybów mieszkania (pkt 4) dotyczą wyłącznie **kanałów publicznych**: głosu w mieszkaniu oraz tabletu, przed którym nie rozpoznano domownika. Status Alfreda publikowany dla innych urządzeń (pkt 3.3.K) jest zawsze neutralny: bez imion i treści.
-   * **Kanały prywatne** — zegarek (*Silent Wingman*), rozmowa 1:1 z Alfredem na Signalu (pkt 1.5) i tablet z rozpoznaną twarzą domownika (pkt 5) — zawsze mogą przekazać odbiorcy dane `HOUSEHOLD` i jego własny sejf, niezależnie od trybu mieszkania.
+   * **Kanały prywatne** — zegarek (*Silent Wingman*), rozmowa 1:1 z Alfredem na Signalu (pkt 1.5), odpowiedzi na „naciśnij i mów” na iPhonie (pkt 1.1) i tablet z rozpoznaną twarzą domownika (pkt 5) — zawsze mogą przekazać odbiorcy dane `HOUSEHOLD` i jego własny sejf, niezależnie od trybu mieszkania.
    * Gdy na kanale publicznym nie wolno czegoś powiedzieć, Alfred domyślnie odpowiada kanałem prywatnym (*„Wysłałem Ci na zegarek”*). Pytający domownik może się zgodzić na odpowiedź na głos (*„możesz powiedzieć na głos”*), ale tylko dla danych `HOUSEHOLD` i własnego sejfu, nigdy dla sejfu małżonka i nigdy w trybach `STRANGERS` i `INTRUSION` (U12).
 4. **Tryby mieszkania dla kanałów publicznych (`APARTMENT_SOCIAL_MODE`):**
    * Tryb jest wspólny dla całego mieszkania i wynika ze śledzenia osób (pkt 1.6). Wyznacza go **najmniej zaufana kategoria wśród obecnych**: Obcy < Goście < Rodzina < Domownicy. Osoba stojąca w otwartych drzwiach wejściowych liczy się jako obecna.
@@ -147,10 +148,12 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
   * **Archiwizacja:** konto Przemka jest podłączone jako urządzenie połączone (*Linked Device*) wyłącznie do odbioru i lokalnej archiwizacji w `PostgreSQL` (czaty 1-na-1 i grupowe). Konto Marty — tylko jeśli zechce.
   * Z własnego konta Alfred pisze tylko do domowników. Wiadomość do drugiego domownika na prośbę jednego z nich wysyła po potwierdzeniu treści przez proszącego. Z kont domowników nic nie wysyła — tam może najwyżej przygotować szkic.
   * Polecenia wysyłane spoza domu działają według zasad trybu `AWAY` (F13).
+  * **Notatki głosowe (F24):** zamiast pisać, Przemek i Marta mogą wysłać Alfredowi nagranie głosowe, np. *„tankowanie Audi, 52 litry, 340 zł, przebieg 182 400”* (F20), *„zapisz: fryzjer 80 zł”* (F18), notatkę albo pytanie. Nagranie jest rozpoznawane lokalnie na Newtonie ze słownikiem domu (pkt 3.3.C) i usuwane po rozpoznaniu, a dalej działa jak wiadomość tekstowa. Gdy rozpoznanie jest niepewne, Alfred odpisuje, co zrozumiał, i prosi o potwierdzenie. Przekazane nagrania innych osób są treścią wiadomości: do Gemini trafia najwyżej ich streszczenie (pkt 1.2).
 * **WhatsApp oraz Facebook Messenger (ściśle *Read-Only* — lokalna archiwizacja i podsumowania):**
   * Dostęp **wyłącznie do odczytu** wątków (grupy przedszkolne, szkolne, sąsiedzkie, rodzinne, ekipy).
   * **ZAKAZ wysyłania wiadomości** na WhatsApp oraz Facebook Messenger (brak uprawnień zapisu w konektorach).
   * Mostki są nieoficjalne i mogą skończyć się blokadą konta. Alfred monitoruje, czy działają (F17), a ich awaria nie wyłącza funkcji krytycznych (U22).
+* **Wiadomości głosowe w archiwizowanych czatach (F25):** nagrania z czatów Signal, WhatsApp i Messenger (np. z grup przedszkolnych i rodzinnych) mostki pobierają razem z tekstem, a Newton rozpoznaje je lokalnie, zanim powstaną streszczenia i propozycje zadań (F7). Plik dźwiękowy jest usuwany po rozpoznaniu; w archiwum zostaje transkrypcja oznaczona jako wiadomość głosowa (pkt 3.3.B).
 
 ### 1.6. Kategorie osób, śledzenie i identyfikacja
 1. **Kategorie osób:**
@@ -211,7 +214,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 
 ### 1.8. Ścieżka krytyczna i przetwarzanie w tle
 * **Ścieżka krytyczna** — uruchamiana wyłącznie po wywołaniu Alfreda przez Przemka lub Martę; tylko tu ktoś czeka na wynik:
-  1. potwierdzenie słowa wybudzającego i tożsamości mówcy,
+  1. potwierdzenie słowa wybudzającego (albo nagrania z „naciśnij i mów”) i tożsamości mówcy,
   2. zamiana polecenia na tekst z najwyższym priorytetem na GPU (`PRIORITY_WAKE`),
   3. krótka lokalna klasyfikacja polecenia: proste polecenie domowe → wykonanie lokalne i dżingiel, reszta → Gemini,
   4. złożenie kontekstu z danych przygotowanych wcześniej w tle (bez uruchamiania dużych modeli lokalnych),
@@ -234,7 +237,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 | Śledzenie i identyfikacja | śledzone wszystkie osoby w mieszkaniu; zamiana tożsamości po minięciu się wykryta i poprawiona w ≤ 10 s (twarz lub głos); słowo wybudzające: ≤ 1 fałszywe wybudzenie na dobę na urządzenie przy włączonym TV i ≤ 5% nierozpoznanych wywołań domowników; weryfikacja mówcy: ≤ 1% osób spoza domowników przyjętych jako domownik |
 | Pojemność | co najmniej 12 osób jednocześnie (impreza), 2 równoległe rozmowy z Alfredem (Przemek i Marta), 6 węzłów audio wysyłających dźwięk w sposób ciągły (pkt 3.3.C); przy dużej liczbie osób percepcja zwalnia, żeby nie opóźniać odpowiedzi |
 | Przepustowość | łącze w mieszkaniu: 1 Gb/s pobieranie, 300 Mb/s wysyłanie (pkt 2.2); obraz z kamer i dźwięk z węzłów audio do Newtona to łącznie ok. 15–30 Mb/s, więc łącze nie jest ograniczeniem |
-| Przechowywanie danych | L1: tylko RAM, 5 min; L2: do końca rozmowy + 24 h; L3: do usunięcia przez właściciela; wektory wyglądu (ubiór): w obrębie dnia lub wizyty; profile obcych: 24 h; zarejestrowani goście: 12 miesięcy od ostatniej wizyty; archiwum wiadomości: np. 24 miesiące; dziennik wysyłek do chmury: 90 dni; dziennik akcji (narzędzia zmieniające stan): 90 dni; kalendarz służbowy: tylko bloki zajętości (pkt 1.11); oryginały paragonów i faktur: propozycja 5 lat, wiadomości w skrzynce Alfreda: do 7 dni po imporcie (pkt 1.13); logi aplikacji bez treści rozmów i danych osobowych |
+| Przechowywanie danych | L1: tylko RAM, 5 min; L2: do końca rozmowy + 24 h; L3: do usunięcia przez właściciela; wektory wyglądu (ubiór): w obrębie dnia lub wizyty; profile obcych: 24 h; zarejestrowani goście: 12 miesięcy od ostatniej wizyty; archiwum wiadomości: np. 24 miesiące; dziennik wysyłek do chmury: 90 dni; dziennik akcji (narzędzia zmieniające stan): 90 dni; kalendarz służbowy: tylko bloki zajętości (pkt 1.11); oryginały paragonów i faktur: propozycja 5 lat, wiadomości w skrzynce Alfreda: do 7 dni po imporcie (pkt 1.13); nagrania z „naciśnij i mów”, notatki i wiadomości głosowe: plik usuwany po rozpoznaniu (transkrypcje wiadomości głosowych — jak archiwum wiadomości); logi aplikacji bez treści rozmów i danych osobowych |
 | Nagrania z kamer | QVR Pro na QNAP (Reolink i Tapo z dźwiękiem; Dahua nie ma mikrofonu), kopia zapasowa na Newtonie (VM TrueNAS), bez chmury producentów. To osobny proces, niezależny od Alfreda: tryb prywatny ani polecenie „zapomnij” nie wstrzymują nagrywania, a archiwum nagrań nie trafia do L1–L3 ani do chmury. Retencja — propozycja do potwierdzenia: Reolink i Tapo 7 dni, Dahua 72 h i tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza; kopia przechowywana nie dłużej niż oryginał; dostęp mają tylko Przemek i Marta. Alfred korzysta wyłącznie ze strumieni na żywo: obrazu, a z Reolinka i Tapo także dźwięku dla węzłów audio (pkt 3.3.C). Kamera Dahua obejmuje część wspólną budynku, więc jej nagrania nie korzystają z wyłączenia RODO dla celów czysto osobistych (do sprawdzenia: oznaczenie kamery, uzgodnienie z zarządcą) |
 | Bezpieczeństwo infrastruktury | szyfrowanie dysków Newtona (serwerownia nie jest wyłącznie nasza), także kopii nagrań na VM TrueNAS; odblokowanie dysków po restarcie tylko przy połączeniu z mieszkaniem (Clevis/Tang, pkt 3.3.G); kamery i urządzenia IoT w osobnych sieciach (VLAN) bez dostępu do internetu; maszyna wirtualna Alfreda łączy się z internetem tylko z listą dozwolonych usług (pkt 3.3.E); hasła i klucze poza repozytorium; szyfrowane połączenia między usługami; szyfrowane kopie zapasowe baz (pkt 3.3.G) |
 | Koszty | miesięczny budżet na Gemini i ElevenLabs; ostrzeżenie przy 80%; po przekroczeniu niższe poziomy rozumowania i tańsze modele (pkt 1.7) |
@@ -275,7 +278,7 @@ Przemek często prowadzi wideorozmowy przy biurku. Ich treść nie może trafić
 
 ### 1.12. Funkcje dodatkowe i etapy (D4)
 
-Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md), rozdz. 4) przypisane do etapów z sekcji 5. Funkcje F18–F22 (wydatki, zakupy i prezenty) opisuje pkt 1.13. Uwagi U1–U22 są wpisane bezpośrednio w punktach 1.1–1.10 (z identyfikatorem w nawiasie).
+Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md), rozdz. 4) przypisane do etapów z sekcji 5. Funkcje F18–F22 (wydatki, zakupy i prezenty) opisuje pkt 1.13, a F23–F26 (głos poza słowem „Alfred”: „naciśnij i mów”, notatki i wiadomości głosowe, słownik domu) — pkt 1.1, 1.5 i 3.3.C. Uwagi U1–U22 są wpisane bezpośrednio w punktach 1.1–1.10 (z identyfikatorem w nawiasie).
 
 | Funkcja | Co robi | Etap |
 | :--- | :--- | :--- |
@@ -284,19 +287,23 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 | **F5** Zaufani opiekunowie | proste polecenia dla opiekunów: dostęp podstawowy (`voice_access = basic`, pkt 1.6), nadawany przez rodziców osobno dla każdej osoby | 2 (dostęp podstawowy) |
 | **F4** Sen Romka i ciche godziny | niższa głośność przy pokoju Romka, bez dżingli, odpowiedzi na zegarek; włączane poleceniem albo automatycznie (Romek w łóżku według M3, wieczór) | 2 |
 | **F11** Komunikaty w pomieszczeniu adresata | minutniki i prośby typu *„powiedz Marcie, że obiad gotowy”* trafiają tam, gdzie jest adresat; Alfred sprawdza, kto jeszcze usłyszy | 2 |
+| **F23** „Naciśnij i mów” na iPhonie | polecenie nagrane skrótem na telefonie zamiast słowa „Alfred”, odpowiedź kanałem prywatnym (pkt 1.1, 3.3.C) | 2 (polecenia HA i wiedza ogólna), 4 (pełny kanał prywatny) |
+| **F26** Słownik domu i autopoprawki | imiona z formami, nazwy urządzeń i pomieszczeń, produkty i słowa domowników poprawiają rozpoznawanie mowy; autopoprawki mówiącego w poleceniach (*„zgaś… nie, przyciemnij”*, *„nie, w sypialni”*) (pkt 3.3.C) | 2 (polecenia), 3–4 (rozmowy, produkty) |
 | **F16** Panel prywatności | *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*, *„tryb prywatny”* (etap 3); *„co o mnie wiesz?”*, *„skąd to wiesz?”* i cotygodniowy raport wysyłek do chmury (etap 4) | 3 i 4 |
 | **F3** Dziennik zdrowia Romka | leki, gorączka, szczepienia, drzemki; przypomnienia o dawkach wpisanych przez rodziców, bez doradzania | 4 |
 | **F6** Poranny briefing | kalendarze, sprawy z przedszkola, pogoda, jakość powietrza, MPK, wywóz śmieci; przygotowany w nocy lokalnie | 4 |
 | **F7** Grupy przedszkolne i rodzinne | sprawy do załatwienia z wiadomości jako propozycje zadań i wpisów do zatwierdzenia | 4 |
 | **F8** Pamięć ustaleń | przypomnienie ustaleń z gośćmi przed ich następną wizytą (U13, U16) | 4 |
-| **F13** Rozmowa tekstowa | pytania i polecenia na Signalu, także spoza domu (zasady trybu `AWAY`) | 4 |
+| **F13** Rozmowa tekstowa | pytania i polecenia na Signalu (tekstem albo notatką głosową, F24), także spoza domu (zasady trybu `AWAY`) | 4 |
+| **F24** Notatki głosowe na Signalu | nagranie zamiast wiadomości tekstowej: polecenia, pytania, notatki, wydatki, tankowania; rozpoznawane lokalnie i usuwane po rozpoznaniu (pkt 1.5) | 4 |
+| **F25** Wiadomości głosowe w czatach | nagrania z grup i rozmów w archiwum Signal, WhatsApp i Messenger rozpoznawane lokalnie przed streszczeniem (pkt 1.5, 3.3.B) | 4 |
 | **F18** Rejestr wydatków | paragony i faktury: zdjęcia i pliki na Signalu, e-paragony z aplikacji (Moja Biedronka — JSON; Lidl Plus — import automatyczny z obu kont na końcu etapu 4), faktury, rozliczenia wspólnoty i zamówienia (Allegro, Amazon) z e-maila, wpisy głosowe; kategorie i zakres (prezenty w sejfie kupującego, bez śladów), potwierdzenia na Signalu, terminy płatności: zestawienia przelewów dla płacącego i ostrzeżenia przed fałszywymi fakturami, ostrzeżenia o kosztach wyższych niż zwykle, raport miesięczny (pkt 1.13) | 4 |
 | **F19** Koszty mediów | prąd (Tauron G13 — zużycie w strefach, rozliczenie dwa razy w roku), gaz (myORLEN), woda (wodomierz — po integracji z HA) i opłaty dla wspólnoty: liczniki z HA i stawki z faktur (z opłatami stałymi); prognoza do końca okresu i rozliczeń (dopłata albo zwrot), porównanie z dokumentem, przypomnienie o samoodczycie gazomierza (pkt 1.13) | 4 |
 | **F21** Lista zakupów i zapasy | wspólna lista w HA, dopisywanie głosem; sugestie i ostrzeżenia, że coś się kończy, na podstawie historii paragonów (pkt 1.13) | 4 |
 | **F2** Nietypowe zużycie | przepływ wody w nocy (po integracji wodomierza), nietypowe zużycie gazu (z uwzględnieniem temperatury na zewnątrz), wzrost stałego poboru prądu, pozostawiony piekarnik, kody błędów kotła; liczniki i stawki wspólne z F19 | 4 |
 | **F9** Przypomnienia zależne od sytuacji | *„gdy Marta wróci”*, *„gdy wyjdę”*; przy wyjściu tablet albo głos przy drzwiach przypomina o parasolu czy paczce | 4 (rozszerzenie w etapie 6) |
 | **F12** Dzwonek, domofon i goście | przycisk dzwonka przy drzwiach mieszkania (już w HA): co ma robić — decyzja odłożona (propozycja w [DESIGN-domofon.md](DESIGN-domofon.md)); powiadomienia ze zdjęciem z Dahua (telefon pobiera je z HA, poza domem przez VPN); wywołanie z domofonu i zdalne otwieranie drzwi klatki przez domownika z aplikacji HA (moduł ESPHome w unifonie); Alfred nigdy nie otwiera drzwi | 4 (dzwonek — po decyzji) |
-| **F20** Auta | Audi A6 C7 Avant i Opel Astra H, bez integracji z HA: przebieg głosem, na Signalu albo ze zdjęcia licznika; tankowania, spalanie i koszt na kilometr dla każdego auta, serwisy, terminy OC i przeglądów (pkt 1.13) | 4 |
+| **F20** Auta | Audi A6 C7 Avant i Opel Astra H, bez integracji z HA: przebieg głosem, na Signalu (tekstem albo notatką głosową) albo ze zdjęcia licznika; tankowania, spalanie i koszt na kilometr dla każdego auta, serwisy, terminy OC i przeglądów (pkt 1.13) | 4 |
 | **F22** Pomysły na prezenty | z rozmów w domu (pod nieobecność kupującego — za zgodą obojga, bez cytatu i źródła), z komunikatorów kupującego i z wpisów ręcznych; w sejfie kupującego (dla Romka — wspólne, ukryte przed dziećmi); zestawienie przed okazją z historią prezentów (pkt 1.13) | 4 (po zgodzie Marty) |
 | **F15** Tryb pracy i spotkania | już w pkt 1.10 | — |
 | **F10** Archiwum dokumentów | gwarancje, faktury, instrukcje; OCR i indeksowanie w nocy; korzysta z magazynu i odczytu dokumentów z F18 (paragony za sprzęt jako dowód zakupu) | po etapie 4 |
@@ -304,7 +311,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
 
 ### 1.13. Wydatki, media i zakupy (szczegóły: [DESIGN-wydatki.md](DESIGN-wydatki.md))
 
-* **Rejestr wydatków (F18):** Przemek i Marta wysyłają Alfredowi na Signalu zdjęcia lub skany paragonów i faktur oraz e-paragony z aplikacji sklepów (Moja Biedronka: plik JSON). E-paragony z Lidl Plus Alfred pobiera sam z obu kont (Przemka i Marty), przez nieoficjalne API, które może przestać działać. Faktury (Tauron, myORLEN, internet), naliczenia i rozliczenia wspólnoty oraz zamówienia z Allegro i Amazona przychodzą e-mailem: reguły w Waszych skrzynkach przekazują wybrane wiadomości do osobnej skrzynki Alfreda, więc Alfred nie ma dostępu do Waszej poczty. Rachunki płaci Przemek, zwykle kilkoma przelewami naraz, więc tylko on dostaje przed swoim dniem płatności zestawienie przelewów (z kodami QR). Alfred ostrzega, gdy numer konta różni się od poprzednich (fałszywa faktura), a zamiast budżetów — gdy wydatki są wyższe niż zwykle (ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek). Wydatki bez paragonu domownik podaje głosem albo tekstem (*„zapisz: fryzjer 80 zł”*). Każda pozycja dostaje kategorię. Alfred potwierdza zapis na Signalu, a poprawki domowników stają się regułami.
+* **Rejestr wydatków (F18):** Przemek i Marta wysyłają Alfredowi na Signalu zdjęcia lub skany paragonów i faktur oraz e-paragony z aplikacji sklepów (Moja Biedronka: plik JSON). E-paragony z Lidl Plus Alfred pobiera sam z obu kont (Przemka i Marty), przez nieoficjalne API, które może przestać działać. Faktury (Tauron, myORLEN, internet), naliczenia i rozliczenia wspólnoty oraz zamówienia z Allegro i Amazona przychodzą e-mailem: reguły w Waszych skrzynkach przekazują wybrane wiadomości do osobnej skrzynki Alfreda, więc Alfred nie ma dostępu do Waszej poczty. Rachunki płaci Przemek, zwykle kilkoma przelewami naraz, więc tylko on dostaje przed swoim dniem płatności zestawienie przelewów (z kodami QR). Alfred ostrzega, gdy numer konta różni się od poprzednich (fałszywa faktura), a zamiast budżetów — gdy wydatki są wyższe niż zwykle (ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek). Wydatki bez paragonu domownik podaje głosem, tekstem albo notatką głosową na Signalu (*„zapisz: fryzjer 80 zł”*, F24). Każda pozycja dostaje kategorię. Alfred potwierdza zapis na Signalu, a poprawki domowników stają się regułami.
 * **Zakres:** wydatki wspólne (jedzenie, chemia, Romek, kot, media, auto, dom) są `HOUSEHOLD`, pozostałe (np. zdrowie, prezenty) trafiają do sejfu osoby, która przysłała paragon: zakres `PRIVATE:<user_id>` w rejestrze wydatków, a każdy odczyt trafia do dziennika dostępów sejfu (U14). Przy niepewności obowiązuje *Fail-Safe Private* (pkt 1.2 pkt 6).
 * **Prezenty i inne wydatki w sejfie:** prezent dla małżonka jest w sejfie kupującego — druga osoba nie dowie się od Alfreda, czy, kiedy, gdzie i za ile go kupiono. Prezenty dla Romka od rodziców są wspólne, z flagą `HIDE_FROM_CHILDREN`. Zabezpieczenia ([DESIGN-wydatki.md](DESIGN-wydatki.md), rozdz. 4.1):
   * oznaczenie przy wysyłaniu (*„prezent dla Marty”*) albo w odpowiedzi na potwierdzenie;
@@ -314,7 +321,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
   * **pomysły na prezenty (F22):** Alfred zbiera je z rozmów w domu, z komunikatorów kupującego i z wpisów ręcznych, trzyma w sejfie kupującego i podsuwa przed okazją. Z rozmów pod nieobecność kupującego — za zgodą obojga (domyślnie wyłączone do zgody Marty, sekcja 6 pkt 8), w obie strony: wtedy sam pomysł, bez cytatu, źródła i daty. Nigdy z wpisów w sejfie obdarowywanej osoby, z tematów wrażliwych, z wypowiedzi z prośbą o dyskrecję ani z planów prezentów dla samego kupującego;
   * poza Alfredem prezent mogą zdradzić wspólne konto bankowe, wspólne konto w aplikacji sklepu czy powiadomienia o paczkach — tego Alfred nie ukryje.
 * **Koszty mediów (F19):** prąd (Tauron, taryfa G13 — zużycie rozdzielone na strefy według godzin), gaz (myORLEN, dawniej PGNiG), woda i ścieki oraz stałe opłaty dla wspólnoty (części wspólne, fundusz remontowy, śmieci) — z liczników w Home Assistant (pomiar 3 faz w rozdzielni, gazomierz; wodomierz po integracji) i stawek z faktur i naliczeń, łącznie z opłatami stałymi. Prognoza do końca okresu i rozliczeń (prąd jest rozliczany dwa razy w roku — Alfred zapowiada kwotę z wyprzedzeniem; dopłata albo zwrot), porównanie z dokumentem, przypomnienie o samoodczycie gazomierza z gotowym stanem z HA.
-* **Auta (F20):** Audi A6 C7 Avant i Opel Astra H, bez integracji z Home Assistant i bez łączności z producentem — przebieg głosem, na Signalu albo ze zdjęcia licznika; tankowania, spalanie i koszt na kilometr dla każdego auta, serwisy, terminy OC i przeglądów technicznych.
+* **Auta (F20):** Audi A6 C7 Avant i Opel Astra H, bez integracji z Home Assistant i bez łączności z producentem — przebieg głosem, na Signalu (tekstem albo notatką głosową, np. *„tankowanie Audi, 52 litry, 340 zł, przebieg 182 400”*) albo ze zdjęcia licznika; tankowania, spalanie i koszt na kilometr dla każdego auta, serwisy, terminy OC i przeglądów technicznych.
 * **Lista zakupów i zapasy (F21):** wspólna lista w Home Assistant. Na podstawie historii paragonów spożywczych Alfred szacuje, co się kończy, dopisuje sugestie i przypomina o nich (briefing, wejście do sklepu). To statystyka bez modelu językowego. Pozycje prywatne (np. prezent) nie trafiają do listy w HA, tylko do sejfu właściciela.
 * **Prywatność:**
   * zdjęcia, skany i pliki paragonów i faktur są `STRICT_LOCAL` (pkt 1.2); odczytuje je lokalny model w tle na Newtonie;
@@ -522,7 +529,7 @@ flowchart TD
    * głos samego Alfreda słyszany przez inne węzły — po znaczniku czasu odtwarzania i profilu głosu Alfreda;
    * telewizor i druga strona wideorozmowy — głos, którego nie da się przypisać żadnej śledzonej osobie w zasięgu węzła (pozycja i głos);
    * gdy gra Denon albo projektor, węzły bez sygnału wzorcowego (stół, aneks, tablet) mają wyższy próg słowa wybudzającego (U5).
-6. **Zamiana mowy na tekst:** polecenia (`PRIORITY_WAKE`) — whisper na GPU, z pierwszeństwem; rozmowy do L1 — szybki model na CPU (np. Parakeet TDT 0.6B v3, który obsługuje polski), dopóki nie ma większej karty graficznej. Pod obciążeniem transkrypcja do L1 może się opóźnić o kilka sekund. Jakość obu modeli porównujemy na nagraniach domowników.
+6. **Zamiana mowy na tekst:** polecenia (`PRIORITY_WAKE`) — whisper na GPU, z pierwszeństwem; rozmowy do L1 — szybki model na CPU (np. Parakeet TDT 0.6B v3, który obsługuje polski), dopóki nie ma większej karty graficznej. Pod obciążeniem transkrypcja do L1 może się opóźnić o kilka sekund. Jakość obu modeli porównujemy na nagraniach domowników. Oba korzystają ze słownika domu (F26, pkt 3.3.C): whisper dostaje najważniejsze słowa w prompcie początkowym, a wynik każdego modelu przechodzi przez dopasowanie do słownika.
 7. **Kto mówi:** `ECAPA-TDNN`, pozycja z trackera i — jeśli węzeł go podaje — kierunek głosu wskazują osobę mówiącą (*Speaker-to-Location Binding*, pkt 1.1).
 8. **L1** (`Redis`, osobna instancja bez zapisu na dysk, okno 5 min): `[19:42] Przemek (stół): …`, `[19:43] Gość Tomek (stół): …`. L1 nigdy nie opuszcza Newtona.
 9. **L2** (model w tle, CPU — gniazdo 2, co 15–30 s): przyrostowa synteza bieżącej rozmowy (ok. 400 tokenów) — temat, stanowiska rozmówców, ustalenia, otwarte pytania. Ten sam przebieg zasila wyzwalacze Wingmana (pkt 1.3). Do chmury może trafić tylko L2.
@@ -537,9 +544,10 @@ flowchart TD
    * osoby spoza listy (`resident:romek`, `family:*`, `guest:*` i inni bez dostępu głosowego, `stranger:*`), głos nierozpoznany, telewizor, głos Alfreda → **ODRZUĆ** bez żadnej reakcji. Wypowiedź zostaje w L1 jak każda inna.
 4. Przemek i Marta mogą rozmawiać z Alfredem jednocześnie, w osobnych sesjach (`alfred:dialogue:<user_id>`).
 5. W trybie `CARETAKER` głosem mogą wywołać Alfreda tylko osoby z listy — opiekun z dostępem podstawowym wydaje proste polecenia (to realizuje funkcję F5). Rodzice wydają pozostałe polecenia z Signala lub zegarka.
+6. **„Naciśnij i mów” (F23):** nagranie z iPhone'a omija wykrywanie słowa „Alfred”. Tożsamość wynika z telefonu przypisanego do osoby i jest potwierdzana głosem: głos właściciela daje uprawnienia jego kanału prywatnego, inny głos — tylko proste polecenia domowe. Polecenia spoza domu działają według zasad trybu `AWAY` (F13).
 
 #### Krok 4: Reakcja lokalna i kontekst
-1. **Klasyfikacja polecenia** (GPU: mały model i reguły; cel ok. 100 ms, do zmierzenia):
+1. **Klasyfikacja polecenia** (GPU: mały model i reguły; cel ok. 100 ms, do zmierzenia), poprzedzona autopoprawkami mówiącego (F26, pkt 3.3.C):
    * **proste polecenie domowe** (światło, scena, ekran projekcyjny, klimat, minutnik, dopisanie do listy zakupów, *„mam rozmowę”*, *„tryb prywatny”*, *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*) → wbudowane rozpoznawanie intencji Home Assistant (polskie zdania) albo lokalna obsługa w orkiestratorze, tylko dla encji z białej listy Alfreda → wykonanie → dżingiel (≤ 1,0 / 1,8 s, pkt 1.9);
    * **pozostałe** → Gemini, z modelem i poziomem rozumowania według pkt 1.7.
 2. **Wtrącenie:** jeśli 1,2 s po końcu wypowiedzi nic nie gra, węzeł odtwarza z bufora krótkie *„Już sprawdzam…”*.
@@ -587,8 +595,8 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 | :--- | :--- | :--- |
 | GPU — RX 5500 XT 4 GB (Vulkan), **na razie bez wymiany** | zamiana poleceń na tekst (whisper); mały model klasyfikujący ścieżki krytycznej (ok. 1–1,5 mld parametrów, Q4) | ok. 3 GB VRAM — do zmierzenia; transkrypcja rozmów nie zajmuje GPU |
 | GPU — później, gdy karty stanieją (propozycja: używany **GeForce RTX 3060 12 GB**) | to samo oraz transkrypcja rozmów, modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W i duża obudowa pozwalają na każdą kartę. Titan Z pomógłby niewiele (architektura z 2014 r., tylko stary sterownik). Porównanie: [docs/gpu.md](docs/gpu.md) |
-| CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), modele percepcji, `ECAPA-TDNN`, transkrypcja rozmów do L1 (Parakeet TDT 0.6B v3, ONNX INT8), bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper | ścieżka krytyczna i percepcja mają pierwszeństwo; obciążenie do zmierzenia — w razie potrzeby część transkrypcji na gnieździe 2 |
-| CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE ok. 30B/A3B, Q4, ok. 6–12 tokenów/s — do zmierzenia): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; odczyt zdjęć paragonów i faktur z najniższym priorytetem (pkt 3.3.J); tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA); najlepiej model w wariancie z obsługą obrazu (np. Qwen3-VL-30B-A3B), żeby paragony nie wymagały drugiego modelu |
+| CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), modele percepcji, `ECAPA-TDNN`, transkrypcja rozmów do L1 oraz notatek i wiadomości głosowych (Parakeet TDT 0.6B v3, ONNX INT8), bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper | ścieżka krytyczna i percepcja mają pierwszeństwo; obciążenie do zmierzenia — w razie potrzeby część transkrypcji na gnieździe 2 |
+| CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE z ok. 3 mld aktywnych parametrów, Q4, ok. 6–12 tokenów/s — do zmierzenia; propozycja: Qwen3.5-35B-A3B, sekcja 6 pkt 18): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; odczyt zdjęć paragonów i faktur z najniższym priorytetem (pkt 3.3.J); tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA); Qwen3.5-35B-A3B (podobnie Gemma 4 26B-A4B do porównania) obsługuje też obraz, więc paragony nie wymagają drugiego modelu; bez trybu rozumowania (*thinking*), który na CPU kosztuje setki tokenów |
 | RAM 512 GB | model w tle ok. 20–25 GB, bazy, bufory | duży zapas |
 | Galileo (Athlon II X4, Proxmox VE, LXC) | `signal-cli-rest-api`, mostki WhatsApp i Messenger (tylko odczyt), konektory Lidl Plus i poczty (pkt 3.3.J), harmonogram zadań (`cron`), który uruchamia zadania na Newtonie | sam nie uruchamia modeli (brak AVX i SSE4.2); obrazy kontenerów muszą działać na podstawowym x86-64 |
 | QNAP TS-453D | Home Assistant + MCP, rejestrator nagrań z kamer, Jellyfin; propozycje: kopia zapasowa baz Alfreda i serwer Tang (pkt 3.3.G) | nagrania mają kopię na Newtonie (VM TrueNAS) |
@@ -607,7 +615,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Wyszukiwanie:**
   * pełnotekstowe: `tsvector` ze słownikiem polskim ispell/hunspell (PostgreSQL nie ma wbudowanego polskiego), ranking BM25 przez rozszerzenie (wybór przy implementacji; sprawdzić obsługę polskiej odmiany);
   * opcjonalnie wektorowe: `pgvector` i wielojęzyczny model osadzeń.
-* **Archiwum wiadomości:** surowe wiadomości zostają lokalnie. Model w tle tworzy z nich streszczenia wątków i dni (`message_digests`), i tylko te streszczenia zwracają narzędzia dla Gemini.
+* **Archiwum wiadomości:** surowe wiadomości zostają lokalnie. Model w tle tworzy z nich streszczenia wątków i dni (`message_digests`), i tylko te streszczenia zwracają narzędzia dla Gemini. Wiadomości głosowe są najpierw rozpoznawane lokalnie (F25): plik dźwiękowy jest usuwany po rozpoznaniu, a w archiwum zostaje transkrypcja z oznaczeniem `voice` i pewnością rozpoznania.
 * **Pliki Markdown** (`/opt/alfred/brain/`, wersjonowane w `git`, bez danych z sejfów):
   * `00_IDENTITY_AND_VOICE.md` — persona, *Progressive Elaboration*, dżingiel a potwierdzenie słowne, zasady mediatora i dygresji, polszczyzna, warianty zachowania dla trybów (ładowana jest sekcja aktywnego trybu);
   * `01_PRIVACY_AND_MODES.md` — `STRICT_LOCAL`, kanały publiczne i prywatne, tryby i nakładki, twarde blokady, zasady Wingmana;
@@ -642,6 +650,18 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * **Słowo „Alfred”:** własny model `openWakeWord` (formy „Alfred” i „Alfredzie”), trenowany na próbkach syntetycznych z polskich głosów i na nagraniach domowników. Test przy włączonym TV: ≤ 1 fałszywe wybudzenie na dobę na węzeł (pkt 1.9).
   * **Amazon Echo** (RTV, sypialnia): dla Alfreda co najwyżej głośnik. Tylko lokalny dźwięk — przez Bluetooth z pobliskiego hosta albo wejściem liniowym, jeśli model Echo je ma. Nigdy przez komunikaty Alexy, bo wtedy tekst odpowiedzi trafiałby do Amazona.
 * **Tablet przy wejściu** (Xiaomi Pad 7, Fully Kiosk Browser): węzeł audio i widok osobisty (pkt 1.2 pkt 5, U15).
+* **Słownik domu i autopoprawki (F26):**
+  * **Słownik** (`household_lexicon`, pkt 4.2): imiona z formami z rejestru osób (także goście), aliasy encji i nazwy pomieszczeń z Home Assistant, produkty z paragonów, nazwy miejsc z kalendarza oraz słowa dopisane przez domowników (*„Alfred, zapamiętaj słowo…”* albo na Signalu). Wpisy mają zakres jak fakty L3: rozpoznawanie mowy korzysta ze wszystkich, ale każdy domownik widzi i poprawia tylko wspólne i swoje.
+  * **Rozpoznawanie mowy:** whisper dostaje w prompcie początkowym słowa najbardziej prawdopodobne w danej chwili (imiona obecnych osób, urządzenia w pomieszczeniu). Wynik każdego modelu przechodzi przez dopasowanie przybliżone do słownika, także po uproszczonej wymowie (np. „rom ku” → „Romku”), z progiem, żeby nie poprawiać na siłę. Poprawki rozpoznania zgłaszane przez domowników trafiają do słownika.
+  * **Autopoprawki mówiącego** (reguły, bez modelu językowego): z *„zgaś… nie, przyciemnij światło w kuchni”* zostaje *„przyciemnij światło w kuchni”*, a z *„o drugiej, a nie, o trzeciej”* — godzina trzecia (zwroty „nie”, „a nie”, „znaczy”, „czekaj”, „albo nie”). Krótkie *„nie, w sypialni”* do ok. 15 s po poleceniu poprawia ostatnie polecenie tej samej osoby (`alfred:last_command`, pkt 4.1).
+  * **Tekst dla ludzi** (notatki, wiadomości do drugiego domownika) jest porządkowany jak w aplikacjach do dyktowania: bez wypełniaczy, z interpunkcją i z uwzględnieniem poprawek mówiącego.
+* **„Naciśnij i mów” na iPhonie (F23):**
+  * skrót iOS (przycisk czynności, przycisk na ekranie blokady albo widżet) nagrywa polecenie i wysyła je szyfrowanym połączeniem do bramki audio — w sieci domowej bezpośrednio, poza domem przez VPN. Każdy telefon ma własny klucz (`ptt_devices`, pkt 4.2), który po zgubieniu telefonu można odwołać;
+  * bramka pomija wykrywanie słowa „Alfred”; dalej jak przy poleceniu głosowym: rozpoznanie mowy ze słownikiem domu, weryfikacja głosu właściciela telefonu (pkt 3.2, krok 3), klasyfikacja i `SafetyPolicy`;
+  * odpowiedź: tekst (opcjonalnie także dźwięk) w powiadomieniu na telefonie albo na zegarku; na głos przez węzeł w pomieszczeniu tylko na prośbę (*„powiedz na głos”*) i zgodnie z trybem mieszkania;
+  * nagranie jest usuwane po rozpoznaniu i nie trafia do L1;
+  * to najprostsze wejście głosowe — może działać, zanim powstaną węzły audio (moduł 8).
+* **Notatki i wiadomości głosowe (F24, F25):** Galileo (`signal-cli` i mostki) pobiera nagrania i przekazuje je na Newtona. Tam są dekodowane (`ffmpeg`) i rozpoznawane (Parakeet ze słownikiem domu), a plik jest usuwany. Notatki do Alfreda mają pierwszeństwo przed wiadomościami z czatów, bo ktoś czeka na odpowiedź. Minuta nagrania to kilka sekund pracy CPU.
 * **Status dla innych urządzeń** (np. Ulanzi przy RTV) — pkt 3.3.K. Wyświetlacze e-ink `E1001` i `E1002` nie należą do projektu: pokazują pogodę i kalendarz (pkt 2.2).
 * **Powiadomienia prywatne:** `notify_wingman(user_id, title, body, priority)`:
   * Przemek → Apple Watch (`notify.mobile_app_iphone_przemek`);
@@ -779,6 +799,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * `activity`, `is_speaking`, `last_reid_ts`, `last_seen_ts`.
 * `memory:l1:stream` (`STREAM` w instancji bez zapisu na dysk, przycinany do 5 min): `{ts, node, zone, speaker_entity_id, speaker_identity, text}`.
 * `alfred:dialogue:<user_id>` (`STRING`, TTL 15 s): trwa wymiana zdań z Alfredem (wybór między dżinglem a potwierdzeniem słownym), osobno dla Przemka i Marty.
+* `alfred:last_command:<user_id>` (`HASH`, TTL 15 s): ostatnie polecenie domowe i jego parametry — do autopoprawek typu *„nie, w sypialni”* (pkt 3.3.C).
 * `call:active:<user_id>` (`HASH`): `room`, `signals`, `since` (pkt 3.3.F).
 * `context:snapshot` (`STRING`, JSON): kontekst gotowy do użycia z polami `built_at` i `mode_at_build`. Każdy element ma zakres widoczności i jest filtrowany przy użyciu.
 * `audio:arbitration:<utterance_id>` (`HASH`, TTL 300 ms):
@@ -800,7 +821,9 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * `memory_l2`: `(session_id PK, zone, started_at, updated_at, participants JSONB, active_topic, positions JSONB, rolling_summary TEXT, expires_at)`.
 * `memory_l3`: `(fact_id PK, scope ['HOUSEHOLD'|'PRIVATE:przemek'|'PRIVATE:marta'], flags TEXT[] ['RELATIVES'|'HIDE_FROM_CHILDREN'|'CARETAKER'], known_to TEXT[], hidden_from TEXT[], owner_id, category, content TEXT, source, confidence, confirmed BOOLEAN, search_tsv TSVECTOR, embedding VECTOR NULL, created_at, expires_at)` — indeks `GIN` na `search_tsv`.
 * `vault_access_log` (sejfy, U14): `(id, ts, owner_id, record_type ['fact'|'expense'|'gift_idea'], record_id, accessor, purpose, channel)` — każdy odczyt faktu, wydatku albo pomysłu na prezent z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
-* `messages_archive` (tylko lokalnie, nigdy do narzędzi Gemini): `(msg_id PK, platform ['signal'|'whatsapp'|'messenger'], chat_id, chat_name, is_group BOOLEAN, sender_name, owner_user_id, scope, content TEXT, search_tsv TSVECTOR, sent_at)`.
+* `messages_archive` (tylko lokalnie, nigdy do narzędzi Gemini): `(msg_id PK, platform ['signal'|'whatsapp'|'messenger'], chat_id, chat_name, is_group BOOLEAN, sender_name, owner_user_id, scope, kind ['text'|'voice'], content TEXT, asr_confidence NULL, search_tsv TSVECTOR, sent_at)` — dla wiadomości głosowych `content` to transkrypcja; plik dźwiękowy nie jest przechowywany (F25).
+* `household_lexicon` — słownik domu (F26, pkt 3.3.C): `(term_id PK, term, kind ['person'|'device'|'area'|'product'|'place'|'other'], forms TEXT[], sounds_like TEXT[], source ['persons'|'ha'|'receipts'|'calendar'|'manual'|'correction'], scope, owner_id, weight, updated_at)`.
+* `ptt_devices` — telefony z „naciśnij i mów” (F23): `(device_id PK, person_id FK, name, key_ref, created_at, last_used_at, revoked BOOLEAN)`; klucze są sekretami poza repozytorium.
 * `message_digests` (dane zsyntetyzowane dla narzędzi): `(digest_id PK, platform, chat_id, chat_name, owner_user_id, scope, period_from, period_to, summary TEXT, facts JSONB, from_untrusted BOOLEAN, created_at)`.
 * `calendar_sources`: `(source_id PK, owner_id, kind ['private'|'household'|'work_busy'], scope, provider ['google'], method ['events'|'freebusy'], google_calendar_id, oauth_secret_ref, sync_interval)`.
 * `calendar_events`: `(event_id PK, source_id FK, starts_at, ends_at, status ['busy'|'tentative'|'free'], title, location, notes, attendees JSONB, flags TEXT[])`. Dla źródeł `work_busy` kolumny `title`, `location`, `notes` i `attendees` są zawsze puste: pilnuje tego filtr przy imporcie i ograniczenie w bazie (wyzwalacz).
@@ -905,6 +928,8 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
    * Weryfikacja mówcy z dwoma poziomami pewności (U2), lista osób uprawnionych z dostępem pełnym i podstawowym (pkt 1.6), sygnał „słucham” tylko przy osobach z listy.
    * Klasyfikator na GPU, intencje HA po polsku, dżingiel, wtrącenia; ciche godziny i sen Romka (F4).
    * Przycisk trybu rozmowy na biurku: w trakcie wideorozmowy Alfred nie mówi w biurze ani w sypialni.
+   * Słownik domu z autopoprawkami w poleceniach (F26): imiona z rejestru osób, aliasy encji HA.
+   * „Naciśnij i mów” na iPhonie (F23) — najprostsze wejście głosowe, które może działać przed węzłami audio.
 9. **Moduł 9: Gemini (wiedza ogólna) i odpowiedź.**
    * Router Gemini: modele, poziomy, limity, model zastępczy, budżet, przypięte wersje, testy regresji (także odmiana imion).
    * Pętla narzędziowa tylko z HA MCP (przez `SafetyPolicy`) i odpowiedzi z wiedzy ogólnej — bez kontekstu domu, pamięci i wiadomości.
@@ -916,6 +941,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
     * Warunek włączenia: minimum dla gości (U17) — wskaźnik nasłuchu w statusie Alfreda (pkt 3.3.K), informacja dla gości, tryb prywatny — oraz polecenia prywatności (F16): *„tryb prywatny”*, *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*.
     * Transkrypcja rozmów na CPU (porównanie jakości na nagraniach domowników), jedna transkrypcja na wypowiedź mimo kilku węzłów, przypisanie mówcy (głos i tracker), L1 tylko w RAM.
     * Salon, biuro, sypialnia i pokój Romka; łazienka bez mikrofonów (pkt 1.1).
+    * Słownik domu także w transkrypcji rozmów (F26).
     * Tryb rozmowy zdalnej (pkt 1.10): `call_detector`, lokalne wykrywanie słowa na Wyse, usuwanie ostatnich ~60 s z L1/L2, nakładka `REMOTE_AUDIENCE`. Testy: żaden fragment rozmowy nie trafia do L1, L2 ani L3.
 11. **Moduł 11: Model w tle, L2 i L3.**
     * L2, klasyfikacja faktów z `known_to` i `hidden_from` (U13), przenoszenie ustaleń do L3 po potwierdzeniu (U16), sejfy, polskie wyszukiwanie.
@@ -927,7 +953,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
     * `context:snapshot` (tło) i `brain_loader` według kanału; mediator (U6), dygresje (U7), fact-check, wyzwalacze Wingmana etapami (U18), ochrona przed wstrzykiwaniem poleceń (U20).
     * `---SIGNAL---` (rozmowa z Alfredem na Signalu), router powiadomień `notify_wingman`, odpowiedzi po wyczerpaniu limitów Gemini.
 13. **Moduł 13: Wiadomości i kalendarze.**
-    * Rozmowa z Alfredem na Signalu (F13), archiwum Signal, WhatsApp i Messenger z monitorowaniem mostków (U22), `message_digests`, grupy przedszkolne i rodzinne (F7).
+    * Rozmowa z Alfredem na Signalu (F13) z notatkami głosowymi (F24), archiwum Signal, WhatsApp i Messenger z monitorowaniem mostków (U22) i rozpoznawaniem wiadomości głosowych (F25), `message_digests`, grupy przedszkolne i rodzinne (F7).
     * Konektory Google Calendar (w tym zajętość z kalendarza służbowego).
     * Poranny briefing (F6), pamięć ustaleń (F8), dziennik zdrowia Romka (F3).
 14. **Moduł 14: Wydatki, media i zakupy** ([DESIGN-wydatki.md](DESIGN-wydatki.md)).
@@ -986,13 +1012,14 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | 15 | Wydatki i zakupy | integracja wodomierza (model, klucz AES — gdy Przemek będzie ją robił) | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
 | 16 | Plany | potwierdzenie: pętle frezowane to F–H (w wiadomości „E, F, G”, ale E jest wśród tradycyjnych A–E); zawiasy drzwi wejściowych po prawej stronie, patrząc od mieszkania (zamek, Nuki i dzwonek od strony szafy) | pkt 2.2 |
 | 17 | Mikrofony kamer | jakość dźwięku z Reolinka i Tapo do poleceń i transkrypcji (pasmo, opóźnienie RTSP, echo) — test w etapie 0 i 2 | pkt 3.3.C, 5 |
+| 18 | Model lokalny | porównanie na polskim zestawie testowym (przyrosty L2, streszczenia wiadomości, porządkowanie notatek, odmiana imion, poprawny JSON) i `llama-bench` na gnieździe 2: Qwen3.5-35B-A3B (propozycja), Gemma 4 26B-A4B, Bielik 11B v3.2; Bielik 30B-A3B, gdy się ukaże | pkt 3.3.A, [docs/optymalizacja.md](docs/optymalizacja.md) |
 
 ---
 
 ## 7. Słownik pojęć
 
 * **Newton** — główny serwer w serwerowni na Politechnice; **Galileo** — serwer pomocniczy (pkt 2.1).
-* **Kanał publiczny** — głos w mieszkaniu i tablet bez rozpoznanego domownika. Obowiązują na nim ograniczenia trybu mieszkania. **Kanał prywatny** — zegarek, rozmowa 1:1 z Alfredem na Signalu i tablet z rozpoznaną twarzą domownika (pkt 1.2).
+* **Kanał publiczny** — głos w mieszkaniu i tablet bez rozpoznanego domownika. Obowiązują na nim ograniczenia trybu mieszkania. **Kanał prywatny** — zegarek, rozmowa 1:1 z Alfredem na Signalu, odpowiedzi na „naciśnij i mów” i tablet z rozpoznaną twarzą domownika (pkt 1.2).
 * **Status Alfreda** — neutralny stan pracy Alfreda (tryb mieszkania, tryb prywatny, nasłuch, mowa, odpowiedź, zdrowie), publikowany w MQTT, Home Assistant i webhookach dla innych urządzeń, np. Ulanzi (pkt 3.3.K).
 * **Tryb mieszkania** — wynika z najmniej zaufanej kategorii wśród obecnych osób. **Nakładka** — dodatkowe ograniczenie trybu (`CHILDREN_PRESENT`, `REMOTE_AUDIENCE`). **Tryb prywatny** — wstrzymanie ciągłego nasłuchu na prośbę domownika lub gościa (pkt 1.2 pkt 7).
 * **Tryb `HOLIDAY`** — ustawienie w Home Assistant, które obniża temperaturę w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności. Alfred tylko je włącza i wyłącza (pkt 1.4); to coś innego niż tryb mieszkania `AWAY`.
@@ -1013,6 +1040,9 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 * **Model zastępczy** — model Gemini używany po wyczerpaniu limitu modelu domyślnego (pkt 1.7).
 * **Rejestr wydatków** — lokalna baza paragonów, faktur i wpisów głosowych z kategoriami i zakresem; zdjęcia paragonów są `STRICT_LOCAL` (pkt 1.13).
 * **Sugestia zakupowa** — produkt dopisany przez Alfreda do listy zakupów, bo według historii paragonów może się kończyć (pkt 1.13).
+* **Słownik domu** — imiona, nazwy urządzeń i pomieszczeń, produkty i inne słowa domowników, dzięki którym Alfred lepiej rozpoznaje mowę; **autopoprawki** — reguły, które uwzględniają poprawki mówiącego w poleceniu (pkt 3.3.C).
+* **„Naciśnij i mów”** — polecenie nagrane skrótem na iPhonie zamiast słowa „Alfred”; odpowiedź kanałem prywatnym (pkt 1.1).
+* **Notatka głosowa** — nagranie wysłane Alfredowi na Signalu zamiast wiadomości tekstowej; rozpoznawane lokalnie i usuwane po rozpoznaniu (pkt 1.5).
 
 ---
 
@@ -1039,3 +1069,4 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | 2.24 | 2026-12-17 | Wyświetlacze e-ink `E1001` i `E1002` (pogoda i agenda z kalendarza, odświeżanie co 15 min) oraz matryca Ulanzi wyłączone z projektu Alfreda: kanał publiczny to głos i tablet. Nowy pkt 3.3.K — status Alfreda dla innych urządzeń (MQTT z `retain` i ostatnią wolą, encje Home Assistant przez MQTT Discovery, webhooki): tryb mieszkania, tryb prywatny, nasłuch, mowa, sesja, zdrowie — bez imion i treści; Ulanzi pokazuje go poza projektem. Informacja dla gości na tablecie; przypomnienia F9 na tablecie albo głosem. Ekrany zostają na planach mieszkania. |
 | 2.25 | 2026-12-17 | Pkt 2.3: kocioł Viessmann w trybie pogodowym utrzymuje stałą temperaturę, sterowanie ogrzewaniem jest niezależne od Alfreda; zaawansowane sterowanie ogrzewaniem (planer z przeglądu, modele cieplne) pominięte. Analiza modeli decyzyjnych i predykcyjnych: [docs/modele.md](docs/modele.md). |
 | 2.26 | 2026-12-17 | Ogrzewanie, CWU i grzałka w łazience poza Alfredem: pkt 1.4 — Alfred tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant (obniżona temperatura w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności), na polecenie Przemka lub Marty, także z Signala; zostaje sterowanie klimatyzacją. Zakresy wartości i twarde blokady dostosowane; propozycja limitu grzałki usunięta z sekcji 6. Pkt 1.6: dostęp podstawowy steruje klimatyzacją (zamiast „temperaturą”), bez trybu `HOLIDAY`. Nowy wpis w słowniku; opisy na schemacie ogrzewania i w planie interaktywnym zaktualizowane. |
+| 2.27 | 2026-12-17 | Głos poza słowem „Alfred” (nowe funkcje F23–F26): **„naciśnij i mów” na iPhonie** (pkt 1.1, 3.2 krok 3, 3.3.C — skrót iOS, klucz dla każdego telefonu, weryfikacja głosu właściciela, odpowiedź kanałem prywatnym); **notatki głosowe na Signalu** (pkt 1.5 — polecenia, notatki, wydatki i tankowania, rozpoznawane lokalnie i usuwane po rozpoznaniu); **wiadomości głosowe w archiwizowanych czatach** rozpoznawane lokalnie przed streszczeniem (pkt 1.5, 3.3.B, `messages_archive.kind`); **słownik domu z autopoprawkami** (pkt 3.3.C, `household_lexicon`, `alfred:last_command`). Pkt 1.2: nagrania oraz wiadomości głosowe i ich transkrypcje jako `STRICT_LOCAL`; pkt 1.9: pliki usuwane po rozpoznaniu. Pkt 3.3.A: propozycja modelu lokalnego (Qwen3.5-35B-A3B, tekst i obraz w jednym modelu); sekcja 6 pkt 18 — porównanie z Gemma 4 26B-A4B i Bielikiem 11B v3.2. Moduły 8, 10 i 13. |

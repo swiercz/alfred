@@ -2,7 +2,7 @@
 
 > Przegląd całego [DESIGN.md](../DESIGN.md), [DESIGN-domofon.md](../DESIGN-domofon.md), [DESIGN-wydatki.md](../DESIGN-wydatki.md), dokumentów w `docs/` i danych planu mieszkania. Cztery perspektywy: spójność dokumentu, prywatność i bezpieczeństwo, architektura i niezawodność, nowe funkcje i wygoda. Każde ustalenie jest sprawdzone w tekście; numery linii dotyczą DESIGN.md v2.21. Liczby oznaczone „szac.” to szacunki do potwierdzenia pomiarem. Fakty prawne to wskazówki, nie porada prawna. Poprzedni przegląd ([przeglad-calosci.md](przeglad-calosci.md)) jest już uwzględniony w dokumencie.
 
-## Decyzje Przemka (16–17.12, wpisane do DESIGN.md v2.22–2.26)
+## Decyzje Przemka (16–17.12, wpisane do DESIGN.md v2.22–2.27)
 
 | Punkt | Decyzja |
 | :--- | :--- |
@@ -18,6 +18,7 @@
 | S9, S13, S23 | Poprawione (zgoda Marty na pomysły z rozmów, nieaktualny odsyłacz, fazy domofonu D0–D2). |
 | W5, U-c (17.12) | Wyświetlacze e-ink i Ulanzi wyłączone z projektu Alfreda (e-ink: pogoda i kalendarz co 15 min). Alfred publikuje neutralny status — bez imion i treści — w MQTT, Home Assistant i webhookach (DESIGN.md pkt 3.3.K); Ulanzi pokazuje go poza projektem. |
 | N5, N6 (17.12) | Pominięte: kocioł pracuje w trybie pogodowym i utrzymuje stałą temperaturę; ogrzewanie, CWU i grzałka w łazience działają niezależnie od Alfreda (DESIGN.md v2.25–2.26). Alfred tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant, który obniża temperaturę w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności. W N1, N13, N16 i N17 odpada część dotycząca ogrzewania i grzałki, a w N18 nastawy temperatur zastępuje włączenie `HOLIDAY`. W P3 i S16 odpada przykład z limitem grzałki. |
+| N4 (17.12) | Częściowo w DESIGN.md v2.27: poprawka ostatniego polecenia (*„nie, w sypialni”*) w ramach autopoprawek ze słownikiem domu (F26). „Cofnij” i rozróżnialne dźwięki potwierdzeń — nadal do decyzji. |
 
 Pozostałe punkty czekają na decyzje albo na wdrożenie.
 

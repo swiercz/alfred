@@ -1,6 +1,6 @@
 # Optymalizacja obliczeń na Newtonie: tanie mechanizmy przed dużymi modelami
 
-> Analiza do DESIGN.md v2.26 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md. Rozwija [modele.md](modele.md) (modele decyzyjne, predykcyjne i klasyfikatory) oraz punkty W1, W2, W9 i W14 z [przeglądu](przeglad-usprawnienia.md). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach z etapu 0a (rozdz. 10).
+> Analiza do DESIGN.md v2.26 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md. Rozwija [modele.md](modele.md) (modele decyzyjne, predykcyjne i klasyfikatory) oraz punkty W1, W2, W9 i W14 z [przeglądu](przeglad-usprawnienia.md). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach z etapu 0a (rozdz. 10). Rozdział 7.4 (wybór modelu lokalnego) dopisany razem z DESIGN.md v2.27.
 
 ## 0. W skrócie
 
@@ -75,7 +75,7 @@ Do decyzji (rozdz. 12): wpis do DESIGN.md, wariant użycia GPU (rozdz. 7.2), zak
 | **2. Osadzenia i klasyczne modele** | osadzenia statyczne Model2Vec (np. `potion-multilingual-128M`: 256 wymiarów, tysiące zdań na sekundę na CPU); osadzenia do wyszukiwania: EmbeddingGemma-300M (ponad 100 języków, wektory przycinane do 256 wymiarów) albo polski `mmlw-roberta-base`; regresja logistyczna, drzewa wzmacniane (LightGBM), kNN, filtry Kalmana, ukryte modele Markowa (HMM), wnioskowanie bayesowskie; model porządkujący wyniki (reranker, np. `polish-reranker-roberta-v3`) | 0,01–20 ms; reranker 50–300 ms dla 20 kandydatów | CPU; osadzenia i reranker także na GPU przez llama.cpp | router poleceń, zmiana tematu, rodzaj wypowiedzi, tematy wrażliwe, tożsamość, kategorie wydatków |
 | **3. Modele dźwięku i obrazu** | Silero VAD (ok. 0,2 ms na ramkę), Smart Turn v3 (koniec wypowiedzi, obsługuje polski, ok. 8 MB), openWakeWord, CAM++ albo ECAPA-TDNN (CAM++ ma o połowę mniej parametrów i jest ok. 3× szybszy przy podobnej skuteczności), Parakeet TDT 0.6B v3, whisper, mały detektor osób i pozy, SCRFD i ArcFace (twarze), OSNet (wygląd), PaddleOCR PP-OCRv5 (model dla alfabetu łacińskiego z polskimi znakami) | milisekundy–setki ms | CPU, GPU | percepcja i dźwięk |
 | **4. Mały model językowy** | Bielik-1.5B albo 4.5B v3 (polskie modele SpeakLeash), Qwen3 1.7B albo 4B; Q4 w llama.cpp (Vulkan) | 0,1–3 s | GPU (RX 5500 XT) | krótkie decyzje i ekstrakcja przy długim wejściu (rozdz. 7.2) |
-| **5. Duży model lokalny** | MoE ok. 30B/A3B (Qwen3, wariant z obrazem do paragonów) | 10–90 s | CPU, gniazdo 2 | synteza L2, fakty z rozmowy, długie wątki, nietypowe dokumenty, tryb awaryjny |
+| **5. Duży model lokalny** | MoE z ok. 3 mld aktywnych parametrów (propozycja: Qwen3.5-35B-A3B — tekst i obraz w jednym modelu, rozdz. 7.4) | 10–90 s | CPU, gniazdo 2 | synteza L2, fakty z rozmowy, długie wątki, nietypowe dokumenty, tryb awaryjny |
 | **6. Gemini** | Neon, Carbon, Hydrogen na poziomach rozumowania (pkt 1.7) | 0,5–5 s i tokeny | chmura | rozumowanie, narzędzia, mediator, otwarta rozmowa — tylko dane zsyntetyzowane |
 
 ## 4. Zadania Alfreda: co najpierw, kiedy wyżej
@@ -183,7 +183,7 @@ Większość bramek już jest w kroku 2. Zmiany: bramki działają **przed** roz
 
 1. **Słowo „Alfred”, weryfikacja mówcy i rozpoznanie mowy** — jak dziś (wariant GPU — rozdz. 7.2). Koniec wypowiedzi wykrywa Smart Turn.
 2. **Rozpoznanie polecenia bez modelu językowego** (CPU, 1–20 ms):
-   - lematyzacja i normalizacja (Morfeusz 2, liczby, czasy);
+   - lematyzacja i normalizacja (Morfeusz 2, liczby, czasy) oraz autopoprawki mówiącego i słownik domu (w DESIGN.md od v2.27, F26);
    - gramatyki zdań: polskie zdania z repozytorium intencji Home Assistant (`hassil` w orkiestratorze, jak proponuje P3 z przeglądu) i własne (tryb prywatny, „mam rozmowę”, „zapomnij”, minutniki, lista zakupów). Odmiana bywa problemem dla samych zdań HA — rozwiązują to lematyzacja i dopasowanie przybliżone nazw (aliasy encji i pomieszczeń, „tutaj” z pozycji mówiącego);
    - router na osadzeniach (Model2Vec z regresją logistyczną, a jeśli nie wystarczy — SetFit), uczony na przykładach syntetycznych i poprawkach. Trasy: `polecenie_domowe`, `pytanie_lokalne`, `gemini_szybki`, `gemini_narzędzia`, `gemini_rozumowanie`, `mediator` — z pewnością;
    - niepewność → Gemini szybki: lepiej zapłacić tokenami niż źle wykonać polecenie. Mały model językowy znika ze ścieżki krytycznej.
@@ -274,6 +274,22 @@ Decyzja po pomiarach (rozdz. 10): WER poleceń whispera i Parakeeta oraz jakoś�
 - **Tryb wsadowy** dla zadań w tle (już w pkt 1.7).
 - **Porządkowanie pamięci i raporty** (dziś Carbon/high wsadowo, pkt 1.7) w większości robi kod: duplikaty przez osadzenia, wygasanie przez reguły (N12), raporty z SQL i szablonów. Gemini tylko do sprzecznych faktów i opcjonalnej narracji.
 - **Decisions API** (opcja z [modele.md](modele.md)) — gdy zapadnie decyzja o rozliczeniu Gemini API.
+
+### 7.4. Który model lokalny
+
+Ciężkie rozumowanie robi Gemini, więc model lokalny ma być przede wszystkim szybki na CPU Newtona i dobry w polszczyźnie. Jego zadania to przyrosty L2, streszczenia wiadomości, wyciąganie faktów, porządkowanie notatek głosowych i odpowiedzi w trybie awaryjnym. Dane z L1 i surowe wiadomości widzi tylko on, więc tu jakość polszczyzny ma znaczenie. Na Broadwellu o szybkości decyduje liczba aktywnych parametrów, a nie wielkość modelu, bo pamięci jest 512 GB.
+
+| Model | Aktywne parametry | Szybkość na gnieździe 2 (szac.) | Polski | Obraz | Rola |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Qwen3.5-35B-A3B** (propozycja) | ok. 3 mld (MoE) | generowanie 6–12 tokenów/s, wczytywanie 30–100 tokenów/s | dobry | tak | główny model w tle, w trybie bez rozumowania; paragony bez osobnego modelu z obrazem; część warstw z uwagą liniową tanio obsługuje długi kontekst; ok. 20 GB w Q4 |
+| Gemma 4 26B-A4B | ok. 4 mld (MoE) | ok. 25–35% wolniej | dobry, do porównania | tak | pierwszy kandydat, jeśli Qwen wypadnie słabo w polszczyźnie; ta sama linia co Gemini, więc podobny styl w trybie awaryjnym; ok. 16 GB w Q4 |
+| Bielik 11B v3.2 | 11 mld (model gęsty) | ok. 3× wolniej niż modele A3B | najlepszy w tej wielkości | nie | najwyżej do nocnych streszczeń, jeśli testy pokażą wyraźną przewagę |
+| Bielik-4.5B v3 | 4,5 mld (model gęsty) | na GPU szybko (wariant B) | bardzo dobry jak na rozmiar | nie | mały model na GPU (rozdz. 7.2) |
+| Bielik 30B-A3B | ok. 3 mld (MoE) | jak Qwen3.5 | prawdopodobnie najlepszy | — | zapowiedziany przez SpeakLeash; gdy się ukaże, sprawdzić jako główny model |
+
+**Nie polecam:** wariantów z trybem rozumowania (setki tokenów „myślenia” przy 6–12 tokenach/s), gęstych modeli od ok. 11 mld parametrów jako głównego (np. Gemma 4 31B) ani modeli klasy 70B.
+
+**Jak wybrać:** wszyscy kandydaci mieszczą się jednocześnie w RAM (razem ok. 45 GB w Q4), a model to wpis w konfiguracji. Test na polskim zestawie (W16): przyrosty L2 z nagranych rozmów, streszczenia wiadomości, porządkowanie notatek głosowych, odmiana imion i poprawny JSON, do tego `llama-bench` (rozdz. 10). Wygrywa najtańszy model, który przejdzie próg jakości (DESIGN.md, sekcja 6 pkt 18).
 
 ## 8. Uczenie małych modeli bez wycieku danych
 
