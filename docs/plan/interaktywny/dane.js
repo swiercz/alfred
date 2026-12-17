@@ -38,7 +38,7 @@
       skala: 0.0172,
       poczatek: [112, 643],
       zrodlo: 'Przerysowane z planu PDF z oznaczeniami (docs/plan/zrodla); wymiary w cm — warstwa „Wymiary”.',
-      aktualizacja: '2026-12-17 (DESIGN.md v2.24)'
+      aktualizacja: '2026-12-17 (DESIGN.md v2.26)'
     },
     kolory: K,
     widok: [45, 150, 1005, 600],
@@ -241,7 +241,7 @@
           { symbol: 'kinkiet', kolor: '#ffd60a', obrys: '#9a7d00', rozmiar: 11, tekst: 'kinkiet Philips Hue RGB' }
         ] },
       { id: 'ogrzewanie', nazwa: 'Ogrzewanie i klimatyzacja', kolor: '#e4572e',
-        opis: 'Osiem pętli podłogówki: A–E tradycyjne (rury w jastrychu, ok. 7 cm pod posadzką), F–H frezowane (wylewka samopoziomująca, ok. 2 cm pod posadzką). Grzejnik w łazience z grzałką na gniazdku Aqara, klimatyzator AUX. Kocioł Viessmann i rozdzielacz są w kotłowni w piwnicy.',
+        opis: 'Osiem pętli podłogówki: A–E tradycyjne (rury w jastrychu, ok. 7 cm pod posadzką), F–H frezowane (wylewka samopoziomująca, ok. 2 cm pod posadzką). Grzejnik w łazience z grzałką na gniazdku Aqara, klimatyzator AUX. Kocioł Viessmann i rozdzielacz są w kotłowni w piwnicy. Kocioł pracuje w trybie pogodowym; ogrzewanie, CWU i grzałka działają niezależnie od Alfreda, który tylko włącza i wyłącza tryb HOLIDAY w Home Assistant.',
         legenda: [
           { wzor: 'obszar', kolor: '#e4572e', dash: '6 3', tekst: 'pętla tradycyjna (~7 cm pod posadzką)' },
           { wzor: 'obszar', kolor: '#7b2cbf', dash: '2 2', tekst: 'pętla frezowana (~2 cm pod posadzką)' },
@@ -477,15 +477,15 @@
       { typ: 'urzadzenie', id: 'grzejnik-lazienka', warstwy: ['ogrzewanie'], status: 'istnieje',
         nazwa: 'Grzejnik łazienkowy', model: 'obieg CO + grzałka elektryczna', xy: [838, 295],
         rysunek: [{ p: 'rect', x1: 823.6, y1: 293, x2: 852.1, y2: 297, fill: '#f7c6dc', stroke: '#d63384', sw: 1 }],
-        opis: 'Podłączony do centralnego ogrzewania (kocioł Viessmann w piwnicy); ma też grzałkę elektryczną włączaną gniazdkiem Aqara — dogrzewanie łazienki i suszenie ręczników poza sezonem grzewczym.',
-        linki: [L('DESIGN.md — pkt 1.4 i 2.2', DESIGN)] },
+        opis: 'Podłączony do centralnego ogrzewania (kocioł Viessmann w piwnicy); ma też grzałkę elektryczną włączaną gniazdkiem Aqara — dogrzewanie łazienki i suszenie ręczników poza sezonem grzewczym. Sterowanie z Home Assistant, poza Alfredem.',
+        linki: [L('DESIGN.md — pkt 2.2 i 2.3', DESIGN)] },
       { typ: 'urzadzenie', id: 'gniazdko-grzejnik', warstwy: ['ogrzewanie', 'instalacje'], status: 'istnieje', orientacyjnie: true,
         nazwa: 'Gniazdko Aqara — grzałka grzejnika', model: 'Aqara (Home Assistant)', xy: [860, 291],
         symbol: 'kwadrat', kolor: '#fff', obrys: '#d63384', rozmiar: 7,
         etykieta: { tekst: 'gniazdko Aqara', dx: 40, dy: 34, kolor: '#a4245f' },
-        opis: 'Włącza grzałkę elektryczną grzejnika w łazience. Alfred może ją włączyć tylko na ograniczony czas i gdy ktoś jest w domu (pkt 1.4).',
+        opis: 'Włącza grzałkę elektryczną grzejnika w łazience. Sterowanie z Home Assistant — poza Alfredem.',
         uwagi: 'Położenie gniazdka orientacyjne.',
-        linki: [L('DESIGN.md — pkt 1.4', DESIGN)] },
+        linki: [L('DESIGN.md — pkt 2.2', DESIGN)] },
 
       // ---------------- Instalacje i sieć ----------------
       { typ: 'urzadzenie', id: 'szafa-sterownicza', warstwy: ['instalacje'], status: 'istnieje', orientacyjnie: true,

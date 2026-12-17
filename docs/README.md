@@ -15,7 +15,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [przeglad-usprawnienia.md](przeglad-usprawnienia.md) | Przegląd DESIGN.md v2.21 z czterech stron (spójność, prywatność i bezpieczeństwo, architektura i niezawodność, nowe funkcje): pilne decyzje (biometria na Dahua, mikrofony kamer, blokady w HA, bezpieczeństwo dziecka), wykonalność na obecnym sprzęcie, 18 nowych funkcji, 25 poprawek spójności, pytania. |
 | [mikrofony.md](mikrofony.md) | Propozycja mikrofonów i głośników Alfreda (wersja 2): ciągły nasłuch w salonie, biurze i sypialni, przetwarzanie na Newtonie, sygnał wzorcowy z Denona przy RTV, Echo co najwyżej jako głośnik; sprzęt i koszty. |
 | [gpu.md](gpu.md) | Propozycja wymiany karty graficznej w Newtonie (używany GeForce RTX 3060 12 GB) i porównanie kart. |
-| [modele.md](modele.md) | Modele decyzyjne, predykcyjne i małe klasyfikatory obok modeli językowych: zasady, gdzie mają sens (tożsamość jako prawdopodobieństwo, router modeli, ogrzewanie, zapasy, koszty, filtry przed modelem w tle), gdzie ich nie używać, kolejność, Gemini Decisions API. |
+| [modele.md](modele.md) | Modele decyzyjne, predykcyjne i małe klasyfikatory obok modeli językowych: zasady, gdzie mają sens (tożsamość jako prawdopodobieństwo, router modeli, zapasy, koszty, filtry przed modelem w tle), gdzie ich nie używać, kolejność, Gemini Decisions API. |
 
 ## Plany mieszkania
 

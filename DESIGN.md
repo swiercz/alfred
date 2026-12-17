@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.25 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.26 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-16  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -129,15 +129,15 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
   * Sterowanie oświetleniem (główna logika na **Kincony T16M** we współpracy ze sterownikiem **PLC** + kinkiety **Philips Hue RGB**).
   * Sterowanie windą projektora oraz ekranem projekcyjnym w salonie.
   * Sterowanie kinem domowym (Denon AVR-X2800H, TV, dekoder Octagon SF8008, PS5).
-  * Sterowanie ogrzewaniem i CWU (kocioł Viessmann, zawory podłogówki, Kincony KC868-A16v3 w piwnicy) oraz klimatyzacją AUX w salonie.
-  * *(Propozycja)* Włączanie grzałki elektrycznej grzejnika w łazience (gniazdko Aqara): tylko gdy ktoś jest w domu i na ograniczony czas (np. do 2 h), potem automatyczne wyłączenie.
+  * Włączanie i wyłączanie trybu `HOLIDAY` w Home Assistant (obniżona temperatura w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności) na polecenie Przemka lub Marty, także z Signala. Ogrzewaniem i CWU steruje niezależnie kocioł (pkt 2.3); Alfred nie zmienia nastaw, zaworów ani grzałki w łazience.
+  * Sterowanie klimatyzacją AUX w salonie.
   * **Uzbrajanie alarmu** (zapis po Modbus RTU/TCP do sterownika PLC w schowku).
   * **Zamykanie zamka Nuki** w drzwiach wejściowych (`lock`).
 * **ZABRONIONE BEZWZGLĘDNIE (Hard Block w warstwie narzędziowej MCP):**
   * **ZAKAZ rozbrajania alarmu** (żadne polecenie głosowe, tekstowe ani reguła AI nie może wywołać komendy rozbrojenia na sterowniku PLC).
   * **ZAKAZ otwierania/odryglowywania zamka Nuki** (`unlock` / `unlatch` zablokowane na poziomie białej listy usług HA).
 * **Domyślny zakaz (U19):** wszystko, czego nie ma na liście dozwolonych, jest zablokowane. Bezwzględnie zablokowane są też: otwieranie drzwi klatki lub bramy przez domofon — może to zrobić tylko domownik w aplikacji Home Assistant, z potwierdzeniem ([DESIGN-domofon.md](DESIGN-domofon.md)), wyłączanie wejść alarmowych z dozoru, wyłączanie czujników, kamer, nagrywania, syren i automatyzacji oraz zmiana kodów.
-* **Zakresy wartości:** temperatura w pokojach 16–24 °C, klimatyzacja 18–28 °C, ciepła woda 50–60 °C bez możliwości wyłączenia okresowego przegrzewania przeciw bakteriom Legionella, ochrona przed zamarzaniem, limit liczby zmian w czasie.
+* **Zakresy wartości:** klimatyzacja 18–28 °C, limit liczby zmian w czasie. Temperatury w trybie `HOLIDAY` (z ochroną przed zamarzaniem i okresowym przegrzewaniem CWU przeciw bakteriom Legionella) ustawia Home Assistant, nie Alfred.
 * **Blokady kolejności:** winda projektora rusza dopiero po wystygnięciu projektora.
 * **Uzbrajanie alarmu:** najpierw sprawdzenie, czy drzwi balkonowe są zamknięte i kto jest w domu (gdy ktoś jest — uzbrojenie częściowe). Z własnej inicjatywy Alfred może uzbrojenie tylko zaproponować i czeka na potwierdzenie.
 
@@ -167,7 +167,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
    * Nowa osoba jest **Obcym**, dopóki jej twarz lub głos nie zostaną dopasowane do rejestru albo Przemek lub Marta nie przypiszą jej kategorii (np. *„Alfred, to babcia Ela”* → Rodzina, *„to Tomek, nasz znajomy”* → Gość). Kategorie nadają i zmieniają wyłącznie Przemek i Marta.
    * **Dostęp głosowy** (pole `voice_access` w rejestrze osób; listę zmieniają tylko Przemek i Marta):
      * `full` — Przemek i Marta: wszystkie funkcje zgodnie z trybem mieszkania, także pamięć domu (L1–L3) i własny sejf;
-     * `basic` — osoby dodane przez Przemka lub Martę (np. siostra): proste polecenia domowe (światło, sceny, multimedia, temperatura w dozwolonych zakresach) i pytania z wiedzy ogólnej; bez danych domu, L1–L3, wiadomości i kalendarzy, a także bez zamka i alarmu;
+     * `basic` — osoby dodane przez Przemka lub Martę (np. siostra): proste polecenia domowe (światło, sceny, multimedia, klimatyzacja w dozwolonych zakresach) i pytania z wiedzy ogólnej; bez danych domu, L1–L3, wiadomości i kalendarzy, a także bez zamka, alarmu i trybu `HOLIDAY`;
      * `none` — wszyscy pozostali, w tym Romek.
 2. **Śledzenie każdej osoby na bieżąco:**
    * **Ślad pozycji:** czujniki mmWave w każdym pomieszczeniu prowadzą ciągły ślad $(x, y)$ każdej osoby. W strefie otwartej ślady z mmWave są łączone ze śladami z kamery Reolink. Drzwi wewnętrzne są zwykle uchylone, więc przejścia między pomieszczeniami wykrywają strefy przy drzwiach w czujnikach mmWave; kontaktrony (drzwi wejściowe, łazienkowe i balkonowe) i czujki ruchu PIR systemu alarmowego są sygnałami pomocniczymi. Przy przejściu ślad przechodzi do następnego pomieszczenia razem z tożsamością.
@@ -368,7 +368,7 @@ Plany powyżej są przerysowane z PDF (ok. 1,7 cm/px); generuje je skrypt [docs/
 * drzwi wewnętrzne (pokoje, schowek, łazienka) są prawe i otwierają się na stronę salonu; drzwi wejściowe otwierają się na zewnątrz, na korytarz kamienicy;
 * drzwi wewnętrzne są zwykle lekko uchylone; drzwi do pokoju Romka są zamknięte, gdy Romek śpi;
 * **sufit podwieszany z płyt g-k w całym mieszkaniu.** Oświetlenie: 42 oczka fi60 (salon z aneksem 24, pokój Romka 6, łazienka 5, sypialnia 3, biuro 3, schowek 1), 3 lampy wiszące (pokój Romka, sypialnia, nad stołem w salonie) i 2 kinkiety Philips Hue w biurze — [plan oświetlenia](docs/img/plan_oswietlenie.png), położenie punktów orientacyjne;
-* **ogrzewanie:** podłogówka w 8 pętlach z rozdzielacza w kotłowni (pkt 2.3). Pętle A–E to podłogówka tradycyjna, z rurami w jastrychu ok. 7 cm pod posadzką (A — łazienka, B — przedpokój i korytarz, C — strefa RTV, D — jadalnia, E — aneks kuchenny). Pętle F–H to podłogówka frezowana w wylewce samopoziomującej, ok. 2 cm pod posadzką (F — pokój Romka, G — sypialnia, H — biuro): **w tych pokojach nie wolno wiercić w podłodze**. W łazience jest też grzejnik na obiegu CO z grzałką elektryczną, którą włącza gniazdko Aqara. Szczegóły: [schemat ogrzewania](docs/img/schemat_ogrzewanie.png);
+* **ogrzewanie:** podłogówka w 8 pętlach z rozdzielacza w kotłowni (pkt 2.3). Pętle A–E to podłogówka tradycyjna, z rurami w jastrychu ok. 7 cm pod posadzką (A — łazienka, B — przedpokój i korytarz, C — strefa RTV, D — jadalnia, E — aneks kuchenny). Pętle F–H to podłogówka frezowana w wylewce samopoziomującej, ok. 2 cm pod posadzką (F — pokój Romka, G — sypialnia, H — biuro): **w tych pokojach nie wolno wiercić w podłodze**. W łazience jest też grzejnik na obiegu CO z grzałką elektryczną, którą włącza gniazdko Aqara (sterowanie z Home Assistant, poza Alfredem). Szczegóły: [schemat ogrzewania](docs/img/schemat_ogrzewanie.png);
 * w mieszkaniu jest **kot**; robot sprzątający **Xiaomi** jest uruchamiany rzadko (położenie stacji dokującej oraz miejsc kota — kuwety, misek, legowiska — do uzupełnienia).
 
 1. **Strefa otwarta (Open Space: Salon 46,5 m² łącznie z aneksem kuchennym i przedpokojem):**
@@ -651,7 +651,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Automatyka:**
   * oświetlenie (Kincony T16M z PLC, kinkiety Hue);
   * kino (Denon, projektor na windzie, ekran, TV, dekoder, PS5);
-  * klimat (Viessmann, podłogówka, AUX);
+  * klimatyzacja AUX; ogrzewanie i CWU — tylko tryb `HOLIDAY` w HA (włącz / wyłącz) i odczyt temperatur oraz stanu kotła;
   * uzbrajanie alarmu (PLC, Modbus) i zamykanie Nuki.
   * Twarde blokady i zakresy wartości — pkt 1.4 i 4.3.
 * **Robot Xiaomi:** Alfred czyta jego stan z Home Assistant na potrzeby trackera (krok 1).
@@ -854,7 +854,7 @@ Dostępność narzędzi zależy od kanału odpowiedzi (pkt 1.2): na kanale publi
 * otwarcie lub odryglowanie zamka Nuki (`lock.unlock`, `lock.open`);
 * otwieranie drzwi klatki lub bramy przez domofon (encje domofonu nie są na białej liście Alfreda);
 * wyłączanie kamer, nagrywania, syren, czujników (także mmWave, dymu i zalania) i automatyzacji;
-* wartości spoza zakresów z pkt 1.4 (temperatura, ciepła woda) i zbyt częste zmiany;
+* wartości spoza zakresów z pkt 1.4 (klimatyzacja) i zbyt częste zmiany; zmiana nastaw ogrzewania, CWU, zaworów podłogówki i grzałki w łazience (Alfred może tylko włączyć albo wyłączyć tryb `HOLIDAY`);
 * ruch windy projektora, gdy projektor jest włączony albo stygnie.
 
 ---
@@ -984,7 +984,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
 | 14 | Pozycje urządzeń | zmywarka, czujniki temperatury w łazience i schowku, gniazdko Aqara grzałki grzejnika | pkt 2.2 |
 | 15 | Wydatki i zakupy | integracja wodomierza (model, klucz AES — gdy Przemek będzie ją robił) | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
-| 16 | Plany | potwierdzenie: pętle frezowane to F–H (w wiadomości „E, F, G”, ale E jest wśród tradycyjnych A–E); zawiasy drzwi wejściowych po prawej stronie, patrząc od mieszkania (zamek, Nuki i dzwonek od strony szafy); limit czasu grzałki grzejnika (propozycja: do 2 h) | pkt 1.4, 2.2 |
+| 16 | Plany | potwierdzenie: pętle frezowane to F–H (w wiadomości „E, F, G”, ale E jest wśród tradycyjnych A–E); zawiasy drzwi wejściowych po prawej stronie, patrząc od mieszkania (zamek, Nuki i dzwonek od strony szafy) | pkt 2.2 |
 | 17 | Mikrofony kamer | jakość dźwięku z Reolinka i Tapo do poleceń i transkrypcji (pasmo, opóźnienie RTSP, echo) — test w etapie 0 i 2 | pkt 3.3.C, 5 |
 
 ---
@@ -995,6 +995,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 * **Kanał publiczny** — głos w mieszkaniu i tablet bez rozpoznanego domownika. Obowiązują na nim ograniczenia trybu mieszkania. **Kanał prywatny** — zegarek, rozmowa 1:1 z Alfredem na Signalu i tablet z rozpoznaną twarzą domownika (pkt 1.2).
 * **Status Alfreda** — neutralny stan pracy Alfreda (tryb mieszkania, tryb prywatny, nasłuch, mowa, odpowiedź, zdrowie), publikowany w MQTT, Home Assistant i webhookach dla innych urządzeń, np. Ulanzi (pkt 3.3.K).
 * **Tryb mieszkania** — wynika z najmniej zaufanej kategorii wśród obecnych osób. **Nakładka** — dodatkowe ograniczenie trybu (`CHILDREN_PRESENT`, `REMOTE_AUDIENCE`). **Tryb prywatny** — wstrzymanie ciągłego nasłuchu na prośbę domownika lub gościa (pkt 1.2 pkt 7).
+* **Tryb `HOLIDAY`** — ustawienie w Home Assistant, które obniża temperaturę w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności. Alfred tylko je włącza i wyłącza (pkt 1.4); to coś innego niż tryb mieszkania `AWAY`.
 * **Kategoria osoby** — Domownicy, Rodzina, Goście albo Obcy. **`is_child`** to cecha, nie kategoria (pkt 1.6).
 * **Dostęp głosowy** (`voice_access`) — kto może wywołać Alfreda: pełny (Przemek, Marta), podstawowy (osoby dodane do listy: proste polecenia i wiedza ogólna), brak (pozostali) (pkt 1.6).
 * **Ślad (`TrackedEntity`)** — śledzony obiekt (osoba, kot, robot) z pozycją i tożsamością.
@@ -1037,3 +1038,4 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | 2.23 | 2026-12-16 | Pokój Romka: mikrofon kamery Tapo także do ciągłej transkrypcji (nasłuch w salonie, biurze, sypialni i pokoju Romka), a etap 1 bierze z Tapo pojedyncze klatki do identyfikacji osób. Dostęp podstawowy bez zamka i alarmu. Dodatkowe czujniki dymu — na razie nie. Rozliczenie Gemini API — decyzja odłożona. |
 | 2.24 | 2026-12-17 | Wyświetlacze e-ink `E1001` i `E1002` (pogoda i agenda z kalendarza, odświeżanie co 15 min) oraz matryca Ulanzi wyłączone z projektu Alfreda: kanał publiczny to głos i tablet. Nowy pkt 3.3.K — status Alfreda dla innych urządzeń (MQTT z `retain` i ostatnią wolą, encje Home Assistant przez MQTT Discovery, webhooki): tryb mieszkania, tryb prywatny, nasłuch, mowa, sesja, zdrowie — bez imion i treści; Ulanzi pokazuje go poza projektem. Informacja dla gości na tablecie; przypomnienia F9 na tablecie albo głosem. Ekrany zostają na planach mieszkania. |
 | 2.25 | 2026-12-17 | Pkt 2.3: kocioł Viessmann w trybie pogodowym utrzymuje stałą temperaturę, sterowanie ogrzewaniem jest niezależne od Alfreda; zaawansowane sterowanie ogrzewaniem (planer z przeglądu, modele cieplne) pominięte. Analiza modeli decyzyjnych i predykcyjnych: [docs/modele.md](docs/modele.md). |
+| 2.26 | 2026-12-17 | Ogrzewanie, CWU i grzałka w łazience poza Alfredem: pkt 1.4 — Alfred tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant (obniżona temperatura w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności), na polecenie Przemka lub Marty, także z Signala; zostaje sterowanie klimatyzacją. Zakresy wartości i twarde blokady dostosowane; propozycja limitu grzałki usunięta z sekcji 6. Pkt 1.6: dostęp podstawowy steruje klimatyzacją (zamiast „temperaturą”), bez trybu `HOLIDAY`. Nowy wpis w słowniku; opisy na schemacie ogrzewania i w planie interaktywnym zaktualizowane. |

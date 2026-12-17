@@ -2,7 +2,7 @@
 
 > Analiza do DESIGN.md v2.24 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md.
 >
-> **Ogrzewanie pominięte (decyzja z 17.12):** kocioł Viessmann pracuje w trybie pogodowym i utrzymuje w mieszkaniu stałą temperaturę, a sterowanie ogrzewaniem jest niezależne od Alfreda — bez modeli cieplnych i planowania ogrzewania.
+> **Ogrzewanie pominięte (decyzje z 17.12):** kocioł Viessmann pracuje w trybie pogodowym i utrzymuje w mieszkaniu stałą temperaturę. Ogrzewanie, CWU i grzałka w łazience działają niezależnie od Alfreda, który tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant (DESIGN.md v2.26) — bez modeli cieplnych i planowania ogrzewania.
 
 ## 0. W skrócie
 
@@ -13,7 +13,7 @@
 
 Brakuje warstwy klasycznych modeli:
 - **probabilistycznych** — kto jest kim i gdzie, z jaką pewnością;
-- **predykcyjnych** — temperatura, zużycie, zapasy, nawyki;
+- **predykcyjnych** — obecność, zużycie, zapasy, nawyki;
 - **małych klasyfikatorów** — szybkie, częste decyzje.
 
 Te modele są:

@@ -893,9 +893,11 @@ legenda(ax, [
      "czujnik temp./wilg. Aqara"),
     (Patch(facecolor="#eef4f9", edgecolor="#5b7c99", linestyle=(0, (3, 2))), "klimatyzator AUX (pod sufitem)"),
 ], fontsize=8)
-ax.text(0.0, -0.1, "Kocioł Viessmann, rozdzielacz podłogówki z siłownikami i sterownik Kincony KC868-A16v3 są w kotłowni "
-        "w piwnicy. Przebieg i granice pętli orientacyjne (ze szkicu Przemka).\nPętle F–H leżą ok. 2 cm pod posadzką — "
-        "nie wiercić w podłodze w sypialni, biurze i pokoju Romka (progi, meble, listwy).",
+ax.text(0.0, -0.1, "Kocioł Viessmann (tryb pogodowy), rozdzielacz podłogówki z siłownikami i sterownik Kincony KC868-A16v3 "
+        "są w kotłowni w piwnicy. Przebieg i granice pętli orientacyjne (ze szkicu Przemka).\nPętle F–H leżą ok. 2 cm "
+        "pod posadzką — nie wiercić w podłodze w sypialni, biurze i pokoju Romka (progi, meble, listwy).\n"
+        "Ogrzewanie, CWU i grzałka działają niezależnie od Alfreda — Alfred tylko włącza i wyłącza tryb HOLIDAY "
+        "w Home Assistant.",
         transform=ax.transAxes, fontsize=7.6, color="#555555", va="top", ha="left")
 finish(ax, "Ogrzewanie — pętle podłogówki, grzejnik i klimatyzacja",
        "Pętle A–E: podłogówka tradycyjna pod jastrychem; F–H: podłogówka frezowana w wylewce samopoziomującej.")
