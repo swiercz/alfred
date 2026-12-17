@@ -11,6 +11,8 @@ Karty są teraz bardzo drogie, więc zakup odkładamy do spadku cen. Do tego cza
 
 Bez nowej karty brakuje tylko szybkiego modelu lokalnego (tryb awaryjny jest wolny) i zapasu na percepcję na GPU. Nie blokuje to pierwszej wersji.
 
+> **Aktualizacja (17.12, DESIGN.md v2.28): wariant B.** Całe rozpoznawanie mowy, także poleceń, działa na CPU (Parakeet, drugie przejście Canary — [transkrypcja.md](transkrypcja.md)), a polecenia są rozpoznawane bez modelu językowego. RX 5500 XT obsługuje mały model językowy do krótkich zadań w tle (np. Bielik-4.5B v3, [optymalizacja.md](optymalizacja.md), rozdz. 7.2). Analizę obrazu wykonuje Tracker na CPU, we własnej maszynie wirtualnej ([DESIGN-tracker.md](../DESIGN-tracker.md)). Nowa karta, gdy stanieje, może trafić do Alfreda (szybszy model lokalny, rozpoznawanie mowy na CUDA) albo do Trackera — jedna karta to jedna maszyna wirtualna.
+
 ## 0a. Czy pomoże Titan Z?
 
 Niewiele. GeForce GTX Titan Z (2014) to dwa układy Kepler GK110B, każdy z własnymi 6 GB pamięci — razem 12 GB, ale nie jako wspólna pula.

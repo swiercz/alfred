@@ -1,6 +1,6 @@
 # Dokumentacja projektu Alfred
 
-Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projektowe: integracja domofonu i dzwonka — [DESIGN-domofon.md](../DESIGN-domofon.md); wydatki, koszty mediów i lista zakupów — [DESIGN-wydatki.md](../DESIGN-wydatki.md).
+Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projektowe: śledzenie osób i rozpoznawanie tożsamości (Tracker, niezależny od Alfreda) — [DESIGN-tracker.md](../DESIGN-tracker.md); integracja domofonu i dzwonka — [DESIGN-domofon.md](../DESIGN-domofon.md); wydatki, koszty mediów i lista zakupów — [DESIGN-wydatki.md](../DESIGN-wydatki.md).
 
 ![Plan mieszkania z umeblowaniem](img/plan_mieszkania.png)
 

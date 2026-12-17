@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.27 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.28 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-16  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -15,21 +15,22 @@
 * **Zasada równoważności profili (*Multi-User Symmetric Privacy*):**
   * System projektujemy od początku w architekturze **symetrycznej dla obu dorosłych domowników** (Przemek oraz Marta).
   * Każdy dorosły domownik posiada własną przestrzeń prywatną (*Sejf Osobisty*), własne kanały komunikacji tekstowej, własne powiadomienia dyskretne (*Silent Wingman*), własny układ dashboardu na tablecie oraz własną identyfikację głosową, wizyjną i przestrzenną.
-  * Biometria Marty (twarz, głos, sylwetka) i jej świadoma zgoda na ciągły nasłuch i zasady sejfów są potrzebne od pierwszego dnia — inaczej tracker uzna ją za Obcą i zaostrzy tryb mieszkania (U1). Pozostałe elementy profilu Marty (sejf, kanał tekstowy, Wingman) mogą dojść później: baza danych, pliki i router powiadomień są sparametryzowane pod `user_id` (`przemek` / `marta`), więc to kwestia konfiguracji, a nie kodu.
+  * Biometria Marty (twarz, głos, sylwetka) i jej świadoma zgoda na ciągły nasłuch i zasady sejfów są potrzebne od pierwszego dnia — inaczej Tracker uzna ją za Obcą i zaostrzy tryb mieszkania (U1). Pozostałe elementy profilu Marty (sejf, kanał tekstowy, Wingman) mogą dojść później: baza danych, pliki i router powiadomień są sparametryzowane pod `user_id` (`przemek` / `marta`), więc to kwestia konfiguracji, a nie kodu.
 * **Kategorie osób:** Alfred rozróżnia **Domowników** (Przemek, Marta, Romek), **Rodzinę**, **Gości** i **Obcych** (np. kurier, fachowiec, każda osoba nierozpoznana). Niezależnie od kategorii osoba może być **Dzieckiem** (Romek, a także dzieci rodziny i gości). Zasady dla kategorii — pkt 1.6.
 * **Wyłączność wywoływania głosowego (*Resident-Only Wake Authorization*):**
   * **Głosowo wywołać Alfreda (hasłem *„Alfred...”*) mogą wyłącznie osoby z listy uprawnionych:** Przemek i Marta (dostęp pełny) oraz osoby, które Przemek lub Marta dodadzą z dostępem podstawowym, np. siostra: proste polecenia domowe i pytania z wiedzy ogólnej (pkt 1.6). Dostęp głosowy do pamięci domu (L1–L3) i danych prywatnych mają tylko Przemek i Marta.
-  * Każde wykrycie słowa wybudzającego jest natychmiast weryfikowane przez bramkę tożsamości (`ECAPA-TDNN` + powiązanie mówcy ze śledzoną osobą `TrackedPerson`, pkt 1.6).
+  * Każde wykrycie słowa wybudzającego jest natychmiast weryfikowane przez bramkę tożsamości (głos dopasowany w Trackerze i powiązanie mówcy ze śledzoną osobą `TrackedPerson`, pkt 1.6).
   * Jeśli hasło *„Alfred”* wypowie ktokolwiek spoza listy (Romek lub inne dziecko, członek rodziny, gość, osoba obca) albo padnie ono z telewizora, system **ignoruje wywołanie** (brak reakcji głosowej i brak odtwarzania fillera/dżingla). Dopiero po wywołaniu przez osobę z listy Alfred wchodzi w interakcję i może zwracać się bezpośrednio również do pozostałych obecnych.
   * **Dwa poziomy pewności (U2):** pełne uprawnienia tylko wtedy, gdy zgadzają się głos i pozycja mówcy (kamera, mmWave albo kierunek głosu). Gdy potwierdzony jest tylko głos, Alfred wykonuje proste polecenia domowe, ale nie ujawnia danych z sejfów ani spraw domowych. Chroni to przed odtworzeniem nagrania głosu domownika, np. z głośnika telefonu.
   * Słowo wybudzające obejmuje formy *„Alfred”* i *„Alfredzie”* (wołacz). Profile głosu dostosowują się do zmian, np. chrypki albo przeziębienia.
   * **„Naciśnij i mów” na iPhonie (F23):** zamiast słowa „Alfred” Przemek i Marta mogą użyć skrótu na swoim iPhonie (przycisk czynności, przycisk na ekranie blokady albo widżet) i powiedzieć polecenie do telefonu, w domu i poza nim. Nagranie z bliska jest lepiej rozpoznawane, a odpowiedź przychodzi kanałem prywatnym, na telefon albo zegarek; na głos w pomieszczeniu tylko na prośbę i zgodnie z trybem mieszkania. Telefon jest przypisany do osoby, a głos jest dodatkowo weryfikowany (pkt 3.2, krok 3; szczegóły — pkt 3.3.C).
 * **Śledzenie wszystkich osób w mieszkaniu (*Unified Multi-Entity Tracking*):**
+  * Śledzeniem i rozpoznawaniem tożsamości zajmuje się **Tracker** — osobny system, który działa niezależnie od Alfreda (pkt 3.3.L, [DESIGN-tracker.md](DESIGN-tracker.md)); Alfred korzysta z jego wyników.
   * Każda osoba przebywająca w mieszkaniu — domownicy, rodzina, goście i osoby obce — jest śledzona **na bieżąco** jako obiekt `TrackedPerson`. Czujniki mmWave w każdym pomieszczeniu prowadzą ślad pozycji każdej osoby, a kamery i głos przypisują do tego śladu tożsamość (*sticky identity*). Szczegóły — pkt 1.6. Każdy obiekt zawiera:
-    1. **Tożsamość i kategorię (`identity`, `category`):** `resident:przemek`, `resident:marta`, `resident:romek`, `family:<id>:<imię>`, `guest:<id>:<imię>` (z lokalnego rejestru osób) lub `stranger:<nr>` (osoba obca lub nierozpoznana); do tego flaga `is_child` i pewność identyfikacji (`identity_confidence`).
+    1. **Tożsamość i kategorię (`identity`, `category`):** `resident:przemek`, `resident:marta`, `resident:romek`, `family:<id>:<imię>`, `guest:<id>:<imię>` (z rejestru tożsamości Trackera) lub `stranger:<nr>` (osoba obca lub nierozpoznana); do tego flaga `is_child` i pewność identyfikacji (`identity_confidence`).
     2. **Lokalizacja (`zone` & `coords_xy`):** Strefa (`przedpokoj_wejscie`, `korytarz`, `salon_rtv`, `stol_jadalny`, `aneks_kuchenny`, `balkon`, `lazienka`, `schowek`, `pokoj_dziecka`, `biuro`, `sypialnia`) oraz współrzędne $(x, y)$ na rzucie mieszkania (pkt 2.2). W łazience zapisywana jest tylko strefa, bez pozycji.
     3. **Aktualna czynność (`activity`):** Wyznaczana lokalnie z pozy ciała (`YOLO-Pose`), strefy i stanu urządzeń HA (np. `cooking`, `working_at_desk`, `watching_tv`, `dining_talking`, `entering_exiting`).
-    4. **Kto aktualnie mówi (`active_speaker`):** Powiązanie każdej wypowiedzi z osobą mówiącą (**Speaker-to-Location Binding**) poprzez fuzję biometrii głosu (`ECAPA-TDNN`), mikrofonu kierunkowego aktywnego węzła oraz pozycji $(x, y)$.
+    4. **Kto aktualnie mówi (`active_speaker`):** Powiązanie każdej wypowiedzi z osobą mówiącą (**Speaker-to-Location Binding**) poprzez fuzję biometrii głosu (wektor głosu z Alfreda dopasowany w Trackerze), mikrofonu kierunkowego aktywnego węzła oraz pozycji $(x, y)$.
 * **Rola Mediatora i Fact-Checkera w dyskusjach:**
   * Alfred prowadzi ciągły, lokalny nasłuch kontekstowy rozmów (zapisywany wyłącznie lokalnie w buforach L1/L2 na serwerze na Politechnice) w całym salonie z aneksem i przedpokojem, w biurze, w sypialni (D3) i w pokoju Romka (mikrofon kamery Tapo: polecenia i ciągła transkrypcja); łazienka nie ma mikrofonów (pkt 3.3.C). Tryb prywatny (*„Alfred, tryb prywatny”*) wstrzymuje ciągły nasłuch — zostaje tylko wykrywanie słowa wybudzającego; gość, który go chce, prosi o niego domownika (pkt 1.2 pkt 7).
   * Kiedy w trakcie ożywionej dyskusji (między Przemkiem a Martą lub przy stole z gośćmi) Przemek lub Marta wywoła Alfreda (np. *„Alfred, kto ma rację?”*, *„Alfred, co Ty o tym sądzisz?”*, *„Alfred, sprawdź jak to było”*), Alfred:
@@ -75,7 +76,7 @@
    * **Kanały prywatne** — zegarek (*Silent Wingman*), rozmowa 1:1 z Alfredem na Signalu (pkt 1.5), odpowiedzi na „naciśnij i mów” na iPhonie (pkt 1.1) i tablet z rozpoznaną twarzą domownika (pkt 5) — zawsze mogą przekazać odbiorcy dane `HOUSEHOLD` i jego własny sejf, niezależnie od trybu mieszkania.
    * Gdy na kanale publicznym nie wolno czegoś powiedzieć, Alfred domyślnie odpowiada kanałem prywatnym (*„Wysłałem Ci na zegarek”*). Pytający domownik może się zgodzić na odpowiedź na głos (*„możesz powiedzieć na głos”*), ale tylko dla danych `HOUSEHOLD` i własnego sejfu, nigdy dla sejfu małżonka i nigdy w trybach `STRANGERS` i `INTRUSION` (U12).
 4. **Tryby mieszkania dla kanałów publicznych (`APARTMENT_SOCIAL_MODE`):**
-   * Tryb jest wspólny dla całego mieszkania i wynika ze śledzenia osób (pkt 1.6). Wyznacza go **najmniej zaufana kategoria wśród obecnych**: Obcy < Goście < Rodzina < Domownicy. Osoba stojąca w otwartych drzwiach wejściowych liczy się jako obecna.
+   * Tryb jest wspólny dla całego mieszkania i wynika ze śledzenia osób (pkt 1.6): klasę obecności wyznacza Tracker (pkt 3.3.L), a Alfred stosuje do niej zasady z tabeli poniżej i dokłada nakładki. Wyznacza go **najmniej zaufana kategoria wśród obecnych**: Obcy < Goście < Rodzina < Domownicy. Osoba stojąca w otwartych drzwiach wejściowych liczy się jako obecna.
    * Osoba nierozpoznana to **Obcy**. Gdy tożsamość jest niepewna (np. po minięciu się dwóch osób), przyjmowana jest najmniej zaufana z możliwych kategorii — do czasu ponownej identyfikacji.
    * **Szybko zaostrzaj, powoli luzuj:** przejście do trybu bardziej restrykcyjnego następuje natychmiast (≤ 1 s), do mniej restrykcyjnego dopiero po ok. 2 min spójnych danych.
 
@@ -161,25 +162,25 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
    | Kategoria | Kto | Może wywołać Alfreda | Profil biometryczny | Tryb mieszkania (pkt 1.2) |
    | :--- | :--- | :--- | :--- | :--- |
    | **Domownicy** | Przemek, Marta (dorośli), Romek (dziecko) | Przemek i Marta (dostęp pełny); Romek nie | stały; profil głosu Romka odnawiany co ok. 3 miesiące | `SOLO_*`, `FAMILY` |
-   | **Rodzina** | np. dziadkowie, rodzeństwo | tylko osoby dodane do listy uprawnionych (dostęp podstawowy, np. siostra) | stały, w rejestrze osób | `RELATIVES` |
+   | **Rodzina** | np. dziadkowie, rodzeństwo | tylko osoby dodane do listy uprawnionych (dostęp podstawowy, np. siostra) | stały, w rejestrze tożsamości (Tracker) | `RELATIVES` |
    | **Goście** | znajomi (np. Tomek, Kasia), także sąsiedzi, którzy często nas odwiedzają | tylko osoby dodane do listy (dostęp podstawowy) | zarejestrowani: stały; pozostali: tylko na czas wizyty | `GUESTS` |
    | **Obcy** | kurier, fachowiec, sąsiad pod drzwiami, każda osoba nierozpoznana | nie | tylko na czas wizyty, usuwany po 24 h | `STRANGERS`, `INTRUSION` |
 
    * **Dzieci** to cecha (`is_child`), a nie osobna kategoria: dzieckiem jest Romek (domownik), ale także dziecko rodziny lub gości. Obecność dowolnego dziecka włącza nakładkę `CHILDREN_PRESENT`.
    * Romek nie zostaje w mieszkaniu sam dłużej niż kilka minut, więc nie ma osobnego stanu ani alertów „dziecko bez dorosłego”.
    * Nowa osoba jest **Obcym**, dopóki jej twarz lub głos nie zostaną dopasowane do rejestru albo Przemek lub Marta nie przypiszą jej kategorii (np. *„Alfred, to babcia Ela”* → Rodzina, *„to Tomek, nasz znajomy”* → Gość). Kategorie nadają i zmieniają wyłącznie Przemek i Marta.
-   * **Dostęp głosowy** (pole `voice_access` w rejestrze osób; listę zmieniają tylko Przemek i Marta):
+   * **Dostęp głosowy** (pole `voice_access` w profilu osoby w Alfredzie; listę zmieniają tylko Przemek i Marta):
      * `full` — Przemek i Marta: wszystkie funkcje zgodnie z trybem mieszkania, także pamięć domu (L1–L3) i własny sejf;
      * `basic` — osoby dodane przez Przemka lub Martę (np. siostra): proste polecenia domowe (światło, sceny, multimedia, klimatyzacja w dozwolonych zakresach) i pytania z wiedzy ogólnej; bez danych domu, L1–L3, wiadomości i kalendarzy, a także bez zamka, alarmu i trybu `HOLIDAY`;
      * `none` — wszyscy pozostali, w tym Romek.
-2. **Śledzenie każdej osoby na bieżąco:**
+2. **Śledzenie każdej osoby na bieżąco** (realizuje je Tracker, także gdy Alfred nie działa — pkt 3.3.L):
    * **Ślad pozycji:** czujniki mmWave w każdym pomieszczeniu prowadzą ciągły ślad $(x, y)$ każdej osoby. W strefie otwartej ślady z mmWave są łączone ze śladami z kamery Reolink. Drzwi wewnętrzne są zwykle uchylone, więc przejścia między pomieszczeniami wykrywają strefy przy drzwiach w czujnikach mmWave; kontaktrony (drzwi wejściowe, łazienkowe i balkonowe) i czujki ruchu PIR systemu alarmowego są sygnałami pomocniczymi. Przy przejściu ślad przechodzi do następnego pomieszczenia razem z tożsamością.
    * **Tożsamość przypisana do śladu (*sticky identity*):** kamery — Dahua na korytarzu kamienicy przed drzwiami wejściowymi, tablet przy drzwiach od wewnątrz, Reolink w salonie i Tapo w pokoju Romka — rozpoznają osobę i przypisują tożsamość do jej śladu. Tożsamość zostaje przy śladzie także w pomieszczeniach bez kamer.
    * **Kamera na korytarzu kamienicy (Dahua):** obejmuje część wspólną budynku, dlatego rozpoznawanie twarzy działa tylko dla osób przy naszych drzwiach (naciśnięcie dzwonka przy drzwiach mieszkania, osoba podchodząca pod drzwi w ciągu kilku minut po wywołaniu z domofonu, otwarcie drzwi, wejście lub wyjście z mieszkania). Osoby, które tylko przechodzą korytarzem (np. sąsiedzi), nie są rozpoznawane ani zapisywane. Rejestrator nagrywa z tej kamery tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza (propozycja, pkt 1.9). Sąsiedzi pod naszymi drzwiami są Obcymi — bez powiązania z żadną tożsamością, chyba że domownicy zarejestrują ich jako gości, bo często nas odwiedzają. Dahua nie ma mikrofonu.
-   * **Cechy identyfikujące:** twarz, głos (`ECAPA-TDNN`, gdy osoba mówi), sylwetka i sposób poruszania się (wzrost i proporcje z `YOLO-Pose`) oraz wygląd i ubiór (wektor wyglądu ważny w obrębie dnia lub wizyty). Te same mechanizmy dotyczą rodziny, gości i obcych.
+   * **Cechy identyfikujące:** twarz, głos (wektor głosu od Alfreda, gdy osoba mówi), sylwetka i sposób poruszania się (wzrost i proporcje z `YOLO-Pose`) oraz wygląd i ubiór (wektor wyglądu ważny w obrębie dnia lub wizyty). Te same mechanizmy dotyczą rodziny, gości i obcych.
    * **Ponowna identyfikacja:** okresowo (np. co ok. 30 s dla każdego śladu widocznego dla kamery) oraz po zdarzeniach grożących zamianą śladów: minięciu się osób blisko siebie (poniżej ok. 0,5–0,8 m), zasłonięciu, wejściu do pomieszczenia lub wyjściu z pola widzenia kamery. Jeśli po takim zdarzeniu tożsamość jest niepewna, ślad dostaje status „niepewna” (pkt 1.2) do czasu potwierdzenia twarzą lub głosem.
    * **Łazienka:** śledzenie tylko na poziomie strefy (obecność, bez zapisu pozycji).
-   * **Kot i robot sprzątający:** w mieszkaniu jest kot, a robot Xiaomi jest uruchamiany rzadko. Czujniki mmWave widzą je jak ludzi, dlatego tracker oznacza je jako zwierzę lub robota (pkt 3.2, krok 1). Nie liczą się do obecnych, nie zmieniają trybu mieszkania i nie wywołują `STRANGERS` ani `INTRUSION`.
+   * **Kot i robot sprzątający:** w mieszkaniu jest kot, a robot Xiaomi jest uruchamiany rzadko. Czujniki mmWave widzą je jak ludzi, dlatego Tracker oznacza je jako zwierzę lub robota (pkt 3.2, krok 1). Nie liczą się do obecnych, nie zmieniają trybu mieszkania i nie wywołują `STRANGERS` ani `INTRUSION`.
    * **Dodatkowe sygnały obecności (U10):** obecność telefonów domowników (aplikacja Home Assistant) i otwarcie zamka Nuki (kto otworzył). Osoba, która jest w mieszkaniu, ale nie wiadomo gdzie, ma strefę `unknown_inside` i dalej liczy się jako słuchacz. Gdy czujniki sobie przeczą, obowiązuje tryb bardziej restrykcyjny.
    * **Ograniczenie czujników:** jeden czujnik mmWave śledzi do 3 osób (tyle obsługuje radar śledzący w proponowanym czujniku, pkt 2.2). Przy większej grupie w strefie otwartej podstawą śledzenia jest kamera, a mmWave ją uzupełnia.
    * Ślady, wektory biometryczne i wektory wyglądu to dane `STRICT_LOCAL` (pkt 1.2).
@@ -215,18 +216,18 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 ### 1.8. Ścieżka krytyczna i przetwarzanie w tle
 * **Ścieżka krytyczna** — uruchamiana wyłącznie po wywołaniu Alfreda przez Przemka lub Martę; tylko tu ktoś czeka na wynik:
   1. potwierdzenie słowa wybudzającego (albo nagrania z „naciśnij i mów”) i tożsamości mówcy,
-  2. zamiana polecenia na tekst z najwyższym priorytetem na GPU (`PRIORITY_WAKE`),
-  3. krótka lokalna klasyfikacja polecenia: proste polecenie domowe → wykonanie lokalne i dżingiel, reszta → Gemini,
+  2. zamiana polecenia na tekst z najwyższym priorytetem (`PRIORITY_WAKE`) — Parakeet na zarezerwowanych rdzeniach CPU,
+  3. krótkie lokalne rozpoznanie polecenia bez modelu językowego: proste polecenie domowe → wykonanie lokalne i dżingiel, reszta → Gemini,
   4. złożenie kontekstu z danych przygotowanych wcześniej w tle (bez uruchamiania dużych modeli lokalnych),
   5. wywołanie Gemini (pkt 1.7) i strumieniowa synteza mowy.
 * **Przetwarzanie w tle** — wszystko inne; nikt nie czeka na wynik:
-  * ciągła percepcja: śledzenie osób, ponowna identyfikacja, rejestr obecności i tryb mieszkania (na CPU Newtona, w czasie rzeczywistym, niezależnie od ścieżki krytycznej);
-  * transkrypcja rozmów do L1 (na CPU, do czasu wymiany karty graficznej; bez wideorozmów i rozmów telefonicznych — pkt 1.10);
+  * śledzenie osób, ponowną identyfikację i klasę obecności zapewnia Tracker — osobny system na własnych rdzeniach (pkt 3.3.L); Alfred na bieżąco dostaje jego stan i na tej podstawie wyznacza tryb mieszkania;
+  * transkrypcja rozmów do L1 (na CPU; bez wideorozmów i rozmów telefonicznych — pkt 1.10);
   * synteza L2, analiza wyzwalaczy Wingmana, przenoszenie faktów do L3, podsumowania wiadomości i briefingi — lokalny model językowy na CPU Newtona, a do redakcji opcjonalnie Gemini na danych zsyntetyzowanych (tańsze modele, tryb wsadowy);
   * odczyt paragonów i faktur (lokalny model z obsługą obrazu, najniższy priorytet), statystyka zapasów i koszty mediów (pkt 1.13);
   * **przygotowanie kontekstu dla ścieżki krytycznej:** tło na bieżąco utrzymuje zsyntetyzowany „kontekst gotowy do użycia” (kto jest obecny i w jakiej kategorii, co robi, stan bieżącej rozmowy z L2, najbliższe wydarzenia), odświeżany przy każdej zmianie i co ok. 30–60 s.
-* **Priorytety:** ścieżka krytyczna > percepcja > tło. Zadania w tle są dzielone na krótkie kroki i ustępują ścieżce krytycznej zarówno GPU, jak i limitów Gemini.
-* **Podział zasobów Newtona:** GPU — zamiana poleceń na tekst i krótkie klasyfikacje w ścieżce krytycznej; jedno gniazdo CPU — percepcja, śledzenie i transkrypcja rozmów do L1; drugie, dziś wolne gniazdo CPU — lokalny model językowy do zadań w tle (szczegóły — sekcja 3). Zakup nowej karty graficznej jest odłożony do spadku cen (pkt 3.3.A).
+* **Priorytety:** ścieżka krytyczna > tło. Tracker ma własne, przypięte rdzenie, więc analiza obrazu i Alfred nie zabierają sobie mocy. Zadania w tle są dzielone na krótkie kroki i ustępują ścieżce krytycznej rdzeni CPU i limitów Gemini.
+* **Podział zasobów Newtona:** gniazdo 1 CPU — Tracker (osobna maszyna wirtualna) oraz rozpoznawanie mowy, bramka audio i usługi Alfreda; gniazdo 2 — lokalny model językowy do zadań w tle; GPU — mały model językowy do krótkich zadań w tle (ścieżka krytyczna nie korzysta z GPU). Szczegóły — pkt 3.3.A; zakup nowej karty graficznej jest odłożony do spadku cen.
 
 ### 1.9. Wymagania niefunkcjonalne
 
@@ -238,7 +239,7 @@ Alfred steruje automatyką domową przez **Home Assistant MCP**, z następujący
 | Pojemność | co najmniej 12 osób jednocześnie (impreza), 2 równoległe rozmowy z Alfredem (Przemek i Marta), 6 węzłów audio wysyłających dźwięk w sposób ciągły (pkt 3.3.C); przy dużej liczbie osób percepcja zwalnia, żeby nie opóźniać odpowiedzi |
 | Przepustowość | łącze w mieszkaniu: 1 Gb/s pobieranie, 300 Mb/s wysyłanie (pkt 2.2); obraz z kamer i dźwięk z węzłów audio do Newtona to łącznie ok. 15–30 Mb/s, więc łącze nie jest ograniczeniem |
 | Przechowywanie danych | L1: tylko RAM, 5 min; L2: do końca rozmowy + 24 h; L3: do usunięcia przez właściciela; wektory wyglądu (ubiór): w obrębie dnia lub wizyty; profile obcych: 24 h; zarejestrowani goście: 12 miesięcy od ostatniej wizyty; archiwum wiadomości: np. 24 miesiące; dziennik wysyłek do chmury: 90 dni; dziennik akcji (narzędzia zmieniające stan): 90 dni; kalendarz służbowy: tylko bloki zajętości (pkt 1.11); oryginały paragonów i faktur: propozycja 5 lat, wiadomości w skrzynce Alfreda: do 7 dni po imporcie (pkt 1.13); nagrania z „naciśnij i mów”, notatki i wiadomości głosowe: plik usuwany po rozpoznaniu (transkrypcje wiadomości głosowych — jak archiwum wiadomości); logi aplikacji bez treści rozmów i danych osobowych |
-| Nagrania z kamer | QVR Pro na QNAP (Reolink i Tapo z dźwiękiem; Dahua nie ma mikrofonu), kopia zapasowa na Newtonie (VM TrueNAS), bez chmury producentów. To osobny proces, niezależny od Alfreda: tryb prywatny ani polecenie „zapomnij” nie wstrzymują nagrywania, a archiwum nagrań nie trafia do L1–L3 ani do chmury. Retencja — propozycja do potwierdzenia: Reolink i Tapo 7 dni, Dahua 72 h i tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza; kopia przechowywana nie dłużej niż oryginał; dostęp mają tylko Przemek i Marta. Alfred korzysta wyłącznie ze strumieni na żywo: obrazu, a z Reolinka i Tapo także dźwięku dla węzłów audio (pkt 3.3.C). Kamera Dahua obejmuje część wspólną budynku, więc jej nagrania nie korzystają z wyłączenia RODO dla celów czysto osobistych (do sprawdzenia: oznaczenie kamery, uzgodnienie z zarządcą) |
+| Nagrania z kamer | QVR Pro na QNAP (Reolink i Tapo z dźwiękiem; Dahua nie ma mikrofonu), kopia zapasowa na Newtonie (VM TrueNAS), bez chmury producentów. To osobny proces, niezależny od Alfreda: tryb prywatny ani polecenie „zapomnij” nie wstrzymują nagrywania, a archiwum nagrań nie trafia do L1–L3 ani do chmury. Retencja — propozycja do potwierdzenia: Reolink i Tapo 7 dni, Dahua 72 h i tylko zdarzenia przy naszych drzwiach, z maską prywatności na resztę korytarza; kopia przechowywana nie dłużej niż oryginał; dostęp mają tylko Przemek i Marta. Alfred i Tracker korzystają wyłącznie ze strumieni na żywo: Tracker z obrazu, a Alfred z dźwięku Reolinka i Tapo dla węzłów audio (pkt 3.3.C). Jedyny wyjątek: fragmenty nagrań z dźwiękiem, które Przemek ręcznie wybiera do jednorazowego porównania modeli rozpoznawania mowy (sekcja 6 pkt 19) — przetwarzane lokalnie, poza Alfredem i bez chmury, usuwane po testach. Kamera Dahua obejmuje część wspólną budynku, więc jej nagrania nie korzystają z wyłączenia RODO dla celów czysto osobistych (do sprawdzenia: oznaczenie kamery, uzgodnienie z zarządcą) |
 | Bezpieczeństwo infrastruktury | szyfrowanie dysków Newtona (serwerownia nie jest wyłącznie nasza), także kopii nagrań na VM TrueNAS; odblokowanie dysków po restarcie tylko przy połączeniu z mieszkaniem (Clevis/Tang, pkt 3.3.G); kamery i urządzenia IoT w osobnych sieciach (VLAN) bez dostępu do internetu; maszyna wirtualna Alfreda łączy się z internetem tylko z listą dozwolonych usług (pkt 3.3.E); hasła i klucze poza repozytorium; szyfrowane połączenia między usługami; szyfrowane kopie zapasowe baz (pkt 3.3.G) |
 | Koszty | miesięczny budżet na Gemini i ElevenLabs; ostrzeżenie przy 80%; po przekroczeniu niższe poziomy rozumowania i tańsze modele (pkt 1.7) |
 | Testowalność | symulator śledzonych osób (także kota i robota) i nagrane wypowiedzi; scenariusze prywatności uruchamiane automatycznie przy każdej zmianie zasad (`brain/`, `safety_policy.py`) i każdej zmianie wersji modelu Gemini (pkt 3.3.D) |
@@ -416,18 +417,19 @@ Plany powyżej są przerysowane z PDF (ok. 1,7 cm/px); generuje je skrypt [docs/
 ```
 SERWEROWNIA NA POLITECHNICE
   Newton (Supermicro 4U, 2× Xeon E5-2698 v4, 512 GB RAM, zasilacz 1200 W, Proxmox VE)
-  ├── VM-AI-Context
+  ├── VM-Tracker (CPU, gniazdo 1, przypięte rdzenie; niezależny od Alfreda — pkt 3.3.L, DESIGN-tracker.md)
+  │   ├── fuzja mmWave i kamer, analiza obrazu z klatek kluczowych, tożsamość (sticky identity)
+  │   ├── rejestr tożsamości i biometria (PostgreSQL), stan bieżący (Redis), klasa obecności, alerty
+  │   └── strumień stanu dla Alfreda, MQTT dla Home Assistant, podgląd na planie mieszkania
+  ├── VM-AI-Context (Alfred)
   │   ├── GPU RX 5500 XT 4 GB (zakup nowej karty odłożony do spadku cen, pkt 3.3.A)
-  │   │   ├── zamiana poleceń na tekst (PRIORITY_WAKE)
-  │   │   ├── mały model klasyfikujący polecenia (ścieżka krytyczna)
-  │   │   └── po wymianie karty: modele percepcji (YOLO-Pose, twarze) i szybki model lokalny
-  │   ├── CPU, gniazdo 1: percepcja i ścieżka krytyczna
-  │   │   ├── tracker osób: fuzja kamer i mmWave, ECAPA-TDNN, tryb mieszkania
-  │   │   ├── transkrypcja rozmów do L1 (Parakeet TDT 0.6B v3, do czasu wymiany karty)
-  │   │   ├── bramka audio (VAD, słowo „Alfred”, arbitraż), orkiestrator, router Gemini,
-  │   │   │   filtr na wyjściu (egress_guard), Piper
-  │   │   └── Redis (L1 tylko w RAM, stan bieżący), PostgreSQL (L2, L3, rejestr osób, sejfy, archiwa)
-  │   └── CPU, gniazdo 2: model językowy w tle (llama.cpp, MoE ok. 30B/A3B)
+  │   │   └── mały model językowy do krótkich zadań w tle (np. Bielik-4.5B v3), osadzenia
+  │   ├── CPU, gniazdo 1 (pozostałe rdzenie): ścieżka krytyczna i dźwięk
+  │   │   ├── rozpoznawanie mowy (Parakeet TDT 0.6B v3, drugie przejście Canary-1B-v2; sherpa-onnx)
+  │   │   ├── wektor głosu, bramka audio (VAD, Smart Turn, słowo „Alfred”, arbitraż), orkiestrator,
+  │   │   │   router Gemini, filtr na wyjściu (egress_guard), Piper
+  │   │   └── Redis (L1 tylko w RAM, stan bieżący), PostgreSQL (L2, L3, profile osób, sejfy, archiwa)
+  │   └── CPU, gniazdo 2: model językowy w tle (llama.cpp, MoE z ok. 3 mld aktywnych parametrów)
   │       └── L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi,
   │           kontekst gotowy do użycia, tryb awaryjny bez Gemini
   └── VM TrueNAS (ZFS 40 TB): kopia nagrań z kamer (z QNAP-a)
@@ -437,7 +439,7 @@ SERWEROWNIA NA POLITECHNICE
         │
         │  tunel VPN site-to-site (WireGuard / IPsec)
         │  internet: VM-AI-Context tylko Gemini API, ElevenLabs, Google Calendar API (odczyt) i push;
-        │  Galileo tylko serwery komunikatorów
+        │  Galileo tylko serwery komunikatorów; VM-Tracker bez internetu
         ▼
 MIESZKANIE (ul. Boczna, łącze 1 Gb/s / 300 Mb/s): sieci zaufana, IoT bez internetu, kamery bez internetu
   Schowek: QNAP TS-453D (Home Assistant + MCP, rejestrator nagrań, Jellyfin, kopia baz Alfreda,
@@ -452,20 +454,21 @@ MIESZKANIE (ul. Boczna, łącze 1 Gb/s / 300 Mb/s): sieci zaufana, IoT bez inter
           Tapo (pokój Romka: klatki do identyfikacji i mikrofon)
   Czujniki: mmWave M1–M7 (propozycja: Everything Presence Pro), PIR alarmu (przez PLC), kontaktrony,
             Aqara (temperatura, dym, zalanie), Nuki, przycisk dzwonka, domofon Aco (pkt 3.3.I)
-  Wyjścia: głośniki węzłów audio, tablet, Hue, automatyka HA; status Alfreda w MQTT, HA i webhookach
+  Wyjścia: głośniki węzłów audio, tablet, Hue, automatyka HA; obecność i alerty Trackera w MQTT i HA;
+           status Alfreda w MQTT, HA i webhookach
            (pkt 3.3.K), który pokazuje np. Ulanzi TC001
-  Echo (RTV, sypialnia): co najwyżej głośnik; robot Xiaomi: Alfred czyta tylko jego stan z HA
+  Echo (RTV, sypialnia): co najwyżej głośnik; robot Xiaomi: Tracker czyta tylko jego stan z HA
 PIWNICA: Viessmann, CWU, podłogówka, Kincony KC868-A16v3, gazomierz, wodomierz
 ```
 
 ### 3.2. Szczegółowy przebieg działania (End-to-End)
 
-Alfred działa na dwóch torach (pkt 1.8). **Tło** pracuje bez przerwy: percepcja, transkrypcja, synteza i przygotowanie kontekstu. **Ścieżka krytyczna** startuje dopiero po wywołaniu Alfreda przez Przemka lub Martę i korzysta z tego, co tło już przygotowało.
+Obok Alfreda działa niezależny **Tracker** (krok 1), który dostarcza wiedzy o tym, kto i gdzie jest w mieszkaniu. Alfred działa na dwóch torach (pkt 1.8). **Tło** pracuje bez przerwy: transkrypcja, synteza i przygotowanie kontekstu. **Ścieżka krytyczna** startuje dopiero po wywołaniu Alfreda przez Przemka lub Martę i korzysta z tego, co tło już przygotowało.
 
 ```mermaid
 flowchart TD
     subgraph TLO["Tło (zawsze)"]
-        P["Percepcja: tracker osób, tryb mieszkania"]
+        P["Tracker (osobny system): osoby, tożsamość, klasa obecności"]
         T["Transkrypcja rozmów do L1"]
         S["Model w tle: L2, Wingman, streszczenia"]
         X["Kontekst gotowy do użycia"]
@@ -475,7 +478,7 @@ flowchart TD
     subgraph KRYT["Ścieżka krytyczna (po wywołaniu)"]
         A["Bramka audio: słowo „Alfred”"] --> B{"Mówi Przemek lub Marta?"}
         B -- nie --> Z["Brak reakcji"]
-        B -- tak --> C["STT z priorytetem (GPU)"]
+        B -- tak --> C["Rozpoznanie mowy z priorytetem (CPU)"]
         C --> D{"Proste polecenie domowe?"}
         D -- tak --> E["Home Assistant lokalnie i dżingiel"]
         D -- nie --> F["Kontekst i pliki brain/ dla kanału odpowiedzi"]
@@ -487,27 +490,30 @@ flowchart TD
     X -.-> F
 ```
 
-#### Krok 1: Percepcja i śledzenie osób (tło, bez przerwy, CPU — gniazdo 1)
-1. **Źródła sygnałów** (wszystkie lokalne, przez VPN do `VM-AI-Context`):
+#### Krok 1: Śledzenie osób i tożsamość — Tracker (niezależny od Alfreda)
+Śledzeniem i rozpoznawaniem tożsamości zajmuje się **Tracker** — osobny system we własnej maszynie wirtualnej, który działa także wtedy, gdy Alfred jest wyłączony (pkt 3.3.L, [DESIGN-tracker.md](DESIGN-tracker.md)). Alfred, Home Assistant i podgląd na planie mieszkania są jego odbiorcami. Punkty poniżej opisują pracę Trackera; zasady — pkt 1.6.
+
+1. **Źródła sygnałów** (wszystkie lokalne, przez VPN do maszyny wirtualnej Trackera):
    * czujniki mmWave (pkt 2.2): ślady $(x, y)$ w każdym pomieszczeniu, a z łazienki tylko „zajęta / wolna”;
    * Reolink Duo 2V: obraz salonu (sylwetki, poza, twarze, wygląd);
    * kamera tabletu: twarz osoby przed ekranem;
    * Dahua: twarze wyłącznie przy naszych drzwiach (pkt 1.6);
    * Home Assistant: Nuki (otwarcie drzwi, a jeśli integracja to przekazuje — także czyj odcisk palca lub kod), kontaktrony, czujki PIR alarmu (z PLC), obecność telefonów domowników, przycisk dzwonka przy drzwiach mieszkania, domofon Aco (pkt 3.3.I), stan TV i Denona, stan alarmu, stan robota Xiaomi;
-   * z kamery Tapo w pokoju Romka Alfred bierze pojedyncze klatki do identyfikacji osób i dźwięk (pkt 3.3.C).
+   * z kamery Tapo w pokoju Romka Tracker bierze pojedyncze klatki do identyfikacji osób (dźwięk z niej trafia do Alfreda, pkt 3.3.C);
+   * Alfred (opcjonalnie): wektory głosu z wypowiedzi, bez dźwięku — do dopasowania tożsamości mówcy (krok 2 pkt 7).
 2. **Fuzja śladów:** ślady mmWave i detekcje z kamery są łączone po pozycji i czasie w jeden obiekt `TrackedEntity`: osobę (`TrackedPerson`, pkt 1.1), zwierzę albo robota.
    * **Kalibracja Reolinka:** obraz Duo 2V jest panoramą sklejoną z dwóch obiektywów, więc jedna macierz homografii nie wystarczy. Mapowanie obrazu na rzut opiera się na siatce punktów kalibracyjnych na podłodze, osobno dla każdej połowy obrazu.
    * **Czujniki mmWave:** pozycje przeliczamy na układ rzutu na podstawie miejsca montażu i kierunku czujnika.
 3. **Tożsamość (*sticky identity*):** twarz, głos, sylwetka i wygląd przypisują tożsamość do śladu. Przy przejściu przez drzwi tożsamość przechodzi razem ze śladem. Ponowna identyfikacja według pkt 1.6.
-4. **Bilans osób:** nowa osoba może się pojawić tylko w drzwiach wejściowych (kontaktron, Nuki, Dahua, tablet). Przy drzwiach balkonowych wraca tylko ten, kto wcześniej wyszedł na balkon. Ślad, który pojawia się wewnątrz pomieszczenia bez przejścia przez drzwi, nie jest nową osobą: to kot, robot, rozdzielony ślad albo zakłócenie czujnika. Nie zmienia trybu, dopóki kamera lub głos nie potwierdzą człowieka. Po restarcie trackera ślady w pomieszczeniach mają status „nieznany”: tryb jest najbardziej restrykcyjny do czasu identyfikacji, ale bez alarmu `INTRUSION`.
+4. **Bilans osób:** nowa osoba może się pojawić tylko w drzwiach wejściowych (kontaktron, Nuki, Dahua, tablet). Przy drzwiach balkonowych wraca tylko ten, kto wcześniej wyszedł na balkon. Ślad, który pojawia się wewnątrz pomieszczenia bez przejścia przez drzwi, nie jest nową osobą: to kot, robot, rozdzielony ślad albo zakłócenie czujnika. Nie zmienia trybu, dopóki kamera lub głos nie potwierdzą człowieka. Po restarcie Trackera ślady w pomieszczeniach mają status „nieznany”: tryb jest najbardziej restrykcyjny do czasu identyfikacji, ale bez alarmu `INTRUSION`.
 5. **Kot i robot** (pkt 1.6):
    * **Kot:** w polu kamery rozpoznaje go detektor obiektów (klasa „kot”). Poza kamerą wskazuje go bilans osób oraz cechy celu: mały i szybki (o ile czujnik podaje takie dane). Miejsca kota (kuweta, miski, legowisko — do wskazania) dostają strefy o obniżonym zaufaniu.
    * **Robot:** gdy Home Assistant zgłasza sprzątanie, ślady poruszające się w sprzątanym pomieszczeniu są oznaczane jako robot (po pozycji, jeśli integracja ją podaje). Stacja dokująca jest strefą wykluczoną.
    * Kot i robot nie wchodzą do `present_people` i nie zmieniają trybu. Gdy w domu nie ma ludzi (`AWAY`), `INTRUSION` wymaga zdarzenia wejścia (drzwi wejściowe lub balkonowe, alarm z PLC) albo potwierdzenia człowieka przez kamerę.
-6. **Tryb mieszkania i nakładki:** silnik trybów wyznacza tryb i nakładki z listy osób (kategorie, `is_child`, pewność tożsamości), według pkt 1.2: zaostrza ≤ 1 s, łagodzi po ok. 2 min spójnych danych. Każdą zmianę publikuje (Redis pub/sub) do `brain_loader`, routera powiadomień, ścieżki krytycznej i statusu Alfreda (pkt 3.3.K).
-7. **Obciążenie:** gdy w mieszkaniu jest dużo osób (np. ponad 6), analiza obrazu i ponowna identyfikacja działają rzadziej (mniej klatek na sekundę, ponowna identyfikacja co ok. 60 s). Dzięki temu nie zabierają mocy ścieżce krytycznej.
+6. **Klasa obecności i tryb mieszkania:** Tracker wyznacza klasę obecności z listy osób (kategorie, `is_child`, pewność tożsamości) — wartości jak tryby z pkt 1.2; zaostrza ≤ 1 s, łagodzi po ok. 2 min spójnych danych — i publikuje ją Alfredowi oraz Home Assistant. Silnik trybów Alfreda przyjmuje ją jako tryb mieszkania, dokłada nakładki (`REMOTE_AUDIENCE`, tryb prywatny) i każdą zmianę publikuje (Redis pub/sub) do `brain_loader`, routera powiadomień, ścieżki krytycznej i statusu Alfreda (pkt 3.3.K).
+7. **Obciążenie:** gdy w mieszkaniu jest dużo osób (np. ponad 6), analiza obrazu i ponowna identyfikacja działają rzadziej (mniej klatek na sekundę, ponowna identyfikacja co ok. 60 s). Tracker ma własne rdzenie, więc nawet pod pełnym obciążeniem nie zabiera mocy Alfredowi.
 8. **Alarm:**
-   * Gdy alarm jest uzbrojony, a M1 wykryje człowieka w sypialni (luka bez czujki PIR, pkt 2.2), Alfred wysyła alert na zegarki Przemka i Marty.
+   * Gdy alarm jest uzbrojony, a M1 wykryje człowieka w sypialni (luka bez czujki PIR, pkt 2.2), Tracker zgłasza zdarzenie, a automatyzacja w Home Assistant wysyła alert na telefony i zegarki Przemka i Marty — także wtedy, gdy Alfred nie działa. Tak samo działa alert `INTRUSION`.
    * Gdy wszyscy wyjdą, Alfred proponuje na zegarku uzbrojenie alarmu, według zasad z pkt 1.4.
    * Rozbrajanie pozostaje zablokowane (pkt 1.4).
 
@@ -520,7 +526,7 @@ flowchart TD
 3. **Na Newtonie (`audio_gateway`)**, osobno dla każdego strumienia:
    * wykrywanie mowy (`Silero VAD`);
    * wykrywanie słowa „Alfred” (`openWakeWord`, własny model obejmujący formy „Alfred” i „Alfredzie”) — jeden model i jedna konfiguracja dla wszystkich węzłów;
-   * arbitraż (okno 300 ms): gdy ten sam głos słyszy kilka węzłów, wygrywa węzeł najbliższy mówiącej osobie według trackera; przy remisie — wyższy SNR; twarz przed tabletem liczy się tylko wtedy, gdy należy do mówiącego.
+   * arbitraż (okno 300 ms): gdy ten sam głos słyszy kilka węzłów, wygrywa węzeł najbliższy mówiącej osobie według Trackera; przy remisie — wyższy SNR; twarz przed tabletem liczy się tylko wtedy, gdy należy do mówiącego.
 4. **Wyjątki:**
    * **rozmowa zdalna w biurze:** węzeł biura wstrzymuje wysyłanie, a słowo „Alfred” wykrywa lokalnie Dell Wyse (pkt 1.10);
    * **tryb prywatny** (pkt 1.2 pkt 7): bramka nie transkrybuje rozmów, działa tylko wykrywanie słowa „Alfred”;
@@ -529,15 +535,20 @@ flowchart TD
    * głos samego Alfreda słyszany przez inne węzły — po znaczniku czasu odtwarzania i profilu głosu Alfreda;
    * telewizor i druga strona wideorozmowy — głos, którego nie da się przypisać żadnej śledzonej osobie w zasięgu węzła (pozycja i głos);
    * gdy gra Denon albo projektor, węzły bez sygnału wzorcowego (stół, aneks, tablet) mają wyższy próg słowa wybudzającego (U5).
-6. **Zamiana mowy na tekst:** polecenia (`PRIORITY_WAKE`) — whisper na GPU, z pierwszeństwem; rozmowy do L1 — szybki model na CPU (np. Parakeet TDT 0.6B v3, który obsługuje polski), dopóki nie ma większej karty graficznej. Pod obciążeniem transkrypcja do L1 może się opóźnić o kilka sekund. Jakość obu modeli porównujemy na nagraniach domowników. Oba korzystają ze słownika domu (F26, pkt 3.3.C): whisper dostaje najważniejsze słowa w prompcie początkowym, a wynik każdego modelu przechodzi przez dopasowanie do słownika.
-7. **Kto mówi:** `ECAPA-TDNN`, pozycja z trackera i — jeśli węzeł go podaje — kierunek głosu wskazują osobę mówiącą (*Speaker-to-Location Binding*, pkt 1.1).
+6. **Zamiana mowy na tekst** (szczegóły i porównanie modeli: [docs/transkrypcja.md](docs/transkrypcja.md)):
+   * jeden model do wszystkiego — **Parakeet TDT 0.6B v3** w `sherpa-onnx` (INT8, CPU): polecenia (`PRIORITY_WAKE`, na zarezerwowanych rdzeniach), rozmowy do L1, „naciśnij i mów”, notatki i wiadomości głosowe;
+   * **drugie przejście — Canary-1B-v2** dla fragmentów, przy których Parakeet jest niepewny, poleceń bez pasującej encji i nagrań z kwotami; wygrywa wynik z wyższą pewnością i lepszym dopasowaniem do słownika domu;
+   * pocięcie wypowiedzi: Silero VAD i Smart Turn (wykrywanie końca wypowiedzi), z marginesem 0,2–0,3 s;
+   * słownik domu (F26, pkt 3.3.C): dopasowanie przybliżone po rozpoznaniu, a w dekoderze — podbijanie słów kluczowych, jeśli środowisko uruchomieniowe na to pozwala; liczby i kwoty — parser polskich liczebników;
+   * whisper zostaje tylko do porównania w pomiarach (sekcja 6 pkt 19); pod obciążeniem transkrypcja do L1 może się opóźnić o kilka sekund.
+7. **Kto mówi:** Alfred wylicza wektor głosu z wypowiedzi (CAM++ albo ECAPA-TDNN — do porównania) i wysyła go do Trackera razem z węzłem, czasem i — jeśli węzeł go podaje — kierunkiem głosu. Tracker dopasowuje go do profili głosu i do pozycji śladów i zwraca osobę mówiącą (*Speaker-to-Location Binding*, pkt 1.1). Biometria głosu jest przechowywana tylko w Trackerze.
 8. **L1** (`Redis`, osobna instancja bez zapisu na dysk, okno 5 min): `[19:42] Przemek (stół): …`, `[19:43] Gość Tomek (stół): …`. L1 nigdy nie opuszcza Newtona.
 9. **L2** (model w tle, CPU — gniazdo 2, co 15–30 s): przyrostowa synteza bieżącej rozmowy (ok. 400 tokenów) — temat, stanowiska rozmówców, ustalenia, otwarte pytania. Ten sam przebieg zasila wyzwalacze Wingmana (pkt 1.3). Do chmury może trafić tylko L2.
 
 #### Krok 3: Wywołanie Alfreda i bramka tożsamości (początek ścieżki krytycznej)
 1. Bramka audio wykrywa słowo „Alfred” i oznacza fragment flagą `PRIORITY_WAKE`.
-2. **Sygnał „słucham”** (≤ 0,3 s, pkt 1.9) pojawia się tylko wtedy, gdy tracker widzi przy węźle osobę z listy uprawnionych (pkt 1.6). Jeśli przy węźle są wyłącznie inne osoby, węzeł nie reaguje.
-3. **Weryfikacja mówcy** — głos (`ECAPA-TDNN`) na słowie wybudzającym i poleceniu oraz pozycja śledzonej osoby:
+2. **Sygnał „słucham”** (≤ 0,3 s, pkt 1.9) pojawia się tylko wtedy, gdy Tracker widzi przy węźle osobę z listy uprawnionych (pkt 1.6). Jeśli przy węźle są wyłącznie inne osoby, węzeł nie reaguje.
+3. **Weryfikacja mówcy** — głos na słowie wybudzającym i poleceniu oraz pozycja śledzonej osoby (dopasowanie w Trackerze, krok 2 pkt 7). Gdy Tracker nie działa, Alfred nie przyjmuje poleceń głosowych z węzłów, a „naciśnij i mów” i Signal działają z tożsamością z telefonu:
    * `resident:przemek` lub `resident:marta`, gdy zgadzają się głos i pozycja → **pełne uprawnienia**;
    * jeden z nich, ale potwierdzony tylko głos → **tylko proste polecenia domowe**, bez danych z sejfów i spraw domowych (U2);
    * osoba z dostępem podstawowym (`voice_access = basic`, pkt 1.6) → **proste polecenia domowe i wiedza ogólna**, bez danych domu;
@@ -547,7 +558,7 @@ flowchart TD
 6. **„Naciśnij i mów” (F23):** nagranie z iPhone'a omija wykrywanie słowa „Alfred”. Tożsamość wynika z telefonu przypisanego do osoby i jest potwierdzana głosem: głos właściciela daje uprawnienia jego kanału prywatnego, inny głos — tylko proste polecenia domowe. Polecenia spoza domu działają według zasad trybu `AWAY` (F13).
 
 #### Krok 4: Reakcja lokalna i kontekst
-1. **Klasyfikacja polecenia** (GPU: mały model i reguły; cel ok. 100 ms, do zmierzenia), poprzedzona autopoprawkami mówiącego (F26, pkt 3.3.C):
+1. **Rozpoznanie polecenia bez modelu językowego** (CPU: gramatyki zdań HA z lematyzacją, dopasowanie nazw urządzeń i pomieszczeń, router na osadzeniach; cel ok. 20 ms, do zmierzenia), poprzedzone autopoprawkami mówiącego (F26, pkt 3.3.C); gdy router nie jest pewny — Gemini szybki:
    * **proste polecenie domowe** (światło, scena, ekran projekcyjny, klimat, minutnik, dopisanie do listy zakupów, *„mam rozmowę”*, *„tryb prywatny”*, *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*) → wbudowane rozpoznawanie intencji Home Assistant (polskie zdania) albo lokalna obsługa w orkiestratorze, tylko dla encji z białej listy Alfreda → wykonanie → dżingiel (≤ 1,0 / 1,8 s, pkt 1.9);
    * **pozostałe** → Gemini, z modelem i poziomem rozumowania według pkt 1.7.
 2. **Wtrącenie:** jeśli 1,2 s po końcu wypowiedzi nic nie gra, węzeł odtwarza z bufora krótkie *„Już sprawdzam…”*.
@@ -589,13 +600,14 @@ flowchart TD
 ### 3.3. Szczegółowy opis pozostałych podsystemów
 
 #### A. Podział zasobów
-Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i analizę Wingmana, a briefingi i zadania wsadowe są przypisane Galileo. Modele językowe do tych zadań działają na Newtonie (pkt 1.8), a Galileo tylko uruchamia zadania według harmonogramu. **Zakup nowej karty graficznej jest odłożony do spadku cen:** projekt działa na obecnym RX 5500 XT, a transkrypcja rozmów do L1 idzie na CPU.
+Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i analizę Wingmana, briefingi i zadania wsadowe są przypisane Galileo, a silnik śledzenia i baza biometrii są w `VM-AI-Context`. Modele językowe do tych zadań działają na Newtonie (pkt 1.8), Galileo tylko uruchamia zadania według harmonogramu, a śledzenie i biometria są w osobnej maszynie wirtualnej Trackera (pkt 3.3.L). **Zakup nowej karty graficznej jest odłożony do spadku cen:** obecny RX 5500 XT obsługuje mały model językowy do zadań w tle, a całe rozpoznawanie mowy działa na CPU.
 
 | Zasób | Zadania | Uwagi |
 | :--- | :--- | :--- |
-| GPU — RX 5500 XT 4 GB (Vulkan), **na razie bez wymiany** | zamiana poleceń na tekst (whisper); mały model klasyfikujący ścieżki krytycznej (ok. 1–1,5 mld parametrów, Q4) | ok. 3 GB VRAM — do zmierzenia; transkrypcja rozmów nie zajmuje GPU |
-| GPU — później, gdy karty stanieją (propozycja: używany **GeForce RTX 3060 12 GB**) | to samo oraz transkrypcja rozmów, modele percepcji (YOLO-Pose, twarze, wygląd) i szybki model lokalny ok. 8 mld parametrów (krótkie odpowiedzi w trybie awaryjnym) | CUDA upraszcza oprogramowanie; zasilacz 1200 W i duża obudowa pozwalają na każdą kartę. Titan Z pomógłby niewiele (architektura z 2014 r., tylko stary sterownik). Porównanie: [docs/gpu.md](docs/gpu.md) |
-| CPU, gniazdo 1 (20 rdzeni) | tracker osób (fuzja), modele percepcji, `ECAPA-TDNN`, transkrypcja rozmów do L1 oraz notatek i wiadomości głosowych (Parakeet TDT 0.6B v3, ONNX INT8), bramka audio (VAD, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper | ścieżka krytyczna i percepcja mają pierwszeństwo; obciążenie do zmierzenia — w razie potrzeby część transkrypcji na gnieździe 2 |
+| GPU — RX 5500 XT 4 GB (Vulkan), **na razie bez wymiany** | mały model językowy do krótkich zadań w tle z długim wejściem i krótkim wyjściem (np. Bielik-4.5B v3 albo Qwen3-4B, Q4): przyrosty L2, wstępne wyciąganie faktów, ocena wiadomości; osadzenia i reranker (llama.cpp) | ok. 3 GB VRAM — do zmierzenia; ścieżka krytyczna nie korzysta z GPU; model wybrany po porównaniu jakości ([docs/optymalizacja.md](docs/optymalizacja.md), rozdz. 7.2) |
+| GPU — później, gdy karty stanieją (propozycja: używany **GeForce RTX 3060 12 GB**) | szybszy model lokalny (krótkie odpowiedzi w trybie awaryjnym) i rozpoznawanie mowy na CUDA (Canary jako pierwsze przejście); modele percepcji — jeśli karta trafi do maszyny Trackera (jedna karta to jedna maszyna wirtualna; RX 5500 XT może wtedy obsługiwać drugą) | CUDA upraszcza oprogramowanie; zasilacz 1200 W i duża obudowa pozwalają na każdą kartę. Titan Z pomógłby niewiele (architektura z 2014 r., tylko stary sterownik). Porównanie: [docs/gpu.md](docs/gpu.md) |
+| CPU, gniazdo 1 — maszyna Trackera (przypięte rdzenie, propozycja 6–8) | fuzja mmWave i kamer, analiza obrazu z klatek kluczowych, rozpoznawanie twarzy, sylwetki i wyglądu, dopasowanie głosu, rejestr tożsamości i biometria, klasa obecności, alerty, podgląd na planie | niezależna od Alfreda (pkt 3.3.L); bez GPU i bez internetu; obciążenie do zmierzenia |
+| CPU, gniazdo 1 — pozostałe rdzenie (Alfred) | rozpoznawanie mowy (Parakeet TDT 0.6B v3 i drugie przejście Canary-1B-v2 w `sherpa-onnx`, INT8; polecenia na zarezerwowanych rdzeniach), wektor głosu (CAM++ albo ECAPA-TDNN), bramka audio (VAD, Smart Turn, słowo wybudzające), orkiestrator, router Gemini, filtr na wyjściu, Redis, PostgreSQL, Piper | ścieżka krytyczna ma pierwszeństwo; obciążenie do zmierzenia — w razie potrzeby część transkrypcji na gnieździe 2 |
 | CPU, gniazdo 2 (20 rdzeni, dziś wolne) | model w tle (`llama.cpp`, MoE z ok. 3 mld aktywnych parametrów, Q4, ok. 6–12 tokenów/s — do zmierzenia; propozycja: Qwen3.5-35B-A3B, sekcja 6 pkt 18): L2, Wingman, klasyfikacja faktów, streszczenia wiadomości, briefingi, `context:snapshot`; odczyt zdjęć paragonów i faktur z najniższym priorytetem (pkt 3.3.J); tryb awaryjny bez Gemini, dopóki nie ma szybszego modelu na GPU | proces przypięty do gniazda 2 i jego pamięci (NUMA); Qwen3.5-35B-A3B (podobnie Gemma 4 26B-A4B do porównania) obsługuje też obraz, więc paragony nie wymagają drugiego modelu; bez trybu rozumowania (*thinking*), który na CPU kosztuje setki tokenów |
 | RAM 512 GB | model w tle ok. 20–25 GB, bazy, bufory | duży zapas |
 | Galileo (Athlon II X4, Proxmox VE, LXC) | `signal-cli-rest-api`, mostki WhatsApp i Messenger (tylko odczyt), konektory Lidl Plus i poczty (pkt 3.3.J), harmonogram zadań (`cron`), który uruchamia zadania na Newtonie | sam nie uruchamia modeli (brak AVX i SSE4.2); obrazy kontenerów muszą działać na podstawowym x86-64 |
@@ -619,7 +631,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Pliki Markdown** (`/opt/alfred/brain/`, wersjonowane w `git`, bez danych z sejfów):
   * `00_IDENTITY_AND_VOICE.md` — persona, *Progressive Elaboration*, dżingiel a potwierdzenie słowne, zasady mediatora i dygresji, polszczyzna, warianty zachowania dla trybów (ładowana jest sekcja aktywnego trybu);
   * `01_PRIVACY_AND_MODES.md` — `STRICT_LOCAL`, kanały publiczne i prywatne, tryby i nakładki, twarde blokady, zasady Wingmana;
-  * `02_HOUSEHOLD_PROFILE.md` — domownicy (Przemek, Marta, Romek), kot, robot, topologia mieszkania i piwnicy. Rejestr osób jest w bazie (pkt 4.2), nie w pliku;
+  * `02_HOUSEHOLD_PROFILE.md` — domownicy (Przemek, Marta, Romek), kot, robot, topologia mieszkania i piwnicy. Rejestr osób jest w bazie Trackera (rejestr tożsamości) i Alfreda (profile osób, pkt 4.2), nie w pliku;
   * `03_RECURRING_AND_SEASONAL.md` — przeglądy, ubezpieczenia, serwis kotła i klimatyzacji;
   * `04_ACTIVE_TASKS.md` — wspólne zadania i listy spraw;
   * `07_CARE_ROMEK.md` — informacje dla opiekunów Romka (tryb `CARETAKER`), które przygotowują rodzice;
@@ -631,7 +643,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 
   | Węzeł | Sprzęt | Uwagi |
   | :--- | :--- | :--- |
-  | `tablet_entrance` | Xiaomi Pad 7 (planowany) | kamera przednia rozpoznaje twarz; widok osobisty (pkt 1.2) |
+  | `tablet_entrance` | Xiaomi Pad 7 (planowany) | klatki z przedniej kamery trafiają do Trackera (rozpoznanie twarzy); widok osobisty (pkt 1.2) |
   | `table_dining` | Jabra Speak2 40 + Raspberry Pi Zero 2 W pod blatem | zbiera głos do 2,3 m; przycisk wyciszenia |
   | `kitchen` | Home Assistant Voice | z dala od okapu |
   | `rtv` | ReSpeaker XVF3800 (USB) + Brix + karta dźwiękowa USB z wejściem liniowym | sygnał wzorcowy z Denona: konwerter z izolacją transformatorową, podłączony równolegle do zacisków kanału centralnego — bezpieczny dla wzmacniacza i bez wpływu na dźwięk z kolumn ([docs/mikrofony.md](docs/mikrofony.md)); głośnik Alfreda: mały głośnik przy macierzy |
@@ -651,8 +663,8 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * **Amazon Echo** (RTV, sypialnia): dla Alfreda co najwyżej głośnik. Tylko lokalny dźwięk — przez Bluetooth z pobliskiego hosta albo wejściem liniowym, jeśli model Echo je ma. Nigdy przez komunikaty Alexy, bo wtedy tekst odpowiedzi trafiałby do Amazona.
 * **Tablet przy wejściu** (Xiaomi Pad 7, Fully Kiosk Browser): węzeł audio i widok osobisty (pkt 1.2 pkt 5, U15).
 * **Słownik domu i autopoprawki (F26):**
-  * **Słownik** (`household_lexicon`, pkt 4.2): imiona z formami z rejestru osób (także goście), aliasy encji i nazwy pomieszczeń z Home Assistant, produkty z paragonów, nazwy miejsc z kalendarza oraz słowa dopisane przez domowników (*„Alfred, zapamiętaj słowo…”* albo na Signalu). Wpisy mają zakres jak fakty L3: rozpoznawanie mowy korzysta ze wszystkich, ale każdy domownik widzi i poprawia tylko wspólne i swoje.
-  * **Rozpoznawanie mowy:** whisper dostaje w prompcie początkowym słowa najbardziej prawdopodobne w danej chwili (imiona obecnych osób, urządzenia w pomieszczeniu). Wynik każdego modelu przechodzi przez dopasowanie przybliżone do słownika, także po uproszczonej wymowie (np. „rom ku” → „Romku”), z progiem, żeby nie poprawiać na siłę. Poprawki rozpoznania zgłaszane przez domowników trafiają do słownika.
+  * **Słownik** (`household_lexicon`, pkt 4.2): imiona z formami (rejestr tożsamości Trackera i profile osób, także goście), aliasy encji i nazwy pomieszczeń z Home Assistant, produkty z paragonów, nazwy miejsc z kalendarza oraz słowa dopisane przez domowników (*„Alfred, zapamiętaj słowo…”* albo na Signalu). Wpisy mają zakres jak fakty L3: rozpoznawanie mowy korzysta ze wszystkich, ale każdy domownik widzi i poprawia tylko wspólne i swoje.
+  * **Rozpoznawanie mowy:** wynik przechodzi przez dopasowanie przybliżone do słownika, także po uproszczonej wymowie (np. „rom ku” → „Romku”), z progiem, żeby nie poprawiać na siłę. W samym dekoderze słowa najbardziej prawdopodobne w danej chwili (imiona obecnych osób, urządzenia w pomieszczeniu) są podbijane, jeśli środowisko uruchomieniowe na to pozwala. Poprawki rozpoznania zgłaszane przez domowników trafiają do słownika.
   * **Autopoprawki mówiącego** (reguły, bez modelu językowego): z *„zgaś… nie, przyciemnij światło w kuchni”* zostaje *„przyciemnij światło w kuchni”*, a z *„o drugiej, a nie, o trzeciej”* — godzina trzecia (zwroty „nie”, „a nie”, „znaczy”, „czekaj”, „albo nie”). Krótkie *„nie, w sypialni”* do ok. 15 s po poleceniu poprawia ostatnie polecenie tej samej osoby (`alfred:last_command`, pkt 4.1).
   * **Tekst dla ludzi** (notatki, wiadomości do drugiego domownika) jest porządkowany jak w aplikacjach do dyktowania: bez wypełniaczy, z interpunkcją i z uwzględnieniem poprawek mówiącego.
 * **„Naciśnij i mów” na iPhonie (F23):**
@@ -674,7 +686,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * klimatyzacja AUX; ogrzewanie i CWU — tylko tryb `HOLIDAY` w HA (włącz / wyłącz) i odczyt temperatur oraz stanu kotła;
   * uzbrajanie alarmu (PLC, Modbus) i zamykanie Nuki.
   * Twarde blokady i zakresy wartości — pkt 1.4 i 4.3.
-* **Robot Xiaomi:** Alfred czyta jego stan z Home Assistant na potrzeby trackera (krok 1).
+* **Robot Xiaomi:** jego stan z Home Assistant czyta Tracker (krok 1).
 * **Nagrania z kamer:** rejestrator na QNAP z kopią na Newtonie (VM TrueNAS); zasady w pkt 1.9. Alfred korzysta wyłącznie z obrazu na żywo. Nie ma narzędzia do odczytu, wyłączania ani usuwania nagrań.
 
 #### D. Router Gemini i limity (implementacja pkt 1.7)
@@ -701,7 +713,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 
 #### F. Tryb rozmowy zdalnej (implementacja pkt 1.10)
 * **`call_detector` łączy sygnały:**
-  * zasadę osoby samotnej (tracker i VAD);
+  * zasadę osoby samotnej (Tracker i VAD);
   * obcy głos z głośników komputera przy biurku;
   * blok „zajęty” w kalendarzu służbowym Przemka (tylko wskazówka);
   * przycisk na biurku, skrót na zegarku albo polecenie *„Alfred, mam rozmowę”*.
@@ -716,7 +728,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Sieć:**
   * osobne VLAN-y bez dostępu do internetu: IoT (czujniki mmWave, Aqara, satelity ESPHome, Tapo) i kamery; do tego sieć zaufana;
   * chmura producentów kamer wyłączona;
-  * `VM-AI-Context` łączy się z internetem tylko przez `egress_guard`, a Galileo — tylko z serwerami komunikatorów, Lidl Plus i serwerem poczty Alfreda (pkt 3.3.J).
+  * `VM-AI-Context` łączy się z internetem tylko przez `egress_guard`, Galileo — tylko z serwerami komunikatorów, Lidl Plus i serwerem poczty Alfreda (pkt 3.3.J), a maszyna Trackera nie ma dostępu do internetu.
 * **Szyfrowanie:**
   * dyski Newtona (pkt 1.9); propozycja: odblokowanie po restarcie przez Clevis/Tang, z serwerem Tang w mieszkaniu (kontener na QNAP). Newton uruchomi się sam tylko wtedy, gdy przez VPN połączy się z mieszkaniem, więc wyniesiony z serwerowni nie odszyfruje dysków;
   * połączenia między usługami (TLS, klucze API ESPHome), sekrety poza repozytorium.
@@ -724,7 +736,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Wstrzykiwanie poleceń** — krok 5 pkt 5.
 * **Samokontrola (F17):** monitorowanie VPN, mostków komunikatorów (U22), połączenia Signala, kamer, czujników, pamięci i kolejek GPU oraz kosztów API; komunikat, gdy coś przestaje działać.
 * **Kopie zapasowe:**
-  * **co:** bazy PostgreSQL (rejestr osób, L3, sejfy, archiwum wiadomości, kalendarze, rejestr wydatków), oryginały paragonów i faktur oraz pliki `brain/` — codziennie, szyfrowane;
+  * **co:** bazy PostgreSQL (profile osób, L3, sejfy, archiwum wiadomości, kalendarze, rejestr wydatków) i baza Trackera (rejestr tożsamości i biometria), oryginały paragonów i faktur oraz pliki `brain/` — codziennie, szyfrowane;
   * **gdzie** (propozycja): na QNAP w mieszkaniu, czyli krzyżowo — nagrania z QNAP-a trafiają na Newtona, a bazy Alfreda z Newtona na QNAP. Kopia na tym samym serwerze nie chroni przed jego awarią;
   * **rotacja:** np. 30 dni, więc usunięte dane znikają z kopii najpóźniej po tym czasie;
   * L1 (Redis) nie jest kopiowana.
@@ -774,13 +786,27 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * **Prywatność:** status jest publiczny — pokazują go urządzenia, które widzą wszyscy obecni. Dlatego zawiera tylko stany, bez imion, tożsamości, treści rozmów i danych z L1–L3 (np. „rozmowa w biurze”, a nie „Przemek: rozmowa”), i nie trafia do chmury. W Home Assistant historia encji mowy i sesji jest wyłączona z zapisu (recorder), bo pokazywałaby, kiedy kto rozmawiał.
 * **Niezawodność:** po awarii Newtona albo VPN odbiorcy widzą `offline` i mogą przejść na stan neutralny. Webhooki są ponawiane z rosnącym odstępem, ale zawsze z najnowszym stanem, bez kolejki starych zmian.
 * **Implementacja:** `status_publisher` na Newtonie subskrybuje wewnętrzne zdarzenia (Redis pub/sub) i publikuje je w MQTT i webhookach. Listę tematów można rozszerzać, jeśli nowe pola spełniają zasady prywatności.
+* **Tracker** publikuje własne tematy (`tracker/online`, `tracker/health`, klasa obecności, obecność domowników, alerty) — pkt 3.3.L. `alfred/status/apartment_mode` to klasa obecności z Trackera z nakładkami Alfreda.
+
+#### L. Tracker — niezależny system śledzenia osób i tożsamości (szczegóły: [DESIGN-tracker.md](DESIGN-tracker.md))
+* **Co robi:** śledzi każdą osobę (także kota i robota), przypisuje jej tożsamość (*sticky identity*, pkt 1.6), wyznacza klasę obecności i wysyła alerty bezpieczeństwa. Działa we własnej maszynie wirtualnej, na przypiętych rdzeniach gniazda 1, także wtedy, gdy Alfred jest wyłączony.
+* **Co zostaje w Alfredzie:** nasłuch i rozpoznawanie mowy, wektor głosu z wypowiedzi, tryb mieszkania jako zasady dla kanałów publicznych (klasa obecności z nakładkami `REMOTE_AUDIENCE` i trybem prywatnym), profil osoby potrzebny tylko Alfredowi (formy imienia, dostęp głosowy, forma zwracania się, powiadomienia) i wszystkie odpowiedzi.
+* **Interfejsy:**
+  * dla Alfreda: strumień stanu (`TrackedEntity`, pkt 4.1), zdarzenia (wejścia, wyjścia, potwierdzenie i utrata tożsamości), zapytania (kto jest w strefie, kto stoi przed tabletem, dopasowanie wektora głosu) i rejestr tożsamości (narzędzie `manage_person`);
+  * dla Home Assistant (MQTT): klasa obecności, obecność domowników, liczba osób w pomieszczeniach, alerty i zdrowie — bez współrzędnych i bez tożsamości gości i obcych;
+  * podgląd na żywo na planie mieszkania — tylko dla Przemka i Marty.
+* **Biometria tylko w Trackerze:** wektory twarzy, głosu, sylwetki i wyglądu oraz rejestr tożsamości są w jego bazie. Alfred dostaje wyniki dopasowania, nie wektory.
+* **Alerty bez Alfreda:** `INTRUSION` i człowiek w sypialni przy uzbrojonym alarmie trafiają z Trackera do automatyzacji w Home Assistant, która wysyła powiadomienia krytyczne.
+* **Awarie:** gdy Alfred nie działa, Tracker działa dalej, tylko bez dopasowania głosu. Gdy Tracker nie działa, Alfred przyjmuje najbardziej restrykcyjny tryb i nie przyjmuje poleceń głosowych z węzłów; działają „naciśnij i mów” (tożsamość z telefonu) i Signal.
 
 ---
 
 ## 4. Schemat Danych i Kontrakty Narzędziowe (Specyfikacja dla Agenta)
 
 ### 4.1. Struktury stanu w `Redis` (stan bieżący, L1, arbitraż)
-* `apartment:mode` (`STRING`): `AWAY` | `SOLO_PRZEMEK` | `SOLO_MARTA` | `FAMILY` | `RELATIVES` | `GUESTS` | `STRANGERS` | `CARETAKER` | `INTRUSION`; `apartment:mode:since` (`STRING`, znacznik czasu).
+Stan osób (`apartment:entities`, `apartment:present_people`) to kopia stanu z Trackera, aktualizowana jego strumieniem (pkt 3.3.L). Pozostałe struktury należą do Alfreda.
+
+* `apartment:mode` (`STRING`, tryb mieszkania: klasa obecności z Trackera i nakładki Alfreda): `AWAY` | `SOLO_PRZEMEK` | `SOLO_MARTA` | `FAMILY` | `RELATIVES` | `GUESTS` | `STRANGERS` | `CARETAKER` | `INTRUSION`; `apartment:mode:since` (`STRING`, znacznik czasu).
 * `apartment:overlays` (`SET`): `CHILDREN_PRESENT`, `REMOTE_AUDIENCE:<pomieszczenie>`.
 * `apartment:present_people` (`SET`): tożsamości osób obecnych w mieszkaniu, bez kota i robota (źródło dla dygresji, Wingmana i trybu).
 * `apartment:privacy_mode` (`HASH`): tryb prywatny (pkt 1.2 pkt 7) — `active`, `until`, `requested_by`.
@@ -805,19 +831,16 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * `audio:arbitration:<utterance_id>` (`HASH`, TTL 300 ms):
   * kandydaci `{node, snr_db, speaker_entity_id, distance_m, face_is_speaker}`;
   * węzły: `tablet_entrance`, `table_dining`, `kitchen`, `rtv`, `office`, `bedroom`;
-  * kolejność rozstrzygania: najbliższy mówiącemu (według trackera) → wyższy SNR → twarz przed tabletem, tylko jeśli należy do mówiącego.
+  * kolejność rozstrzygania: najbliższy mówiącemu (według Trackera) → wyższy SNR → twarz przed tabletem, tylko jeśli należy do mówiącego.
 * `gemini:quota:<model>` (`HASH`): liczniki minutowe i dzienne, `exhausted_until`; `gemini:budget:<rrrr-mm>` (`HASH`): koszt narastająco.
 * `wingman:cooldown:<user_id>` (`STRING`, TTL 180 s).
 * `node:mute:<node>` (`STRING`): fizyczne wyciszenie mikrofonu węzła, jeśli węzeł je zgłasza.
 
 ### 4.2. Schemat tabel w `PostgreSQL` (`VM-AI-Context`)
-* `persons` — rejestr wszystkich osób: `(person_id PK, identity_key UNIQUE, display_name, category ['resident'|'family'|'guest'|'stranger'], is_child BOOLEAN, voice_access ['none'|'basic'|'full'], relation, grammatical_gender ['m'|'f'], name_forms JSONB, address_form ['ty'|'pan'|'pani'], greet_by_name BOOLEAN, notify_service, created_by, created_at, last_seen_at, delete_after)`.
+* `persons` — profil osoby w Alfredzie: `(person_id PK, voice_access ['none'|'basic'|'full'], relation, grammatical_gender ['m'|'f'], name_forms JSONB, address_form ['ty'|'pan'|'pani'], greet_by_name BOOLEAN, notify_service)`. `person_id` to identyfikator z rejestru tożsamości Trackera, który trzyma imię wyświetlane, kategorię, `is_child`, daty i termin usunięcia ([DESIGN-tracker.md](DESIGN-tracker.md), rozdz. 7); usunięcie osoby w Trackerze usuwa też jej profil w Alfredzie.
   * `voice_access = 'full'` wyłącznie dla Przemka i Marty (ograniczenie w bazie); `basic` nadają i odbierają tylko oni (pkt 1.6).
   * `name_forms`: formy imienia w przypadkach i wołacz (pkt 1.1, U8), np. `{"D": "Przemka", "C": "Przemkowi", "B": "Przemka", "N": "Przemkiem", "Ms": "Przemku", "W": "Przemku"}`.
-  * `delete_after`: Obcy — 24 h od ostatniego widzenia; zarejestrowani goście — 12 miesięcy (pkt 1.9).
-* `biometric_profiles`: `(profile_id PK, person_id FK, modality ['face'|'voice'|'body'|'appearance'], embedding VECTOR(n), valid_until, source, updated_at)`.
-  * `appearance` (ubiór) jest ważny w obrębie dnia lub wizyty;
-  * profil głosu Romka odnawiany co ok. 3 miesiące.
+* **Biometria** (rejestr tożsamości `identities` i `biometric_profiles`) jest tylko w bazie Trackera ([DESIGN-tracker.md](DESIGN-tracker.md), rozdz. 7); w bazie Alfreda nie ma wektorów twarzy, głosu, sylwetki ani wyglądu.
 * `memory_l2`: `(session_id PK, zone, started_at, updated_at, participants JSONB, active_topic, positions JSONB, rolling_summary TEXT, expires_at)`.
 * `memory_l3`: `(fact_id PK, scope ['HOUSEHOLD'|'PRIVATE:przemek'|'PRIVATE:marta'], flags TEXT[] ['RELATIVES'|'HIDE_FROM_CHILDREN'|'CARETAKER'], known_to TEXT[], hidden_from TEXT[], owner_id, category, content TEXT, source, confidence, confirmed BOOLEAN, search_tsv TSVECTOR, embedding VECTOR NULL, created_at, expires_at)` — indeks `GIN` na `search_tsv`.
 * `vault_access_log` (sejfy, U14): `(id, ts, owner_id, record_type ['fact'|'expense'|'gift_idea'], record_id, accessor, purpose, channel)` — każdy odczyt faktu, wydatku albo pomysłu na prezent z zakresem `PRIVATE`; widoczny dla właściciela sejfu.
@@ -851,13 +874,13 @@ Dostępność narzędzi zależy od kanału odpowiedzi (pkt 1.2): na kanale publi
 | Narzędzie | Parametry | Kanał publiczny | Kanał prywatny | Polityka (`SafetyPolicy`) |
 | :--- | :--- | :--- | :--- | :--- |
 | `ha_mcp_call` | `domain`, `service`, `entity_id`, `data` | każdy tryb, w którym można wywołać Alfreda | tak | biała lista usług i encji, zakresy wartości i twarde blokady (niżej) |
-| `get_presence` | `zone` (opcjonalnie) | wszystkie tryby oprócz `STRANGERS` | tak | tylko strefy i czynności; pozycje $(x, y)$ nigdy nie trafiają do Gemini |
+| `get_presence` | `zone` (opcjonalnie) | wszystkie tryby oprócz `STRANGERS` | tak | dane z Trackera; tylko strefy i czynności; pozycje $(x, y)$ nigdy nie trafiają do Gemini |
 | `search_memory_l3` | `query`, `limit=5` | `SOLO_*`: `HOUSEHOLD` i sejf właściciela; `FAMILY`: `HOUSEHOLD`; `RELATIVES`: flaga `RELATIVES`; `CARETAKER`: flaga `CARETAKER` (i `RELATIVES`, gdy opiekunem jest rodzina); `GUESTS`: tylko fakty, których `known_to` obejmuje wszystkich obecnych (U13); `STRANGERS`: niedostępne. Zawsze z uwzględnieniem `known_to` i `hidden_from`; nakładka `CHILDREN_PRESENT` odfiltrowuje `HIDE_FROM_CHILDREN` | `HOUSEHOLD` i sejf pytającego | każdy odczyt sejfu trafia do `vault_access_log` |
 | `save_memory` | `text`, `scope_hint ['self'\|'household']` | jak `search_memory_l3` | tak | domyślnie sejf mówiącego; `household` tylko na wyraźne *„zapamiętaj dla nas”* (U13) |
 | `search_message_digests` | `query`, `platform`, `chat_name`, `days_back=7` | `SOLO_*`: streszczenia właściciela; `FAMILY`: tylko `HOUSEHOLD`; pozostałe tryby: niedostępne | streszczenia pytającego i `HOUSEHOLD` | wyłącznie `message_digests`, nigdy surowa treść; streszczenia z `from_untrusted` trafiają do bloku danych niezaufanych (pkt 3.2, krok 5) |
 | `get_calendar_events` | `calendar ['household'\|'private'\|'work_busy']`, `owner`, `date_from`, `date_to` | `household`: według trybu (w `GUESTS` tylko wydarzenia wspólne z obecnymi gośćmi, w `STRANGERS` niedostępne); `private`: tylko w `SOLO_<właściciel>`; `work_busy`: `SOLO_*`, `FAMILY` | `household` oraz własne `private` i `work_busy` | `work_busy` zwraca tylko `{starts_at, ends_at}` |
 | `send_signal_message` | `recipient ['przemek'\|'marta']`, `text`, `confirmed` | `SOLO_*`, `FAMILY` | tak | tylko z konta Alfreda i tylko do domowników; wiadomość do drugiego domownika po potwierdzeniu treści przez proszącego; z kont domowników nic nie wysyła (pkt 1.5) |
-| `manage_person` | `action ['register'\|'update'\|'set_category'\|'forget']`, `entity_id`, `name`, `category`, `is_child`, `relation`, `voice_access ['none'\|'basic']` | każdy tryb, w którym można wywołać Alfreda | tak | wywołuje tylko Przemek lub Marta; wiąże wektory twarzy, głosu i wyglądu śladu z rejestrem osób i generuje formy imienia (do poprawienia); `voice_access` nadaje lub odbiera dostęp podstawowy; `forget` usuwa biometrię |
+| `manage_person` | `action ['register'\|'update'\|'set_category'\|'forget']`, `entity_id`, `name`, `category`, `is_child`, `relation`, `voice_access ['none'\|'basic']` | każdy tryb, w którym można wywołać Alfreda | tak | wywołuje tylko Przemek lub Marta; rejestrację osoby (wektory twarzy, głosu i wyglądu śladu), kategorię i usunięcie biometrii (`forget`) wykonuje Tracker przez swój rejestr tożsamości (pkt 3.3.L); Alfred generuje formy imienia (do poprawienia) i zapisuje dostęp głosowy — `voice_access` nadaje lub odbiera dostęp podstawowy |
 | `get_utility_meters` | `meter_type ['power_3phase'\|'gas'\|'water'\|'all']` | `SOLO_*`, `FAMILY` | tak | odczyt liczników z HA |
 | `query_expenses` | `period`, `category`, `merchant`, `group_by` | `SOLO_*`: wspólne i właściciela; `FAMILY`: wspólne; pozostałe tryby: niedostępne | wspólne i pytającego | tylko sumy i pozycje, nigdy zdjęcia; przy dzieciach bez `HIDE_FROM_CHILDREN`; odczyt wydatków z sejfu trafia do `vault_access_log`; wpisy z sejfu innej osoby i cudze wpisy przed `shared_after` są pomijane bez śladu — także w sumach, liczbie paragonów, listach sklepów i historii cen (pkt 1.13) |
 | `log_expense` | `amount`, `category`, `merchant`, `date`, `scope_hint ['self'\|'household']`, `gift_for`, `note` | `SOLO_*`, `FAMILY` | tak | zakres według kategorii (pkt 1.13); przy niepewności sejf mówiącego; `gift_for` = małżonek → sejf kupującego z flagą `GIFT` i potwierdzenie tylko dżinglem albo kanałem prywatnym; `gift_for` = Romek → `HOUSEHOLD` z `HIDE_FROM_CHILDREN` |
@@ -889,19 +912,21 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 **Etap 0 — przygotowanie (bez chmury)**
 
 1. **Moduł 1: Infrastruktura i pomiary.**
-   * Newton: obecny RX 5500 XT przekazany do `VM-AI-Context` (zakup nowej karty odłożony, pkt 3.3.A); PostgreSQL; Redis z osobną instancją L1 bez zapisu na dysk; model w tle przypięty do gniazda 2.
+   * Newton: maszyna wirtualna Trackera przypięta do części rdzeni gniazda 1 (pkt 3.3.L); obecny RX 5500 XT przekazany do `VM-AI-Context` dla małego modelu językowego (zakup nowej karty odłożony, pkt 3.3.A); PostgreSQL; Redis z osobną instancją L1 bez zapisu na dysk; model w tle przypięty do gniazda 2.
    * Sieć i bezpieczeństwo: VLAN-y, lista dozwolonych adresów, szyfrowanie dysków z odblokowaniem Clevis/Tang, sekrety, kopie zapasowe (krzyżowo QNAP ↔ Newton).
    * Galileo: kontenery LXC z `signal-cli-rest-api` (konto Alfreda i archiwizacja konta Przemka), mostki WhatsApp i Messenger (tylko odczyt), `cron`.
    * Podstawowa samokontrola (F17).
-   * Pomiary bazowe: szybkość modelu w tle na gnieździe 2, czas i jakość rozpoznawania polskich poleceń (także ze strumieni dźwięku z kamer), czas do pierwszego tokenu Gemini i pierwszego dźwięku ElevenLabs, opóźnienie VPN, liczba klatek na sekundę rozpoznawania osób na CPU.
-2. **Moduł 2: Rejestr osób, polityki i konfiguracja.**
-   * Tabele `persons` (z formami imion, rodzajem gramatycznym i dostępem głosowym `voice_access`), `biometric_profiles` i `vault_access_log` (sejfy to fakty L3 z zakresem `PRIVATE`, na razie bez szyfrowania).
+   * Pomiary bazowe: szybkość modelu w tle na gnieździe 2, porównanie modeli rozpoznawania mowy na archiwalnych nagraniach z QNAP-a (sekcja 6 pkt 19), czas do pierwszego tokenu Gemini i pierwszego dźwięku ElevenLabs, opóźnienie VPN, liczba klatek na sekundę rozpoznawania osób na CPU.
+2. **Moduł 2: Profile osób, polityki i konfiguracja.**
+   * Tabele `persons` (formy imion, rodzaj gramatyczny, dostęp głosowy `voice_access`) i `vault_access_log` (sejfy to fakty L3 z zakresem `PRIVATE`, na razie bez szyfrowania); rejestr tożsamości i biometria — w Trackerze (moduł 4).
    * Konfiguracja mieszkania: strefy, węzły, czujniki, kot, robot — w tych samych współrzędnych co plan mieszkania ([docs/plan](docs/plan/)).
    * `SafetyPolicy` (biała lista HA, zakresy wartości, twarde blokady) oraz `egress_guard` z `egress_log` — gotowe, zanim cokolwiek trafi do chmury.
-   * Rejestracja twarzy i głosu Przemka i Marty (U1).
+   * Rejestracja twarzy i głosu Przemka i Marty w Trackerze (U1).
 3. **Moduł 3: Pilne alarmy w Home Assistant (F1).** Czujnik dymu i czujniki zalania: automatyzacje w HA, niezależne od Alfreda — powiadomienia krytyczne i miganie lamp. Komunikaty głosowe dochodzą w etapie 2.
 
-**Etap 1 — śledzenie i identyfikacja osób, podgląd na żywo na planie**
+**Etap 1 — Tracker: śledzenie i identyfikacja osób, podgląd na żywo na planie (niezależnie od Alfreda)**
+
+Etap 1 buduje Trackera jako samodzielny system ([DESIGN-tracker.md](DESIGN-tracker.md)); Alfred dochodzi od etapu 2 jako jego odbiorca.
 
 4. **Moduł 4: Tracker i tożsamość.**
    * Ciągłe ślady dają czujniki mmWave. Kamery (Reolink w salonie, Tapo w pokoju Romka, Dahua przy drzwiach, tablet od wewnątrz) dostarczają pojedyncze klatki co kilka sekund, częściej po zdarzeniach: wejściu, minięciu się osób, zasłonięciu.
@@ -911,24 +936,24 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
    * Pilotaż: Everything Presence Pro na M1 i M2 (szkło) oraz czujnik w łazience (M4): strefy i wykluczenia.
    * Zakup i montaż pozostałych czujników, łączenie śladów z kamerą.
    * Alert z M1 przy uzbrojonym alarmie.
-6. **Moduł 6: Tryby mieszkania i podgląd na planie.**
-   * Silnik trybów i nakładek z obecności (pkt 1.2); symulator śledzonych osób do testów.
-   * Status Alfreda w MQTT, Home Assistant i webhookach: `alfred/online`, tryb mieszkania i zdrowie (pkt 3.3.K).
-   * Podgląd na żywo w interaktywnym planie mieszkania ([docs/plan/interaktywny](docs/plan/interaktywny/index.html)): warstwa z osobami (położenie, tożsamość i jej pewność, ostatnie potwierdzenie, kot i robot) oraz bieżący tryb mieszkania. Dane z trackera przez lokalne połączenie WebSocket, tylko dla Przemka i Marty, w sieci domowej albo przez VPN; ślady to dane `STRICT_LOCAL`.
-   * Kryteria odbioru: zamiana tożsamości po minięciu się wykryta i poprawiona w ≤ 10 s (pkt 1.9); bilans osób zgodny przez tydzień; kot i robot nie zmieniają trybu.
+6. **Moduł 6: Klasa obecności, alerty i podgląd na planie.**
+   * Klasa obecności w Trackerze (wartości jak tryby z pkt 1.2) i alerty przez automatyzacje w Home Assistant: `INTRUSION`, człowiek w sypialni przy uzbrojonym alarmie; symulator śledzonych osób do testów.
+   * Status Trackera w MQTT i Home Assistant: `tracker/online`, klasa obecności, obecność domowników i zdrowie; status Alfreda (pkt 3.3.K) — od etapu 2.
+   * Podgląd na żywo w interaktywnym planie mieszkania ([docs/plan/interaktywny](docs/plan/interaktywny/index.html)): warstwa z osobami (położenie, tożsamość i jej pewność, ostatnie potwierdzenie, kot i robot) oraz bieżąca klasa obecności. Dane z Trackera przez lokalne połączenie WebSocket, tylko dla Przemka i Marty, w sieci domowej albo przez VPN; ślady to dane `STRICT_LOCAL`.
+   * Kryteria odbioru: zamiana tożsamości po minięciu się wykryta i poprawiona w ≤ 10 s (pkt 1.9); bilans osób zgodny przez tydzień; kot i robot nie zmieniają klasy obecności.
 
 **Etap 2 — interfejs głosowy: polecenia HA i wiedza ogólna**
 
 7. **Moduł 7: Węzły audio i bramka.**
    * Węzły: Raspberry Pi przy stole, Brix z XVF3800 i sygnałem z Denona przy RTV, Wyse w biurze, satelity ESPHome w aneksie i sypialni, tablet oraz mikrofony kamer Reolink i Tapo (pkt 3.3.C).
-   * `audio_gateway`: VAD, słowo „Alfred” (własny model), arbitraż; zamiana poleceń na tekst na GPU. W tym etapie bez ciągłej transkrypcji — na tekst zamieniane jest tylko polecenie po słowie „Alfred”.
-   * `ECAPA-TDNN` powiązane z trackerem, odrzucanie głosu Alfreda i TV.
+   * `audio_gateway`: VAD i Smart Turn, słowo „Alfred” (własny model), arbitraż; zamiana poleceń na tekst na CPU (Parakeet w `sherpa-onnx`). W tym etapie bez ciągłej transkrypcji — na tekst zamieniane jest tylko polecenie po słowie „Alfred”.
+   * Wektor głosu (CAM++ albo ECAPA-TDNN) dopasowywany przez Trackera, odrzucanie głosu Alfreda i TV.
    * Status mowy, sesji i nasłuchu w strefach (pkt 3.3.K).
 8. **Moduł 8: Bramka tożsamości i szybka ścieżka lokalna.**
    * Weryfikacja mówcy z dwoma poziomami pewności (U2), lista osób uprawnionych z dostępem pełnym i podstawowym (pkt 1.6), sygnał „słucham” tylko przy osobach z listy.
-   * Klasyfikator na GPU, intencje HA po polsku, dżingiel, wtrącenia; ciche godziny i sen Romka (F4).
+   * Rozpoznanie polecenia bez modelu językowego (gramatyki zdań HA z lematyzacją, dopasowanie nazw, router na osadzeniach), intencje HA po polsku, dżingiel, wtrącenia; ciche godziny i sen Romka (F4).
    * Przycisk trybu rozmowy na biurku: w trakcie wideorozmowy Alfred nie mówi w biurze ani w sypialni.
-   * Słownik domu z autopoprawkami w poleceniach (F26): imiona z rejestru osób, aliasy encji HA.
+   * Słownik domu z autopoprawkami w poleceniach (F26): imiona z rejestru tożsamości i formy imion z profili osób, aliasy encji HA.
    * „Naciśnij i mów” na iPhonie (F23) — najprostsze wejście głosowe, które może działać przed węzłami audio.
 9. **Moduł 9: Gemini (wiedza ogólna) i odpowiedź.**
    * Router Gemini: modele, poziomy, limity, model zastępczy, budżet, przypięte wersje, testy regresji (także odmiana imion).
@@ -939,7 +964,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 
 10. **Moduł 10: Ciągła transkrypcja i L1.**
     * Warunek włączenia: minimum dla gości (U17) — wskaźnik nasłuchu w statusie Alfreda (pkt 3.3.K), informacja dla gości, tryb prywatny — oraz polecenia prywatności (F16): *„tryb prywatny”*, *„zapomnij ostatnie 5 minut”*, *„tego nie zapisuj”*.
-    * Transkrypcja rozmów na CPU (porównanie jakości na nagraniach domowników), jedna transkrypcja na wypowiedź mimo kilku węzłów, przypisanie mówcy (głos i tracker), L1 tylko w RAM.
+    * Transkrypcja rozmów na CPU (Parakeet, drugie przejście Canary — [docs/transkrypcja.md](docs/transkrypcja.md)), jedna transkrypcja na wypowiedź mimo kilku węzłów, przypisanie mówcy (głos i Tracker), L1 tylko w RAM.
     * Salon, biuro, sypialnia i pokój Romka; łazienka bez mikrofonów (pkt 1.1).
     * Słownik domu także w transkrypcji rozmów (F26).
     * Tryb rozmowy zdalnej (pkt 1.10): `call_detector`, lokalne wykrywanie słowa na Wyse, usuwanie ostatnich ~60 s z L1/L2, nakładka `REMOTE_AUDIENCE`. Testy: żaden fragment rozmowy nie trafia do L1, L2 ani L3.
@@ -968,7 +993,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 **Etap 5 — transkrypcja z kontekstem mówcy**
 
 17. **Moduł 17: Gdzie jest i co robi mówca.**
-    * Każda wypowiedź w L1 dostaje opis z trackera i z klatki z kamery: pomieszczenie i strefę (*„przy stole”*, *„przy płycie”*, *„na narożniku”*) oraz czynność z pozy (siedzi, stoi, gotuje, je, leży), np. *„[Marta, aneks, przy płycie] Zaraz będzie obiad”*.
+    * Każda wypowiedź w L1 dostaje opis ze stanu Trackera: pomieszczenie i strefę (*„przy stole”*, *„przy płycie”*, *„na narożniku”*) oraz czynność z pozy (siedzi, stoi, gotuje, je, leży), np. *„[Marta, aneks, przy płycie] Zaraz będzie obiad”*.
     * L2 i odpowiedzi lepiej rozumieją, kto mówi do kogo i czego dotyczy wypowiedź.
     * W łazience tylko strefa. Opis powstaje lokalnie i jest `STRICT_LOCAL`; do chmury trafia najwyżej w danych zsyntetyzowanych.
 
@@ -985,7 +1010,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
     * Scenariusze prywatności dla funkcji danego etapu: tryby, kanały, dzieci, rozmowy zdalne, tryb prywatny, gość lub TV mówiące „Alfred”, osoba z dostępem podstawowym, nagranie głosu domownika, sąsiad na korytarzu, kot sam w domu, robot w trakcie sprzątania, zmiana trybu w trakcie odpowiedzi, wydatki prywatne i lista zakupów przy gościach.
     * Pomiary opóźnień według pkt 1.9 i obciążenie przy 12 osobach.
 
-**Pierwsza wersja (MVP):** etapy 0–2. Alfred wie, kto jest w domu, i pokazuje to na planie, wykonuje polecenia głosowe, odpowiada z wiedzy ogólnej i ostrzega przed dymem i zalaniem.
+**Pierwsza wersja (MVP):** etapy 0–2. Tracker wie, kto jest w domu, i pokazuje to na planie; Alfred wykonuje polecenia głosowe, odpowiada z wiedzy ogólnej i ostrzega przed dymem i zalaniem.
 
 **Po etapie 4:** archiwum dokumentów (F10), szept Alfreda (F14), naturalna rozmowa (U9).
 
@@ -997,7 +1022,7 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | :--- | :--- | :--- | :--- |
 | 1 | Mikrofony | modele Echo (wejście liniowe, Bluetooth) i czy Brix ma Bluetooth; satelita w kuchni na blacie czy na szafkach; test usuwania echa z sygnałem z kanału centralnego Denona | pkt 3.3.C, [docs/mikrofony.md](docs/mikrofony.md) |
 | 2 | Czujniki mmWave | zatwierdzenie modelu i wariantu (zalecany albo oszczędny); kabel sieciowy (PoE) albo gniazdko w miejscach montażu i czy switch w schowku ma PoE (sufit podwieszany g-k ułatwia poprowadzenie kabli) | pkt 2.2, [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md) |
-| 3 | GPU | zakup odłożony do spadku cen; do tego czasu transkrypcja rozmów na CPU — sprawdzić jakość i obciążenie; Titan Z najwyżej jako darmowy test | pkt 3.3.A, [docs/gpu.md](docs/gpu.md) |
+| 3 | GPU | zakup odłożony do spadku cen; RX 5500 XT obsługuje mały model językowy do zadań w tle, a rozpoznawanie mowy działa na CPU — sprawdzić obciążenie; Titan Z najwyżej jako darmowy test | pkt 3.3.A, [docs/gpu.md](docs/gpu.md) |
 | 4 | Czujniki bezpieczeństwa | czujniki czadu i gazu do kotłowni (może później) | pkt 2.2, 1.12 |
 | 5 | Kot i robot | miejsca kota (kuweta, miski, legowisko); stacja dokująca robota; czy integracja HA podaje pozycję robota | pkt 1.6, 3.2 krok 1 |
 | 6 | Nagrania z kamer | retencja (propozycja: Reolink i Tapo 7 dni, Dahua 72 h); maska prywatności Dahua; czy chmura producentów jest wyłączona | pkt 1.9 |
@@ -1007,12 +1032,14 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | 10 | Szyfrowanie | czy dyski Newtona są dziś szyfrowane | pkt 1.9, 3.3.G |
 | 11 | Domofon i dzwonek | przycisk dzwonka przy drzwiach: nazwa encji i co ma robić (decyzja odłożona); czy rozmowy z gościem z telefonu (acoGO!, chmura ACO) | pkt 3.3.I, [DESIGN-domofon.md](DESIGN-domofon.md) |
 | 12 | Modele Gemini | plan Google AI Ultra nie obejmuje wywołań z własnych programów: jak rozliczać Gemini API (klucz z płatnym rozliczeniem albo projekt Google Cloud) — decyzja odłożona; które modele i poziomy są dostępne w API (Neon, Carbon, Hydrogen; `xhigh`) | pkt 1.7 |
-| 13 | Opis w pkt 2.1 | przydział GPU (Qwen do L2 i Wingmana) i rola Galileo; pkt 3.3.A je zastępuje — czy poprawić też 2.1 | pkt 2.1 |
+| 13 | Opis w pkt 2.1 | przydział GPU (whisper i Qwen do L2 i Wingmana), rola Galileo, silnik śledzenia i baza biometrii w `VM-AI-Context`; pkt 3.3.A i 3.3.L je zastępują — czy poprawić też 2.1 | pkt 2.1 |
 | 14 | Pozycje urządzeń | zmywarka, czujniki temperatury w łazience i schowku, gniazdko Aqara grzałki grzejnika | pkt 2.2 |
 | 15 | Wydatki i zakupy | integracja wodomierza (model, klucz AES — gdy Przemek będzie ją robił) | pkt 1.13, [DESIGN-wydatki.md](DESIGN-wydatki.md) |
 | 16 | Plany | potwierdzenie: pętle frezowane to F–H (w wiadomości „E, F, G”, ale E jest wśród tradycyjnych A–E); zawiasy drzwi wejściowych po prawej stronie, patrząc od mieszkania (zamek, Nuki i dzwonek od strony szafy) | pkt 2.2 |
 | 17 | Mikrofony kamer | jakość dźwięku z Reolinka i Tapo do poleceń i transkrypcji (pasmo, opóźnienie RTSP, echo) — test w etapie 0 i 2 | pkt 3.3.C, 5 |
 | 18 | Model lokalny | porównanie na polskim zestawie testowym (przyrosty L2, streszczenia wiadomości, porządkowanie notatek, odmiana imion, poprawny JSON) i `llama-bench` na gnieździe 2: Qwen3.5-35B-A3B (propozycja), Gemma 4 26B-A4B, Bielik 11B v3.2; Bielik 30B-A3B, gdy się ukaże | pkt 3.3.A, [docs/optymalizacja.md](docs/optymalizacja.md) |
+| 19 | Rozpoznawanie mowy | porównanie Parakeeta, Canary, Cohere Transcribe i whispera na archiwalnych nagraniach z QNAP-a (Reolink i Tapo z dźwiękiem): fragmenty z domownikami, bez gości, wybrane ręcznie przez Przemka (za zgodą Marty), przetwarzane lokalnie poza Alfredem i bez chmury; transkrypcje wzorcowe poprawiane ręcznie; wszystko usuwane po testach. Mikrofony kamer są gorsze niż węzły audio, a w archiwum nie ma poleceń, więc polecenia trzeba nagrać osobno | pkt 1.9, 3.2 krok 2, [docs/transkrypcja.md](docs/transkrypcja.md) |
+| 20 | Tracker | nazwa robocza; osobne repozytorium czy katalog w repozytorium Alfreda; czy Home Assistant dostaje pomieszczenie domownika, czy tylko „w domu / poza domem” i liczbę osób w pomieszczeniach | pkt 3.3.L, [DESIGN-tracker.md](DESIGN-tracker.md) |
 
 ---
 
@@ -1021,7 +1048,8 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 * **Newton** — główny serwer w serwerowni na Politechnice; **Galileo** — serwer pomocniczy (pkt 2.1).
 * **Kanał publiczny** — głos w mieszkaniu i tablet bez rozpoznanego domownika. Obowiązują na nim ograniczenia trybu mieszkania. **Kanał prywatny** — zegarek, rozmowa 1:1 z Alfredem na Signalu, odpowiedzi na „naciśnij i mów” i tablet z rozpoznaną twarzą domownika (pkt 1.2).
 * **Status Alfreda** — neutralny stan pracy Alfreda (tryb mieszkania, tryb prywatny, nasłuch, mowa, odpowiedź, zdrowie), publikowany w MQTT, Home Assistant i webhookach dla innych urządzeń, np. Ulanzi (pkt 3.3.K).
-* **Tryb mieszkania** — wynika z najmniej zaufanej kategorii wśród obecnych osób. **Nakładka** — dodatkowe ograniczenie trybu (`CHILDREN_PRESENT`, `REMOTE_AUDIENCE`). **Tryb prywatny** — wstrzymanie ciągłego nasłuchu na prośbę domownika lub gościa (pkt 1.2 pkt 7).
+* **Tracker** — system śledzenia osób i rozpoznawania tożsamości, niezależny od Alfreda; wyznacza klasę obecności i wysyła alerty bezpieczeństwa (pkt 3.3.L, [DESIGN-tracker.md](DESIGN-tracker.md)). **Klasa obecności** — wynik Trackera: osoby z jakich kategorii są w mieszkaniu.
+* **Tryb mieszkania** — wynika z najmniej zaufanej kategorii wśród obecnych osób (klasa obecności z Trackera z nakładkami Alfreda). **Nakładka** — dodatkowe ograniczenie trybu (`CHILDREN_PRESENT`, `REMOTE_AUDIENCE`). **Tryb prywatny** — wstrzymanie ciągłego nasłuchu na prośbę domownika lub gościa (pkt 1.2 pkt 7).
 * **Tryb `HOLIDAY`** — ustawienie w Home Assistant, które obniża temperaturę w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności. Alfred tylko je włącza i wyłącza (pkt 1.4); to coś innego niż tryb mieszkania `AWAY`.
 * **Kategoria osoby** — Domownicy, Rodzina, Goście albo Obcy. **`is_child`** to cecha, nie kategoria (pkt 1.6).
 * **Dostęp głosowy** (`voice_access`) — kto może wywołać Alfreda: pełny (Przemek, Marta), podstawowy (osoby dodane do listy: proste polecenia i wiedza ogólna), brak (pozostali) (pkt 1.6).
@@ -1070,3 +1098,4 @@ Kolejność etapów ustalił Przemek (16.12): najpierw wiedza o tym, kto jest w 
 | 2.25 | 2026-12-17 | Pkt 2.3: kocioł Viessmann w trybie pogodowym utrzymuje stałą temperaturę, sterowanie ogrzewaniem jest niezależne od Alfreda; zaawansowane sterowanie ogrzewaniem (planer z przeglądu, modele cieplne) pominięte. Analiza modeli decyzyjnych i predykcyjnych: [docs/modele.md](docs/modele.md). |
 | 2.26 | 2026-12-17 | Ogrzewanie, CWU i grzałka w łazience poza Alfredem: pkt 1.4 — Alfred tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant (obniżona temperatura w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności), na polecenie Przemka lub Marty, także z Signala; zostaje sterowanie klimatyzacją. Zakresy wartości i twarde blokady dostosowane; propozycja limitu grzałki usunięta z sekcji 6. Pkt 1.6: dostęp podstawowy steruje klimatyzacją (zamiast „temperaturą”), bez trybu `HOLIDAY`. Nowy wpis w słowniku; opisy na schemacie ogrzewania i w planie interaktywnym zaktualizowane. |
 | 2.27 | 2026-12-17 | Głos poza słowem „Alfred” (nowe funkcje F23–F26): **„naciśnij i mów” na iPhonie** (pkt 1.1, 3.2 krok 3, 3.3.C — skrót iOS, klucz dla każdego telefonu, weryfikacja głosu właściciela, odpowiedź kanałem prywatnym); **notatki głosowe na Signalu** (pkt 1.5 — polecenia, notatki, wydatki i tankowania, rozpoznawane lokalnie i usuwane po rozpoznaniu); **wiadomości głosowe w archiwizowanych czatach** rozpoznawane lokalnie przed streszczeniem (pkt 1.5, 3.3.B, `messages_archive.kind`); **słownik domu z autopoprawkami** (pkt 3.3.C, `household_lexicon`, `alfred:last_command`). Pkt 1.2: nagrania oraz wiadomości głosowe i ich transkrypcje jako `STRICT_LOCAL`; pkt 1.9: pliki usuwane po rozpoznaniu. Pkt 3.3.A: propozycja modelu lokalnego (Qwen3.5-35B-A3B, tekst i obraz w jednym modelu); sekcja 6 pkt 18 — porównanie z Gemma 4 26B-A4B i Bielikiem 11B v3.2. Moduły 8, 10 i 13. |
+| 2.28 | 2026-12-17 | **Rozpoznawanie mowy** ([docs/transkrypcja.md](docs/transkrypcja.md)): Parakeet TDT 0.6B v3 w `sherpa-onnx` na CPU do wszystkich zastosowań (polecenia na zarezerwowanych rdzeniach), drugie przejście Canary-1B-v2, Silero VAD i Smart Turn; whisper tylko do porównania. **GPU — wariant B:** RX 5500 XT obsługuje mały model językowy do zadań w tle, a polecenia są rozpoznawane bez modelu językowego (pkt 1.8, 3.2 krok 4, 3.3.A). Porównanie modeli na archiwalnych nagraniach z QNAP-a (sekcja 6 pkt 19, wyjątek w pkt 1.9). **Tracker** — śledzenie osób i rozpoznawanie tożsamości jako system niezależny od Alfreda, we własnej maszynie wirtualnej ([DESIGN-tracker.md](DESIGN-tracker.md), nowy pkt 3.3.L): klasa obecności i alerty (`INTRUSION`, człowiek w sypialni przy uzbrojonym alarmie) przez Home Assistant bez udziału Alfreda, biometria tylko w Trackerze, `persons` w Alfredzie tylko jako profil osoby. Zmiany w pkt 1.1, 1.2, 1.6, 1.8, 1.9, 3.1, 3.2, 3.3.A, 3.3.C, 3.3.G, 3.3.K, 4.1–4.3, sekcji 5 (etap 1, moduły 1, 2, 6–8, 10), sekcji 6 (pkt 3, 13, 19, 20) i słowniku. |

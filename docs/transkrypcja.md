@@ -1,6 +1,6 @@
 # Rozpoznawanie mowy (transkrypcja): co wybrać
 
-> Analiza do DESIGN.md v2.27 (17.12). Propozycja — nie jest jeszcze wpisana do DESIGN.md. Dziś w projekcie: polecenia rozpoznaje whisper na GPU, a rozmowy do L1 — Parakeet na CPU (pkt 3.2, krok 2 pkt 6; pkt 3.3.A). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach. Wyniki WER podaję za kartami modeli (zbiór FLEURS, polski).
+> Analiza do DESIGN.md v2.27 (17.12). **Wpisane do DESIGN.md v2.28** (pkt 1.8, 3.2 krok 2 i 4, 3.3.A; razem z wariantem B dla GPU). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach. Wyniki WER podaję za kartami modeli (zbiór FLEURS, polski).
 
 ## 0. W skrócie
 
@@ -63,13 +63,18 @@ O jakości w domu bardziej niż model decydują mikrofony, pocięcie wypowiedzi 
 
 ## 5. Jak wybrać (pomiar w etapie 0a)
 
-- **Nagrania domowe (za zgodą, poza gitem, usuwane po testach — W16):**
-  - 100 poleceń z różnych miejsc, także przy włączonym TV i okapie;
-  - 30–60 min rozmów przy stole i w kuchni;
-  - 20 notatek z kwotami i liczbami;
-  - 20 wiadomości głosowych z grup.
+**Decyzja Przemka (17.12):** do porównania używamy archiwalnych nagrań z QNAP-a (QVR Pro: Reolink w salonie i Tapo w pokoju Romka, z dźwiękiem; Dahua nie ma mikrofonu).
 
-  Wzorcem są ręcznie poprawione transkrypcje.
+- **Zasady:**
+  - fragmenty wybiera i eksportuje ręcznie Przemek; tylko z domownikami, bez gości, za zgodą Marty;
+  - przetwarzanie lokalnie na Newtonie, poza Alfredem; ani nagrań, ani transkrypcji nie wysyłamy do chmury (także nie poprawiamy ich przez Gemini);
+  - wzorcowe transkrypcje: wynik modelu poprawiony ręcznie;
+  - nagrania i transkrypcje poza gitem, usuwane po testach (DESIGN.md pkt 1.9, sekcja 6 pkt 19).
+- **Ograniczenia:**
+  - mikrofony kamer mają węższe pasmo, brak usuwania echa i kompresję, więc wynik jest pesymistyczny dla węzłów audio (Jabra, XVF3800), ale reprezentatywny dla Reolinka i Tapo, które też są źródłami dźwięku Alfreda;
+  - w archiwum nie ma poleceń do Alfreda ani notatek z kwotami — te nagrywamy osobno: 100 poleceń i 20 notatek, gdy będzie pierwszy węzeł audio (albo telefon z „naciśnij i mów”);
+  - retencja nagrań to ok. 7 dni, więc fragmenty trzeba wyeksportować na bieżąco.
+- **Z archiwum:** 30–60 min rozmów przy stole, w kuchni i przy włączonym TV oraz fragmenty z pokoju Romka.
 - **Publiczne polskie zbiory dla porównania:** BIGOS i PELCRA (Polish ASR Leaderboard).
 - **Co mierzymy:** WER ogółem i osobno dla nazw domowych (imiona, urządzenia), poprawność liczb i kwot, opóźnienie i obciążenie CPU na Newtonie, zmyślenia na ciszy i przy TV.
 - **Kryteria:**
@@ -83,7 +88,7 @@ O jakości w domu bardziej niż model decydują mikrofony, pocięcie wypowiedzi 
 - **Dostrojenie na nagraniach domowników** (NeMo, kilka godzin nagrań z poprawionym tekstem) — tylko jeśli w domu WER jest wyraźnie gorszy niż na zbiorach publicznych, i tylko za zgodą.
 - **Model strumieniowy** (np. Nemotron), gdy polski będzie w wyższej grupie jakości — dla przerywania Alfreda w pół zdania (U9) i jeszcze krótszych odpowiedzi.
 
-## 7. Zmiany w DESIGN.md (po akceptacji)
+## 7. Zmiany w DESIGN.md (wpisane w v2.28)
 
 - **Pkt 3.2, krok 2 pkt 6:** Parakeet do wszystkich zastosowań, Canary jako drugie przejście, whisper tylko do porównania; `sherpa-onnx`.
 - **Pkt 1.8 (ścieżka krytyczna, pkt 2):** rozpoznanie polecenia na CPU z zarezerwowanymi rdzeniami zamiast na GPU.
@@ -92,5 +97,5 @@ O jakości w domu bardziej niż model decydują mikrofony, pocięcie wypowiedzi 
 
 ## 8. Pytania
 
-1. Czy wpisać to do DESIGN.md — razem z wariantem B dla GPU (whisper znika z projektu, GPU dla małego modelu językowego)?
-2. Zgoda na nagrania testowe do porównania modeli (polecenia, rozmowy, notatki): czyje nagrania, ile i jak długo przechowywane?
+1. ~~Wpis do DESIGN.md z wariantem B~~ — tak (v2.28).
+2. ~~Nagrania testowe~~ — archiwalne nagrania z QNAP-a (rozdz. 5).

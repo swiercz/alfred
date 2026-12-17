@@ -2,7 +2,7 @@
 
 > Przegląd całego [DESIGN.md](../DESIGN.md), [DESIGN-domofon.md](../DESIGN-domofon.md), [DESIGN-wydatki.md](../DESIGN-wydatki.md), dokumentów w `docs/` i danych planu mieszkania. Cztery perspektywy: spójność dokumentu, prywatność i bezpieczeństwo, architektura i niezawodność, nowe funkcje i wygoda. Każde ustalenie jest sprawdzone w tekście; numery linii dotyczą DESIGN.md v2.21. Liczby oznaczone „szac.” to szacunki do potwierdzenia pomiarem. Fakty prawne to wskazówki, nie porada prawna. Poprzedni przegląd ([przeglad-calosci.md](przeglad-calosci.md)) jest już uwzględniony w dokumencie.
 
-## Decyzje Przemka (16–17.12, wpisane do DESIGN.md v2.22–2.27)
+## Decyzje Przemka (16–17.12, wpisane do DESIGN.md v2.22–2.28)
 
 | Punkt | Decyzja |
 | :--- | :--- |
@@ -19,6 +19,8 @@
 | W5, U-c (17.12) | Wyświetlacze e-ink i Ulanzi wyłączone z projektu Alfreda (e-ink: pogoda i kalendarz co 15 min). Alfred publikuje neutralny status — bez imion i treści — w MQTT, Home Assistant i webhookach (DESIGN.md pkt 3.3.K); Ulanzi pokazuje go poza projektem. |
 | N5, N6 (17.12) | Pominięte: kocioł pracuje w trybie pogodowym i utrzymuje stałą temperaturę; ogrzewanie, CWU i grzałka w łazience działają niezależnie od Alfreda (DESIGN.md v2.25–2.26). Alfred tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant, który obniża temperaturę w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności. W N1, N13, N16 i N17 odpada część dotycząca ogrzewania i grzałki, a w N18 nastawy temperatur zastępuje włączenie `HOLIDAY`. W P3 i S16 odpada przykład z limitem grzałki. |
 | N4 (17.12) | Częściowo w DESIGN.md v2.27: poprawka ostatniego polecenia (*„nie, w sypialni”*) w ramach autopoprawek ze słownikiem domu (F26). „Cofnij” i rozróżnialne dźwięki potwierdzeń — nadal do decyzji. |
+| W1 (17.12), GPU | Wariant B (DESIGN.md v2.28): całe rozpoznawanie mowy na CPU (Parakeet, drugie przejście Canary), polecenia rozpoznawane bez modelu językowego, GPU dla małego modelu językowego w tle. Częstotliwość L2 — nadal do decyzji ([optymalizacja.md](optymalizacja.md)). |
+| W10 (17.12), Tracker | Śledzenie osób i rozpoznawanie tożsamości jako system niezależny od Alfreda, we własnej maszynie wirtualnej na przypiętych rdzeniach gniazda 1 (DESIGN.md v2.28, [DESIGN-tracker.md](../DESIGN-tracker.md)); alerty `INTRUSION` i z sypialni przez Home Assistant działają bez Alfreda. |
 
 Pozostałe punkty czekają na decyzje albo na wdrożenie.
 

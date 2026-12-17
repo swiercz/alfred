@@ -1,6 +1,6 @@
 # Optymalizacja obliczeń na Newtonie: tanie mechanizmy przed dużymi modelami
 
-> Analiza do DESIGN.md v2.26 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md. Rozwija [modele.md](modele.md) (modele decyzyjne, predykcyjne i klasyfikatory) oraz punkty W1, W2, W9 i W14 z [przeglądu](przeglad-usprawnienia.md). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach z etapu 0a (rozdz. 10). Rozdział 7.4 (wybór modelu lokalnego) dopisany razem z DESIGN.md v2.27.
+> Analiza do DESIGN.md v2.26 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md. Rozwija [modele.md](modele.md) (modele decyzyjne, predykcyjne i klasyfikatory) oraz punkty W1, W2, W9 i W14 z [przeglądu](przeglad-usprawnienia.md). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach z etapu 0a (rozdz. 10). Rozdział 7.4 (wybór modelu lokalnego) dopisany razem z DESIGN.md v2.27. **W DESIGN.md v2.28 wpisane:** wariant B dla GPU (rozdz. 7.2), rozpoznawanie polecenia bez modelu językowego i rozpoznawanie mowy na CPU ([transkrypcja.md](transkrypcja.md)); analiza obrazu należy teraz do Trackera ([DESIGN-tracker.md](../DESIGN-tracker.md)). Reszta kaskady czeka na decyzję (rozdz. 12, pytanie 1).
 
 ## 0. W skrócie
 
@@ -217,6 +217,8 @@ Efekt (szac.): model z obrazem dla 10–20% zdjęć, a po kilku miesiącach praw
 
 ### 5.5. Percepcja
 
+> Od DESIGN.md v2.28 analizę obrazu wykonuje Tracker — osobny system niezależny od Alfreda ([DESIGN-tracker.md](../DESIGN-tracker.md)); zasady poniżej dotyczą Trackera.
+
 1. **Czujniki mmWave i tracker** (filtr Kalmana, przypisanie śladów) działają bez przerwy — to jest tanie.
 2. **Dekodowanie tylko klatek kluczowych** strumienia pomocniczego (np. `ffmpeg -skip_frame nokey`, w kamerze klatka kluczowa co 1 s). Pełne dekodowanie tylko przez kilka sekund po zdarzeniu. Opcjonalnie dekodowanie sprzętowe na RX 5500 XT (W9).
 3. **Bramka ruchu:** porównanie kolejnych klatek kluczowych; bez ruchu i bez zdarzenia nie ma detekcji. Ponowna identyfikacja co ok. 30 s na ślad zostaje (pkt 1.6).
@@ -255,6 +257,8 @@ Jedna usługa `search_service` obsługuje: narzędzia Gemini (`search_memory_l3`
 - **Kwantyzacja:** Q4_K_M; porównać z IQ4_XS na polskim zestawie testowym (W16). Dekodowanie spekulatywne przy MoE na CPU daje niewiele — tylko po pomiarze.
 
 ### 7.2. GPU (RX 5500 XT, 4 GB)
+
+> **Decyzja (17.12): wariant B** — wpisany do DESIGN.md v2.28. Wybór małego modelu na GPU po porównaniu jakości.
 
 | | Wariant A (dziś w DESIGN.md) | Wariant B (propozycja) |
 | :--- | :--- | :--- |
@@ -352,7 +356,7 @@ Ciężkie rozumowanie robi Gemini, więc model lokalny ma być przede wszystkim 
 ## 12. Pytania
 
 1. Czy wpisać kaskadę do DESIGN.md (razem z [modele.md](modele.md) jako nowy pkt 3.3.L)?
-2. GPU: zgoda na wariant B (Parakeet także dla poleceń, GPU dla małego modelu w tle), jeśli potwierdzą go pomiary z etapu 0a?
+2. ~~GPU~~ — wariant B przyjęty (DESIGN.md v2.28).
 3. Odpowiedzi lokalne z szablonów — które kategorie? Propozycja: czas i data, pogoda z HA, minutniki, lista zakupów, kto jest w domu, kalendarz na dziś i jutro, rachunki i wydatki, auta. Wszystko inne przez Gemini.
 4. Lokalna polska Wikipedia do fact-checku — w etapie 4, później czy wcale?
 5. Uczenie klasyfikatorów na prawdziwych rozmowach: tylko przyrostowo, bez zapisu tekstu, czy także przykłady zapisywane za zgodą (7 dni)?
