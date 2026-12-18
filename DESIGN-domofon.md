@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: Integracja domofonu ACO i dzwonka z Home Assistant i Alfredem
 
-**Wersja:** 0.6 (propozycja; rozpoznawanie osób w Trackerze — systemie niezależnym od Alfreda)  
+**Wersja:** 0.7 (propozycja; rozpoznawanie osób w HPS-ie, systemie niezależnym od Alfreda)  
 **Data:** 2026-12-17  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.4 (twarde blokady), 1.6 (kamera Dahua), 1.12 (funkcja F12), 3.3.I
 
@@ -110,7 +110,7 @@ Fazy D0–D2 należą do etapu 4 planu z DESIGN.md (moduł 16).
    * krótkie mignięcie lamp w pomieszczeniach, w których ktoś jest (poza pokojem Romka w czasie snu);
    * powiadomienie na telefony i zegarki.
 2. Po uruchomieniu węzłów audio Alfreda (DESIGN.md, etap 2): dzwonek na węzłach zgodnie z trybem.
-3. Po uruchomieniu rozpoznawania osób w Trackerze (DESIGN.md, etap 1, [DESIGN-tracker.md](DESIGN-tracker.md)) i tabletu (etap 4): komunikat z imieniem rozpoznanej osoby i obraz z Dahua na tablecie.
+3. Po uruchomieniu rozpoznawania osób w HPS-ie (DESIGN.md, etap 1, [DESIGN-hps.md](DESIGN-hps.md)) i tabletu (etap 4): komunikat z imieniem rozpoznanej osoby i obraz z Dahua na tablecie.
 
 **Faza D1 (opcjonalna) — wykrywanie dźwięku dzwonka unifonu**
 1. Nagranie kilku próbek dzwonka unifonu (wywołanie z kasety).

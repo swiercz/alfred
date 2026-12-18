@@ -40,8 +40,8 @@ Model językowy powinien być interfejsem i rozumowaniem w trudnych przypadkach,
 
 | Gdzie | Co robi | Zysk |
 | :--- | :--- | :--- |
-| **Tożsamość i tryb mieszkania** (pkt 1.2, 1.6; od DESIGN.md v2.28 w Trackerze — [DESIGN-tracker.md](../DESIGN-tracker.md)) | Dla każdego śladu rozkład prawdopodobieństwa tożsamości, łączony bayesowsko z twarzy, głosu, sylwetki, wyglądu, Nuki, telefonów i bilansu osób (ograniczenie: nikt nie pojawia się poza drzwiami). Tryb i nakładki wybiera reguła minimalnego oczekiwanego kosztu z histerezą. | Formalizuje U2 („dwa poziomy pewności”) i regułę „zaostrza ≤ 1 s, łagodzi po 2 min”. Progi są jawne, np. dane `HOUSEHOLD` na głos dopiero przy P(wszyscy słuchacze dozwoleni) ≥ 0,99, sejf ≥ 0,999. |
-| **Kanał odpowiedzi** (pkt 1.2) | Ta sama decyzja: kto usłyszy odpowiedź (tracker i zasięg głośnika) → głos albo zegarek. | Mniej pomyłek przy granicy pomieszczeń i uchylonych drzwiach. |
+| **Tożsamość i tryb mieszkania** (pkt 1.2, 1.6; od DESIGN.md v2.28 w HPS-ie — [DESIGN-hps.md](../DESIGN-hps.md)) | Dla każdego śladu rozkład prawdopodobieństwa tożsamości, łączony bayesowsko z twarzy, głosu, sylwetki, wyglądu, Nuki, telefonów i bilansu osób (ograniczenie: nikt nie pojawia się poza drzwiami). Tryb i nakładki wybiera reguła minimalnego oczekiwanego kosztu z histerezą. | Formalizuje U2 („dwa poziomy pewności”) i regułę „zaostrza ≤ 1 s, łagodzi po 2 min”. Progi są jawne, np. dane `HOUSEHOLD` na głos dopiero przy P(wszyscy słuchacze dozwoleni) ≥ 0,99, sejf ≥ 0,999. |
+| **Kanał odpowiedzi** (pkt 1.2) | Ta sama decyzja: kto usłyszy odpowiedź (HPS i zasięg głośnika) → głos albo zegarek. | Mniej pomyłek przy granicy pomieszczeń i uchylonych drzwiach. |
 | **Kiedy przerwać** (Wingman, powiadomienia) | Model użyteczności: wartość × pilność − koszt przerwania (rozmowa, sen, wideorozmowa, goście). Wagi ustawione ręcznie, potem strojone z reakcji (odrzucone, zignorowane). | Mniej irytujących wibracji; zbiorcze podsumowanie z przeglądu (N2) wynika z tego modelu. |
 | **Router modeli** (pkt 1.7) | Mały klasyfikator złożoności polecenia: lokalnie, szybki model, Neon czy Carbon i jaki poziom. Uczony lokalnie na własnych dziennikach: czy odpowiedź wystarczyła, czy trzeba było ponowić. | Mniej tokenów i niższe opóźnienie niż reguły ustawione na sztywno. |
 | **Gemini Decisions API** (opcja, chmura) | Według dokumentacji: pytania tak/nie, wybór i ocena w skali, ze skalibrowanymi prawdopodobieństwami, bez tokenów wyjściowych, ok. 120–170 ms. Tylko dla danych, które i tak mogą trafić do chmury (bieżące polecenie, L2, streszczenia) — jako druga opinia, gdy lokalny klasyfikator nie jest pewny. | Szybkie, tanie decyzje strukturalne bez parsowania tekstu. Wymaga płatnego Gemini API (sekcja 6 pkt 12). |
@@ -66,7 +66,7 @@ Model językowy powinien być interfejsem i rozumowaniem w trudnych przypadkach,
 | **Kandydaci do L3 i Wingmana** (etap 3) | Czy wypowiedź zawiera fakt wart zapamiętania albo powód do podpowiedzi. | Filtr przed modelem w tle — model językowy dostaje kilka procent wypowiedzi zamiast wszystkich (W1). |
 | **Kategorie wydatków** (F18) | Pozycja paragonu → kategoria; uczony na Waszych poprawkach. | Po kilkuset pozycjach trafniejszy i tańszy niż model językowy; model językowy tylko dla niepewnych. |
 | **Czynności z pozy** (etap 5) | Mały model sekwencyjny na punktach szkieletu: siedzi, je, gotuje, leży. | Opis mówcy w L1 bez modelu językowego. |
-| **Zdarzenia** (etap 6) | Model stanów (HMM) albo reguły na zdarzeniach trackera → *„Przemek wchodzi do biura”*, *„kolacja”*. | Zwięzły dziennik zamiast setek przejść. |
+| **Zdarzenia** (etap 6) | Model stanów (HMM) albo reguły na zdarzeniach HPS-u → *„Przemek wchodzi do biura”*, *„kolacja”*. | Zwięzły dziennik zamiast setek przejść. |
 
 ## 5. Inne rodzaje modeli
 

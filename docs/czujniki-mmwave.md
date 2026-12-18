@@ -85,7 +85,7 @@ Czego wymaga Alfred:
 - PoE oznacza jeden kabel (zasilanie i sieć) i brak obciążenia Wi-Fi. Wymaga switcha PoE albo zasilaczy PoE w schowku. Bez kabla sieciowego czujnik działa z USB-C i Wi-Fi;
 - ESPHome i lokalne działanie spełniają `STRICT_LOCAL`.
 
-**Ograniczenia:** radar śledzący obsługuje do 3 osób na czujnik. Przy imprezie podstawą śledzenia w salonie jest kamera (DESIGN.md, pkt 1.6). Czujnik nie odróżni kota od człowieka — robi to tracker (bilans osób, kamera; DESIGN.md, pkt 3.2, krok 1).
+**Ograniczenia:** radar śledzący obsługuje do 3 osób na czujnik. Przy imprezie podstawą śledzenia w salonie jest kamera (DESIGN.md, pkt 1.6). Czujnik nie odróżni kota od człowieka — robi to HPS (bilans osób, kamera; DESIGN.md, pkt 3.2, krok 1).
 
 **Łazienka (M4):** wystarczy obecność, bez współrzędnych. Propozycja: **Apollo MSR-2** (radar LD2410B wykrywający osoby nieruchome, ESPHome, USB-C, ok. 200 zł). Można też użyć Everything Presence Pro dla jednolitości i przekazywać tylko „zajęta / wolna”.
 

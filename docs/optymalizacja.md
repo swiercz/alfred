@@ -1,6 +1,6 @@
 # Optymalizacja obliczeń na Newtonie: tanie mechanizmy przed dużymi modelami
 
-> Analiza do DESIGN.md v2.26 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md. Rozwija [modele.md](modele.md) (modele decyzyjne, predykcyjne i klasyfikatory) oraz punkty W1, W2, W9 i W14 z [przeglądu](przeglad-usprawnienia.md). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach z etapu 0a (rozdz. 10). Rozdział 7.4 (wybór modelu lokalnego) dopisany razem z DESIGN.md v2.27. **W DESIGN.md v2.28 wpisane:** wariant B dla GPU (rozdz. 7.2), rozpoznawanie polecenia bez modelu językowego i rozpoznawanie mowy na CPU ([transkrypcja.md](transkrypcja.md)); analiza obrazu należy teraz do Trackera ([DESIGN-tracker.md](../DESIGN-tracker.md)). Reszta kaskady czeka na decyzję (rozdz. 12, pytanie 1).
+> Analiza do DESIGN.md v2.26 (17.12). Propozycja — nic z tego nie jest jeszcze wpisane do DESIGN.md. Rozwija [modele.md](modele.md) (modele decyzyjne, predykcyjne i klasyfikatory) oraz punkty W1, W2, W9 i W14 z [przeglądu](przeglad-usprawnienia.md). Liczby oznaczone „szac.” to szacunki do sprawdzenia w pomiarach z etapu 0a (rozdz. 10). Rozdział 7.4 (wybór modelu lokalnego) dopisany razem z DESIGN.md v2.27. **W DESIGN.md v2.28 wpisane:** wariant B dla GPU (rozdz. 7.2), rozpoznawanie polecenia bez modelu językowego i rozpoznawanie mowy na CPU ([transkrypcja.md](transkrypcja.md)); analiza obrazu należy teraz do HPS-u ([DESIGN-hps.md](../DESIGN-hps.md)). Reszta kaskady czeka na decyzję (rozdz. 12, pytanie 1).
 
 ## 0. W skrócie
 
@@ -47,7 +47,7 @@ Do decyzji (rozdz. 12): wpis do DESIGN.md, wariant użycia GPU (rozdz. 7.2), zak
 | :--- | :--- | :--- |
 | L2 (krok 2 pkt 9) | model w tle co 15–30 s przepisuje ok. 400 tokenów na podstawie okna L1 | 1000–1500 tokenów do wczytania i 400 do wygenerowania: 45–115 s na aktualizację przy odstępie 15–30 s |
 | `context:snapshot` (pkt 3.3.A) | model w tle | zbędne wywołania co 30–60 s; da się to złożyć kodem (W1) |
-| Zakres, flagi, `known_to`, `hidden_from` (pkt 1.2 pkt 6) | model w tle dla każdej nowej informacji | stały strumień wywołań, choć `known_to` wynika wprost z trackera |
+| Zakres, flagi, `known_to`, `hidden_from` (pkt 1.2 pkt 6) | model w tle dla każdej nowej informacji | stały strumień wywołań, choć `known_to` wynika wprost z HPS-u |
 | Streszczenia wiadomości (pkt 3.3.B) | model w tle dla wszystkich wątków | większość wiadomości to „ok”, reakcje i krótkie odpowiedzi |
 | Paragony ze zdjęć (pkt 3.3.J) | najpierw model z obrazem (np. Qwen3-VL-30B-A3B), OCR zapasowo | 1–2,5 tys. tokenów obrazu i kilkaset tokenów JSON: 1–3 min na paragon |
 | Rozpoznanie polecenia (krok 4 pkt 1) | mały model językowy na GPU, ok. 100 ms | zajmuje GPU i wydłuża ścieżkę krytyczną, choć większość poleceń pasuje do gotowych zdań |
@@ -87,7 +87,7 @@ Kolumna „Do Qwena lub Gemini” to szacunek, jaka część przypadków dojdzie
 | Zadanie | Najpierw (stopnie 0–3) | Wyżej, gdy… | Do Qwena lub Gemini |
 | :--- | :--- | :--- | :--- |
 | Koniec wypowiedzi | VAD i Smart Turn v3 po każdej pauzie | — | 0 |
-| Kto mówi | CAM++ albo ECAPA-TDNN i tracker (porównać na głosach domowników) | — | 0 |
+| Kto mówi | CAM++ albo ECAPA-TDNN i HPS (porównać na głosach domowników) | — | 0 |
 | Rozmowy do L1 | bramki przed rozpoznawaniem mowy (rozdz. 5.1) | — | 0; mniej pracy dla Parakeeta |
 | Rozpoznanie polecenia | gramatyki zdań HA i własne, lematyzacja (Morfeusz 2), dopasowanie nazw urządzeń i pomieszczeń, router na osadzeniach | router niepewny → Gemini szybki | 10–20% poleceń domowych |
 | Proste pytania | szablony z danymi z HA i z bazy, z filtrami kanału i trybu jak w narzędziach (pkt 4.3) | pytanie złożone, porównanie, „dlaczego” | 20–40% pytań informacyjnych |
@@ -101,7 +101,7 @@ Kolumna „Do Qwena lub Gemini” to szacunek, jaka część przypadków dojdzie
 | `context:snapshot` | kod i szablony | — | 0 |
 | L2 | podział na rozmowy i tematy, szkielet z encji i rodzajów wypowiedzi, wybór istotnych wypowiedzi (rozdz. 5.2) | zmiana tematu, 8–12 istotnych wypowiedzi, 60–90 s mowy, koniec rozmowy, słowo „Alfred” | 5–10× mniej wywołań, 2–4× krótsze prompty |
 | Wingman | etapy jak dziś (U18), a do tego model użyteczności przerwania ([modele.md](modele.md)), podpowiedzi z szablonów i pomijanie powtórzonych podpowiedzi | fact-check wymagający porównania twierdzeń | 10–20% kandydatów |
-| Fakty do L3 | `known_to` — osoby obecne w strefie rozmowy według trackera (tylko pewne tożsamości); `hidden_from` i zakres — słowniki („nie mów Marcie”, „niespodzianka”) i klasyfikator, przy niepewności sejf | wyciągnięcie faktów: jedno wywołanie na temat albo rozmowę | jedno wywołanie zamiast ciągłej klasyfikacji |
+| Fakty do L3 | `known_to` — osoby obecne w strefie rozmowy według HPS-u (tylko pewne tożsamości); `hidden_from` i zakres — słowniki („nie mów Marcie”, „niespodzianka”) i klasyfikator, przy niepewności sejf | wyciągnięcie faktów: jedno wywołanie na temat albo rozmowę | jedno wywołanie zamiast ciągłej klasyfikacji |
 | Duplikaty faktów | osadzenia i te same encje | sprzeczne fakty | rzadko |
 | Pomysły na prezenty (F22) | słownik wyzwalaczy („marzy mi się”, „przydałby się”) i klasyfikator | jest kandydat → zwięzła treść pomysłu | tylko kandydaci |
 | Tematy wrażliwe i emocje (U7) | słownik i klasyfikator; ożywioną wymianę zdań zdradzają cechy dźwięku: głośność, nakładanie się mowy, tempo | — | 0 |
@@ -123,7 +123,7 @@ Kolumna „Do Qwena lub Gemini” to szacunek, jaka część przypadków dojdzie
 | Zadanie | Najpierw (stopnie 0–3) | Wyżej, gdy… | Do Qwena lub Gemini |
 | :--- | :--- | :--- | :--- |
 | Obraz z kamer | tylko klatki kluczowe, bramka ruchu, bramka jakości twarzy (rozdz. 5.5) | zdarzenie: minięcie się, wejście, niepewna tożsamość → pełna analiza przez kilka sekund | 0 |
-| Czynności i zdarzenia (etapy 5–6) | reguły i HMM na danych trackera i HA, klasyfikator pozy, opisy z szablonów z odmianą | — | 0 |
+| Czynności i zdarzenia (etapy 5–6) | reguły i HMM na danych HPS-u i HA, klasyfikator pozy, opisy z szablonów z odmianą | — | 0 |
 
 **W efekcie Qwen (CPU) robi tylko:**
 - przyrosty i porządkowanie stanu L2 (w wariancie B z rozdz. 7.2 przyrosty liczy GPU);
@@ -217,9 +217,9 @@ Efekt (szac.): model z obrazem dla 10–20% zdjęć, a po kilku miesiącach praw
 
 ### 5.5. Percepcja
 
-> Od DESIGN.md v2.28 analizę obrazu wykonuje Tracker — osobny system niezależny od Alfreda ([DESIGN-tracker.md](../DESIGN-tracker.md)); zasady poniżej dotyczą Trackera.
+> Od DESIGN.md v2.28 analizę obrazu wykonuje HPS — osobny system niezależny od Alfreda ([DESIGN-hps.md](../DESIGN-hps.md)); zasady poniżej dotyczą HPS-u.
 
-1. **Czujniki mmWave i tracker** (filtr Kalmana, przypisanie śladów) działają bez przerwy — to jest tanie.
+1. **Czujniki mmWave i śledzenie w HPS-ie** (filtr Kalmana, przypisanie śladów) działają bez przerwy — to jest tanie.
 2. **Dekodowanie tylko klatek kluczowych** strumienia pomocniczego (np. `ffmpeg -skip_frame nokey`, w kamerze klatka kluczowa co 1 s). Pełne dekodowanie tylko przez kilka sekund po zdarzeniu. Opcjonalnie dekodowanie sprzętowe na RX 5500 XT (W9).
 3. **Bramka ruchu:** porównanie kolejnych klatek kluczowych; bez ruchu i bez zdarzenia nie ma detekcji. Ponowna identyfikacja co ok. 30 s na ślad zostaje (pkt 1.6).
 4. **Mały detektor osób** w niskiej rozdzielczości. Poza tylko wtedy, gdy potrzebna jest czynność albo sylwetka.
@@ -338,7 +338,7 @@ Ciężkie rozumowanie robi Gemini, więc model lokalny ma być przede wszystkim 
 | 0 (moduł 1) | pomiary z rozdz. 10 |
 | 1 (moduły 4–6) | percepcja: klatki kluczowe, bramki ruchu i jakości twarzy; bayesowska fuzja tożsamości ([modele.md](modele.md)) |
 | 2 (moduły 7–9) | rozpoznanie poleceń bez modelu, odpowiedzi lokalne z szablonów, Smart Turn, pamięć podręczna mowy; kolejność promptu Gemini, pakiety narzędzi, dane pobrane z góry; decyzja o wariancie GPU |
-| 3 (moduły 10–11) | bramki przed rozpoznawaniem mowy, adnotacje L1, L2 jako stan z przyrostami, kolejka priorytetów, usługa wyszukiwania, `known_to` z trackera |
+| 3 (moduły 10–11) | bramki przed rozpoznawaniem mowy, adnotacje L1, L2 jako stan z przyrostami, kolejka priorytetów, usługa wyszukiwania, `known_to` z HPS-u |
 | 4 (moduły 12–14) | Wingman z szablonami i modelem użyteczności, wiadomości, paragony (najpierw OCR i parser), aliasy produktów, porządkowanie pamięci kodem; opcjonalnie lokalna Wikipedia |
 | 5–6 (moduły 17–18) | klasyfikator pozy, zdarzenia z reguł i HMM, opisy z szablonów |
 

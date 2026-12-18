@@ -47,7 +47,7 @@ O jakości w domu bardziej niż model decydują mikrofony, pocięcie wypowiedzi 
 
    Wygrywa wynik z wyższą pewnością i lepszym dopasowaniem do słownika.
 6. **Liczby i kwoty:** parser polskich liczebników (reguły), np. „dwieście pięćdziesiąt złotych” → 250 zł; przy notatkach z kwotami Alfred i tak prosi o potwierdzenie.
-7. **Kto mówi:** CAM++ albo ECAPA-TDNN (też w `sherpa-onnx`) i tracker. Nakładająca się mowa dostaje oznaczenie „mówca niepewny” (W9).
+7. **Kto mówi:** CAM++ albo ECAPA-TDNN (też w `sherpa-onnx`) i HPS. Nakładająca się mowa dostaje oznaczenie „mówca niepewny” (W9).
 
 **Zasoby (szac.):** rozpoznawanie mowy zajmuje średnio 0,5–1,5 rdzenia gniazda 1. GPU nie jest do tego potrzebne. Jeden zestaw narzędzi (`sherpa-onnx`) obsługuje wykrywanie mowy, rozpoznawanie i modele mówców.
 

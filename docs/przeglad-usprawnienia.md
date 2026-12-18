@@ -20,7 +20,7 @@
 | N5, N6 (17.12) | Pominięte: kocioł pracuje w trybie pogodowym i utrzymuje stałą temperaturę; ogrzewanie, CWU i grzałka w łazience działają niezależnie od Alfreda (DESIGN.md v2.25–2.26). Alfred tylko włącza i wyłącza tryb `HOLIDAY` w Home Assistant, który obniża temperaturę w mieszkaniu i w zasobniku CWU podczas dłuższych nieobecności. W N1, N13, N16 i N17 odpada część dotycząca ogrzewania i grzałki, a w N18 nastawy temperatur zastępuje włączenie `HOLIDAY`. W P3 i S16 odpada przykład z limitem grzałki. |
 | N4 (17.12) | Częściowo w DESIGN.md v2.27: poprawka ostatniego polecenia (*„nie, w sypialni”*) w ramach autopoprawek ze słownikiem domu (F26). „Cofnij” i rozróżnialne dźwięki potwierdzeń — nadal do decyzji. |
 | W1 (17.12), GPU | Wariant B (DESIGN.md v2.28): całe rozpoznawanie mowy na CPU (Parakeet, drugie przejście Canary), polecenia rozpoznawane bez modelu językowego, GPU dla małego modelu językowego w tle. Częstotliwość L2 — nadal do decyzji ([optymalizacja.md](optymalizacja.md)). |
-| W10 (17.12), Tracker | Śledzenie osób i rozpoznawanie tożsamości jako system niezależny od Alfreda, we własnej maszynie wirtualnej na przypiętych rdzeniach gniazda 1 (DESIGN.md v2.28, [DESIGN-tracker.md](../DESIGN-tracker.md)); alerty `INTRUSION` i z sypialni przez Home Assistant działają bez Alfreda. |
+| W10 (17.12), HPS | Śledzenie osób i rozpoznawanie tożsamości jako system niezależny od Alfreda, we własnej maszynie wirtualnej na przypiętych rdzeniach gniazda 1 (DESIGN.md v2.28, [DESIGN-hps.md](../DESIGN-hps.md)); alerty `INTRUSION` i z sypialni przez Home Assistant działają bez Alfreda. |
 
 Pozostałe punkty czekają na decyzje albo na wdrożenie.
 
@@ -115,7 +115,7 @@ Pozostałe punkty czekają na decyzje albo na wdrożenie.
 - **Problem:**
   - Tryb `INTRUSION` włącza się, „gdy w mieszkaniu nie ma nikogo znanego”, a Romek liczy się jako osoba znana. Gdy rodzic zejdzie do piwnicy, a do mieszkania wejdzie obca osoba, tryb zmieni się tylko na `STRANGERS`, bez alertu.
   - Błąd śledzenia śpiącego Romka może skończyć się propozycją pełnego uzbrojenia alarmu (l. 497).
-  - Tracker widzi, że dziecko bez dorosłego wychodzi na balkon albo na klatkę, ale nic z tym nie robi.
+  - HPS widzi, że dziecko bez dorosłego wychodzi na balkon albo na klatkę, ale nic z tym nie robi.
 - **Propozycja:**
   - Przy alertach i uzbrajaniu liczyć tylko znanych dorosłych.
   - Stan „dziecko bez dorosłego”: alert do obojga rodziców, bez automatyki „nikogo nie ma” i bez propozycji pełnego uzbrojenia.
