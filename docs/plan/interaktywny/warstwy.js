@@ -1,6 +1,6 @@
 // Wygenerowane przez docs/plan/generuj_plany.py z docs/plan/warstwy.json — nie edytuj ręcznie.
 window.PLAN_WARSTWY = {
- "_opis": "Dane warstw planu (wymiary, oświetlenie, ogrzewanie podłogowe, rozkład łazienki) we współrzędnych rzutu PDF (px, oś y w dół, 1 px ≈ 1,72 cm). Wymiary przepisane z planu PDF (str. 1), punkty świetlne, pętle podłogówki i łazienka — ze szkiców Przemka (położenie orientacyjne). Po zmianie uruchom: python docs/plan/generuj_plany.py (odświeża obrazy PNG i interaktywny/warstwy.js).",
+ "_opis": "Dane warstw planu (wymiary, oświetlenie, ogrzewanie podłogowe, obszary HPS w salonie, rozkład łazienki) we współrzędnych rzutu PDF (px, oś y w dół, 1 px ≈ 1,72 cm). Wymiary przepisane z planu PDF (str. 1), punkty świetlne, pętle podłogówki i łazienka — ze szkiców Przemka (położenie orientacyjne). Po zmianie uruchom: python docs/plan/generuj_plany.py (odświeża obrazy PNG i interaktywny/warstwy.js).",
  "wymiary": [
   {"id": "w00", "rodzaj": "sciana", "p1": [112.0, 251.5], "p2": [362.0, 251.5], "e1": [112.0, 247.0], "e2": [362.0, 247.0], "tekst": "437", "t": [237.0, 255.1], "rot": 0.0},
   {"id": "w01", "rodzaj": "sciana", "p1": [115.6, 275.0], "p2": [115.7, 247.0], "e1": [112.0, 275.0], "e2": [112.0, 247.0], "tekst": "48", "t": [119.3, 261.0], "rot": -89.9},
@@ -83,6 +83,12 @@ window.PLAN_WARSTWY = {
   {"id": "F", "typ": "frezowana", "poly": [[124, 258], [353, 258], [353, 418], [124, 418]], "etykieta": [238, 300]},
   {"id": "G", "typ": "frezowana", "poly": [[118, 446], [260, 446], [260, 635], [118, 635]], "etykieta": [150, 470]},
   {"id": "H", "typ": "frezowana", "poly": [[276, 453], [430, 453], [430, 639], [276, 639]], "etykieta": [352, 482]}
+ ],
+ "obszary_hps": [
+  {"id": "wejscie", "nazwa": "wejście", "poly": [[532, 265], [575, 265], [575, 262], [650, 262], [700, 265], [700, 350], [532, 350]], "etykieta": [640, 312]},
+  {"id": "salon", "nazwa": "salon", "poly": [[532, 350], [700, 350], [700, 645], [680, 645], [680, 490], [462, 490], [405, 432], [398, 420], [398, 358], [532, 358]], "etykieta": [600, 440]},
+  {"id": "rtv", "nazwa": "RTV", "poly": [[462, 490], [680, 490], [680, 645], [480, 645], [480, 505]], "etykieta": [522, 522]},
+  {"id": "kuchnia", "nazwa": "kuchnia", "poly": [[700, 350], [818, 350], [818, 318], [925, 318], [965, 563], [812, 563], [812, 645], [700, 645]], "etykieta": [866, 528]}
  ],
  "lazienka": {
   "stelaz": [713.7, 222.3, 751.3, 238.2],

@@ -5,7 +5,7 @@
  * (przeciwnie do ruchu wskazówek zegara).
  * Statusy urządzeń: istnieje | planowane | propozycja. Pole „orientacyjnie” = położenie do potwierdzenia.
  * Przy zmianie położenia urządzeń zaktualizuj też generuj_plany.py (obrazy PNG w docs/img).
- * Wymiary, punkty świetlne, pętle podłogówki i rozkład łazienki są w warstwy.js (generowane z docs/plan/warstwy.json)
+ * Wymiary, punkty świetlne, pętle podłogówki, obszary HPS w salonie i rozkład łazienki są w warstwy.js (generowane z docs/plan/warstwy.json)
  * — elementy z nich buduje kod na końcu tego pliku.
  */
 (function () {
@@ -13,6 +13,7 @@
 
   var DESIGN = '../../../DESIGN.md';
   var DOMOFON = '../../../DESIGN-domofon.md';
+  var HPS = '../../../DESIGN-hps.md';
   var MMWAVE = '../../czujniki-mmwave.md';
   var MIKROFONY = '../../mikrofony.md';
   var ANALIZA = '../../plan-mieszkania-analiza.md';
@@ -38,7 +39,7 @@
       skala: 0.0172,
       poczatek: [112, 643],
       zrodlo: 'Przerysowane z planu PDF z oznaczeniami (docs/plan/zrodla); wymiary w cm — warstwa „Wymiary”.',
-      aktualizacja: '2026-12-17 (DESIGN.md v2.26)'
+      aktualizacja: '2026-12-18 (DESIGN.md v2.30)'
     },
     kolory: K,
     widok: [45, 150, 1005, 600],
@@ -282,6 +283,14 @@
           { wzor: 'krata', kolor: '#8a8a8a', tekst: 'bez mikrofonów (łazienka)' },
           { wzor: 'kreski', kolor: '#8e44ad', tekst: 'cisza podczas wideorozmowy przy biurku' },
           { wzor: 'tekst', kolor: PRYW, tekst: 'uwagi o prywatności' }
+        ] },
+      { id: 'hps', nazwa: 'Obszary HPS (Home Assistant)', kolor: '#3949ab',
+        opis: 'Podział otwartej przestrzeni salonu na obszary, które HPS podaje w Home Assistant jako pomieszczenie domownika: wejście, salon, RTV i kuchnia (aneks ze stołem). Pozostałe pomieszczenia są osobnymi wartościami. Granice orientacyjne, z histerezą ok. 0,3–0,5 m.',
+        legenda: [
+          { wzor: 'obszar-gladki', kolor: '#00897b', tekst: 'wejście — przy drzwiach' },
+          { wzor: 'obszar-gladki', kolor: '#3949ab', tekst: 'salon — reszta pomieszczenia' },
+          { wzor: 'obszar-gladki', kolor: '#8e24aa', tekst: 'RTV — telewizor i narożnik' },
+          { wzor: 'obszar-gladki', kolor: '#ef6c00', tekst: 'kuchnia — aneks i stół' }
         ] }
     ],
 
@@ -294,6 +303,7 @@
       { id: 'mmwave', nazwa: 'mmWave', warstwy: ['meble', 'opisy', 'mmwave'], krycieMebli: 0.5 },
       { id: 'audio', nazwa: 'Audio', warstwy: ['meble', 'opisy', 'audio'], krycieMebli: 0.5 },
       { id: 'prywatnosc', nazwa: 'Prywatność', warstwy: ['meble', 'opisy', 'prywatnosc', 'bezpieczenstwo', 'interfejsy'], krycieMebli: 0.5 },
+      { id: 'hps', nazwa: 'Obszary HPS', warstwy: ['meble', 'opisy', 'hps'], krycieMebli: 0.45 },
       { id: 'wszystko', nazwa: 'Wszystko', warstwy: '*', krycieMebli: 0.4 }
     ],
     domyslnyWidok: 'stan',
@@ -736,5 +746,21 @@
       nazwa: 'Pętla podłogówki ' + p.id + ' (' + t.nazwa + ')', poly: p.poly, litera: p.id, podpis: t.podpis,
       etykieta: p.etykieta, xy: p.etykieta, kolor: t.kolor, dash: t.dash,
       opis: t.opis + ' Zasilanie z rozdzielacza w kotłowni w piwnicy. Przebieg i granice pętli orientacyjne (ze szkicu Przemka).' });
+  });
+
+  // Obszary HPS w otwartej przestrzeni salonu: wartości pomieszczenia domownika w Home Assistant (DESIGN-hps.md, rozdz. 4.1)
+  var OBSZAR_HPS = {
+    wejscie: { kolor: '#00897b', opis: 'Przy drzwiach wejściowych: przedpokój z szafą, tablet i wejście do łazienki.' },
+    salon: { kolor: '#3949ab', opis: 'Reszta otwartej przestrzeni: przejście do pokoju Romka, schowka i biura oraz środek salonu.' },
+    rtv: { kolor: '#8e24aa', opis: 'Szafka RTV z telewizorem, narożnik i stolik.' },
+    kuchnia: { kolor: '#ef6c00', opis: 'Aneks kuchenny (lodówka, zlew, płyta) i stół jadalny z krzesłami.' }
+  };
+  (PW.obszary_hps || []).forEach(function (o) {
+    var t = OBSZAR_HPS[o.id] || { kolor: '#546e7a', opis: '' };
+    P.elementy.push({ typ: 'obszar', id: 'hps-' + o.id, warstwy: ['hps'], status: 'planowane', pomieszczenie: 'salon',
+      nazwa: 'Obszar HPS: ' + o.nazwa + ' (' + o.id + ')', poly: o.poly, litera: o.nazwa, gladki: true, rozmiarEtykiety: 10,
+      etykieta: o.etykieta, xy: o.etykieta, kolor: t.kolor, dash: '5 3',
+      opis: t.opis + ' Wartość „' + o.id + '” encji sensor.hps_<osoba>_pomieszczenie w Home Assistant. Granice orientacyjne, z histerezą ok. 0,3–0,5 m.',
+      linki: [L('DESIGN-hps.md — rozdz. 4.1', HPS)] });
   });
 })();

@@ -626,15 +626,16 @@
     return g;
   }
 
-  // obszar na podłodze (pętla ogrzewania podłogowego): wypełnienie, wzór rur, obrys, litera i podpis
+  // obszar na podłodze: pętla ogrzewania podłogowego (wzór rur) albo obszar HPS (gładki); wypełnienie, obrys, etykieta i podpis
   function rysujObszar(def) {
     const g = el('g', { class: 'obszar', 'data-id': def.id }, G.obszary);
-    el('polygon', { points: pts(def.poly), fill: def.kolor, 'fill-opacity': 0.12, stroke: 'none' }, g);
-    el('polygon', { points: pts(def.poly), fill: wzorRury(def.kolor), stroke: def.kolor, 'stroke-width': 1.2,
+    el('polygon', { points: pts(def.poly), fill: def.kolor, 'fill-opacity': def.gladki ? 0.16 : 0.12, stroke: 'none' }, g);
+    el('polygon', { points: pts(def.poly), fill: def.gladki ? 'none' : wzorRury(def.kolor), stroke: def.kolor, 'stroke-width': 1.2,
       'stroke-dasharray': def.dash || '6 3', 'stroke-linejoin': 'round', class: 'obrys' }, g);
     if (def.etykieta) {
-      tekst({ x: def.etykieta[0], y: def.etykieta[1], t: def.litera, size: 19, bold: true, color: def.kolor }, g);
-      if (def.podpis) tekst({ x: def.etykieta[0], y: def.etykieta[1] + 19, t: def.podpis, size: 7.6, color: def.kolor }, g);
+      const r = def.rozmiarEtykiety || 19;
+      tekst({ x: def.etykieta[0], y: def.etykieta[1], t: def.litera, size: r, bold: true, color: def.kolor }, g);
+      if (def.podpis) tekst({ x: def.etykieta[0], y: def.etykieta[1] + r, t: def.podpis, size: 7.6, color: def.kolor }, g);
     }
     podepnijInfo(g, def);
     return g;
@@ -812,6 +813,9 @@
     } else if (it.wzor === 'obszar') {
       el('rect', { x: cx - 9, y: cy - 7, width: 18, height: 14, rx: 1.5, fill: it.kolor, 'fill-opacity': 0.14 }, parent);
       el('rect', { x: cx - 9, y: cy - 7, width: 18, height: 14, rx: 1.5, fill: wzorRury(it.kolor), stroke: it.kolor,
+        'stroke-width': 1, 'stroke-dasharray': it.dash || '4 2' }, parent);
+    } else if (it.wzor === 'obszar-gladki') {
+      el('rect', { x: cx - 9, y: cy - 7, width: 18, height: 14, rx: 1.5, fill: it.kolor, 'fill-opacity': 0.16, stroke: it.kolor,
         'stroke-width': 1, 'stroke-dasharray': it.dash || '4 2' }, parent);
     } else if (it.wzor === 'zasieg') {
       el('rect', { x: cx - 9, y: cy - 6, width: 18, height: 12, rx: 2, fill: it.kolor, 'fill-opacity': 0.32 }, parent);

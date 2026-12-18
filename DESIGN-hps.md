@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: HPS (Home Positioning System) — śledzenie osób i rozpoznawanie tożsamości (niezależnie od Alfreda)
 
-**Wersja:** 0.2 (propozycja; nazwa HPS, kod w repozytorium Alfreda, pomieszczenia domowników w Home Assistant)  
+**Wersja:** 0.3 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji)  
 **Data:** 2026-12-18  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (tryby mieszkania), 1.6 (kategorie osób, śledzenie i identyfikacja), 1.9, 3.2 krok 1, 3.3.A, 3.3.L, 4.1, 4.2, sekcja 5 (etap 1, moduły 4–6); [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md); [docs/modele.md](docs/modele.md); [docs/optymalizacja.md](docs/optymalizacja.md) (rozdz. 5.5)
 
@@ -67,11 +67,21 @@ Każdy odbiorca ma własny klucz i zakres danych.
 Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest każdy domownik, np. do automatyzacji światła.
 
 - **Encje** (MQTT Discovery): `sensor.hps_przemek_pomieszczenie`, `sensor.hps_marta_pomieszczenie`, `sensor.hps_romek_pomieszczenie`.
-  - Wartości: `salon` (z aneksem, przedpokojem i korytarzem), `biuro`, `sypialnia`, `pokoj_dziecka`, `lazienka`, `schowek`, `balkon`, `poza_domem`, `nieznane`.
+  - Wartości: obszary otwartej przestrzeni salonu — `wejscie`, `salon`, `rtv`, `kuchnia` (opis niżej) — oraz pomieszczenia `biuro`, `sypialnia`, `pokoj_dziecka`, `lazienka`, `schowek`, `balkon` i stany `poza_domem`, `nieznane`.
   - Atrybuty: pewność tożsamości i czas wejścia do pomieszczenia.
 - **Tylko przy pewnej tożsamości.** Gdy tożsamość jest niepewna (np. po minięciu się osób), encja pokazuje `nieznane`, zamiast zgadywać.
 - **Bez migotania:** nowe pomieszczenie jest zgłaszane po krótkiej chwili w nim (propozycja 2–5 s), żeby przejście przez przedpokój nie przełączało automatyzacji.
-- **Goście i obcy** — bez tożsamości, tylko liczba osób w pomieszczeniach (`sensor.hps_osoby_<pomieszczenie>`).
+- **Obszary w salonie** (decyzja z 18.12; granice na planie interaktywnym, widok „Obszary HPS”, dane w `docs/plan/warstwy.json`):
+
+  | Obszar | Co obejmuje |
+  | :--- | :--- |
+  | `wejscie` | przy drzwiach wejściowych: przedpokój z szafą, tablet, wejście do łazienki |
+  | `kuchnia` | aneks kuchenny (lodówka, zlew, płyta) i stół jadalny z krzesłami |
+  | `rtv` | szafka RTV z telewizorem, narożnik i stolik |
+  | `salon` | reszta pomieszczenia: przejście do pokoju Romka, schowka i biura oraz środek salonu |
+
+  Na granicach obszarów jest pas histerezy ok. 0,3–0,5 m, żeby osoba stojąca na granicy nie przełączała automatyzacji.
+- **Goście i obcy** — bez tożsamości, tylko liczba osób w pomieszczeniach i obszarach (`sensor.hps_osoby_<pomieszczenie>`).
 - **Bez historii:** encje są wyłączone z zapisu w HA (recorder, a więc także z dziennika zdarzeń). HA zna tylko stan bieżący ([docs/modele.md](docs/modele.md), rozdz. 6).
 - **Kto widzi:** aplikacja HA Przemka i Marty; nie panele publiczne (tablet w widoku wspólnym ani inne ekrany widoczne dla gości).
 
@@ -100,6 +110,24 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 - Bez GPU: obraz dekodowany na CPU (klatki kluczowe). Nowa karta graficzna, gdy się pojawi, może trafić do tej maszyny (DESIGN.md pkt 3.3.A).
 - Startuje sama, bez Alfreda. Ma własną samokontrolę, status w MQTT, wersje modeli i konfiguracji oraz osobne aktualizacje.
 - **Kod w jednym repozytorium z Alfredem** (decyzja z 18.12): osobny katalog (np. `hps/`), wspólna konfiguracja mieszkania — strefy, czujniki i plan z `docs/plan` jako jedno źródło współrzędnych dla HPS-u i planu interaktywnego — wspólne testy i narzędzia. Wdrażany osobno, do własnej maszyny wirtualnej.
+
+### 8.1. Czy HPS może działać na Dell Wyse J4105? (do decyzji)
+
+Wyse J4105 stoi w biurze (węzeł audio biura, e-papier). Uruchomienie na nim HPS-u daje dużą zaletę: obecność w Home Assistant, alerty i podgląd na planie działałyby w mieszkaniu także przy awarii VPN albo Newtona.
+
+**Ograniczenia sprzętu:**
+- Celeron J4105 ma 4 rdzenie bez AVX. Grafika UHD 600 nie jest obsługiwana przez OpenVINO na GPU (Intel nie wspiera układów Gemini Lake), więc modele obrazu liczą się tylko na CPU: wykrycie osób na klatce to szac. 0,1–0,4 s, zależnie od modelu.
+- Sprzętowe dekodowanie wideo (Quick Sync) działa. Zamiast dekodować strumień, można też pobierać zdjęcia na żądanie (Reolink i Dahua mają takie polecenie).
+- W biurze nie ma UPS-u, a HPS wysyła alerty.
+- Biometria na urządzeniu w mieszkaniu wymaga szyfrowania dysku (z TPM) — urządzenie można ukraść.
+
+| Wariant | Co gdzie | Zalety | Wady |
+| :--- | :--- | :--- | :--- |
+| **A.** Cały HPS na Newtonie (dziś) | `VM-HPS` | najwięcej mocy, biometria w serwerowni | przy awarii VPN albo Newtona w domu nie ma obecności ani alertów z HPS-u |
+| **B.** Rdzeń w domu, rozpoznawanie na Newtonie (**polecany**) | Wyse: śledzenie z mmWave, tożsamość przypisana do śladów, klasa obecności, pomieszczenia w HA, alerty, podgląd. Newton: analiza obrazu, wektory twarzy, sylwetki i wyglądu, dopasowanie głosu dla Alfreda, biometria | obecność, pomieszczenia i alerty działają bez serwerowni; biometria zostaje w serwerowni; Wyse jest mało obciążony | dwie części do utrzymania; bez Newtona nowe osoby są Obcymi, dopóki nie potwierdzi ich Nuki albo telefon |
+| **C.** Cały HPS na Wyse'ie z akceleratorem | Wyse z akceleratorem Coral (USB albo M.2 w gnieździe karty Wi-Fi, ok. 150–450 zł) do wykrywania osób; twarze na CPU | wszystko w domu, Newton wolny | biometria w domu, mniej mocy przy wielu osobach, zakup akceleratora |
+
+**Warunki dla B i C:** 8 GB RAM i dysk SSD w Wyse'ie; mały zasilacz awaryjny dla Wyse'a w biurze (albo przeniesienie do schowka — wtedy węzeł audio biura potrzebuje innego hosta, bo Jabra jest podłączona do Wyse'a); pomiar obciążenia w etapie 1. Alfred na Newtonie korzysta z HPS-u przez VPN — to kilka–kilkanaście milisekund więcej. Kod jest ten sam (kontenery), więc HPS można później przenieść między Wyse'em a Newtonem.
 
 ## 9. Awarie
 
