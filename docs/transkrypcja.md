@@ -84,7 +84,7 @@ O jakości w domu bardziej niż model decydują mikrofony, pocięcie wypowiedzi 
 
 ## 6. Później
 
-- **Nowa karta graficzna (np. RTX 3060, pkt 3.3.A):** te same modele na CUDA działają wielokrotnie szybciej; wtedy Canary albo Cohere mogą być pierwszym przejściem.
+- **Nowa karta graficzna (np. RTX 5060 Ti 16 GB, pkt 3.3.A i [gpu.md](gpu.md)):** te same modele na CUDA działają wielokrotnie szybciej; wtedy Canary albo Cohere mogą być pierwszym przejściem.
 - **Dostrojenie na nagraniach domowników** (NeMo, kilka godzin nagrań z poprawionym tekstem) — tylko jeśli w domu WER jest wyraźnie gorszy niż na zbiorach publicznych, i tylko za zgodą.
 - **Model strumieniowy** (np. Nemotron), gdy polski będzie w wyższej grupie jakości — dla przerywania Alfreda w pół zdania (U9) i jeszcze krótszych odpowiedzi.
 

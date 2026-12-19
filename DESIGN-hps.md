@@ -1,7 +1,7 @@
 # DESIGN DOCUMENT: HPS (Home Positioning System) — śledzenie osób i rozpoznawanie tożsamości (niezależnie od Alfreda)
 
-**Wersja:** 0.3 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji)  
-**Data:** 2026-12-18  
+**Wersja:** 0.4 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; nowa karta graficzna dla Alfreda, HPS ewentualnie z RX 5500 XT)  
+**Data:** 2026-12-19  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (tryby mieszkania), 1.6 (kategorie osób, śledzenie i identyfikacja), 1.9, 3.2 krok 1, 3.3.A, 3.3.L, 4.1, 4.2, sekcja 5 (etap 1, moduły 4–6); [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md); [docs/modele.md](docs/modele.md); [docs/optymalizacja.md](docs/optymalizacja.md) (rozdz. 5.5)
 
 ---
@@ -107,7 +107,7 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 ## 8. Wdrożenie
 
 - Osobna maszyna wirtualna na Newtonie (`VM-HPS`), przypięta do części rdzeni gniazda 1 (propozycja 6–8 rdzeni, do zmierzenia), z własnym PostgreSQL (rejestr i biometria) i Redisem (stan bieżący).
-- Bez GPU: obraz dekodowany na CPU (klatki kluczowe). Nowa karta graficzna, gdy się pojawi, może trafić do tej maszyny (DESIGN.md pkt 3.3.A).
+- Bez GPU: obraz dekodowany na CPU (klatki kluczowe). Nowa karta graficzna, gdy się pojawi, trafi do maszyny Alfreda — jej pamięci potrzebują model językowy i rozpoznawanie mowy, a modele HPS-u są małe i działają na CPU. HPS może wtedy dostać obecny RX 5500 XT: dekodowanie obrazu, modele obrazu przez Vulkan — do sprawdzenia (propozycja; DESIGN.md pkt 3.3.A, [docs/gpu.md](docs/gpu.md), rozdz. 0b).
 - Startuje sama, bez Alfreda. Ma własną samokontrolę, status w MQTT, wersje modeli i konfiguracji oraz osobne aktualizacje.
 - **Kod w jednym repozytorium z Alfredem** (decyzja z 18.12): osobny katalog (np. `hps/`), wspólna konfiguracja mieszkania — strefy, czujniki i plan z `docs/plan` jako jedno źródło współrzędnych dla HPS-u i planu interaktywnego — wspólne testy i narzędzia. Wdrażany osobno, do własnej maszyny wirtualnej.
 
