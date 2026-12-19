@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.33):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.34):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -65,7 +65,7 @@ Jedyna realna korzyść to dwa osobne układy po 6 GB, np. zamiana mowy na tekst
 
 ## 0c. Karty serwerowe: Tesla V100 i podobne (19.12)
 
-**W skrócie:** V100 kusi szybką pamięcią HBM2 i niską ceną, ale dla Alfreda to ślepa uliczka. CUDA 13 nie obsługuje już architektur Volta i Pascal, a gałąź sterowników R580 jest dla nich ostatnia. Kupując kartę za rok–dwa, kupiłbyś sprzęt u końca wsparcia. Rekomendacja z rozdz. 0b (używana RTX 3090 24 GB) zostaje.
+**W skrócie:** V100 kusi szybką pamięcią HBM2 i niską ceną, ale na dłuższą metę to ślepa uliczka. CUDA 13 nie obsługuje już architektur Volta i Pascal, a gałąź sterowników R580 jest dla nich ostatnia. Kupując kartę za rok–dwa, kupiłbyś sprzęt u końca wsparcia. Rekomendacja z rozdz. 0b (używana RTX 3090 24 GB) zostaje.
 
 **Wspólne dla kart serwerowych (Tesla):**
 - chłodzenie pasywne — karta potrzebuje silnego przepływu powietrza z obudowy serwerowej. W Newtonie trzeba dołożyć kanał z wentylatorem (np. drukowany w 3D, z turbiną); hałas w serwerowni nie przeszkadza;
@@ -76,7 +76,7 @@ Jedyna realna korzyść to dwa osobne układy po 6 GB, np. zamiana mowy na tekst
 | Karta | Pamięć | Przepustowość | Architektura i wsparcie | Cena (orientacyjnie, 12.2026) | Ocena |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | Tesla V100 16 GB PCIe | 16 GB HBM2 | 900 GB/s | Volta: bez CUDA 13, ostatni sterownik R580; 250 W | ok. 1,8–2,6 tys. zł (Allegro) | tania i szybka, ale 16 GB i koniec wsparcia — najwyżej tani pomost na teraz |
-| Tesla V100 32 GB PCIe | 32 GB HBM2 | 900 GB/s | jak wyżej | ok. 750–1050 USD | jedyna V100 z sensem: więcej pamięci niż 3090 przy podobnej szybkości generowania, ale oprogramowanie zamrożone na CUDA 12 — tylko wyraźnie taniej niż 3090 |
+| Tesla V100 32 GB PCIe | 32 GB HBM2 | 900 GB/s | jak wyżej | ok. 750–1050 USD | jedyna V100 z sensem: więcej pamięci niż 3090 przy podobnej szybkości generowania, ale oprogramowanie zamrożone na CUDA 12 — tylko wyraźnie taniej niż 3090 (rozdz. 0d) |
 | V100 SXM2 32 GB z przejściówką na PCIe | 32 GB HBM2 | 900 GB/s | jak wyżej | moduł ok. 450–750 USD + przejściówka z chłodzeniem ok. 150–350 USD | projekt hobbystyczny, nie do pracy 24/7 bez nadzoru |
 | Tesla P40 24 GB | 24 GB GDDR5 | 347 GB/s | Pascal: bez CUDA 13, bardzo wolne obliczenia FP16; 250 W | ok. 1,5–2 tys. zł | odpada: wolno wczytuje długie wejście, a takie są zadania Alfreda w tle |
 | Tesla P100 16 GB | 16 GB HBM2 | 732 GB/s | Pascal: bez CUDA 13 | — | odpada |
@@ -91,8 +91,41 @@ Ceny w USD pochodzą z ofert zagranicznych — do tego przesyłka i VAT.
 **Wniosek:**
 - docelowo nadal **używana RTX 3090 24 GB**: długie wsparcie (Ampere), najlepsza cena za GB, zwykłe chłodzenie i zasilanie;
 - więcej pamięci później: druga 3090 (razem 48 GB), a przy większym budżecie A100 40 GB albo Quadro RTX 8000 48 GB;
-- **V100 32 GB** tylko wtedy, gdy trafi się wyraźnie taniej niż 3090, a zamrożone oprogramowanie (CUDA 12, sterownik R580) jest do przyjęcia;
+- **V100 32 GB** tylko wtedy, gdy trafi się wyraźnie taniej niż 3090, a zamrożone oprogramowanie (CUDA 12, sterownik R580) jest do przyjęcia — szczegóły w rozdz. 0d;
 - **V100 16 GB** (ok. 2 tys. zł) ma sens jako tani pomost, jeśli GPU ma się pojawić od razu, a nie po spadku cen. Po zakupie docelowej karty można ją sprzedać albo przekazać maszynie HPS-u.
+
+## 0d. Tesla V100 32 GB a RTX 3090 (19.12)
+
+**W skrócie:** V100 32 GB daje najwięcej pamięci za złotówkę wśród kart z CUDA, a jej szybkość przy obciążeniu Alfreda wystarcza. Z RTX 3090 przegrywa wsparciem oprogramowania (koniec w 2028 r.) i montażem (chłodzenie i zasilanie do dorobienia). Ma sens, jeśli kupujesz w ciągu ok. roku i wyraźnie taniej niż 3090.
+
+| | Tesla V100 32 GB PCIe | RTX 3090 24 GB (używana) |
+| :--- | :--- | :--- |
+| Pamięć | 32 GB HBM2 z ECC | 24 GB GDDR6X |
+| Generowanie (llama.cpp, model 7–8B, Q4) | ok. 130–145 tokenów/s | ok. 160–177 tokenów/s |
+| Wczytywanie promptu (pp512, ten sam model) | ok. 2,8–3,1 tys. tokenów/s | ok. 5,5–6 tys. tokenów/s |
+| Wsparcie | CUDA najwyżej 12.x; sterownik R580 to ostatnia gałąź, wsparcie do ok. połowy 2028 r. | bieżące (Ampere jest w CUDA 13) |
+| Chłodzenie | pasywne — kanał z wentylatorem do dorobienia | własne wentylatory |
+| Zasilanie | 250 W, złącze 8-pin CPU (EPS) — przejściówka z 2× PCIe 8-pin | ok. 350 W, 2–3× PCIe 8-pin |
+| Wymiary | 2 sloty, 26,7 cm (z kanałem szac. ok. 35 cm) | 3 sloty, ok. 30 cm |
+| Konfiguracja | *Above 4G Decoding*, duże okno MMIO w maszynie wirtualnej, zamknięty moduł jądra sterownika (otwarte moduły NVIDIA obsługują karty dopiero od Turinga) | standardowa |
+| Praca 24/7 | karta serwerowa, pamięć z ECC | konsumencka, gorąca pamięć na tylnej stronie |
+| Cena (12.2026, orientacyjnie) | ok. 750–1050 USD + przesyłka i VAT (szac. 3,5–5 tys. zł) | ok. 4,8–6,3 tys. zł |
+
+Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do potwierdzenia na modelach Alfreda.
+
+**Co daje 8 GB więcej:** na jednej karcie mieszczą się naraz Qwen3.5-35B-A3B w Q4, rozpoznawanie mowy, osadzenia i duży kontekst. Można też trzymać Qwen3.5-35B-A3B w Q5 (bez rozpoznawania mowy na GPU) albo dwa modele naraz (np. Qwen3.5-35B-A3B Q4 i Bielik 11B Q4). Na 3090 trzeba wybierać: Q4 z rozpoznawaniem mowy na CPU albo IQ4_XS z rozpoznawaniem mowy na GPU.
+
+**Czy wolniejsze wczytywanie promptu przeszkadza:** raczej nie. Zadania Alfreda w tle to szac. ok. 1 mln tokenów wejścia dziennie; V100 przerobi je w kilkanaście–kilkadziesiąt minut, więc karta i tak przez większość doby czeka. Różnicę widać w trybie awaryjnym bez Gemini: odpowiedź z kontekstem kilku tysięcy tokenów to szac. 4–5 s na V100 i 2–3 s na 3090 (mniej, gdy stała część promptu jest w pamięci podręcznej).
+
+**Ryzyka V100:**
+- koniec wsparcia: po połowie 2028 r. sterownik nie dostanie już poprawek. Karta będzie działać dalej, ale oprogramowanie w maszynie Alfreda trzeba zamrozić (np. Ubuntu 24.04 LTS, sterownik R580, CUDA 12). Nowe wersje bibliotek stopniowo porzucają Voltę — rozpoznawanie mowy na CUDA może wymagać własnej kompilacji ONNX Runtime (do sprawdzenia);
+- chłodzenie własnej roboty: awaria wentylatora oznacza dławienie karty. Potrzebny wentylator klasy serwerowej, a temperatura karty w samokontroli (F17) z alertem;
+- wiek: karty z lat 2018–2019 po pracy w centrach danych, bez gwarancji.
+
+**Wniosek:**
+- **V100 32 GB** — jeśli kupujesz w ciągu ok. roku i razem z kanałem chłodzącym i przejściówką wychodzi co najmniej ok. 1,5 tys. zł taniej niż 3090. Dostajesz wtedy więcej pamięci za mniej, a szybkość wystarcza;
+- **RTX 3090** — jeśli kupujesz później (bliżej końca wsparcia Volty), różnica w cenie jest mała albo nie chcesz dorabiać chłodzenia. Pozostaje propozycją w DESIGN.md (pkt 3.3.A);
+- rzadziej spotykana **V100S 32 GB** ma szybszą pamięć (1134 GB/s); w podobnej cenie jest lepsza od zwykłej V100.
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
