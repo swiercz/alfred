@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.38):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, Intel Arc B580 12 GB — rozdz. 0g, **najlepszy stosunek szybkości do ceny i aktualna rekomendacja — rozdz. 0h**, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.38):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, Intel Arc B580 12 GB — rozdz. 0g (tam też Arc Pro B65 32 GB), **najlepszy stosunek szybkości do ceny i aktualna rekomendacja — rozdz. 0h**, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -195,6 +195,8 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 
 **Wniosek:** jako tania pierwsza karta lepsza jest RTX 3060 12 GB (rozdz. 0h).
 
+**Arc Pro B65 32 GB (ASRock, ok. 6700 zł; 19.12):** większy układ Battlemage (BMG-G31), 32 GB GDDR6, 608 GB/s, ok. 200 W, PCIe 5.0 x16, nowa z gwarancją. Ma ten sam problem z Resizable BAR w Newtonie, a w llama.cpp (SYCL) z modelem Qwen ok. 35B-A3B osiąga według testów społeczności tylko ok. 45–55 tokenów/s generowania i ok. 500–650 tokenów/s wczytywania promptu. Typowe zadanie zajmuje ok. 9 s — dłużej niż na dwóch RTX 3060, które kosztują ok. 40% jej ceny. Nawet przy optymistycznym założeniu (szybszy Vulkan) wypada najsłabiej z kart mieszczących cały model (rozdz. 0h). Odpada.
+
 ## 0h. Najlepszy stosunek szybkości do ceny (19.12)
 
 > **Kryterium Przemka:** szybkość tokenów dla Alfreda na złotówkę. Pobór prądu i sprawność energetyczna nie mają znaczenia — prądu w serwerowni Przemek nie opłaca, a zasilacz to be quiet! Straight Power 11 1200 W.
@@ -216,15 +218,16 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 | Radeon AI PRO R9700 32 GB (nowa) | ok. 10 500 | tak | ok. 2700–3000 | ok. 130–145 | ok. 2,5 s | ok. 135 |
 | Tesla P40 24 GB z akcesoriami | ok. 1900 | tak | ok. 250–350 | ok. 45–55 | ok. 14 s | ok. 135 |
 | Tesla V100 32 GB z akcesoriami | ok. 5700 | tak | ok. 1050 | ok. 100 | ok. 4,9 s | ok. 130 |
+| Intel Arc Pro B65 32 GB (nowa) | ok. 6700 | tak | ok. 500–650 (SYCL) | ok. 45–55 | ok. 9 s | ok. 60 |
 
-Wyniki dla RTX 3090, R9700 i P40 pochodzą z testów społeczności z modelami Qwen3/Qwen3.5 ok. 30–35B-A3B; pozostałe to szacunek na podstawie przepustowości pamięci, mocy obliczeniowej i podziału modelu między kartę a CPU. Niepewność to ok. ±30–50%, więc ranking jest pewny tylko tam, gdzie różnice są duże. Do potwierdzenia pomiarem (`llama-bench`) na docelowym modelu. Ceny: RTX 3060 — oferty używanych (ok. 1200–1350 zł), RTX 3090 i Tesle — sprawdzone przez Przemka, RTX 2080 Ti 22 GB — ok. 500 USD z przesyłką i VAT.
+Wyniki dla RTX 3090, R9700, P40 i Arc Pro B65 pochodzą z testów społeczności z modelami Qwen3/Qwen3.5 ok. 30–35B-A3B; pozostałe to szacunek na podstawie przepustowości pamięci, mocy obliczeniowej i podziału modelu między kartę a CPU. Niepewność to ok. ±30–50%, więc ranking jest pewny tylko tam, gdzie różnice są duże. Do potwierdzenia pomiarem (`llama-bench`) na docelowym modelu. Ceny: RTX 3060 — oferty używanych (ok. 1200–1350 zł), RTX 3090 i Tesle — sprawdzone przez Przemka, RTX 2080 Ti 22 GB — ok. 500 USD z przesyłką i VAT.
 
 **Wnioski:**
 - **Najlepszy stosunek bez ryzyka: RTX 3060 12 GB** — zadania ok. 6 razy szybciej niż na samym CPU za ok. 1300 zł. Zwykła karta, Ampere z długim wsparciem CUDA. Część modelu liczy jednak CPU (gniazdo 2); mniejszy model (np. Bielik 11B w Q6, ok. 9 GB) mieści się w całości.
 - **Dwie RTX 3060** (razem 24 GB, ok. 2600 zł) mieszczą cały główny model: zadanie ok. 5 s, ok. 9 razy szybciej niż dziś, przy wciąż bardzo dobrym stosunku. Można kupować po jednej.
 - **RTX 3090** jest najszybsza w rozsądnej cenie (ok. 3 s na zadanie), ale za złotówkę daje mniej. Przy małym obciążeniu Alfreda różnicę względem dwóch 3060 widać głównie w trybie awaryjnym (ok. 3 s zamiast 5 s).
 - **RTX 2080 Ti 22 GB** (fabrycznie 11 GB, pamięć dolutowana w Chinach) ma stosunek podobny do 3060 i mieści cały model, ale to przeróbka bez gwarancji — ryzyko awarii pamięci.
-- **Odpadają przy tym kryterium:** V100 32 GB, RTX 5060 Ti, R9700 i P40 (wolne wczytywanie promptu). V100 16 GB jako pomost przegrywa z RTX 3060: jest droższa, wymaga dorobienia chłodzenia i traci wsparcie w 2028 r., a zysk (ok. 6 s zamiast 8 s na zadanie) nie równoważy ceny.
+- **Odpadają przy tym kryterium:** V100 32 GB, RTX 5060 Ti, R9700, P40 (wolne wczytywanie promptu) i Arc Pro B65 (wolna w llama.cpp, brak Resizable BAR w Newtonie). V100 16 GB jako pomost przegrywa z RTX 3060: jest droższa, wymaga dorobienia chłodzenia i traci wsparcie w 2028 r., a zysk (ok. 6 s zamiast 8 s na zadanie) nie równoważy ceny.
 
 **Proponowana ścieżka:** jedna używana RTX 3060 12 GB (gniazdo x16 przy CPU2), druga taka sama później (drugie gniazdo x16) — razem ok. 2600 zł za cały główny model na GPU. RX 5500 XT można wtedy wyjąć. Jeśli kiedyś zabraknie szybkości, obie 3060 można sprzedać i przejść na RTX 3090.
 
