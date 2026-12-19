@@ -229,7 +229,7 @@ Wyniki dla RTX 3090, R9700, P40 i Arc Pro B65 pochodzą z testów społeczności
 - **RTX 2080 Ti 22 GB** (fabrycznie 11 GB, pamięć dolutowana w Chinach) ma stosunek podobny do 3060 i mieści cały model, ale to przeróbka bez gwarancji — ryzyko awarii pamięci.
 - **Odpadają przy tym kryterium:** V100 32 GB, RTX 5060 Ti, R9700, P40 (wolne wczytywanie promptu) i Arc Pro B65 (wolna w llama.cpp, brak Resizable BAR w Newtonie). V100 16 GB jako pomost przegrywa z RTX 3060: jest droższa, wymaga dorobienia chłodzenia i traci wsparcie w 2028 r., a zysk (ok. 6 s zamiast 8 s na zadanie) nie równoważy ceny.
 
-**Proponowana ścieżka:** jedna używana RTX 3060 12 GB (gniazdo x16 przy CPU2), druga taka sama później (drugie gniazdo x16) — razem ok. 2600 zł za cały główny model na GPU. RX 5500 XT można wtedy wyjąć. Jeśli kiedyś zabraknie szybkości, obie 3060 można sprzedać i przejść na RTX 3090.
+**Proponowana ścieżka:** jedna używana RTX 3060 12 GB (gniazdo x16 przy CPU2), druga taka sama później (drugie gniazdo x16 — wcześniej dysk NVMe z przejściówki trzeba przenieść do gniazda x8, rozdz. 4) — razem ok. 2600 zł za cały główny model na GPU. RX 5500 XT można wtedy wyjąć. Jeśli kiedyś zabraknie szybkości, obie 3060 można sprzedać i przejść na RTX 3090.
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
@@ -272,6 +272,7 @@ Model w tle (MoE ok. 30B) zostaje na drugim gnieździe CPU, jak w DESIGN.md, pkt
 
 - ~~miejsce w obudowie~~ — obudowa 4U jest duża, a karta może leżeć poziomo nad płytą główną na przedłużce PCIe (riser). Przedłużka powinna być ekranowana i przeznaczona co najmniej do PCIe 3.0 x16. RTX 3090 jest ciężka (ok. 2 kg), więc potrzebny jest wspornik, a wentylatory i tylna płyta karty muszą mieć dopływ chłodnego powietrza;
 - ~~model płyty głównej~~ — **Supermicro X10DRi-T4+**: 2× PCIe 3.0 x16, 3× x8 i 1× PCIe 2.0 x4. Karta do gniazda x16 przy CPU2 (nadruk „CPUx SLOTy” na płycie), drugie x16 zostaje na ewentualną drugą kartę;
+- dysk NVMe w przejściówce zajmuje dziś jedno gniazdo x16. Przed drugą kartą przenieść go do gniazda PCIe 3.0 x8: dyskowi NVMe wystarczą 4 linie, więc nie straci szybkości, a prosta przejściówka M.2 → PCIe x4 (najlepiej z radiatorem) pasuje do gniazda x8. Nie do gniazda PCIe 2.0 x4 — tam dysk dostałby ok. połowę przepustowości. Jeśli w przejściówce są dwa dyski, gniazdo x8 obsłuży je po podziale linii na 2× x4 (ustawienie w BIOS-ie — do sprawdzenia). Gniazdo dla dysku nie może być zasłonięte chłodzeniem karty, a jeśli to dysk systemowy, po przeniesieniu trzeba sprawdzić kolejność rozruchu;
 - ~~zasilanie~~ — karty mogą pobierać łącznie do ok. 700 W (zasilacz be quiet! Straight Power 11 1200 W), czyli wystarczy nawet na dwie RTX 3090 z ograniczeniem mocy. Przewody: RTX 3090 — 2–3× 8-pin (osobne przewody, bez rozgałęźników), RTX 5060 Ti — 1× 8-pin;
 - RTX 3060 12 GB: 2 sloty, zwykle 1× 8-pin, złącze PCIe 4.0 x16 — w PCIe 3.0 ma pełne 16 linii, co pomaga, gdy część modelu liczy CPU. Przy dwóch kartach zajęte są oba gniazda x16; przed zakupem drugiej sprawdzić odstęp między gniazdami (w razie potrzeby druga karta na riserze);
 - tylko RTX 5060 Ti: karty RTX 50 bywają niezgodne ze starszymi płytami z PCIe 3.0 (czarny ekran przy starcie). X10DRi-T4+ ma własną grafikę (BMC), więc ryzyko jest małe, ale przed montażem warto zaktualizować firmware karty narzędziem NVIDIA (*GPU UEFI Firmware Update Tool*);
