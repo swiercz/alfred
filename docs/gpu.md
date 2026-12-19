@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.35):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.36):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -123,7 +123,7 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 - wiek: karty z lat 2018–2019 po pracy w centrach danych, bez gwarancji.
 
 **Wniosek:**
-- **V100 32 GB** — jeśli kupujesz w ciągu ok. roku i razem z kanałem chłodzącym i przejściówką wychodzi co najmniej ok. 1,5 tys. zł taniej niż 3090. Dostajesz wtedy więcej pamięci za mniej, a szybkość wystarcza;
+- **V100 32 GB** — jeśli kupujesz w ciągu ok. roku i razem z kanałem chłodzącym i przejściówką wychodzi co najmniej ok. 1,5 tys. zł taniej niż 3090. Dostajesz wtedy więcej pamięci za mniej, a szybkość wystarcza. Przy cenach z 19.12 ten warunek nie jest spełniony (rozdz. 0f);
 - **RTX 3090** — jeśli kupujesz później (bliżej końca wsparcia Volty), różnica w cenie jest mała albo nie chcesz dorabiać chłodzenia. Pozostaje propozycją w DESIGN.md (pkt 3.3.A);
 - rzadziej spotykana **V100S 32 GB** ma szybszą pamięć (1134 GB/s); w podobnej cenie jest lepsza od zwykłej V100.
 
@@ -152,6 +152,23 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 - propozycja się nie zmienia: **używana RTX 3090** daje najwięcej za złotówkę;
 - **R9700** — jeśli zależy Ci na nowej karcie z gwarancją, 32 GB i turbiną, a cena spadnie do ok. 7 tys. zł (sugerowana cena 1299 USD to ok. 6 tys. zł z VAT). Wtedy byłaby najlepszym wyborem mimo braku CUDA;
 - przy obecnej cenie (ok. 10–11 tys. zł) lepiej wypadają dwie używane RTX 3090 (razem 48 GB), a jeśli karta ma być nowa i z CUDA — dwie RTX 5060 Ti 16 GB (razem 32 GB, ok. 7,6–9,8 tys. zł; wolniejsze, ale z CUDA).
+
+## 0f. Ceny sprawdzone przez Przemka (19.12) i wniosek
+
+| Karta | Cena | Akcesoria | Razem (szac.) |
+| :--- | :--- | :--- | :--- |
+| RTX 3090 24 GB (używana) | ok. 6000 zł | — | ok. 6000 zł |
+| Tesla V100 32 GB | ok. 5500 zł | kanał z wentylatorem i przejściówka EPS, ok. 150–300 zł | ok. 5650–5800 zł |
+| Tesla V100 16 GB | ok. 1800 zł | jak wyżej | ok. 1950–2100 zł |
+
+- **V100 32 GB odpada:** z akcesoriami jest tańsza od 3090 tylko o ok. 200–350 zł, a warunek z rozdz. 0d to co najmniej ok. 1,5 tys. zł. Za taką różnicę nie warto brać końca wsparcia w 2028 r., chłodzenia do dorobienia i dwa razy wolniejszego wczytywania promptu.
+- **Karta docelowa: RTX 3090**, kiedy zdecydujesz się na zakup.
+- **V100 16 GB jako tani pomost (opcjonalnie):** za ok. 2 tys. zł GPU może pracować od razu, zamiast czekać na spadek cen:
+  - Bielik 11B (Q6) w całości na GPU razem z osadzeniami — szybki tryb awaryjny bez Gemini;
+  - albo Qwen3.5-35B-A3B częściowo na GPU (część ekspertów na CPU) — zadania w tle szybciej niż na samym CPU;
+  - osadzenia i reranker, a jeśli ONNX Runtime zadziała z Voltą — także rozpoznawanie mowy;
+  - RX 5500 XT można wtedy wyjąć. Po zakupie 3090 (gniazdo x16 przy CPU2) karta V100 może przejść do gniazda x16 przy CPU1 i obsługiwać HPS (jego maszyna działa na gnieździe 1; modele obrazu na CUDA) albo zostać sprzedana.
+- **Dwie V100 16 GB** (razem 32 GB, ok. 4 tys. zł z akcesoriami) są możliwe, ale ich nie polecam: dwa kanały chłodzące, oba gniazda x16 zajęte (nie zostaje miejsca na 3090), podwójny pobór w spoczynku i ten sam koniec wsparcia.
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
