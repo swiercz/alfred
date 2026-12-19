@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.37):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, Intel Arc B580 12 GB — rozdz. 0g, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.38):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, Intel Arc B580 12 GB — rozdz. 0g, **najlepszy stosunek szybkości do ceny i aktualna rekomendacja — rozdz. 0h**, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -55,7 +55,9 @@ Jedyna realna korzyść to dwa osobne układy po 6 GB, np. zamiana mowy na tekst
 | RTX A1000 8 GB | 8 GB GDDR6 | ok. 192 GB/s | 50 W, bez dodatkowego zasilania | ok. 2,4–2,95 tys. zł | za mało pamięci na główny model; najwyżej akcelerator obrazu dla HPS-u |
 | RTX 4000 Ada 20 GB | 20 GB GDDR6 z ECC | 360 GB/s | 130 W, jeden slot, wentylator wydmuchujący powietrze na zewnątrz, 1× 16-pin | ok. 5,2–8,8 tys. zł | przestaje mieć sens: jej zalety (mały pobór, jeden slot) nie są już potrzebne, a 20 GB kosztuje więcej niż 24 GB w 3090 (nie mylić z RTX 4000 SFF Ada: 70 W, 280 GB/s) |
 
-**Rekomendacja** (przy warunkach z 19.12):
+> **Zastąpione rozdz. 0h** (kryterium Przemka: szybkość dla Alfreda na złotówkę, prąd bez znaczenia).
+
+**Rekomendacja** (przy warunkach z 19.12, przed rozdz. 0h):
 1. **RTX 3090 24 GB (używana)** — główny model lokalny (Qwen3.5-35B-A3B albo Gemma 4 26B-A4B) w całości na GPU. Za ok. 1–1,5 tys. zł więcej niż 5060 Ti daje o połowę więcej pamięci i dwa razy szybszą pamięć. Warunki: test obciążeniowy przy zakupie; połowa kości pamięci jest na tylnej stronie karty i przy modelach językowych mocno się grzeje — ograniczenie mocy do ok. 280–300 W (generowanie prawie nie zwalnia, bo ogranicza je pamięć), przepływ powietrza także nad tylną płytą, kontrola termopadów. Później można dodać drugą 3090 (razem 48 GB): płyta ma drugie gniazdo x16, a 700 W wystarczy na dwie karty z ograniczeniem mocy.
 2. **RTX 5060 Ti 16 GB** — jeśli wolisz kartę nową, z gwarancją i tańszą: Bielik 11B w całości na GPU, główny model MoE częściowo (eksperci na CPU). Później druga taka karta da razem 32 GB.
 
@@ -162,8 +164,8 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 | Tesla V100 16 GB | ok. 1800 zł | jak wyżej | ok. 1950–2100 zł |
 
 - **V100 32 GB odpada:** z akcesoriami jest tańsza od 3090 tylko o ok. 200–350 zł, a warunek z rozdz. 0d to co najmniej ok. 1,5 tys. zł. Za taką różnicę nie warto brać końca wsparcia w 2028 r., chłodzenia do dorobienia i dwa razy wolniejszego wczytywania promptu.
-- **Karta docelowa: RTX 3090**, kiedy zdecydujesz się na zakup.
-- **V100 16 GB jako tani pomost (opcjonalnie):** za ok. 2 tys. zł GPU może pracować od razu, zamiast czekać na spadek cen:
+- **Karta docelowa: RTX 3090**, kiedy zdecydujesz się na zakup (zaktualizowane w rozdz. 0h).
+- **V100 16 GB jako tani pomost (opcjonalnie; zastąpione rozdz. 0h — lepszą pierwszą kartą jest RTX 3060 12 GB):** za ok. 2 tys. zł GPU może pracować od razu, zamiast czekać na spadek cen:
   - Bielik 11B (Q6) w całości na GPU razem z osadzeniami — szybki tryb awaryjny bez Gemini;
   - albo Qwen3.5-35B-A3B częściowo na GPU (część ekspertów na CPU) — zadania w tle szybciej niż na samym CPU;
   - osadzenia i reranker, a jeśli ONNX Runtime zadziała z Voltą — także rozpoznawanie mowy;
@@ -191,7 +193,40 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 
 **Plusy:** nowa, z gwarancją, zwykłe chłodzenie, długie wsparcie, dobry silnik wideo i OpenVINO. W nowoczesnym komputerze z Resizable BAR byłaby dobrym akceleratorem obrazu (np. dla HPS-u), ale nie w Newtonie.
 
-**Wniosek:** jako tani pomost lepsza jest V100 16 GB (rozdz. 0f), a docelowo RTX 3090.
+**Wniosek:** jako tania pierwsza karta lepsza jest RTX 3060 12 GB (rozdz. 0h).
+
+## 0h. Najlepszy stosunek szybkości do ceny (19.12)
+
+> **Kryterium Przemka:** szybkość tokenów dla Alfreda na złotówkę. Pobór prądu i sprawność energetyczna nie mają znaczenia — prądu w serwerowni Przemek nie opłaca, a zasilacz to be quiet! Straight Power 11 1200 W.
+
+**Zasada:** główny model Alfreda (Qwen3.5-35B-A3B w Q4, ok. 20 GB) albo mieści się w pamięci kart, albo część ekspertów liczy CPU. W tym drugim przypadku o szybkości generowania decyduje głównie CPU, więc szybsza karta niewiele pomaga — liczy się tania pamięć. Gdy model mieści się w całości, decydują przepustowość pamięci karty (generowanie) i jej moc obliczeniowa (wczytywanie promptu).
+
+**Miara:** czas typowego zadania — 3000 tokenów wejścia i 200 tokenów odpowiedzi (przyrost L2, streszczenie wiadomości albo odpowiedź w trybie awaryjnym) — oraz liczba takich zadań na godzinę w przeliczeniu na 1000 zł ceny.
+
+| Wariant | Cena (zł, szac.) | Cały model na GPU | Wczytywanie promptu (tokenów/s) | Generowanie (tokenów/s) | Czas zadania | Zadań/h na 1000 zł |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| dziś: tylko CPU (gniazdo 2) | 0 | — | ok. 80 | ok. 15 | ok. 50 s | — |
+| RTX 3060 12 GB (używana) | ok. 1300 | nie (ok. połowa ekspertów na CPU) | ok. 900 | ok. 40–45 | ok. 8 s | **ok. 345** |
+| RTX 2080 Ti 22 GB (przeróbka pamięci) | ok. 2400 | tak (IQ4_XS) | ok. 1500 | ok. 85 | ok. 4,4 s | **ok. 345** |
+| Tesla V100 16 GB z akcesoriami | ok. 2000 | nie (ok. 30% ekspertów na CPU) | ok. 1000 | ok. 60 | ok. 6,3 s | ok. 285 |
+| 2× RTX 3060 12 GB (razem 24 GB) | ok. 2600 | tak (IQ4_XS z zapasem) | ok. 1200 | ok. 70 | ok. 5,4 s | **ok. 260** |
+| RTX 3090 24 GB (używana) | ok. 6000 | tak | ok. 2000–2400 | ok. 110–130 | ok. 3 s | ok. 200 |
+| 2× Tesla V100 16 GB z akcesoriami | ok. 4000 | tak | ok. 1000 | ok. 90 | ok. 5,2 s | ok. 170 |
+| RTX 5060 Ti 16 GB (nowa) | ok. 4300 | nie | ok. 1100 | ok. 60 | ok. 6 s | ok. 140 |
+| Radeon AI PRO R9700 32 GB (nowa) | ok. 10 500 | tak | ok. 2700–3000 | ok. 130–145 | ok. 2,5 s | ok. 135 |
+| Tesla P40 24 GB z akcesoriami | ok. 1900 | tak | ok. 250–350 | ok. 45–55 | ok. 14 s | ok. 135 |
+| Tesla V100 32 GB z akcesoriami | ok. 5700 | tak | ok. 1050 | ok. 100 | ok. 4,9 s | ok. 130 |
+
+Wyniki dla RTX 3090, R9700 i P40 pochodzą z testów społeczności z modelami Qwen3/Qwen3.5 ok. 30–35B-A3B; pozostałe to szacunek na podstawie przepustowości pamięci, mocy obliczeniowej i podziału modelu między kartę a CPU. Niepewność to ok. ±30–50%, więc ranking jest pewny tylko tam, gdzie różnice są duże. Do potwierdzenia pomiarem (`llama-bench`) na docelowym modelu. Ceny: RTX 3060 — oferty używanych (ok. 1200–1350 zł), RTX 3090 i Tesle — sprawdzone przez Przemka, RTX 2080 Ti 22 GB — ok. 500 USD z przesyłką i VAT.
+
+**Wnioski:**
+- **Najlepszy stosunek bez ryzyka: RTX 3060 12 GB** — zadania ok. 6 razy szybciej niż na samym CPU za ok. 1300 zł. Zwykła karta, Ampere z długim wsparciem CUDA. Część modelu liczy jednak CPU (gniazdo 2); mniejszy model (np. Bielik 11B w Q6, ok. 9 GB) mieści się w całości.
+- **Dwie RTX 3060** (razem 24 GB, ok. 2600 zł) mieszczą cały główny model: zadanie ok. 5 s, ok. 9 razy szybciej niż dziś, przy wciąż bardzo dobrym stosunku. Można kupować po jednej.
+- **RTX 3090** jest najszybsza w rozsądnej cenie (ok. 3 s na zadanie), ale za złotówkę daje mniej. Przy małym obciążeniu Alfreda różnicę względem dwóch 3060 widać głównie w trybie awaryjnym (ok. 3 s zamiast 5 s).
+- **RTX 2080 Ti 22 GB** (fabrycznie 11 GB, pamięć dolutowana w Chinach) ma stosunek podobny do 3060 i mieści cały model, ale to przeróbka bez gwarancji — ryzyko awarii pamięci.
+- **Odpadają przy tym kryterium:** V100 32 GB, RTX 5060 Ti, R9700 i P40 (wolne wczytywanie promptu). V100 16 GB jako pomost przegrywa z RTX 3060: jest droższa, wymaga dorobienia chłodzenia i traci wsparcie w 2028 r., a zysk (ok. 6 s zamiast 8 s na zadanie) nie równoważy ceny.
+
+**Proponowana ścieżka:** jedna używana RTX 3060 12 GB (gniazdo x16 przy CPU2), druga taka sama później (drugie gniazdo x16) — razem ok. 2600 zł za cały główny model na GPU. RX 5500 XT można wtedy wyjąć. Jeśli kiedyś zabraknie szybkości, obie 3060 można sprzedać i przejść na RTX 3090.
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
@@ -234,7 +269,8 @@ Model w tle (MoE ok. 30B) zostaje na drugim gnieździe CPU, jak w DESIGN.md, pkt
 
 - ~~miejsce w obudowie~~ — obudowa 4U jest duża, a karta może leżeć poziomo nad płytą główną na przedłużce PCIe (riser). Przedłużka powinna być ekranowana i przeznaczona co najmniej do PCIe 3.0 x16. RTX 3090 jest ciężka (ok. 2 kg), więc potrzebny jest wspornik, a wentylatory i tylna płyta karty muszą mieć dopływ chłodnego powietrza;
 - ~~model płyty głównej~~ — **Supermicro X10DRi-T4+**: 2× PCIe 3.0 x16, 3× x8 i 1× PCIe 2.0 x4. Karta do gniazda x16 przy CPU2 (nadruk „CPUx SLOTy” na płycie), drugie x16 zostaje na ewentualną drugą kartę;
-- ~~zasilanie~~ — karty mogą pobierać łącznie do ok. 700 W (zasilacz be quiet! 1200 W), czyli wystarczy nawet na dwie RTX 3090 z ograniczeniem mocy. Przewody: RTX 3090 — 2–3× 8-pin (osobne przewody, bez rozgałęźników), RTX 5060 Ti — 1× 8-pin;
+- ~~zasilanie~~ — karty mogą pobierać łącznie do ok. 700 W (zasilacz be quiet! Straight Power 11 1200 W), czyli wystarczy nawet na dwie RTX 3090 z ograniczeniem mocy. Przewody: RTX 3090 — 2–3× 8-pin (osobne przewody, bez rozgałęźników), RTX 5060 Ti — 1× 8-pin;
+- RTX 3060 12 GB: 2 sloty, zwykle 1× 8-pin, złącze PCIe 4.0 x16 — w PCIe 3.0 ma pełne 16 linii, co pomaga, gdy część modelu liczy CPU. Przy dwóch kartach zajęte są oba gniazda x16; przed zakupem drugiej sprawdzić odstęp między gniazdami (w razie potrzeby druga karta na riserze);
 - tylko RTX 5060 Ti: karty RTX 50 bywają niezgodne ze starszymi płytami z PCIe 3.0 (czarny ekran przy starcie). X10DRi-T4+ ma własną grafikę (BMC), więc ryzyko jest małe, ale przed montażem warto zaktualizować firmware karty narzędziem NVIDIA (*GPU UEFI Firmware Update Tool*);
 - przekazanie karty do maszyny wirtualnej w Proxmoksie (IOMMU / VT-d). Karty NVIDIA działają w maszynach wirtualnych bez obejść od sterowników 465;
 - co z RX 5500 XT: przekazać maszynie HPS-u (dekodowanie obrazu, modele obrazu przez Vulkan — do sprawdzenia) albo wyjąć;
@@ -242,7 +278,7 @@ Model w tle (MoE ok. 30B) zostaje na drugim gnieździe CPU, jak w DESIGN.md, pkt
 
 ## 5. Wpływ na DESIGN.md
 
-- pkt 2.1 (v2.32): płyta X10DRi-T4+, zasilacz 1200 W (karty do ok. 700 W), duża obudowa i montaż karty poziomo na riserze;
-- pkt 3.3.A (v2.31–2.32): propozycja na później — używana RTX 3090 24 GB, alternatywa: nowa RTX 5060 Ti 16 GB; karta dla maszyny Alfreda (model językowy, rozpoznawanie mowy, osadzenia), RX 5500 XT ewentualnie dla HPS-u;
-- sekcja 6 pkt 3 (v2.32): kandydaci, możliwa druga karta;
+- pkt 2.1 (v2.32, v2.38): płyta X10DRi-T4+, zasilacz be quiet! Straight Power 11 1200 W (karty do ok. 700 W, prąd bez znaczenia), duża obudowa i montaż karty poziomo na riserze;
+- pkt 3.3.A (v2.31–2.38): propozycja — używana RTX 3060 12 GB, później druga taka sama (razem 24 GB), alternatywa: używana RTX 3090 24 GB; karty dla maszyny Alfreda (model językowy, osadzenia, ewentualnie rozpoznawanie mowy), RX 5500 XT ewentualnie dla HPS-u;
+- sekcja 6 pkt 3 (v2.32–2.38): kryterium, kandydaci i odrzucone karty;
 - [DESIGN-hps.md](../DESIGN-hps.md) v0.4, rozdz. 8: nowa karta nie trafia do HPS-u.
