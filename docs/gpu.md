@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.34):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.35):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -126,6 +126,32 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 - **V100 32 GB** — jeśli kupujesz w ciągu ok. roku i razem z kanałem chłodzącym i przejściówką wychodzi co najmniej ok. 1,5 tys. zł taniej niż 3090. Dostajesz wtedy więcej pamięci za mniej, a szybkość wystarcza;
 - **RTX 3090** — jeśli kupujesz później (bliżej końca wsparcia Volty), różnica w cenie jest mała albo nie chcesz dorabiać chłodzenia. Pozostaje propozycją w DESIGN.md (pkt 3.3.A);
 - rzadziej spotykana **V100S 32 GB** ma szybszą pamięć (1134 GB/s); w podobnej cenie jest lepsza od zwykłej V100.
+
+## 0e. Radeon AI PRO R9700 32 GB (19.12)
+
+**W skrócie:** najlepsza nowa karta z 32 GB w jednej obudowie — z gwarancją, turbiną i długim wsparciem — ale dziś kosztuje mniej więcej dwa razy tyle co używana RTX 3090 i nie ma CUDA. Ma sens, gdy stanieje do ok. 7 tys. zł.
+
+| | Radeon AI PRO R9700 32 GB (nowa) | RTX 3090 24 GB (używana) | Tesla V100 32 GB (używana) |
+| :--- | :--- | :--- | :--- |
+| Architektura | RDNA 4 (Navi 48), 64 CU | Ampere | Volta |
+| Pamięć | 32 GB GDDR6, 640 GB/s | 24 GB GDDR6X, 936 GB/s | 32 GB HBM2 z ECC, 900 GB/s |
+| Qwen3.5-35B-A3B (Q4) w llama.cpp | ok. 130–145 tokenów/s generowania i ok. 2,7–3 tys. tokenów/s wczytywania promptu (testy społeczności, Vulkan i ROCm) | mieści się tylko bez rozpoznawania mowy na GPU | mieści się z zapasem; prompt wczytuje wyraźnie wolniej (rozdz. 0d) |
+| Oprogramowanie | ROCm 7 albo Vulkan, bez CUDA; architektura obecnej generacji | CUDA, bieżące wsparcie | CUDA najwyżej 12.x, sterownik do ok. połowy 2028 r. |
+| Chłodzenie i zasilanie | turbina wydmuchująca powietrze na zewnątrz, 2 sloty, 300 W, złącze 12V-2x6 (16-pin) | 3 sloty, ok. 350 W, 2–3× 8-pin | pasywne (kanał do dorobienia), 250 W, EPS |
+| Gwarancja | tak | nie | nie |
+| Cena (12.2026, orientacyjnie) | ok. 9,9–11,2 tys. zł | ok. 4,8–6,3 tys. zł | szac. 3,5–5 tys. zł |
+
+**Co działa z Alfredem na karcie AMD:**
+- model językowy, osadzenia, reranker i odczyt zdjęć paragonów — llama.cpp działa na Vulkanie (wystarczy sterownik Mesa, bez ROCm) albo na ROCm;
+- rozpoznawanie mowy zostaje na CPU, tak jak dziś w projekcie. Gotowe przyspieszenie GPU w sherpa-onnx jest dla CUDA; na AMD wymagałoby samodzielnej budowy ONNX Runtime (MIGraphX) — do sprawdzenia;
+- przekazanie karty do maszyny wirtualnej: karty RDNA 4 miewają w Proxmoksie kłopoty z resetem (kolejne uruchomienie maszyny wirtualnej potrafi się nie udać bez restartu serwera). Bezpieczniej uruchomić serwer modelu (`llama-server`) w kontenerze LXC na hoście — sterownik `amdgpu` jest w jądrze Proxmoksa — a Alfred łączy się z nim po sieci wewnętrznej. To zmienia założenie z pkt 3.3.A (karta w maszynie Alfreda) — do decyzji przy zakupie;
+- PCIe 3.0 wystarcza; Broadwell nie obsługuje Resizable BAR, ale karta działa bez tego;
+- złącze 12V-2x6: przewód z zasilacza (jeśli go ma) albo przejściówka z 2–3× 8-pin.
+
+**Wniosek:**
+- propozycja się nie zmienia: **używana RTX 3090** daje najwięcej za złotówkę;
+- **R9700** — jeśli zależy Ci na nowej karcie z gwarancją, 32 GB i turbiną, a cena spadnie do ok. 7 tys. zł (sugerowana cena 1299 USD to ok. 6 tys. zł z VAT). Wtedy byłaby najlepszym wyborem mimo braku CUDA;
+- przy obecnej cenie (ok. 10–11 tys. zł) lepiej wypadają dwie używane RTX 3090 (razem 48 GB), a jeśli karta ma być nowa i z CUDA — dwie RTX 5060 Ti 16 GB (razem 32 GB, ok. 7,6–9,8 tys. zł; wolniejsze, ale z CUDA).
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
