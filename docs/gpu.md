@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.36):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.37):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, Intel Arc B580 12 GB — rozdz. 0g, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -169,6 +169,29 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
   - osadzenia i reranker, a jeśli ONNX Runtime zadziała z Voltą — także rozpoznawanie mowy;
   - RX 5500 XT można wtedy wyjąć. Po zakupie 3090 (gniazdo x16 przy CPU2) karta V100 może przejść do gniazda x16 przy CPU1 i obsługiwać HPS (jego maszyna działa na gnieździe 1; modele obrazu na CUDA) albo zostać sprzedana.
 - **Dwie V100 16 GB** (razem 32 GB, ok. 4 tys. zł z akcesoriami) są możliwe, ale ich nie polecam: dwa kanały chłodzące, oba gniazda x16 zajęte (nie zostaje miejsca na 3090), podwójny pobór w spoczynku i ten sam koniec wsparcia.
+
+## 0g. Intel Arc B580 12 GB (nowa, ok. 1800 zł; 19.12)
+
+**W skrócie:** w Newtonie się nie sprawdzi. Karty Arc wymagają Resizable BAR, którego platforma Broadwell nie ma, a przy tej samej cenie co V100 16 GB B580 ma mniej pamięci i mniej więcej połowę jej szybkości.
+
+| | Intel Arc B580 12 GB (nowa) | Tesla V100 16 GB (używana) |
+| :--- | :--- | :--- |
+| Pamięć | 12 GB GDDR6, 456 GB/s | 16 GB HBM2, 900 GB/s |
+| llama.cpp, model 7–8B Q4 (testy społeczności) | ok. 65–75 tokenów/s generowania, ok. 1,3–2 tys. tokenów/s wczytywania promptu | ok. 130–145 i ok. 2,8–3,1 tys. tokenów/s (ten sam układ co V100 32 GB) |
+| Oprogramowanie | SYCL, Vulkan, OpenVINO — bez CUDA; architektura obecnej generacji | CUDA 12, sterownik do ok. połowy 2028 r. |
+| Wymagania platformy | Resizable BAR (Newton go nie ma); PCIe 4.0 x8, więc w PCIe 3.0 złącze ma połowę przepustowości | *Above 4G Decoding* (jest) |
+| Montaż | zwykła karta z wentylatorami, ok. 190 W, 1–2× 8-pin | kanał z wentylatorem i przejściówka EPS |
+| Gwarancja | tak | nie |
+| Cena | ok. 1800 zł | ok. 1800 zł + akcesoria ok. 150–300 zł |
+
+**Ryzyka B580 w Newtonie:**
+- bez Resizable BAR karty Arc działają wyraźnie gorzej także przy obliczeniach (wczytywanie modelu, prompt, pamięć kontekstu), a stos SYCL może się w ogóle nie uruchomić; Vulkan jest bardziej odporny;
+- przekazanie do maszyny wirtualnej wymaga nowego QEMU (co najmniej 9.2), a po awarii sterownika w maszynie wirtualnej karta potrafi wymagać pełnego wyłączenia zasilania serwera — kłopotliwe w serwerowni;
+- rozpoznawanie mowy na GPU: gotowe przyspieszenie w sherpa-onnx jest dla CUDA; droga przez OpenVINO wymagałaby własnej pracy.
+
+**Plusy:** nowa, z gwarancją, zwykłe chłodzenie, długie wsparcie, dobry silnik wideo i OpenVINO. W nowoczesnym komputerze z Resizable BAR byłaby dobrym akceleratorem obrazu (np. dla HPS-u), ale nie w Newtonie.
+
+**Wniosek:** jako tani pomost lepsza jest V100 16 GB (rozdz. 0f), a docelowo RTX 3090.
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
