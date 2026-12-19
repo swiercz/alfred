@@ -2,7 +2,7 @@
 
 > **Na podstawie:** odpowiedzi Q9 (wymiana wchodzi w grę, w serwerze jest standardowy zasilacz be quiet! 1200 W), budżetu obliczeniowego z [analizy sekcji 1](analiza-sekcji-1.md) i cen w Polsce z grudnia 2026. Ceny są orientacyjne, przed zakupem trzeba je sprawdzić.
 
-> **Aktualizacja (19.12, DESIGN.md v2.31–2.32):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
+> **Aktualizacja (19.12, DESIGN.md v2.31–2.33):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
 ## 0. Decyzja (15.12): zakup odłożony
 
@@ -62,6 +62,37 @@ Jedyna realna korzyść to dwa osobne układy po 6 GB, np. zamiana mowy na tekst
 **Odpadają:** RTX 5070 Ti (ta sama pamięć co 5060 Ti, dużo droższa), RTX 4000 Ada (mały pobór i jeden slot nie są już potrzebne, a 20 GB kosztuje więcej niż 24 GB w 3090), RTX 2000 Ada (wolna pamięć za podobną cenę), RTX A1000 (8 GB to za mało).
 
 **Na Newtonie (X10DRi-T4+):** dwa gniazda PCIe 3.0 x16 — kartę najlepiej włożyć do gniazda przy procesorze, na którym działa proces modelu, czyli przy CPU2 (wg dokumentacji jedno x16 jest przy CPU1, drugie przy CPU2 — widać to na nadruku „CPUx SLOTy” na płycie). Drugie x16 zostaje na ewentualną drugą kartę. PCIe 3.0 wystarcza: przy modelu mieszczącym się w pamięci karty różnica jest pomijalna (dłużej trwa tylko wczytanie modelu). Płyta ma własną grafikę (BMC), więc karta nie musi obsługiwać obrazu przy starcie serwera. Lista kontrolna przed zakupem — rozdz. 4.
+
+## 0c. Karty serwerowe: Tesla V100 i podobne (19.12)
+
+**W skrócie:** V100 kusi szybką pamięcią HBM2 i niską ceną, ale dla Alfreda to ślepa uliczka. CUDA 13 nie obsługuje już architektur Volta i Pascal, a gałąź sterowników R580 jest dla nich ostatnia. Kupując kartę za rok–dwa, kupiłbyś sprzęt u końca wsparcia. Rekomendacja z rozdz. 0b (używana RTX 3090 24 GB) zostaje.
+
+**Wspólne dla kart serwerowych (Tesla):**
+- chłodzenie pasywne — karta potrzebuje silnego przepływu powietrza z obudowy serwerowej. W Newtonie trzeba dołożyć kanał z wentylatorem (np. drukowany w 3D, z turbiną); hałas w serwerowni nie przeszkadza;
+- zasilanie przez złącze 8-pin CPU (EPS), nie PCIe — potrzebna jest właściwa przejściówka z dwóch wtyków 8-pin PCIe, bo złącza EPS zasilacza zajmują oba procesory;
+- duże okno pamięci karty (BAR) — w BIOS-ie trzeba włączyć *Above 4G Decoding* (X10DRi-T4+ to obsługuje), a w maszynie wirtualnej może być potrzebne większe okno MMIO (opcja OVMF) — do sprawdzenia;
+- używane, z centrów danych, bez gwarancji. Podział karty między maszyny wirtualne (vGPU) wymaga płatnej licencji NVIDIA — w domu się nie opłaca.
+
+| Karta | Pamięć | Przepustowość | Architektura i wsparcie | Cena (orientacyjnie, 12.2026) | Ocena |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Tesla V100 16 GB PCIe | 16 GB HBM2 | 900 GB/s | Volta: bez CUDA 13, ostatni sterownik R580; 250 W | ok. 1,8–2,6 tys. zł (Allegro) | tania i szybka, ale 16 GB i koniec wsparcia — najwyżej tani pomost na teraz |
+| Tesla V100 32 GB PCIe | 32 GB HBM2 | 900 GB/s | jak wyżej | ok. 750–1050 USD | jedyna V100 z sensem: więcej pamięci niż 3090 przy podobnej szybkości generowania, ale oprogramowanie zamrożone na CUDA 12 — tylko wyraźnie taniej niż 3090 |
+| V100 SXM2 32 GB z przejściówką na PCIe | 32 GB HBM2 | 900 GB/s | jak wyżej | moduł ok. 450–750 USD + przejściówka z chłodzeniem ok. 150–350 USD | projekt hobbystyczny, nie do pracy 24/7 bez nadzoru |
+| Tesla P40 24 GB | 24 GB GDDR5 | 347 GB/s | Pascal: bez CUDA 13, bardzo wolne obliczenia FP16; 250 W | ok. 1,5–2 tys. zł | odpada: wolno wczytuje długie wejście, a takie są zadania Alfreda w tle |
+| Tesla P100 16 GB | 16 GB HBM2 | 732 GB/s | Pascal: bez CUDA 13 | — | odpada |
+| Tesla T4 16 GB | 16 GB GDDR6 | 320 GB/s | Turing (wspierana); 70 W, niski profil | ok. 420–600 USD | oszczędna, ale wolna pamięć — najwyżej do rozpoznawania mowy i małych modeli |
+| A10 24 GB | 24 GB GDDR6 | 600 GB/s | Ampere (wspierana); 150 W, jeden slot | wyraźnie drożej niż używana 3090 | odpada: ta sama pamięć co 3090, wolniejsza i droższa |
+| A100 40 GB PCIe | 40 GB HBM2 | 1555 GB/s | Ampere (wspierana); 250 W | ok. 2–3,5 tys. USD (do sprawdzenia) | najlepsza z serwerowych (pamięć, szybkość, długie wsparcie), ale ok. dwa razy droższa od 3090 i wymaga kanału chłodzącego — przy większym budżecie |
+| Quadro RTX 8000 48 GB (stacja robocza) | 48 GB GDDR6 | 672 GB/s | Turing (wspierana); ok. 260–295 W, turbina | ok. 1,7–2,4 tys. USD | 48 GB w jednej karcie bez kanału chłodzącego (turbina wydmuchuje powietrze na zewnątrz); pamięć wolniejsza niż w 3090 |
+| AMD Instinct MI50 32 GB | 32 GB HBM2 | 1024 GB/s | gfx906: ROCm porzucony; 300 W | ok. 300–830 USD | odpada: tylko llama.cpp przez Vulkan, rozpoznawanie mowy i osadzenia bez CUDA |
+
+Ceny w USD pochodzą z ofert zagranicznych — do tego przesyłka i VAT.
+
+**Wniosek:**
+- docelowo nadal **używana RTX 3090 24 GB**: długie wsparcie (Ampere), najlepsza cena za GB, zwykłe chłodzenie i zasilanie;
+- więcej pamięci później: druga 3090 (razem 48 GB), a przy większym budżecie A100 40 GB albo Quadro RTX 8000 48 GB;
+- **V100 32 GB** tylko wtedy, gdy trafi się wyraźnie taniej niż 3090, a zamrożone oprogramowanie (CUDA 12, sterownik R580) jest do przyjęcia;
+- **V100 16 GB** (ok. 2 tys. zł) ma sens jako tani pomost, jeśli GPU ma się pojawić od razu, a nie po spadku cen. Po zakupie docelowej karty można ją sprzedać albo przekazać maszynie HPS-u.
 
 ## 1. W skrócie (15.12 — nieaktualne, zastąpione rozdz. 0b)
 
