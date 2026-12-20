@@ -114,11 +114,12 @@
 3. Modele (ok. 66 GB): Bocian S 1.0 w Q4_K_M i Qwen3.8-27B w Q4_K_M oraz Q8_0:
    ```bash
    pipx install huggingface_hub
-   ~/.local/bin/hf download localhost-pl/Bocian-35B-A3B-GGUF --include '*Q4_K_M*' --local-dir /srv/models/bocian
-   ~/.local/bin/hf download unsloth/Qwen3.8-27B-GGUF --include '*-Q4_K_M.gguf' '*-Q8_0.gguf' --local-dir /srv/models/qwen
+   for r in localhost-pl/Bocian-35B-A3B-GGUF unsloth/Qwen3.8-27B-GGUF; do echo "== $r"; python3 -c 'import sys,json,urllib.request; d=json.load(urllib.request.urlopen("https://huggingface.co/api/models/"+sys.argv[1]+"?blobs=true")); [print("%s  %.1f GB" % (s["rfilename"], s.get("size",0)/1e9)) for s in d.get("siblings",[]) if s["rfilename"].endswith(".gguf")]' $r; done
+   ~/.local/bin/hf download unsloth/Qwen3.8-27B-GGUF --include '*-Q4_K_M.gguf' --include '*-Q8_0.gguf' --local-dir /srv/models/qwen
+   ~/.local/bin/hf download localhost-pl/Bocian-35B-A3B-GGUF --include '<wzorzec z listy, np. *Q4_K_M*>' --local-dir /srv/models/bocian
    ls -lh /srv/models/*
    ```
-   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Bocian jest na Hugging Face w dwóch postaciach: GGUF (gotowe kwantyzacje dla `llama.cpp` — ta jest potrzebna) i bez GGUF (`localhost-pl/Bocian-35B-A3B`, pełna precyzja ok. 70 GB — dla GPU albo do własnej kwantyzacji, na razie niepotrzebna). Opcjonalnie do porównania także IQ4_XS: `--include '*Q4_K_M*' '*IQ4_XS*'`. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
+   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Bocian jest na Hugging Face w dwóch postaciach: GGUF (gotowe kwantyzacje dla `llama.cpp` — ta jest potrzebna) i bez GGUF (`localhost-pl/Bocian-35B-A3B`, pełna precyzja ok. 70 GB — dla GPU albo do własnej kwantyzacji, na razie niepotrzebna). Opcjonalnie do porównania także IQ4_XS (kolejne `--include`). Pierwsze polecenie wypisuje pliki GGUF obu repozytoriów z rozmiarami: wzorce w `--include` rozróżniają wielkość liter, a w repozytorium Bociana pliki nie mają w nazwie `Q4_K_M` (próba z 20.12). Każdy wzorzec wymaga osobnego `--include` — kolejne słowa bez niego `hf` traktuje jak nazwy plików. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
 4. `llama-bench` na węźle 1. `-mmp 0` wczytuje wagi do pamięci przydzielonej na węźle 1; przy domyślnym `mmap` wagi mogłyby zostać w pamięci podręcznej plików na węźle 0, gdzie trafiły przy pobieraniu:
    ```bash
    cd /srv/llama.cpp; B=$(ls /srv/models/bocian/*Q4_K_M*.gguf | head -1)
