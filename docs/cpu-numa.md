@@ -52,8 +52,8 @@
 - Przy dwóch maszynach Alfreda model nocny działa tylko na węźle 1 — przy zmierzonych 64,7 GB/s to szac. 1,5–3 tokena/s, co wystarcza na noc.
 
 **Budżet pamięci (szac.):**
-- **Węzeł 0:** TrueNAS 80 GB, OPNsense 16 GB, ingress 8 GB, HPS ok. 32 GB, usługi Alfreda ok. 48 GB i host — razem ok. 185 GB plus host z 258 GB.
-- **Węzeł 1:** modele ok. 64–96 GB i pozostałe maszyny. Te mają w konfiguracji 128 GB (4 × 32 GB po zmniejszeniu 20.12), a z balonem pamięci używają zwykle mniej. Razem do ok. 224 GB plus część hosta z 258 GB — mieści się, a gdyby zabrakło, nieprzypięta pamięć tych maszyn trafi na węzeł 0.
+- **Węzeł 0:** TrueNAS 80 GB, OPNsense 16 GB, ingress 8 GB, HPS ok. 32 GB, usługi Alfreda ok. 48 GB — razem 184 GB z ok. 252 GB węzła (`numactl` podaje 257 811 MB, czyli MiB); reszta dla hosta i części ARC.
+- **Węzeł 1:** pozostałe maszyny mają w konfiguracji 128 GB (4 × 32 GB po zmniejszeniu 20.12; z balonem pamięci zwykle używają mniej, ale z czasem mogą zająć całość) i modele. Maszyna modeli ma pamięć przypiętą (`policy=bind`), więc nie sięgnie do węzła 0: gdy węzeł 1 się zapełni, jądro zwalnia pamięć podręczną, a w ostateczności zabija proces (OOM). Dlatego na start 80 GB: 128 + 80 = 208 GB z ok. 252 GB i ok. 20 GB zapasu po odjęciu hosta i części ARC; przy 96 GB zapas spada do kilku GB ([newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 4). Nieprzypięte maszyny przy braku miejsca biorą nowe strony z węzła 0.
 
 **Ustawienia:**
 - **Proxmox** — maszyna na jednym węźle:
