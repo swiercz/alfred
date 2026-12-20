@@ -166,7 +166,8 @@
    - Drugie wątki rdzeni szkodzą — wątki `llama.cpp` tylko na rdzeniach fizycznych; zapasowe vCPU 38–47 nie przydadzą się modelom.
    - MTP spowalnia: przy ograniczeniu mocą obliczeń sprawdzenie kilku przewidzianych tokenów kosztuje tyle obliczeń, co ich zwykłe wygenerowanie, a dochodzi praca głowicy.
    - Osadzenia czytane z dysku na żądanie nie kosztują nic — zostają na żądanie, więc model ciągły zajmuje ok. 19–20 GB zamiast 30 GB.
-   - Więcej dałyby tylko dodatkowe rdzenie fizyczne (do sprawdzenia skalowanie 10–12–14 wątków) albo wersja szybsza do liczenia na CPU niż IQ3_S (np. Q4_0 — autorzy jej nie udostępniają).
+   - **Skalowanie (20.12, 23:10):** 10 wątków — prompt 35,5 i generowanie 8,7 tokena/s; 12 — 41,2 i 8,9; 14 — 45,1 i 9,5; powtórzony test 24 wątków — 44,1 i 9,4 (rozrzut między pomiarami ok. 5–10%, więc drugie wątki rdzeni raczej nic nie dają). Wczytywanie promptu rośnie z liczbą rdzeni (z 10 do 14 — 1,27 razy), generowanie prawie wcale (1,09 razy). Generowanie nie jest też ograniczone pamięcią: przy 9,5 tokena/s model czyta ok. 15 GB/s z 61,7 możliwych. Hamuje je narzut na każdy token: wiele małych operacji (eksperci o szerokości 512, warstwy rekurencyjne, synchronizacja wątków) i niskie taktowanie pojedynczego rdzenia Broadwella. Więcej rdzeni nie przyspieszy więc pojedynczej odpowiedzi; może za to pozwolić obsługiwać kilka zapytań naraz prawie bez straty szybkości każdego (do sprawdzenia: serwer z kilkoma gniazdami `-np` i zapytania równoległe).
+   - Inna wersja niż IQ3_S (np. Q4_0) mogłaby liczyć się szybciej, ale autorzy jej nie udostępniają.
 
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
