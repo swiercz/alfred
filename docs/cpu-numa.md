@@ -174,6 +174,19 @@
    - **Drugi proces na rdzeniach usług (20.12, 23:40):** pierwszy proces na 14 rdzeniach modeli (`-np 2`), drugi na 7 rdzeniach fizycznych części usług (vCPU 10–16, `-t 7`, wagi z pamięci węzła 1). 1 zapytanie — 9,0 tokena/s; 2 (po jednym na proces) — po 5,9, razem 11,8 (gorzej niż jeden proces: 13,5 — proces czytający pamięć drugiego węzła spowalnia też pierwszy); 4 — po 4,9, razem 19,7 (o 11% więcej niż jeden proces). Zysk jest mały, a rdzenie należą do HPS-u i usług, więc w dzień — jeden proces. Granicą dla Bociana na tym procesorze jest ok. 18–20 tokenów/s łącznie i ok. 9,5 na jedno zapytanie; więcej da dopiero karta graficzna. Przepustowość i tak wystarcza (szac. 30–100 tys. tokenów zadań w tle dziennie to ok. 0,5–3 h pracy modelu) — ograniczeniem jest czas pojedynczej odpowiedzi, którego dodatkowe procesy nie skracają.
    - **Noc:** Bocian i Qwen to dwa procesy. Na tych samych rdzeniach naraz przeszkadzałyby sobie jak w teście dwóch procesów, więc orkiestrator nie uruchamia ich jednocześnie: w czasie nocnego przebiegu Qwena zadania Bociana czekają, a pilne (np. tryb awaryjny) idą przez Bociana na rdzeniach usług (vCPU 10–16) — dom śpi, rozpoznawanie mowy i HPS mają wtedy mało pracy.
 
+**Ocena responsywności (20.12, szac.; cele z DESIGN.md pkt 1.9).** Modele lokalne nie są na ścieżce krytycznej poleceń ani pytań — szybkość Bociana dotyczy głównie zadań w tle:
+
+| Sytuacja | Kto odpowiada | Szac. czas do pierwszej reakcji | Cel z pkt 1.9 |
+| :--- | :--- | :--- | :--- |
+| Polecenie domowe („zgaś światło”) | lokalnie bez modelu językowego: rozpoznawanie mowy, dopasowanie polecenia, Home Assistant | ok. 0,5–1,5 s | dżingiel ≤ 1,0 s (mediana) / 1,8 s |
+| Pytanie, rozmowa | Gemini z kontekstem przygotowanym wcześniej w tle | ok. 1–3 s do pierwszych słów | ≤ 2,0 / 3,5 s; wtrącenie po 1,2 s |
+| Brak Gemini (tryb awaryjny) | Bocian z zapamiętanym prefiksem i krótkim kontekstem | ok. 2–4 s do pierwszych słów, potem ok. 9,5 tokena/s — szybciej, niż Alfred mówi | pierwsze słowo ≤ ok. 5 s (rozdz. 4) |
+| Pytanie o dosłowną treść rozmów (surowe transkrypcje nie mogą trafić do Gemini) | Bocian z dłuższym kontekstem | kilkanaście–kilkadziesiąt sekund — Alfred zapowiada, że sprawdza | wtrącenie po 1,2 s |
+| Podpowiedź Wingmana | Bocian | ok. 15–20 s (nie jest odpowiedzią na pytanie) | ≤ 20 s — na granicy |
+| Przyrosty L2, streszczenia, noc | Bocian i Qwen w tle | bez wpływu na rozmowę | L2 ≤ ok. 60 s (rozdz. 4) |
+
+Do potwierdzenia pomiarami z etapu 0 (rozpoznawanie mowy, czas pierwszego tokenu Gemini, pierwszy dźwięk ElevenLabs, opóźnienie VPN) i w etapie 2. Warunki: zadania w tle ustępują pilnym zapytaniom, a stała część promptu modelu ciągłego jest zapamiętana.
+
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
 Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto kupić dopiero wtedy, gdy w normalnej pracy przez tydzień zdarza się choć jedno z poniższych:
