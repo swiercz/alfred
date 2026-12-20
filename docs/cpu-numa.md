@@ -120,12 +120,12 @@
    ls -lh /srv/models/*
    ```
    Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Bocian jest na Hugging Face w dwóch postaciach: GGUF (gotowe kwantyzacje dla `llama.cpp` — ta jest potrzebna) i bez GGUF (`localhost-pl/Bocian-35B-A3B`, pełna precyzja ok. 70 GB — dla GPU albo do własnej kwantyzacji, na razie niepotrzebna). Pierwsze polecenie wypisuje pliki GGUF obu repozytoriów z rozmiarami (lista z 20.12: Bocian — tylko IQ3_S i `ple-Q4_0`; Qwen — m.in. UD-Q4_K_M, Q8_0, UD-Q5 i UD-Q6, plik `MTP` do dekodowania spekulatywnego i `mmproj` do obrazu). Pobieranie podaje nazwy plików wprost; przy wzorcach każdy wymaga osobnego `--include`, bo kolejne słowa `hf` traktuje jak nazwy plików. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
-4. `llama-bench` na węźle 1. `-mmp 0` wczytuje wagi do pamięci przydzielonej na węźle 1; przy domyślnym `mmap` wagi mogłyby zostać w pamięci podręcznej plików na węźle 0, gdzie trafiły przy pobieraniu:
+4. `llama-bench` na węźle 1. Przed każdym testem `dd … iflag=nocache count=0` usuwa plik modelu z pamięci podręcznej plików (bez uprawnień roota). Dzięki temu przy wczytywaniu (`mmap`) strony wag trafiają na węzeł 1 (`--membind=1`), a nie zostają na węźle 0, gdzie mogły trafić przy pobieraniu. Opcji `-mmp` obecna wersja `llama-bench` nie ma (20.12):
    ```bash
    cd /srv/llama.cpp
-   for f in /srv/models/bocian/*.gguf; do numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -mmp 0 -t 10,12,14 -p 512,2048 -n 128 -r 2; done
-   numactl --physcpubind=24-47 --membind=1 build/bin/llama-bench -m /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf -mmp 0 -t 24 -p 512 -n 128 -r 2      # z drugimi wątkami
-   for f in /srv/models/qwen/*.gguf; do numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -mmp 0 -t 14 -p 512 -n 128 -r 2; done
+   for f in /srv/models/bocian/*.gguf; do dd if=$f iflag=nocache count=0 status=none; numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -t 10,12,14 -p 512,2048 -n 128 -r 2; done
+   numactl --physcpubind=24-47 --membind=1 build/bin/llama-bench -m /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf -t 24 -p 512 -n 128 -r 2      # z drugimi wątkami
+   for f in /srv/models/qwen/*.gguf; do dd if=$f iflag=nocache count=0 status=none; numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -t 14 -p 512 -n 128 -r 2; done
    ```
    Oczekiwane (szac., rozdz. 5): Bocian S — ok. 15–25 tokenów/s generowania (`tg128`; IQ3_S czyta mniej danych na token, ale na CPU liczy się wolniej niż Q4_0); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
 
