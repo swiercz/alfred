@@ -121,7 +121,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
    journalctl -t alfred-pin -n 2
    ```
    Oczekiwane: `CPU 0–4/KVM` → 2–6, `CPU 5–9/KVM` → 42–46, `CPU 10–16/KVM` → 7–13, `CPU 17–23/KVM` → 47–53, `CPU 24–37/KVM` → 26–39, `CPU 38–47/KVM` → 66–75, pozostałe wątki → 0, 1, 40, 41. Pamięć rośnie na obu węzłach, najwyżej do 80 GB na każdym.
-6. webtop z 24 do 16 vCPU (decyzja z 20.12) — w dogodnym momencie, bo restart przerywa sesje pulpitu. Pula węzła 1 ma 12 wątków, więc webtop i tak dostanie najwyżej ich moc; 16 vCPU wystarczy przy zwykłym obciążeniu:
+6. webtop z 24 do 16 vCPU (decyzja z 20.12; **zrobione 20.12 o 19:38**, sprawdzone: `cpus: 16`) — w dogodnym momencie, bo restart przerywa sesje pulpitu. Pula węzła 1 ma 12 wątków, więc webtop i tak dostanie najwyżej ich moc; 16 vCPU wystarczy przy zwykłym obciążeniu:
    ```bash
    qm set 106 --cores 16 && qm reboot 106 --timeout 300
    qm config 106 | grep -E '^(cores|affinity)'
