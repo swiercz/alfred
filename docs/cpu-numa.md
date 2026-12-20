@@ -131,6 +131,16 @@
 
    **Wynik (20.12):** Bocian się nie wczytał. Z samym plikiem IQ3_S `llama.cpp` zgłasza brak tensora `per_layer_token_embd.weight`, a plik `ple-Q4_0` nie ma tokenizera (`tokenizer.ggml.model`) — to osadzenia warstwowe tego samego modelu, a nie osobny model. Według karty modelu osadzenia ładuje się opcją `--ple`, a `llama.cpp` wymaga dołączonej do modelu poprawki `nvfp4_act_sat.patch` (bez niej model pisze zepsuty tekst) i jest skrypt `run_bocian.sh`. Kolejność: pobrać poprawkę i skrypt, przejrzeć je (ten kod będzie przetwarzał surowe transkrypcje), nałożyć poprawkę, przebudować i zmierzyć z `--ple`; w `llama-server` jest też `--lazy-mode` (osadzenia czytane z dysku na żądanie) i `--spec-type draft-mtp` (dekodowanie spekulatywne z głowicą MTP).
 
+   **Przegląd (20.12):** poprawka dodaje 115 linii obliczeń w `src/llama-graph.*` i `src/llama-model.*`, bez sieci i uruchamiania poleceń; skrypt uruchamia `llama-server` tylko na 127.0.0.1:18080 (`--reasoning off` przy `BOCIAN_THINK=off`, próbkowanie `--temp 0.6 --min-p 0.1`). Poprawka nie pasuje do bieżącej wersji `llama.cpp` — tylko do `c873d177` z karty modelu, więc Bocian dostaje osobną kopię `llama.cpp` (drugie drzewo robocze tego samego repozytorium). `llama-bench` nie ma `--ple`, dlatego pomiar przez `llama-batched-bench` (albo `llama-server`). Budowa na vCPU 0–23, żeby nie przeszkadzać pomiarom na 24–37:
+   ```bash
+   git -C /srv/llama.cpp worktree add /srv/llama.cpp-bocian c873d177e151c955207439730fa5b6664d7ad5e0
+   cd /srv/llama.cpp-bocian && git apply --check /srv/models/bocian/nvfp4_act_sat.patch && git apply /srv/models/bocian/nvfp4_act_sat.patch
+   cmake -B build -DCMAKE_BUILD_TYPE=Release && taskset -c 0-23 cmake --build build -j 24 --target llama-server llama-batched-bench
+   M=/srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf; P=/srv/models/bocian/Bocian-S-1.01-ple-Q4_0.gguf
+   dd if=$M iflag=nocache count=0 status=none; dd if=$P iflag=nocache count=0 status=none
+   numactl --physcpubind=24-37 --membind=1 build/bin/llama-batched-bench -m $M --ple $P -t 14 -fa on -c 4096 -npp 512,2048 -ntg 128 -npl 1
+   ```
+
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
 Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto kupić dopiero wtedy, gdy w normalnej pracy przez tydzień zdarza się choć jedno z poniższych:
