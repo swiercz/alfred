@@ -152,6 +152,8 @@
    numactl --physcpubind=24-37 --membind=1 build/bin/llama-batched-bench -m $M --ple $P -t 14 -fa on -c 4096 -npp 512,2048 -ntg 128 -npl 1
    ```
 
+   **Wynik Bociana (20.12, 22:55):** `llama-server` z poprawką (wersja `c873d177`), 14 rdzeni, osadzenia warstwowe czytane na żądanie (`--lazy-mode auto`), bez myślenia — wczytywanie promptu **45 tokenów/s** (722 tokeny), generowanie **9,2 tokena/s** (128 tokenów). Polszczyzna poprawna (poprawka działa), ale model zmyśla fakty (napisał, że Wrocław leży na obrzeżach Gór Sowich i Stołowych) — nie jest źródłem wiedzy, wiedza ogólna idzie do Gemini (pkt 3.3.A). Generowanie jest wolniejsze od szacunku (15–25) — ogranicza je raczej moc obliczeń niż pamięć: kwantyzacja IQ3_S, warstwy rekurencyjne i obliczenia z poprawki. Skutki (szac.): przyrost L2 (ok. 600 tokenów wejścia, 150 wyjścia) ok. 30 s — w kryterium 60 s; podpowiedź Wingmana z zapamiętanym prefiksem ok. 15–20 s — na granicy kryterium 20 s. Do sprawdzenia: dekodowanie spekulatywne z głowicą MTP (`--spec-type draft-mtp`), 24 wątki z drugimi wątkami rdzeni i osadzenia w całości w RAM (`--lazy-mode off`).
+
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
 Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto kupić dopiero wtedy, gdy w normalnej pracy przez tydzień zdarza się choć jedno z poniższych:
