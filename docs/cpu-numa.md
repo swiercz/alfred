@@ -149,17 +149,23 @@ for i in 100 104; do qm set $i --affinity 2-19,42-59; done           # OPNsense 
 # 3. Podgląd zmian czekających na restart
 for i in $(seq 100 106); do echo "== $i"; qm pending $i | grep -E 'memory|cores|numa|affinity|cpuunits'; done
 
-# 4. Ponowne uruchomienia, po kolei
+# 4. Ponowne uruchomienie tylko tam, gdzie zmiana tego wymaga (rdzenie, NUMA, pamięć)
 qm reboot 101 --timeout 300                                     # TrueNAS najpierw — zwalnia ok. 82 GB na węźle 1
-for i in 102 103 105 106; do qm reboot $i --timeout 600; done
-qm reboot 104 --timeout 300                                     # ingress
-qm reboot 100 --timeout 300                                     # OPNsense na końcu — chwilowa przerwa w sieci
+qm reboot 103 --timeout 600                                     # debian-kruchy: pamięć 64 → 32 GB
+qm reboot 106 --timeout 600                                     # webtop: pamięć 64 → 32 GB
+
+# 4a. Bez restartu: maszyny, którym zmienia się tylko affinity — przypięcie od razu i przeniesienie pamięci
+p=$(cat /var/run/qemu-server/102.pid); taskset -a -cp 20-39,60-79 $p >/dev/null; migratepages $p 0 1   # windows-server
+p=$(cat /var/run/qemu-server/105.pid); taskset -a -cp 20-39,60-79 $p >/dev/null; migratepages $p 0 1   # docker
+p=$(cat /var/run/qemu-server/104.pid); taskset -a -cp 2-19,42-59 $p >/dev/null; migratepages $p 1 0    # ingress
+p=$(cat /var/run/qemu-server/100.pid); taskset -a -cp 2-19,42-59 $p >/dev/null; migratepages $p 1 0    # OPNsense — bez przerwy w sieci
 
 # 5. Sprawdzenie
 for i in $(seq 100 106); do p=$(cat /var/run/qemu-server/$i.pid); echo "== $i:$(taskset -cp $p | cut -d: -f2)"; numastat -p $p | tail -1; done
 numactl -H | grep free
 cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA: 0 (albo -1, gdy BIOS tego nie podaje)
 ```
+- **Wynik kroku 3 z 20.12:** zmiany zgodne z planem. TrueNAS: 4 vCPU, NUMA i przypięcie czekają na restart, a waga `cpuunits` zadziałała od razu. Pamięć debian-kruchy i webtop czeka na restart (64 → 32 GB), windows-server i docker mają już 32 GB jako bieżącą wartość. OPNsense, windows-server, ingress i docker czekają tylko na `affinity` — dlatego krok 4a stosuje ją od razu `taskset` i przenosi pamięć `migratepages`, bez restartu (`qm set` zapisał ją też na stałe, na kolejne uruchomienia). Przeniesienie kilkudziesięciu GB pamięci windows-server może na chwilę spowolnić maszynę.
 - **Oczekiwany wynik:** TrueNAS ok. 82 GB, OPNsense i ingress — pamięć na węźle 0; maszyny 102, 103, 105 i 106 — na węźle 1. Na węźle 0 zostanie wtedy ok. 100 GB wolnego, a na węźle 1 — ok. 80–135 GB, zależnie od tego, ile pamięci faktycznie zajmą maszyny (razem najwyżej 128 GB).
 - **Jeśli Windows nie wyłączy się w czasie** (`qm reboot` zakończy się błędem), wyłączyć go z wnętrza systemu i uruchomić poleceniem `qm start 102`.
 - **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
