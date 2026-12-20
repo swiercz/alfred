@@ -1,0 +1,82 @@
+version: '3.9'
+
+services:
+  neo4j:
+    image: neo4j:5-community
+    container_name: alfred-neo4j
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:7474:7474"
+      - "127.0.0.1:7687:7687"
+    environment:
+      - NEO4J_AUTH=neo4j/zmien_haslo_lokalne
+      - NEO4J_PLUGINS=["apoc"]
+      - NEO4J_server_memory_heap_initial__size=4G
+      - NEO4J_server_memory_heap_max__size=8G
+      - NEO4J_server_memory_pagecache_size=8G
+    volumes:
+      - ./data/neo4j/data:/data
+      - ./data/neo4j/logs:/logs
+    networks:
+      - alfred_internal
+
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: alfred-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - ./data/qdrant:/qdrant/storage
+    networks:
+      - alfred_internal
+
+  valkey:
+    image: valkey/valkey:8-alpine
+    container_name: alfred-valkey
+    restart: unless-stopped
+    command: ["valkey-server", "--maxmemory", "8gb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - ./data/valkey:/data
+    networks:
+      - alfred_internal
+
+  signal-api:
+    image: bbernhard/signal-cli-rest-api:latest
+    container_name: alfred-signal-api
+    restart: unless-stopped
+    environment:
+      - MODE=json-rpc
+    ports:
+      - "127.0.0.1:8085:8080"
+    volumes:
+      - ./data/signal:/home/.local/share/signal-cli
+    networks:
+      - alfred_internal
+      - alfred_egress
+
+  whatsapp-waha:
+    image: devlikeapro/waha:latest
+    container_name: alfred-whatsapp
+    restart: unless-stopped
+    environment:
+      - WHATSAPP_HOOK_URL=http://host.docker.internal:8000/webhooks/whatsapp
+      - WHATSAPP_HOOK_EVENTS=message
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./data/waha:/app/.sessions
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    networks:
+      - alfred_internal
+      - alfred_egress
+
+networks:
+  alfred_internal:
+    internal: true
+  alfred_egress:
+    driver: bridge
