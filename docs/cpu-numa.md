@@ -223,6 +223,7 @@ update-initramfs -u -k all
 awk '/^size|^c_min|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/kstat/zfs/arcstats
 numactl -H | grep free
 ```
+- **Wynik (20.12, 17:15):** w `/etc/modprobe.d/zfs.conf` jest `options zfs zfs_arc_max=34359738368`, a initramfs i wpisy rozruchowe zostały odświeżone dla wszystkich jąder. ARC: `c_max` 32 GiB, `size` 30,5 GiB, `c_min` 15,7 GiB. Wolne: węzeł 0 — ok. 139 GB (było 128), węzeł 1 — ok. 195 GB (było 177).
 - Docelowe pule (rozdz. 2) są już dopasowane do maszyn z 12 vCPU: po 12 wątków w puli każdego węzła (14–19 i 54–59 oraz 20–25 i 60–65). HPS ma w nich 6 rdzeni, usługi Alfreda 6, a modele 14.
 
 **Kolejność (20.12):**
