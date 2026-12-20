@@ -60,6 +60,11 @@
   - Bocian S 1.0 (Q4_K_M, IQ4_XS) na węźle 1: prompt 512 i 2048 tokenów, generowanie 128 tokenów;
   - Qwen3.8-27B (Q4, Q5, Q6, Q8) na węźle 1 oraz rozłożony na dwa węzły.
 - **Przepustowość pamięci każdego węzła** (np. `stream` albo Intel MLC) — konfiguracja modułów ma na nią duży wpływ (rozdz. 5).
+  - Pierwszy pomiar (20.12, `sysbench`, 1 wątek, zapis, blok 256 MB): ok. 6,9 GB/s. To typowy wynik jednego rdzenia Broadwella, który sam nie nasyci kontrolera pamięci; o szybkości modeli mówi dopiero test na wszystkich rdzeniach węzła.
+  - Polecenie (po `apt install numactl`; blok musi być większy niż pamięć podręczna L3 procesora, czyli 50 MB):
+    `numactl --cpunodebind=1 --membind=1 sysbench memory --threads=20 --memory-scope=local --memory-block-size=256M --memory-total-size=0 --memory-oper=read --time=30 run`
+    — to samo z `--memory-oper=write`, dla węzła 0 (`--cpunodebind=0 --membind=0`) oraz krzyżowo (`--cpunodebind=1 --membind=0`), żeby zobaczyć koszt pamięci z drugiego gniazda.
+  - Oczekiwane (szac.): odczyt ok. 50–65 GB/s na węzeł, zapis ok. 30–45 GB/s, odczyt z pamięci drugiego gniazda ok. 20–35 GB/s. Na węźle 0 wynik może być nieco niższy, bo działają tam maszyny wirtualne.
 - **Obciążenie gniazda 1** przy 6 węzłach audio i ciągłej transkrypcji: czy zostaje zapas dla poleceń.
 - **Czasy:** przyrost L2 i pierwsze słowo trybu awaryjnego z pamięcią podręczną KV.
 - **Przebieg nocny** na próbce danych i szacunek czasu głębokiej przebudowy.
