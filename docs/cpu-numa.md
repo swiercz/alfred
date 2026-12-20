@@ -53,7 +53,7 @@
 
 **Budżet pamięci (szac.):**
 - **Węzeł 0:** TrueNAS 80 GB, OPNsense 16 GB, ingress 8 GB, HPS ok. 32 GB, usługi Alfreda ok. 48 GB i host — razem ok. 185 GB plus host z 258 GB.
-- **Węzeł 1:** modele ok. 64–96 GB i pozostałe maszyny. Te mają w konfiguracji 176 GB, ale dziś używają ok. 90 GB dzięki balonowi pamięci, a gdy urośną, część trafi na węzeł 0.
+- **Węzeł 1:** modele ok. 64–96 GB i pozostałe maszyny. Te mają w konfiguracji 128 GB (4 × 32 GB po zmniejszeniu 20.12), a z balonem pamięci używają zwykle mniej. Razem do ok. 224 GB plus część hosta z 258 GB — mieści się, a gdyby zabrakło, nieprzypięta pamięć tych maszyn trafi na węzeł 0.
 
 **Ustawienia:**
 - **Proxmox** — maszyna na jednym węźle:
@@ -122,16 +122,16 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | 100 | opnsense | 16 / 16 GB | 12 | 5,9 / 10,6 GB | `numa: 1` bez wpisów `numaN` — bez przypięcia |
 | 101 | truenas | 80 / 80 GB | 16 | 0,02 / 82 GB | cała pamięć na węźle 1, choć kontroler SATA jest przy węźle 0, a węzeł 1 ma służyć modelom |
-| 102 | windows-server | 48 / 64 GB | 24 | 51,2 / 14,4 GB | zmiana pamięci czeka na ponowne uruchomienie; `numa: 1` bez `numaN` |
-| 103 | debian-kruchy | 32 / 64 GB | 16 | 1,2 / 1,4 GB | zmiana pamięci czeka na ponowne uruchomienie; balon oddaje wolną pamięć |
+| 102 | windows-server | 32 / 64 GB | 24 | 51,2 / 14,4 GB | zmniejszona do 32 GB (20.12), działa od ponownego uruchomienia; `numa: 1` bez `numaN` |
+| 103 | debian-kruchy | 32 / 64 GB | 16 | 1,2 / 1,4 GB | zmniejszona do 32 GB, działa od ponownego uruchomienia; balon oddaje wolną pamięć |
 | 104 | ingress | 8 / 8 GB | 4 | 4,3 / 0,2 GB | — |
-| 105 | docker | 32 / 64 GB | 16 | 9,5 / 13,6 GB | zmiana pamięci czeka na ponowne uruchomienie |
-| 106 | webtop | 64 / 64 GB | 24 | 5,9 / 6,7 GB | — |
+| 105 | docker | 32 / 64 GB | 16 | 9,5 / 13,6 GB | zmniejszona do 32 GB, działa od ponownego uruchomienia |
+| 106 | webtop | 32 / 64 GB | 24 | 5,9 / 6,7 GB | zmniejszona do 32 GB, działa od ponownego uruchomienia |
 
 **Wnioski:**
 - **Przypięcia:** żadna maszyna nie jest przypięta (wszędzie `affinity` 0–79). `numa: 1` w maszynach 100 i 102 bez wpisów `numaN` niczego nie przypina.
 - **vCPU:** 112 vCPU na 80 wątkach. Dopóki maszyny głównie czekają, to nie problem. Gdy dojdą HPS i Alfred, pozostałe maszyny trzeba ograniczyć do pul z rozdz. 2, a liczbę ich vCPU zmniejszyć do wielkości puli.
-- **Zmiany pamięci 102, 103 i 105** zadziałają dopiero po pełnym zatrzymaniu i uruchomieniu maszyny w Proxmoksie. Restart z wnętrza gościa nie wystarczy.
+- **Zmiany pamięci 102, 103, 105 i 106** (wszystkie maszyny z 64 GB zmniejszone do 32 GB, 20.12) zadziałają dopiero po pełnym zatrzymaniu i uruchomieniu maszyny w Proxmoksie. Restart z wnętrza gościa nie wystarczy. Pamięć wszystkich obecnych maszyn w konfiguracji: 232 GB (wcześniej ok. 300 GB).
 - **Pamięć poza maszynami:** ok. 100 GB jest zajęte poza maszynami (różnica między zajętą pamięcią węzłów a sumą z `numastat`). Warto sprawdzić, ile z tego to pamięć podręczna ZFS hosta: `awk '/^size|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/kstat/zfs/arcstats`. W razie potrzeby można ją ograniczyć (`zfs_arc_max`), bo TrueNAS ma własną.
 
 **Teraz, bezpiecznie: TrueNAS na węzeł 0** (krótka przerwa w dostępie do udziałów — najlepiej, gdy nie trwa kopia):
@@ -142,3 +142,12 @@ numastat -p $(cat /var/run/qemu-server/101.pid) | tail -1   # oczekiwane: ok. 82
 cat /sys/bus/pci/devices/0000:00:1f.2/numa_node            # 0 (albo -1, gdy BIOS tego nie podaje)
 ```
 Po przeniesieniu na węźle 0 zostanie ok. 47 GB wolnego, a na węźle 1 — ok. 159 GB. Zanim dojdą HPS i usługi Alfreda, pamięć windows-server (dziś 51 GB na węźle 0) przejdzie z jego vCPU do puli węzła 1.
+
+**Przy okazji ponownego uruchamiania (i tak potrzebnego po zmniejszeniu pamięci) — stan przejściowy,** dopóki nie ma nowych maszyn HPS-u i Alfreda. Pamięć maszyny jest przydzielana przy starcie tam, gdzie działają jej procesory, więc wystarczy ustawić `affinity` przed uruchomieniem:
+```
+for i in 102 103 105 106; do qm set $i --affinity 20-39,60-79; done   # pozostałe maszyny: na razie cały węzeł 1
+for i in 100 104; do qm set $i --affinity 2-19,42-59; done           # OPNsense i ingress: węzeł 0 bez rdzeni hosta
+```
+- Potem pełne zatrzymanie i uruchomienie każdej z nich (`qm shutdown <id> && qm start <id>`). Restart OPNsense to chwilowa przerwa w sieci, którą obsługuje.
+- Sprawdzenie: ta sama pętla z `numastat` co w raporcie z 20.12.
+- Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda, pule zwężają się do docelowych z rozdz. 2 (20–23 i 60–63 oraz 16–19 i 56–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
