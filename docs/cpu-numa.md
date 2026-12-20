@@ -166,6 +166,12 @@ numactl -H | grep free
 cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA: 0 (albo -1, gdy BIOS tego nie podaje)
 ```
 - **Wynik kroku 3 z 20.12:** zmiany zgodne z planem. TrueNAS: 4 vCPU, NUMA i przypięcie czekają na restart, a waga `cpuunits` zadziałała od razu. Pamięć debian-kruchy i webtop czeka na restart (64 → 32 GB), windows-server i docker mają już 32 GB jako bieżącą wartość. OPNsense, windows-server, ingress i docker czekają tylko na `affinity` — dlatego krok 4a stosuje ją od razu `taskset` i przenosi pamięć `migratepages`, bez restartu (`qm set` zapisał ją też na stałe, na kolejne uruchomienia). Przeniesienie kilkudziesięciu GB pamięci windows-server może na chwilę spowolnić maszynę.
+- **Przegląd plików konfiguracji (20.12):**
+  - OPNsense jest bramą wszystkich maszyn (most `vmbr2`) i wyjściem na zewnątrz (`vmbr1`), więc jego restart odcina sieć wszystkim maszynom. Dlatego tylko zmiana na żywo (krok 4a).
+  - windows-server i docker mają w konfiguracji 32 GB bez zmian oczekujących. Przed krokiem 4a trzeba sprawdzić, z jaką pamięcią faktycznie działają: `qm status 102 --verbose | grep maxmem` (i to samo dla 105). Jeśli nadal z 64 GiB, nowa wartość zadziała dopiero po restarcie — wtedy `qm reboot` zamiast kroku 4a.
+  - TrueNAS: 4 vCPU wystarczą do udostępniania plików i kopii. Jeśli uruchamia też aplikacje, lepiej 6–8.
+  - Kolejność startu jest dobra: OPNsense (1), TrueNAS (2), reszta (3). webtop nie uruchamia się sam po restarcie hosta (brak `onboot`).
+  - KSM (scalanie identycznych stron pamięci różnych maszyn) może łączyć strony między węzłami i psuć przypięcie. Stan sprawdzić poleceniem `grep . /sys/kernel/mm/ksm/{run,pages_sharing,merge_across_nodes}`. Dla maszyn Alfreda i HPS-u ustawić `allow-ksm: 0`; jeśli KSM na hoście działa, rozważyć `merge_across_nodes=0`.
 - **Oczekiwany wynik:** TrueNAS ok. 82 GB, OPNsense i ingress — pamięć na węźle 0; maszyny 102, 103, 105 i 106 — na węźle 1. Na węźle 0 zostanie wtedy ok. 100 GB wolnego, a na węźle 1 — ok. 80–135 GB, zależnie od tego, ile pamięci faktycznie zajmą maszyny (razem najwyżej 128 GB).
 - **Jeśli Windows nie wyłączy się w czasie** (`qm reboot` zakończy się błędem), wyłączyć go z wnętrza systemu i uruchomić poleceniem `qm start 102`.
 - **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
