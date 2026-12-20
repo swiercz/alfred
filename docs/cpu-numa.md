@@ -154,6 +154,20 @@
 
    **Wynik Bociana (20.12, 22:55):** `llama-server` z poprawką (wersja `c873d177`), 14 rdzeni, osadzenia warstwowe czytane na żądanie (`--lazy-mode auto`), bez myślenia — wczytywanie promptu **45 tokenów/s** (722 tokeny), generowanie **9,2 tokena/s** (128 tokenów). Polszczyzna poprawna (poprawka działa), ale model zmyśla fakty (napisał, że Wrocław leży na obrzeżach Gór Sowich i Stołowych) — nie jest źródłem wiedzy, wiedza ogólna idzie do Gemini (pkt 3.3.A). Generowanie jest wolniejsze od szacunku (15–25) — ogranicza je raczej moc obliczeń niż pamięć: kwantyzacja IQ3_S, warstwy rekurencyjne i obliczenia z poprawki. Skutki (szac.): przyrost L2 (ok. 600 tokenów wejścia, 150 wyjścia) ok. 30 s — w kryterium 60 s; podpowiedź Wingmana z zapamiętanym prefiksem ok. 15–20 s — na granicy kryterium 20 s. Do sprawdzenia: dekodowanie spekulatywne z głowicą MTP (`--spec-type draft-mtp`), 24 wątki z drugimi wątkami rdzeni i osadzenia w całości w RAM (`--lazy-mode off`).
 
+   **Warianty Bociana (20.12, 23:00; `llama-server`, prompt ok. 700 tokenów, generowanie zwykłego tekstu):**
+
+   | Wariant | Wczytywanie promptu | Generowanie |
+   | :--- | :--- | :--- |
+   | 14 rdzeni (vCPU 24–37) | 45,1 tokena/s | 9,5 tokena/s |
+   | 24 wątki z drugimi wątkami rdzeni (vCPU 24–47) | 39,2 tokena/s | 8,9 tokena/s |
+   | 14 rdzeni, osadzenia w całości w RAM (`--lazy-mode off`) | 44,5 tokena/s | 9,5 tokena/s |
+   | 14 rdzeni, dekodowanie spekulatywne MTP (`--spec-type draft-mtp`) | 42,3 tokena/s | 7,0 tokena/s |
+
+   - Drugie wątki rdzeni szkodzą — wątki `llama.cpp` tylko na rdzeniach fizycznych; zapasowe vCPU 38–47 nie przydadzą się modelom.
+   - MTP spowalnia: przy ograniczeniu mocą obliczeń sprawdzenie kilku przewidzianych tokenów kosztuje tyle obliczeń, co ich zwykłe wygenerowanie, a dochodzi praca głowicy.
+   - Osadzenia czytane z dysku na żądanie nie kosztują nic — zostają na żądanie, więc model ciągły zajmuje ok. 19–20 GB zamiast 30 GB.
+   - Więcej dałyby tylko dodatkowe rdzenie fizyczne (do sprawdzenia skalowanie 10–12–14 wątków) albo wersja szybsza do liczenia na CPU niż IQ3_S (np. Q4_0 — autorzy jej nie udostępniają).
+
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
 Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto kupić dopiero wtedy, gdy w normalnej pracy przez tydzień zdarza się choć jedno z poniższych:

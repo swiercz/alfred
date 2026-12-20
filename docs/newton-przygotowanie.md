@@ -169,7 +169,7 @@ Szacunek w GiB, najgorszy przypadek:
 | 1 | 128 (4 × 32) | 80 (modele) | ok. 25 | ok. 20 |
 
 - **Dziś pamięci jest dużo** (Proxmox: ok. 170 GB zajęte z ok. 504 GiB; maszyny na węźle 1 zajmują 40 GB), bo debian-kruchy, docker i webtop używają po 1–3 GB z 32 GB. Budżet liczy jednak najgorszy przypadek każdego węzła osobno: z czasem te maszyny mogą zająć całą przydzieloną pamięć, a pamięć VM 107 jest przypięta (`policy=bind`) i nie sięgnie do drugiego węzła hosta. Gdy węzeł się zapełni, jądro zwalnia pamięć podręczną, a w ostateczności zabija proces (OOM) — także proces całej maszyny.
-- **Część modeli** (szac.): Bocian S 1.01 — wagi IQ3_S 18,4 GB i osadzenia warstwowe `ple-Q4_0` 11,5 GB, razem ok. 30 GB (jeden model w dwóch plikach); Qwen3.8-27B — Q8_0 29 GB (UD-Q4_K_M 16,6 GB); pamięć podręczna KV w tmpfs ok. 10–20 GB — razem ok. 57–79 GB. Z Qwenem w Q8 i dużą pamięcią KV to granica 80 GB, więc wtedy Qwen w Q5–Q6 (ok. 20–22 GB), mniejsza pamięć KV albo więcej pamięci dla węzła 1 (rozdz. 4).
+- **Część modeli** (szac.): Bocian S 1.01 — wagi IQ3_S 18,4 GB; osadzenia warstwowe `ple-Q4_0` (11,5 GB) czytane z dysku na żądanie bez straty szybkości, więc w RAM ok. 19–20 GB; Qwen3.8-27B — Q8_0 29 GB (UD-Q4_K_M 16,6 GB); pamięć podręczna KV w tmpfs ok. 10–20 GB — razem ok. 46–69 GB, więc 80 GB wystarcza także z Qwenem w Q8.
 - **Przy 96 GB** zapas węzła 1 spadłby do kilku GiB. Jeśli modele będą potrzebowały więcej: `numa1` z `policy=preferred` (gdy zabraknie miejsca, część pamięci trafi na węzeł 0 — wolniej, ale bez OOM) albo mniej pamięci w pozostałych maszynach węzła 1.
 - **Host i ARC:** z odczytów z 20.12 razem ok. 45 GiB (ARC 30,5 GiB i ok. 14 GiB reszty hosta), czyli ok. 20–25 GiB na węzeł.
 
