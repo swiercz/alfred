@@ -283,6 +283,8 @@ Decyzja po pomiarach (rozdz. 10): WER poleceń whispera i Parakeeta oraz jakoś�
 
 Ciężkie rozumowanie robi Gemini, więc model lokalny ma być przede wszystkim szybki na CPU Newtona i dobry w polszczyźnie. Jego zadania to przyrosty L2, streszczenia wiadomości, wyciąganie faktów, porządkowanie notatek głosowych i odpowiedzi w trybie awaryjnym. Dane z L1 i surowe wiadomości widzi tylko on, więc tu jakość polszczyzny ma znaczenie. Na Broadwellu o szybkości decyduje liczba aktywnych parametrów, a nie wielkość modelu, bo pamięci jest 512 GB.
 
+> **Aktualizacja (20.12):** nowy kandydat na główny model — **Bocian S 1.0** (polska adaptacja Qwen4-35B-A3B, Apache 2.0; ta sama klasa szybkości co Qwen3.5-35B-A3B, dostrojony do narzędzi i odmiany imion), a do zadań nocnych **Qwen3.8-27B** (model gęsty z trybem rozumowania). Szczegóły: [propozycja-v5.md](propozycja-v5.md); DESIGN.md v2.40, sekcja 6 pkt 18.
+
 | Model | Aktywne parametry | Szybkość na gnieździe 2 (szac.) | Polski | Obraz | Rola |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Qwen3.5-35B-A3B** (propozycja) | ok. 3 mld (MoE) | generowanie 6–12 tokenów/s, wczytywanie 30–100 tokenów/s | dobry | tak | główny model w tle, w trybie bez rozumowania; paragony bez osobnego modelu z obrazem; część warstw z uwagą liniową tanio obsługuje długi kontekst; ok. 20 GB w Q4 |

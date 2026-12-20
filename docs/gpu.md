@@ -203,6 +203,8 @@ Wyniki llama.cpp pochodzą z testów społeczności (Llama 7–8B, Q4) — do po
 
 **Zasada:** główny model Alfreda (Qwen3.5-35B-A3B w Q4, ok. 20 GB) albo mieści się w pamięci kart, albo część ekspertów liczy CPU. W tym drugim przypadku o szybkości generowania decyduje głównie CPU, więc szybsza karta niewiele pomaga — liczy się tania pamięć. Gdy model mieści się w całości, decydują przepustowość pamięci karty (generowanie) i jej moc obliczeniowa (wczytywanie promptu).
 
+> **Aktualizacja (20.12):** w propozycji v5 model ciągły to Bocian S 1.0 — ta sama architektura MoE 35B-A3B co Qwen (Q4_K_M ok. 22 GB, IQ4_XS ok. 19 GB — szac.), więc wnioski poniżej się nie zmieniają; przy 24 GB lepiej IQ4_XS. Model nocny Qwen3.8-27B (gęsty, Q4_K_M ok. 16,5 GB) zmieści się na GPU tylko przy nocnej zamianie modeli ([propozycja-v5.md](propozycja-v5.md)).
+
 **Miara:** czas typowego zadania — 3000 tokenów wejścia i 200 tokenów odpowiedzi (przyrost L2, streszczenie wiadomości albo odpowiedź w trybie awaryjnym) — oraz liczba takich zadań na godzinę w przeliczeniu na 1000 zł ceny.
 
 | Wariant | Cena (zł, szac.) | Cały model na GPU | Wczytywanie promptu (tokenów/s) | Generowanie (tokenów/s) | Czas zadania | Zadań/h na 1000 zł |
