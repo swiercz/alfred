@@ -102,6 +102,8 @@
    numactl --physcpubind=24-37 --membind=0 $S --threads=14 run | grep transferred   # rdzenie węzła 1, pamięć węzła 0
    ```
    Oczekiwane (szac.): ok. 50–62 GB/s, ok. 45–60 GB/s i ok. 20–35 GB/s.
+
+   **Wynik (20.12, 20:55):** 58 882 MiB/s, czyli **61,7 GB/s** na części modeli (14 wątków — 95% wyniku hosta z 20 wątkami), 59 226 MiB/s, czyli **62,1 GB/s** na części HPS-u i usług (24 wątki), oraz 28 779 MiB/s, czyli **30,2 GB/s** z pamięci drugiego węzła. Narzut maszyny wirtualnej jest pomijalny, a przypięcie działa: pamięć z drugiego węzła byłaby dla modeli o połowę wolniejsza. Szac. górna granica generowania z samej przepustowości: Bocian S w Q4 ok. 30–35 tokenów/s, Qwen3.8-27B ok. 3,7 (Q4) i 2,1 (Q8) — w praktyce zwykle 50–80% tego.
 2. Budowa `llama.cpp` (na CPU, z instrukcjami procesora hosta):
    ```bash
    sudo apt install -y build-essential cmake git libcurl4-openssl-dev pipx
@@ -116,7 +118,7 @@
    ~/.local/bin/hf download unsloth/Qwen3.8-27B-GGUF --include '*-Q4_K_M.gguf' '*-Q8_0.gguf' --local-dir /srv/models/qwen
    ls -lh /srv/models/*
    ```
-   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
+   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Bocian jest na Hugging Face w dwóch postaciach: GGUF (gotowe kwantyzacje dla `llama.cpp` — ta jest potrzebna) i bez GGUF (`localhost-pl/Bocian-35B-A3B`, pełna precyzja ok. 70 GB — dla GPU albo do własnej kwantyzacji, na razie niepotrzebna). Opcjonalnie do porównania także IQ4_XS: `--include '*Q4_K_M*' '*IQ4_XS*'`. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
 4. `llama-bench` na węźle 1. `-mmp 0` wczytuje wagi do pamięci przydzielonej na węźle 1; przy domyślnym `mmap` wagi mogłyby zostać w pamięci podręcznej plików na węźle 0, gdzie trafiły przy pobieraniu:
    ```bash
    cd /srv/llama.cpp; B=$(ls /srv/models/bocian/*Q4_K_M*.gguf | head -1)
