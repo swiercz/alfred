@@ -134,23 +134,37 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
 - **Zmiany pamięci 102, 103, 105 i 106** (wszystkie maszyny z 64 GB zmniejszone do 32 GB, 20.12) zadziałają dopiero po pełnym zatrzymaniu i uruchomieniu maszyny w Proxmoksie. Restart z wnętrza gościa nie wystarczy. Pamięć wszystkich obecnych maszyn w konfiguracji: 232 GB (wcześniej ok. 300 GB).
 - **Pamięć poza maszynami:** ok. 100 GB jest zajęte poza maszynami (różnica między zajętą pamięcią węzłów a sumą z `numastat`). Warto sprawdzić, ile z tego to pamięć podręczna ZFS hosta: `awk '/^size|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/kstat/zfs/arcstats`. W razie potrzeby można ją ograniczyć (`zfs_arc_max`), bo TrueNAS ma własną.
 
-**Teraz, bezpiecznie: TrueNAS na węzeł 0** (krótka przerwa w dostępie do udziałów — najlepiej, gdy nie trwa kopia):
+**Procedura dla obecnych maszyn (stan przejściowy, dopóki nie ma maszyn HPS-u i Alfreda).** Pamięć maszyny jest przydzielana przy starcie tam, gdzie działają jej procesory, więc wystarczy ustawić przypięcie przed ponownym uruchomieniem, które i tak jest potrzebne po zmniejszeniu pamięci. `qm reboot` wyłącza i włącza maszynę i stosuje zmiany czekające w konfiguracji.
 ```
-qm set 101 --cores 4 --numa 1 --numa0 cpus=0-3,hostnodes=0,memory=81920,policy=bind --affinity 16-19,56-59 --cpuunits 50
-qm shutdown 101 && qm start 101
-numastat -p $(cat /var/run/qemu-server/101.pid) | tail -1   # oczekiwane: ok. 82 GB na węźle 0
-cat /sys/bus/pci/devices/0000:00:1f.2/numa_node            # 0 (albo -1, gdy BIOS tego nie podaje)
-```
-Po przeniesieniu na węźle 0 zostanie ok. 47 GB wolnego, a na węźle 1 — ok. 159 GB. Zanim dojdą HPS i usługi Alfreda, pamięć windows-server (dziś 51 GB na węźle 0) przejdzie z jego vCPU do puli węzła 1.
+tmux new -s numa        # restart OPNsense może zerwać sesję SSH — tmux dokończy pracę
 
-**Przy okazji ponownego uruchamiania (i tak potrzebnego po zmniejszeniu pamięci) — stan przejściowy,** dopóki nie ma nowych maszyn HPS-u i Alfreda. Pamięć maszyny jest przydzielana przy starcie tam, gdzie działają jej procesory, więc wystarczy ustawić `affinity` przed uruchomieniem:
-```
+# 1. Kopia konfiguracji (powrót: skopiować plik z powrotem i uruchomić maszynę ponownie)
+mkdir -p /root/numa-backup && cp /etc/pve/qemu-server/10[0-6].conf /root/numa-backup/
+
+# 2. Zmiany w konfiguracji (działają od następnego startu)
+qm set 101 --cores 4 --numa 1 --numa0 cpus=0-3,hostnodes=0,memory=81920,policy=bind --affinity 16-19,56-59 --cpuunits 50
 for i in 102 103 105 106; do qm set $i --affinity 20-39,60-79; done   # pozostałe maszyny: na razie cały węzeł 1
 for i in 100 104; do qm set $i --affinity 2-19,42-59; done           # OPNsense i ingress: węzeł 0 bez rdzeni hosta
+
+# 3. Podgląd zmian czekających na restart
+for i in $(seq 100 106); do echo "== $i"; qm pending $i | grep -E 'memory|cores|numa|affinity|cpuunits'; done
+
+# 4. Ponowne uruchomienia, po kolei
+qm reboot 101 --timeout 300                                     # TrueNAS najpierw — zwalnia ok. 82 GB na węźle 1
+for i in 102 103 105 106; do qm reboot $i --timeout 600; done
+qm reboot 104 --timeout 300                                     # ingress
+qm reboot 100 --timeout 300                                     # OPNsense na końcu — chwilowa przerwa w sieci
+
+# 5. Sprawdzenie
+for i in $(seq 100 106); do p=$(cat /var/run/qemu-server/$i.pid); echo "== $i:$(taskset -cp $p | cut -d: -f2)"; numastat -p $p | tail -1; done
+numactl -H | grep free
+cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA: 0 (albo -1, gdy BIOS tego nie podaje)
 ```
-- Potem pełne zatrzymanie i uruchomienie każdej z nich (`qm shutdown <id> && qm start <id>`). Restart OPNsense to chwilowa przerwa w sieci, którą obsługuje.
-- Sprawdzenie: ta sama pętla z `numastat` co w raporcie z 20.12.
-- Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda, pule zwężają się do docelowych z rozdz. 2 (20–23 i 60–63 oraz 16–19 i 56–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
+- **Oczekiwany wynik:** TrueNAS ok. 82 GB, OPNsense i ingress — pamięć na węźle 0; maszyny 102, 103, 105 i 106 — na węźle 1. Na węźle 0 zostanie wtedy ok. 100 GB wolnego, a na węźle 1 — ok. 80–135 GB, zależnie od tego, ile pamięci faktycznie zajmą maszyny (razem najwyżej 128 GB).
+- **Jeśli Windows nie wyłączy się w czasie** (`qm reboot` zakończy się błędem), wyłączyć go z wnętrza systemu i uruchomić poleceniem `qm start 102`.
+- **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
+- **Resztki pamięci na niewłaściwym węźle** przeniesie z czasem automatyczne równoważenie NUMA albo od razu `migratepages <pid> <z węzła> <do węzła>`.
+- **Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda,** pule zwężają się do docelowych z rozdz. 2 (20–23 i 60–63 oraz 16–19 i 56–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
 
 **Kolejność (20.12):**
 1. **Teraz:** zmniejszenie pamięci i stan przejściowy przypięć — jedno ponowne uruchomienie każdej maszyny. Najpierw TrueNAS, bo zwalnia ok. 82 GB na węźle 1.
