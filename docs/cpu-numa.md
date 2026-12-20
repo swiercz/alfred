@@ -111,23 +111,23 @@
    git clone https://github.com/ggml-org/llama.cpp /srv/llama.cpp
    cd /srv/llama.cpp && cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j 24 --target llama-bench llama-cli llama-server
    ```
-3. Modele (ok. 66 GB): Bocian S 1.0 w Q4_K_M i Qwen3.8-27B w Q4_K_M oraz Q8_0:
+3. Modele (ok. 76 GB): Bocian S 1.01 w obu dostępnych wariantach GGUF — IQ3_S (18,4 GB) i `ple-Q4_0` (11,5 GB; w repozytorium nie ma Q4_K_M ani pliku `mmproj`) — oraz Qwen3.8-27B w UD-Q4_K_M (16,6 GB) i Q8_0 (29 GB):
    ```bash
    pipx install huggingface_hub
    for r in localhost-pl/Bocian-35B-A3B-GGUF unsloth/Qwen3.8-27B-GGUF; do echo "== $r"; python3 -c 'import sys,json,urllib.request; d=json.load(urllib.request.urlopen("https://huggingface.co/api/models/"+sys.argv[1]+"?blobs=true")); [print("%s  %.1f GB" % (s["rfilename"], s.get("size",0)/1e9)) for s in d.get("siblings",[]) if s["rfilename"].endswith(".gguf")]' $r; done
-   ~/.local/bin/hf download unsloth/Qwen3.8-27B-GGUF --include '*-Q4_K_M.gguf' --include '*-Q8_0.gguf' --local-dir /srv/models/qwen
-   ~/.local/bin/hf download localhost-pl/Bocian-35B-A3B-GGUF --include '<wzorzec z listy, np. *Q4_K_M*>' --local-dir /srv/models/bocian
+   ~/.local/bin/hf download localhost-pl/Bocian-35B-A3B-GGUF Bocian-S-1.01-IQ3_S.gguf Bocian-S-1.01-ple-Q4_0.gguf --local-dir /srv/models/bocian
+   ~/.local/bin/hf download unsloth/Qwen3.8-27B-GGUF Qwen3.8-27B-UD-Q4_K_M.gguf Qwen3.8-27B-Q8_0.gguf --local-dir /srv/models/qwen
    ls -lh /srv/models/*
    ```
-   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Bocian jest na Hugging Face w dwóch postaciach: GGUF (gotowe kwantyzacje dla `llama.cpp` — ta jest potrzebna) i bez GGUF (`localhost-pl/Bocian-35B-A3B`, pełna precyzja ok. 70 GB — dla GPU albo do własnej kwantyzacji, na razie niepotrzebna). Opcjonalnie do porównania także IQ4_XS (kolejne `--include`). Pierwsze polecenie wypisuje pliki GGUF obu repozytoriów z rozmiarami: wzorce w `--include` rozróżniają wielkość liter, a w repozytorium Bociana pliki nie mają w nazwie `Q4_K_M` (próba z 20.12). Każdy wzorzec wymaga osobnego `--include` — kolejne słowa bez niego `hf` traktuje jak nazwy plików. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
+   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Bocian jest na Hugging Face w dwóch postaciach: GGUF (gotowe kwantyzacje dla `llama.cpp` — ta jest potrzebna) i bez GGUF (`localhost-pl/Bocian-35B-A3B`, pełna precyzja ok. 70 GB — dla GPU albo do własnej kwantyzacji, na razie niepotrzebna). Pierwsze polecenie wypisuje pliki GGUF obu repozytoriów z rozmiarami (lista z 20.12: Bocian — tylko IQ3_S i `ple-Q4_0`; Qwen — m.in. UD-Q4_K_M, Q8_0, UD-Q5 i UD-Q6, plik `MTP` do dekodowania spekulatywnego i `mmproj` do obrazu). Pobieranie podaje nazwy plików wprost; przy wzorcach każdy wymaga osobnego `--include`, bo kolejne słowa `hf` traktuje jak nazwy plików. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
 4. `llama-bench` na węźle 1. `-mmp 0` wczytuje wagi do pamięci przydzielonej na węźle 1; przy domyślnym `mmap` wagi mogłyby zostać w pamięci podręcznej plików na węźle 0, gdzie trafiły przy pobieraniu:
    ```bash
-   cd /srv/llama.cpp; B=$(ls /srv/models/bocian/*Q4_K_M*.gguf | head -1)
-   numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $B -mmp 0 -t 10,12,14 -p 512,2048 -n 128 -r 2
-   numactl --physcpubind=24-47 --membind=1 build/bin/llama-bench -m $B -mmp 0 -t 24 -p 512 -n 128 -r 2      # z drugimi wątkami
-   for q in Q4_K_M Q8_0; do numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $(ls /srv/models/qwen/*-$q.gguf | head -1) -mmp 0 -t 14 -p 512 -n 128 -r 2; done
+   cd /srv/llama.cpp
+   for f in /srv/models/bocian/*.gguf; do numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -mmp 0 -t 10,12,14 -p 512,2048 -n 128 -r 2; done
+   numactl --physcpubind=24-47 --membind=1 build/bin/llama-bench -m /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf -mmp 0 -t 24 -p 512 -n 128 -r 2      # z drugimi wątkami
+   for f in /srv/models/qwen/*.gguf; do numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -mmp 0 -t 14 -p 512 -n 128 -r 2; done
    ```
-   Oczekiwane (szac., rozdz. 5): Bocian S w Q4 — ok. 15–20 tokenów/s generowania (`tg128`); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
+   Oczekiwane (szac., rozdz. 5): Bocian S — ok. 15–25 tokenów/s generowania (`tg128`; IQ3_S czyta mniej danych na token, ale na CPU liczy się wolniej niż Q4_0); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
 
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
