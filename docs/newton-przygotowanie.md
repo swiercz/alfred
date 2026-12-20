@@ -9,8 +9,8 @@
 | Proxmox | VE 9.3.1; działa jądro 7.0.14-8, zainstalowane jest nowsze 7.0.14-26 | nowsze jądro wejdzie przy najbliższym planowym restarcie hosta — nie blokuje |
 | Pamięć | wolne: ok. 136 GiB na węźle 0 i ok. 189 GiB na węźle 1; interfejs Proxmoksa pokazuje ok. 170 GB zajęte. `numastat -c qemu` (17:50): na węźle 0 maszyny zajmują 95,9 GB (TrueNAS 82, OPNsense 10,9, ingress 3), na węźle 1 — 40,1 GB (windows-server 32,8, pozostałe ok. 7) | wszystkie maszyny na właściwych węzłach; zgodne z rachunkiem: maszyny ok. 125–136 GB, ARC ok. 31 GB, reszta hosta ok. 14 GB; budżet węzłów w rozdz. 4 |
 | Numery i kontenery | wolny numer 107; na Newtonie nie ma kontenerów LXC | — |
-| Dysk | pula ZFS `rpool` na jednym dysku NVMe (Netac 1 TB), bez lustra: 333 GB zajęte, 595 GB wolne; dyski maszyn są cienko przydzielane (zajęte ok. 300 GiB przy 440 GiB dysków) | miejsca wystarczy (rozdz. 3); przy jednym dysku kopie zapasowe maszyny Alfreda są konieczne |
-| Kopie maszyn | udział CIFS `newton-backups` (4,6 TB, zajęte 1,3 TB) | do ustalenia, gdzie fizycznie jest — kopia na tym samym serwerze nie chroni przed jego awarią (DESIGN.md pkt 3.3.G) |
+| Dysk | pula ZFS `rpool` na jednym dysku NVMe (Netac 1 TB), bez lustra: 333 GB zajęte, 595 GB wolne; dyski maszyn są cienko przydzielane (zajęte ok. 300 GiB przy 440 GiB dysków) | miejsca wystarczy (rozdz. 3); jeden dysk bez lustra, ale cała pula ma kopię na TrueNAS — awaria NVMe oznacza odtworzenie, a nie utratę danych |
+| Kopie maszyn | udział CIFS `newton-backups` na VM TrueNAS (4,6 TB, zajęte 1,3 TB); cała pula `rpool` ma też kopię na TrueNAS | TrueNAS jest na tym samym serwerze, więc bazy Alfreda i HPS-u idą dodatkowo na QNAP (DESIGN.md pkt 3.3.G); kopie VM 107 zawierają biometrię oraz L2 i L3 — dostęp tylko dla konta Proxmoksa, retencja najwyżej 30 dni |
 | Szyfrowanie | `rpool` i `rpool/data` bez szyfrowania | decyzja: bez szyfrowania (rozdz. 2) |
 | Sieć | `vmbr0` (eno1) — zarządzanie hostem, `vmbr1` (ens2f0) — WAN OPNsense, `vmbr2` (eno4) — sieć maszyn za OPNsense; bez VLAN-ów; wolne porty eno2, eno3 i ens2f1 | maszyna Alfreda w `vmbr2`; VPN do mieszkania kończy się na OPNsense |
 | Karty graficzne | tylko grafika kontrolera BMC (ASPEED, węzeł 0) | **Newton nie ma dziś karty graficznej** (potwierdzone przez Przemka) — wszystko na CPU |
@@ -144,7 +144,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 - **Zapora w gościu:** nftables z dopasowaniem grupy systemd (`socket cgroupv2`) — ruch do internetu tylko z usługi `egress_guard`; systemd `IPAddressDeny`/`IPAddressAllow` jako druga warstwa. OPNsense widzi jeden adres, więc rozróżnianie usług musi być w maszynie.
 - **Dane:** osobne bazy i role PostgreSQL dla HPS-u (rejestr i biometria) i Alfreda; katalog `/srv/hps` niedostępny dla usług Alfreda (osobny użytkownik, `InaccessiblePaths=`). Modele tylko do odczytu, z sumami kontrolnymi z oficjalnych repozytoriów.
 - **Rodzeństwo HT:** w HPS-ie vCPU k i k+5 (k = 0–4), w usługach — 10+k i 17+k (k = 0–6) to wątki tego samego rdzenia hosta. Rdzenie zarezerwowane dla poleceń wybierać parami (np. vCPU 10 i 17).
-- **Kopie zapasowe:** maszyna w zadaniu kopii Proxmoksa, a bazy osobno na QNAP-ie (DESIGN.md pkt 3.3.G).
+- **Kopie zapasowe:** maszyna w zadaniu kopii Proxmoksa na `newton-backups` z retencją najwyżej 30 dni (np. `keep-daily=7,keep-weekly=3`), a bazy osobno na QNAP-ie (DESIGN.md pkt 3.3.G). Pamięć L1 (Redis) nie trafia do kopii — kopia maszyny obejmuje tylko dyski.
 
 ## 4. Budżet pamięci węzłów
 
