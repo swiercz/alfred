@@ -9,8 +9,8 @@
 | Proxmox | VE 9.3.1; działa jądro 7.0.14-8, zainstalowane jest nowsze 7.0.14-26 | nowsze jądro wejdzie przy najbliższym planowym restarcie hosta — nie blokuje |
 | Pamięć | wolne: ok. 136 GiB na węźle 0 i ok. 189 GiB na węźle 1; interfejs Proxmoksa pokazuje ok. 170 GB zajęte. `numastat -c qemu` (17:50): na węźle 0 maszyny zajmują 95,9 GB (TrueNAS 82, OPNsense 10,9, ingress 3), na węźle 1 — 40,1 GB (windows-server 32,8, pozostałe ok. 7) | wszystkie maszyny na właściwych węzłach; zgodne z rachunkiem: maszyny ok. 125–136 GB, ARC ok. 31 GB, reszta hosta ok. 14 GB; budżet węzłów w rozdz. 4 |
 | Numery i kontenery | wolny numer 107; na Newtonie nie ma kontenerów LXC | — |
-| Dysk | pula ZFS `rpool` na jednym dysku NVMe (Netac 1 TB), bez lustra: 333 GB zajęte, 595 GB wolne; dyski maszyn są cienko przydzielane (zajęte ok. 300 GiB przy 440 GiB dysków) | miejsca wystarczy (rozdz. 3); jeden dysk bez lustra, ale cała pula ma kopię na TrueNAS — awaria NVMe oznacza odtworzenie, a nie utratę danych |
-| Kopie maszyn | udział CIFS `newton-backups` na VM TrueNAS (4,6 TB, zajęte 1,3 TB); cała pula `rpool` ma też kopię na TrueNAS | TrueNAS jest na tym samym serwerze, więc bazy Alfreda i HPS-u idą dodatkowo na QNAP (DESIGN.md pkt 3.3.G); kopie VM 107 zawierają biometrię oraz L2 i L3 — dostęp tylko dla konta Proxmoksa, retencja najwyżej 30 dni |
+| Dysk | pula ZFS `rpool` na jednym dysku NVMe (Netac 1 TB), bez lustra: 333 GB zajęte, 595 GB wolne; dyski maszyn są cienko przydzielane (`sparse 1`; zajęte ok. 300 GiB przy 440 GiB dysków) | miejsca wystarczy (rozdz. 3); jeden dysk bez lustra, ale cała pula ma kopię na TrueNAS — awaria NVMe oznacza odtworzenie, a nie utratę danych |
+| Kopie maszyn | udział CIFS `newton-backups` na VM TrueNAS (`172.23.0.2`, udział `proxmox-backups-newton`, konto `proxmox`; 4,6 TB, zajęte 1,3 TB) z retencją magazynu `keep-all=1` — kopie nie są usuwane; cała pula `rpool` ma też kopię na TrueNAS | TrueNAS jest na tym samym serwerze, więc bazy Alfreda i HPS-u idą dodatkowo na QNAP (DESIGN.md pkt 3.3.G); kopie VM 107 zawierają biometrię oraz L2 i L3 — udział tylko dla konta `proxmox`; VM 107 potrzebuje osobnego zadania kopii z retencją najwyżej 30 dni (retencja zadania ma pierwszeństwo przed `keep-all` magazynu) i wyłączenia z zadań obejmujących wszystkie maszyny (rozdz. 3.2) |
 | Szyfrowanie | `rpool` i `rpool/data` bez szyfrowania | decyzja: bez szyfrowania (rozdz. 2) |
 | Sieć | `vmbr0` (eno1) — zarządzanie hostem, `vmbr1` (ens2f0) — WAN OPNsense, `vmbr2` (eno4) — sieć maszyn za OPNsense; bez VLAN-ów; wolne porty eno2, eno3 i ens2f1 | maszyna Alfreda w `vmbr2`; VPN do mieszkania kończy się na OPNsense |
 | Karty graficzne | tylko grafika kontrolera BMC (ASPEED, węzeł 0) | **Newton nie ma dziś karty graficznej** (potwierdzone przez Przemka) — wszystko na CPU |
@@ -61,7 +61,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 
 ### 3.1. Polecenia (host Newton)
 
-1. Magazyn `local` musi przyjmować skrypty (*snippets*) — tylko z takiego magazynu Proxmox uruchamia skrypty maszyn. `pvesm set --content` zastępuje całą listę typów, więc polecenie najpierw odczytuje obecną listę z `/etc/pve/storage.cfg` (np. `iso,vztmpl,backup`), dopisuje `snippets` i zapisuje; jeśli `snippets` już jest, nic nie zmienia. To samo w interfejsie: Datacenter → Storage → `local` → Edit → Content → zaznaczyć dodatkowo *Snippets*:
+1. **Na Newtonie `local` ma już typ `snippets` (`storage.cfg`, 20.12) — ten krok można pominąć.** Magazyn `local` musi przyjmować skrypty (*snippets*) — tylko z takiego magazynu Proxmox uruchamia skrypty maszyn. `pvesm set --content` zastępuje całą listę typów, więc polecenie najpierw odczytuje obecną listę z `/etc/pve/storage.cfg` (np. `iso,vztmpl,backup`), dopisuje `snippets` i zapisuje; jeśli `snippets` już jest, nic nie zmienia. To samo w interfejsie: Datacenter → Storage → `local` → Edit → Content → zaznaczyć dodatkowo *Snippets*:
    ```bash
    c=$(awk '$1 ~ /:$/ {f=($1=="dir:" && $2=="local")} f && $1=="content" {print $2}' /etc/pve/storage.cfg); echo "local: $c"
    case ",$c," in *,snippets,*) ;; *) [ -n "$c" ] && pvesm set local --content "$c,snippets" ;; esac
@@ -126,7 +126,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
    qm set 106 --cores 16 && qm reboot 106 --timeout 300
    qm config 106 | grep -E '^(cores|affinity)'
    ```
-   debian-kruchy i docker (po 16 vCPU) można opcjonalnie zmniejszyć tak samo. TrueNAS, OPNsense i ingress (razem 28 vCPU) dzielą pulę 12 wątków. Jeśli przy dużym ruchu VPN zabraknie mocy, warto zmniejszyć OPNsense do 4–6 vCPU (jej restart przerywa sieć wszystkich maszyn).
+   debian-kruchy i docker (po 16 vCPU) można opcjonalnie zmniejszyć tak samo. Jeśli `qm reboot` zgłosi, że agent QEMU nie działa (webtop ma `agent: 1`, a w gościu nie działa usługa `qemu-guest-agent`), sprawdzić, czy restart nastąpił: `qm pending 106` (zamiast `new cores` powinno być `cur cores: 16`) i `uptime` w `qm status 106 --verbose`. `qm config` pokazuje konfigurację z oczekującymi zmianami, więc tego nie rozstrzyga. TrueNAS, OPNsense i ingress (razem 28 vCPU) dzielą pulę 12 wątków. Jeśli przy dużym ruchu VPN zabraknie mocy, warto zmniejszyć OPNsense do 4–6 vCPU (jej restart przerywa sieć wszystkich maszyn).
 
 ### 3.2. Instalacja i podział w gościu
 
@@ -145,7 +145,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 - **Zapora w gościu:** nftables z dopasowaniem grupy systemd (`socket cgroupv2`) — ruch do internetu tylko z usługi `egress_guard`; systemd `IPAddressDeny`/`IPAddressAllow` jako druga warstwa. OPNsense widzi jeden adres, więc rozróżnianie usług musi być w maszynie.
 - **Dane:** osobne bazy i role PostgreSQL dla HPS-u (rejestr i biometria) i Alfreda; katalog `/srv/hps` niedostępny dla usług Alfreda (osobny użytkownik, `InaccessiblePaths=`). Modele tylko do odczytu, z sumami kontrolnymi z oficjalnych repozytoriów.
 - **Rodzeństwo HT:** w HPS-ie vCPU k i k+5 (k = 0–4), w usługach — 10+k i 17+k (k = 0–6) to wątki tego samego rdzenia hosta. Rdzenie zarezerwowane dla poleceń wybierać parami (np. vCPU 10 i 17).
-- **Kopie zapasowe:** maszyna w zadaniu kopii Proxmoksa na `newton-backups` z retencją najwyżej 30 dni (np. `keep-daily=7,keep-weekly=3`), a bazy osobno na QNAP-ie (DESIGN.md pkt 3.3.G). Pamięć L1 (Redis) nie trafia do kopii — kopia maszyny obejmuje tylko dyski.
+- **Kopie zapasowe:** maszyna w osobnym zadaniu kopii Proxmoksa na `newton-backups` z retencją najwyżej 30 dni (np. `keep-daily=7,keep-weekly=3`; retencja zadania ma pierwszeństwo przed `keep-all=1` magazynu), a bazy osobno na QNAP-ie (DESIGN.md pkt 3.3.G). Jeśli któreś z obecnych zadań (`/etc/pve/jobs.cfg`) obejmuje wszystkie maszyny, trzeba z niego wyłączyć VM 107 — inaczej jej kopie zostaną bez końca. Pamięć L1 (Redis) nie trafia do kopii — kopia maszyny obejmuje tylko dyski.
 
 ## 4. Budżet pamięci węzłów
 
