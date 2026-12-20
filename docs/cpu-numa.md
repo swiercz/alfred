@@ -36,24 +36,24 @@
 
 **Numeracja na Newtonie** (`numactl -H`, 20.12): węzeł 0 to rdzenie fizyczne 0–19 i ich drugie wątki (Hyper-Threading) 40–59, węzeł 1 — rdzenie 20–39 i wątki 60–79. Na przykład CPU 0 i 40 to ten sam rdzeń.
 
-**Najważniejsza zasada:** w Proxmoksie `affinity` przypina cały proces maszyny, a nie pojedyncze vCPU. Każda maszyna ważna dla Alfreda leży więc na jednym węźle. Dlatego proponuję dwie maszyny Alfreda: usługi na węźle 0 i modele na węźle 1, połączone lokalną siecią wirtualną. Alternatywa — jedna maszyna rozłożona na oba węzły i skrypt (*hookscript*), który przypina każdy vCPU osobno.
+**Najważniejsza zasada:** w Proxmoksie `affinity` przypina cały proces maszyny, a nie pojedyncze vCPU. **Decyzja (20.12): jedna maszyna Alfreda na obu węzłach.** Gość widzi dwa węzły NUMA (2 gniazda po 14 rdzeni), pamięć przypinają wpisy `numa0` i `numa1`, a każdy vCPU — skrypt Proxmoksa (*hookscript*). Pozostałe maszyny leżą na jednym węźle. Konfiguracja i polecenia: [newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 3.
 
 | Pula | Rdzenie (+ drugie wątki) | Kto | Pamięć |
 | :--- | :--- | :--- | :--- |
-| Host | 0–1 (+40–41) | Proxmox, wątki wejścia-wyjścia QEMU | — |
-| HPS (nowa maszyna) | 2–7 (+42–47) | maszyna HPS-u, 6–8 vCPU | węzeł 0, przypięta |
-| Alfred — usługi (nowa maszyna) | 8–13 (+48–53) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 12 vCPU | węzeł 0, przypięta |
+| Host | 0–1 (+40–41) | Proxmox, wątki wejścia-wyjścia maszyny Alfreda (przypina je skrypt) | — |
+| HPS (nowa maszyna) | 2–6 (+42–46) | maszyna HPS-u, 6 vCPU | węzeł 0, przypięta |
+| Alfred — węzeł gościa 0 (usługi) | 7–13 (+47–53) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 14 vCPU | 48 GB z węzła 0, przypięta |
 | Pula węzła 0 | 14–19 (+54–59) | TrueNAS (12 vCPU; kontroler SATA w chipsecie przy CPU1), OPNsense (12 vCPU) i ingress (4 vCPU; karty sieciowe przy CPU1) | TrueNAS i OPNsense przypięte do węzła 0 |
-| Alfred — modele (nowa maszyna) | 26–39 | model ciągły, nocą model nocny; 14 vCPU = 14 wątków `llama.cpp` na rdzeniach fizycznych (generowanie nasyca pamięć już przy ok. 10–12 rdzeniach); drugie wątki 66–79 zostają wolne, żeby nie dzielić rdzeni z innymi | węzeł 1, przypięta |
+| Alfred — węzeł gościa 1 (modele) | 26–39 | model ciągły, nocą model nocny; 14 vCPU = 14 wątków `llama.cpp` na rdzeniach fizycznych (generowanie nasyca pamięć już przy ok. 10–12 rdzeniach); drugie wątki 66–79 zostają wolne, żeby nie dzielić rdzeni z innymi | 80 GB z węzła 1, przypięta |
 | Pula węzła 1 | 20–25 (+60–65) | windows-server (12 vCPU), debian-kruchy, docker, webtop — każda najwyżej 12 vCPU | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
 
 - Wielkość pul to punkt wyjścia. Korekta po pomiarach: jak `llama.cpp` skaluje się z 12, 14, 16 i 18 wątkami (generowanie zwykle nasyca pamięć już przy ok. 10–12 rdzeniach) i jak obciążone są pozostałe maszyny.
 - Liczba vCPU maszyny w puli nie powinna przekraczać liczby wątków puli. Więcej vCPU niż wątków spowalnia gościa, zwłaszcza Windows.
-- Przy dwóch maszynach Alfreda model nocny działa tylko na węźle 1 — przy zmierzonych 64,7 GB/s to szac. 1,5–3 tokena/s, co wystarcza na noc.
+- Model nocny działa tylko na węźle 1 (część modeli maszyny Alfreda) — przy zmierzonych 64,7 GB/s to szac. 1,5–3 tokena/s, co wystarcza na noc.
 
 **Budżet pamięci (szac.):**
 - **Węzeł 0:** TrueNAS 80 GB, OPNsense 16 GB, ingress 8 GB, HPS ok. 32 GB, usługi Alfreda ok. 48 GB — razem 184 GB z ok. 252 GB węzła (`numactl` podaje 257 811 MB, czyli MiB); reszta dla hosta i części ARC.
-- **Węzeł 1:** pozostałe maszyny mają w konfiguracji 128 GB (4 × 32 GB po zmniejszeniu 20.12; z balonem pamięci zwykle używają mniej, ale z czasem mogą zająć całość) i modele. Maszyna modeli ma pamięć przypiętą (`policy=bind`), więc nie sięgnie do węzła 0: gdy węzeł 1 się zapełni, jądro zwalnia pamięć podręczną, a w ostateczności zabija proces (OOM). Dlatego na start 80 GB: 128 + 80 = 208 GB z ok. 252 GB i ok. 20 GB zapasu po odjęciu hosta i części ARC; przy 96 GB zapas spada do kilku GB ([newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 4). Nieprzypięte maszyny przy braku miejsca biorą nowe strony z węzła 0.
+- **Węzeł 1:** pozostałe maszyny mają w konfiguracji 128 GB (4 × 32 GB po zmniejszeniu 20.12; z balonem pamięci zwykle używają mniej, ale z czasem mogą zająć całość) i część modeli maszyny Alfreda. Ta ma pamięć przypiętą (`policy=bind`), więc nie sięgnie do węzła 0: gdy węzeł 1 się zapełni, jądro zwalnia pamięć podręczną, a w ostateczności zabija proces (OOM). Dlatego na start 80 GB: 128 + 80 = 208 GB z ok. 252 GB i ok. 20 GB zapasu po odjęciu hosta i części ARC; przy 96 GB zapas spada do kilku GB ([newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 4). Nieprzypięte maszyny przy braku miejsca biorą nowe strony z węzła 0.
 
 **Ustawienia:**
 - **Proxmox** — maszyna na jednym węźle:
@@ -63,14 +63,15 @@
   affinity: <rdzenie i wątki puli>
   ```
   - suma `memory` we wpisach `numaN` równa się `memory` maszyny, a `cpus` obejmują wszystkie vCPU;
+  - maszyna Alfreda na dwóch węzłach: `sockets: 2`, wpisy `numa0` (węzeł 0) i `numa1` (węzeł 1) oraz skrypt przypinający każdy vCPU ([newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 3);
   - samo `numa: 1` bez wpisów `numaN` niczego nie przypina — pokazuje tylko gościowi topologię NUMA (potrzebną np. do dokładania pamięci w locie);
   - maszyny nieważne dla Alfreda: `affinity` ich puli i niższa waga (`cpuunits`), bez przypinania pamięci;
   - bez swapu; przezroczyste duże strony (THP) już działają (ok. 211 GB pamięci maszyn na stronach 2 MB), więc stałe strony 1 GB tylko wtedy, gdy pomiar pokaże zysk;
   - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów;
   - maszyny HPS-u i Alfreda bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić ich pamięć na drugi węzeł;
   - pamięć podręczna ZFS hosta (ARC) ograniczona do 32 GiB (było 64 GiB; decyzja z 20.12). Gdyby zabrakło pamięci, np. przy starcie maszyny z całą pamięcią zablokowaną (przekazane urządzenie PCI, w przyszłości karta graficzna), można zejść niżej (np. 16 GiB) — polecenia w rozdz. 6.
-- **W maszynie z modelami:**
-  - `llama.cpp` z `--threads` równym liczbie vCPU na rdzeniach fizycznych i z `--mlock`;
+- **W maszynie Alfreda (węzeł gościa 1, modele):**
+  - `llama.cpp` uruchamiany przez `numactl --cpunodebind=1 --membind=1`, z `--threads` równym liczbie vCPU tego węzła (na rdzeniach fizycznych) i z `--mlock`;
   - pamięć podręczna KV w tmpfs (`--slot-save-path`, `--cache-reuse`).
 - **Ruch sieciowy:** rozpoznawanie mowy i bramka audio na węźle 0. Według dokumentacji płyty przy CPU1 są karty sieciowe 10GBase-T (do sprawdzenia), więc strumienie z mieszkania nie przechodzą między gniazdami.
 
@@ -180,7 +181,7 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 - **Jeśli Windows nie wyłączy się w czasie** (`qm reboot` zakończy się błędem), wyłączyć go z wnętrza systemu i uruchomić poleceniem `qm start 102`.
 - **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
 - **Resztki pamięci na niewłaściwym węźle** przeniesie z czasem automatyczne równoważenie NUMA albo od razu `migratepages <pid> <z węzła> <do węzła>`.
-- **Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda,** pule zwężają się do docelowych z rozdz. 2 (20–25 i 60–65 oraz 14–19 i 54–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
+- **Gdy powstaną maszyny Alfreda i HPS-u,** pule zwężają się do docelowych z rozdz. 2 (20–25 i 60–65 oraz 14–19 i 54–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
 
 **Wynik (20.12, po ponownym uruchomieniu wszystkich maszyn; OPNsense na końcu):**
 
@@ -225,15 +226,15 @@ numactl -H | grep free
 ```
 - **Wynik (20.12, 17:15):** w `/etc/modprobe.d/zfs.conf` jest `options zfs zfs_arc_max=34359738368`, a initramfs i wpisy rozruchowe zostały odświeżone dla wszystkich jąder. ARC: `c_max` 32 GiB, `size` 30,5 GiB, `c_min` 15,7 GiB. Wolne: węzeł 0 — ok. 139 GB (było 128), węzeł 1 — ok. 195 GB (było 177).
 - **Zmiana rdzeni (20.12, 17:20):** TrueNAS — 12 vCPU, `numa0: cpus=0-11,hostnodes=0,memory=81920,policy=bind`, przypięcie przejściowe 2–19 i 42–59; windows-server — 12 vCPU (przypięcie bez zmian, 20–39 i 60–79). Odczyt tuż po ponownym uruchomieniu: TrueNAS 17,5 GB na węźle 0, windows-server dopiero 19 MB (system jeszcze startował) — obie na właściwych węzłach.
-- Docelowe pule (rozdz. 2) są już dopasowane do maszyn z 12 vCPU: po 12 wątków w puli każdego węzła (14–19 i 54–59 oraz 20–25 i 60–65). HPS ma w nich 6 rdzeni, usługi Alfreda 6, a modele 14.
+- Docelowe pule (rozdz. 2) są już dopasowane do maszyn z 12 vCPU: po 12 wątków w puli każdego węzła (14–19 i 54–59 oraz 20–25 i 60–65). HPS ma w nich 6 rdzeni, usługi Alfreda 6, a modele 14 (od decyzji o jednej maszynie Alfreda: HPS 5, usługi 7 — rozdz. 2).
 
 **Kolejność (20.12):**
 1. **Teraz:** zmniejszenie pamięci i stan przejściowy przypięć — jedno ponowne uruchomienie każdej maszyny. Najpierw TrueNAS, bo zwalnia ok. 82 GB na węźle 1.
-2. **Decyzja:** jedna czy dwie maszyny Alfreda (DESIGN.md, sekcja 6 pkt 23).
-3. **Nowe maszyny:** HPS i Alfred od razu z docelowym przypięciem. Maszynę z modelami uruchamiać dopiero wtedy, gdy na węźle 1 jest dla niej miejsce.
+2. **Decyzja (20.12):** jedna maszyna Alfreda na obu węzłach (DESIGN.md, sekcja 6 pkt 23).
+3. **Nowe maszyny:** Alfred (VM 107) i HPS od razu z docelowym przypięciem — polecenia w [newton-przygotowanie.md](newton-przygotowanie.md).
 4. **Zawężenie pozostałych maszyn do docelowych pul — bez restartu:**
    - `taskset -a -cp <pula> <pid>` zmienia przypięcie od razu, a `qm set <id> --affinity <pula>` zapisuje je na stałe;
    - pamięć dogoni procesory sama (`numa_balancing=1`) albo od razu po `migratepages <pid> <z węzła> <do węzła>`;
    - liczbę vCPU zmniejszyć przy najbliższym planowym restarcie.
 
-Tworzenie maszyn Alfreda przed tymi zmianami nie oszczędza restartów: zmniejszenie pamięci i tak ich wymaga, a maszyna z modelami potrzebuje miejsca na węźle 1, które dziś zajmuje TrueNAS.
+Tworzenie maszyn Alfreda przed tymi zmianami nie oszczędza restartów: zmniejszenie pamięci i tak ich wymaga, a część modeli maszyny Alfreda potrzebuje miejsca na węźle 1, które dziś zajmuje TrueNAS.
