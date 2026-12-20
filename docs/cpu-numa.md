@@ -151,3 +151,14 @@ for i in 100 104; do qm set $i --affinity 2-19,42-59; done           # OPNsense 
 - Potem pełne zatrzymanie i uruchomienie każdej z nich (`qm shutdown <id> && qm start <id>`). Restart OPNsense to chwilowa przerwa w sieci, którą obsługuje.
 - Sprawdzenie: ta sama pętla z `numastat` co w raporcie z 20.12.
 - Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda, pule zwężają się do docelowych z rozdz. 2 (20–23 i 60–63 oraz 16–19 i 56–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
+
+**Kolejność (20.12):**
+1. **Teraz:** zmniejszenie pamięci i stan przejściowy przypięć — jedno ponowne uruchomienie każdej maszyny. Najpierw TrueNAS, bo zwalnia ok. 82 GB na węźle 1.
+2. **Decyzja:** jedna czy dwie maszyny Alfreda (DESIGN.md, sekcja 6 pkt 23).
+3. **Nowe maszyny:** HPS i Alfred od razu z docelowym przypięciem. Maszynę z modelami uruchamiać dopiero wtedy, gdy na węźle 1 jest dla niej miejsce.
+4. **Zawężenie pozostałych maszyn do docelowych pul — bez restartu:**
+   - `taskset -a -cp <pula> <pid>` zmienia przypięcie od razu, a `qm set <id> --affinity <pula>` zapisuje je na stałe;
+   - pamięć dogoni procesory sama (`numa_balancing=1`) albo od razu po `migratepages <pid> <z węzła> <do węzła>`;
+   - liczbę vCPU zmniejszyć przy najbliższym planowym restarcie.
+
+Tworzenie maszyn Alfreda przed tymi zmianami nie oszczędza restartów: zmniejszenie pamięci i tak ich wymaga, a maszyna z modelami potrzebuje miejsca na węźle 1, które dziś zajmuje TrueNAS.
