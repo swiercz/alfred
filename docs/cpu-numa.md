@@ -34,24 +34,42 @@
 
 ## 2. Przydział NUMA
 
-| Węzeł | Rdzenie | Co działa | Pamięć |
-| :--- | :--- | :--- | :--- |
-| **Węzeł 0** (gniazdo 1) | 6–8 dla maszyny HPS-u; kilka zarezerwowanych dla rozpoznawania poleceń; pozostałe dla Alfreda | HPS; rozpoznawanie mowy (polecenia i rozmowy), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper | z węzła 0 |
-| **Węzeł 1** (gniazdo 2) | ok. 16–18 dla modelu ciągłego, reszta dla osadzeń, rerankera i — w szczycie — drugiego przejścia Canary | model ciągły (`llama.cpp`) | wagi i pamięć podręczna KV z węzła 1; tu trafi też ewentualna karta graficzna (gniazdo x16 przy CPU2) |
-| **Noc** | węzeł 1 i wolne rdzenie węzła 0 (bez rdzeni HPS-u i poleceń) | model nocny; model ciągły zostaje wczytany, ale zwykle stoi | rozłożona na oba węzły (`--numa distribute`) albo tylko węzeł 1 — co okaże się szybsze w pomiarze, bo przy dwóch gniazdach dochodzi ruch między procesorami |
-| **TrueNAS** (kopia nagrań z QNAP-a) | węzeł 0 — ma przekazany kontroler SATA z chipsetu (urządzenie `00:1f`), a chipset jest podłączony do CPU1. Dziś 16 vCPU bez przypięcia: zmniejszyć do ok. 4–8 albo dać im niższą wagę (`cpuunits`), żeby scrub i kopie nie zabierały mocy HPS-owi i rozpoznawaniu mowy | ZFS, udostępnianie kopii | 80 GB (głównie pamięć podręczna ZFS) — przypiąć do węzła 0 (`numa: 1`, `numa0: hostnodes=0,policy=bind`) |
+**Numeracja na Newtonie** (`numactl -H`, 20.12): węzeł 0 to rdzenie fizyczne 0–19 i ich drugie wątki (Hyper-Threading) 40–59, węzeł 1 — rdzenie 20–39 i wątki 60–79. Na przykład CPU 0 i 40 to ten sam rdzeń.
 
-**Budżet pamięci (szac.):** węzeł 0 — TrueNAS 80 GB, HPS ok. 16–32 GB, usługi Alfreda i bazy ok. 30–50 GB; węzeł 1 — model ciągły ok. 20–25 GB, model nocny ok. 17–29 GB i pamięć KV. Oba węzły (po 256 GB) mają duży zapas.
+**Najważniejsza zasada:** w Proxmoksie `affinity` przypina cały proces maszyny, a nie pojedyncze vCPU. Każda maszyna ważna dla Alfreda leży więc na jednym węźle. Dlatego proponuję dwie maszyny Alfreda: usługi na węźle 0 i modele na węźle 1, połączone lokalną siecią wirtualną. Alternatywa — jedna maszyna rozłożona na oba węzły i skrypt (*hookscript*), który przypina każdy vCPU osobno.
+
+| Pula | Rdzenie (+ drugie wątki) | Kto | Pamięć |
+| :--- | :--- | :--- | :--- |
+| Host | 0–1 (+40–41) | Proxmox, wątki wejścia-wyjścia QEMU | — |
+| HPS (nowa maszyna) | 2–9 (+42–49) | maszyna HPS-u, 8 vCPU | węzeł 0, przypięta |
+| Alfred — usługi (nowa maszyna) | 10–15 (+50–55) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 12 vCPU | węzeł 0, przypięta |
+| Pula węzła 0 | 16–19 (+56–59) | TrueNAS (kontroler SATA w chipsecie przy CPU1), OPNsense i ingress (karty sieciowe przy CPU1) | TrueNAS i OPNsense przypięte do węzła 0 |
+| Alfred — modele (nowa maszyna) | 24–39 | model ciągły, nocą model nocny; 16 vCPU = 16 wątków `llama.cpp` na rdzeniach fizycznych; drugie wątki 64–79 zostają wolne, żeby nie dzielić rdzeni z innymi | węzeł 1, przypięta |
+| Pula węzła 1 | 20–23 (+60–63) | windows-server, debian-kruchy, docker, webtop | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
+
+- Wielkość pul to punkt wyjścia. Korekta po pomiarach: jak `llama.cpp` skaluje się z 12, 14, 16 i 18 wątkami (generowanie zwykle nasyca pamięć już przy ok. 10–12 rdzeniach) i jak obciążone są pozostałe maszyny.
+- Liczba vCPU maszyny w puli nie powinna przekraczać liczby wątków puli. Więcej vCPU niż wątków spowalnia gościa, zwłaszcza Windows.
+- Przy dwóch maszynach Alfreda model nocny działa tylko na węźle 1 — przy zmierzonych 64,7 GB/s to szac. 1,5–3 tokena/s, co wystarcza na noc.
+
+**Budżet pamięci (szac.):**
+- **Węzeł 0:** TrueNAS 80 GB, OPNsense 16 GB, ingress 8 GB, HPS ok. 32 GB, usługi Alfreda ok. 48 GB i host — razem ok. 185 GB plus host z 258 GB.
+- **Węzeł 1:** modele ok. 64–96 GB i pozostałe maszyny. Te mają w konfiguracji 176 GB, ale dziś używają ok. 90 GB dzięki balonowi pamięci, a gdy urośną, część trafi na węzeł 0.
 
 **Ustawienia:**
-- **Proxmox:**
-  - maszyna wirtualna Alfreda z dwoma wirtualnymi węzłami NUMA odwzorowanymi na fizyczne (`numa: 1`, `numaN: hostnodes=N, policy=bind`);
-  - przypięte vCPU (`affinity`), duże strony pamięci (HugePages 1 GB), bez ballooningu i bez swapu;
-  - maszyna HPS-u w całości na węźle 0.
-- **W maszynie wirtualnej:**
-  - model ciągły przez `numactl --cpunodebind=1 --membind=1`, `llama.cpp` z `--threads` równym liczbie rdzeni fizycznych i z `--mlock`;
-  - rdzenie logiczne (Hyper-Threading) dla usług, nie dla wątków modelu;
-  - pamięć podręczna KV w tmpfs na węźle 1 (`--slot-save-path`, `--cache-reuse`).
+- **Proxmox** — maszyna na jednym węźle:
+  ```
+  numa: 1
+  numa0: cpus=0-<vCPU−1>,hostnodes=<węzeł>,memory=<MB, tyle co memory>,policy=bind
+  affinity: <rdzenie i wątki puli>
+  ```
+  - suma `memory` we wpisach `numaN` równa się `memory` maszyny, a `cpus` obejmują wszystkie vCPU;
+  - samo `numa: 1` bez wpisów `numaN` niczego nie przypina — pokazuje tylko gościowi topologię NUMA (potrzebną np. do dokładania pamięci w locie);
+  - maszyny nieważne dla Alfreda: `affinity` ich puli i niższa waga (`cpuunits`), bez przypinania pamięci;
+  - bez swapu; przezroczyste duże strony (THP) już działają (ok. 211 GB pamięci maszyn na stronach 2 MB), więc stałe strony 1 GB tylko wtedy, gdy pomiar pokaże zysk;
+  - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów.
+- **W maszynie z modelami:**
+  - `llama.cpp` z `--threads` równym liczbie vCPU na rdzeniach fizycznych i z `--mlock`;
+  - pamięć podręczna KV w tmpfs (`--slot-save-path`, `--cache-reuse`).
 - **Ruch sieciowy:** rozpoznawanie mowy i bramka audio na węźle 0. Według dokumentacji płyty przy CPU1 są karty sieciowe 10GBase-T (do sprawdzenia), więc strumienie z mieszkania nie przechodzą między gniazdami.
 
 ## 3. Pomiary w etapie 0
@@ -65,6 +83,7 @@
     `numactl --cpunodebind=1 --membind=1 sysbench memory --threads=20 --memory-scope=local --memory-block-size=256M --memory-total-size=0 --memory-oper=read --time=30 run`
     — to samo z `--memory-oper=write`, dla węzła 0 (`--cpunodebind=0 --membind=0`) oraz krzyżowo (`--cpunodebind=1 --membind=0`), żeby zobaczyć koszt pamięci z drugiego gniazda.
   - Oczekiwane (szac.): odczyt ok. 50–65 GB/s na węzeł, zapis ok. 30–45 GB/s, odczyt z pamięci drugiego gniazda ok. 20–35 GB/s. Na węźle 0 wynik może być nieco niższy, bo działają tam maszyny wirtualne.
+  - **Pomiar z 20.12:** odczyt na węźle 1, 20 wątków — 61 708 MiB/s, czyli ok. 64,7 GB/s (84% teoretycznych 76,8 GB/s), mimo działających maszyn wirtualnych. To górna granica oczekiwań.
 - **Obciążenie gniazda 1** przy 6 węzłach audio i ciągłej transkrypcji: czy zostaje zapas dla poleceń.
 - **Czasy:** przyrost L2 i pierwsze słowo trybu awaryjnego z pamięcią podręczną KV.
 - **Przebieg nocny** na próbce danych i szacunek czasu głębokiej przebudowy.
@@ -85,8 +104,8 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
 | 1 (CPU2) | po 1× 64 GB (jak wyżej) | po 2× 32 GB (jak wyżej) | 256 GB |
 
 - Wszystkie moduły to DDR4 LRDIMM z ECC, skonfigurowane na 2400 MT/s.
-- **Ułożenie jest dobre dla szybkości modeli.** Każdy z 4 kanałów obu procesorów ma tyle samo pamięci (64 GB), więc cała pamięć przeplata się na 4 kanały: teoretycznie 76,8 GB/s na gniazdo, w praktyce szac. 55–65 GB/s. Z tego wynika (szac.):
-  - model ciągły (ok. 3 mld aktywnych parametrów, Q4): ok. 10–20 tokenów/s generowania na jednym węźle;
+- **Ułożenie jest dobre dla szybkości modeli.** Każdy z 4 kanałów obu procesorów ma tyle samo pamięci (64 GB), więc cała pamięć przeplata się na 4 kanały: teoretycznie 76,8 GB/s na gniazdo, zmierzone 64,7 GB/s odczytu na węźle 1 (rozdz. 3). Z tego wynika (szac.):
+  - model ciągły (ok. 3 mld aktywnych parametrów, Q4): ok. 15–20 tokenów/s generowania na jednym węźle;
   - model nocny (27B, gęsty): ok. 1,5–2,5 tokena/s w Q8 i 2,5–3 w Q4–Q5 na jednym węźle, a ok. 1,6–1,8 razy więcej przy rozłożeniu na dwa węzły.
 - **Nie dokładać modułów do trzecich gniazd kanałów** — przy 3 modułach na kanał pamięć zwalnia, a 512 GB i tak wystarcza z dużym zapasem.
 - **Do sprawdzenia: moduły 32 GB.**
@@ -96,3 +115,30 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
   - Jeśli liczniki rosną, ustawić w BIOS-ie 2133 MT/s; przepustowość spadnie o ok. 11%.
   - **Wynik z 20.12:** liczniki EDAC na wszystkich czterech kontrolerach pamięci (`mc0`–`mc3`) pokazują 0 błędów od ostatniego uruchomienia, a dziennik zdarzeń BMC (`ipmitool sel elist`, działa na hoście; zachowuje się między restartami) nie ma wpisów o ECC. 2400 MT/s może zostać. Liczniki i dziennik BMC będzie pilnować samokontrola (F17), z komunikatem przy każdym nowym błędzie.
   - Do TrueNAS przekazane jest całe urządzenie `00:1f` — oprócz kontrolera SATA także mostek LPC i SMBus (zwykle wymusza to grupa IOMMU); `ipmitool` na hoście mimo to działa.
+
+## 6. Maszyny wirtualne na Newtonie (stan 20.12)
+
+| VM | Nazwa | Pamięć: w konfiguracji / działająca | vCPU | Pamięć na węźle 0 / 1 (`numastat`) | Uwagi |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 100 | opnsense | 16 / 16 GB | 12 | 5,9 / 10,6 GB | `numa: 1` bez wpisów `numaN` — bez przypięcia |
+| 101 | truenas | 80 / 80 GB | 16 | 0,02 / 82 GB | cała pamięć na węźle 1, choć kontroler SATA jest przy węźle 0, a węzeł 1 ma służyć modelom |
+| 102 | windows-server | 48 / 64 GB | 24 | 51,2 / 14,4 GB | zmiana pamięci czeka na ponowne uruchomienie; `numa: 1` bez `numaN` |
+| 103 | debian-kruchy | 32 / 64 GB | 16 | 1,2 / 1,4 GB | zmiana pamięci czeka na ponowne uruchomienie; balon oddaje wolną pamięć |
+| 104 | ingress | 8 / 8 GB | 4 | 4,3 / 0,2 GB | — |
+| 105 | docker | 32 / 64 GB | 16 | 9,5 / 13,6 GB | zmiana pamięci czeka na ponowne uruchomienie |
+| 106 | webtop | 64 / 64 GB | 24 | 5,9 / 6,7 GB | — |
+
+**Wnioski:**
+- **Przypięcia:** żadna maszyna nie jest przypięta (wszędzie `affinity` 0–79). `numa: 1` w maszynach 100 i 102 bez wpisów `numaN` niczego nie przypina.
+- **vCPU:** 112 vCPU na 80 wątkach. Dopóki maszyny głównie czekają, to nie problem. Gdy dojdą HPS i Alfred, pozostałe maszyny trzeba ograniczyć do pul z rozdz. 2, a liczbę ich vCPU zmniejszyć do wielkości puli.
+- **Zmiany pamięci 102, 103 i 105** zadziałają dopiero po pełnym zatrzymaniu i uruchomieniu maszyny w Proxmoksie. Restart z wnętrza gościa nie wystarczy.
+- **Pamięć poza maszynami:** ok. 100 GB jest zajęte poza maszynami (różnica między zajętą pamięcią węzłów a sumą z `numastat`). Warto sprawdzić, ile z tego to pamięć podręczna ZFS hosta: `awk '/^size|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/kstat/zfs/arcstats`. W razie potrzeby można ją ograniczyć (`zfs_arc_max`), bo TrueNAS ma własną.
+
+**Teraz, bezpiecznie: TrueNAS na węzeł 0** (krótka przerwa w dostępie do udziałów — najlepiej, gdy nie trwa kopia):
+```
+qm set 101 --cores 4 --numa 1 --numa0 cpus=0-3,hostnodes=0,memory=81920,policy=bind --affinity 16-19,56-59 --cpuunits 50
+qm shutdown 101 && qm start 101
+numastat -p $(cat /var/run/qemu-server/101.pid) | tail -1   # oczekiwane: ok. 82 GB na węźle 0
+cat /sys/bus/pci/devices/0000:00:1f.2/numa_node            # 0 (albo -1, gdy BIOS tego nie podaje)
+```
+Po przeniesieniu na węźle 0 zostanie ok. 47 GB wolnego, a na węźle 1 — ok. 159 GB. Zanim dojdą HPS i usługi Alfreda, pamięć windows-server (dziś 51 GB na węźle 0) przejdzie z jego vCPU do puli węzła 1.
