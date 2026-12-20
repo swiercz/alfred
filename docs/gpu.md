@@ -4,6 +4,8 @@
 
 > **Aktualizacja (19.12, DESIGN.md v2.31–2.38):** porównanie sześciu kart z listy Przemka i rekomendacja — rozdz. 0b (po doprecyzowaniu zasilania, płyty głównej i montażu: używana RTX 3090 24 GB), karty serwerowe (Tesla V100 i podobne) — rozdz. 0c, Tesla V100 32 GB a RTX 3090 — rozdz. 0d, Radeon AI PRO R9700 32 GB — rozdz. 0e, ceny sprawdzone przez Przemka i wniosek — rozdz. 0f, Intel Arc B580 12 GB — rozdz. 0g (tam też Arc Pro B65 32 GB), **najlepszy stosunek szybkości do ceny i aktualna rekomendacja — rozdz. 0h**, lista kontrolna przed zakupem — rozdz. 4. Rozdz. 1–3 opisują wcześniejszą propozycję (RTX 3060 12 GB) i zostają dla historii.
 
+> **Zasada (20.12, DESIGN.md v2.41):** najpierw wszystko na CPU z przypisaniem NUMA; karta graficzna dopiero wtedy, gdy pomiary pokażą wąskie gardło — kryteria w [cpu-numa.md](cpu-numa.md), rozdz. 4. Porównania poniżej dotyczą tej ewentualnej karty.
+
 ## 0. Decyzja (15.12): zakup odłożony
 
 Karty są teraz bardzo drogie, więc zakup odkładamy do spadku cen. Do tego czasu Alfred działa na RX 5500 XT:

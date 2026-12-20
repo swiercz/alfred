@@ -98,3 +98,13 @@ Dziś (DESIGN.md pkt 1.9, 3.2 krok 2): L1 to surowa transkrypcja tylko w RAM prz
 2. **Baza:** PostgreSQL (polecam) czy Neo4j + Qdrant?
 3. **Agenci:** broker powiadomień — tak? Okazje z Pepper.pl (RSS, lista zakupów, prezenty)? Agent giełdowy?
 4. **Pliki propozycji:** dodać `newton/` i `wyse/` do repozytorium jako materiał referencyjny (np. `docs/propozycje/v5/`) czy zostawić poza nim?
+
+## 9. Decyzje Przemka (20.12) — wpisane do DESIGN.md v2.41
+
+1. **L1 → L2 na bieżąco** (model ciągły) — wariant A.
+2. **L2 → L3, dziennik dnia i przebudowa bazy wiedzy co noc; głęboka przebudowa co miesiąc** dla lepszego łączenia faktów (model nocny; zadanie wznawiane, na CPU może trwać kilka nocy) — pkt 1.8 i 3.3.B.
+3. **GraphRAG — tak, w PostgreSQL:** encje, relacje i streszczenia grup encji obok faktów L3, wyszukiwanie po sąsiedztwie w grafie z filtrem zakresu na każdym kroku — pkt 3.3.B, tabele w pkt 4.2. Osobne bazy Neo4j i Qdrant nie są potrzebne.
+4. **Agenci i subagenci:** konkretne agenty Przemek doda w trakcie pracy systemu; projekt ma wspólny szkielet z manifestem uprawnień i brokerem powiadomień — nowy pkt 3.3.M.
+5. **Pliki `newton/` i `wyse/`** zostają w repozytorium w obecnej strukturze.
+
+Sugestia drugiego agenta, by liczyć wszystko na CPU z zarządzaniem NUMA, jest zgodna z projektem — analiza, przydział NUMA i kryteria zakupu karty graficznej: [cpu-numa.md](cpu-numa.md).
