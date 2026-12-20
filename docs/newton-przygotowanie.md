@@ -42,7 +42,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 ## 2. Decyzje Przemka (20.12)
 
 1. **Jedna maszyna na wszystko** — usługi Alfreda, modele i HPS (DESIGN.md, sekcja 6 pkt 23). HPS zostaje osobnym systemem, ale w tej samej maszynie: własne usługi, rdzenie, pamięć, baza i zapora (rozdz. 3.2). Porównanie z kilkoma maszynami — rozdz. 5.
-2. **Bez szyfrowania** (sekcja 6 pkt 10). Dane są na osobnych dyskach wirtualnych, więc szyfrowanie (LUKS) można dodać później bez ponownej instalacji: nowy zaszyfrowany dysk, kopia danych, podmiana.
+2. **Bez szyfrowania** (sekcja 6 pkt 10). Szyfrowanie (LUKS) można dodać później bez ponownej instalacji: nowy, zaszyfrowany dysk wirtualny, przeniesienie danych z `/srv`, podmiana.
 3. **VPN do mieszkania kończy się na OPNsense** — maszyna jest w `vmbr2`, jak pozostałe. Zapora OPNsense dla jej adresu (stałe przypisanie w DHCP albo adres statyczny): sieci mieszkania przez VPN; internet bez ograniczeń tylko na czas instalacji, potem wyłącznie adresy z listy `egress_guard` — zanim do maszyny trafią dane z mieszkania.
 4. **Bez karty graficznej** — Newton nie ma dziś żadnej (sekcja 6 pkt 24); rozpoznawanie mowy, osadzenia, reranker i modele językowe działają na CPU.
 
@@ -57,7 +57,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 | pozostałe wątki QEMU | — | 0–1 i 40–41 (pula hosta) | — | wejście-wyjście dysków i sieci |
 
 - **2 gniazda po 24 vCPU** — gniazda gościa pokrywają się z jego węzłami NUMA. Przy jednym gnieździe jądro gościa na procesorze Broadwell zgłasza przy starcie ostrzeżenie o wspólnej pamięci L3 na dwóch węzłach. Oba gniazda muszą mieć tyle samo vCPU, stąd 10 zapasowych na węźle 1.
-- **Dyski:** `scsi0` 64 GB — system; `scsi1` 224 GB — dane Alfreda w `/srv` (modele ok. 100 GB, PostgreSQL, obrazy kontenerów); `scsi2` 32 GB — dane HPS-u w `/srv/hps`. Osobny dysk HPS-u sprawia, że zapełnienie `/srv` nie zatrzyma jego bazy, a biometrię można później zaszyfrować osobno. Wszystkie cienko przydzielane, z `discard=on`; przydział rośnie o 320 GB (razem ok. 82% puli), a faktycznie zajęte na start szac. ok. 150 GB.
+- **Dysk:** jeden, `scsi0` 256 GB na NVMe (cienko przydzielany, z `discard=on`): system, aktywne modele (ok. 60 GB), bazy Alfreda i HPS-u, obrazy kontenerów — faktycznie zajęte na start szac. ok. 120–150 GB; przydział puli rośnie o 256 GB (razem ok. 75% puli). Dane Alfreda w `/srv`, dane HPS-u w `/srv/hps` (osobny użytkownik); zapełnienie dysku wychwyci samokontrola (F17). Duże, rzadko używane dane — na TrueNAS przez NFS (rozdz. 3.2). Dysku maszyny nie ma sensu trzymać na TrueNAS: dyski HDD w RAIDZ1 mają opóźnienia rzędu milisekund (bazy, system), a Alfred i HPS zależeliby od działania innej maszyny; kopię całego `rpool` TrueNAS i tak już ma.
 
 ### 3.1. Polecenia (host Newton)
 
@@ -100,14 +100,12 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
      --memory 163840 --balloon 0 --allow-ksm 0 \
      --affinity 2-13,26-39,42-53,66-75 --hookscript local:snippets/alfred-pin.sh \
      --scsihw virtio-scsi-single \
-     --scsi0 local-zfs:64,iothread=1,discard=on,ssd=1 \
-     --scsi1 local-zfs:224,iothread=1,discard=on,ssd=1 \
-     --scsi2 local-zfs:32,iothread=1,discard=on,ssd=1 \
+     --scsi0 local-zfs:256,iothread=1,discard=on,ssd=1 \
      --net0 virtio,bridge=vmbr2 \
      --ide2 local:iso/debian-13.3.0-amd64-netinst.iso,media=cdrom --boot 'order=scsi0;ide2' \
      --agent 1 --onboot 1 --startup order=4,up=60
    ```
-4. Obecne maszyny do docelowych pul — od razu, bez restartu. **Po co:** `affinity` mówi, gdzie maszyna może działać, ale nie zabrania tych rdzeni innym. Dziś pozostałe maszyny mogą działać na całym swoim węźle (przejściowe przypięcie z 20.12, „do czasu nowych maszyn”), więc np. webtop (24 vCPU) może zajmować rdzenie 26–39, na których będą liczone modele, a TrueNAS przy scrubie — rdzenie HPS-u i rozpoznawania mowy. Krok można odłożyć (VM 107 działa i bez niego), ale wtedy szybkość Alfreda i wyniki pomiarów zależą od obciążenia innych maszyn. `qm set` zapisuje przypięcie na stałe (Proxmox pokaże je jako zmianę oczekującą do restartu):
+4. Obecne maszyny do docelowych pul — od razu, bez restartu. **Po co:** `affinity` mówi, gdzie maszyna może działać, ale nie zabrania tych rdzeni innym. Dziś pozostałe maszyny mogą działać na całym swoim węźle (przejściowe przypięcie z 20.12, „do czasu nowych maszyn”), więc np. webtop (16 vCPU) może zajmować rdzenie 26–39, na których będą liczone modele, a TrueNAS przy scrubie — rdzenie HPS-u i rozpoznawania mowy. Krok można odłożyć (VM 107 działa i bez niego), ale wtedy szybkość Alfreda i wyniki pomiarów zależą od obciążenia innych maszyn. `qm set` zapisuje przypięcie na stałe (Proxmox pokaże je jako zmianę oczekującą do restartu):
    ```bash
    for i in 100 101 104; do taskset -a -cp 14-19,54-59 $(cat /var/run/qemu-server/$i.pid) >/dev/null && qm set $i --affinity 14-19,54-59; done
    for i in 102 103 105 106; do taskset -a -cp 20-25,60-65 $(cat /var/run/qemu-server/$i.pid) >/dev/null && qm set $i --affinity 20-25,60-65; done
@@ -133,9 +131,9 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 
 - **Instalacja** (konsola Proxmoksa, Debian 13 netinst; maszyna potrzebuje na ten czas internetu):
   - nazwa hosta `alfred`, sieć z DHCP (OPNsense), strefa czasowa Polska;
-  - partycjonowanie ręczne, bez swapu (DESIGN.md pkt 3.3.A): dysk 68,7 GB (`sda`, 64 GiB) — partycja EFI 1 GB i reszta ext4 jako `/`; dysk 240,5 GB (`sdb`, 224 GiB) — jedna partycja ext4 jako `/srv`; dysk 34,4 GB (`sdc`, 32 GiB) — jedna partycja ext4 jako `/srv/hps` (punkt montowania wpisany ręcznie). Ostrzeżenie o braku swapu — kontynuować;
+  - partycjonowanie ręczne, bez swapu (DESIGN.md pkt 3.3.A): dysk 274,9 GB (`sda`, 256 GiB) — nowa tablica partycji, partycja 1 GB jako *EFI System Partition* i reszta ext4 jako `/`. Ostrzeżenie o braku swapu — kontynuować;
   - oprogramowanie: tylko „SSH server” i „standard system utilities”.
-- **Po instalacji** w gościu: `apt install qemu-guest-agent numactl nftables` i `systemctl start qemu-guest-agent`; `numactl -H` — dwa węzły po 24 CPU i ok. 80 GB; `lsblk` — `/`, `/srv` i `/srv/hps` na trzech dyskach. Na hoście: `qm set 107 --ide2 none,media=cdrom` (odłączenie obrazu instalatora) i `qm guest cmd 107 ping` (brak komunikatu oznacza, że agent działa).
+- **Po instalacji** w gościu: `apt install qemu-guest-agent numactl nftables` i `systemctl start qemu-guest-agent`; `numactl -H` — dwa węzły po 24 CPU i ok. 80 GB; `lsblk` — `sda` z `/boot/efi` i `/`. Na hoście: `qm set 107 --ide2 none,media=cdrom` (odłączenie obrazu instalatora) i `qm guest cmd 107 ping` (brak komunikatu oznacza, że agent działa).
 - **OPNsense:** stałe przypisanie adresu dla MAC maszyny (`qm config 107 | grep net0`), żeby reguły zapory mogły wskazywać jej adres.
 - **Trzy grupy usług systemd** (*slices*):
 
@@ -149,6 +147,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 - `NUMAPolicy=preferred` dla HPS-u i usług: przy braku miejsca na węźle 0 pamięć przyjdzie z węzła 1 (wolniej, ale bez OOM).
 - **Zapora w gościu:** nftables z dopasowaniem grupy systemd (`socket cgroupv2`) — ruch do internetu tylko z usługi `egress_guard`; systemd `IPAddressDeny`/`IPAddressAllow` jako druga warstwa. OPNsense widzi jeden adres, więc rozróżnianie usług musi być w maszynie.
 - **Dane:** osobne bazy i role PostgreSQL dla HPS-u (rejestr i biometria) i Alfreda; katalog `/srv/hps` niedostępny dla usług Alfreda (osobny użytkownik, `InaccessiblePaths=`). Modele tylko do odczytu, z sumami kontrolnymi z oficjalnych repozytoriów.
+- **TrueNAS (NFS):** duże, rzadko używane dane — archiwum modeli (wersje nieużywane), nagrania do porównań rozpoznawania mowy, eksporty i archiwa — na udziale NFS z TrueNAS zamontowanym w gościu (np. `/mnt/truenas`, opcje `nofail,_netdev`, żeby brak TrueNAS nie blokował startu). Eksport tylko dla adresu VM 107. Bez baz, biometrii i aktywnych modeli.
 - **Rodzeństwo HT:** w HPS-ie vCPU k i k+5 (k = 0–4), w usługach — 10+k i 17+k (k = 0–6) to wątki tego samego rdzenia hosta. Rdzenie zarezerwowane dla poleceń wybierać parami (np. vCPU 10 i 17).
 - **Kopie zapasowe:** maszyna w osobnym zadaniu kopii Proxmoksa na `newton-backups` z retencją najwyżej 30 dni (np. `keep-daily=7,keep-weekly=3`; retencja zadania ma pierwszeństwo przed `keep-all=1` magazynu), a bazy osobno na QNAP-ie (DESIGN.md pkt 3.3.G). Jeśli któreś z obecnych zadań (`/etc/pve/jobs.cfg`) obejmuje wszystkie maszyny, trzeba z niego wyłączyć VM 107 — inaczej jej kopie zostaną bez końca. Pamięć L1 (Redis) nie trafia do kopii — kopia maszyny obejmuje tylko dyski.
 
@@ -173,7 +172,7 @@ Szacunek w GiB, najgorszy przypadek:
 | NUMA i szybkość | tak samo dobrze: dwa węzły gościa, pamięć przypięta do węzłów hosta, każdy vCPU przypięty skryptem, a w gościu każda grupa usług na swoim węźle | tak samo dobrze, prościej: każda maszyna na jednym węźle, standardowe opcje Proxmoksa, bez skryptu i bez pilnowania węzłów w gościu |
 | Pamięć | lepiej: jeden system, wspólna pamięć podręczna i biblioteki; usługi mogą w razie potrzeby wziąć pamięć z drugiego węzła | sztywny podział: pamięci jednej maszyny nie da się pożyczyć drugiej; każdy system to kilka GB narzutu |
 | Komunikacja | lokalnie (localhost, gniazda Unix) | sieć wirtualna — ułamki milisekundy, bez znaczenia przy modelach |
-| Izolacja | barierą jest jądro gościa: osobni użytkownicy, grupy systemd, zapora z regułami dla usług, osobne bazy i dyski | barierą jest hypervisor: maszyna z modelami i HPS nie mają żadnej drogi do internetu |
+| Izolacja | barierą jest jądro gościa: osobni użytkownicy, grupy systemd, zapora z regułami dla usług, osobne bazy i katalogi | barierą jest hypervisor: maszyna z modelami i HPS nie mają żadnej drogi do internetu |
 | Utrzymanie | jeden system do aktualizacji; restart zatrzymuje wszystko, także HPS | kilka systemów; restart jednej maszyny nie dotyka pozostałych |
 
 **Czy Bocian S albo Qwen mogą wysłać prywatne dane na zewnątrz?** Same wagi niczego nie wysyłają: model zwraca tylko tekst, a połączenia sieciowe nawiązuje program. Realne zagrożenia:

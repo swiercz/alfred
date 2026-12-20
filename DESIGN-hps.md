@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: HPS (Home Positioning System) — śledzenie osób i rozpoznawanie tożsamości (niezależnie od Alfreda)
 
-**Wersja:** 0.6 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne usługi, rdzenie 2–6, baza, dysk i reguły zapory, na razie bez szyfrowania; Newton bez karty graficznej)  
+**Wersja:** 0.7 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne usługi, rdzenie 2–6, baza i reguły zapory, na razie bez szyfrowania; Newton bez karty graficznej)  
 **Data:** 2026-12-20  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (tryby mieszkania), 1.6 (kategorie osób, śledzenie i identyfikacja), 1.9, 3.2 krok 1, 3.3.A, 3.3.L, 4.1, 4.2, sekcja 5 (etap 1, moduły 4–6); [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md); [docs/modele.md](docs/modele.md); [docs/optymalizacja.md](docs/optymalizacja.md) (rozdz. 5.5)
 
@@ -92,7 +92,7 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 
 ## 6. Dane i prywatność
 
-- Wszystkie dane HPS-u są `STRICT_LOCAL`. Usługi HPS-u nie mają dostępu do internetu (zapora w maszynie rozróżnia usługi, DESIGN.md pkt 3.3.G), a jego baza ma osobną rolę i osobny dysk wirtualny, niedostępne dla usług Alfreda.
+- Wszystkie dane HPS-u są `STRICT_LOCAL`. Usługi HPS-u nie mają dostępu do internetu (zapora w maszynie rozróżnia usługi, DESIGN.md pkt 3.3.G), a jego baza ma osobną rolę i katalog, niedostępne dla usług Alfreda.
 - **Ślady** są tylko w pamięci (RAM). **Dziennik zdarzeń** jest minimalny: propozycja 24 h, bez pozycji. Alfred przenosi zdarzenia do L1 i L2 według własnych zasad (etap 6).
 - **Biometria** jest tylko w bazie HPS-u (osobna baza i hasła, rozdz. 7). Retencja jak w DESIGN.md pkt 1.9: wektor wyglądu w obrębie dnia lub wizyty, obcy 24 h, zarejestrowani goście 12 miesięcy. Przy każdym wektorze zapisana jest wersja modelu (W17 z przeglądu).
 - **Dostęp:** zapytania o drugiego dorosłego dotyczą tylko stanu bieżącego, nie historii ([docs/modele.md](docs/modele.md), rozdz. 6). W Home Assistant historia encji z obecnością w pomieszczeniach jest wyłączona z zapisu (recorder).
@@ -106,7 +106,7 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 
 ## 8. Wdrożenie
 
-- Na Newtonie w tej samej maszynie wirtualnej co Alfred (VM 107, decyzja z 20.12), jako osobne usługi: własne rdzenie (2–6 gniazda 1 i ich drugie wątki — 10 vCPU maszyny; obciążenie do zmierzenia), osobna grupa usług systemd z gwarantowaną pamięcią, własny PostgreSQL (rejestr i biometria) i Redis (stan bieżący) na osobnym dysku wirtualnym, reguły zapory bez internetu; na razie bez szyfrowania dysku (DESIGN.md pkt 3.3.G). Restart całej maszyny zatrzymuje też HPS. Konfiguracja: [docs/newton-przygotowanie.md](docs/newton-przygotowanie.md), rozdz. 3.
+- Na Newtonie w tej samej maszynie wirtualnej co Alfred (VM 107, decyzja z 20.12), jako osobne usługi: własne rdzenie (2–6 gniazda 1 i ich drugie wątki — 10 vCPU maszyny; obciążenie do zmierzenia), osobna grupa usług systemd z gwarantowaną pamięcią, własny PostgreSQL (rejestr i biometria) i Redis (stan bieżący) w osobnym katalogu, reguły zapory bez internetu; na razie bez szyfrowania dysku (DESIGN.md pkt 3.3.G). Restart całej maszyny zatrzymuje też HPS. Konfiguracja: [docs/newton-przygotowanie.md](docs/newton-przygotowanie.md), rozdz. 3.
 - Bez GPU (Newton nie ma dziś karty graficznej): obraz dekodowany na CPU (klatki kluczowe), a modele HPS-u są małe i działają na CPU. Gdy pojawi się karta, pierwszeństwo mają model językowy i rozpoznawanie mowy (DESIGN.md pkt 3.3.A).
 - Startuje sama, bez Alfreda. Ma własną samokontrolę, status w MQTT, wersje modeli i konfiguracji oraz osobne aktualizacje.
 - **Kod w jednym repozytorium z Alfredem** (decyzja z 18.12): osobny katalog (np. `hps/`), wspólna konfiguracja mieszkania — strefy, czujniki i plan z `docs/plan` jako jedno źródło współrzędnych dla HPS-u i planu interaktywnego — wspólne testy i narzędzia. Wdrażany osobno — własne usługi i aktualizacje.
