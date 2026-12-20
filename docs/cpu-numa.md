@@ -1,6 +1,6 @@
 # Obliczenia na CPU z przypisaniem NUMA — czy karta graficzna jest potrzebna
 
-> **Na podstawie:** sugestii drugiego agenta (wszystko na CPU, z odpowiednim zarządzaniem NUMA), DESIGN.md v2.41 (pkt 1.8, 3.3.A) i analizy kart w [gpu.md](gpu.md). Newton: 2× Xeon E5-2698 v4 (2 × 20 rdzeni, AVX2, bez AVX-512), 512 GB DDR4, dwa węzły NUMA (po jednym na procesor). Liczby oznaczone „szac.” to szacunki do pomiaru w etapie 0.
+> **Na podstawie:** sugestii drugiego agenta (wszystko na CPU, z odpowiednim zarządzaniem NUMA), DESIGN.md v2.41 (pkt 1.8, 3.3.A) i analizy kart w [gpu.md](gpu.md). Newton: 2× Xeon E5-2698 v4 (2 × 20 rdzeni, AVX2, bez AVX-512), 512 GB DDR4-2400 LRDIMM z ECC (po 256 GB na procesor, we wszystkich 4 kanałach), dwa węzły NUMA (po jednym na procesor). Liczby oznaczone „szac.” to szacunki do pomiaru w etapie 0.
 
 ## 0. W skrócie
 
@@ -14,6 +14,7 @@
   - L2 jako stan z przyrostami — model wypisuje tylko zmiany, a nie całe streszczenie;
   - liczba wątków równa liczbie rdzeni fizycznych;
   - wagi modeli i pamięć KV przypięte do pamięci tego samego węzła co wątki.
+- **Pamięć Newtona jest ułożona optymalnie dla modeli:** każdy z 4 kanałów obu procesorów ma 64 GB, więc cała pamięć przeplata się na 4 kanały. Do sprawdzenia tylko liczniki błędów ECC modułów 32 GB (rozdz. 5).
 
 ## 1. Czy CPU wystarczy (szac.)
 
@@ -38,6 +39,7 @@
 | **Węzeł 0** (gniazdo 1) | 6–8 dla maszyny HPS-u; kilka zarezerwowanych dla rozpoznawania poleceń; pozostałe dla Alfreda | HPS; rozpoznawanie mowy (polecenia i rozmowy), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper | z węzła 0 |
 | **Węzeł 1** (gniazdo 2) | ok. 16–18 dla modelu ciągłego, reszta dla osadzeń, rerankera i — w szczycie — drugiego przejścia Canary | model ciągły (`llama.cpp`) | wagi i pamięć podręczna KV z węzła 1; tu trafi też ewentualna karta graficzna (gniazdo x16 przy CPU2) |
 | **Noc** | węzeł 1 i wolne rdzenie węzła 0 (bez rdzeni HPS-u i poleceń) | model nocny; model ciągły zostaje wczytany, ale zwykle stoi | rozłożona na oba węzły (`--numa distribute`) albo tylko węzeł 1 — co okaże się szybsze w pomiarze, bo przy dwóch gniazdach dochodzi ruch między procesorami |
+| **TrueNAS** (kopia nagrań z QNAP-a) | kilka rdzeni na węźle bliższym kontrolerowi dysków — wbudowane porty SATA są za chipsetem przy CPU1, więc domyślnie węzeł 0; jeśli dyski są na karcie w gnieździe przy CPU2 — węzeł 1 | ZFS, udostępnianie kopii | pamięć podręczna ZFS (ARC) z tego samego węzła |
 
 **Ustawienia:**
 - **Proxmox:**
@@ -68,6 +70,20 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
 - przebieg nocny nie kończy się do 6:00 albo głęboka przebudowa trwa dłużej niż 3 noce;
 - rozpoznawanie mowy i model ciągły zabierają sobie rdzenie, przez co polecenia się opóźniają.
 
-## 5. Pytanie
+## 5. Pamięć Newtona (`dmidecode`, 20.12)
 
-Jaka jest konfiguracja pamięci Newtona: ile modułów, jakiej pojemności i z jaką prędkością pracują (np. 16 × 32 GB DDR4-2400, po 2 moduły na kanał)? Od tego zależy przepustowość pamięci na gniazdo, a więc szybkość modeli na CPU. Najlepiej, gdy wszystkie 4 kanały obu procesorów są obsadzone jednakowo.
+| Węzeł | Kanały A i B (CPU1) / E i F (CPU2) | Kanały C i D (CPU1) / G i H (CPU2) | Razem |
+| :--- | :--- | :--- | :--- |
+| 0 (CPU1) | po 1× 64 GB (Samsung M386A8K40BMB-CRC) | po 2× 32 GB (M386A4G40DM0-CPB) | 256 GB |
+| 1 (CPU2) | po 1× 64 GB (jak wyżej) | po 2× 32 GB (jak wyżej) | 256 GB |
+
+- Wszystkie moduły to DDR4 LRDIMM z ECC, skonfigurowane na 2400 MT/s.
+- **Ułożenie jest dobre dla szybkości modeli.** Każdy z 4 kanałów obu procesorów ma tyle samo pamięci (64 GB), więc cała pamięć przeplata się na 4 kanały: teoretycznie 76,8 GB/s na gniazdo, w praktyce szac. 55–65 GB/s. Z tego wynika (szac.):
+  - model ciągły (ok. 3 mld aktywnych parametrów, Q4): ok. 10–20 tokenów/s generowania na jednym węźle;
+  - model nocny (27B, gęsty): ok. 1,5–2,5 tokena/s w Q8 i 2,5–3 w Q4–Q5 na jednym węźle, a ok. 1,6–1,8 razy więcej przy rozłożeniu na dwa węzły.
+- **Nie dokładać modułów do trzecich gniazd kanałów** — przy 3 modułach na kanał pamięć zwalnia, a 512 GB i tak wystarcza z dużym zapasem.
+- **Do sprawdzenia: moduły 32 GB.**
+  - Numer części (końcówka `-CPB`) wskazuje DDR4-2133, a pracują z 2400 MT/s.
+  - Producent jest nieustawiony, a numer seryjny ten sam na wszystkich ośmiu — wygląda to na moduły regenerowane z przeprogramowanym opisem (SPD).
+  - Pamięć ma ECC, więc ewentualne błędy będą widoczne. Warto sprawdzić liczniki błędów (`grep -H . /sys/devices/system/edac/mc/mc*/ce_count` albo dziennik BMC: `ipmitool sel elist`).
+  - Jeśli liczniki rosną, ustawić w BIOS-ie 2133 MT/s; przepustowość spadnie o ok. 11%.
