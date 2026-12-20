@@ -129,6 +129,17 @@
    ```
    Oczekiwane (szac., rozdz. 5): Bocian S — ok. 15–25 tokenów/s generowania (`tg128`); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
 
+   **Wynik Qwen3.8-27B (20.12, 22:00; `llama.cpp` ddf699022, 14 rdzeni, pamięć węzła 1):**
+
+   | Wersja | Rozmiar | Wczytywanie promptu (`pp512`) | Generowanie (`tg128`) |
+   | :--- | :--- | :--- | :--- |
+   | Q8_0 | 29,0 GB | 9,02 tokena/s | 1,96 tokena/s |
+   | UD-Q4_K_M | 16,6 GB | 12,01 tokena/s | 2,89 tokena/s |
+
+   - Generowanie zgadza się z szacunkiem i ogranicza je pamięć: Q8_0 czyta ok. 57 GB/s, czyli ok. 92% zmierzonej przepustowości; Q4_K_M — ok. 48 GB/s (rozpakowywanie Q4 kosztuje już trochę obliczeń).
+   - Wczytywanie promptu ogranicza moc obliczeniowa 14 rdzeni Broadwella (ok. połowa ich teoretycznej mocy) — to najwolniejsza część. Przy 20–60 tys. tokenów dziennego wejścia samo wczytanie trwa szac. ok. 30–110 min, a z generowaniem 5–10 tys. tokenów cały nocny przebieg ok. 1–3,5 h. Mieści się w nocy; głęboka przebudowa — kilka nocy, jak w założeniach.
+   - Wybór wersji: Q5–Q6 (ok. 20–22 GB) jako kompromis między jakością Q8, szybkością Q4 i pamięcią (Bocian zajmuje ok. 30 GB). Do sprawdzenia: dekodowanie spekulatywne z plikiem `MTP` z repozytorium Qwena.
+
    **Wynik (20.12):** Bocian się nie wczytał. Z samym plikiem IQ3_S `llama.cpp` zgłasza brak tensora `per_layer_token_embd.weight`, a plik `ple-Q4_0` nie ma tokenizera (`tokenizer.ggml.model`) — to osadzenia warstwowe tego samego modelu, a nie osobny model. Według karty modelu osadzenia ładuje się opcją `--ple`, a `llama.cpp` wymaga dołączonej do modelu poprawki `nvfp4_act_sat.patch` (bez niej model pisze zepsuty tekst) i jest skrypt `run_bocian.sh`. Kolejność: pobrać poprawkę i skrypt, przejrzeć je (ten kod będzie przetwarzał surowe transkrypcje), nałożyć poprawkę, przebudować i zmierzyć z `--ple`; w `llama-server` jest też `--lazy-mode` (osadzenia czytane z dysku na żądanie) i `--spec-type draft-mtp` (dekodowanie spekulatywne z głowicą MTP).
 
    **Przegląd (20.12):** poprawka dodaje 115 linii obliczeń w `src/llama-graph.*` i `src/llama-model.*`, bez sieci i uruchamiania poleceń; skrypt uruchamia `llama-server` tylko na 127.0.0.1:18080 (`--reasoning off` przy `BOCIAN_THINK=off`, próbkowanie `--temp 0.6 --min-p 0.1`). Poprawka nie pasuje do bieżącej wersji `llama.cpp` — tylko do `c873d177` z karty modelu, więc Bocian dostaje osobną kopię `llama.cpp` (drugie drzewo robocze tego samego repozytorium). `llama-bench` nie ma `--ple`, dlatego pomiar przez `llama-batched-bench` (albo `llama-server`). Budowa na vCPU 0–23, żeby nie przeszkadzać pomiarom na 24–37:
