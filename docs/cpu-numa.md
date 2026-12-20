@@ -111,7 +111,7 @@
    git clone https://github.com/ggml-org/llama.cpp /srv/llama.cpp
    cd /srv/llama.cpp && cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j 24 --target llama-bench llama-cli llama-server
    ```
-3. Modele (ok. 76 GB): Bocian S 1.01 w obu dostępnych wariantach GGUF — IQ3_S (18,4 GB) i `ple-Q4_0` (11,5 GB; w repozytorium nie ma Q4_K_M ani pliku `mmproj`) — oraz Qwen3.8-27B w UD-Q4_K_M (16,6 GB) i Q8_0 (29 GB):
+3. Modele (ok. 76 GB): Bocian S 1.01 — jeden model w dwóch plikach: wagi IQ3_S (18,4 GB) i osadzenia warstwowe `ple-Q4_0` (11,5 GB, bez tokenizera; w repozytorium nie ma Q4_K_M ani pliku `mmproj`) — oraz Qwen3.8-27B w UD-Q4_K_M (16,6 GB) i Q8_0 (29 GB):
    ```bash
    pipx install huggingface_hub
    for r in localhost-pl/Bocian-35B-A3B-GGUF unsloth/Qwen3.8-27B-GGUF; do echo "== $r"; python3 -c 'import sys,json,urllib.request; d=json.load(urllib.request.urlopen("https://huggingface.co/api/models/"+sys.argv[1]+"?blobs=true")); [print("%s  %.1f GB" % (s["rfilename"], s.get("size",0)/1e9)) for s in d.get("siblings",[]) if s["rfilename"].endswith(".gguf")]' $r; done
@@ -127,7 +127,9 @@
    numactl --physcpubind=24-47 --membind=1 build/bin/llama-bench -m /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf -t 24 -p 512 -n 128 -r 2      # z drugimi wątkami
    for f in /srv/models/qwen/*.gguf; do dd if=$f iflag=nocache count=0 status=none; numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $f -t 14 -p 512 -n 128 -r 2; done
    ```
-   Oczekiwane (szac., rozdz. 5): Bocian S — ok. 15–25 tokenów/s generowania (`tg128`; IQ3_S czyta mniej danych na token, ale na CPU liczy się wolniej niż Q4_0); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
+   Oczekiwane (szac., rozdz. 5): Bocian S — ok. 15–25 tokenów/s generowania (`tg128`); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
+
+   **Wynik (20.12):** Bocian się nie wczytał. Z samym plikiem IQ3_S `llama.cpp` zgłasza brak tensora `per_layer_token_embd.weight`, a plik `ple-Q4_0` nie ma tokenizera (`tokenizer.ggml.model`) — to osadzenia warstwowe tego samego modelu, a nie osobny model. Sposób wczytania obu plików naraz do sprawdzenia w karcie modelu i w opcjach `llama.cpp`; do tego czasu test tylko dla Qwena.
 
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
