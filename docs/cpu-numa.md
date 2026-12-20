@@ -129,7 +129,7 @@
    ```
    Oczekiwane (szac., rozdz. 5): Bocian S — ok. 15–25 tokenów/s generowania (`tg128`); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
 
-   **Wynik (20.12):** Bocian się nie wczytał. Z samym plikiem IQ3_S `llama.cpp` zgłasza brak tensora `per_layer_token_embd.weight`, a plik `ple-Q4_0` nie ma tokenizera (`tokenizer.ggml.model`) — to osadzenia warstwowe tego samego modelu, a nie osobny model. Sposób wczytania obu plików naraz do sprawdzenia w karcie modelu i w opcjach `llama.cpp`; do tego czasu test tylko dla Qwena.
+   **Wynik (20.12):** Bocian się nie wczytał. Z samym plikiem IQ3_S `llama.cpp` zgłasza brak tensora `per_layer_token_embd.weight`, a plik `ple-Q4_0` nie ma tokenizera (`tokenizer.ggml.model`) — to osadzenia warstwowe tego samego modelu, a nie osobny model. Według karty modelu osadzenia ładuje się opcją `--ple`, a `llama.cpp` wymaga dołączonej do modelu poprawki `nvfp4_act_sat.patch` (bez niej model pisze zepsuty tekst) i jest skrypt `run_bocian.sh`. Kolejność: pobrać poprawkę i skrypt, przejrzeć je (ten kod będzie przetwarzał surowe transkrypcje), nałożyć poprawkę, przebudować i zmierzyć z `--ple`; w `llama-server` jest też `--lazy-mode` (osadzenia czytane z dysku na żądanie) i `--spec-type draft-mtp` (dekodowanie spekulatywne z głowicą MTP).
 
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
