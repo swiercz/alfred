@@ -68,7 +68,7 @@
   - bez swapu; przezroczyste duże strony (THP) już działają (ok. 211 GB pamięci maszyn na stronach 2 MB), więc stałe strony 1 GB tylko wtedy, gdy pomiar pokaże zysk;
   - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów;
   - maszyny HPS-u i Alfreda bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić ich pamięć na drugi węzeł;
-  - pamięć podręczna ZFS hosta (ARC) ograniczona do ok. 16 GiB (było 64 GiB) — dyski maszyn mają własne pamięci podręczne, a TrueNAS własny ARC.
+  - pamięć podręczna ZFS hosta (ARC) na razie zostaje przy 64 GiB (decyzja z 20.12). Gdyby zabrakło pamięci, np. przy starcie maszyny z całą pamięcią zablokowaną (przekazane urządzenie PCI, w przyszłości karta graficzna), można ją zmniejszyć do ok. 16 GiB — polecenia w rozdz. 6.
 - **W maszynie z modelami:**
   - `llama.cpp` z `--threads` równym liczbie vCPU na rdzeniach fizycznych i z `--mlock`;
   - pamięć podręczna KV w tmpfs (`--slot-save-path`, `--cache-reuse`).
@@ -199,28 +199,30 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 - Wolne: węzeł 0 — ok. 128 GB (zmieszczą się HPS i usługi Alfreda, razem ok. 80 GB), węzeł 1 — ok. 177 GB (modele ok. 64–96 GB i zapas na wzrost pozostałych maszyn). Poza maszynami zajęte jest ok. 80 GB — pamięć podręczna ZFS hosta do sprawdzenia (wyżej).
 - KSM: wyłączony (`run=0`, nic nie scalone), `merge_across_nodes=1`. Proxmox włącza KSM dopiero przy ok. 80% zajętej pamięci. Na zapas można ustawić `echo 0 > /sys/kernel/mm/ksm/merge_across_nodes` — działa tylko wtedy, gdy nic nie jest scalone, a na stałe przez `sysfsutils` (`kernel/mm/ksm/merge_across_nodes = 0` w `/etc/sysfs.conf`).
 
-**Zmiany po wyniku (20.12, decyzja Przemka): TrueNAS 12 vCPU, windows-server 12 vCPU i mniejsza pamięć podręczna ZFS hosta.** ARC hosta zajmował 64 GiB (limit `c_max` 64 GiB, w pełni wykorzystany). Dyski maszyn mają własne pamięci podręczne w gościach, a TrueNAS — własny ARC, więc 16 GiB wystarczy; zwolnione ok. 48 GiB rozkłada się mniej więcej po równo na oba węzły.
+**Zmiany po wyniku (20.12, decyzja Przemka): TrueNAS 12 vCPU i windows-server 12 vCPU.** ARC hosta zajmuje 64 GiB (limit `c_max` 64 GiB, w pełni wykorzystany) i na razie zostaje — polecenia zmniejszenia do 16 GiB są niżej jako możliwość na później. Wolna pamięć podana wyżej już uwzględnia te 64 GiB.
 ```
 # TrueNAS: 12 vCPU — wpis numa0 musi obejmować wszystkie vCPU; przypięcie przejściowo: cały węzeł 0 bez rdzeni hosta
 qm set 101 --cores 12 --numa0 cpus=0-11,hostnodes=0,memory=81920,policy=bind --affinity 2-19,42-59
 qm set 102 --cores 12                                           # windows-server
 qm reboot 101 --timeout 300 && qm reboot 102 --timeout 600
 
-# ARC hosta od razu (zmniejsza się stopniowo); najpierw minimum, bo domyślnie wynosi 1/32 pamięci, czyli 16 GiB
+# Sprawdzenie
+qm config 101 | grep -E '^(cores|numa0|affinity)'; qm config 102 | grep '^cores'
+for i in 101 102; do p=$(cat /var/run/qemu-server/$i.pid); echo "== $i:$(taskset -cp $p | cut -d: -f2)"; numastat -p $p | tail -1; done
+```
+**Na później, tylko gdyby zabrakło pamięci — zmniejszenie ARC hosta do 16 GiB:**
+```
+# od razu (ARC zmniejsza się stopniowo); najpierw minimum, bo domyślnie wynosi 1/32 pamięci, czyli 16 GiB
 echo $((4*1024**3))  > /sys/module/zfs/parameters/zfs_arc_min
 echo $((16*1024**3)) > /sys/module/zfs/parameters/zfs_arc_max
 
-# ARC na stałe (kopia pliku, podmiana albo dopisanie wartości, odświeżenie initramfs)
+# na stałe (kopia pliku, podmiana albo dopisanie wartości, odświeżenie initramfs)
 f=/etc/modprobe.d/zfs.conf; touch $f; cp $f /root/numa-backup/zfs.conf
 grep -q zfs_arc_max $f && sed -i 's/zfs_arc_max=[0-9]*/zfs_arc_max=17179869184/' $f || echo "options zfs zfs_arc_max=17179869184" >> $f
 grep -q zfs_arc_min $f && sed -i 's/zfs_arc_min=[0-9]*/zfs_arc_min=4294967296/' $f || echo "options zfs zfs_arc_min=4294967296" >> $f
 cat $f
 update-initramfs -u -k all
-
-# Sprawdzenie
-qm config 101 | grep -E '^(cores|numa0|affinity)'; qm config 102 | grep '^cores'
 awk '/^size|^c_min|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/kstat/zfs/arcstats
-numactl -H | grep free
 ```
 - Docelowe pule (rozdz. 2) są już dopasowane do maszyn z 12 vCPU: po 12 wątków w puli każdego węzła (14–19 i 54–59 oraz 20–25 i 60–65). HPS ma w nich 6 rdzeni, usługi Alfreda 6, a modele 14.
 
