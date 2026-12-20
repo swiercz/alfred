@@ -41,11 +41,11 @@
 | Pula | Rdzenie (+ drugie wątki) | Kto | Pamięć |
 | :--- | :--- | :--- | :--- |
 | Host | 0–1 (+40–41) | Proxmox, wątki wejścia-wyjścia QEMU | — |
-| HPS (nowa maszyna) | 2–9 (+42–49) | maszyna HPS-u, 8 vCPU | węzeł 0, przypięta |
-| Alfred — usługi (nowa maszyna) | 10–15 (+50–55) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 12 vCPU | węzeł 0, przypięta |
-| Pula węzła 0 | 16–19 (+56–59) | TrueNAS (kontroler SATA w chipsecie przy CPU1), OPNsense i ingress (karty sieciowe przy CPU1) | TrueNAS i OPNsense przypięte do węzła 0 |
-| Alfred — modele (nowa maszyna) | 24–39 | model ciągły, nocą model nocny; 16 vCPU = 16 wątków `llama.cpp` na rdzeniach fizycznych; drugie wątki 64–79 zostają wolne, żeby nie dzielić rdzeni z innymi | węzeł 1, przypięta |
-| Pula węzła 1 | 20–23 (+60–63) | windows-server, debian-kruchy, docker, webtop | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
+| HPS (nowa maszyna) | 2–7 (+42–47) | maszyna HPS-u, 6–8 vCPU | węzeł 0, przypięta |
+| Alfred — usługi (nowa maszyna) | 8–13 (+48–53) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 12 vCPU | węzeł 0, przypięta |
+| Pula węzła 0 | 14–19 (+54–59) | TrueNAS (12 vCPU; kontroler SATA w chipsecie przy CPU1), OPNsense (12 vCPU) i ingress (4 vCPU; karty sieciowe przy CPU1) | TrueNAS i OPNsense przypięte do węzła 0 |
+| Alfred — modele (nowa maszyna) | 26–39 | model ciągły, nocą model nocny; 14 vCPU = 14 wątków `llama.cpp` na rdzeniach fizycznych (generowanie nasyca pamięć już przy ok. 10–12 rdzeniach); drugie wątki 66–79 zostają wolne, żeby nie dzielić rdzeni z innymi | węzeł 1, przypięta |
+| Pula węzła 1 | 20–25 (+60–65) | windows-server (12 vCPU), debian-kruchy, docker, webtop — każda najwyżej 12 vCPU | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
 
 - Wielkość pul to punkt wyjścia. Korekta po pomiarach: jak `llama.cpp` skaluje się z 12, 14, 16 i 18 wątkami (generowanie zwykle nasyca pamięć już przy ok. 10–12 rdzeniach) i jak obciążone są pozostałe maszyny.
 - Liczba vCPU maszyny w puli nie powinna przekraczać liczby wątków puli. Więcej vCPU niż wątków spowalnia gościa, zwłaszcza Windows.
@@ -67,7 +67,8 @@
   - maszyny nieważne dla Alfreda: `affinity` ich puli i niższa waga (`cpuunits`), bez przypinania pamięci;
   - bez swapu; przezroczyste duże strony (THP) już działają (ok. 211 GB pamięci maszyn na stronach 2 MB), więc stałe strony 1 GB tylko wtedy, gdy pomiar pokaże zysk;
   - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów;
-  - maszyny HPS-u i Alfreda bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić ich pamięć na drugi węzeł.
+  - maszyny HPS-u i Alfreda bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić ich pamięć na drugi węzeł;
+  - pamięć podręczna ZFS hosta (ARC) ograniczona do ok. 16 GiB (było 64 GiB) — dyski maszyn mają własne pamięci podręczne, a TrueNAS własny ARC.
 - **W maszynie z modelami:**
   - `llama.cpp` z `--threads` równym liczbie vCPU na rdzeniach fizycznych i z `--mlock`;
   - pamięć podręczna KV w tmpfs (`--slot-save-path`, `--cache-reuse`).
@@ -179,7 +180,7 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 - **Jeśli Windows nie wyłączy się w czasie** (`qm reboot` zakończy się błędem), wyłączyć go z wnętrza systemu i uruchomić poleceniem `qm start 102`.
 - **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
 - **Resztki pamięci na niewłaściwym węźle** przeniesie z czasem automatyczne równoważenie NUMA albo od razu `migratepages <pid> <z węzła> <do węzła>`.
-- **Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda,** pule zwężają się do docelowych z rozdz. 2 (20–23 i 60–63 oraz 16–19 i 56–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
+- **Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda,** pule zwężają się do docelowych z rozdz. 2 (20–25 i 60–65 oraz 14–19 i 54–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
 
 **Wynik (20.12, po ponownym uruchomieniu wszystkich maszyn; OPNsense na końcu):**
 
@@ -197,6 +198,31 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 - Kontroler SATA (`00:1f.2`) jest na węźle 0 — potwierdzone.
 - Wolne: węzeł 0 — ok. 128 GB (zmieszczą się HPS i usługi Alfreda, razem ok. 80 GB), węzeł 1 — ok. 177 GB (modele ok. 64–96 GB i zapas na wzrost pozostałych maszyn). Poza maszynami zajęte jest ok. 80 GB — pamięć podręczna ZFS hosta do sprawdzenia (wyżej).
 - KSM: wyłączony (`run=0`, nic nie scalone), `merge_across_nodes=1`. Proxmox włącza KSM dopiero przy ok. 80% zajętej pamięci. Na zapas można ustawić `echo 0 > /sys/kernel/mm/ksm/merge_across_nodes` — działa tylko wtedy, gdy nic nie jest scalone, a na stałe przez `sysfsutils` (`kernel/mm/ksm/merge_across_nodes = 0` w `/etc/sysfs.conf`).
+
+**Zmiany po wyniku (20.12, decyzja Przemka): TrueNAS 12 vCPU, windows-server 12 vCPU i mniejsza pamięć podręczna ZFS hosta.** ARC hosta zajmował 64 GiB (limit `c_max` 64 GiB, w pełni wykorzystany). Dyski maszyn mają własne pamięci podręczne w gościach, a TrueNAS — własny ARC, więc 16 GiB wystarczy; zwolnione ok. 48 GiB rozkłada się mniej więcej po równo na oba węzły.
+```
+# TrueNAS: 12 vCPU — wpis numa0 musi obejmować wszystkie vCPU; przypięcie przejściowo: cały węzeł 0 bez rdzeni hosta
+qm set 101 --cores 12 --numa0 cpus=0-11,hostnodes=0,memory=81920,policy=bind --affinity 2-19,42-59
+qm set 102 --cores 12                                           # windows-server
+qm reboot 101 --timeout 300 && qm reboot 102 --timeout 600
+
+# ARC hosta od razu (zmniejsza się stopniowo); najpierw minimum, bo domyślnie wynosi 1/32 pamięci, czyli 16 GiB
+echo $((4*1024**3))  > /sys/module/zfs/parameters/zfs_arc_min
+echo $((16*1024**3)) > /sys/module/zfs/parameters/zfs_arc_max
+
+# ARC na stałe (kopia pliku, podmiana albo dopisanie wartości, odświeżenie initramfs)
+f=/etc/modprobe.d/zfs.conf; touch $f; cp $f /root/numa-backup/zfs.conf
+grep -q zfs_arc_max $f && sed -i 's/zfs_arc_max=[0-9]*/zfs_arc_max=17179869184/' $f || echo "options zfs zfs_arc_max=17179869184" >> $f
+grep -q zfs_arc_min $f && sed -i 's/zfs_arc_min=[0-9]*/zfs_arc_min=4294967296/' $f || echo "options zfs zfs_arc_min=4294967296" >> $f
+cat $f
+update-initramfs -u -k all
+
+# Sprawdzenie
+qm config 101 | grep -E '^(cores|numa0|affinity)'; qm config 102 | grep '^cores'
+awk '/^size|^c_min|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/kstat/zfs/arcstats
+numactl -H | grep free
+```
+- Docelowe pule (rozdz. 2) są już dopasowane do maszyn z 12 vCPU: po 12 wątków w puli każdego węzła (14–19 i 54–59 oraz 20–25 i 60–65). HPS ma w nich 6 rdzeni, usługi Alfreda 6, a modele 14.
 
 **Kolejność (20.12):**
 1. **Teraz:** zmniejszenie pamięci i stan przejściowy przypięć — jedno ponowne uruchomienie każdej maszyny. Najpierw TrueNAS, bo zwalnia ok. 82 GB na węźle 1.
