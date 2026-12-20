@@ -61,6 +61,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 
 ### 3.1. Polecenia (host Newton)
 
+0. Kopia obecnych konfiguracji maszyn (na wypadek pomyłki): `mkdir -p /root/alfred-backup && cp /etc/pve/qemu-server/10[0-6].conf /root/alfred-backup/`.
 1. **Na Newtonie `local` ma już typ `snippets` (`storage.cfg`, 20.12) — ten krok można pominąć.** Magazyn `local` musi przyjmować skrypty (*snippets*) — tylko z takiego magazynu Proxmox uruchamia skrypty maszyn. `pvesm set --content` zastępuje całą listę typów, więc polecenie najpierw odczytuje obecną listę z `/etc/pve/storage.cfg` (np. `iso,vztmpl,backup`), dopisuje `snippets` i zapisuje; jeśli `snippets` już jest, nic nie zmienia. To samo w interfejsie: Datacenter → Storage → `local` → Edit → Content → zaznaczyć dodatkowo *Snippets*:
    ```bash
    c=$(awk '$1 ~ /:$/ {f=($1=="dir:" && $2=="local")} f && $1=="content" {print $2}' /etc/pve/storage.cfg); echo "local: $c"
@@ -130,8 +131,12 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 
 ### 3.2. Instalacja i podział w gościu
 
-- Debian 13 z netinst przez konsolę Proxmoksa: tylko „SSH server” i „standard system utilities”; `scsi0` — system bez swapu (DESIGN.md pkt 3.3.A), `scsi1` — ext4 w `/srv`, `scsi2` — ext4 w `/srv/hps`.
-- Po instalacji: `apt install qemu-guest-agent numactl nftables` i `numactl -H` — dwa węzły po 24 CPU, po ok. 80 GB.
+- **Instalacja** (konsola Proxmoksa, Debian 13 netinst; maszyna potrzebuje na ten czas internetu):
+  - nazwa hosta `alfred`, sieć z DHCP (OPNsense), strefa czasowa Polska;
+  - partycjonowanie ręczne, bez swapu (DESIGN.md pkt 3.3.A): dysk 68,7 GB (`sda`, 64 GiB) — partycja EFI 1 GB i reszta ext4 jako `/`; dysk 240,5 GB (`sdb`, 224 GiB) — jedna partycja ext4 jako `/srv`; dysk 34,4 GB (`sdc`, 32 GiB) — jedna partycja ext4 jako `/srv/hps` (punkt montowania wpisany ręcznie). Ostrzeżenie o braku swapu — kontynuować;
+  - oprogramowanie: tylko „SSH server” i „standard system utilities”.
+- **Po instalacji** w gościu: `apt install qemu-guest-agent numactl nftables` i `systemctl start qemu-guest-agent`; `numactl -H` — dwa węzły po 24 CPU i ok. 80 GB; `lsblk` — `/`, `/srv` i `/srv/hps` na trzech dyskach. Na hoście: `qm set 107 --ide2 none,media=cdrom` (odłączenie obrazu instalatora) i `qm guest cmd 107 ping` (brak komunikatu oznacza, że agent działa).
+- **OPNsense:** stałe przypisanie adresu dla MAC maszyny (`qm config 107 | grep net0`), żeby reguły zapory mogły wskazywać jej adres.
 - **Trzy grupy usług systemd** (*slices*):
 
 | Grupa | vCPU gościa | Pamięć | Sieć |
