@@ -66,7 +66,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
    c=$(awk '$1 ~ /:$/ {f=($1=="dir:" && $2=="local")} f && $1=="content" {print $2}' /etc/pve/storage.cfg); echo "local: $c"
    case ",$c," in *,snippets,*) ;; *) [ -n "$c" ] && pvesm set local --content "$c,snippets" ;; esac
    ```
-2. Skrypt przypinający wątki:
+2. Skrypt przypinający wątki. **Po co:** `affinity` w Proxmoksie ogranicza całą maszynę do listy rdzeni, ale nie decyduje, który vCPU działa na którym rdzeniu. Maszyna leży na obu procesorach, a pamięć każdej części jest przypięta do jednego węzła. Bez skryptu wątek modelu (pamięć na węźle 1) mógłby trafić na rdzeń węzła 0 i czytać wagi przez łącze między procesorami — szac. 20–35 GB/s zamiast ok. 65 GB/s, czyli model nawet ok. 2 razy wolniejszy. Skrypt uruchamia się sam przy każdym starcie maszyny i przypina każdy vCPU do jednego rdzenia; Proxmox nie ma takiej opcji wbudowanej. Przy dwóch maszynach (każda na jednym węźle) nie byłby potrzebny:
    ```bash
    mkdir -p /var/lib/vz/snippets
    cat > /var/lib/vz/snippets/alfred-pin.sh <<'EOF'
@@ -106,7 +106,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
      --ide2 local:iso/debian-13.3.0-amd64-netinst.iso,media=cdrom --boot 'order=scsi0;ide2' \
      --agent 1 --onboot 1 --startup order=4,up=60
    ```
-4. Obecne maszyny do docelowych pul — od razu, bez restartu. `qm set` zapisuje przypięcie na stałe (Proxmox pokaże je jako zmianę oczekującą do restartu):
+4. Obecne maszyny do docelowych pul — od razu, bez restartu. **Po co:** `affinity` mówi, gdzie maszyna może działać, ale nie zabrania tych rdzeni innym. Dziś pozostałe maszyny mogą działać na całym swoim węźle (przejściowe przypięcie z 20.12, „do czasu nowych maszyn”), więc np. webtop (24 vCPU) może zajmować rdzenie 26–39, na których będą liczone modele, a TrueNAS przy scrubie — rdzenie HPS-u i rozpoznawania mowy. Krok można odłożyć (VM 107 działa i bez niego), ale wtedy szybkość Alfreda i wyniki pomiarów zależą od obciążenia innych maszyn. `qm set` zapisuje przypięcie na stałe (Proxmox pokaże je jako zmianę oczekującą do restartu):
    ```bash
    for i in 100 101 104; do taskset -a -cp 14-19,54-59 $(cat /var/run/qemu-server/$i.pid) >/dev/null && qm set $i --affinity 14-19,54-59; done
    for i in 102 103 105 106; do taskset -a -cp 20-25,60-65 $(cat /var/run/qemu-server/$i.pid) >/dev/null && qm set $i --affinity 20-25,60-65; done
