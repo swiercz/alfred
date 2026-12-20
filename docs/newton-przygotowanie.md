@@ -133,7 +133,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 
 - **Instalacja** (konsola Proxmoksa, Debian 13 netinst; maszyna potrzebuje na ten czas internetu):
   - nazwa hosta `alfred`, sieć z DHCP (OPNsense), strefa czasowa Polska;
-  - partycjonowanie ręczne, bez swapu (DESIGN.md pkt 3.3.A): dysk 274,9 GB (`sda`, 256 GiB) — nowa tablica partycji, partycja 1 GB jako *EFI System Partition* i reszta ext4 jako `/`. Ostrzeżenie o braku swapu — kontynuować;
+  - partycjonowanie ręczne, bez swapu (DESIGN.md pkt 3.3.A — swap zapisałby zawartość pamięci, m.in. L1, na dysk, a z nim do kopii). Partycjonowanie z przewodnikiem proponuje swap (ok. 14 GB) — wtedy w podglądzie partycji usunąć partycję swap i partycję `/`, a w zwolnionym miejscu utworzyć jedną partycję ext4 jako `/`. Docelowo dysk 274,9 GB (`sda`, 256 GiB): nowa tablica partycji, partycja 1 GB jako *EFI System Partition* i reszta ext4 jako `/`. Ostrzeżenie o braku swapu — kontynuować;
   - oprogramowanie: tylko „SSH server” i „standard system utilities”.
 - **Po instalacji** w gościu: `apt install qemu-guest-agent numactl nftables` i `systemctl start qemu-guest-agent`; `numactl -H` — dwa węzły po 24 CPU i ok. 80 GB; `lsblk` — `sda` z `/boot/efi` i `/`. Na hoście: `qm set 107 --ide2 none,media=cdrom` (odłączenie obrazu instalatora) i `qm guest cmd 107 ping` (brak komunikatu oznacza, że agent działa).
 - **OPNsense:** stałe przypisanie adresu dla MAC maszyny (`qm config 107 | grep net0`), żeby reguły zapory mogły wskazywać jej adres.
