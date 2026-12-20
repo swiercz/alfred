@@ -45,7 +45,7 @@
 | Alfred — węzeł gościa 0 (usługi) | 7–13 (+47–53) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 14 vCPU | węzeł 0, przypięta (80 GB razem z HPS-em) |
 | Pula węzła 0 | 14–19 (+54–59) | TrueNAS (12 vCPU; kontroler SATA w chipsecie przy CPU1), OPNsense (12 vCPU) i ingress (4 vCPU; karty sieciowe przy CPU1) | TrueNAS i OPNsense przypięte do węzła 0 |
 | Alfred — węzeł gościa 1 (modele) | 26–39 | model ciągły, nocą model nocny; 14 vCPU = 14 wątków `llama.cpp` na rdzeniach fizycznych (generowanie nasyca pamięć już przy ok. 10–12 rdzeniach); drugie wątki 66–75 to 10 zapasowych vCPU maszyny (domyślnie nieużywane; oba gniazda gościa muszą mieć tyle samo vCPU), 76–79 wolne | 80 GB z węzła 1, przypięta |
-| Pula węzła 1 | 20–25 (+60–65) | windows-server (12 vCPU), debian-kruchy, docker, webtop — każda najwyżej 12 vCPU | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
+| Pula węzła 1 | 20–25 (+60–65) | windows-server (12 vCPU), webtop (16 vCPU, decyzja z 20.12), debian-kruchy i docker (po 16, docelowo najwyżej 12) | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
 
 - Wielkość pul to punkt wyjścia. Korekta po pomiarach: jak `llama.cpp` skaluje się z 12, 14, 16 i 18 wątkami (generowanie zwykle nasyca pamięć już przy ok. 10–12 rdzeniach) i jak obciążone są pozostałe maszyny.
 - Liczba vCPU maszyny w puli nie powinna przekraczać liczby wątków puli. Więcej vCPU niż wątków spowalnia gościa, zwłaszcza Windows.

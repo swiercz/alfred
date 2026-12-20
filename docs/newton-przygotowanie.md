@@ -61,7 +61,7 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
 
 ### 3.1. Polecenia (host Newton)
 
-1. Magazyn `local` musi przyjmować skrypty (*snippets*) — polecenie dopisuje je do obecnej listy:
+1. Magazyn `local` musi przyjmować skrypty (*snippets*) — tylko z takiego magazynu Proxmox uruchamia skrypty maszyn. `pvesm set --content` zastępuje całą listę typów, więc polecenie najpierw odczytuje obecną listę z `/etc/pve/storage.cfg` (np. `iso,vztmpl,backup`), dopisuje `snippets` i zapisuje; jeśli `snippets` już jest, nic nie zmienia. To samo w interfejsie: Datacenter → Storage → `local` → Edit → Content → zaznaczyć dodatkowo *Snippets*:
    ```bash
    c=$(awk '$1 ~ /:$/ {f=($1=="dir:" && $2=="local")} f && $1=="content" {print $2}' /etc/pve/storage.cfg); echo "local: $c"
    case ",$c," in *,snippets,*) ;; *) [ -n "$c" ] && pvesm set local --content "$c,snippets" ;; esac
@@ -121,11 +121,12 @@ echo "### THP"; cat /sys/kernel/mm/transparent_hugepage/enabled
    journalctl -t alfred-pin -n 2
    ```
    Oczekiwane: `CPU 0–4/KVM` → 2–6, `CPU 5–9/KVM` → 42–46, `CPU 10–16/KVM` → 7–13, `CPU 17–23/KVM` → 47–53, `CPU 24–37/KVM` → 26–39, `CPU 38–47/KVM` → 66–75, pozostałe wątki → 0, 1, 40, 41. Pamięć rośnie na obu węzłach, najwyżej do 80 GB na każdym.
-6. Opcjonalnie, przy dogodnym restarcie: debian-kruchy, docker i webtop do 12 vCPU, bo pula węzła 1 ma 12 wątków:
+6. webtop z 24 do 16 vCPU (decyzja z 20.12) — w dogodnym momencie, bo restart przerywa sesje pulpitu. Pula węzła 1 ma 12 wątków, więc webtop i tak dostanie najwyżej ich moc; 16 vCPU wystarczy przy zwykłym obciążeniu:
    ```bash
-   for i in 103 105 106; do qm set $i --cores 12 && qm reboot $i --timeout 300; done
+   qm set 106 --cores 16 && qm reboot 106 --timeout 300
+   qm config 106 | grep -E '^(cores|affinity)'
    ```
-   TrueNAS, OPNsense i ingress (razem 28 vCPU) dzielą pulę 12 wątków. Jeśli przy dużym ruchu VPN zabraknie mocy, warto zmniejszyć OPNsense do 4–6 vCPU (jej restart przerywa sieć wszystkich maszyn).
+   debian-kruchy i docker (po 16 vCPU) można opcjonalnie zmniejszyć tak samo. TrueNAS, OPNsense i ingress (razem 28 vCPU) dzielą pulę 12 wątków. Jeśli przy dużym ruchu VPN zabraknie mocy, warto zmniejszyć OPNsense do 4–6 vCPU (jej restart przerywa sieć wszystkich maszyn).
 
 ### 3.2. Instalacja i podział w gościu
 
