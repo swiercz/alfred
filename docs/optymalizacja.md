@@ -258,6 +258,8 @@ Jedna usługa `search_service` obsługuje: narzędzia Gemini (`search_memory_l3`
 
 ### 7.2. GPU (RX 5500 XT, 4 GB)
 
+> **Stan (20.12, DESIGN.md v2.52):** w Newtonie nie ma dziś żadnej karty graficznej — ten rozdział jest nieaktualny. Osadzenia i reranker działają na CPU w części usług, a mały model do zadań w tle — tylko jeśli pomiary pokażą potrzebę, też na CPU.
+
 > **Decyzja (17.12): wariant B** — wpisany do DESIGN.md v2.28. Wybór małego modelu na GPU po porównaniu jakości.
 
 | | Wariant A (dziś w DESIGN.md) | Wariant B (propozycja) |

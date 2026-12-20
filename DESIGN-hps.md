@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: HPS (Home Positioning System) — śledzenie osób i rozpoznawanie tożsamości (niezależnie od Alfreda)
 
-**Wersja:** 0.5 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; nowa karta graficzna dla Alfreda, HPS ewentualnie z RX 5500 XT; maszyna na Newtonie: 6 vCPU na rdzeniach 2–6, na razie bez szyfrowania)  
+**Wersja:** 0.6 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne usługi, rdzenie 2–6, baza, dysk i reguły zapory, na razie bez szyfrowania; Newton bez karty graficznej)  
 **Data:** 2026-12-20  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (tryby mieszkania), 1.6 (kategorie osób, śledzenie i identyfikacja), 1.9, 3.2 krok 1, 3.3.A, 3.3.L, 4.1, 4.2, sekcja 5 (etap 1, moduły 4–6); [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md); [docs/modele.md](docs/modele.md); [docs/optymalizacja.md](docs/optymalizacja.md) (rozdz. 5.5)
 
@@ -22,7 +22,7 @@ HPS (*Home Positioning System*) na bieżąco wie, kto i gdzie jest w mieszkaniu.
 | podgląd na żywo na planie mieszkania | — |
 
 **Dlaczego osobno:**
-- **niezawodność:** awaria, restart albo aktualizacja Alfreda nie wyłącza śledzenia, alertów ani obecności w Home Assistant;
+- **niezawodność:** awaria, restart albo aktualizacja usług Alfreda nie wyłącza śledzenia, alertów ani obecności w Home Assistant (od 20.12 HPS działa w tej samej maszynie co Alfred, więc zatrzymuje go tylko restart całej maszyny);
 - **bezpieczeństwo:** biometria jest w jednym miejscu, za wąskim interfejsem — Alfred nie przechowuje wektorów twarzy ani głosu;
 - **wydajność:** HPS ma własne, przypięte rdzenie, więc analiza obrazu i ścieżka krytyczna Alfreda nie zabierają sobie mocy;
 - **rozwój:** etap 1 to samodzielny system, który można zbudować, zmierzyć i używać, zanim powstanie Alfred.
@@ -54,7 +54,7 @@ Każdy odbiorca ma własny klucz i zakres danych.
 
 | Interfejs | Dla kogo | Co zawiera |
 | :--- | :--- | :--- |
-| **Strumień stanu** (WebSocket albo gRPC w sieci Newtona) | Alfred, podgląd na planie | ślady `TrackedEntity` (DESIGN.md pkt 4.1): rodzaj, tożsamość, kategoria, `is_child`, pewność, strefa, pozycja, czynność, czas ostatniego potwierdzenia |
+| **Strumień stanu** (WebSocket albo gRPC — lokalnie w maszynie) | Alfred, podgląd na planie | ślady `TrackedEntity` (DESIGN.md pkt 4.1): rodzaj, tożsamość, kategoria, `is_child`, pewność, strefa, pozycja, czynność, czas ostatniego potwierdzenia |
 | **Zdarzenia** | Alfred | wejście do pomieszczenia i wyjście z niego, przyjście do mieszkania i wyjście, potwierdzenie albo utrata tożsamości, minięcie się, kot i robot |
 | **Zapytania** | Alfred | kto jest w strefie; kto stoi przed tabletem (z oceną, czy to żywa osoba, i czy ktoś stoi z tyłu); dopasowanie głosu: wektor, węzeł i czas → osoba, pewność, ślad |
 | **Rejestr tożsamości** | Alfred (narzędzie `manage_person`), panel HPS-u | rejestracja osoby (twarz, głos, sylwetka), kategoria i `is_child`, „zapomnij” — tylko Przemek i Marta |
@@ -92,7 +92,7 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 
 ## 6. Dane i prywatność
 
-- Wszystkie dane HPS-u są `STRICT_LOCAL`. Maszyna HPS-u nie ma dostępu do internetu.
+- Wszystkie dane HPS-u są `STRICT_LOCAL`. Usługi HPS-u nie mają dostępu do internetu (zapora w maszynie rozróżnia usługi, DESIGN.md pkt 3.3.G), a jego baza ma osobną rolę i osobny dysk wirtualny, niedostępne dla usług Alfreda.
 - **Ślady** są tylko w pamięci (RAM). **Dziennik zdarzeń** jest minimalny: propozycja 24 h, bez pozycji. Alfred przenosi zdarzenia do L1 i L2 według własnych zasad (etap 6).
 - **Biometria** jest tylko w bazie HPS-u (osobna baza i hasła, rozdz. 7). Retencja jak w DESIGN.md pkt 1.9: wektor wyglądu w obrębie dnia lub wizyty, obcy 24 h, zarejestrowani goście 12 miesięcy. Przy każdym wektorze zapisana jest wersja modelu (W17 z przeglądu).
 - **Dostęp:** zapytania o drugiego dorosłego dotyczą tylko stanu bieżącego, nie historii ([docs/modele.md](docs/modele.md), rozdz. 6). W Home Assistant historia encji z obecnością w pomieszczeniach jest wyłączona z zapisu (recorder).
@@ -106,10 +106,10 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 
 ## 8. Wdrożenie
 
-- Osobna maszyna wirtualna na Newtonie (`VM-HPS`; propozycja: VM 108 `hps`, 6 vCPU, 32 GB, dysk 64 GB), przypięta do rdzeni 2–6 gniazda 1 i ich drugich wątków (10 wątków; obciążenie do zmierzenia), z własnym PostgreSQL (rejestr i biometria) i Redisem (stan bieżący). W sieci `vmbr2` za OPNsense, bez internetu; na razie bez szyfrowania dysku (DESIGN.md pkt 3.3.G). Polecenia: [docs/newton-przygotowanie.md](docs/newton-przygotowanie.md), rozdz. 5.
-- Bez GPU: obraz dekodowany na CPU (klatki kluczowe). Nowa karta graficzna, gdy się pojawi, trafi do maszyny Alfreda — jej pamięci potrzebują model językowy i rozpoznawanie mowy, a modele HPS-u są małe i działają na CPU. HPS może wtedy dostać obecny RX 5500 XT: dekodowanie obrazu, modele obrazu przez Vulkan — do sprawdzenia (propozycja; DESIGN.md pkt 3.3.A, [docs/gpu.md](docs/gpu.md), rozdz. 0b).
+- Na Newtonie w tej samej maszynie wirtualnej co Alfred (VM 107, decyzja z 20.12), jako osobne usługi: własne rdzenie (2–6 gniazda 1 i ich drugie wątki — 10 vCPU maszyny; obciążenie do zmierzenia), osobna grupa usług systemd z gwarantowaną pamięcią, własny PostgreSQL (rejestr i biometria) i Redis (stan bieżący) na osobnym dysku wirtualnym, reguły zapory bez internetu; na razie bez szyfrowania dysku (DESIGN.md pkt 3.3.G). Restart całej maszyny zatrzymuje też HPS. Konfiguracja: [docs/newton-przygotowanie.md](docs/newton-przygotowanie.md), rozdz. 3.
+- Bez GPU (Newton nie ma dziś karty graficznej): obraz dekodowany na CPU (klatki kluczowe), a modele HPS-u są małe i działają na CPU. Gdy pojawi się karta, pierwszeństwo mają model językowy i rozpoznawanie mowy (DESIGN.md pkt 3.3.A).
 - Startuje sama, bez Alfreda. Ma własną samokontrolę, status w MQTT, wersje modeli i konfiguracji oraz osobne aktualizacje.
-- **Kod w jednym repozytorium z Alfredem** (decyzja z 18.12): osobny katalog (np. `hps/`), wspólna konfiguracja mieszkania — strefy, czujniki i plan z `docs/plan` jako jedno źródło współrzędnych dla HPS-u i planu interaktywnego — wspólne testy i narzędzia. Wdrażany osobno, do własnej maszyny wirtualnej.
+- **Kod w jednym repozytorium z Alfredem** (decyzja z 18.12): osobny katalog (np. `hps/`), wspólna konfiguracja mieszkania — strefy, czujniki i plan z `docs/plan` jako jedno źródło współrzędnych dla HPS-u i planu interaktywnego — wspólne testy i narzędzia. Wdrażany osobno — własne usługi i aktualizacje.
 
 ### 8.1. Czy HPS może działać na Dell Wyse J4105? (do decyzji)
 
@@ -123,7 +123,7 @@ Wyse J4105 stoi w biurze (węzeł audio biura, e-papier). Uruchomienie na nim HP
 
 | Wariant | Co gdzie | Zalety | Wady |
 | :--- | :--- | :--- | :--- |
-| **A.** Cały HPS na Newtonie (dziś) | `VM-HPS` | najwięcej mocy, biometria w serwerowni | przy awarii VPN albo Newtona w domu nie ma obecności ani alertów z HPS-u |
+| **A.** Cały HPS na Newtonie (dziś) | maszyna Alfreda (VM 107), osobne usługi | najwięcej mocy, biometria w serwerowni | przy awarii VPN albo Newtona w domu nie ma obecności ani alertów z HPS-u |
 | **B.** Rdzeń w domu, rozpoznawanie na Newtonie (**polecany**) | Wyse: śledzenie z mmWave, tożsamość przypisana do śladów, klasa obecności, pomieszczenia w HA, alerty, podgląd. Newton: analiza obrazu, wektory twarzy, sylwetki i wyglądu, dopasowanie głosu dla Alfreda, biometria | obecność, pomieszczenia i alerty działają bez serwerowni; biometria zostaje w serwerowni; Wyse jest mało obciążony | dwie części do utrzymania; bez Newtona nowe osoby są Obcymi, dopóki nie potwierdzi ich Nuki albo telefon |
 | **C.** Cały HPS na Wyse'ie z akceleratorem | Wyse z akceleratorem Coral (USB albo M.2 w gnieździe karty Wi-Fi, ok. 150–450 zł) do wykrywania osób; twarze na CPU | wszystko w domu, Newton wolny | biometria w domu, mniej mocy przy wielu osobach, zakup akceleratora |
 
@@ -137,6 +137,7 @@ Wyse J4105 stoi w biurze (węzeł audio biura, e-papier). Uruchomienie na nim HP
 | HPS | Alfred przyjmuje najbardziej restrykcyjny tryb (nie wie, kto słucha) i nie przyjmuje poleceń głosowych z węzłów (nie zweryfikuje mówcy). Działają „naciśnij i mów” (tożsamość z telefonu, jak na Signalu) i Signal. HA widzi `hps/online = offline`; alarm działa normalnie w PLC |
 | kamera albo czujnik | niższa pewność tożsamości, więcej śladów „niepewnych”, więc bardziej restrykcyjna klasa obecności |
 | VPN między mieszkaniem a serwerownią | HPS nie dostaje danych z mieszkania, a HA widzi `hps/online = offline` (W6 z przeglądu) |
+| restart maszyny na Newtonie (np. aktualizacja jądra) | HPS i Alfred stoją razem przez ok. 1–2 min (szac.); HA widzi `hps/online = offline`, alarm działa normalnie w PLC — restarty planować |
 
 ## 10. Testy i odbiór
 

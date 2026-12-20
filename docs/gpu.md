@@ -6,6 +6,8 @@
 
 > **Zasada (20.12, DESIGN.md v2.41):** najpierw wszystko na CPU z przypisaniem NUMA; karta graficzna dopiero wtedy, gdy pomiary pokażą wąskie gardło — kryteria w [cpu-numa.md](cpu-numa.md), rozdz. 4. Porównania poniżej dotyczą tej ewentualnej karty.
 
+> **Stan (20.12, DESIGN.md v2.52):** w Newtonie nie ma dziś żadnej karty graficznej (`lspci` pokazuje tylko grafikę kontrolera BMC). Fragmenty o pracy na RX 5500 XT poniżej są nieaktualne — wszystko działa na CPU.
+
 ## 0. Decyzja (15.12): zakup odłożony
 
 Karty są teraz bardzo drogie, więc zakup odkładamy do spadku cen. Do tego czasu Alfred działa na RX 5500 XT:

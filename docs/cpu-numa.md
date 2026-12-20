@@ -36,15 +36,15 @@
 
 **Numeracja na Newtonie** (`numactl -H`, 20.12): węzeł 0 to rdzenie fizyczne 0–19 i ich drugie wątki (Hyper-Threading) 40–59, węzeł 1 — rdzenie 20–39 i wątki 60–79. Na przykład CPU 0 i 40 to ten sam rdzeń.
 
-**Najważniejsza zasada:** w Proxmoksie `affinity` przypina cały proces maszyny, a nie pojedyncze vCPU. **Decyzja (20.12): jedna maszyna Alfreda na obu węzłach.** Gość widzi dwa węzły NUMA (2 gniazda po 14 rdzeni), pamięć przypinają wpisy `numa0` i `numa1`, a każdy vCPU — skrypt Proxmoksa (*hookscript*). Pozostałe maszyny leżą na jednym węźle. Konfiguracja i polecenia: [newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 3.
+**Najważniejsza zasada:** w Proxmoksie `affinity` przypina cały proces maszyny, a nie pojedyncze vCPU. **Decyzja (20.12): jedna maszyna na obu węzłach — Alfred i HPS.** Gość widzi dwa węzły NUMA (2 gniazda po 24 vCPU), pamięć przypinają wpisy `numa0` i `numa1`, a każdy vCPU — skrypt Proxmoksa (*hookscript*). Pozostałe maszyny leżą na jednym węźle. Konfiguracja i polecenia: [newton-przygotowanie.md](newton-przygotowanie.md), rozdz. 3.
 
 | Pula | Rdzenie (+ drugie wątki) | Kto | Pamięć |
 | :--- | :--- | :--- | :--- |
 | Host | 0–1 (+40–41) | Proxmox, wątki wejścia-wyjścia maszyny Alfreda (przypina je skrypt) | — |
-| HPS (nowa maszyna) | 2–6 (+42–46) | maszyna HPS-u, 6 vCPU | węzeł 0, przypięta |
-| Alfred — węzeł gościa 0 (usługi) | 7–13 (+47–53) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 14 vCPU | 48 GB z węzła 0, przypięta |
+| HPS (w maszynie Alfreda) | 2–6 (+42–46) | usługi HPS-u, 10 vCPU maszyny | węzeł 0, przypięta (80 GB razem z usługami Alfreda) |
+| Alfred — węzeł gościa 0 (usługi) | 7–13 (+47–53) | rozpoznawanie mowy (z rdzeniami zarezerwowanymi dla poleceń), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper; 14 vCPU | węzeł 0, przypięta (80 GB razem z HPS-em) |
 | Pula węzła 0 | 14–19 (+54–59) | TrueNAS (12 vCPU; kontroler SATA w chipsecie przy CPU1), OPNsense (12 vCPU) i ingress (4 vCPU; karty sieciowe przy CPU1) | TrueNAS i OPNsense przypięte do węzła 0 |
-| Alfred — węzeł gościa 1 (modele) | 26–39 | model ciągły, nocą model nocny; 14 vCPU = 14 wątków `llama.cpp` na rdzeniach fizycznych (generowanie nasyca pamięć już przy ok. 10–12 rdzeniach); drugie wątki 66–79 zostają wolne, żeby nie dzielić rdzeni z innymi | 80 GB z węzła 1, przypięta |
+| Alfred — węzeł gościa 1 (modele) | 26–39 | model ciągły, nocą model nocny; 14 vCPU = 14 wątków `llama.cpp` na rdzeniach fizycznych (generowanie nasyca pamięć już przy ok. 10–12 rdzeniach); drugie wątki 66–75 to 10 zapasowych vCPU maszyny (domyślnie nieużywane; oba gniazda gościa muszą mieć tyle samo vCPU), 76–79 wolne | 80 GB z węzła 1, przypięta |
 | Pula węzła 1 | 20–25 (+60–65) | windows-server (12 vCPU), debian-kruchy, docker, webtop — każda najwyżej 12 vCPU | bez przypięcia: jądro przydziela pamięć lokalnie, a gdy jej zabraknie — z drugiego węzła |
 
 - Wielkość pul to punkt wyjścia. Korekta po pomiarach: jak `llama.cpp` skaluje się z 12, 14, 16 i 18 wątkami (generowanie zwykle nasyca pamięć już przy ok. 10–12 rdzeniach) i jak obciążone są pozostałe maszyny.
@@ -68,7 +68,7 @@
   - maszyny nieważne dla Alfreda: `affinity` ich puli i niższa waga (`cpuunits`), bez przypinania pamięci;
   - bez swapu; przezroczyste duże strony (THP) już działają (ok. 211 GB pamięci maszyn na stronach 2 MB), więc stałe strony 1 GB tylko wtedy, gdy pomiar pokaże zysk;
   - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów;
-  - maszyny HPS-u i Alfreda bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić ich pamięć na drugi węzeł;
+  - maszyna Alfreda (z HPS-em) bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić jej pamięć na drugi węzeł;
   - pamięć podręczna ZFS hosta (ARC) ograniczona do 32 GiB (było 64 GiB; decyzja z 20.12). Gdyby zabrakło pamięci, np. przy starcie maszyny z całą pamięcią zablokowaną (przekazane urządzenie PCI, w przyszłości karta graficzna), można zejść niżej (np. 16 GiB) — polecenia w rozdz. 6.
 - **W maszynie Alfreda (węzeł gościa 1, modele):**
   - `llama.cpp` uruchamiany przez `numactl --cpunodebind=1 --membind=1`, z `--threads` równym liczbie vCPU tego węzła (na rdzeniach fizycznych) i z `--mlock`;
@@ -181,7 +181,7 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 - **Jeśli Windows nie wyłączy się w czasie** (`qm reboot` zakończy się błędem), wyłączyć go z wnętrza systemu i uruchomić poleceniem `qm start 102`.
 - **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
 - **Resztki pamięci na niewłaściwym węźle** przeniesie z czasem automatyczne równoważenie NUMA albo od razu `migratepages <pid> <z węzła> <do węzła>`.
-- **Gdy powstaną maszyny Alfreda i HPS-u,** pule zwężają się do docelowych z rozdz. 2 (20–25 i 60–65 oraz 14–19 i 54–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
+- **Gdy powstanie maszyna Alfreda (z HPS-em),** pule zwężają się do docelowych z rozdz. 2 (20–25 i 60–65 oraz 14–19 i 54–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
 
 **Wynik (20.12, po ponownym uruchomieniu wszystkich maszyn; OPNsense na końcu):**
 
@@ -231,7 +231,7 @@ numactl -H | grep free
 **Kolejność (20.12):**
 1. **Teraz:** zmniejszenie pamięci i stan przejściowy przypięć — jedno ponowne uruchomienie każdej maszyny. Najpierw TrueNAS, bo zwalnia ok. 82 GB na węźle 1.
 2. **Decyzja (20.12):** jedna maszyna Alfreda na obu węzłach (DESIGN.md, sekcja 6 pkt 23).
-3. **Nowe maszyny:** Alfred (VM 107) i HPS od razu z docelowym przypięciem — polecenia w [newton-przygotowanie.md](newton-przygotowanie.md).
+3. **Nowa maszyna:** VM 107 (Alfred z HPS-em) od razu z docelowym przypięciem — polecenia w [newton-przygotowanie.md](newton-przygotowanie.md).
 4. **Zawężenie pozostałych maszyn do docelowych pul — bez restartu:**
    - `taskset -a -cp <pula> <pid>` zmienia przypięcie od razu, a `qm set <id> --affinity <pula>` zapisuje je na stałe;
    - pamięć dogoni procesory sama (`numa_balancing=1`) albo od razu po `migratepages <pid> <z węzła> <do węzła>`;

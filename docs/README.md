@@ -20,7 +20,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [transkrypcja.md](transkrypcja.md) | Rozpoznawanie mowy: zastosowania (polecenia, rozmowy do L1, notatki i wiadomości głosowe), porównanie modeli po polsku (Parakeet, Canary, Whisper, Cohere, Nemotron, Voxtral), proponowany przebieg z drugim przejściem i słownikiem domu, co waży więcej niż model, plan pomiaru. |
 | [propozycja-v5.md](propozycja-v5.md) | Ocena propozycji „Alfred v5” innego agenta (pliki `newton/` i `wyse/`): model ciągły Bocian S 1.0, model nocny Qwen3.8-27B, co przejąć, co jest sprzeczne z wcześniejszymi decyzjami, baza wiedzy, agenci proaktywni, ocena kodu i decyzje Przemka z 20.12. |
 | [cpu-numa.md](cpu-numa.md) | Obliczenia na CPU z przypisaniem NUMA: czy CPU wystarczy dla każdego zadania, przydział węzłów i ustawienia (Proxmox, `llama.cpp`), pomiary w etapie 0 i kryteria zakupu karty graficznej. |
-| [newton-przygotowanie.md](newton-przygotowanie.md) | Przygotowanie Newtona i utworzenie maszyny Alfreda: wynik sprawdzenia (pamięć, dysk, sieć, karty graficzne, IOMMU), decyzje z 20.12 (jedna maszyna, bez szyfrowania, VPN na OPNsense), dwa węzły NUMA ze skryptem przypinającym vCPU, polecenia `qm create` dla Alfreda i HPS-u, budżet pamięci węzłów. |
+| [newton-przygotowanie.md](newton-przygotowanie.md) | Przygotowanie Newtona i utworzenie jednej maszyny dla Alfreda i HPS-u: wynik sprawdzenia (pamięć, dysk, sieć, brak karty graficznej, IOMMU), decyzje z 20.12, dwa węzły NUMA ze skryptem przypinającym vCPU, polecenia `qm create`, podział usług w gościu (rdzenie, pamięć, zapora), budżet pamięci węzłów i porównanie jednej maszyny z kilkoma (NUMA, pamięć, izolacja, ryzyko wycieku przez modele). |
 
 ## Plany mieszkania
 
