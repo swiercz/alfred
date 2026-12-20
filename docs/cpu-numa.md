@@ -39,7 +39,9 @@
 | **Węzeł 0** (gniazdo 1) | 6–8 dla maszyny HPS-u; kilka zarezerwowanych dla rozpoznawania poleceń; pozostałe dla Alfreda | HPS; rozpoznawanie mowy (polecenia i rozmowy), bramka audio, orkiestrator, router Gemini, `egress_guard`, Redis, PostgreSQL, Piper | z węzła 0 |
 | **Węzeł 1** (gniazdo 2) | ok. 16–18 dla modelu ciągłego, reszta dla osadzeń, rerankera i — w szczycie — drugiego przejścia Canary | model ciągły (`llama.cpp`) | wagi i pamięć podręczna KV z węzła 1; tu trafi też ewentualna karta graficzna (gniazdo x16 przy CPU2) |
 | **Noc** | węzeł 1 i wolne rdzenie węzła 0 (bez rdzeni HPS-u i poleceń) | model nocny; model ciągły zostaje wczytany, ale zwykle stoi | rozłożona na oba węzły (`--numa distribute`) albo tylko węzeł 1 — co okaże się szybsze w pomiarze, bo przy dwóch gniazdach dochodzi ruch między procesorami |
-| **TrueNAS** (kopia nagrań z QNAP-a) | kilka rdzeni na węźle bliższym kontrolerowi dysków — wbudowane porty SATA są za chipsetem przy CPU1, więc domyślnie węzeł 0; jeśli dyski są na karcie w gnieździe przy CPU2 — węzeł 1 | ZFS, udostępnianie kopii | pamięć podręczna ZFS (ARC) z tego samego węzła |
+| **TrueNAS** (kopia nagrań z QNAP-a) | węzeł 0 — ma przekazany kontroler SATA z chipsetu (urządzenie `00:1f`), a chipset jest podłączony do CPU1. Dziś 16 vCPU bez przypięcia: zmniejszyć do ok. 4–8 albo dać im niższą wagę (`cpuunits`), żeby scrub i kopie nie zabierały mocy HPS-owi i rozpoznawaniu mowy | ZFS, udostępnianie kopii | 80 GB (głównie pamięć podręczna ZFS) — przypiąć do węzła 0 (`numa: 1`, `numa0: hostnodes=0,policy=bind`) |
+
+**Budżet pamięci (szac.):** węzeł 0 — TrueNAS 80 GB, HPS ok. 16–32 GB, usługi Alfreda i bazy ok. 30–50 GB; węzeł 1 — model ciągły ok. 20–25 GB, model nocny ok. 17–29 GB i pamięć KV. Oba węzły (po 256 GB) mają duży zapas.
 
 **Ustawienia:**
 - **Proxmox:**
@@ -87,3 +89,5 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
   - Producent jest nieustawiony, a numer seryjny ten sam na wszystkich ośmiu — wygląda to na moduły regenerowane z przeprogramowanym opisem (SPD).
   - Pamięć ma ECC, więc ewentualne błędy będą widoczne. Warto sprawdzić liczniki błędów (`grep -H . /sys/devices/system/edac/mc/mc*/ce_count` albo dziennik BMC: `ipmitool sel elist`).
   - Jeśli liczniki rosną, ustawić w BIOS-ie 2133 MT/s; przepustowość spadnie o ok. 11%.
+  - **Wynik z 20.12:** liczniki EDAC na wszystkich czterech kontrolerach pamięci (`mc0`–`mc3`) pokazują 0 błędów od ostatniego uruchomienia, więc 2400 MT/s może zostać. Liczniki będzie pilnować samokontrola (F17), z komunikatem przy każdym wzroście.
+  - Dziennik zdarzeń BMC (zachowuje się między restartami) najprościej sprawdzić w interfejsie WWW BMC (*Health Event Log*). `ipmitool` nie jest zainstalowany; gdyby po instalacji nie połączył się lokalnie, można go użyć przez sieć (`-I lanplus`). Do TrueNAS przekazane jest całe urządzenie `00:1f` — oprócz kontrolera SATA także mostek LPC i SMBus (zwykle wymusza to grupa IOMMU), więc host może nie widzieć części czujników.

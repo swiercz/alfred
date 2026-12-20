@@ -1,6 +1,6 @@
 # DESIGN DOCUMENT: ALFRED — Hybrydowy, Prywatny Asystent Domowy (Concierge / Majordomus)
 
-**Wersja dokumentu:** 2.42 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
+**Wersja dokumentu:** 2.43 (pełna specyfikacja: wymagania, sprzęt i topologia, architektura i przebieg end-to-end, dane i kontrakty narzędzi, plan wdrożenia, otwarte kwestie; historia zmian — sekcja 8)  
 **Data:** 2026-12-16  
 **Lokalizacja mieszkania:** Wrocław, ul. Boczna (Krzyki), ~94 m² + kotłownia w piwnicy  
 **Lokalizacja serwerowni:** Serwerownia na Politechnice Wrocławskiej (połączenie VPN Site-to-Site z mieszkaniem)  
@@ -344,7 +344,7 @@ Funkcje z analizy sekcji 1 ([docs/analiza-sekcji-1.md](docs/analiza-sekcji-1.md)
   * Zasilanie awaryjne: **UPS** w serwerowni.
   * Obudowa: duża obudowa 4U; kartę graficzną można w razie potrzeby zamontować poziomo nad płytą główną na przedłużce PCIe (riser).
   * Dostęp fizyczny i administracyjny ma wyłącznie Przemek.
-  * Hypervisor: **Proxmox VE** — hostuje maszynę wirtualną **`VM-AI-Context`** (główny orkiestrator Alfreda, `PostgreSQL`, `Redis`, `whisper.cpp`, `llama.cpp`, silnik śledzenia wieloobiektowego, baza wektorów biometrycznych) oraz VM **TrueNAS** (pula ZFS 40 TB udostępniana w trybie `read-only`). VM TrueNAS przechowuje też kopię zapasową nagrań z kamer z QNAP-a w mieszkaniu.
+  * Hypervisor: **Proxmox VE** — hostuje maszynę wirtualną **`VM-AI-Context`** (główny orkiestrator Alfreda, `PostgreSQL`, `Redis`, `whisper.cpp`, `llama.cpp`, silnik śledzenia wieloobiektowego, baza wektorów biometrycznych) oraz VM **TrueNAS** (pula ZFS 40 TB udostępniana w trybie `read-only`; przekazany kontroler SATA płyty głównej — 6 portów, urządzenie `00:1f`; 80 GB RAM, 16 vCPU). VM TrueNAS przechowuje też kopię zapasową nagrań z kamer z QNAP-a w mieszkaniu.
   * GPU: **AMD Radeon RX 5500 XT (4 GB VRAM)** pracujący na stosie **Vulkan**, na stałe przypisany do:
     * `whisper.cpp` (~1,8 GB VRAM — lokalne STT),
     * `llama.cpp` z lokalnym modelem `Qwen 3B / 4B` Q4_K_M (~2,0 GB VRAM — klasyfikacja, sanityzacja, kompresja L2, wyzwalacz *Silent Wingman*).
@@ -623,7 +623,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
 * węzeł 1 (gniazdo 2): model ciągły — wątki równe liczbie rdzeni fizycznych, wagi i pamięć podręczna KV z pamięci węzła 1 (`numactl`, `--mlock`); tu trafi też ewentualna karta graficzna (gniazdo x16 przy CPU2);
 * nocą model nocny na węźle 1 i wolnych rdzeniach węzła 0 (rozłożony na oba węzły albo tylko na węźle 1 — co okaże się szybsze w pomiarze);
 * maszyna wirtualna Alfreda ma dwa wirtualne węzły NUMA odwzorowane na fizyczne, przypięte vCPU, duże strony pamięci (HugePages) i nie używa swapu; maszyna HPS-u jest w całości na węźle 0;
-* maszyna TrueNAS (kopia nagrań) — kilka rdzeni na węźle bliższym kontrolerowi dysków (wbudowane porty SATA są przy CPU1, więc domyślnie węzeł 0).
+* maszyna TrueNAS (kopia nagrań) — na węźle 0, bo ma przekazany kontroler SATA z chipsetu, który jest przy CPU1: pamięć przypięta do węzła 0, a vCPU zmniejszone z 16 do ok. 4–8 albo z niższą wagą (`cpuunits`), żeby scrub i kopie nie zabierały mocy HPS-owi i rozpoznawaniu mowy.
 
 #### B. Pamięć L1–L3, sejfy i baza wiedzy `.md`
 * **L1** — `Redis` (osobna instancja bez zapisu na dysk), okno 5 min: surowy przebieg rozmów z mówcą i strefą. Używana tylko lokalnie (synteza L2, analiza Wingmana). Nigdy nie opuszcza Newtona.
@@ -750,7 +750,7 @@ Ten przydział **zastępuje opis z pkt 2.1**: tam Qwen na GPU robi także L2 i a
   * połączenia między usługami (TLS, klucze API ESPHome), sekrety poza repozytorium.
 * **Twarde blokady** (pkt 1.4) działają w warstwie narzędzi i na białej liście usług HA, niezależnie od tego, co zwróci model.
 * **Wstrzykiwanie poleceń** — krok 5 pkt 5.
-* **Samokontrola (F17):** monitorowanie VPN, mostków komunikatorów (U22), połączenia Signala, kamer, czujników, pamięci i kolejek GPU oraz kosztów API; komunikat, gdy coś przestaje działać.
+* **Samokontrola (F17):** monitorowanie VPN, mostków komunikatorów (U22), połączenia Signala, kamer, czujników, pamięci (także liczników błędów ECC z EDAC — komunikat przy każdym wzroście) i kolejek GPU oraz kosztów API; komunikat, gdy coś przestaje działać.
 * **Kopie zapasowe:**
   * **co:** bazy PostgreSQL (profile osób, L3, sejfy, archiwum wiadomości, kalendarze, rejestr wydatków) i baza HPS-u (rejestr tożsamości i biometria), oryginały paragonów i faktur oraz pliki `brain/` — codziennie, szyfrowane;
   * **gdzie** (propozycja): na QNAP w mieszkaniu, czyli krzyżowo — nagrania z QNAP-a trafiają na Newtona, a bazy Alfreda z Newtona na QNAP. Kopia na tym samym serwerze nie chroni przed jego awarią;
@@ -1083,7 +1083,7 @@ Etap 1 buduje HPS jako samodzielny system ([DESIGN-hps.md](DESIGN-hps.md)); Alfr
 | 19 | Rozpoznawanie mowy | porównanie Parakeeta, Canary, Cohere Transcribe i whispera na archiwalnych nagraniach z QNAP-a (Reolink i Tapo z dźwiękiem): fragmenty z domownikami, bez gości, wybrane ręcznie przez Przemka (za zgodą Marty), przetwarzane lokalnie poza Alfredem i bez chmury; transkrypcje wzorcowe poprawiane ręcznie; wszystko usuwane po testach. Mikrofony kamer są gorsze niż węzły audio, a w archiwum nie ma poleceń, więc polecenia trzeba nagrać osobno | pkt 1.9, 3.2 krok 2, [docs/transkrypcja.md](docs/transkrypcja.md) |
 | 20 | Gdzie działa HPS | cały na Newtonie (dziś), rdzeń na Dell Wyse J4105 w mieszkaniu i rozpoznawanie na Newtonie (propozycja) albo cały na Wyse'ie z akceleratorem Coral; ile RAM i jaki dysk ma Wyse; zasilanie awaryjne Wyse'a w biurze | pkt 3.3.L, [DESIGN-hps.md](DESIGN-hps.md) rozdz. 8.1 |
 | 21 | Propozycja v5 innego agenta | **rozstrzygnięte 20.12:** L1 → L2 na bieżąco (model ciągły); L2 → L3 i przebudowa bazy wiedzy co noc, głęboka przebudowa co miesiąc (model nocny); graf wiedzy (GraphRAG) w PostgreSQL (pkt 3.3.B); szkielet agentów i subagentów (pkt 3.3.M), konkretne agenty w trakcie pracy systemu; pliki `newton/` i `wyse/` zostają w obecnej strukturze | [docs/propozycja-v5.md](docs/propozycja-v5.md) |
-| 22 | Obliczenia na CPU i NUMA | pomiary w etapie 0 (także przepustowość pamięci każdego węzła); liczniki błędów ECC modułów 32 GB, które pracują z 2400 MT/s, choć numer części wskazuje DDR4-2133 (przy błędach — 2133 MT/s); karta graficzna dopiero po spełnieniu kryteriów | pkt 2.1, 3.3.A, [docs/cpu-numa.md](docs/cpu-numa.md) |
+| 22 | Obliczenia na CPU i NUMA | pomiary w etapie 0 (także przepustowość pamięci każdego węzła); przypięcie maszyny TrueNAS do węzła 0 i mniej vCPU (pkt 3.3.A); karta graficzna dopiero po spełnieniu kryteriów. Liczniki ECC (20.12): 0 błędów — moduły 32 GB zostają na 2400 MT/s, dalej pod obserwacją samokontroli (F17) | pkt 2.1, 3.3.A, [docs/cpu-numa.md](docs/cpu-numa.md) |
 
 ---
 
@@ -1160,3 +1160,4 @@ Etap 1 buduje HPS jako samodzielny system ([DESIGN-hps.md](DESIGN-hps.md)); Alfr
 | 2.40 | 2026-12-20 | **Propozycja v5 innego agenta** (pliki `newton/` i `wyse/`; ocena: [docs/propozycja-v5.md](docs/propozycja-v5.md)). Role modeli: **model ciągły** (propozycja: Bocian S 1.0 — polska adaptacja Qwen4-35B-A3B, Apache 2.0) do pracy bez przerwy zamiast Qwen3.5-35B-A3B; **model nocny** (propozycja: Qwen3.8-27B) do nocnego porządkowania L2 → L3, dziennika dnia i przebudowy bazy wiedzy; Gemini bez zmian (rozumowanie i wiedza ogólna tylko na danych zsyntetyzowanych). Zmiany w pkt 1.7 (porządkowanie pamięci lokalnie), 1.8, 3.2 krok 2, 3.3.A (pamięć podręczna KV w tmpfs, HugePages, zamiana modeli nocą na GPU), 3.3.B, 1.9 (test negatywny wycieku), sekcja 6 pkt 18 i nowy pkt 21 (L1 → L2 nocą czy na bieżąco, baza, agenci, pliki propozycji), słownik (nazwy L1–L3 tylko dla warstw pamięci). |
 | 2.41 | 2026-12-20 | **Decyzje Przemka do propozycji v5:** L1 → L2 na bieżąco (model ciągły); L2 → L3, dziennik dnia i aktualizacja grafu wiedzy co noc, głęboka przebudowa co miesiąc dla lepszego łączenia faktów (model nocny, zadanie wznawiane; pkt 1.7, 1.8, 3.3.B); **graf wiedzy (GraphRAG) w PostgreSQL** — encje, relacje, streszczenia grup, wyszukiwanie po sąsiedztwie z filtrem zakresu na każdym kroku (pkt 3.3.B, tabele w 4.2); **agenci i subagenci** jako rozszerzenia z manifestem uprawnień i brokerem powiadomień (nowy pkt 3.3.M, tabele `agent_runs` i `notifications`, moduł 12); pliki `newton/` i `wyse/` w obecnej strukturze. **Obliczenia na CPU z przypisaniem NUMA** jako zasada, karta graficzna dopiero po pomiarach (pkt 3.3.A — przydział NUMA; [docs/cpu-numa.md](docs/cpu-numa.md); sekcja 6 pkt 3 i nowy pkt 22). |
 | 2.42 | 2026-12-20 | Sekcja 2.1 (dane od Przemka z `dmidecode`): pamięć Newtona to DDR4-2400 LRDIMM, po 256 GB na procesor we wszystkich 4 kanałach (po 64 GB na kanał: 1× 64 GB albo 2× 32 GB), więc przeplata się na 4 kanały — teoretycznie 76,8 GB/s na gniazdo. Pkt 3.3.A: szacunek modelu ciągłego na CPU podniesiony do 10–20 tokenów/s; maszyna TrueNAS w przydziale NUMA. Sekcja 6 pkt 22: sprawdzić liczniki błędów ECC modułów 32 GB (numer części dla 2133 MT/s, praca z 2400 MT/s; [docs/cpu-numa.md](docs/cpu-numa.md), rozdz. 5). |
+| 2.43 | 2026-12-20 | Liczniki błędów ECC (EDAC) na wszystkich czterech kontrolerach pamięci: 0 — moduły 32 GB zostają na 2400 MT/s, a liczniki ECC trafiają do samokontroli (F17, pkt 3.3.G). Sekcja 2.1: VM TrueNAS ma przekazany kontroler SATA płyty głównej (6 portów, urządzenie `00:1f`), 80 GB RAM i 16 vCPU. Pkt 3.3.A: TrueNAS na węźle 0 (kontroler SATA jest w chipsecie przy CPU1) — pamięć przypięta do węzła 0, mniej vCPU albo niższa waga ([docs/cpu-numa.md](docs/cpu-numa.md), rozdz. 2 i 5). |
