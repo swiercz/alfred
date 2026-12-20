@@ -1,7 +1,7 @@
 # DESIGN DOCUMENT: HPS (Home Positioning System) — śledzenie osób i rozpoznawanie tożsamości (niezależnie od Alfreda)
 
-**Wersja:** 0.7 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne usługi, rdzenie 2–6, baza i reguły zapory, na razie bez szyfrowania; Newton bez karty graficznej)  
-**Data:** 2026-12-20  
+**Wersja:** 0.8 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne kontenery Docker Compose, rdzenie 2–6, baza i sieć bez internetu, na razie bez szyfrowania; Newton bez karty graficznej)  
+**Data:** 2026-12-21  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (tryby mieszkania), 1.6 (kategorie osób, śledzenie i identyfikacja), 1.9, 3.2 krok 1, 3.3.A, 3.3.L, 4.1, 4.2, sekcja 5 (etap 1, moduły 4–6); [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md); [docs/modele.md](docs/modele.md); [docs/optymalizacja.md](docs/optymalizacja.md) (rozdz. 5.5)
 
 ---
@@ -106,7 +106,7 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
 
 ## 8. Wdrożenie
 
-- Na Newtonie w tej samej maszynie wirtualnej co Alfred (VM 107, decyzja z 20.12), jako osobne usługi: własne rdzenie (2–6 gniazda 1 i ich drugie wątki — 10 vCPU maszyny; obciążenie do zmierzenia), osobna grupa usług systemd z gwarantowaną pamięcią, własny PostgreSQL (rejestr i biometria) i Redis (stan bieżący) w osobnym katalogu, reguły zapory bez internetu; na razie bez szyfrowania dysku (DESIGN.md pkt 3.3.G). Restart całej maszyny zatrzymuje też HPS. Konfiguracja: [docs/newton-przygotowanie.md](docs/newton-przygotowanie.md), rozdz. 3.
+- Na Newtonie w tej samej maszynie wirtualnej co Alfred (VM 107, decyzja z 20.12), jako osobne usługi: własne rdzenie (2–6 gniazda 1 i ich drugie wątki — 10 vCPU maszyny; obciążenie do zmierzenia), osobne kontenery Docker Compose (`cpuset` z vCPU 0–9, ochrona pamięci przez `mem_reservation`, `oom_score_adj`), własny PostgreSQL (rejestr i biometria) i Redis (stan bieżący) w osobnym katalogu, montowanym tylko w kontenerach HPS-u, własna sieć Dockera bez internetu (reguły w łańcuchu `DOCKER-USER`); na razie bez szyfrowania dysku (DESIGN.md pkt 3.3.G). Restart całej maszyny zatrzymuje też HPS. Konfiguracja: [docs/newton-przygotowanie.md](docs/newton-przygotowanie.md), rozdz. 3.
 - Bez GPU (Newton nie ma dziś karty graficznej): obraz dekodowany na CPU (klatki kluczowe), a modele HPS-u są małe i działają na CPU. Gdy pojawi się karta, pierwszeństwo mają model językowy i rozpoznawanie mowy (DESIGN.md pkt 3.3.A).
 - Startuje sama, bez Alfreda. Ma własną samokontrolę, status w MQTT, wersje modeli i konfiguracji oraz osobne aktualizacje.
 - **Kod w jednym repozytorium z Alfredem** (decyzja z 18.12): osobny katalog (np. `hps/`), wspólna konfiguracja mieszkania — strefy, czujniki i plan z `docs/plan` jako jedno źródło współrzędnych dla HPS-u i planu interaktywnego — wspólne testy i narzędzia. Wdrażany osobno — własne usługi i aktualizacje.

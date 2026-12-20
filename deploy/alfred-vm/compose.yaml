@@ -1,0 +1,90 @@
+# Alfred w VM 107: modele lokalne (llama.cpp) i interfejs czatu.
+# Instrukcja: README.md. Ustawienia: .env (wzór: .env.example).
+# vCPU gościa: 0-9 HPS, 10-23 usługi Alfreda, 24-37 modele, 38-47 zapasowe.
+
+name: alfred
+
+x-llama: &llama
+  cpuset: "24-37"                     # 14 vCPU modeli = rdzenie fizyczne hosta 26-39 (węzeł 1)
+  environment:
+    NUMA_NODE: "1"                    # entrypoint.sh: numactl --membind=1, wagi z pamięci węzła 1
+  cap_drop: [ALL]
+  cap_add: [SYS_NICE]                 # tylko dla numactl: bez niej seccomp Dockera blokuje set_mempolicy
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+  ulimits:
+    memlock: { soft: -1, hard: -1 }   # --mlock: wagi zostają w RAM
+  volumes:
+    - ${MODELS_DIR:-/srv/models}:/models:ro
+  networks: [models]
+  stop_grace_period: 30s
+  healthcheck:
+    test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 10m                 # wczytanie i zablokowanie wag w RAM
+    start_interval: 10s
+
+services:
+  bocian:
+    <<: *llama
+    build:
+      context: ./llama
+      args:
+        LLAMA_REF: c873d177e151c955207439730fa5b6664d7ad5e0   # jedyna wersja, do której pasuje poprawka autorów
+        PATCH_SET: bocian
+    command: >-
+      -m /models/${BOCIAN_MODEL:-bocian/Bocian-S-1.01-IQ3_S.gguf}
+      --ple /models/${BOCIAN_PLE:-bocian/Bocian-S-1.01-ple-Q4_0.gguf}
+      --alias bocian-s-1.01
+      -t 14 -fa on -c 32768 -np 2 --mlock
+      --jinja --reasoning ${BOCIAN_REASONING:-off}
+      --temp 0.6 --min-p 0.1 --top-k 0 --top-p 1.0
+      --host 0.0.0.0 --port 8080
+    restart: unless-stopped
+
+  qwen:
+    <<: *llama
+    profiles: [night]                 # nie startuje z samym "docker compose up"; działa zamiast Bociana
+    build:
+      context: ./llama
+      args:
+        LLAMA_REF: ${LLAMA_REF_QWEN:-ddf699022}
+    command: >-
+      -m /models/${QWEN_MODEL:-qwen/Qwen3.8-27B-Q8_0.gguf}
+      --alias qwen3.8-27b
+      -t 14 -fa on -c 32768 -np 1 --mlock
+      --jinja
+      --host 0.0.0.0 --port 8080
+    restart: "no"
+
+  webui:
+    image: caddy:2
+    cpuset: "10-23"
+    ports:
+      - "8443:8443"                   # czat z Bocianem
+      - "8444:8444"                   # czat z Qwenem (gdy działa)
+    environment:
+      UI_HOST: ${UI_HOST:-172.23.0.7}
+      UI_USER: ${UI_USER:-przemek}
+      UI_PASSWORD_HASH: ${UI_PASSWORD_HASH:?ustaw UI_PASSWORD_HASH w pliku .env - README.md, krok 3}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data              # m.in. klucz własnego urzędu certyfikacji
+      - caddy_config:/config
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]       # plik caddy ma tę zdolność w atrybutach; bez niej nie wystartuje
+    security_opt: ["no-new-privileges:true"]
+    networks: [models, front]
+    restart: unless-stopped
+
+networks:
+  models:
+    internal: true                    # bez wyjścia do internetu i bez portów na zewnątrz
+  front: {}
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

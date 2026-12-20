@@ -1,6 +1,6 @@
 # Dokumentacja projektu Alfred
 
-Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projektowe: śledzenie osób i rozpoznawanie tożsamości (HPS — *Home Positioning System*, niezależny od Alfreda) — [DESIGN-hps.md](../DESIGN-hps.md); integracja domofonu i dzwonka — [DESIGN-domofon.md](../DESIGN-domofon.md); wydatki, koszty mediów i lista zakupów — [DESIGN-wydatki.md](../DESIGN-wydatki.md).
+Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projektowe: śledzenie osób i rozpoznawanie tożsamości (HPS — *Home Positioning System*, niezależny od Alfreda) — [DESIGN-hps.md](../DESIGN-hps.md); integracja domofonu i dzwonka — [DESIGN-domofon.md](../DESIGN-domofon.md); wydatki, koszty mediów i lista zakupów — [DESIGN-wydatki.md](../DESIGN-wydatki.md). Wdrożenie w maszynie Alfreda na Newtonie (VM 107, Docker Compose): [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md).
 
 ![Plan mieszkania z umeblowaniem](img/plan_mieszkania.png)
 
@@ -20,7 +20,7 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [transkrypcja.md](transkrypcja.md) | Rozpoznawanie mowy: zastosowania (polecenia, rozmowy do L1, notatki i wiadomości głosowe), porównanie modeli po polsku (Parakeet, Canary, Whisper, Cohere, Nemotron, Voxtral), proponowany przebieg z drugim przejściem i słownikiem domu, co waży więcej niż model, plan pomiaru. |
 | [propozycja-v5.md](propozycja-v5.md) | Ocena propozycji „Alfred v5” innego agenta (pliki `newton/` i `wyse/`): model ciągły Bocian S 1.0, model nocny Qwen3.8-27B, co przejąć, co jest sprzeczne z wcześniejszymi decyzjami, baza wiedzy, agenci proaktywni, ocena kodu i decyzje Przemka z 20.12. |
 | [cpu-numa.md](cpu-numa.md) | Obliczenia na CPU z przypisaniem NUMA: czy CPU wystarczy dla każdego zadania, przydział węzłów i ustawienia (Proxmox, `llama.cpp`), pomiary w etapie 0 i kryteria zakupu karty graficznej. |
-| [newton-przygotowanie.md](newton-przygotowanie.md) | Przygotowanie Newtona i utworzenie jednej maszyny dla Alfreda i HPS-u: wynik sprawdzenia (pamięć, dysk, sieć, brak karty graficznej, IOMMU), decyzje z 20.12, dwa węzły NUMA ze skryptem przypinającym vCPU, polecenia `qm create`, podział usług w gościu (rdzenie, pamięć, zapora), budżet pamięci węzłów i porównanie jednej maszyny z kilkoma (NUMA, pamięć, izolacja, ryzyko wycieku przez modele). |
+| [newton-przygotowanie.md](newton-przygotowanie.md) | Przygotowanie Newtona i utworzenie jednej maszyny dla Alfreda i HPS-u: wynik sprawdzenia (pamięć, dysk, sieć, brak karty graficznej, IOMMU), decyzje z 20.12, dwa węzły NUMA ze skryptem przypinającym vCPU, polecenia `qm create`, podział usług w gościu (kontenery Docker Compose: rdzenie, pamięć, sieci), budżet pamięci węzłów i porównanie jednej maszyny z kilkoma (NUMA, pamięć, izolacja, ryzyko wycieku przez modele). |
 
 ## Plany mieszkania
 

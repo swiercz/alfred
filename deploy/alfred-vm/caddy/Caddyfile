@@ -1,0 +1,29 @@
+# Interfejs czatu dla modeli lokalnych: HTTPS (własny urząd certyfikacji Caddy) i hasło.
+# Za hasłem jest wbudowany interfejs llama-server (historia czatu zostaje w przeglądarce)
+# i jego API zgodne z OpenAI (/v1). Adres, użytkownik i skrót hasła pochodzą z .env,
+# porty 8443 (Bocian) i 8444 (Qwen) publikuje compose.yaml.
+
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+	# Przeglądarka nie wysyła nazwy serwera (SNI), gdy adresem jest numer IP —
+	# wtedy Caddy przyjmuje UI_HOST i wybiera certyfikat dla tego adresu.
+	default_sni {$UI_HOST}
+}
+
+(czat) {
+	tls internal
+	basic_auth {
+		{$UI_USER} {$UI_PASSWORD_HASH}
+	}
+	reverse_proxy {args[0]}:8080
+}
+
+https://{$UI_HOST}:8443 {
+	import czat bocian
+}
+
+https://{$UI_HOST}:8444 {
+	import czat qwen
+}

@@ -1,1 +1,4 @@
 .DS_Store
+# wdrożenie w VM 107: hasła i poprawki z repozytoriów modeli (kopiowane lokalnie)
+deploy/alfred-vm/.env
+deploy/alfred-vm/llama/patches/*/*.patch
