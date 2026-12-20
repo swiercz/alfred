@@ -91,6 +91,41 @@
 - **Czasy:** przyrost L2 i pierwsze słowo trybu awaryjnego z pamięcią podręczną KV.
 - **Przebieg nocny** na próbce danych i szacunek czasu głębokiej przebudowy.
 
+**Polecenia w maszynie Alfreda (VM 107, od 20.12).** Część modeli to vCPU 24–37 (rdzenie hosta 26–39), część usług — vCPU 0–23 (węzeł 0), zapasowe drugie wątki — vCPU 38–47. `--physcpubind=24-37` pilnuje, żeby wątki trafiły na rdzenie fizyczne; gość nie wie, że vCPU 38–47 to drugie wątki tych samych rdzeni.
+
+1. Przepustowość pamięci (sprawdza też, czy węzły gościa odpowiadają węzłom hosta — pamięć z drugiego węzła powinna być wyraźnie wolniejsza):
+   ```bash
+   sudo apt install -y sysbench
+   S="sysbench memory --memory-scope=local --memory-block-size=256M --memory-total-size=0 --memory-oper=read --time=20"
+   numactl --physcpubind=24-37 --membind=1 $S --threads=14 run | grep transferred   # modele, pamięć lokalna
+   numactl --physcpubind=0-23 --membind=0 $S --threads=24 run | grep transferred    # HPS i usługi, pamięć lokalna
+   numactl --physcpubind=24-37 --membind=0 $S --threads=14 run | grep transferred   # rdzenie węzła 1, pamięć węzła 0
+   ```
+   Oczekiwane (szac.): ok. 50–62 GB/s, ok. 45–60 GB/s i ok. 20–35 GB/s.
+2. Budowa `llama.cpp` (na CPU, z instrukcjami procesora hosta):
+   ```bash
+   sudo apt install -y build-essential cmake git libcurl4-openssl-dev pipx
+   sudo mkdir -p /srv/llama.cpp /srv/models && sudo chown $USER: /srv/llama.cpp /srv/models
+   git clone https://github.com/ggml-org/llama.cpp /srv/llama.cpp
+   cd /srv/llama.cpp && cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j 24 --target llama-bench llama-cli llama-server
+   ```
+3. Modele (ok. 66 GB): Bocian S 1.0 w Q4_K_M i Qwen3.8-27B w Q4_K_M oraz Q8_0:
+   ```bash
+   pipx install huggingface_hub
+   ~/.local/bin/hf download localhost-pl/Bocian-35B-A3B-GGUF --include '*Q4_K_M*' --local-dir /srv/models/bocian
+   ~/.local/bin/hf download unsloth/Qwen3.8-27B-GGUF --include '*-Q4_K_M.gguf' '*-Q8_0.gguf' --local-dir /srv/models/qwen
+   ls -lh /srv/models/*
+   ```
+   Repozytoria według wyszukiwania z 20.12 — przed pobraniem sprawdzić, że to oficjalne źródła. Jeśli repozytorium wymaga zgody na warunki, najpierw `~/.local/bin/hf auth login`.
+4. `llama-bench` na węźle 1. `-mmp 0` wczytuje wagi do pamięci przydzielonej na węźle 1; przy domyślnym `mmap` wagi mogłyby zostać w pamięci podręcznej plików na węźle 0, gdzie trafiły przy pobieraniu:
+   ```bash
+   cd /srv/llama.cpp; B=$(ls /srv/models/bocian/*Q4_K_M*.gguf | head -1)
+   numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $B -mmp 0 -t 10,12,14 -p 512,2048 -n 128 -r 2
+   numactl --physcpubind=24-47 --membind=1 build/bin/llama-bench -m $B -mmp 0 -t 24 -p 512 -n 128 -r 2      # z drugimi wątkami
+   for q in Q4_K_M Q8_0; do numactl --physcpubind=24-37 --membind=1 build/bin/llama-bench -m $(ls /srv/models/qwen/*-$q.gguf | head -1) -mmp 0 -t 14 -p 512 -n 128 -r 2; done
+   ```
+   Oczekiwane (szac., rozdz. 5): Bocian S w Q4 — ok. 15–20 tokenów/s generowania (`tg128`); Qwen3.8-27B — ok. 2,5–3 tokena/s w Q4 i ok. 1,5–2 w Q8.
+
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
 Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto kupić dopiero wtedy, gdy w normalnej pracy przez tydzień zdarza się choć jedno z poniższych:
