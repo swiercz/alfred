@@ -66,7 +66,8 @@
   - samo `numa: 1` bez wpisów `numaN` niczego nie przypina — pokazuje tylko gościowi topologię NUMA (potrzebną np. do dokładania pamięci w locie);
   - maszyny nieważne dla Alfreda: `affinity` ich puli i niższa waga (`cpuunits`), bez przypinania pamięci;
   - bez swapu; przezroczyste duże strony (THP) już działają (ok. 211 GB pamięci maszyn na stronach 2 MB), więc stałe strony 1 GB tylko wtedy, gdy pomiar pokaże zysk;
-  - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów.
+  - automatyczne równoważenie NUMA (`numa_balancing=1`) może zostać — przenosi pamięć nieprzypiętych maszyn bliżej ich procesorów;
+  - maszyny HPS-u i Alfreda bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić ich pamięć na drugi węzeł.
 - **W maszynie z modelami:**
   - `llama.cpp` z `--threads` równym liczbie vCPU na rdzeniach fizycznych i z `--mlock`;
   - pamięć podręczna KV w tmpfs (`--slot-save-path`, `--cache-reuse`).
@@ -117,6 +118,8 @@ Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto ku
   - Do TrueNAS przekazane jest całe urządzenie `00:1f` — oprócz kontrolera SATA także mostek LPC i SMBus (zwykle wymusza to grupa IOMMU); `ipmitool` na hoście mimo to działa.
 
 ## 6. Maszyny wirtualne na Newtonie (stan 20.12)
+
+Tabela pokazuje stan przed zmianami; wynik po zmianach jest pod procedurą.
 
 | VM | Nazwa | Pamięć: w konfiguracji / działająca | vCPU | Pamięć na węźle 0 / 1 (`numastat`) | Uwagi |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -177,6 +180,23 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 - **Jeśli inne maszyny korzystają z udziałów TrueNAS,** po jej restarcie połączą się ponownie; w razie kłopotu uruchomić je jeszcze raz.
 - **Resztki pamięci na niewłaściwym węźle** przeniesie z czasem automatyczne równoważenie NUMA albo od razu `migratepages <pid> <z węzła> <do węzła>`.
 - **Gdy powstaną maszyny z modelami, HPS-u i usługami Alfreda,** pule zwężają się do docelowych z rozdz. 2 (20–23 i 60–63 oraz 16–19 i 56–59). Wtedy trzeba też zmniejszyć liczbę vCPU tych maszyn.
+
+**Wynik (20.12, po ponownym uruchomieniu wszystkich maszyn; OPNsense na końcu):**
+
+| VM | Nazwa | Rdzenie (`taskset`) | Pamięć na węźle 0 / 1 | `maxmem` |
+| :--- | :--- | :--- | :--- | :--- |
+| 100 | opnsense | 2–19, 42–59 | 6,2 GB / 0 | 16 GiB |
+| 101 | truenas | 16–19, 56–59 | 82 GB / 0 | 80 GiB |
+| 102 | windows-server | 20–39, 60–79 | 0 / 32,8 GB | 32 GiB |
+| 103 | debian-kruchy | 20–39, 60–79 | 0 / 1,3 GB | 32 GiB |
+| 104 | ingress | 2–19, 42–59 | 2,6 GB / 0 | 8 GiB |
+| 105 | docker | 20–39, 60–79 | 0 / 2,9 GB | 32 GiB |
+| 106 | webtop | 20–39, 60–79 | 0 / 2,7 GB | 32 GiB |
+
+- Wszystko zgodnie z planem. TrueNAS od razu zajęła całe 80 GB, bo maszyna z przekazanym urządzeniem PCI musi mieć całą pamięć przydzieloną i zablokowaną. Maszyny z balonem zajmują pamięć stopniowo.
+- Kontroler SATA (`00:1f.2`) jest na węźle 0 — potwierdzone.
+- Wolne: węzeł 0 — ok. 128 GB (zmieszczą się HPS i usługi Alfreda, razem ok. 80 GB), węzeł 1 — ok. 177 GB (modele ok. 64–96 GB i zapas na wzrost pozostałych maszyn). Poza maszynami zajęte jest ok. 80 GB — pamięć podręczna ZFS hosta do sprawdzenia (wyżej).
+- KSM: wyłączony (`run=0`, nic nie scalone), `merge_across_nodes=1`. Proxmox włącza KSM dopiero przy ok. 80% zajętej pamięci. Na zapas można ustawić `echo 0 > /sys/kernel/mm/ksm/merge_across_nodes` — działa tylko wtedy, gdy nic nie jest scalone, a na stałe przez `sysfsutils` (`kernel/mm/ksm/merge_across_nodes = 0` w `/etc/sysfs.conf`).
 
 **Kolejność (20.12):**
 1. **Teraz:** zmniejszenie pamięci i stan przejściowy przypięć — jedno ponowne uruchomienie każdej maszyny. Najpierw TrueNAS, bo zwalnia ok. 82 GB na węźle 1.
