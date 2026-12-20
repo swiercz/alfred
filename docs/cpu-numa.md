@@ -194,7 +194,7 @@ cat /sys/bus/pci/devices/0000:00:1f.2/numa_node                 # kontroler SATA
 | 105 | docker | 20–39, 60–79 | 0 / 2,9 GB | 32 GiB |
 | 106 | webtop | 20–39, 60–79 | 0 / 2,7 GB | 32 GiB |
 
-- Wszystko zgodnie z planem. TrueNAS od razu zajęła całe 80 GB, bo maszyna z przekazanym urządzeniem PCI musi mieć całą pamięć przydzieloną i zablokowaną. Maszyny z balonem zajmują pamięć stopniowo.
+- Wszystko zgodnie z planem. TrueNAS kilka minut po starcie zajmowała całe 80 GB, a pozostałe maszyny zajmują pamięć stopniowo. (Po kolejnym restarcie, zaraz po starcie, TrueNAS miała 17,5 GB — przydział pamięci rośnie w czasie, a liczy się to, że leży na właściwym węźle.)
 - Kontroler SATA (`00:1f.2`) jest na węźle 0 — potwierdzone.
 - Wolne: węzeł 0 — ok. 128 GB (zmieszczą się HPS i usługi Alfreda, razem ok. 80 GB), węzeł 1 — ok. 177 GB (modele ok. 64–96 GB i zapas na wzrost pozostałych maszyn). Poza maszynami zajęte jest ok. 80 GB — pamięć podręczna ZFS hosta do sprawdzenia (wyżej).
 - KSM: wyłączony (`run=0`, nic nie scalone), `merge_across_nodes=1`. Proxmox włącza KSM dopiero przy ok. 80% zajętej pamięci. Na zapas można ustawić `echo 0 > /sys/kernel/mm/ksm/merge_across_nodes` — działa tylko wtedy, gdy nic nie jest scalone, a na stałe przez `sysfsutils` (`kernel/mm/ksm/merge_across_nodes = 0` w `/etc/sysfs.conf`).
@@ -224,6 +224,7 @@ awk '/^size|^c_min|^c_max/ {printf "%s %.1f GiB\n", $1, $3/2^30}' /proc/spl/ksta
 numactl -H | grep free
 ```
 - **Wynik (20.12, 17:15):** w `/etc/modprobe.d/zfs.conf` jest `options zfs zfs_arc_max=34359738368`, a initramfs i wpisy rozruchowe zostały odświeżone dla wszystkich jąder. ARC: `c_max` 32 GiB, `size` 30,5 GiB, `c_min` 15,7 GiB. Wolne: węzeł 0 — ok. 139 GB (było 128), węzeł 1 — ok. 195 GB (było 177).
+- **Zmiana rdzeni (20.12, 17:20):** TrueNAS — 12 vCPU, `numa0: cpus=0-11,hostnodes=0,memory=81920,policy=bind`, przypięcie przejściowe 2–19 i 42–59; windows-server — 12 vCPU (przypięcie bez zmian, 20–39 i 60–79). Odczyt tuż po ponownym uruchomieniu: TrueNAS 17,5 GB na węźle 0, windows-server dopiero 19 MB (system jeszcze startował) — obie na właściwych węzłach.
 - Docelowe pule (rozdz. 2) są już dopasowane do maszyn z 12 vCPU: po 12 wątków w puli każdego węzła (14–19 i 54–59 oraz 20–25 i 60–65). HPS ma w nich 6 rdzeni, usługi Alfreda 6, a modele 14.
 
 **Kolejność (20.12):**
