@@ -52,12 +52,13 @@ nazwa=$1
 shift
 kw=$(basename "$M" | grep -o -i -E 'I?Q[0-9]_[A-Z0-9_]*[A-Z0-9]' | head -n 1 | tr 'a-z' 'A-Z' || true)
 alias="$nazwa-${kw:-gguf}"
+LOG="/tmp/llm-$alias.log"
 
 # pliki modelu z pamięci podręcznej -> wczytają się na węzeł 1 (--membind=1)
 for f in "$M" $P; do dd if="$f" iflag=nocache count=0 status=none; done
 
 nohup numactl --physcpubind=24-37 --membind=1 "$BIN" -m "$M" "$@" --alias "$alias" \
-  -t 14 -fa on -c 8192 -np 1 --jinja --host 127.0.0.1 --port $PORT > "/tmp/llm-$nazwa.log" 2>&1 &
+  -t 14 -fa on -c 8192 -np 1 --jinja --host 127.0.0.1 --port $PORT > "$LOG" 2>&1 &
 echo $! > "$PIDF"
 
 if python3 - "$PORT" <<'EOF'
@@ -73,8 +74,9 @@ for _ in range(240):
 sys.exit(1)
 EOF
 then
-  echo "gotowy: $alias ($(du -h "$M" | cut -f1), $M; dziennik /tmp/llm-$nazwa.log)"
+  echo "gotowy: $alias ($(du -h "$M" | cut -f1), $M; dziennik $LOG)"
+  grep -h -E 'file (type|size)|model (ftype|size)' "$LOG" || true
 else
-  echo "serwer nie wstał w 20 min - zobacz /tmp/llm-$nazwa.log" >&2
+  echo "serwer nie wstał w 20 min - zobacz $LOG" >&2
   exit 1
 fi

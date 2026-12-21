@@ -59,9 +59,10 @@ for m in "bocian" "minitron Q4_K_M" "bielik45 Q4_K_M"; do
   sh bench/llm/serve.sh stop
 done
 python3 bench/llm/raport.py
+grep -H -E 'file (type|size)|model (ftype|size)|type +[A-Za-z0-9_]+: +[0-9]+ tensors' /tmp/llm-*.log
 ```
 
-Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji. Dodatkowe punkty pomiaru dopisuje się do listy, np. `"minitron IQ3_S"` albo `"bielik45 Q8_0"` — raport porówna wszystkie.
+Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji. Dodatkowe punkty pomiaru dopisuje się do listy, np. `"minitron IQ3_S"` albo `"bielik45 Q8_0"` — raport porówna wszystkie. Ostatnie polecenie pokazuje skład każdego pliku: typy tensorów i średnia liczba bitów na wagę (u Bociana osobno wagi IQ3_S i osadzenia warstwowe `ple` w Q4_0).
 
 - `serve.sh` uruchamia `llama-server` jak w testach Bociana: 14 wątków na vCPU 24–37, pamięć węzła 1 (pliki modelu najpierw usuwane z pamięci podręcznej), `-fa on`, kontekst 8192. Bocian — z wersji z poprawką, z `--ple` i bez myślenia; Bieliki — z bieżącego `llama.cpp`.
 - `szybkosc.py` — prompt „Wrocław to miasto nad Odrą.” × 80 i 128 tokenów wyjścia. Modele mają różne tokenizery, dlatego także słowa na sekundę.
