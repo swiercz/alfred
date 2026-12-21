@@ -28,10 +28,10 @@ tail -f bench/llm/wyniki/seria.log                 # postęp; Ctrl+C kończy tyl
 - Każdy krok sprawdza, czy jego wynik już jest: modele (każdy plik sprawdza [gguf_ok.py](gguf_ok.py); urwane własne kwantyzacje usuwa i robi od nowa), `llama-bench` (`wyniki/bench/`), szybkość (`wyniki/szybkosc/`) i ocena (`wyniki/<model>.json`; przerwaną wznawia, wynik poprzedniej wersji oceny przenosi do `wyniki/stare/`). Po zawieszeniu albo restarcie wystarczy uruchomić ją jeszcze raz.
 - Jedna seria naraz (blokada); na czas serii zatrzymuje Bociana w Dockerze i potem go uruchamia. Odmawia startu, gdy działa jeszcze `llama-quantize`, `llama-imatrix` albo `llama-bench` z poprzedniej próby.
 - Kwantyzacje i pobieranie z najniższym priorytetem (`nice`, `ionice`).
-- **Przepakowanie Bociana do Q4_K_M tylko z `--bocian-q4`:** to ok. 21 GB zapisu na wspólny dysk NVMe hosta, który przy długim zapisie zwalnia do ok. 33 MB/s i blokuje pozostałe maszyny ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 1). Przedtem warto ograniczyć zapis dysku VM 107 na hoście (działa od razu, bez restartu; zapamiętaj wypisaną konfigurację, żeby później zdjąć limit):
+- **Przepakowanie Bociana do Q4_K_M tylko z `--bocian-q4`:** to ok. 21 GB zapisu na wspólny dysk NVMe hosta, który przy długim zapisie zwalnia do ok. 33 MB/s i blokuje pozostałe maszyny ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 1 i 3.2). Przedtem ogranicz dysk VM 107 na hoście: zapis do 20 MB/s, czyli poniżej tego, co dysk utrzymuje (50 MB/s to więcej niż te 33 MB/s), odczyt do 400 MB/s. Działa od razu, bez restartu; wypisana linia to konfiguracja do przywrócenia. Przepakowanie potrwa wtedy szac. 20 min:
   ```bash
-  c=$(qm config 107 | sed -n 's/^scsi0: //p'); echo "$c"
-  qm set 107 --scsi0 "$c,mbps_wr=50" && qm config 107 | grep scsi0
+  c=$(qm config 107 | sed -n 's/^scsi0: //p' | sed -E 's/,mbps_(rd|wr)=[0-9]+//g'); echo "$c"
+  qm set 107 --scsi0 "$c,mbps_rd=400,mbps_wr=20" && qm config 107 | grep scsi0
   ```
 - Na końcu raport, skład plików (`wyniki/sklad-plikow.txt`) i polecenie do zapisania wyników w repozytorium.
 
