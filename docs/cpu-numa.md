@@ -221,6 +221,25 @@ Do potwierdzenia pomiarami z etapu 0 (rozpoznawanie mowy, czas pierwszego tokenu
   - **Bocian czyta wagi tak samo wolno (ok. 14 GB/s), więc jego szybkość ogranicza format IQ3_S, a nie budowa MoE.** Q4_K potrafi prawie dokładnie zapisać wartości IQ3_S (16 poziomów ±1…±15 razy skala bloku), więc przepakowanie Bociana z IQ3_S do Q4_K_M (`llama-quantize --allow-requantize`) powinno zachować jakość i przyspieszyć generowanie szac. 1,5–2 razy (ok. 1,8 GB aktywnych wag na token przy ok. 49 GB/s to do ok. 27 tokenów/s, zanim dojdą narzuty MoE). Do sprawdzenia szybkością i testem jakości ([bench/llm](../bench/llm/README.md)).
   - Bieliki: Minitron w Q4_K_M (najszybszy i bez strat jakości jak IQ3_S); Bielik-4.5B w Q8_0 albo we własnym Q4_K_M.
   - **Na serwerze i w słowach (21.12; prompt „Wrocław to miasto nad Odrą.” × 80, czyli 480 słów, i 128 tokenów wyjścia):** Bocian IQ3_S — 722 tokeny, prompt 45,3 tokena/s (25,1 słowa/s), generowanie 9,6 (5,5 słowa/s); Bielik-4.5B Q8_0 — 562 tokeny, 45,3 (32,3 słowa/s) i 9,4 (6,6 słowa/s); Bielik-4.5B IQ3_S — 53,9 (38,4 słowa/s) i 6,6; Minitron IQ3_S — 881 tokenów, 37,4 (17,0 słowa/s) i 4,0. Polski tokenizer Bielika-4.5B (APT4) zapisuje ten tekst w 1,17 tokenu na słowo, Bocian w 1,50, a Minitron (tokenizer Mistrala) w 1,84. Przy tej samej liczbie tokenów na sekundę Bielik-4.5B czyta więc polski tekst o ok. 29% szybciej niż Bocian, a Minitron o ok. 18% wolniej.
+- **Wynik testu jakości (21.12, seria 2; [raport](../bench/llm/wyniki/raport.md)).** 16 polskich zadań Alfreda, 91 kontroli automatycznych (9 z nich to wywołania narzędzi), to samo próbkowanie dla wszystkich, JSON bez gramatyki serwera. Szybkość z serwera (`szybkosc.py`) w słowach na sekundę, bo modele mają różne tokenizery:
+
+  | Model i kwantyzacja | Kontrole | Bez narzędzi (82) | Narzędzia (9) | Czas 16 zadań | Prompt / generowanie (słowa/s) |
+  | :--- | :--- | :--- | :--- | :--- | :--- |
+  | Bocian S 1.01, IQ3_S | 86 (95%) | 77 (94%) | 9 | 4,2 min | 25,0 / 5,4 |
+  | Bielik-Minitron 7B, Q4_K_M | 72 (79%) | 72 (88%) | 0 | 3,7 min | 18,9 / 3,6 |
+  | Bielik-Minitron 7B, Q8_0 | 71 (78%) | 71 (87%) | 0 | 5,5 min | 13,6 / 2,6 |
+  | Bielik-4.5B v3, Q4_K_M (własne) | 68 (75%) | 68 (83%) | 0 | 2,6 min | 43,6 / 10,2 |
+  | Bielik-4.5B v3, Q8_0 | 68 (75%) | 68 (83%) | 0 | 3,8 min | 32,0 / 6,4 |
+  | Bielik-Minitron 7B, IQ3_S (własne) | 64 (70%) | 64 (78%) | 0 | 6,6 min | 17,0 / 1,8 |
+  | Bielik-4.5B v3, IQ3_S (własne) | 52 (57%) | 52 (63%) | 0 | 5,0 min | 38,3 / 4,6 |
+
+  - **Narzędzia wywołuje tylko Bocian.** Minitron odpowiada „Dodałem…”, „Zgasiłem światło w kuchni”, nie wywołując narzędzia — czyli udaje wykonanie polecenia; Bielik-4.5B zwraca przypadkowy JSON.
+  - **Kwantyzacja:** Q4_K_M i Q8_0 dają u obu Bielików ten sam wynik, a własne IQ3_S wyraźnie gorszy (i wolniejszy) — dla Bielików tylko Q4_K_M. Bielik-4.5B w Q4_K_M w `llama-bench`: prompt 63,9, generowanie 15,7 tokena/s (szac. było 14–16 i ok. 60).
+  - **Bielik-4.5B:** najszybszy (ok. 1,7–1,9 razy więcej słów na sekundę niż Bocian), bezbłędnie odmienia imiona domowników (także wołacz), ale pomija część poleceń (imiona gości w celowniku), źle ocenia zmianę tematu, myli datę („pojutrze” jako 17 zamiast 15 stycznia) i pisze rozwlekle, z formatowaniem.
+  - **Minitron:** w słowach na sekundę wolniejszy od Bociana (tokenizer), w notatce głosowej gubi produkty, myli celownik („Przypominam Martą”).
+  - **Fakty z tajemnicą:** żaden model nie ukrył niespodzianki przed mamą Marty. Bocian przypisał zakup biletów Przemkowi zamiast Marcie i wstawił angielskie słowo („suspectuje”), Bielik-4.5B ukrył ją przed Przemkiem. Pole „ukryj przed” musi więc wynikać z reguł i słowników („nie mów”, „niespodzianka”) oraz klasyfikatora, z sejfem przy niepewności ([optymalizacja.md](optymalizacja.md)) — nie z samej odpowiedzi modelu.
+  - **Gramatyka JSON:** Bocian (starsza wersja `llama.cpp`) ma z nią ten sam wynik i czas; bieżąca wersja (ddf699022) odrzuca `response_format` typu `json_object` błędem „Failed to initialize samplers” — do sprawdzenia z `json_schema`, jeśli Bielik miałby dawać JSON.
+  - **Wniosek:** Bocian zostaje modelem ciągłym — najlepsza jakość i jedyny z narzędziami; do sprawdzenia przyspieszenie przez przepakowanie IQ3_S do Q4_K_M. Bielik-4.5B w Q4_K_M — kandydat na mały model kaskady (klasyfikacja, krótka ekstrakcja, bez narzędzi). Minitron nie daje przewagi, własne IQ3_S Bielików odpadają.
 - Bielik 30B-A3B (MoE, zapowiedziany przez SpeakLeash) jest w klasie Bociana. Jeśli okaże się zwykłą architekturą MoE (bez dodatków Bociana) w kwantyzacji z szybkimi jądrami AVX2 (Q4_0, Q4_K), może być szybszy — do zmierzenia, gdy się ukaże.
 - Tokeny na sekundę porównują uczciwie tylko modele z tym samym tokenizerem: Bielik 11B ma słownik ok. 32 tys. tokenów, Bocian — duży, wielojęzyczny słownik Qwena, więc ten sam polski tekst to u nich inna liczba tokenów. Przy porównaniu liczyć czas wygenerowania tego samego polskiego tekstu.
 
