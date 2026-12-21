@@ -96,16 +96,18 @@ docker compose -f ~/git/alfred/deploy/alfred-vm/compose.yaml start bocian
 
 ## Opcjonalnie
 
-- **Własne Q4_K_M** (Bielik-4.5B nie ma oficjalnego), z oficjalnego Q8_0 i macierzy ważności z kroku 1:
+- **Własne Q4_K_M** (Bielik-4.5B nie ma oficjalnego), z oficjalnego Q8_0 i macierzy ważności z kroku 1. Jak wszystkie kwantyzacje — robi się raz: gotowy plik zostaje na dysku, a polecenie go pomija (plik tymczasowy `.tmp`, żeby przerwana kwantyzacja nie zostawiła niepełnego modelu):
   ```bash
-  /srv/llama.cpp/build/bin/llama-quantize --allow-requantize --imatrix /srv/models/bielik/zrodla/bielik45/imatrix.gguf \
-    /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf Q4_K_M 14
+  f=/srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf
+  [ -f $f ] || { /srv/llama.cpp/build/bin/llama-quantize --allow-requantize --imatrix /srv/models/bielik/zrodla/bielik45/imatrix.gguf \
+    /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf $f.tmp Q4_K_M 14 && mv $f.tmp $f; }
   sh bench/llm/bench.sh 'bielik45.*Q4_K_M'
   ```
-- **Bocian przepakowany do Q4_K_M (eksperyment).** IQ3_S na tym CPU czyta tylko ok. 14 GB/s wag ([docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3), a Q4_K potrafi prawie dokładnie zapisać wartości IQ3_S — przepakowanie powinno zachować jakość i przyspieszyć generowanie. Narzędzie z wersji z poprawką (zna architekturę Bociana); osadzenia `ple` zostają bez zmian:
+- **Bocian przepakowany do Q4_K_M (eksperyment).** IQ3_S na tym CPU czyta tylko ok. 14 GB/s wag ([docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3), a Q4_K potrafi prawie dokładnie zapisać wartości IQ3_S — przepakowanie powinno zachować jakość i przyspieszyć generowanie. Narzędzie z wersji z poprawką (zna architekturę Bociana); osadzenia `ple` zostają bez zmian. Też raz:
   ```bash
-  (cd /srv/llama.cpp-bocian && cmake --build build -j 24 --target llama-quantize)
-  /srv/llama.cpp-bocian/build/bin/llama-quantize --allow-requantize /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf /srv/models/bocian/Bocian-S-1.01-Q4_K_M.gguf Q4_K_M 14
+  [ -x /srv/llama.cpp-bocian/build/bin/llama-quantize ] || (cd /srv/llama.cpp-bocian && cmake --build build -j 24 --target llama-quantize)
+  f=/srv/models/bocian/Bocian-S-1.01-Q4_K_M.gguf
+  [ -f $f ] || { /srv/llama.cpp-bocian/build/bin/llama-quantize --allow-requantize /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf $f.tmp Q4_K_M 14 && mv $f.tmp $f; }
   sh bench/llm/serve.sh bocian Q4_K_M && python3 bench/llm/szybkosc.py && python3 bench/llm/ocena.py; sh bench/llm/serve.sh stop
   ```
   Plik ma szac. ok. 21 GB (zapis obciąży dysk hosta na kilka minut). Porównanie `bocian-IQ3_S` z `bocian-Q4_K_M` w raporcie pokaże, czy jakość została.
