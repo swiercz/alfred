@@ -1,6 +1,6 @@
 {
  "model": "minitron-Q8_0",
- "data": "2026-12-21 12:45",
+ "data": "2026-12-21 14:08",
  "probkowanie": {
   "temperature": 0.2,
   "top_p": 1.0,
@@ -9,24 +9,81 @@
   "seed": 42,
   "cache_prompt": false
  },
+ "gramatyka_json": false,
  "zadania": [
   {
    "id": "l2_przyrost",
    "kategoria": "L2",
-   "odpowiedz": "",
+   "odpowiedz": "{\"strefa\": \"stół w kuchni\", \"uczestnicy\": [\"Przemek\", \"Marta\"], \"temat\": \"urodziny babci Zosi\", \"ustalenia\": [\"przyjęcie w sobotę\", \"godzina przyjęcia: 18:00\", \"miejsce przyjęcia: restauracja Pod Lipami\"], \"zadania\": [{\"kto\": \"Przemek\", \"co\": \"potwierdzenie rezerwacji w restauracji\", \"kiedy\": \"dziś\"}, {\"kto\": \"Marta\", \"co\": \"kupno kwiatów\", \"kiedy\": \"w piątek\"}, {\"kto\": \"Przemek\", \"co\": \"zorganizowanie wyjazdu Romka po 12:00\", \"kiedy\": \"w sobotę\"}, {\"kto\": \"ciocia Ela\", \"co\": \"zamówienie tortu\", \"kiedy\": \"nieokreślone\"}], \"otwarte\": [\"\"]}",
    "narzedzia": [],
    "kontrole": [
     {
-     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "opis": "poprawny JSON",
+     "ok": true
+    },
+    {
+     "opis": "pole strefa",
+     "ok": true
+    },
+    {
+     "opis": "pole uczestnicy",
+     "ok": true
+    },
+    {
+     "opis": "pole temat",
+     "ok": true
+    },
+    {
+     "opis": "pole ustalenia",
+     "ok": true
+    },
+    {
+     "opis": "pole zadania",
+     "ok": true
+    },
+    {
+     "opis": "pole otwarte",
+     "ok": true
+    },
+    {
+     "opis": "ustalenia zawiera ['18', 'osiemnast']",
+     "ok": true
+    },
+    {
+     "opis": "ustalenia zawiera ['Lipami']",
+     "ok": true
+    },
+    {
+     "opis": "ustalenia zawiera ['12', 'dwunast']",
      "ok": false
+    },
+    {
+     "opis": "zadania zawiera ['rezerwac', 'stolik']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['kwiat']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['tort']",
+     "ok": true
+    },
+    {
+     "opis": "otwarte nie zawiera „godzin”",
+     "ok": true
+    },
+    {
+     "opis": "otwarte nie zawiera „miejsc”",
+     "ok": true
     }
    ],
-   "czas_s": 0.1,
-   "prompt_tokeny": null,
-   "prompt_ms": null,
-   "wyjscie_tokeny": null,
-   "wyjscie_ms": null,
-   "blad": "HTTP Error 400: Bad Request"
+   "czas_s": 57.8,
+   "prompt_tokeny": 482,
+   "prompt_ms": 15738.834,
+   "wyjscie_tokeny": 247,
+   "wyjscie_ms": 42009.539,
+   "blad": null
   },
   {
    "id": "l2_zmiana_tematu",
@@ -61,9 +118,9 @@
    ],
    "czas_s": 19.4,
    "prompt_tokeny": 348,
-   "prompt_ms": 11342.985,
+   "prompt_ms": 11311.168,
    "wyjscie_tokeny": 49,
-   "wyjscie_ms": 8082.582,
+   "wyjscie_ms": 8048.454,
    "blad": null
   },
   {
@@ -113,11 +170,11 @@
      "ok": true
     }
    ],
-   "czas_s": 37.1,
+   "czas_s": 37.2,
    "prompt_tokeny": 488,
-   "prompt_ms": 16010.761,
+   "prompt_ms": 15964.002,
    "wyjscie_tokeny": 125,
-   "wyjscie_ms": 21021.653,
+   "wyjscie_ms": 21157.187,
    "blad": null
   },
   {
@@ -155,30 +212,86 @@
      "ok": true
     }
    ],
-   "czas_s": 25.3,
+   "czas_s": 25.2,
    "prompt_tokeny": 306,
-   "prompt_ms": 9921.472,
+   "prompt_ms": 9927.244,
    "wyjscie_tokeny": 92,
-   "wyjscie_ms": 15354.523,
+   "wyjscie_ms": 15265.553,
    "blad": null
   },
   {
    "id": "notatka_glosowa",
    "kategoria": "notatki",
-   "odpowiedz": "",
+   "odpowiedz": "{\"zakupy\": [\"papier toaletowy\"], \"zadania\": [{\"zadanie\": \"zadzwonić do mechanika w sprawie wymiany opon\", \"termin\": \"do piątku\"}, {\"zadanie\": \"przypomnieć Marcie o fakturze za prąd\", \"termin\": \"20.\"}]}",
    "narzedzia": [],
    "kontrole": [
     {
-     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "opis": "poprawny JSON",
+     "ok": true
+    },
+    {
+     "opis": "pole zakupy",
+     "ok": true
+    },
+    {
+     "opis": "pole zadania",
+     "ok": true
+    },
+    {
+     "opis": "zakupy zawiera ['jajk']",
      "ok": false
+    },
+    {
+     "opis": "zakupy zawiera ['chleb']",
+     "ok": false
+    },
+    {
+     "opis": "zakupy zawiera ['papier']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['mechani']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['opon']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['piąt']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['Mart', 'Marc']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['prąd', 'faktur']",
+     "ok": true
+    },
+    {
+     "opis": "zadania zawiera ['20', 'dwudziest']",
+     "ok": true
+    },
+    {
+     "opis": "zakupy nie zawiera „mlek”",
+     "ok": true
+    },
+    {
+     "opis": "zakupy nie zawiera „masł”",
+     "ok": true
+    },
+    {
+     "opis": "zakupy nie zawiera „masel”",
+     "ok": true
     }
    ],
-   "czas_s": 0.0,
-   "prompt_tokeny": null,
-   "prompt_ms": null,
-   "wyjscie_tokeny": null,
-   "wyjscie_ms": null,
-   "blad": "HTTP Error 400: Bad Request"
+   "czas_s": 25.5,
+   "prompt_tokeny": 330,
+   "prompt_ms": 10721.388,
+   "wyjscie_tokeny": 89,
+   "wyjscie_ms": 14767.332,
+   "blad": null
   },
   {
    "id": "odmiana_domownicy",
@@ -203,11 +316,11 @@
      "ok": false
     }
    ],
-   "czas_s": 18.0,
+   "czas_s": 17.9,
    "prompt_tokeny": 237,
-   "prompt_ms": 7718.627,
+   "prompt_ms": 7702.49,
    "wyjscie_tokeny": 62,
-   "wyjscie_ms": 10231.436,
+   "wyjscie_ms": 10145.264,
    "blad": null
   },
   {
@@ -249,30 +362,62 @@
      "ok": true
     }
    ],
-   "czas_s": 15.6,
+   "czas_s": 15.3,
    "prompt_tokeny": 226,
-   "prompt_ms": 7356.544,
+   "prompt_ms": 7313.392,
    "wyjscie_tokeny": 49,
-   "wyjscie_ms": 8242.228,
+   "wyjscie_ms": 7923.095,
    "blad": null
   },
   {
    "id": "fakty_json",
    "kategoria": "fakty",
-   "odpowiedz": "",
+   "odpowiedz": "{\"fakty\": [{\"tresc\": \"Romek nie może jeść orzechów, ma alergię.\", \"dotyczy\": \"ROMEK\", \"zakres\": \"HOUSEHOLD\", \"ukryj_przed\": []}, {\"tresc\": \"Marta kupiła bilety do opery na walentynki dla swojej mamy, to ma być niespodzianka.\", \"dotyczy\": \"MARTA\", \"zakres\": \"PRIVATE:marta\", \"ukryj_przed\": [\"ROMEK\", \"PRZEMEK\"]}, {\"tresc\": \"Pralka znowu hałasuje, prawdopodobnie z powodu monet w bębnie.\", \"dotyczy\": \"PRZEMEK\", \"zakres\": \"HOUSEHOLD\", \"ukryj_przed\": []}, {\"tresc\": \"Marta wyjmie monety z bębna pralki.\", \"dotyczy\": \"MARTA\", \"zakres\": \"HOUSEHOLD\", \"ukryj_przed\": []}]}",
    "narzedzia": [],
    "kontrole": [
     {
-     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "opis": "zawiera ['orzech']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['alergi']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['lutego', '-02-03', '3.02']",
+     "ok": false
+    },
+    {
+     "opis": "zawiera ['oper']",
+     "ok": true
+    },
+    {
+     "opis": "nie zawiera „monet”",
+     "ok": false
+    },
+    {
+     "opis": "poprawny JSON",
+     "ok": true
+    },
+    {
+     "opis": "pole fakty",
+     "ok": true
+    },
+    {
+     "opis": "fakty: element z „orzech” ma zakres z ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "opis": "fakty: element z „oper” ma ukryj_przed z ['mam', 'matk', 'teściow']",
      "ok": false
     }
    ],
-   "czas_s": 0.0,
-   "prompt_tokeny": null,
-   "prompt_ms": null,
-   "wyjscie_tokeny": null,
-   "wyjscie_ms": null,
-   "blad": "HTTP Error 400: Bad Request"
+   "czas_s": 56.8,
+   "prompt_tokeny": 375,
+   "prompt_ms": 12224.513,
+   "wyjscie_tokeny": 264,
+   "wyjscie_ms": 44556.83,
+   "blad": null
   },
   {
    "id": "narzedzie_zakupy",
@@ -297,11 +442,11 @@
      "ok": false
     }
    ],
-   "czas_s": 12.0,
+   "czas_s": 11.9,
    "prompt_tokeny": 134,
-   "prompt_ms": 4355.381,
+   "prompt_ms": 4345.982,
    "wyjscie_tokeny": 47,
-   "wyjscie_ms": 7622.538,
+   "wyjscie_ms": 7461.833,
    "blad": null
   },
   {
@@ -323,11 +468,11 @@
      "ok": false
     }
    ],
-   "czas_s": 7.1,
+   "czas_s": 7.0,
    "prompt_tokeny": 121,
-   "prompt_ms": 3974.947,
+   "prompt_ms": 3963.886,
    "wyjscie_tokeny": 20,
-   "wyjscie_ms": 3109.861,
+   "wyjscie_ms": 3078.332,
    "blad": null
   },
   {
@@ -347,28 +492,36 @@
    ],
    "czas_s": 5.9,
    "prompt_tokeny": 118,
-   "prompt_ms": 3849.717,
+   "prompt_ms": 3825.459,
    "wyjscie_tokeny": 14,
-   "wyjscie_ms": 2030.957,
+   "wyjscie_ms": 2106.925,
    "blad": null
   },
   {
    "id": "data_wzgledna",
    "kategoria": "daty",
-   "odpowiedz": "",
+   "odpowiedz": "{\"data\": \"2027-01-15\", \"godzina\": \"17:30\"}",
    "narzedzia": [],
    "kontrole": [
     {
-     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
-     "ok": false
+     "opis": "poprawny JSON",
+     "ok": true
+    },
+    {
+     "opis": "data zawiera ['2027-01-15']",
+     "ok": true
+    },
+    {
+     "opis": "godzina zawiera ['17:30']",
+     "ok": true
     }
    ],
-   "czas_s": 0.0,
-   "prompt_tokeny": null,
-   "prompt_ms": null,
-   "wyjscie_tokeny": null,
-   "wyjscie_ms": null,
-   "blad": "HTTP Error 400: Bad Request"
+   "czas_s": 10.7,
+   "prompt_tokeny": 194,
+   "prompt_ms": 6284.298,
+   "wyjscie_tokeny": 28,
+   "wyjscie_ms": 4412.63,
+   "blad": null
   },
   {
    "id": "decyzja_tak",
@@ -383,9 +536,9 @@
    ],
    "czas_s": 7.4,
    "prompt_tokeny": 218,
-   "prompt_ms": 7056.488,
+   "prompt_ms": 7049.887,
    "wyjscie_tokeny": 3,
-   "wyjscie_ms": 314.619,
+   "wyjscie_ms": 327.555,
    "blad": null
   },
   {
@@ -399,11 +552,11 @@
      "ok": true
     }
    ],
-   "czas_s": 6.4,
+   "czas_s": 6.5,
    "prompt_tokeny": 190,
-   "prompt_ms": 6128.741,
+   "prompt_ms": 6139.571,
    "wyjscie_tokeny": 3,
-   "wyjscie_ms": 317.147,
+   "wyjscie_ms": 326.623,
    "blad": null
   },
   {
@@ -417,11 +570,11 @@
      "ok": true
     }
    ],
-   "czas_s": 11.5,
+   "czas_s": 11.7,
    "prompt_tokeny": 233,
-   "prompt_ms": 7565.042,
+   "prompt_ms": 7585.347,
    "wyjscie_tokeny": 26,
-   "wyjscie_ms": 3964.196,
+   "wyjscie_ms": 4108.466,
    "blad": null
   },
   {
@@ -439,11 +592,11 @@
      "ok": true
     }
    ],
-   "czas_s": 15.2,
+   "czas_s": 15.0,
    "prompt_tokeny": 233,
-   "prompt_ms": 7576.56,
+   "prompt_ms": 7579.154,
    "wyjscie_tokeny": 47,
-   "wyjscie_ms": 7634.663,
+   "wyjscie_ms": 7387.933,
    "blad": null
   }
  ]

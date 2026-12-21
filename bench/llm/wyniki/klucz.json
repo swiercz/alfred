@@ -1,9 +1,9 @@
 {
- "Model D": "bielik45-IQ3_S",
- "Model G": "bielik45-Q4_K_M",
- "Model C": "bielik45-Q8_0",
- "Model A": "bocian-IQ3_S",
- "Model F": "minitron-IQ3_S",
- "Model B": "minitron-Q4_K_M",
- "Model E": "minitron-Q8_0"
+ "Model G": "bielik45-IQ3_S",
+ "Model C": "bielik45-Q4_K_M",
+ "Model F": "bielik45-Q8_0",
+ "Model E": "bocian-IQ3_S",
+ "Model B": "minitron-IQ3_S",
+ "Model A": "minitron-Q4_K_M",
+ "Model D": "minitron-Q8_0"
 }

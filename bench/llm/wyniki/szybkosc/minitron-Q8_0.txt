@@ -1,0 +1,1 @@
+minitron-Q8_0: prompt 881 tok, 30.0 t/s (13.6 słów/s); generowanie 128 tok, 5.7 t/s (2.6 słów/s)

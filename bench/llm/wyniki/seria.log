@@ -1,0 +1,273 @@
+13:47:08 === start serii (przepakowanie Bociana: false)
+serwer zatrzymany
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf: 4.50 GB
+13:47:09 OK     model minitron Q4_K_M: minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q8_0.gguf: 7.95 GB
+13:47:09 OK     model minitron Q8_0: minitron-Bielik-7B-v3.0-Instruct-GGUF.Q8_0.gguf
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf: 5.06 GB
+13:47:09 OK     model bielik45 Q8_0: Bielik-4.5B-v3.0-Instruct.Q8_0.gguf
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF-IQ3_S-wlasna.gguf: 3.29 GB
+13:47:09 OK     model minitron IQ3_S: minitron-Bielik-7B-v3.0-Instruct-GGUF-IQ3_S-wlasna.gguf
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-IQ3_S-wlasna.gguf: 2.08 GB
+13:47:09 OK     model bielik45 IQ3_S: Bielik-4.5B-v3.0-Instruct-IQ3_S-wlasna.gguf
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf: 2.88 GB
+13:47:09 OK     model bielik45 Q4_K_M: Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf
+OK      /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf: 18.39 GB
+13:47:10 OK     model bocian: Bocian-S-1.01-IQ3_S.gguf
+OK      /srv/models/bocian/Bocian-S-1.01-ple-Q4_0.gguf: 11.52 GB
+13:47:10 OK     model bocian: Bocian-S-1.01-ple-Q4_0.gguf
+13:47:10 POMIJAM przepakowanie Bociana do Q4_K_M (włącza je --bocian-q4)
+13:47:10 OK     bench Bielik-4.5B-v3.0-Instruct-IQ3_S-wlasna.gguf
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf: 2.88 GB
+13:47:10 ROBIĘ  bench Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf
+| model                          |       size |     params | backend    | threads |            test |                  t/s |
+| ------------------------------ | ---------: | ---------: | ---------- | ------: | --------------: | -------------------: |
+| llama 30B Q4_K - Medium        |   2.68 GiB |     4.76 B | CPU        |      14 |           pp512 |         63.88 ± 0.05 |
+| llama 30B Q4_K - Medium        |   2.68 GiB |     4.76 B | CPU        |      14 |          pp2048 |         58.30 ± 0.02 |
+| llama 30B Q4_K - Medium        |   2.68 GiB |     4.76 B | CPU        |      14 |           tg128 |         15.69 ± 0.01 |
+
+build: ddf699022 (13555)
+13:49:41 OK     bench Bielik-4.5B-v3.0-Instruct.Q8_0.gguf
+13:49:41 OK     bench minitron-Bielik-7B-v3.0-Instruct-GGUF-IQ3_S-wlasna.gguf
+13:49:41 OK     bench minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf
+13:49:41 OK     bench minitron-Bielik-7B-v3.0-Instruct-GGUF.Q8_0.gguf
+OK      /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf: 18.39 GB
+13:49:41 Stary wynik bocian-IQ3_S (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+13:49:41 ROBIĘ  ocena bocian-IQ3_S
+gotowy: bocian-IQ3_S (18G, /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf; dziennik /tmp/llm-bocian-IQ3_S.log)
+bocian-IQ3_S: prompt 722 tok, 45.2 t/s (25.0 słów/s); generowanie 128 tok, 9.4 t/s (5.4 słów/s)
+== bocian-IQ3_S
+   l2_przyrost              14/15   40.0 s
+   l2_zmiana_tematu          6/6    13.3 s
+   wiadomosci_przedszkole    9/10   23.8 s
+   email_woda                7/7    14.7 s
+   notatka_glosowa          15/15   22.4 s
+   odmiana_domownicy         3/4    11.1 s
+   odmiana_goscie            8/8     9.6 s
+   fakty_json                7/9    30.2 s
+   narzedzie_zakupy          4/4    16.6 s
+   narzedzie_minutnik        3/3    15.8 s
+   narzedzie_swiatlo         2/2    14.3 s
+   data_wzgledna             3/3     7.9 s
+   decyzja_tak               1/1     5.3 s
+   decyzja_nie               1/1     4.7 s
+   brak_informacji           1/1    15.0 s
+   odpowiedz_glosowa         2/2     8.2 s
+   razem: 86/91 kontroli (95%), 4.2 min -> /home/swiercz/git/alfred/bench/llm/wyniki/bocian-IQ3_S.json
+serwer zatrzymany
+13:55:00 POMIJAM ocena bocian Q4_K_M - brak pliku
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf: 4.50 GB
+13:55:00 Stary wynik minitron-Q4_K_M (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+13:55:00 ROBIĘ  ocena minitron-Q4_K_M
+gotowy: minitron-Q4_K_M (4.2G, /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf; dziennik /tmp/llm-minitron-Q4_K_M.log)
+minitron-Q4_K_M: prompt 881 tok, 41.5 t/s (18.9 słów/s); generowanie 128 tok, 9.4 t/s (3.6 słów/s)
+== minitron-Q4_K_M
+   l2_przyrost              14/15   38.5 s
+   l2_zmiana_tematu          4/6    12.7 s
+   wiadomosci_przedszkole    9/10   24.5 s
+   email_woda                7/7    16.2 s
+   notatka_glosowa          13/15   16.3 s
+   odmiana_domownicy         2/4    11.5 s
+   odmiana_goscie            8/8    10.0 s
+   fakty_json                7/9    32.3 s
+   narzedzie_zakupy          0/4     6.0 s
+   narzedzie_minutnik        0/3    12.4 s
+   narzedzie_swiatlo         0/2     4.0 s
+   data_wzgledna             3/3     7.1 s
+   decyzja_tak               1/1     5.4 s
+   decyzja_nie               1/1     4.7 s
+   brak_informacji           1/1     9.1 s
+   odpowiedz_glosowa         2/2     9.9 s
+   razem: 72/91 kontroli (79%), 3.7 min -> /home/swiercz/git/alfred/bench/llm/wyniki/minitron-Q4_K_M.json
+serwer zatrzymany
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf: 2.88 GB
+13:59:27 Stary wynik bielik45-Q4_K_M (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+13:59:27 ROBIĘ  ocena bielik45-Q4_K_M
+gotowy: bielik45-Q4_K_M (2.7G, /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf; dziennik /tmp/llm-bielik45-Q4_K_M.log)
+bielik45-Q4_K_M: prompt 562 tok, 61.3 t/s (43.6 słów/s); generowanie 128 tok, 14.3 t/s (10.2 słów/s)
+== bielik45-Q4_K_M
+   l2_przyrost              13/15   21.6 s
+   l2_zmiana_tematu          4/6     5.6 s
+   wiadomosci_przedszkole    8/10   27.8 s
+   email_woda                7/7     8.0 s
+   notatka_glosowa          15/15   14.5 s
+   odmiana_domownicy         4/4     6.8 s
+   odmiana_goscie            4/8     6.8 s
+   fakty_json                6/9    29.9 s
+   narzedzie_zakupy          0/4     3.9 s
+   narzedzie_minutnik        0/3     2.7 s
+   narzedzie_swiatlo         0/2     2.3 s
+   data_wzgledna             2/3     5.3 s
+   decyzja_tak               1/1     2.4 s
+   decyzja_nie               1/1     2.0 s
+   brak_informacji           1/1    12.6 s
+   odpowiedz_glosowa         2/2     4.9 s
+   razem: 68/91 kontroli (75%), 2.6 min -> /home/swiercz/git/alfred/bench/llm/wyniki/bielik45-Q4_K_M.json
+serwer zatrzymany
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf: 5.06 GB
+14:02:29 Stary wynik bielik45-Q8_0 (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+14:02:29 ROBIĘ  ocena bielik45-Q8_0
+gotowy: bielik45-Q8_0 (4.8G, /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct.Q8_0.gguf; dziennik /tmp/llm-bielik45-Q8_0.log)
+bielik45-Q8_0: prompt 562 tok, 45.0 t/s (32.0 słów/s); generowanie 128 tok, 9.1 t/s (6.4 słów/s)
+== bielik45-Q8_0
+   l2_przyrost              13/15   33.1 s
+   l2_zmiana_tematu          4/6     8.0 s
+   wiadomosci_przedszkole    8/10   40.5 s
+   email_woda                7/7    11.9 s
+   notatka_glosowa          15/15   21.5 s
+   odmiana_domownicy         4/4    10.0 s
+   odmiana_goscie            4/8    14.1 s
+   fakty_json                6/9    50.0 s
+   narzedzie_zakupy          0/4     5.6 s
+   narzedzie_minutnik        0/3     4.1 s
+   narzedzie_swiatlo         0/2     3.5 s
+   data_wzgledna             2/3     7.7 s
+   decyzja_tak               1/1     3.2 s
+   decyzja_nie               1/1     2.7 s
+   brak_informacji           1/1     8.0 s
+   odpowiedz_glosowa         2/2     7.0 s
+   razem: 68/91 kontroli (75%), 3.8 min -> /home/swiercz/git/alfred/bench/llm/wyniki/bielik45-Q8_0.json
+serwer zatrzymany
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q8_0.gguf: 7.95 GB
+14:06:53 Stary wynik minitron-Q8_0 (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+14:06:53 ROBIĘ  ocena minitron-Q8_0
+gotowy: minitron-Q8_0 (7.5G, /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q8_0.gguf; dziennik /tmp/llm-minitron-Q8_0.log)
+minitron-Q8_0: prompt 881 tok, 30.0 t/s (13.6 słów/s); generowanie 128 tok, 5.7 t/s (2.6 słów/s)
+== minitron-Q8_0
+   l2_przyrost              14/15   57.8 s
+   l2_zmiana_tematu          4/6    19.4 s
+   wiadomosci_przedszkole    9/10   37.2 s
+   email_woda                7/7    25.2 s
+   notatka_glosowa          13/15   25.5 s
+   odmiana_domownicy         2/4    17.9 s
+   odmiana_goscie            8/8    15.3 s
+   fakty_json                6/9    56.8 s
+   narzedzie_zakupy          0/4    11.9 s
+   narzedzie_minutnik        0/3     7.0 s
+   narzedzie_swiatlo         0/2     5.9 s
+   data_wzgledna             3/3    10.7 s
+   decyzja_tak               1/1     7.4 s
+   decyzja_nie               1/1     6.5 s
+   brak_informacji           1/1    11.7 s
+   odpowiedz_glosowa         2/2    15.0 s
+   razem: 71/91 kontroli (78%), 5.5 min -> /home/swiercz/git/alfred/bench/llm/wyniki/minitron-Q8_0.json
+serwer zatrzymany
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF-IQ3_S-wlasna.gguf: 3.29 GB
+14:13:32 Stary wynik minitron-IQ3_S (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+14:13:32 ROBIĘ  ocena minitron-IQ3_S
+gotowy: minitron-IQ3_S (3.1G, /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF-IQ3_S-wlasna.gguf; dziennik /tmp/llm-minitron-IQ3_S.log)
+minitron-IQ3_S: prompt 881 tok, 37.5 t/s (17.0 słów/s); generowanie 128 tok, 4.0 t/s (1.8 słów/s)
+== minitron-IQ3_S
+   l2_przyrost              11/15   63.8 s
+   l2_zmiana_tematu          3/6    17.7 s
+   wiadomosci_przedszkole    9/10   52.3 s
+   email_woda                7/7    30.7 s
+   notatka_glosowa          13/15   30.6 s
+   odmiana_domownicy         0/4    21.1 s
+   odmiana_goscie            8/8    18.1 s
+   fakty_json                6/9    78.7 s
+   narzedzie_zakupy          0/4    15.2 s
+   narzedzie_minutnik        0/3     8.5 s
+   narzedzie_swiatlo         0/2     6.6 s
+   data_wzgledna             2/3    12.2 s
+   decyzja_tak               1/1     6.3 s
+   decyzja_nie               1/1     5.5 s
+   brak_informacji           1/1    15.5 s
+   odpowiedz_glosowa         2/2    14.5 s
+   razem: 64/91 kontroli (70%), 6.6 min -> /home/swiercz/git/alfred/bench/llm/wyniki/minitron-IQ3_S.json
+serwer zatrzymany
+OK      /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-IQ3_S-wlasna.gguf: 2.08 GB
+14:21:16 Stary wynik bielik45-IQ3_S (poprzednia wersja oceny) przeniesiony do wyniki/stare/
+14:21:16 ROBIĘ  ocena bielik45-IQ3_S
+gotowy: bielik45-IQ3_S (2.0G, /srv/models/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-IQ3_S-wlasna.gguf; dziennik /tmp/llm-bielik45-IQ3_S.log)
+bielik45-IQ3_S: prompt 562 tok, 53.8 t/s (38.3 słów/s); generowanie 128 tok, 6.5 t/s (4.6 słów/s)
+== bielik45-IQ3_S
+   l2_przyrost              14/15   73.3 s
+   l2_zmiana_tematu          4/6    11.5 s
+   wiadomosci_przedszkole    8/10   52.3 s
+   email_woda                7/7    14.2 s
+   notatka_glosowa           0/15   25.4 s
+   odmiana_domownicy         4/4    12.1 s
+   odmiana_goscie            4/8     8.2 s
+   fakty_json                6/9    60.3 s
+   narzedzie_zakupy          0/4     7.0 s
+   narzedzie_minutnik        0/3     3.7 s
+   narzedzie_swiatlo         0/2     4.7 s
+   data_wzgledna             1/3     6.3 s
+   decyzja_tak               1/1     3.1 s
+   decyzja_nie               0/1     2.7 s
+   brak_informacji           1/1     8.4 s
+   odpowiedz_glosowa         2/2     7.1 s
+   razem: 52/91 kontroli (57%), 5.0 min -> /home/swiercz/git/alfred/bench/llm/wyniki/bielik45-IQ3_S.json
+serwer zatrzymany
+OK      /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf: 18.39 GB
+14:26:53 ROBIĘ  ocena bocian-IQ3_S --gramatyka
+gotowy: bocian-IQ3_S (18G, /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf; dziennik /tmp/llm-bocian-IQ3_S.log)
+== bocian-IQ3_S-gramatyka
+   l2_przyrost              14/15   39.1 s
+   l2_zmiana_tematu          6/6    13.1 s
+   wiadomosci_przedszkole    9/10   23.6 s
+   email_woda                7/7    14.6 s
+   notatka_glosowa          15/15   15.1 s
+   odmiana_domownicy         3/4    10.9 s
+   odmiana_goscie            8/8     9.4 s
+   fakty_json                7/9    29.9 s
+   narzedzie_zakupy          4/4    16.2 s
+   narzedzie_minutnik        3/3    15.8 s
+   narzedzie_swiatlo         2/2    14.3 s
+   data_wzgledna             3/3     7.8 s
+   decyzja_tak               1/1     5.3 s
+   decyzja_nie               1/1     4.6 s
+   brak_informacji           1/1    14.8 s
+   odpowiedz_glosowa         2/2     8.1 s
+   razem: 86/91 kontroli (95%), 4.0 min -> /home/swiercz/git/alfred/bench/llm/wyniki/bocian-IQ3_S-gramatyka.json
+serwer zatrzymany
+OK      /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf: 4.50 GB
+14:31:40 ROBIĘ  ocena minitron-Q4_K_M --gramatyka
+gotowy: minitron-Q4_K_M (4.2G, /srv/models/bielik/minitron/minitron-Bielik-7B-v3.0-Instruct-GGUF.Q4_K_M.gguf; dziennik /tmp/llm-minitron-Q4_K_M.log)
+== minitron-Q4_K_M-gramatyka
+   l2_przyrost               0/1     0.0 s  BŁĄD: HTTP 400: {"error":{"code":400,"message":"Failed to initialize samplers: std::exception","type":"invalid_request_error"}}
+   l2_zmiana_tematu          4/6    12.7 s
+   wiadomosci_przedszkole    9/10   24.2 s
+   email_woda                7/7    16.2 s
+   notatka_glosowa           0/1     0.0 s  BŁĄD: HTTP 400: {"error":{"code":400,"message":"Failed to initialize samplers: std::exception","type":"invalid_request_error"}}
+   odmiana_domownicy         2/4    11.5 s
+   odmiana_goscie            8/8    10.0 s
+   fakty_json                0/1     0.0 s  BŁĄD: HTTP 400: {"error":{"code":400,"message":"Failed to initialize samplers: std::exception","type":"invalid_request_error"}}
+   narzedzie_zakupy          0/4     5.9 s
+   narzedzie_minutnik        0/3    12.5 s
+   narzedzie_swiatlo         0/2     4.0 s
+   data_wzgledna             0/1     0.0 s  BŁĄD: HTTP 400: {"error":{"code":400,"message":"Failed to initialize samplers: std::exception","type":"invalid_request_error"}}
+   decyzja_tak               1/1     5.3 s
+   decyzja_nie               1/1     4.7 s
+   brak_informacji           1/1     9.2 s
+   odpowiedz_glosowa         2/2    10.0 s
+   razem: 35/53 kontroli (66%), 2.1 min -> /home/swiercz/git/alfred/bench/llm/wyniki/minitron-Q4_K_M-gramatyka.json
+serwer zatrzymany
+| Model | Kontrole | Wynik | Błędy zapytań | Czas łącznie | Prompt (tokeny/s) | Wyjście (tokeny/s) | Wyjście (słowa/s) |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| bielik45-IQ3_S | 52/91 | 57% | 0 | 5.0 min | 51.7 | 6.6 | 1.9 |
+| bielik45-Q4_K_M | 68/91 | 75% | 0 | 2.6 min | 61.8 | 14.6 | 4.5 |
+| bielik45-Q8_0 | 68/91 | 75% | 0 | 3.8 min | 46.4 | 9.5 | 2.7 |
+| bocian-IQ3_S-gramatyka | 86/91 | 95% | 0 | 4.0 min | 38.3 | 9.6 | 3.1 |
+| bocian-IQ3_S | 86/91 | 95% | 0 | 4.2 min | 38.1 | 9.4 | 3.1 |
+| minitron-IQ3_S | 64/91 | 70% | 0 | 6.6 min | 36.6 | 4.2 | 1.3 |
+| minitron-Q4_K_M-gramatyka | 35/53 | 66% | 4 | 2.1 min | 41.9 | 10.7 | 3.8 |
+| minitron-Q4_K_M | 72/91 | 79% | 0 | 3.7 min | 42.2 | 10.4 | 3.1 |
+| minitron-Q8_0 | 71/91 | 78% | 0 | 5.5 min | 30.7 | 6.0 | 1.8 |
+
+| Kategoria | bielik45-IQ3_S | bielik45-Q4_K_M | bielik45-Q8_0 | bocian-IQ3_S-gramatyka | bocian-IQ3_S | minitron-IQ3_S | minitron-Q4_K_M-gramatyka | minitron-Q4_K_M | minitron-Q8_0 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| L2 | 18/21 | 17/21 | 17/21 | 20/21 | 20/21 | 14/21 | 4/7 | 18/21 | 18/21 |
+| streszczenie | 15/17 | 15/17 | 15/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 |
+| notatki | 0/15 | 15/15 | 15/15 | 15/15 | 15/15 | 13/15 | 0/1 | 13/15 | 13/15 |
+| odmiana imion | 8/12 | 8/12 | 8/12 | 11/12 | 11/12 | 8/12 | 10/12 | 10/12 | 10/12 |
+| fakty | 6/9 | 6/9 | 6/9 | 7/9 | 7/9 | 6/9 | 0/1 | 7/9 | 6/9 |
+| narzędzia | 0/9 | 0/9 | 0/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 |
+| daty | 1/3 | 2/3 | 2/3 | 3/3 | 3/3 | 2/3 | 0/1 | 3/3 | 3/3 |
+| decyzje | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| brak informacji | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
+| tryb awaryjny | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+
+Raporty: /home/swiercz/git/alfred/bench/llm/wyniki/raport.md, /home/swiercz/git/alfred/bench/llm/wyniki/raport-slepy.md (klucz: /home/swiercz/git/alfred/bench/llm/wyniki/klucz.json)
+14:33:58 === koniec serii. Wyniki do repozytorium: git add bench/llm/wyniki && git commit -m 'Wyniki testu modeli' && git push
