@@ -1,6 +1,10 @@
 #!/bin/sh
 # Uruchamia llama-server z jednym modelem na rdzeniach modeli (vCPU 24-37, pamięć węzła 1),
 # tak jak w pomiarach Bociana z 20.12: 14 wątków, flash attention, kontekst 8192, jedno miejsce.
+# Wagi czytane z dysku tylko wtedy, gdy trzeba: najpierw start z tym, co jest w pamięci podręcznej
+# maszyny; gdy po starcie ponad 5% stron pliku modelu leży na węźle 0 (np. po pobraniu albo
+# kwantyzacji), restart z wyczyszczoną pamięcią podręczną tego pliku. Kolejne starty tego samego
+# modelu nie czytają więc całego pliku z dysku (wspólny, wolny NVMe hosta).
 # Użycie:
 #   sh bench/llm/serve.sh bocian [wzorzec, domyślnie IQ3_S; np. Q4_K_M dla wersji przepakowanej]
 #   sh bench/llm/serve.sh minitron|bielik45|pl-minitron [wzorzec, np. Q4_K_M]
@@ -9,7 +13,7 @@ set -eu
 PORT=18080
 PIDF=/tmp/llm-serve.pid
 
-if [ "${1:-}" = stop ]; then
+zatrzymaj() {
   [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null || true
   i=0
   while pgrep -f -- "--port $PORT" >/dev/null; do
@@ -21,6 +25,10 @@ if [ "${1:-}" = stop ]; then
     sleep 1
   done
   rm -f "$PIDF"
+}
+
+if [ "${1:-}" = stop ]; then
+  zatrzymaj
   echo "serwer zatrzymany"
   exit 0
 fi
@@ -66,14 +74,11 @@ kw=$(basename "$M" | grep -o -i -E 'I?Q[0-9]_[A-Z0-9_]*[A-Z0-9]' | head -n 1 | t
 alias="$nazwa-${kw:-gguf}"
 LOG="/tmp/llm-$alias.log"
 
-# pliki modelu z pamięci podręcznej -> wczytają się na węzeł 1 (--membind=1)
-for f in "$M" $P; do dd if="$f" iflag=nocache count=0 status=none; done
-
-nohup numactl --physcpubind=24-37 --membind=1 "$BIN" -m "$M" "$@" --alias "$alias" \
-  -t 14 -fa on -c 8192 -np 1 --jinja --host 127.0.0.1 --port $PORT > "$LOG" 2>&1 &
-echo $! > "$PIDF"
-
-if python3 - "$PORT" <<'EOF'
+uruchom() {
+  nohup numactl --physcpubind=24-37 --membind=1 "$BIN" -m "$M" "$@" --alias "$alias" \
+    -t 14 -fa on -c 8192 -np 1 --jinja --host 127.0.0.1 --port $PORT > "$LOG" 2>&1 &
+  echo $! > "$PIDF"
+  python3 - "$PORT" <<'EOF'
 import sys, time, urllib.request
 url = f"http://127.0.0.1:{sys.argv[1]}/health"
 for _ in range(240):
@@ -85,10 +90,30 @@ for _ in range(240):
     time.sleep(5)
 sys.exit(1)
 EOF
-then
-  echo "gotowy: $alias ($(du -h "$M" | cut -f1), $M; dziennik $LOG)"
-  grep -h -E 'file (type|size)|model (ftype|size)' "$LOG" || true
-else
+}
+
+na_wezle0() {  # odsetek stron pliku $1 (w pamięci serwera) leżących na węźle 0; -1, gdy za mało stron
+  awk -v f="file=$1" 'index($0, f) { for (i = 1; i <= NF; i++) { if ($i ~ /^N0=/) n0 += substr($i, 4); if ($i ~ /^N1=/) n1 += substr($i, 4) } }
+    END { t = n0 + n1; if (t < 1000) print -1; else printf "%d\n", 100 * n0 / t }' "/proc/$(cat "$PIDF")/numa_maps" 2>/dev/null || echo -1
+}
+
+if ! uruchom "$@"; then
   echo "serwer nie wstał w 20 min - zobacz $LOG" >&2
   exit 1
 fi
+zle=""
+for f in "$M" $P; do
+  p=$(na_wezle0 "$f")
+  [ "$p" -gt 5 ] && zle="$zle $f" && echo "$p% stron $(basename "$f") na węźle 0"
+done
+if [ -n "$zle" ]; then
+  echo "restart z wyczyszczoną pamięcią podręczną - wagi wczytają się na węzeł 1"
+  zatrzymaj
+  for f in $zle; do dd if="$f" iflag=nocache count=0 status=none; done
+  if ! uruchom "$@"; then
+    echo "serwer nie wstał w 20 min - zobacz $LOG" >&2
+    exit 1
+  fi
+fi
+echo "gotowy: $alias ($(du -h "$M" | cut -f1), $M; dziennik $LOG)"
+grep -h -E 'file (type|size)|model (ftype|size)' "$LOG" || true
