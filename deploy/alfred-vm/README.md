@@ -48,7 +48,7 @@ cp /srv/models/bocian/nvfp4_act_sat.patch llama/patches/bocian/
 sha256sum llama/patches/bocian/nvfp4_act_sat.patch
 ```
 
-Plik nie trafia do git. Skrót SHA-256 wklej do rozmowy — dopiszę `SHA256SUMS`, a kolejne budowy sprawdzą, że poprawka jest tą przejrzaną ([llama/patches/bocian/README.md](llama/patches/bocian/README.md)).
+Plik nie trafia do git. Plik `SHA256SUMS` (w git) przypina przejrzaną wersję poprawki: budowa sprawdza skrót i przerywa się, gdy poprawka jest inna ([llama/patches/bocian/README.md](llama/patches/bocian/README.md)).
 
 ### 3. Hasło i plik `.env`
 
@@ -73,7 +73,7 @@ docker compose logs -f bocian
 
 - **Budowa** (szac. 5–10 min) pobiera `llama.cpp` z GitHuba i pakiety Debiana, nakłada poprawkę i kompiluje pod ten procesor na wszystkich 48 vCPU — dlatego przed startem modelu. Potrzebuje internetu.
 - **Start:** wczytanie i zablokowanie wag w RAM. Kontener zawsze czyta pliki modelu z dysku od nowa (ok. 33 GB: wagi Q4_K_M i osadzenia `ple`), żeby trafiły do pamięci węzła 1 — na wolnym dysku Newtona szac. 2–4 min; w tym czasie nie uruchamiaj innych dużych operacji dyskowych. `docker compose ps` pokazuje `health: starting`, potem `healthy`.
-- **Dziennik:** czekaj na `server is listening`; Ctrl+C kończy podgląd, kontener działa dalej.
+- **Dziennik:** czekaj na `server is listening`; Ctrl+C kończy podgląd, kontener działa dalej. Poprawka działa, gdy w dzienniku jest `NVFP4 activation saturation for N weights` (`docker compose logs bocian | grep -i saturation`).
 
 ### 5. Sprawdzenie przypięcia i szybkości
 
@@ -142,6 +142,7 @@ Oba modele liczą na rdzeniach 24–37, więc nigdy nie działają naraz (pomiar
 | Objaw | Przyczyna i rada |
 | :--- | :--- |
 | budowa: „Brak poprawek w patches/bocian/” | krok 2 |
+| budowa: `sha256sum: WARNING: 1 computed checksum did NOT match` | poprawka inna niż przejrzana (np. nowa wersja w repozytorium modelu) — nie budować, najpierw przegląd i nowy `SHA256SUMS` |
 | budowa: `patch does not apply` | poprawka nie pasuje do wersji `llama.cpp` — wersji Bociana w `compose.yaml` nie zmieniać bez nowej poprawki od autorów |
 | `docker compose`: „ustaw UI_PASSWORD_HASH” | krok 3 |
 | dziennik: `set_mempolicy: Operation not permitted` albo `No NUMA available` | brak `cap_add: SYS_NICE` w `compose.yaml` |

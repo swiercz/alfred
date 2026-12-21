@@ -10,4 +10,6 @@ sha256sum llama/patches/bocian/nvfp4_act_sat.patch
 
 - Plik nie jest w git (`.gitignore`) — kopiujemy go z pobranego modelu.
 - Przegląd z 20.12: dodaje 115 linii obliczeń w `src/llama-graph.*` i `src/llama-model.*`, bez połączeń sieciowych i uruchamiania poleceń. Pasuje tylko do `llama.cpp` w wersji `c873d177` (`compose.yaml`).
-- Budowa obrazu wypisuje skrót SHA-256 poprawki. Plik `SHA256SUMS` w tym katalogu (w git) przypina przejrzaną wersję: gdy jest, budowa sprawdza poprawkę (`sha256sum -c`) i przerywa się przy innej — np. po aktualizacji w repozytorium modelu, której nikt jeszcze nie przejrzał.
+- Budowa obrazu wypisuje skrót SHA-256 poprawki. Plik `SHA256SUMS` w tym katalogu (w git) przypina przejrzaną wersję: budowa sprawdza poprawkę (`sha256sum -c`) i przerywa się przy innej — np. po aktualizacji w repozytorium modelu, której nikt jeszcze nie przejrzał.
+- Przypięta wersja (21.12): `34f09a1a…09f1` — plik pobrany na VM 20.12, identyczny z plikiem w repozytorium modelu z 21.12 (sprawdzone). Dodaje 115 linii (bez usuwania) w czterech plikach; jedyny kontakt ze środowiskiem to odczyt zmiennej `LLAMA_NVFP4_ACT_SAT` (`0` wyłącza nasycenie aktywacji — tylko do diagnostyki, nie ustawiać).
+- Działanie widać w dzienniku startu: `NVFP4 activation saturation for N weights` (N większe od zera). Bez tego wpisu model pisze zepsuty tekst.
