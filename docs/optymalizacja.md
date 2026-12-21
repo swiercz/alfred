@@ -291,8 +291,8 @@ Ciężkie rozumowanie robi Gemini, więc model lokalny ma być przede wszystkim 
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Qwen3.5-35B-A3B** (propozycja) | ok. 3 mld (MoE) | generowanie 6–12 tokenów/s, wczytywanie 30–100 tokenów/s | dobry | tak | główny model w tle, w trybie bez rozumowania; paragony bez osobnego modelu z obrazem; część warstw z uwagą liniową tanio obsługuje długi kontekst; ok. 20 GB w Q4 |
 | Gemma 4 26B-A4B | ok. 4 mld (MoE) | ok. 25–35% wolniej | dobry, do porównania | tak | pierwszy kandydat, jeśli Qwen wypadnie słabo w polszczyźnie; ta sama linia co Gemini, więc podobny styl w trybie awaryjnym; ok. 16 GB w Q4 |
-| Bielik 11B v3.2 | 11 mld (model gęsty) | ok. 3× wolniej niż modele A3B | najlepszy w tej wielkości | nie | najwyżej do nocnych streszczeń, jeśli testy pokażą wyraźną przewagę |
-| Bielik-4.5B v3 | 4,5 mld (model gęsty) | na GPU szybko (wariant B) | bardzo dobry jak na rozmiar | nie | mały model na GPU (rozdz. 7.2) |
+| Bielik 11B v3.2 | 11 mld (model gęsty) | szac. 4,5–7,5 tokena/s (Q8_0–Q4_K_M) — wolniej niż zmierzony Bocian S (9,2–9,5; [cpu-numa.md](cpu-numa.md), rozdz. 3) | najlepszy w tej wielkości | nie | najwyżej do nocnych streszczeń, jeśli testy pokażą wyraźną przewagę |
+| Bielik-4.5B v3 | 4,5 mld (model gęsty) | na CPU szac. 10–16 tokenów/s (Q8_0–Q4_K_M); na GPU szybko (wariant B) | bardzo dobry jak na rozmiar | nie | mały model na GPU (rozdz. 7.2) |
 | Bielik 30B-A3B | ok. 3 mld (MoE) | jak Qwen3.5 | prawdopodobnie najlepszy | — | zapowiedziany przez SpeakLeash; gdy się ukaże, sprawdzić jako główny model |
 
 **Nie polecam:** wariantów z trybem rozumowania (setki tokenów „myślenia” przy 6–12 tokenach/s), gęstych modeli od ok. 11 mld parametrów jako głównego (np. Gemma 4 31B) ani modeli klasy 70B.

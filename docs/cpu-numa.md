@@ -187,6 +187,21 @@
 
 Do potwierdzenia pomiarami z etapu 0 (rozpoznawanie mowy, czas pierwszego tokenu Gemini, pierwszy dźwięk ElevenLabs, opóźnienie VPN) i w etapie 2. Warunki: zadania w tle ustępują pilnym zapytaniom, a stała część promptu modelu ciągłego jest zapamiętana.
 
+**Bielik zamiast Bociana? (21.12, szac. z pomiarów Qwena na tych samych rdzeniach).** Model gęsty przy każdym generowanym tokenie czyta wszystkie wagi, więc jego szybkość wynika z rozmiaru pliku i przepustowości zmierzonej dla Qwen3.8-27B (ok. 57 GB/s w Q8_0, ok. 48 GB/s w Q4_K_M); wczytywanie promptu rośnie z liczbą parametrów. Bocian (MoE) czyta przy tokenie tylko ok. 1,3–1,5 GB wag, czyli wykorzystuje ok. 13–14 GB/s z ok. 62 GB/s — ogranicza go moc obliczeniowa (8 małych ekspertów na token, rozpakowywanie IQ3_S na AVX2, warstwy rekurencyjne, poprawka aktywacji), a nie pamięć.
+
+| Model | Aktywne parametry na token | Plik | Generowanie (tokeny/s) | Wczytywanie promptu (tokeny/s) | Polski |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| Bocian S 1.01 (zmierzone) | ok. 3 mld z 35 (MoE) | IQ3_S 18,4 GB i osadzenia `ple` | 9,2–9,5 | ok. 45 | poprawny, ale zmyśla fakty |
+| Bielik 11B v3.2, Q8_0 | 11,2 mld (gęsty) | 11,9 GB | ok. 4,5–5 | ok. 22 | najlepszy w tej wielkości |
+| Bielik 11B v3.2, Q4_K_M | 11,2 mld | 6,7 GB | ok. 6,5–7,5 | ok. 29 | nieco słabszy niż Q8_0 |
+| Bielik-4.5B v3, Q8_0 / Q4_K_M | ok. 4,8 mld | ok. 5,1 / 3,0 GB | ok. 10–11 / 14–16 | ok. 50 / 60 | bardzo dobry jak na rozmiar, wyraźnie słabszy od Bociana |
+| Bielik-1.5B v3, Q8_0 | ok. 1,6 mld | ok. 1,7 GB | ok. 25–30 | ok. 100–150 | tylko proste zadania (klasyfikacja, krótka ekstrakcja) |
+
+- Bielik 11B jako model ciągły spowolniłby Alfreda: generowanie ok. 20–50% wolniejsze, wczytywanie promptu ok. 35–50% wolniejsze. Ma sens tylko wtedy, gdy test jakości (DESIGN.md, sekcja 6 pkt 18) pokaże wyraźną przewagę — np. w nocnych streszczeniach, gdzie byłby ok. 2,5 razy szybszy od Qwen3.8-27B.
+- Małe Bieliki są szybsze, ale to inna klasa jakości — kandydaci na mały model kaskady (krótkie decyzje i ekstrakcja, [optymalizacja.md](optymalizacja.md)), np. na rdzeniach usług.
+- Bielik 30B-A3B (MoE, zapowiedziany przez SpeakLeash) jest w klasie Bociana. Jeśli okaże się zwykłą architekturą MoE (bez dodatków Bociana) w kwantyzacji z szybkimi jądrami AVX2 (Q4_0, Q4_K), może być szybszy — do zmierzenia, gdy się ukaże.
+- Tokeny na sekundę porównują uczciwie tylko modele z tym samym tokenizerem: Bielik 11B ma słownik ok. 32 tys. tokenów, Bocian — duży, wielojęzyczny słownik Qwena, więc ten sam polski tekst to u nich inna liczba tokenów. Przy porównaniu liczyć czas wygenerowania tego samego polskiego tekstu.
+
 ## 4. Kiedy kupić kartę graficzną (kryteria)
 
 Pierwszą kartę ([gpu.md](gpu.md), rozdz. 0h: używana RTX 3060 12 GB) warto kupić dopiero wtedy, gdy w normalnej pracy przez tydzień zdarza się choć jedno z poniższych:
