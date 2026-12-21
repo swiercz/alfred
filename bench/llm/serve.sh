@@ -2,37 +2,49 @@
 # Uruchamia llama-server z jednym modelem na rdzeniach modeli (vCPU 24-37, pamięć węzła 1),
 # tak jak w pomiarach Bociana z 20.12: 14 wątków, flash attention, kontekst 8192, jedno miejsce.
 # Użycie:
-#   sh bench/llm/serve.sh bocian
+#   sh bench/llm/serve.sh bocian [wzorzec, domyślnie IQ3_S; np. Q4_K_M dla wersji przepakowanej]
 #   sh bench/llm/serve.sh minitron|bielik45|pl-minitron [wzorzec, np. Q4_K_M]
-#   sh bench/llm/serve.sh stop
+#   sh bench/llm/serve.sh stop      (po 15 s bez reakcji zabija proces)
 set -eu
 PORT=18080
 PIDF=/tmp/llm-serve.pid
 
 if [ "${1:-}" = stop ]; then
   [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null || true
-  while pgrep -f -- "--port $PORT" >/dev/null; do sleep 1; done
+  i=0
+  while pgrep -f -- "--port $PORT" >/dev/null; do
+    i=$((i + 1))
+    if [ "$i" -eq 15 ]; then
+      echo "serwer nie kończy pracy - zabijam (kill -9)" >&2
+      pkill -9 -f -- "--port $PORT" || true
+    fi
+    sleep 1
+  done
   rm -f "$PIDF"
   echo "serwer zatrzymany"
   exit 0
 fi
 
+wybierz() {  # dokładnie jeden plik .gguf w katalogu $1 pasujący do wzorca $2 (bez osadzeń ple)
+  pliki=$(find "$1" -maxdepth 1 -name '*.gguf' -not -name '*-ple-*' 2>/dev/null | grep -i -- "$2" | sort || true)
+  if [ "$(printf '%s\n' "$pliki" | grep -c .)" -ne 1 ]; then
+    echo "Potrzebny dokładnie jeden plik modelu w $1 pasujący do „$2” (najpierw pobierz.py; przy kilku podaj wzorzec):" >&2
+    printf '%s\n' "$pliki" >&2
+    exit 1
+  fi
+  M=$pliki
+}
+
 case "${1:-}" in
   bocian)
     BIN=/srv/llama.cpp-bocian/build/bin/llama-server
-    M=/srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf
+    wybierz /srv/models/bocian "${2:-IQ3_S}"
     P=/srv/models/bocian/Bocian-S-1.01-ple-Q4_0.gguf
     set -- bocian --ple "$P" --reasoning off
     ;;
   minitron|bielik45|pl-minitron)
     BIN=/srv/llama.cpp/build/bin/llama-server
-    pliki=$(find "/srv/models/bielik/$1" -name '*.gguf' -not -path '*/.cache/*' 2>/dev/null | grep -i -- "${2:-.}" | sort || true)
-    if [ "$(printf '%s\n' "$pliki" | grep -c .)" -ne 1 ]; then
-      echo "Potrzebny dokładnie jeden plik modelu w /srv/models/bielik/$1 (najpierw pobierz.py; przy kilku podaj wzorzec):" >&2
-      printf '%s\n' "$pliki" >&2
-      exit 1
-    fi
-    M=$pliki
+    wybierz "/srv/models/bielik/$1" "${2:-.}"
     P=""
     set -- "$1"
     ;;

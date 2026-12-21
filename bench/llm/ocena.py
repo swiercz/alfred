@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Ocena jakości modelu lokalnego na polskich zadaniach Alfreda (bench/llm/zadania.json, dane syntetyczne).
 
-Najpierw: sh bench/llm/serve.sh <model>. Potem: python3 bench/llm/ocena.py
+Najpierw: sh bench/llm/serve.sh <model>. Potem: python3 bench/llm/ocena.py [--wznow] [--gramatyka]
 Każdy model dostaje te same zapytania i to samo próbkowanie (temperatura 0,2, min_p 0,1, seed 42),
 bez pamięci podręcznej promptu (porównywalne czasy). Kontrole automatyczne sprawdzają fakty, format
 i formy wyrazów; ocenę stylu daje raport-slepy.md (raport.py).
-Wynik: bench/llm/wyniki/<alias>.json, np. wyniki/bocian-IQ3_S.json.
+  --wznow      pomija zadania już zapisane bez błędu w wyniki/<alias>.json (po przerwaniu serii)
+  --gramatyka  zadania JSON z gramatyką serwera (response_format) zamiast samej instrukcji w poleceniu
+Wynik zapisywany po każdym zadaniu: bench/llm/wyniki/<alias>.json, np. wyniki/bocian-IQ3_S.json.
+Zapytanie bez odpowiedzi przez LLM_TIMEOUT sekund (domyślnie 600) przerywa serię — serwer jest wtedy
+zajęty albo zawieszony, a kolejne zapytania czekałyby w kolejce.
 """
 import json
 import os
@@ -15,13 +19,14 @@ import time
 import urllib.request
 
 URL = os.environ.get("LLM_URL", "http://127.0.0.1:18080")
+LIMIT = int(os.environ.get("LLM_TIMEOUT", "600"))
 TU = os.path.dirname(os.path.abspath(__file__))
 PROBKOWANIE = {"temperature": 0.2, "top_p": 1.0, "top_k": 0, "min_p": 0.1, "seed": 42, "cache_prompt": False}
 
 
 def post(path, body):
     req = urllib.request.Request(URL + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=1800) as r:
+    with urllib.request.urlopen(req, timeout=LIMIT) as r:
         return json.load(r)
 
 
@@ -103,25 +108,42 @@ def kontrole(zadanie, tresc, narzedzia):
     return w
 
 
+def zapisz(wynik, sciezka):
+    with open(sciezka + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(wynik, f, ensure_ascii=False, indent=1)
+    os.replace(sciezka + ".tmp", sciezka)
+
+
 def main():
+    wznow, gramatyka = "--wznow" in sys.argv, "--gramatyka" in sys.argv
     zestaw = json.load(open(os.path.join(TU, "zadania.json"), encoding="utf-8"))
     with urllib.request.urlopen(URL + "/v1/models", timeout=30) as r:
         alias = json.load(r)["data"][0]["id"]
-    wynik = {"model": alias, "data": time.strftime("%Y-%m-%d %H:%M"), "probkowanie": PROBKOWANIE, "zadania": []}
+    os.makedirs(os.path.join(TU, "wyniki"), exist_ok=True)
+    sciezka = os.path.join(TU, "wyniki", f"{alias}.json")
+    gotowe = {}
+    if wznow and os.path.exists(sciezka):
+        gotowe = {z["id"]: z for z in json.load(open(sciezka, encoding="utf-8"))["zadania"] if not z.get("blad")}
+    wynik = {"model": alias, "data": time.strftime("%Y-%m-%d %H:%M"), "probkowanie": PROBKOWANIE,
+             "gramatyka_json": gramatyka, "zadania": []}
     print(f"== {alias}")
     for z in zestaw["zadania"]:
+        if z["id"] in gotowe:
+            wynik["zadania"].append(gotowe[z["id"]])
+            print(f"   {z['id']:<24} zapisane wcześniej", flush=True)
+            continue
         cialo = {"messages": [{"role": "system", "content": zestaw["system"]}, {"role": "user", "content": z["prompt"]}],
                  "max_tokens": z.get("max_tokens", 300), **PROBKOWANIE}
         if z.get("narzedzia"):
             cialo["tools"] = zestaw["narzedzia"]
             cialo["tool_choice"] = "auto"
-        if z.get("kontrole", {}).get("json"):
+        if gramatyka and z.get("kontrole", {}).get("json"):
             cialo["response_format"] = {"type": "json_object"}
         t0 = time.time()
         try:
             odp, blad = post("/v1/chat/completions", cialo), None
         except Exception as e:  # zapis błędu zamiast przerwania całej serii
-            odp, blad = {}, str(e)
+            odp, blad = {}, str(e) or type(e).__name__
         czas = time.time() - t0
         wiad = (odp.get("choices") or [{}])[0].get("message", {})
         tresc = wiad.get("content") or ""
@@ -133,16 +155,18 @@ def main():
             "kontrole": [{"opis": o, "ok": ok} for o, ok in kont], "czas_s": round(czas, 1),
             "prompt_tokeny": tm.get("prompt_n"), "prompt_ms": tm.get("prompt_ms"),
             "wyjscie_tokeny": tm.get("predicted_n"), "wyjscie_ms": tm.get("predicted_ms"), "blad": blad})
+        zapisz(wynik, sciezka)
         ok = sum(1 for _, x in kont if x)
-        print(f"   {z['id']:<24} {ok:>2}/{len(kont):<2} {czas:6.1f} s", flush=True)
-    os.makedirs(os.path.join(TU, "wyniki"), exist_ok=True)
-    sciezka = os.path.join(TU, "wyniki", f"{alias}.json")
-    with open(sciezka, "w", encoding="utf-8") as f:
-        json.dump(wynik, f, ensure_ascii=False, indent=1)
+        print(f"   {z['id']:<24} {ok:>2}/{len(kont):<2} {czas:6.1f} s" + (f"  BŁĄD: {blad}" if blad else ""), flush=True)
+        if blad and ("timed out" in blad.lower() or czas >= LIMIT - 1):
+            print(f"   Brak odpowiedzi przez {LIMIT} s - przerywam serię. Dziennik serwera: /tmp/llm-{alias}.log.\n"
+                  "   Po restarcie serwera: python3 bench/llm/ocena.py --wznow", flush=True)
+            return 1
     ok = sum(k["ok"] for z in wynik["zadania"] for k in z["kontrole"])
     n = sum(len(z["kontrole"]) for z in wynik["zadania"])
     czas = sum(z["czas_s"] for z in wynik["zadania"])
     print(f"   razem: {ok}/{n} kontroli ({100 * ok / n:.0f}%), {czas / 60:.1f} min -> {sciezka}")
+    return 0
 
 
 if __name__ == "__main__":

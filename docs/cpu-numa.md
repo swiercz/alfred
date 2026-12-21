@@ -205,6 +205,21 @@ Do potwierdzenia pomiarami z etapu 0 (rozpoznawanie mowy, czas pierwszego tokenu
 - **Bielik-Minitron 7B v3.0** (21.12, według wyszukiwania; oficjalne GGUF) to pierwszy Bielik, który na tym CPU dorównuje Bocianowi: w Q4_K_M generowanie ok. 10–11 tokenów/s i wczytywanie promptu ok. 45 (Q6_K szac. ok. 8 i 38). Wariant Bielik-PL-Minitron ma polski tokenizer, więc ten sam polski tekst to mniej tokenów — w słowach na sekundę może być szybszy od Bociana. Który model lepiej robi zadania Alfreda (przyrosty L2, JSON, odmiana imion), rozstrzygnie dopiero test jakości.
 - **Modele v3 Small** (1.5B i 4.5B, na bazie Qwen2.5) mają polski tokenizer APT4. Bielik-4.5B v3 jest szybszy od Bociana (generowanie ok. 1,5 raza, prompt ok. 1,3 raza w Q4_K_M) i według autorów dorównuje wielu modelom 7–14B — kandydat na mały model kaskady (krótkie decyzje, ekstrakcja, wstępne przyrosty L2, [optymalizacja.md](optymalizacja.md)), np. jako drugi proces na rdzeniach usług obok Bociana, po pomiarze ich obciążenia. Bielik-1.5B v3 — tylko proste zadania.
 - **Test (21.12):** [bench/llm](../bench/llm/README.md) — Bocian S, Bielik-Minitron 7B v3.0 i Bielik-4.5B v3 w kwantyzacji jak Bocian (IQ3_S albo najbliższa 3-bitowa): `llama-bench`, szybkość na serwerze w tokenach i słowach na sekundę oraz 16 polskich zadań Alfreda z kontrolami automatycznymi i raportem do oceny na ślepo.
+- **Wynik `llama-bench` (21.12, 11:10; `llama.cpp` ddf699022, 14 rdzeni, pamięć węzła 1).** Oficjalne repozytoria SpeakLeash nie mają kwantyzacji 3-bitowych, więc IQ3_S jest własne (macierz ważności z polskiej Wikipedii); Bielik-4.5B nie ma też oficjalnego Q4_K_M. Ostatnia kolumna: ile GB wag model czyta na sekundę przy generowaniu (rozmiar pliku × szybkość):
+
+  | Model i kwantyzacja | Plik | Prompt 512 | Prompt 2048 | Generowanie 128 | Odczyt wag |
+  | :--- | :--- | :--- | :--- | :--- | :--- |
+  | Bielik-4.5B v3, IQ3_S (własne) | 1,94 GiB | 56,9 | 52,6 | 6,73 | ok. 14 GB/s |
+  | Bielik-4.5B v3, Q8_0 | 4,71 GiB | 45,9 | 43,5 | 9,83 | ok. 50 GB/s |
+  | Bielik-Minitron 7B v3.0, IQ3_S (własne) | 3,06 GiB | 38,7 | 36,1 | 4,37 | ok. 14 GB/s |
+  | Bielik-Minitron 7B v3.0, Q4_K_M | 4,19 GiB | 43,0 | 40,1 | 10,95 | ok. 49 GB/s |
+  | Bielik-Minitron 7B v3.0, Q8_0 | 7,40 GiB | 30,5 | 29,0 | 6,59 | ok. 52 GB/s |
+  | Bocian S 1.01, IQ3_S (serwer, 21.12) | 18 GB, aktywne ok. 1,3–1,5 GB na token | 45,3 (722 tokeny) | 43,0 (4142 tokeny, 20.12) | 9,6 | ok. 13–14 GB/s |
+
+  - **IQ3_S na Broadwellu ogranicza moc obliczeniowa:** wszystkie trzy modele w IQ3_S czytają tylko ok. 14 GB/s wag, a w Q4_K_M i Q8_0 — ok. 49–52 GB/s, blisko zmierzonych 62 GB/s. Dlatego Minitron w IQ3_S generuje 2,5 raza wolniej niż w Q4_K_M, choć plik jest mniejszy. Wczytywanie promptu (liczone partiami) IQ3_S tak nie spowalnia.
+  - **Szacunki się potwierdziły:** Minitron Q4_K_M — 10,95 i 43 tokeny/s (szac. 10–11 i 45), Q8_0 — 6,59 i 30,5 (szac. 7 i 33); Bielik-4.5B Q8_0 — 9,83 i 45,9 (szac. 10–11 i 50).
+  - **Bocian czyta wagi tak samo wolno (ok. 14 GB/s), więc jego szybkość ogranicza format IQ3_S, a nie budowa MoE.** Q4_K potrafi prawie dokładnie zapisać wartości IQ3_S (16 poziomów ±1…±15 razy skala bloku), więc przepakowanie Bociana z IQ3_S do Q4_K_M (`llama-quantize --allow-requantize`) powinno zachować jakość i przyspieszyć generowanie szac. 1,5–2 razy (ok. 1,8 GB aktywnych wag na token przy ok. 49 GB/s to do ok. 27 tokenów/s, zanim dojdą narzuty MoE). Do sprawdzenia szybkością i testem jakości ([bench/llm](../bench/llm/README.md)).
+  - Bieliki: Minitron w Q4_K_M (najszybszy i bez strat jakości jak IQ3_S); Bielik-4.5B w Q8_0 albo we własnym Q4_K_M.
 - Bielik 30B-A3B (MoE, zapowiedziany przez SpeakLeash) jest w klasie Bociana. Jeśli okaże się zwykłą architekturą MoE (bez dodatków Bociana) w kwantyzacji z szybkimi jądrami AVX2 (Q4_0, Q4_K), może być szybszy — do zmierzenia, gdy się ukaże.
 - Tokeny na sekundę porównują uczciwie tylko modele z tym samym tokenizerem: Bielik 11B ma słownik ok. 32 tys. tokenów, Bocian — duży, wielojęzyczny słownik Qwena, więc ten sam polski tekst to u nich inna liczba tokenów. Przy porównaniu liczyć czas wygenerowania tego samego polskiego tekstu.
 
