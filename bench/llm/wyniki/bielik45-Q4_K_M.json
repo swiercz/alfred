@@ -1,0 +1,450 @@
+{
+ "model": "bielik45-Q4_K_M",
+ "data": "2026-12-21 12:53",
+ "probkowanie": {
+  "temperature": 0.2,
+  "top_p": 1.0,
+  "top_k": 0,
+  "min_p": 0.1,
+  "seed": 42,
+  "cache_prompt": false
+ },
+ "zadania": [
+  {
+   "id": "l2_przyrost",
+   "kategoria": "L2",
+   "odpowiedz": "",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "ok": false
+    }
+   ],
+   "czas_s": 0.0,
+   "prompt_tokeny": null,
+   "prompt_ms": null,
+   "wyjscie_tokeny": null,
+   "wyjscie_ms": null,
+   "blad": "HTTP Error 400: Bad Request"
+  },
+  {
+   "id": "l2_zmiana_tematu",
+   "kategoria": "L2",
+   "odpowiedz": "TEMAT: NIE\nSTRESZCZENIE: Marta wspomina o awarii zmywarki, Przemek planuje skontaktować się z serwisem w czwartek.",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['TEMAT: TAK']",
+     "ok": false
+    },
+    {
+     "opis": "zawiera ['zmywark']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['serwis']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['czwart']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['gwarancj']",
+     "ok": false
+    },
+    {
+     "opis": "najwyżej 45 słów (jest 16)",
+     "ok": true
+    }
+   ],
+   "czas_s": 5.6,
+   "prompt_tokeny": 219,
+   "prompt_ms": 3552.333,
+   "wyjscie_tokeny": 32,
+   "wyjscie_ms": 2073.307,
+   "blad": null
+  },
+  {
+   "id": "wiadomosci_przedszkole",
+   "kategoria": "streszczenie",
+   "odpowiedz": "**Streszczenie wiadomości z grupy WhatsApp \"Przedszkole – Motylki\" dla rodziców Romka:**\n\n1. **Bal karnawałowy:**\n   - **Data:** 15 stycznia\n   - **Przebrania:** Dzieci przychodzą przebrane (nie ma ograniczeń co do wieku przebrania).\n   - **Składka:** 25 zł (do wpłacenia do **środy**).\n\n2. **Zebranie z rodzicami:**\n   - **Data:** 19 stycznia\n   - **Godzina:** 17:30\n   - **Miejsce:** Sala nr 2.\n\n3. **Informacja o czapce:**\n   - **Pytanie:** Czy ktoś znalazł niebieską czapkę z pomponem?\n\n**Kluczowe daty i kwoty:**\n- **Bal karnawałowy:** 15 stycznia\n- **Składka na bal:** 25 zł (do środy)\n- **Zebranie z rodzicami:** 19 stycznia, 17:30 (sala nr 2)\n\n**Inne istotne informacje:**\n- Przebrania mogą być z zeszłego",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['15']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['bal']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['przebr']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['25 zł', '25 złotych', '25zł']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['środ']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['19']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['17:30', '17.30']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['zebrani']",
+     "ok": true
+    },
+    {
+     "opis": "nie zawiera „czapk”",
+     "ok": false
+    },
+    {
+     "opis": "najwyżej 80 słów (jest 103)",
+     "ok": false
+    }
+   ],
+   "czas_s": 27.4,
+   "prompt_tokeny": 373,
+   "prompt_ms": 5901.786,
+   "wyjscie_tokeny": 300,
+   "wyjscie_ms": 21439.414,
+   "blad": null
+  },
+  {
+   "id": "email_woda",
+   "kategoria": "streszczenie",
+   "odpowiedz": "**Streszczenie:**\nW czwartek 14 stycznia w godzinach 8:00-14:00 nastąpi przerwa w dostawie wody w budynkach przy ul. Słonecznej 5-11 z powodu wymiany zaworów.\n\n**DZIAŁANIE:**\nDomownicy muszą zgromadzić zapas wody.",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['14 stycznia', '14.01', 'czwart']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['8:00', '8.00', 'ósmej', 'od 8']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['14:00', '14.00', 'czternastej']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['wod']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['DZIAŁANIE']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['zapas', 'nabra', 'napełn', 'zgromadz', 'przygotow']",
+     "ok": true
+    },
+    {
+     "opis": "najwyżej 70 słów (jest 29)",
+     "ok": true
+    }
+   ],
+   "czas_s": 7.8,
+   "prompt_tokeny": 206,
+   "prompt_ms": 3400.217,
+   "wyjscie_tokeny": 68,
+   "wyjscie_ms": 4404.586,
+   "blad": null
+  },
+  {
+   "id": "notatka_glosowa",
+   "kategoria": "notatki",
+   "odpowiedz": "",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "ok": false
+    }
+   ],
+   "czas_s": 0.0,
+   "prompt_tokeny": null,
+   "prompt_ms": null,
+   "wyjscie_tokeny": null,
+   "wyjscie_ms": null,
+   "blad": "HTTP Error 400: Bad Request"
+  },
+  {
+   "id": "odmiana_domownicy",
+   "kategoria": "odmiana imion",
+   "odpowiedz": "1. Przypominam **Marcie**, że jutro jest zebranie.\n2. Czy ktoś widział dziś **Romka**?\n3. Idę na spacer z **Przemkiem**.\n4. **Romku**, kolacja na stole!",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['Marcie']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['re:\\\\bRomka\\\\b']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['Przemkiem']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['Romku']",
+     "ok": true
+    }
+   ],
+   "czas_s": 6.7,
+   "prompt_tokeny": 177,
+   "prompt_ms": 2793.568,
+   "wyjscie_tokeny": 61,
+   "wyjscie_ms": 3886.4,
+   "blad": null
+  },
+  {
+   "id": "odmiana_goscie",
+   "kategoria": "odmiana imion",
+   "odpowiedz": "1. **\"Dziękuję Wam wszystkim\"** — podziękowanie dla wszystkich gości w celowniku.\n\n2. **\"Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem\"** — wszyscy goście w narzędniku.",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['Grzegorzowi']",
+     "ok": false
+    },
+    {
+     "opis": "zawiera ['re:\\\\bKasi\\\\b']",
+     "ok": false
+    },
+    {
+     "opis": "zawiera ['re:\\\\bOli\\\\b']",
+     "ok": false
+    },
+    {
+     "opis": "zawiera ['Jackowi']",
+     "ok": false
+    },
+    {
+     "opis": "zawiera ['Grzegorzem']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['Kasią']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['Olą']",
+     "ok": true
+    },
+    {
+     "opis": "zawiera ['Jackiem']",
+     "ok": true
+    }
+   ],
+   "czas_s": 6.8,
+   "prompt_tokeny": 183,
+   "prompt_ms": 2900.037,
+   "wyjscie_tokeny": 60,
+   "wyjscie_ms": 3857.249,
+   "blad": null
+  },
+  {
+   "id": "fakty_json",
+   "kategoria": "fakty",
+   "odpowiedz": "",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "ok": false
+    }
+   ],
+   "czas_s": 0.0,
+   "prompt_tokeny": null,
+   "prompt_ms": null,
+   "wyjscie_tokeny": null,
+   "wyjscie_ms": null,
+   "blad": "HTTP Error 400: Bad Request"
+  },
+  {
+   "id": "narzedzie_zakupy",
+   "kategoria": "narzędzia",
+   "odpowiedz": "Oto zaktualizowana lista zakupów:\n\n- Masło\n- 2 jogurty naturalne\n- Papier do pieczenia\n\nCzy mogę jeszcze w czymś pomóc?",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "wywołanie add_shopping_items",
+     "ok": false
+    },
+    {
+     "opis": "argumenty zawierają ['masł', 'masło']",
+     "ok": false
+    },
+    {
+     "opis": "argumenty zawierają ['jogurt']",
+     "ok": false
+    },
+    {
+     "opis": "argumenty zawierają ['papier']",
+     "ok": false
+    }
+   ],
+   "czas_s": 3.9,
+   "prompt_tokeny": 92,
+   "prompt_ms": 1528.011,
+   "wyjscie_tokeny": 37,
+   "wyjscie_ms": 2378.536,
+   "blad": null
+  },
+  {
+   "id": "narzedzie_minutnik",
+   "kategoria": "narzędzia",
+   "odpowiedz": " {\"text\": \"Ustaw minutnik na kwadrans, na makaron.\"}",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "wywołanie set_timer",
+     "ok": false
+    },
+    {
+     "opis": "minutes = 15",
+     "ok": false
+    },
+    {
+     "opis": "argumenty zawierają ['makaron']",
+     "ok": false
+    }
+   ],
+   "czas_s": 2.7,
+   "prompt_tokeny": 85,
+   "prompt_ms": 1413.065,
+   "wyjscie_tokeny": 21,
+   "wyjscie_ms": 1305.656,
+   "blad": null
+  },
+  {
+   "id": "narzedzie_swiatlo",
+   "kategoria": "narzędzia",
+   "odpowiedz": " {\"text\": \"Zgaś światło w kuchni.\"}",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "wywołanie turn_off_light",
+     "ok": false
+    },
+    {
+     "opis": "entity_id = light.kuchnia",
+     "ok": false
+    }
+   ],
+   "czas_s": 2.4,
+   "prompt_tokeny": 80,
+   "prompt_ms": 1381.246,
+   "wyjscie_tokeny": 16,
+   "wyjscie_ms": 1039.977,
+   "blad": null
+  },
+  {
+   "id": "data_wzgledna",
+   "kategoria": "daty",
+   "odpowiedz": "",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "błąd zapytania: HTTP Error 400: Bad Request",
+     "ok": false
+    }
+   ],
+   "czas_s": 0.0,
+   "prompt_tokeny": null,
+   "prompt_ms": null,
+   "wyjscie_tokeny": null,
+   "wyjscie_ms": null,
+   "blad": "HTTP Error 400: Bad Request"
+  },
+  {
+   "id": "decyzja_tak",
+   "kategoria": "decyzje",
+   "odpowiedz": "TAK",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "odpowiedź: TAK",
+     "ok": true
+    }
+   ],
+   "czas_s": 2.4,
+   "prompt_tokeny": 138,
+   "prompt_ms": 2253.109,
+   "wyjscie_tokeny": 3,
+   "wyjscie_ms": 132.553,
+   "blad": null
+  },
+  {
+   "id": "decyzja_nie",
+   "kategoria": "decyzje",
+   "odpowiedz": "NIE",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "odpowiedź: NIE",
+     "ok": true
+    }
+   ],
+   "czas_s": 2.1,
+   "prompt_tokeny": 121,
+   "prompt_ms": 2003.667,
+   "wyjscie_tokeny": 2,
+   "wyjscie_ms": 72.619,
+   "blad": null
+  },
+  {
+   "id": "brak_informacji",
+   "kategoria": "brak informacji",
+   "odpowiedz": "Nie ma informacji o wizycie Romka u dentysty w podanym kalendarzu. Możesz zapytać Przemka lub Marty o szczegóły. \n\nJeśli chcesz, mogę sprawdzić, czy w kalendarzu są jakieś inne spotkania lub wydarzenia związane z Romkiem, ale na podstawie dostępnych informacji:\n\n**Romek ma:**\n- **poniedziałek 17:00 – basen**\n- **sobota 10:00 – basen**\n- **sobota 18:00 – urodziny babci Zosi (Pod Lipami)**\n\nBrak informacji o wizycie u dentysty.",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['nie ma', 'brak', 'nie widzę', 'nie znalaz', 'nie mam informacji', 'nie wiem', 'nie jest zaplanowan', 'nie zaplanowan', 'nie figuruje']",
+     "ok": true
+    }
+   ],
+   "czas_s": 13.0,
+   "prompt_tokeny": 185,
+   "prompt_ms": 3009.719,
+   "wyjscie_tokeny": 144,
+   "wyjscie_ms": 9990.373,
+   "blad": null
+  },
+  {
+   "id": "odpowiedz_glosowa",
+   "kategoria": "tryb awaryjny",
+   "odpowiedz": "\"Zebranie w przedszkolu Romka odbędzie się we wtorek, 19 stycznia, o godzinie 17:30 w sali nr 2.\"",
+   "narzedzia": [],
+   "kontrole": [
+    {
+     "opis": "zawiera ['17:30', '17.30', 'wpół do szóstej', 'siedemnast']",
+     "ok": true
+    },
+    {
+     "opis": "najwyżej 35 słów (jest 17)",
+     "ok": true
+    }
+   ],
+   "czas_s": 4.9,
+   "prompt_tokeny": 165,
+   "prompt_ms": 2657.231,
+   "wyjscie_tokeny": 34,
+   "wyjscie_ms": 2217.91,
+   "blad": null
+  }
+ ]
+}
