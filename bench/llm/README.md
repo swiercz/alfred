@@ -2,6 +2,8 @@
 
 Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec **Bielik-Minitron 7B v3.0** i **Bielik-4.5B v3.0** (Bielik 4.5B istnieje tylko w wersji v3). Najpierw `llama-bench`, potem ocena jakości na polskich zadaniach Alfreda. Szacunki i wcześniejsze pomiary: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3.
 
+**Stan (21.12): test zakończony.** Wyniki: [raport](wyniki/raport.md), wnioski: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3, i DESIGN, sekcja 6 pkt 18. Po teście na VM zostały tylko modele w użyciu: Bocian (IQ3_S jako oryginał, Q4_K_M, osadzenia `ple`), Bielik-4.5B Q4_K_M i Qwen3.8-27B (do testu modelu nocnego). `seria.sh` obejmuje już tylko je; polecenia ręczne niżej opisują pełny test z 21.12 i dla usuniętych modeli wymagają ponownego pobrania — każde pobranie i kwantyzacja to duży zapis na wolny dysk hosta ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
+
 **Kwantyzacja (zmiana z 21.12):** każdy model w tej, w której naprawdę by działał na Newtonie. Bocian istnieje tylko w IQ3_S (autorzy nie dają innej). Bieliki — w oficjalnym Q4_K_M z konta `speakleash`: pamięci jest dużo, a na Broadwellu (tylko AVX2) IQ3_S szac. nie jest szybsze od Q4_K_M (rozpakowywanie IQ kosztuje obliczenia), za to traci na jakości. Własne IQ3_S (równa liczba bitów jak w Bocianie) zostaje jako dodatkowy punkt pomiaru — z zastrzeżeniem, że nasza macierz ważności może być gorsza od autorskiej. Plików GGUF od innych autorów nie używamy (zasada z [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
 
 | Plik | Co robi |
@@ -33,7 +35,7 @@ tail -f bench/llm/wyniki/seria.log                 # postęp; Ctrl+C kończy tyl
   c=$(qm config 107 | sed -n 's/^scsi0: //p' | sed -E 's/,mbps_(rd|wr)=[0-9]+//g'); echo "$c"
   qm set 107 --scsi0 "$c,mbps_rd=400,mbps_wr=20" && qm config 107 | grep scsi0
   ```
-- Na końcu raport, skład plików (`wyniki/sklad-plikow.txt`) i polecenie do zapisania wyników w repozytorium.
+- Na końcu raport i polecenie do zapisania wyników w repozytorium.
 
 Poniżej te same kroki ręcznie.
 
@@ -82,10 +84,9 @@ for m in "bocian" "minitron Q4_K_M" "bielik45 Q4_K_M" "bielik45 Q8_0" "minitron 
   sh bench/llm/serve.sh stop
 done
 python3 bench/llm/raport.py
-grep -H -E 'file (type|size)|model (ftype|size)|type +[A-Za-z0-9_]+: +[0-9]+ tensors' /tmp/llm-*.log
 ```
 
-Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji; najważniejsze konfiguracje są na początku listy, więc przerwana seria też daje użyteczne wyniki. Ostatnie polecenie pokazuje skład każdego pliku: typy tensorów i średnia liczba bitów na wagę (u Bociana osobno wagi IQ3_S i osadzenia warstwowe `ple` w Q4_0). Bielik-4.5B nie ma oficjalnego Q4_K_M — własne robi się z Q8_0 w sekundę (rozdz. „Własne Q4_K_M” niżej).
+Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji; najważniejsze konfiguracje są na początku listy, więc przerwana seria też daje użyteczne wyniki. Bielik-4.5B nie ma oficjalnego Q4_K_M — własne robi się z Q8_0 w sekundę (rozdz. „Własne Q4_K_M” niżej).
 
 - `serve.sh` uruchamia `llama-server` jak w testach Bociana: 14 wątków na vCPU 24–37, pamięć węzła 1, `-fa on`, kontekst 8192. Bocian — z wersji z poprawką, z `--ple` i bez myślenia; Bieliki — z bieżącego `llama.cpp`. Plik modelu czyta z dysku tylko wtedy, gdy trzeba: jeśli po starcie ponad 5% jego stron leży na węźle 0 (np. po pobraniu albo kwantyzacji), restartuje serwer z wyczyszczoną pamięcią podręczną tego pliku; kolejne starty biorą wagi z pamięci podręcznej maszyny (wspólny dysk NVMe hosta jest wolny — [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
 - `szybkosc.py` — prompt „Wrocław to miasto nad Odrą.” × 80 i 128 tokenów wyjścia. Modele mają różne tokenizery, dlatego także słowa na sekundę.

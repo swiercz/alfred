@@ -4,8 +4,10 @@
 #    urwane własne kwantyzacje usuwane i robione od nowa;
 # 2) llama-bench — tylko pliki bez wyniku w wyniki/bench/;
 # 3) szybkość na serwerze i ocena jakości — tylko konfiguracje bez pełnego wyniku (przerwane wznawia);
-# 4) raport i skład plików.
+# 4) raport.
 # Po przerwaniu (zawieszenie, zerwane SSH, restart) wystarczy uruchomić ponownie.
+# Po teście z 21.12 obejmuje tylko modele, które zostały na VM (Bocian IQ3_S i Q4_K_M, Bielik-4.5B Q4_K_M);
+# wyniki pozostałych są w wyniki/. Inny model: najpierw pobrać (README), potem dopisać do list niżej.
 #
 # Użycie (w tle, odporne na zerwanie SSH):
 #   sh bench/llm/seria.sh --plan                       # co jest zrobione, co zostało (nic nie uruchamia)
@@ -86,16 +88,18 @@ przygotuj() {  # $1 model, $2 wzorzec, $3 polecenie tworzące plik (uruchamiane 
 
 KW4="$M/bielik/bielik45/Bielik-4.5B-v3.0-Instruct-Q4_K_M-wlasna.gguf"
 KB4="$M/bocian/Bocian-S-1.01-Q4_K_M.gguf"
-przygotuj minitron Q4_K_M "$LEKKO python3 bench/llm/pobierz.py minitron --kwant Q4_K_M"
-przygotuj minitron Q8_0   "$LEKKO python3 bench/llm/pobierz.py minitron --kwant Q8_0"
-przygotuj bielik45 Q8_0   "$LEKKO python3 bench/llm/pobierz.py bielik45 --kwant Q8_0"
-przygotuj minitron IQ3_S  "$LEKKO sh bench/llm/kwantyzuj.sh minitron"
-przygotuj bielik45 IQ3_S  "$LEKKO sh bench/llm/kwantyzuj.sh bielik45"
+# Minitron i własne IQ3_S usunięte po teście z 21.12 (wyniki w wyniki/), więc seria ich nie pobiera.
+# Źródło Bielika-4.5B (oficjalne Q8_0) tylko wtedy, gdy trzeba od nowa zrobić jego Q4_K_M.
+[ -n "$(plik bielik45 Q4_K_M)" ] || przygotuj bielik45 Q8_0 "$LEKKO python3 bench/llm/pobierz.py bielik45 --kwant Q8_0"
 przygotuj bielik45 Q4_K_M "imx=$M/bielik/zrodla/bielik45/imatrix.gguf; src=\$(find $M/bielik/bielik45 -maxdepth 1 -name '*Q8_0*.gguf' | head -n 1); \
   [ -n \"\$src\" ] && $LEKKO $LB/llama-quantize --allow-requantize \$([ -s \$imx ] && echo --imatrix \$imx) \"\$src\" $KW4.tmp Q4_K_M 14 && mv $KW4.tmp $KW4"
-for f in "$M/bocian/Bocian-S-1.01-IQ3_S.gguf" "$M/bocian/Bocian-S-1.01-ple-Q4_0.gguf"; do
+for f in "$M/bocian/Bocian-S-1.01-ple-Q4_0.gguf" "$M/bocian/Bocian-S-1.01-IQ3_S.gguf"; do
   s=0; [ -f "$f" ] && { stan "$f" || s=$?; } || s=1
-  [ "$s" -ne 1 ] && log "OK     model bocian: $(basename "$f")" || log "BŁĄD   model bocian: $f brak albo urwany - pobierz go ponownie (docs/cpu-numa.md, rozdz. 3)"
+  if [ "$s" -ne 1 ]; then log "OK     model bocian: $(basename "$f")"
+  else case "$f" in
+    *-ple-*) log "BŁĄD   model bocian: $f brak albo urwany - bez niego Bocian nie działa; pobierz go ponownie (docs/cpu-numa.md, rozdz. 3)" ;;
+    *) log "BRAK   model bocian: $(basename "$f") (potrzebny tylko do oceny IQ3_S i do przepakowania)" ;;
+  esac; fi
 done
 if $BQ4; then
   przygotuj bocian Q4_K_M "[ -x $LBB/llama-quantize ] || (cd $(dirname "$(dirname "$LBB")") && cmake --build build -j 24 --target llama-quantize); \
@@ -169,17 +173,16 @@ ocen() {  # $1 model, $2 wzorzec, $3 "" albo --gramatyka
   sh "$TU/serve.sh" stop >> "$LOG" 2>&1 || true
 }
 
-for k in bocian:IQ3_S bocian:Q4_K_M minitron:Q4_K_M bielik45:Q4_K_M bielik45:Q8_0 minitron:Q8_0 minitron:IQ3_S bielik45:IQ3_S; do
+for k in bocian:IQ3_S bocian:Q4_K_M bielik45:Q4_K_M; do
   ocen "${k%%:*}" "${k#*:}" ""
 done
-for k in bocian:IQ3_S minitron:Q4_K_M; do
+for k in bocian:IQ3_S bocian:Q4_K_M; do
   ocen "${k%%:*}" "${k#*:}" --gramatyka
 done
 
-# --- 4. raport i skład plików ---------------------------------------------------------------------
+# --- 4. raport ------------------------------------------------------------------------------------
 if ! $PLAN; then
   python3 "$TU/raport.py" 2>&1 | tee -a "$LOG"
-  grep -H -E 'file (type|size)|model (ftype|size)|type +[A-Za-z0-9_]+: +[0-9]+ tensors' /tmp/llm-*.log > "$W/sklad-plikow.txt" 2>/dev/null || true
   if $BOCIAN_DOCKER; then
     log "Uruchamiam z powrotem Bociana w Dockerze"
     docker compose -f "$REPO/deploy/alfred-vm/compose.yaml" start bocian >> "$LOG" 2>&1 || true
