@@ -39,6 +39,8 @@ sh bench/llm/kwantyzuj.sh minitron
 sh bench/llm/kwantyzuj.sh bielik45
 ```
 
+Tekst kalibracyjny (wstępy losowych artykułów polskiej Wikipedii, ok. 300 tys. znaków) pobiera się raz, z przerwami między zapytaniami; gdy Wikipedia odmawia (HTTP 429), skrypt czeka tyle, ile każe serwer. Zamiast tego można wstawić własny polski tekst do `/srv/models/bielik/kalibracja-pl.txt` (co najmniej 200 tys. znaków).
+
 ### 2. `llama-bench`
 
 ```bash

@@ -16,8 +16,13 @@ fi
 # narzędzia llama.cpp (raz)
 [ -x "$L/llama-imatrix" ] && [ -x "$L/llama-quantize" ] || (cd /srv/llama.cpp && cmake --build build -j 24 --target llama-imatrix llama-quantize)
 
-# polski tekst kalibracyjny (raz, wspólny dla modeli)
-[ -s "$D/kalibracja-pl.txt" ] || python3 "$(dirname "$0")/kalibracja.py" > "$D/kalibracja-pl.txt"
+# polski tekst kalibracyjny (raz, wspólny dla modeli); zapis przez plik tymczasowy, żeby przerwane
+# pobieranie nie zostawiło niepełnego tekstu. Można też wstawić własny polski tekst (>= 200 tys. znaków).
+if [ ! -s "$D/kalibracja-pl.txt" ]; then
+  python3 "$(dirname "$0")/kalibracja.py" > "$D/kalibracja-pl.txt.tmp"
+  mv "$D/kalibracja-pl.txt.tmp" "$D/kalibracja-pl.txt"
+fi
+[ "$(wc -m < "$D/kalibracja-pl.txt")" -ge 200000 ] || { echo "Za mało tekstu w $D/kalibracja-pl.txt" >&2; exit 1; }
 
 # macierz ważności na rdzeniach modeli, z pamięcią węzła 1 (64 fragmenty po 512 tokenów)
 dd if="$src" iflag=nocache count=0 status=none
