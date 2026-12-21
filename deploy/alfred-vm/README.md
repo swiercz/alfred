@@ -4,8 +4,8 @@ Pierwsza część wdrożenia: model ciągły **Bocian S 1.01** z czatem w przegl
 
 | Usługa | Co to | vCPU gościa | Pamięć | Sieć | Port |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| `bocian` | `llama-server` z `llama.cpp` `c873d177` i poprawką autorów modelu | 24–37 | węzeł 1 (`numactl --membind=1`), wagi i osadzenia `ple` w pamięci procesu, zablokowane w RAM (`--load-mode mlock --lazy-mode off`) | `models` — wewnętrzna, bez internetu | — |
-| `qwen` (profil `night`) | `llama-server` z `llama.cpp` `ddf699022` | 24–37, zamiast Bociana | węzeł 1, `--load-mode mlock` | `models` | — |
+| `bocian` | `llama-server` z `llama.cpp` `c873d177` i poprawką autorów modelu | 24–37 | węzeł 1 (`numactl --membind=1`), wagi i osadzenia `ple` w pamięci procesu (`--load-mode none --lazy-mode off`; maszyna bez swapu, więc nie wypadną z RAM) | `models` — wewnętrzna, bez internetu | — |
+| `qwen` (profil `night`) | `llama-server` z `llama.cpp` `ddf699022` | 24–37, zamiast Bociana | węzeł 1, `--load-mode none` | `models` | — |
 | `webui` | Caddy: HTTPS z własnym urzędem certyfikacji i hasło przed wbudowanym czatem `llama-server` | 10–23 | — | `models` i `front` | 8443 (Bocian), 8444 (Qwen) |
 
 Pliki: [compose.yaml](compose.yaml) (usługi), [llama/](llama/) (obraz `llama-server`: `Dockerfile`, `entrypoint.sh`, `patches/`), [caddy/Caddyfile](caddy/Caddyfile) (czat), [.env.example](.env.example) (wzór ustawień), [setup-host.sh](setup-host.sh) (Docker i ustawienia maszyny), [tools/speed-test.sh](tools/speed-test.sh) (pomiar szybkości modelu).
@@ -72,7 +72,7 @@ docker compose logs -f bocian
 ```
 
 - **Budowa** (szac. 5–10 min) pobiera `llama.cpp` z GitHuba i pakiety Debiana, nakłada poprawkę i kompiluje pod ten procesor na wszystkich 48 vCPU — dlatego przed startem modelu. Potrzebuje internetu.
-- **Start:** wczytanie wag do pamięci procesu na węźle 1 i zablokowanie ich w RAM (`--load-mode mlock`; ta wersja `llama.cpp` nie ma już `--mlock`). Wagi są kopią w pamięci procesu, więc pamięć podręczna plików nie musi być czyszczona: gdy pliki są w pamięci maszyny, start trwa szac. kilkanaście–kilkadziesiąt sekund, inaczej kontener czyta ok. 33 GB z dysku (wagi Q4_K_M i osadzenia `ple`) — na wolnym dysku Newtona szac. 2–4 min; w tym czasie nie uruchamiaj innych dużych operacji dyskowych. Osadzenia są w całości w RAM (`--lazy-mode off`, +11,5 GB): czytane na żądanie (`--lazy-mode`) brałyby wiersze z dysku przy generowaniu, a dysk Newtona bywa zapchany. `docker compose ps` pokazuje `health: starting`, potem `healthy`.
+- **Start:** wczytanie wag do pamięci procesu na węźle 1 (`--load-mode none`, bez `mmap`; ta wersja `llama.cpp` nie ma już `--mlock`). Maszyna nie ma swapu, więc wagi i tak nie wypadną z RAM — blokowanie (`--load-mode mlock`) nic tu nie daje, a `llama.cpp` nie blokuje wag przepakowanych dla AVX2 (bufor `CPU_REPACK`); próba z 21.12 kończyła się ostrzeżeniem `failed to mlock`. Wagi są kopią w pamięci procesu, więc pamięć podręczna plików nie musi być czyszczona: gdy pliki są w pamięci maszyny, start trwa szac. kilkanaście–kilkadziesiąt sekund, inaczej kontener czyta ok. 33 GB z dysku (wagi Q4_K_M i osadzenia `ple`) — 21.12 ok. 1 min; w tym czasie nie uruchamiaj innych dużych operacji dyskowych. Osadzenia są w całości w RAM (`--lazy-mode off`, +11,5 GB): czytane na żądanie (`--lazy-mode`) brałyby wiersze z dysku przy generowaniu, a dysk Newtona bywa zapchany. Ostrzeżenia `model has unused tensor blk.40.*` to głowica dekodowania spekulatywnego MTP, której nie używamy (była wolniejsza) — nie jest wczytywana. `docker compose ps` pokazuje `health: starting`, potem `healthy`.
 - **Dziennik:** czekaj na `server is listening`; Ctrl+C kończy podgląd, kontener działa dalej. Poprawka działa, gdy w dzienniku jest `NVFP4 activation saturation for N weights` (`docker compose logs bocian | grep -i saturation`).
 
 ### 5. Sprawdzenie przypięcia i szybkości
@@ -88,7 +88,7 @@ sh tools/speed-test.sh
 Oczekiwane:
 - `taskset`: `24-37`;
 - `numastat`: prawie cała pamięć w kolumnie `Node 1`;
-- `VmLck`: szac. 33–35 GB (wagi Q4_K_M i osadzenia `ple`);
+- `VmRSS`: szac. 32–35 GB (wagi Q4_K_M i osadzenia `ple`), `VmLck`: 0 (bez blokowania — zbyteczne bez swapu);
 - szybkość jak w testach z 21.12 (Q4_K_M): prompt ok. 52 t/s, generowanie ok. 12 t/s (oryginał IQ3_S: 45 i 9–9,5).
 
 Generowanie wyraźnie wolniejsze (szac. 8 t/s i mniej) i dużo pamięci w `Node 0` oznacza wagi na złym węźle — sprawdź w dzienniku (`docker compose logs bocian | head`), czy jest `entrypoint: pamięć na węźle NUMA 1` i nie ma błędu `set_mempolicy`, potem `docker compose restart bocian`.
@@ -146,8 +146,8 @@ Oba modele liczą na rdzeniach 24–37, więc nigdy nie działają naraz (pomiar
 | budowa: `patch does not apply` | poprawka nie pasuje do wersji `llama.cpp` — wersji Bociana w `compose.yaml` nie zmieniać bez nowej poprawki od autorów |
 | `docker compose`: „ustaw UI_PASSWORD_HASH” | krok 3 |
 | dziennik: `set_mempolicy: Operation not permitted` albo `No NUMA available` | brak `cap_add: SYS_NICE` w `compose.yaml` |
-| dziennik: `failed to mlock` | brak `ulimits: memlock` — model działa, ale wagi nie są zablokowane w RAM |
-| dziennik: `error: invalid argument: --mlock` | stary `compose.yaml` — ta wersja `llama.cpp` ma `--load-mode mlock` zamiast `--mlock` (`git pull`) |
+| dziennik: `failed to mlock` | tylko przy `--load-mode mlock` albo `mmap+mlock` (21.12 blokada bufora 15,8 GiB się nie udała, przyczyna niewyjaśniona) — maszyna nie ma swapu, więc bez znaczenia; zostaw `--load-mode none` |
+| dziennik: `error: invalid argument: --mlock` | stary `compose.yaml` — ta wersja `llama.cpp` ma `--load-mode` zamiast `--mlock` (`git pull`) |
 | przeglądarka: błąd TLS (a nie ostrzeżenie o certyfikacie) | adres inny niż `UI_HOST` w `.env`; po zmianie `docker compose up -d webui` |
 | błąd 502 na porcie 8444 | Qwen nie działa (krok 7) |
 | generowanie szac. 8 t/s i mniej | wagi na węźle 0 — krok 5 |

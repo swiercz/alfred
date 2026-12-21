@@ -14,7 +14,7 @@ x-llama: &llama
   read_only: true
   tmpfs: [/tmp]
   ulimits:
-    memlock: { soft: -1, hard: -1 }   # --load-mode mlock: wagi zostają w RAM
+    memlock: { soft: -1, hard: -1 }   # potrzebne tylko przy --load-mode mlock albo mmap+mlock
   volumes:
     - ${MODELS_DIR:-/srv/models}:/models:ro
   networks: [models]
@@ -24,7 +24,7 @@ x-llama: &llama
     interval: 30s
     timeout: 5s
     retries: 3
-    start_period: 10m                 # wczytanie i zablokowanie wag w RAM
+    start_period: 10m                 # wczytanie wag do RAM (z dysku szac. 1-4 min)
     start_interval: 10s
 
 services:
@@ -39,7 +39,7 @@ services:
       -m /models/${BOCIAN_MODEL:-bocian/Bocian-S-1.01-Q4_K_M.gguf}
       --ple /models/${BOCIAN_PLE:-bocian/Bocian-S-1.01-ple-Q4_0.gguf}
       --alias bocian-s-1.01
-      -t 14 -fa on -c 32768 -np 2 --load-mode mlock --lazy-mode off
+      -t 14 -fa on -c 32768 -np 2 --load-mode none --lazy-mode off
       --jinja --reasoning ${BOCIAN_REASONING:-off}
       --temp 0.6 --min-p 0.1 --top-k 0 --top-p 1.0
       --host 0.0.0.0 --port 8080
@@ -55,7 +55,7 @@ services:
     command: >-
       -m /models/${QWEN_MODEL:-qwen/Qwen3.8-27B-Q8_0.gguf}
       --alias qwen3.8-27b
-      -t 14 -fa on -c 32768 -np 1 --load-mode mlock
+      -t 14 -fa on -c 32768 -np 1 --load-mode none
       --jinja
       --host 0.0.0.0 --port 8080
     restart: "no"

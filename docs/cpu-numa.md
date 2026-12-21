@@ -71,7 +71,7 @@
   - maszyna Alfreda (z HPS-em) bez KSM (`allow-ksm: 0`) — scalanie stron mogłoby przenosić jej pamięć na drugi węzeł;
   - pamięć podręczna ZFS hosta (ARC) ograniczona do 32 GiB (było 64 GiB; decyzja z 20.12). Gdyby zabrakło pamięci, np. przy starcie maszyny z całą pamięcią zablokowaną (przekazane urządzenie PCI, w przyszłości karta graficzna), można zejść niżej (np. 16 GiB) — polecenia w rozdz. 6.
 - **W maszynie Alfreda (węzeł gościa 1, modele):**
-  - `llama.cpp` uruchamiany przez `numactl --cpunodebind=1 --membind=1`, z `--threads` równym liczbie vCPU tego węzła (na rdzeniach fizycznych) i z `--mlock` (w `llama.cpp` od wersji `c873d177`: `--load-mode mlock`);
+  - `llama.cpp` uruchamiany przez `numactl --cpunodebind=1 --membind=1`, z `--threads` równym liczbie vCPU tego węzła (na rdzeniach fizycznych) i z `--mlock` (w `llama.cpp` od wersji `c873d177` nie ma tej opcji; w Dockerze wagi w pamięci procesu, `--load-mode none` — maszyna bez swapu, więc nie wypadną z RAM);
   - pamięć podręczna KV w tmpfs (`--slot-save-path`, `--cache-reuse`).
 - **Ruch sieciowy:** rozpoznawanie mowy i bramka audio na węźle 0. Według dokumentacji płyty przy CPU1 są karty sieciowe 10GBase-T (do sprawdzenia), więc strumienie z mieszkania nie przechodzą między gniazdami.
 
