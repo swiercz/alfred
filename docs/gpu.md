@@ -8,6 +8,13 @@
 
 > **Stan (20.12, DESIGN.md v2.52):** w Newtonie nie ma dziś żadnej karty graficznej (`lspci` pokazuje tylko grafikę kontrolera BMC). Fragmenty o pracy na RX 5500 XT poniżej są nieaktualne — wszystko działa na CPU.
 
+> **RX 5500 XT po pomiarach z 21.12 (szac., do sprawdzenia):** żaden z głównych modeli nie zmieści się w 4 GB, ale karta (Navi 14, 224 GB/s, Vulkan w `llama.cpp`; ROCm jej nie obsługuje) może dać trzy rzeczy:
+> 1. **Część Bociana na GPU** — wszystko poza ekspertami (uwaga, warstwy rekurencyjne, ekspert wspólny, warstwa wyjściowa; szac. ok. 0,7 GB w IQ3_S), eksperci zostają na CPU (`-ot exps=CPU`). Bociana ogranicza rozpakowywanie IQ3_S na CPU (ok. 14 GB/s wag, [cpu-numa.md](cpu-numa.md), rozdz. 3), a karta przejęłaby ok. połowę wag czytanych przy każdym tokenie — szac. 1,5–2 razy szybsze generowanie. Warunek: wersja `llama.cpp` z poprawką Bociana (`c873d177`) musi się zbudować z Vulkanem i mieć jądra Vulkan dla wszystkich operacji tej architektury; inaczej operacje wrócą na CPU z kopiowaniem danych i zysk zniknie.
+> 2. **Mały model kaskady w całości na GPU** — np. Bielik-4.5B w Q4_K_M (ok. 2,9 GB): szac. 25–35 tokenów/s generowania i 250–450 tokenów/s wczytywania promptu (na CPU ok. 10–15 i 50–60), bez zajmowania rdzeni modeli. Wywołań narzędzi Bielik nie robi (test z 21.12), więc tylko klasyfikacja i krótka ekstrakcja.
+> 3. **HPS i osadzenia** — sprzętowe dekodowanie obrazu z kamer (VA-API; HPS jest w tej samej maszynie, więc jedna karta służy obu) oraz osadzenia i reranker przy hurtowym indeksowaniu.
+>
+> Nie da: rozpoznawania mowy (Parakeet w ONNX nie ma zaplecza dla tej karty), głównych modeli w całości, kilku rzeczy naraz (4 GB). Koszty: znany problem z resetem kart AMD przy przekazaniu do maszyny wirtualnej (moduł `vendor-reset` na hoście, bez niego restart VM może wymagać restartu serwera), przy przekazanym urządzeniu cała pamięć VM 107 jest rezerwowana od startu (już uwzględnione w pkt 3.3.A), jedno gniazdo — karta używa 8 linii, więc wystarczy gniazdo x8 przy CPU2 (jeśli zmieści się fizycznie albo na riserze), a oba x16 zostają na przyszłą kartę. Wniosek: karta i tak jest, więc warto ją sprawdzić po teście modeli — najpierw wariant 1; jeśli nie przyspieszy Bociana, zostają warianty 2 i 3 albo wyjęcie karty.
+
 ## 0. Decyzja (15.12): zakup odłożony
 
 Karty są teraz bardzo drogie, więc zakup odkładamy do spadku cen. Do tego czasu Alfred działa na RX 5500 XT:
