@@ -36,7 +36,7 @@ services:
         LLAMA_REF: c873d177e151c955207439730fa5b6664d7ad5e0   # jedyna wersja, do której pasuje poprawka autorów
         PATCH_SET: bocian
     command: >-
-      -m /models/${BOCIAN_MODEL:-bocian/Bocian-S-1.01-IQ3_S.gguf}
+      -m /models/${BOCIAN_MODEL:-bocian/Bocian-S-1.01-Q4_K_M.gguf}
       --ple /models/${BOCIAN_PLE:-bocian/Bocian-S-1.01-ple-Q4_0.gguf}
       --alias bocian-s-1.01
       -t 14 -fa on -c 32768 -np 2 --mlock

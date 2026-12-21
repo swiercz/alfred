@@ -58,7 +58,9 @@ docker run --rm -it caddy:2 caddy hash-password
 nano .env
 ```
 
-`hash-password` pyta o hasło dwa razy (nie zostaje w historii powłoki) i wypisuje skrót `$2a$14$…`. Wklej go do `UI_PASSWORD_HASH` **w apostrofach**. Bez skrótu `docker compose` odmówi startu.
+`hash-password` pyta o hasło dwa razy (nie zostaje w historii powłoki) i wypisuje skrót `$2a$14$…`. Wklej go do `UI_PASSWORD_HASH` **w apostrofach**. Bez skrótu `docker compose` odmówi startu. Ostrzeżenie `The "…" variable is not set` przy `docker compose` oznacza skrót bez apostrofów — Compose rozwija wtedy fragmenty po `$` i psuje skrót. Sprawdzenie: `docker compose config -q` nie wypisuje nic.
+
+Model: domyślnie Bocian w Q4_K_M przepakowanym z IQ3_S (decyzja z 21.12: ok. 30% szybsze generowanie przy tej samej jakości, [bench/llm](../../bench/llm/README.md)). Plik robi się raz z oryginalnego IQ3_S (`sh bench/llm/seria.sh --bocian-q4` albo polecenie z [bench/llm/README.md](../../bench/llm/README.md), „Opcjonalnie”) — to ok. 22 GB zapisu, więc najpierw limit dysku VM 107 z tamtego README. Oryginał: `BOCIAN_MODEL=bocian/Bocian-S-1.01-IQ3_S.gguf` w `.env`.
 
 ### 4. Budowa i start
 
@@ -70,7 +72,7 @@ docker compose logs -f bocian
 ```
 
 - **Budowa** (szac. 5–10 min) pobiera `llama.cpp` z GitHuba i pakiety Debiana, nakłada poprawkę i kompiluje pod ten procesor na wszystkich 48 vCPU — dlatego przed startem modelu. Potrzebuje internetu.
-- **Start:** wczytanie i zablokowanie wag w RAM — szac. 1–3 min. `docker compose ps` pokazuje `health: starting`, potem `healthy`.
+- **Start:** wczytanie i zablokowanie wag w RAM. Kontener zawsze czyta pliki modelu z dysku od nowa (ok. 33 GB: wagi Q4_K_M i osadzenia `ple`), żeby trafiły do pamięci węzła 1 — na wolnym dysku Newtona szac. 2–4 min; w tym czasie nie uruchamiaj innych dużych operacji dyskowych. `docker compose ps` pokazuje `health: starting`, potem `healthy`.
 - **Dziennik:** czekaj na `server is listening`; Ctrl+C kończy podgląd, kontener działa dalej.
 
 ### 5. Sprawdzenie przypięcia i szybkości
@@ -86,10 +88,10 @@ sh tools/speed-test.sh
 Oczekiwane:
 - `taskset`: `24-37`;
 - `numastat`: prawie cała pamięć w kolumnie `Node 1`;
-- `VmLck`: szac. 18–30 GB (wagi, a jeśli `llama.cpp` blokuje też osadzenia `ple`, to i one);
-- szybkość jak w testach z 20.12: prompt ok. 45 t/s, generowanie ok. 9–9,5 t/s.
+- `VmLck`: szac. 22–34 GB (wagi Q4_K_M, a jeśli `llama.cpp` blokuje też osadzenia `ple`, to i one);
+- szybkość jak w testach z 21.12 (Q4_K_M): prompt ok. 52 t/s, generowanie ok. 12 t/s (oryginał IQ3_S: 45 i 9–9,5).
 
-Generowanie ok. 5 t/s i dużo pamięci w `Node 0` oznacza wagi na złym węźle — `docker compose restart bocian` (przy starcie kontener usuwa pliki modelu z pamięci podręcznej, więc wczytają się na węzeł 1).
+Generowanie wyraźnie wolniejsze (szac. 8 t/s i mniej) i dużo pamięci w `Node 0` oznacza wagi na złym węźle — `docker compose restart bocian` (przy starcie kontener usuwa pliki modelu z pamięci podręcznej, więc wczytają się na węzeł 1).
 
 ### 6. Czat w przeglądarce
 
@@ -146,7 +148,7 @@ Oba modele liczą na rdzeniach 24–37, więc nigdy nie działają naraz (pomiar
 | dziennik: `failed to mlock` | brak `ulimits: memlock` — model działa, ale wagi mogą wypaść z RAM |
 | przeglądarka: błąd TLS (a nie ostrzeżenie o certyfikacie) | adres inny niż `UI_HOST` w `.env`; po zmianie `docker compose up -d webui` |
 | błąd 502 na porcie 8444 | Qwen nie działa (krok 7) |
-| generowanie ok. 5 t/s | wagi na węźle 0 — krok 5 |
+| generowanie szac. 8 t/s i mniej | wagi na węźle 0 — krok 5 |
 
 ## Uwagi
 
