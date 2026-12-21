@@ -6,16 +6,19 @@ Każdy model dostaje te same zapytania i to samo próbkowanie (temperatura 0,2, 
 bez pamięci podręcznej promptu (porównywalne czasy). Kontrole automatyczne sprawdzają fakty, format
 i formy wyrazów; ocenę stylu daje raport-slepy.md (raport.py).
   --wznow      pomija zadania już zapisane bez błędu w wyniki/<alias>.json (po przerwaniu serii)
-  --gramatyka  zadania JSON z gramatyką serwera (response_format) zamiast samej instrukcji w poleceniu
+  --gramatyka  zadania JSON z gramatyką serwera (response_format) zamiast samej instrukcji w poleceniu;
+               wynik osobno: wyniki/<alias>-gramatyka.json
 Wynik zapisywany po każdym zadaniu: bench/llm/wyniki/<alias>.json, np. wyniki/bocian-IQ3_S.json.
 Zapytanie bez odpowiedzi przez LLM_TIMEOUT sekund (domyślnie 600) przerywa serię — serwer jest wtedy
-zajęty albo zawieszony, a kolejne zapytania czekałyby w kolejce.
+zajęty albo zawieszony, a kolejne zapytania czekałyby w kolejce. Błędy HTTP zapisują się z treścią
+odpowiedzi serwera.
 """
 import json
 import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.request
 
 URL = os.environ.get("LLM_URL", "http://127.0.0.1:18080")
@@ -26,8 +29,11 @@ PROBKOWANIE = {"temperature": 0.2, "top_p": 1.0, "top_k": 0, "min_p": 0.1, "seed
 
 def post(path, body):
     req = urllib.request.Request(URL + path, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=LIMIT) as r:
-        return json.load(r)
+    try:
+        with urllib.request.urlopen(req, timeout=LIMIT) as r:
+            return json.load(r)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code}: {e.read().decode('utf-8', 'replace')[:500]}") from None
 
 
 def jest(tekst, wzor):
@@ -119,6 +125,8 @@ def main():
     zestaw = json.load(open(os.path.join(TU, "zadania.json"), encoding="utf-8"))
     with urllib.request.urlopen(URL + "/v1/models", timeout=30) as r:
         alias = json.load(r)["data"][0]["id"]
+    if gramatyka:
+        alias += "-gramatyka"
     os.makedirs(os.path.join(TU, "wyniki"), exist_ok=True)
     sciezka = os.path.join(TU, "wyniki", f"{alias}.json")
     gotowe = {}

@@ -66,7 +66,7 @@ Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji; na
 
 - `serve.sh` uruchamia `llama-server` jak w testach Bociana: 14 wątków na vCPU 24–37, pamięć węzła 1 (pliki modelu najpierw usuwane z pamięci podręcznej), `-fa on`, kontekst 8192. Bocian — z wersji z poprawką, z `--ple` i bez myślenia; Bieliki — z bieżącego `llama.cpp`.
 - `szybkosc.py` — prompt „Wrocław to miasto nad Odrą.” × 80 i 128 tokenów wyjścia. Modele mają różne tokenizery, dlatego także słowa na sekundę.
-- `ocena.py` — zadania: przyrosty L2, streszczenia wiadomości, notatka głosowa, odmiana imion, fakty w JSON, wywołania narzędzi, data względna, krótkie decyzje, brak informacji i odpowiedź głosowa. Wszystkie modele dostają te same zapytania i to samo próbkowanie (temperatura 0,2, min_p 0,1, seed 42), bez pamięci podręcznej promptu. Kontrole automatyczne sprawdzają fakty, format i formy wyrazów; stylu nie oceniają. JSON tylko z polecenia, bez gramatyki serwera (`--gramatyka` ją włącza) — gramatyka przy dużym słowniku Bociana i starszej wersji `llama.cpp` potrafi zawiesić generowanie, a jej koszt zależy od wersji, więc czasy nie byłyby porównywalne.
+- `ocena.py` — zadania: przyrosty L2, streszczenia wiadomości, notatka głosowa, odmiana imion, fakty w JSON, wywołania narzędzi, data względna, krótkie decyzje, brak informacji i odpowiedź głosowa. Wszystkie modele dostają te same zapytania i to samo próbkowanie (temperatura 0,2, min_p 0,1, seed 42), bez pamięci podręcznej promptu. Kontrole automatyczne sprawdzają fakty, format i formy wyrazów; stylu nie oceniają. JSON tylko z polecenia, bez gramatyki serwera: w pierwszej serii (21.12) zapytania Bielików z `response_format` kończyły się od razu błędem w nowej wersji `llama.cpp` (Bocian w starszej przeszedł), a koszt gramatyki zależy od wersji i słownika, więc czasy nie byłyby porównywalne. `--gramatyka` ją włącza i zapisuje wynik osobno (`<model>-gramatyka`) — z treścią błędu serwera, jeśli wystąpi.
 - Szac. 5–10 min na model. Wynik zapisuje się po każdym zadaniu.
 
 ### Gdy seria stanie
@@ -80,7 +80,7 @@ sh bench/llm/serve.sh stop                # po 15 s bez reakcji kill -9
 sh bench/llm/serve.sh <model> [wzorzec] && python3 bench/llm/ocena.py --wznow
 ```
 
-`--wznow` pomija zadania zapisane wcześniej bez błędu.
+`--wznow` pomija zadania zapisane wcześniej bez błędu. Gdy tylko ekran przestał się zmieniać, sprawdź najpierw, czy seria nie idzie dalej (plik `bench/llm/wyniki/<model>.json` zmienia się po każdym zadaniu): w tmux tryb przewijania zatrzymuje widok (wyjście: `q`), a Ctrl+S zamraża terminal (Ctrl+Q go odmraża).
 
 ### 4. Wyniki
 

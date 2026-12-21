@@ -27,17 +27,17 @@ def podsumowanie(s):
     wt, wms = sum(t["wyjscie_tokeny"] or 0 for t in z), sum(t["wyjscie_ms"] or 0 for t in z)
     tekst = [t for t in z if not t["narzedzia"] and t["wyjscie_ms"]]
     slowa, sms = sum(len(t["odpowiedz"].split()) for t in tekst), sum(t["wyjscie_ms"] for t in tekst)
-    return {"ok": ok, "n": n, "czas": sum(t["czas_s"] for t in z),
+    return {"ok": ok, "n": n, "czas": sum(t["czas_s"] for t in z), "bledy": sum(1 for t in z if t["blad"]),
             "pps": pt / pms * 1000 if pms else 0, "wps": wt / wms * 1000 if wms else 0,
             "sps": slowa / sms * 1000 if sms else 0}
 
 
 def tabela_podsumowania():
-    w = ["| Model | Kontrole | Wynik | Czas łącznie | Prompt (tokeny/s) | Wyjście (tokeny/s) | Wyjście (słowa/s) |",
-         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- |"]
+    w = ["| Model | Kontrole | Wynik | Błędy zapytań | Czas łącznie | Prompt (tokeny/s) | Wyjście (tokeny/s) | Wyjście (słowa/s) |",
+         "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |"]
     for s in serie:
         p = podsumowanie(s)
-        w.append(f"| {s['model']} | {p['ok']}/{p['n']} | {100 * p['ok'] / p['n']:.0f}% | {p['czas'] / 60:.1f} min | "
+        w.append(f"| {s['model']} | {p['ok']}/{p['n']} | {100 * p['ok'] / p['n']:.0f}% | {p['bledy']} | {p['czas'] / 60:.1f} min | "
                  f"{p['pps']:.1f} | {p['wps']:.1f} | {p['sps']:.1f} |")
     return w
 
@@ -88,7 +88,9 @@ def sekcje(nazwy, slepy):
 
 naglowek = ["# Porównanie modeli lokalnych — wyniki", "",
             f"Modele: {', '.join(s['model'] for s in serie)}. Zadania: [zadania.json](../zadania.json). "
-            "Czas łącznie obejmuje wczytanie promptu i generowanie wszystkich zadań (bez pamięci podręcznej promptu).", ""]
+            "Czas łącznie obejmuje wczytanie promptu i generowanie wszystkich zadań (bez pamięci podręcznej promptu). "
+            "Zadanie z błędem zapytania liczy się jako jedna niezaliczona kontrola — wyniki modeli z błędami nie są "
+            "porównywalne z pozostałymi.", ""]
 raport = naglowek + ["## Podsumowanie", ""] + tabela_podsumowania() + ["", "## Według kategorii", ""] + \
     tabela_kategorii() + ["", "## Odpowiedzi", ""] + sekcje({}, False)
 with open(os.path.join(W, "raport.md"), "w", encoding="utf-8") as f:
