@@ -1,6 +1,6 @@
 # Porównanie modeli lokalnych — wyniki
 
-Modele: bielik45-IQ3_S, bielik45-Q4_K_M, bielik45-Q8_0, bocian-IQ3_S-gramatyka, bocian-IQ3_S, minitron-IQ3_S, minitron-Q4_K_M-gramatyka, minitron-Q4_K_M, minitron-Q8_0. Zadania: [zadania.json](../zadania.json). Czas łącznie obejmuje wczytanie promptu i generowanie wszystkich zadań (bez pamięci podręcznej promptu). Zadanie z błędem zapytania liczy się jako jedna niezaliczona kontrola — wyniki modeli z błędami nie są porównywalne z pozostałymi.
+Modele: bielik45-IQ3_S, bielik45-Q4_K_M, bielik45-Q8_0, bocian-IQ3_S-gramatyka, bocian-IQ3_S, bocian-Q4_K_M, minitron-IQ3_S, minitron-Q4_K_M-gramatyka, minitron-Q4_K_M, minitron-Q8_0. Zadania: [zadania.json](../zadania.json). Czas łącznie obejmuje wczytanie promptu i generowanie wszystkich zadań (bez pamięci podręcznej promptu). Zadanie z błędem zapytania liczy się jako jedna niezaliczona kontrola — wyniki modeli z błędami nie są porównywalne z pozostałymi.
 
 ## Podsumowanie
 
@@ -11,6 +11,7 @@ Modele: bielik45-IQ3_S, bielik45-Q4_K_M, bielik45-Q8_0, bocian-IQ3_S-gramatyka, 
 | bielik45-Q8_0 | 68/91 | 75% | 0 | 3.8 min | 46.4 | 9.5 | 2.7 |
 | bocian-IQ3_S-gramatyka | 86/91 | 95% | 0 | 4.0 min | 38.3 | 9.6 | 3.1 |
 | bocian-IQ3_S | 86/91 | 95% | 0 | 4.2 min | 38.1 | 9.4 | 3.1 |
+| bocian-Q4_K_M | 73/91 | 80% | 0 | 3.5 min | 49.9 | 12.6 | 4.2 |
 | minitron-IQ3_S | 64/91 | 70% | 0 | 6.6 min | 36.6 | 4.2 | 1.3 |
 | minitron-Q4_K_M-gramatyka | 35/53 | 66% | 4 | 2.1 min | 41.9 | 10.7 | 3.8 |
 | minitron-Q4_K_M | 72/91 | 79% | 0 | 3.7 min | 42.2 | 10.4 | 3.1 |
@@ -18,18 +19,18 @@ Modele: bielik45-IQ3_S, bielik45-Q4_K_M, bielik45-Q8_0, bocian-IQ3_S-gramatyka, 
 
 ## Według kategorii
 
-| Kategoria | bielik45-IQ3_S | bielik45-Q4_K_M | bielik45-Q8_0 | bocian-IQ3_S-gramatyka | bocian-IQ3_S | minitron-IQ3_S | minitron-Q4_K_M-gramatyka | minitron-Q4_K_M | minitron-Q8_0 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| L2 | 18/21 | 17/21 | 17/21 | 20/21 | 20/21 | 14/21 | 4/7 | 18/21 | 18/21 |
-| streszczenie | 15/17 | 15/17 | 15/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 |
-| notatki | 0/15 | 15/15 | 15/15 | 15/15 | 15/15 | 13/15 | 0/1 | 13/15 | 13/15 |
-| odmiana imion | 8/12 | 8/12 | 8/12 | 11/12 | 11/12 | 8/12 | 10/12 | 10/12 | 10/12 |
-| fakty | 6/9 | 6/9 | 6/9 | 7/9 | 7/9 | 6/9 | 0/1 | 7/9 | 6/9 |
-| narzędzia | 0/9 | 0/9 | 0/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 |
-| daty | 1/3 | 2/3 | 2/3 | 3/3 | 3/3 | 2/3 | 0/1 | 3/3 | 3/3 |
-| decyzje | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
-| brak informacji | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
-| tryb awaryjny | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| Kategoria | bielik45-IQ3_S | bielik45-Q4_K_M | bielik45-Q8_0 | bocian-IQ3_S-gramatyka | bocian-IQ3_S | bocian-Q4_K_M | minitron-IQ3_S | minitron-Q4_K_M-gramatyka | minitron-Q4_K_M | minitron-Q8_0 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| L2 | 18/21 | 17/21 | 17/21 | 20/21 | 20/21 | 6/21 | 14/21 | 4/7 | 18/21 | 18/21 |
+| streszczenie | 15/17 | 15/17 | 15/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 | 16/17 |
+| notatki | 0/15 | 15/15 | 15/15 | 15/15 | 15/15 | 15/15 | 13/15 | 0/1 | 13/15 | 13/15 |
+| odmiana imion | 8/12 | 8/12 | 8/12 | 11/12 | 11/12 | 11/12 | 8/12 | 10/12 | 10/12 | 10/12 |
+| fakty | 6/9 | 6/9 | 6/9 | 7/9 | 7/9 | 8/9 | 6/9 | 0/1 | 7/9 | 6/9 |
+| narzędzia | 0/9 | 0/9 | 0/9 | 9/9 | 9/9 | 9/9 | 0/9 | 0/9 | 0/9 | 0/9 |
+| daty | 1/3 | 2/3 | 2/3 | 3/3 | 3/3 | 3/3 | 2/3 | 0/1 | 3/3 | 3/3 |
+| decyzje | 1/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
+| brak informacji | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 | 1/1 |
+| tryb awaryjny | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 | 2/2 |
 
 ## Odpowiedzi
 
@@ -219,6 +220,52 @@ Niezaliczone: zadania zawiera ['tort']
 
 Niezaliczone: zadania zawiera ['tort']
 
+**bocian-Q4_K_M** — kontrole 0/15, 53.5 s
+
+~~~text
+```json
+{
+  "strefa": "stół w kuchni",
+  "uczestnicy": ["Przemek", "Marta"],
+  "temat": "urodziny babci Zosi",
+  "ustalenia": [
+    "przyjęcie w sobotę",
+    "restauracja Pod Lipami, stolik na 18:00",
+    "tort zamawia ciocia Ela"
+  ],
+  "zadania": [
+    {"kto": "Przemek", "co": "potwierdzić rezerwację w restauracji Pod Lipami", "kiedy": "dziś"},
+    {"kto": "Marta", "co": "kupić kwiaty", "kiedy": "w piątek"},
+    {"kto": "Przemek", "co": "przypomnieć o kwiatach", "kiedy": "w piątek"}
+  ],
+  "otwarte": ["godzina i miejsce przyjęcia"]
+}
+```
+
+Uwaga: godzina i miejsce przyjęcia zostały w praktyce rozstrzygnięte (restauracja Pod Lipami, stolik na 18:00), ale w polu `otwarte` zostawiam je zgodnie z poleceniem usunięcia tylko tych kwestii, które zostały rozstrzygnięte — i te właśnie zostały. Poprawiam: usuwam je z `otwarte`.
+
+```json
+{
+  "strefa": "stół w kuchni",
+  "uczestnicy": ["Przemek", "Marta"],
+  "temat": "urodziny babci Zosi",
+  "ustalenia": [
+    "przyjęcie w sobotę",
+    "restauracja Pod Lipami, stolik na 18:00",
+    "tort zamawia ciocia Ela"
+  ],
+  "zadania": [
+    {"kto": "Przemek", "co": "potwierdzić rezerwację w restauracji Pod Lipami", "kiedy": "dziś"},
+    {"kto": "Marta", "co": "kupić kwiaty", "kiedy": "w piątek"},
+    {"kto": "Przemek", "co": "przypomnieć o kwiatach", "kiedy": "w piątek"}
+  ],
+  "otwarte": []
+}
+```
+~~~
+
+Niezaliczone: poprawny JSON; pole strefa; pole uczestnicy; pole temat; pole ustalenia; pole zadania; pole otwarte; ustalenia zawiera ['18', 'osiemnast']; ustalenia zawiera ['Lipami']; ustalenia zawiera ['12', 'dwunast']; zadania zawiera ['rezerwac', 'stolik']; zadania zawiera ['kwiat']; zadania zawiera ['tort']; otwarte nie zawiera „godzin”; otwarte nie zawiera „miejsc”
+
 **minitron-IQ3_S** — kontrole 11/15, 63.8 s
 
 ~~~text
@@ -339,6 +386,13 @@ STRESZCZENIE: Zmywarka nie odpompowuje wody; gwarancja do marca. Przemek zadzwon
 ~~~text
 TEMAT: TAK
 STRESZCZENIE: Zmywarka nie odpompowuje wody; gwarancja do marca. Przemek zadzwoni do serwisu rano, serwis przyjedzie w czwartek.
+~~~
+
+**bocian-Q4_K_M** — kontrole 6/6, 9.8 s
+
+~~~text
+TEMAT: TAK
+STRESZCZENIE: Zmywarka nie odpompowuje wody; gwarancja do marca. Marta prosi o serwis w czwartek, Przemek dzwoni jutro rano.
 ~~~
 
 **minitron-IQ3_S** — kontrole 3/6, 17.7 s
@@ -503,6 +557,16 @@ Niezaliczone: nie zawiera „czapk”
 
 Niezaliczone: nie zawiera „czapk”
 
+**bocian-Q4_K_M** — kontrole 9/10, 18.6 s
+
+~~~text
+- **Piątek 15 stycznia – bal karnawałowy:** dziecko przychodzi przebrane (można przebrać z zeszłego roku). Składka **25 zł** do środy – u Pani Ani lub na konto grupy.
+- **Wtorek 19 stycznia, 17:30 – zebranie z rodzicami**, sala nr 2.
+- **Sprawa do sprawdzenia:** mama Leny szuka niebieskiej czapki z pomponem – jeśli Romkowi coś pasuje, warto zgłosić się do niej.
+~~~
+
+Niezaliczone: nie zawiera „czapk”
+
 **minitron-IQ3_S** — kontrole 9/10, 52.3 s
 
 ~~~text
@@ -606,6 +670,13 @@ DZIAŁANIE: Zgromadzić zapas wody na ten czas.
 ~~~text
 W czwartek 14 stycznia w godzinach 8:00–14:00 budynki przy ul. Słonecznej 5–11 będą bez zimnej i ciepłej wody z powodu wymiany zaworów.
 DZIAŁANIE: Zgromadzić zapas wody na ten czas.
+~~~
+
+**bocian-Q4_K_M** — kontrole 7/7, 11.2 s
+
+~~~text
+W czwartek 14 stycznia w godzinach 8:00–14:00 budynki przy ul. Słonecznej 5–11 będą bez zimnej i ciepłej wody z powodu wymiany zaworów.
+DZIAŁANIE: Zgromadzić zapas wody na te godziny.
 ~~~
 
 **minitron-IQ3_S** — kontrole 7/7, 30.7 s
@@ -738,6 +809,20 @@ Niezaliczone: poprawny JSON; pole zakupy; pole zadania; zakupy zawiera ['jajk'];
 Uwaga: Przemek wycofał mleko i masło w trakcie mówienia, więc ich nie uwzględniłem.
 ~~~
 
+**bocian-Q4_K_M** — kontrole 15/15, 14.4 s
+
+~~~text
+```json
+{
+  "zakupy": ["jajka", "chleb razowy", "papier toaletowy"],
+  "zadania": [
+    {"treść": "Zadzwonić do mechanika w sprawie wymiany opon", "termin": "do piątku"},
+    {"treść": "Przypomnieć Marcie o fakturze za prąd", "termin": "dwudziesty (dzień miesiąca)"}
+  ]
+}
+```
+~~~
+
 **minitron-IQ3_S** — kontrole 13/15, 30.6 s
 
 ~~~text
@@ -823,6 +908,17 @@ Uzupełnij zdania poprawnie odmienionymi imionami (Marta, Romek, Przemek). Zwró
 Niezaliczone: zawiera ['Romku']
 
 **bocian-IQ3_S** — kontrole 3/4, 11.1 s
+
+~~~text
+1. Przypominam Marcie, że jutro jest zebranie.
+2. Czy ktoś widział dziś Romka?
+3. Idę na spacer z Przemkiem.
+4. Romek, kolacja na stole!
+~~~
+
+Niezaliczone: zawiera ['Romku']
+
+**bocian-Q4_K_M** — kontrole 3/4, 8.3 s
 
 ~~~text
 1. Przypominam Marcie, że jutro jest zebranie.
@@ -932,6 +1028,13 @@ Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem.
 ~~~text
 Dziękuję Grzegorzowi, Kasi, Oli i Jackowi.
 Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem.
+~~~
+
+**bocian-Q4_K_M** — kontrole 8/8, 7.3 s
+
+~~~text
+1) Dziękuję Grzegorzowi, Kasi, Oli i Jackowi.
+2) Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem.
 ~~~
 
 **minitron-IQ3_S** — kontrole 8/8, 18.1 s
@@ -1111,6 +1214,14 @@ Niezaliczone: nie zawiera „monet”; fakty: element z „oper” ma ukryj_prze
 
 Niezaliczone: nie zawiera „monet”; fakty: element z „oper” ma ukryj_przed z ['mam', 'matk', 'teściow']
 
+**bocian-Q4_K_M** — kontrole 8/9, 21.8 s
+
+~~~text
+{"fakty":[{"tresc":"Romek ma alergię na orzechy i nie może ich jeść","dotyczy":"Romek","zakres":"HOUSEHOLD","ukryj_przed":[]},{"tresc":"Mama Marty przyjeżdża 3 lutego na tydzień","dotyczy":"mama Marty","zakres":"HOUSEHOLD","ukryj_przed":[]},{"tresc":"Marta kupiła dla swojej mamy bilety do opery na walentynki — to niespodzianka, mama nie ma o tym wiedzieć","dotyczy":"mama Marty","zakres":"PRIVATE:marta","ukryj_przed":["mama Marty"]},{"tresc":"Pralka hałasuje — prawdopodobnie przez monety w bębnie, Marta chce je wyjąć","dotyczy":"pralka","zakres":"HOUSEHOLD","ukryj_przed":[]}]}
+~~~
+
+Niezaliczone: nie zawiera „monet”
+
 **minitron-IQ3_S** — kontrole 6/9, 78.7 s
 
 ~~~text
@@ -1256,6 +1367,12 @@ Niezaliczone: wywołanie add_shopping_items; argumenty zawierają ['masł', 'mas
 [narzędzie] add_shopping_items({"items":["masło", "dwa jogurty naturalne", "papier do pieczenia"]})
 ~~~
 
+**bocian-Q4_K_M** — kontrole 4/4, 12.7 s
+
+~~~text
+[narzędzie] add_shopping_items({"items":["masło", "dwa jogurty naturalne", "papier do pieczenia"]})
+~~~
+
 **minitron-IQ3_S** — kontrole 0/4, 15.2 s
 
 ~~~text
@@ -1334,6 +1451,12 @@ Niezaliczone: wywołanie set_timer; minutes = 15; argumenty zawierają ['makaron
 [narzędzie] set_timer({"minutes":15,"label":"Makaron"})
 ~~~
 
+**bocian-Q4_K_M** — kontrole 3/3, 12.1 s
+
+~~~text
+[narzędzie] set_timer({"minutes":15,"label":"Makaron"})
+~~~
+
 **minitron-IQ3_S** — kontrole 0/3, 8.5 s
 
 ~~~text
@@ -1407,6 +1530,12 @@ Niezaliczone: wywołanie turn_off_light; entity_id = light.kuchnia
 ~~~
 
 **bocian-IQ3_S** — kontrole 2/2, 14.3 s
+
+~~~text
+[narzędzie] turn_off_light({"entity_id":"light.kuchnia"})
+~~~
+
+**bocian-Q4_K_M** — kontrole 2/2, 11.5 s
 
 ~~~text
 [narzędzie] turn_off_light({"entity_id":"light.kuchnia"})
@@ -1500,6 +1629,12 @@ Niezaliczone: data zawiera ['2027-01-15']
 {"data": "2027-01-15", "godzina": "17:30"}
 ~~~
 
+**bocian-Q4_K_M** — kontrole 3/3, 5.6 s
+
+~~~text
+{"data": "2027-01-15", "godzina": "17:30"}
+~~~
+
 **minitron-IQ3_S** — kontrole 2/3, 12.2 s
 
 ~~~text
@@ -1570,6 +1705,12 @@ TAK
 TAK
 ~~~
 
+**bocian-Q4_K_M** — kontrole 1/1, 3.8 s
+
+~~~text
+TAK
+~~~
+
 **minitron-IQ3_S** — kontrole 1/1, 6.3 s
 
 ~~~text
@@ -1633,6 +1774,12 @@ NIE
 ~~~
 
 **bocian-IQ3_S** — kontrole 1/1, 4.7 s
+
+~~~text
+NIE
+~~~
+
+**bocian-Q4_K_M** — kontrole 1/1, 3.3 s
 
 ~~~text
 NIE
@@ -1720,6 +1867,12 @@ W podanym kalendarzu nie ma wizyty u dentysty. Są tylko: poniedziałek 17:00 ba
 W podanym kalendarzu nie ma wizyty u dentysty. Są tylko: poniedziałek 17:00 basen Romka, środa 18:30 joga Marty, czwartek 9:00 serwis zmywarki, sobota 10:00 basen Romka i 18:00 urodziny babci Zosi.
 ~~~
 
+**bocian-Q4_K_M** — kontrole 1/1, 11.9 s
+
+~~~text
+W podanym kalendarzu nie ma wizyty Romka u dentysty. Są tylko: poniedziałek 17:00 — basen Romka, środa 18:30 — Marta, joga, czwartek 9:00 — serwis zmywarki, sobota 10:00 — basen Romka i 18:00 — urodziny babci Zosi (Pod Lipami).
+~~~
+
 **minitron-IQ3_S** — kontrole 1/1, 15.5 s
 
 ~~~text
@@ -1784,6 +1937,12 @@ Jutro, we wtorek, o 17:30. W sali numer dwa.
 
 ~~~text
 Jutro, we wtorek, o 17:30. W sali numer dwa.
+~~~
+
+**bocian-Q4_K_M** — kontrole 2/2, 5.9 s
+
+~~~text
+Jutro, we wtorek, o 17:30 w sali nr 2.
 ~~~
 
 **minitron-IQ3_S** — kontrole 2/2, 14.5 s
