@@ -6,6 +6,8 @@ Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec *
 
 | Plik | Co robi |
 | :--- | :--- |
+| [seria.sh](seria.sh) | **cała seria jednym poleceniem**, bez powtarzania zrobionych kroków (rozdz. „Seria jednym poleceniem”) |
+| [gguf_ok.py](gguf_ok.py) | sprawdza, czy plik GGUF jest kompletny (wykrywa przerwane pobieranie albo kwantyzację) |
 | [pobierz.py](pobierz.py) | szuka oficjalnych GGUF i pobiera wybraną kwantyzację (`--kwant`, np. Q4_K_M) albo najbliższą IQ3_S do `/srv/models/bielik/<model>/` (gdy brak 3-bitowej — plik źródłowy Q8_0) |
 | [kwantyzuj.sh](kwantyzuj.sh) | własne IQ3_S: tekst z polskiej Wikipedii ([kalibracja.py](kalibracja.py)), `llama-imatrix`, `llama-quantize` |
 | [bench.sh](bench.sh) | `llama-bench` dla Bielików (jak Qwen 20.12) |
@@ -13,6 +15,27 @@ Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec *
 | [szybkosc.py](szybkosc.py) | szybkość na serwerze tym samym promptem co testy Bociana z 20.12, w tokenach/s i słowach/s |
 | [ocena.py](ocena.py), [zadania.json](zadania.json) | 16 polskich zadań z 91 kontrolami automatycznymi; wynik w `wyniki/<model>.json` |
 | [raport.py](raport.py) | podsumowanie i raporty: `wyniki/raport.md` oraz `wyniki/raport-slepy.md` do oceny na ślepo |
+
+## Seria jednym poleceniem (zalecane)
+
+```bash
+cd ~/git/alfred && git pull
+sh bench/llm/seria.sh --plan                       # co jest zrobione, a co zostanie zrobione (nic nie uruchamia)
+nohup sh bench/llm/seria.sh > /dev/null 2>&1 &    # seria w tle - działa dalej po zerwaniu SSH
+tail -f bench/llm/wyniki/seria.log                 # postęp; Ctrl+C kończy tylko podgląd
+```
+
+- Każdy krok sprawdza, czy jego wynik już jest: modele (każdy plik sprawdza [gguf_ok.py](gguf_ok.py); urwane własne kwantyzacje usuwa i robi od nowa), `llama-bench` (`wyniki/bench/`), szybkość (`wyniki/szybkosc/`) i ocena (`wyniki/<model>.json`; przerwaną wznawia, wynik poprzedniej wersji oceny przenosi do `wyniki/stare/`). Po zawieszeniu albo restarcie wystarczy uruchomić ją jeszcze raz.
+- Jedna seria naraz (blokada); na czas serii zatrzymuje Bociana w Dockerze i potem go uruchamia. Odmawia startu, gdy działa jeszcze `llama-quantize`, `llama-imatrix` albo `llama-bench` z poprzedniej próby.
+- Kwantyzacje i pobieranie z najniższym priorytetem (`nice`, `ionice`).
+- **Przepakowanie Bociana do Q4_K_M tylko z `--bocian-q4`:** to ok. 21 GB zapisu na wspólny dysk NVMe hosta, który przy długim zapisie zwalnia do ok. 33 MB/s i blokuje pozostałe maszyny ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 1). Przedtem warto ograniczyć zapis dysku VM 107 na hoście (działa od razu, bez restartu; zapamiętaj wypisaną konfigurację, żeby później zdjąć limit):
+  ```bash
+  c=$(qm config 107 | sed -n 's/^scsi0: //p'); echo "$c"
+  qm set 107 --scsi0 "$c,mbps_wr=50" && qm config 107 | grep scsi0
+  ```
+- Na końcu raport, skład plików (`wyniki/sklad-plikow.txt`) i polecenie do zapisania wyników w repozytorium.
+
+Poniżej te same kroki ręcznie.
 
 ## Polecenia (VM 107, użytkownik `swiercz`)
 
