@@ -1,6 +1,6 @@
 # Dokumentacja projektu Alfred
 
-Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projektowe: śledzenie osób i rozpoznawanie tożsamości (HPS — *Home Positioning System*, niezależny od Alfreda) — [DESIGN-hps.md](../DESIGN-hps.md); integracja domofonu i dzwonka — [DESIGN-domofon.md](../DESIGN-domofon.md); wydatki, koszty mediów i lista zakupów — [DESIGN-wydatki.md](../DESIGN-wydatki.md). Wdrożenie w maszynie Alfreda na Newtonie (VM 107, Docker Compose): [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md).
+Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projektowe: śledzenie osób i rozpoznawanie tożsamości (HPS — *Home Positioning System*, niezależny od Alfreda) — [DESIGN-hps.md](../DESIGN-hps.md); integracja domofonu i dzwonka — [DESIGN-domofon.md](../DESIGN-domofon.md); wydatki, koszty mediów i lista zakupów — [DESIGN-wydatki.md](../DESIGN-wydatki.md). Wdrożenie w maszynie Alfreda na Newtonie (VM 107, Docker Compose): [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md). Testy modeli lokalnych (szybkość i jakość): [bench/llm/README.md](../bench/llm/README.md).
 
 ![Plan mieszkania z umeblowaniem](img/plan_mieszkania.png)
 
