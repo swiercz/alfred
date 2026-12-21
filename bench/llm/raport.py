@@ -66,7 +66,7 @@ def odpowiedz(t):
 
 def sekcje(nazwy, slepy):
     w = []
-    kolejnosc = sorted(serie, key=lambda s: nazwy[s["model"]]) if slepy else serie
+    kolejnosc = sorted((s for s in serie if s["model"] in nazwy), key=lambda s: nazwy[s["model"]]) if slepy else serie
     for i, (zid, z) in enumerate(zadania.items(), 1):
         w += [f"### {i}. {zid} ({z['kategoria']})", "", "<details><summary>Polecenie</summary>", "", "~~~text",
               z["prompt"], "~~~", "", "</details>", ""]
@@ -96,14 +96,16 @@ raport = naglowek + ["## Podsumowanie", ""] + tabela_podsumowania() + ["", "## W
 with open(os.path.join(W, "raport.md"), "w", encoding="utf-8") as f:
     f.write("\n".join(raport) + "\n")
 
-litery = [chr(ord("A") + i) for i in range(len(serie))]
+slepe = [s for s in serie if not s["model"].endswith("-gramatyka")]
+litery = [chr(ord("A") + i) for i in range(len(slepe))]
 random.shuffle(litery)
-nazwy = {s["model"]: f"Model {l}" for s, l in zip(serie, litery)}
+nazwy = {s["model"]: f"Model {l}" for s, l in zip(slepe, litery)}
 ocena = ["## Ocena (1–5)", "", "| Zadanie | " + " | ".join(sorted(nazwy.values())) + " |",
-         "| :--- |" + " :--- |" * len(serie)] + [f"| {zid} |" + " |" * len(serie) for zid in zadania]
+         "| :--- |" + " :--- |" * len(slepe)] + [f"| {zid} |" + " |" * len(slepe) for zid in zadania]
 slepy = ["# Porównanie modeli lokalnych — ocena na ślepo", "",
          "Oceń poprawność, polszczyznę i zwięzłość każdej odpowiedzi w skali 1–5 (tabela na końcu). "
-         "Nazwy modeli są w klucz.json — otwórz go dopiero po ocenie.", ""] + sekcje(nazwy, True) + ocena
+         "Nazwy modeli są w klucz.json — otwórz go dopiero po ocenie. Serie z gramatyką JSON są tylko w raport.md.", ""] + \
+    sekcje(nazwy, True) + ocena
 with open(os.path.join(W, "raport-slepy.md"), "w", encoding="utf-8") as f:
     f.write("\n".join(slepy) + "\n")
 with open(os.path.join(W, "klucz.json"), "w", encoding="utf-8") as f:
