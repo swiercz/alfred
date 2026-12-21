@@ -2,11 +2,11 @@
 
 Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec **Bielik-Minitron 7B v3.0** i **Bielik-4.5B v3.0** (Bielik 4.5B istnieje tylko w wersji v3). Najpierw `llama-bench`, potem ocena jakości na polskich zadaniach Alfreda. Szacunki i wcześniejsze pomiary: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3.
 
-**Kwantyzacja jak w Bocianie (IQ3_S, ok. 3,4 bitu na wagę):** oficjalny plik IQ3_S z konta `speakleash`, a gdy go nie ma — najbliższa oficjalna kwantyzacja 3-bitowa (IQ3_M, IQ3_XS, Q3_K_M, Q3_K_S). Gdy nie ma żadnej, własne IQ3_S z oficjalnego Q8_0, z macierzą ważności (imatrix) liczoną na polskim tekście. Plików GGUF od innych autorów nie używamy (zasada z [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
+**Kwantyzacja (zmiana z 21.12):** każdy model w tej, w której naprawdę by działał na Newtonie. Bocian istnieje tylko w IQ3_S (autorzy nie dają innej). Bieliki — w oficjalnym Q4_K_M z konta `speakleash`: pamięci jest dużo, a na Broadwellu (tylko AVX2) IQ3_S szac. nie jest szybsze od Q4_K_M (rozpakowywanie IQ kosztuje obliczenia), za to traci na jakości. Własne IQ3_S (równa liczba bitów jak w Bocianie) zostaje jako dodatkowy punkt pomiaru — z zastrzeżeniem, że nasza macierz ważności może być gorsza od autorskiej. Plików GGUF od innych autorów nie używamy (zasada z [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
 
 | Plik | Co robi |
 | :--- | :--- |
-| [pobierz.py](pobierz.py) | szuka oficjalnych GGUF i pobiera kwantyzację najbliższą IQ3_S do `/srv/models/bielik/<model>/` (albo plik źródłowy Q8_0) |
+| [pobierz.py](pobierz.py) | szuka oficjalnych GGUF i pobiera wybraną kwantyzację (`--kwant`, np. Q4_K_M) albo najbliższą IQ3_S do `/srv/models/bielik/<model>/` (gdy brak 3-bitowej — plik źródłowy Q8_0) |
 | [kwantyzuj.sh](kwantyzuj.sh) | własne IQ3_S: tekst z polskiej Wikipedii ([kalibracja.py](kalibracja.py)), `llama-imatrix`, `llama-quantize` |
 | [bench.sh](bench.sh) | `llama-bench` dla Bielików (jak Qwen 20.12) |
 | [serve.sh](serve.sh) | `llama-server` z jednym modelem na rdzeniach modeli (port 18080); `stop` go zatrzymuje |
@@ -28,18 +28,20 @@ Testy liczą na rdzeniach modeli (vCPU 24–37), więc nic innego nie może na n
 ### 1. Pobranie Bielików
 
 ```bash
-python3 bench/llm/pobierz.py --lista
-python3 bench/llm/pobierz.py
+python3 bench/llm/pobierz.py --kwant Q4_K_M --lista
+python3 bench/llm/pobierz.py --kwant Q4_K_M
 ```
 
-Pierwsze polecenie tylko pokazuje oficjalne pliki i to, co zostanie wybrane; drugie pobiera (szac. 2–4 GB na model). Jeśli wypisze „brak oficjalnej kwantyzacji 3-bitowej”, pobrało plik źródłowy Q8_0 — wtedy własne IQ3_S (szac. 15–30 min na model; pierwsze uruchomienie dobuduje `llama-imatrix` i `llama-quantize`):
+Pierwsze polecenie tylko pokazuje oficjalne pliki i to, co zostanie wybrane; drugie pobiera (szac. 3–5 GB na model) do `/srv/models/bielik/<model>/`.
+
+**Opcjonalnie — równa liczba bitów jak w Bocianie (IQ3_S):** `python3 bench/llm/pobierz.py` szuka oficjalnej kwantyzacji 3-bitowej, a gdy jej nie ma, pobiera plik źródłowy Q8_0 do `/srv/models/bielik/zrodla/<model>/`; z niego własne IQ3_S (szac. 15–30 min na model; pierwsze uruchomienie dobuduje `llama-imatrix` i `llama-quantize`):
 
 ```bash
 sh bench/llm/kwantyzuj.sh minitron
 sh bench/llm/kwantyzuj.sh bielik45
 ```
 
-Tekst kalibracyjny (wstępy losowych artykułów polskiej Wikipedii, ok. 300 tys. znaków) pobiera się raz, z przerwami między zapytaniami; gdy Wikipedia odmawia (HTTP 429), skrypt czeka tyle, ile każe serwer. Zamiast tego można wstawić własny polski tekst do `/srv/models/bielik/kalibracja-pl.txt` (co najmniej 200 tys. znaków).
+Tekst kalibracyjny (wstępy losowych artykułów polskiej Wikipedii, ok. 300 tys. znaków) pobiera się raz, z przerwami między zapytaniami; gdy Wikipedia odmawia (HTTP 429), skrypt czeka tyle, ile każe serwer. Zamiast tego można wstawić własny polski tekst do `/srv/models/bielik/kalibracja-pl.txt` (co najmniej 200 tys. znaków). Sam plik Q8_0 też można zmierzyć (najlepsza jakość, najwolniejszy): `mv /srv/models/bielik/zrodla/<model>/*Q8_0*.gguf /srv/models/bielik/<model>/`.
 
 ### 2. `llama-bench`
 
@@ -47,17 +49,19 @@ Tekst kalibracyjny (wstępy losowych artykułów polskiej Wikipedii, ok. 300 tys
 sh bench/llm/bench.sh
 ```
 
-Dla każdego Bielika: wczytanie promptu 512 i 2048 tokenów oraz generowanie 128 tokenów, po 2 powtórzenia, 14 rdzeni, pamięć węzła 1. Bociana tu nie ma — `llama-bench` nie obsługuje jego osadzeń `--ple`, więc wszystkie trzy modele porównuje też krok 3 na serwerze.
+Dla każdego pobranego pliku Bielika (wszystkie kwantyzacje w `/srv/models/bielik/<model>/`): wczytanie promptu 512 i 2048 tokenów oraz generowanie 128 tokenów, po 2 powtórzenia, 14 rdzeni, pamięć węzła 1. Bociana tu nie ma — `llama-bench` nie obsługuje jego osadzeń `--ple`, więc wszystkie modele porównuje też krok 3 na serwerze.
 
 ### 3. Szybkość na serwerze i ocena jakości
 
 ```bash
-for m in bocian minitron bielik45; do
+for m in "bocian" "minitron Q4_K_M" "bielik45 Q4_K_M"; do
   sh bench/llm/serve.sh $m && python3 bench/llm/szybkosc.py && python3 bench/llm/ocena.py
   sh bench/llm/serve.sh stop
 done
 python3 bench/llm/raport.py
 ```
+
+Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji. Dodatkowe punkty pomiaru dopisuje się do listy, np. `"minitron IQ3_S"` albo `"bielik45 Q8_0"` — raport porówna wszystkie.
 
 - `serve.sh` uruchamia `llama-server` jak w testach Bociana: 14 wątków na vCPU 24–37, pamięć węzła 1 (pliki modelu najpierw usuwane z pamięci podręcznej), `-fa on`, kontekst 8192. Bocian — z wersji z poprawką, z `--ple` i bez myślenia; Bieliki — z bieżącego `llama.cpp`.
 - `szybkosc.py` — prompt „Wrocław to miasto nad Odrą.” × 80 i 128 tokenów wyjścia. Modele mają różne tokenizery, dlatego także słowa na sekundę.
@@ -78,6 +82,6 @@ docker compose -f ~/git/alfred/deploy/alfred-vm/compose.yaml start bocian
 
 ## Opcjonalnie
 
-- **Q4_K_M jako punkt odniesienia:** `python3 bench/llm/pobierz.py minitron --kwant Q4_K_M`, potem `sh bench/llm/serve.sh minitron Q4_K_M` (wzorzec wybiera plik, gdy w katalogu modelu jest ich kilka).
-- **Bielik-PL-Minitron** (polski tokenizer): `python3 bench/llm/pobierz.py pl-minitron` i `pl-minitron` w pętli z kroku 3.
+- **Inne kwantyzacje:** `python3 bench/llm/pobierz.py minitron --kwant Q6_K` (albo Q5_K_M, Q8_0), potem `"minitron Q6_K"` w pętli z kroku 3.
+- **Bielik-PL-Minitron** (polski tokenizer): `python3 bench/llm/pobierz.py pl-minitron --kwant Q4_K_M` i `"pl-minitron Q4_K_M"` w pętli z kroku 3.
 - **Inny serwer:** skrypty Pythona czytają adres z `LLM_URL` (domyślnie `http://127.0.0.1:18080`).
