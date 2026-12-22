@@ -8,8 +8,8 @@ metadata:
   inputs: [recipient_genitive, today, briefing_data]
   max_tokens: 300
   temperature: 0.4
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po kolejnych poprawkach 2 z 3 przebiegów bez błędów: terminy już poprawne („do jutra, czyli do środy 13 stycznia”), ale raz rada „ubierz Romka odpowiednio”, a raz „wypadasz szkło” (druga osoba przeniesiona na „wypada”); teraz wywóz w danych jako gotowa fraza, do testu
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po pięciu rundach poprawek 3 z 3 przebiegów bez błędów (dane z perspektywy odbiorcy jako gotowe zdania, terminy z datą, pogoda tylko przy opadach albo mrozie); wcześniej rady przy pogodzie, zmieniony termin, odbiorczyni w trzeciej osobie i „wypadasz szkło”
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
@@ -44,4 +44,4 @@ Tekst do odczytania na głos. Na kanale publicznym tylko dane dozwolone w bież�
 
 - Briefing liczy się wcześniej, w tle; rano jest tylko odtwarzany, więc długość nie wpływa na czas reakcji.
 - Pozycje bez znaczenia kod może pomijać już przy zbieraniu danych (np. dobrą jakość powietrza) — w teście z 22.12 model wspomniał o niej mimo zasady w prompcie.
-- Rady spoza danych (np. „ubierz Romka ciepło”, „przygotuj gotówkę”) model dodawał we wszystkich przebiegach mimo zakazu (test z 22.12) — najczęściej przy pogodzie, którą prompt kazał podawać „gdy wpływa na plan dnia”. Jeśli Bocian dalej będzie dodawał rady albo zmieniał terminy, briefing może pisać model nocny (briefing i tak liczy się w nocy) — do decyzji.
+- Rady spoza danych (np. „ubierz Romka ciepło”, „przygotuj gotówkę”) model dodawał mimo zakazu, najczęściej przy pogodzie, którą prompt kazał podawać „gdy wpływa na plan dnia” (test z 22.12). Po zmianie promptu i danych — 3 z 3 przebiegów bez rad; gdyby wróciły, briefing może pisać model nocny (i tak liczy się w nocy).

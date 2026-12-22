@@ -9,7 +9,8 @@ metadata:
   inputs: [l2_summary, audience, candidate]
   max_tokens: 120
   temperature: 0.3
-  status: draft
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 2 przypadki × 3 przebiegi bez błędów: dygresja o piątkowej kolacji przy rozmowie o piątku, brak dygresji przy niezwiązanym temacie
   design: DESIGN.md pkt 1.1 (Tactful By-the-Way, U7), sekcja 3 krok 5 pkt 8
 ---
 
