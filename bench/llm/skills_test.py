@@ -20,6 +20,7 @@ Usage:
   python3 bench/llm/skills_test.py --model night       skills of the night model
   python3 bench/llm/skills_test.py --no-grammar        JSON only from the instruction (saved separately)
   python3 bench/llm/skills_test.py --resume            skip cases saved without an error for the same request
+  python3 bench/llm/skills_test.py --repeat 3          every case 3 times (seeds 42, 43, 44): pass rate, not one sample
   python3 bench/llm/skills_test.py --dry-run           print the requests, no server needed
   python3 bench/llm/skills_test.py --report            rebuild the Markdown reports from saved results
   python3 bench/llm/skills_test.py --recheck           apply the current checks to saved answers, no server needed
@@ -263,12 +264,51 @@ def summary(cases):
     return ok, n
 
 
-def recheck(rec, case, skill):
-    """Saved result with its answer evaluated by the current checks (request errors stay as they are)."""
-    if rec.get("error"):
+def evaluate(case, skill, run):
+    """The run with its answer evaluated by the current checks (a request error stays an error)."""
+    if run.get("error"):
+        return {**run, "checks": [{"desc": "request error: " + run["error"], "ok": False}]}
+    chk = run_checks(case, skill, run.get("answer") or "", run.get("tool_calls") or [], run.get("finish_reason"))
+    return {**run, "checks": [{"desc": d, "ok": ok} for d, ok in chk]}
+
+
+def runs_of(rec):
+    return rec.get("runs") or [rec]
+
+
+def combine(rec, runs):
+    """Case record from its runs: answer and timings of the first run, checks of all runs
+    (prefixed 'run N:' when the case was repeated)."""
+    if len(runs) == 1:
+        rec.update({k: v for k, v in runs[0].items() if k != "seed"})
+        rec.pop("runs", None)
         return rec
-    chk = run_checks(case, skill, rec.get("answer") or "", rec.get("tool_calls") or [], rec.get("finish_reason"))
-    return {**rec, "checks": [{"desc": d, "ok": ok} for d, ok in chk]}
+    rec.update({k: runs[0].get(k) for k in ("answer", "tool_calls", "finish_reason", "prompt_tokens",
+                                             "cached_tokens", "prompt_ms", "output_tokens", "output_ms")})
+    rec["checks"] = [{"desc": f"run {i}: {c['desc']}", "ok": c["ok"]} for i, r in enumerate(runs, 1) for c in r["checks"]]
+    rec["time_s"] = round(sum(r["time_s"] for r in runs), 1)
+    rec["error"] = next((r["error"] for r in runs if r.get("error")), None)
+    rec["runs"] = runs
+    return rec
+
+
+def recheck(rec, case, skill):
+    """Saved result with its answers evaluated by the current checks."""
+    return combine(dict(rec), [evaluate(case, skill, r) for r in runs_of(rec)])
+
+
+def run_lines(date, r):
+    lines = [f"{date}, {r.get('time_s')} s. Prompt: {r.get('prompt_tokens')} tokens processed, "
+             f"{r.get('cached_tokens')} from cache; output {r.get('output_tokens')} tokens; "
+             f"finish_reason {r.get('finish_reason')}.", ""]
+    failed = [ch["desc"] for ch in r["checks"] if not ch["ok"]]
+    if failed:
+        lines += ["Failed:", ""] + [f"- {d}" for d in failed] + [""]
+    for call in r.get("tool_calls") or []:
+        lines += [f"Tool call: `{call.get('function', {}).get('name')}` `{call_arguments(call)}`", ""]
+    if r.get("answer"):
+        lines += ["````text", r["answer"].strip(), "````", ""]
+    return lines
 
 
 def write_report(path, result, suite, skills):
@@ -315,19 +355,16 @@ def write_report(path, result, suite, skills):
     lines += ["## Cases", ""]
     for c in cases:
         ok, n = summary([c])
+        runs = runs_of(c)
         note = ", stale" if c["id"] in stale else ""
-        lines += [f"### {c['id']} ({c['skill']}): {ok}/{n}{note}", "",
-                  f"{c['date']}, {c['time_s']} s. Prompt: {c.get('prompt_tokens')} tokens processed, "
-                  f"{c.get('cached_tokens')} from cache; output {c.get('output_tokens')} tokens; "
-                  f"finish_reason {c.get('finish_reason')}.", ""]
-        failed = [ch["desc"] for ch in c["checks"] if not ch["ok"]]
-        if failed:
-            lines += ["Failed:", ""] + [f"- {d}" for d in failed] + [""]
-        for call in c.get("tool_calls") or []:
-            fn = call.get("function", {})
-            lines += [f"Tool call: `{fn.get('name')}` `{call_arguments(call)}`", ""]
-        if c.get("answer"):
-            lines += ["````text", c["answer"].strip(), "````", ""]
+        if len(runs) > 1:
+            clean = sum(all(ch["ok"] for ch in r["checks"]) for r in runs)
+            note = f", {clean}/{len(runs)} runs without errors{note}"
+        lines += [f"### {c['id']} ({c['skill']}): {ok}/{n}{note}", ""]
+        for i, r in enumerate(runs, 1):
+            if len(runs) > 1:
+                lines += [f"**Run {i}** (seed {r.get('seed')})", ""]
+            lines += run_lines(c["date"], r)
     path.with_suffix(".md").write_text("\n".join(lines), encoding="utf-8")
 
 
@@ -339,6 +376,8 @@ def main():
                     help="without --skill/--case: skills of this model (default: continuous)")
     ap.add_argument("--no-grammar", action="store_true", help="no server grammar (results saved separately)")
     ap.add_argument("--resume", action="store_true", help="skip cases saved without an error for the same request")
+    ap.add_argument("--repeat", type=int, default=1, metavar="N",
+                    help="run every case N times with seeds 42, 43, ... (pass rate instead of one sample)")
     ap.add_argument("--name", help="name of the results file (default: model file name)")
     ap.add_argument("--dry-run", action="store_true", help="print the requests without sending them")
     ap.add_argument("--report", action="store_true", help="only rebuild the reports from saved results")
@@ -347,6 +386,8 @@ def main():
 
     suite, skills, problems = load_suite()
     unknown = sorted(set(args.skill) - set(skills)) + sorted(set(args.case) - {c["id"] for c in suite["cases"]})
+    if args.repeat < 1:
+        problems.append("--repeat must be at least 1")
     if problems or unknown:
         print("\n".join(problems + [f"unknown skill or case: {u}" for u in unknown]))
         return 2
@@ -403,48 +444,55 @@ def main():
         save(result, str(path))
         write_report(path, result, suite, skills)
 
-    print(f"== {name}: {len(cases)} cases, server grammar {'on' if grammar else 'off'}, {URL}")
+    print(f"== {name}: {len(cases)} cases" + (f" x {args.repeat} runs" if args.repeat > 1 else "")
+          + f", server grammar {'on' if grammar else 'off'}, {URL}")
     done = []
     for case in cases:
         skill = skills[case["skill"]]
         body = build_request(case, skill, suite, grammar)
         rid = request_id(body)
         old = saved.get(case["id"])
-        if args.resume and old and not old.get("error") and old.get("request") == rid:
+        if (args.resume and old and not old.get("error") and old.get("request") == rid
+                and len(runs_of(old)) >= args.repeat):
             records[case["id"]] = old = recheck(old, case, skill)
             done.append(old)
             ok, n = summary([old])
-            print(f"   {case['id']:<28} saved earlier{'':<12} {ok:>2}/{n:<2}", flush=True)
+            print(f"   {case['id']:<30} saved earlier{'':<12} {ok:>3}/{n:<3}", flush=True)
             continue
-        t0 = time.time()
-        try:
-            resp, error = request("/v1/chat/completions", body), None
-        except Exception as e:  # record the error instead of aborting the whole run
-            resp, error = {}, str(e) or type(e).__name__
-        elapsed = time.time() - t0
-        choice = (resp.get("choices") or [{}])[0]
-        msg = choice.get("message") or {}
-        answer, calls, finish = msg.get("content") or "", msg.get("tool_calls") or [], choice.get("finish_reason")
-        chk = run_checks(case, skill, answer, calls, finish) if error is None else [("request error: " + error, False)]
-        tm = resp.get("timings", {})
-        records[case["id"]] = rec = {
-            "id": case["id"], "skill": skill.name, "date": time.strftime("%Y-%m-%d %H:%M"), "model_file": model_file,
-            "request": rid, "answer": answer, "tool_calls": calls, "finish_reason": finish,
-            "checks": [{"desc": d, "ok": ok} for d, ok in chk], "time_s": round(elapsed, 1),
-            "prompt_tokens": tm.get("prompt_n"), "cached_tokens": tm.get("cache_n"), "prompt_ms": tm.get("prompt_ms"),
-            "output_tokens": tm.get("predicted_n"), "output_ms": tm.get("predicted_ms"), "error": error}
-        done.append(rec)
-        store()
-        ok, n = summary([rec])
-        detail = f"ERROR: {error}" if error else f"prompt {tm.get('prompt_n')} + {tm.get('cache_n')} from cache"
-        print(f"   {case['id']:<28} {skill.name:<24} {ok:>2}/{n:<2} {elapsed:6.1f} s  {detail}", flush=True)
-        for d, passed in chk:
-            if not passed and not error:
-                print(f"      failed: {d}", flush=True)
-        if error and ("timed out" in error.lower() or elapsed >= LIMIT - 1):
-            print(f"   No response for {LIMIT} s - stopping the run. After restarting the server:\n"
-                  "   python3 bench/llm/skills_test.py --resume  (same options as before)", flush=True)
-            return 1
+        rec = {"id": case["id"], "skill": skill.name, "date": time.strftime("%Y-%m-%d %H:%M"),
+               "model_file": model_file, "request": rid}
+        runs = []
+        for k in range(args.repeat):
+            run_body = dict(body, seed=SAMPLING["seed"] + k)
+            t0 = time.time()
+            try:
+                resp, error = request("/v1/chat/completions", run_body), None
+            except Exception as e:  # record the error instead of aborting the whole run
+                resp, error = {}, str(e) or type(e).__name__
+            elapsed = time.time() - t0
+            choice = (resp.get("choices") or [{}])[0]
+            msg = choice.get("message") or {}
+            tm = resp.get("timings", {})
+            run = evaluate(case, skill, {
+                "seed": run_body["seed"], "answer": msg.get("content") or "", "tool_calls": msg.get("tool_calls") or [],
+                "finish_reason": choice.get("finish_reason"), "time_s": round(elapsed, 1),
+                "prompt_tokens": tm.get("prompt_n"), "cached_tokens": tm.get("cache_n"), "prompt_ms": tm.get("prompt_ms"),
+                "output_tokens": tm.get("predicted_n"), "output_ms": tm.get("predicted_ms"), "error": error})
+            runs.append(run)
+            records[case["id"]] = combine(dict(rec), runs)
+            store()
+            ok, n = summary([run])
+            label = case["id"] + (f" #{k + 1}" if args.repeat > 1 else "")
+            detail = f"ERROR: {error}" if error else f"prompt {tm.get('prompt_n')} + {tm.get('cache_n')} from cache"
+            print(f"   {label:<30} {skill.name:<24} {ok:>3}/{n:<3} {elapsed:6.1f} s  {detail}", flush=True)
+            for ch in run["checks"]:
+                if not ch["ok"] and not error:
+                    print(f"      failed: {ch['desc']}", flush=True)
+            if error and ("timed out" in error.lower() or elapsed >= LIMIT - 1):
+                print(f"   No response for {LIMIT} s - stopping the run. After restarting the server:\n"
+                      "   python3 bench/llm/skills_test.py --resume  (same options as before)", flush=True)
+                return 1
+        done.append(records[case["id"]])
     store()
     print("   ---")
     for skill_name in dict.fromkeys(c["skill"] for c in done):

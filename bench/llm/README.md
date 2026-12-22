@@ -29,12 +29,13 @@ python3 bench/llm/skills_test.py --dry-run | less   # same zapytania, bez serwer
 python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https://172.23.0.7:8443), szac. 5–10 min
 ```
 
-**Wynik (22.12, Bocian Q4_K_M w Dockerze):** pierwszy przebieg 149/154 kontroli (24 przypadki, 4,4 min), po poprawkach promptów 156/160 — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md). Sześć umiejętności i prompt `local-voice` przeszły bez błędów; pozostałe czekają na ponowny test po kolejnych poprawkach (DESIGN.md v2.88).
+**Wynik (22.12, Bocian Q4_K_M w Dockerze):** pierwszy przebieg 149/154 kontroli (24 przypadki, 4,4 min), po dwóch rundach poprawek promptów 157/160 — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md). Pojedynczy przebieg jest zaszumiony: zmiana jednej zasady zmieniła odpowiedź w innym przypadku, więc stan `tested` dopiero po trzech przebiegach bez błędów (`--repeat 3`, [prompts/README.md](../../prompts/README.md), zasada 6).
 
 - Domyślnie umiejętności modelu ciągłego (24 przypadki). Jedna umiejętność: `--skill message-digest` (można powtarzać), jeden przypadek: `--case house_light`. Taki przebieg zastępuje w zapisanych wynikach tylko swoje przypadki.
 - Wynik: `results/skills/<plik modelu>.json` i raport `.md` (po angielsku), zapisywane po każdym przypadku. Raport oznacza jako *stale* przypadki, których zapytanie zmieniło się od przebiegu (zmieniony prompt, metadane umiejętności albo dane testowe); `--report` odświeża raporty bez serwera.
 - Pamięć podręczna promptu jest włączona, jak w działaniu Alfreda, więc czasy zależą od tego, co serwer już miał; przy każdym przypadku są tokeny przetworzone i wzięte z pamięci.
 - `--no-grammar` — JSON tylko z polecenia, wynik osobno (`-no-grammar`); pokazuje, ile daje gramatyka.
+- `--repeat 3` — każdy przypadek trzy razy, z ziarnami 42, 43 i 44; raport pokazuje, ile przebiegów przeszło bez błędów. Z `--resume` powtarza tylko przypadki, które mają mniej zapisanych przebiegów albo zmienione zapytanie. Całość trzy razy to szac. 12–15 min.
 - Kontrole nie są częścią zapytania: po ich zmianie w `skill_tests.json` `--recheck` ocenia zapisane odpowiedzi od nowa, bez serwera (`--resume` robi to samo z przypadkami, które pomija).
 - Zapytanie bez odpowiedzi przez `LLM_TIMEOUT` s (domyślnie 600) przerywa przebieg. Po restarcie serwera `--resume` (z tymi samymi opcjami) powtarza tylko przypadki z błędem albo ze zmienionym zapytaniem.
 - Certyfikat Caddy (własny urząd certyfikacji) skrypt przyjmuje bez sprawdzania, chyba że `LLM_CA` wskazuje jego certyfikat główny. Inny serwer: `LLM_URL`.

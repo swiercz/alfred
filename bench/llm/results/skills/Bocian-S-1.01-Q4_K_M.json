@@ -226,6 +226,10 @@
      "ok": true
     },
     {
+     "desc": "facts: element with \"oper\" has content containing ['Mart']",
+     "ok": false
+    },
+    {
      "desc": "matches schema.json",
      "ok": true
     },
@@ -983,6 +987,14 @@
     {
      "desc": "contains ['[MORE]']",
      "ok": true
+    },
+    {
+     "desc": "contains ['17:30', 'wpół do szóstej', 'siedemnast']",
+     "ok": false
+    },
+    {
+     "desc": "does not contain \"re:\\b(podam|powiem|pomijam|pominę)\\b\"",
+     "ok": false
     },
     {
      "desc": "at most 45 words (got 18)",

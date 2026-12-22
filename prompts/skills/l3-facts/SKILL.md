@@ -10,7 +10,7 @@ metadata:
   max_tokens: 700
   temperature: 0.2
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 10/11 dwa razy: drobiazg (monety w pralce) jako fakt także po pierwszej poprawce; teraz kryterium „przydatne za tydzień albo później”, do ponownego testu
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — trzy przebiegi po 10/11: drobiazg (monety w pralce) jako fakt przy każdej wersji promptu; w trzecim także zakup biletów przypisany Przemkowi zamiast Marcie (znany błąd Bociana z testu 21.12, nowa kontrola) i błąd językowy. Wniosek: drobiazgi odsiewa potwierdzenie na Signalu; do testu z powtórzeniami
   design: DESIGN.md pkt 3.3.A (prywatność), 3.3.B (L3, U16), 4.2 (memory_l3)
 ---
 

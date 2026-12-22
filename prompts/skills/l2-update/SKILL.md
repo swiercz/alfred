@@ -10,7 +10,7 @@ metadata:
   max_tokens: 600
   temperature: 0.2
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — pierwsza wersja 13/14 (pominięte ustalenie godziny wyjazdu); po opisaniu pól po polsku godzina wyjazdu jest, ale z błędem „stolik dla osiemnastu osób” zamiast „na osiemnastą” (nowa kontrola, 15/16)
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — pierwsza wersja 13/14 (pominięte ustalenie godziny wyjazdu); po opisaniu pól po polsku godzina wyjazdu jest, ale z błędem „stolik dla osiemnastu osób” zamiast „na osiemnastą” (nowa kontrola, 15/16); teraz godziny cyframi, do testu z powtórzeniami
   design: DESIGN.md pkt 3.3.B (L2), 4.2 (memory_l2)
 ---
 
@@ -36,7 +36,7 @@ Nowy fragment transkrypcji (może zawierać błędy rozpoznawania mowy):
 
 Zaktualizuj stan rozmowy. Zwróć wyłącznie JSON o polach:
 - zone, participants i topic — z dotychczasowego stanu; nowych uczestników dopisz;
-- decisions — wszystkie ustalenia: co, kiedy i gdzie, także godziny i warunki wynikające z innych planów; dotychczasowe zachowaj;
+- decisions — wszystkie ustalenia: co, kiedy i gdzie, także godziny (cyframi, np. 9:30) i warunki wynikające z innych planów; dotychczasowe zachowaj;
 - tasks — zadania jako obiekty {"who": ..., "what": ..., "when": ...};
 - open_questions — kwestie jeszcze nierozstrzygnięte; usuń te, które zostały rozstrzygnięte;
 - positions — tylko gdy uczestnicy się nie zgadzają: [{"who": ..., "stance": ...}]; w przeciwnym razie pusta lista.

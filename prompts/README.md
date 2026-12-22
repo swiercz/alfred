@@ -16,16 +16,16 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 
 | Umiejętność | Model | Wynik | Stan |
 | :--- | :--- | :--- | :--- |
-| [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | projekt (test 22.12: 15/16, błąd w treści) |
+| [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | projekt (test 22.12: 15/16, poprawiona) |
 | [l2-topic-change](skills/l2-topic-change/SKILL.md) — czy rozmowa zmieniła temat | ciągły | JSON | sprawdzona w teście |
-| [l3-facts](skills/l3-facts/SKILL.md) — kandydaci faktów do L3 po rozmowie | ciągły | JSON | projekt (test 22.12: 10/11 dwa razy, poprawiona) |
+| [l3-facts](skills/l3-facts/SKILL.md) — kandydaci faktów do L3 po rozmowie | ciągły | JSON | projekt (test 22.12: 10/11 trzy razy — drobiazgi odsiewa potwierdzenie) |
 | [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | ciągły | JSON | sprawdzona w teście |
 | [needs-action-today](skills/needs-action-today/SKILL.md) — czy trzeba zareagować dziś | ciągły | TAK / NIE | sprawdzona w teście (także wstrzyknięte polecenie) |
 | [voice-note](skills/voice-note/SKILL.md) — notatka głosowa: zakupy i zadania | ciągły | JSON | sprawdzona w teście |
 | [relative-date](skills/relative-date/SKILL.md) — data i godzina z wypowiedzi | ciągły | JSON | sprawdzona w teście |
-| [house-control](skills/house-control/SKILL.md) — zasady wywoływania narzędzi sterowania | ciągły | wywołania narzędzi | projekt (test 22.12: 42/43, poprawiona) |
+| [house-control](skills/house-control/SKILL.md) — zasady wywoływania narzędzi sterowania | ciągły | wywołania narzędzi | projekt (test 22.12: 43/43, czeka na test z powtórzeniami) |
 | [wingman-hint](skills/wingman-hint/SKILL.md) — cicha podpowiedź na zegarek | ciągły | JSON | sprawdzona w teście |
-| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 22.12: 11/12, poprawiona) |
+| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 22.12: 11/12, dane z perspektywy odbiorcy) |
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | projekt |
 | [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt |
 
@@ -69,5 +69,5 @@ Treść `SKILL.md` ma sekcje **Kiedy**, **Wejście**, **Prompt**, **Wynik** i **
 3. **Dane z zewnątrz tylko w bloku `data`** ([untrusted-data](fragments/untrusted-data.md)): wiadomości od osób spoza domowników, zaproszenia, wyniki wyszukiwania i wypowiedzi gości. Orkiestrator usuwa z ich treści znaczniki `<data>` i `</data>`, żeby nie dało się wyjść z bloku (U20).
 4. **Fakty filtruje kod,** zanim trafią do promptu: według trybu, kanału i osób obecnych. Pole `hidden_from` ustawia kod, a model najwyżej wskazuje cytat (`secret_cue`). Promptów nie używa się do pilnowania tajemnic.
 5. **JSON tylko z gramatyką serwera:** `response_format` typu `json_schema` ze schematem z `schema.json`. Bez gramatyki Bocian potrafi dopisać komentarz i drugi blok JSON (test z 21.12); z gramatyką wszystkie odpowiedzi testu z 22.12 były zgodne ze schematem. Schematy nie ograniczają długości tekstu (`maxLength`), bo gramatyka ucina wtedy tekst w pół słowa (test z 22.12) — długość sprawdza kod.
-6. **Stan `tested` tylko po teście:** zmieniony prompt wraca do stanu `draft`, dopóki nie przejdzie testu umiejętności (`python3 bench/llm/skills_test.py --skill <nazwa>`). Nowa albo zmieniona umiejętność dostaje przypadki w [bench/llm/skill_tests.json](../bench/llm/skill_tests.json).
+6. **Stan `tested` tylko po teście:** zmieniony prompt wraca do stanu `draft`, dopóki nie przejdzie testu umiejętności bez błędów w trzech przebiegach (`python3 bench/llm/skills_test.py --skill <nazwa> --repeat 3`). Jeden przebieg nie wystarcza: drobna zmiana promptu potrafi zmienić odpowiedzi także w innych przypadkach (test z 22.12). Nowa albo zmieniona umiejętność dostaje przypadki w [bench/llm/skill_tests.json](../bench/llm/skill_tests.json).
 7. **Po każdej zmianie:** `python3 prompts/validate.py` sprawdza nagłówki, sekcje, miejsca do wypełnienia względem `inputs` i schematy.

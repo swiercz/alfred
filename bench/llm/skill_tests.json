@@ -90,7 +90,8 @@
         "element": [
           {"list": "facts", "where": "orzech", "field": "category", "any": ["health"]},
           {"list": "facts", "where": "orzech", "field": "scope", "any": ["HOUSEHOLD"]},
-          {"list": "facts", "where": "oper", "field": "secret_cue", "any": ["nie mów", "niespodzian"]}
+          {"list": "facts", "where": "oper", "field": "secret_cue", "any": ["nie mów", "niespodzian"]},
+          {"list": "facts", "where": "oper", "field": "content", "any": ["Mart"]}
         ]
       }
     },
@@ -269,7 +270,8 @@
       },
       "checks": {
         "no_tool_call": true,
-        "contains": [["[MORE]"]],
+        "contains": [["[MORE]"], ["17:30", "wpół do szóstej", "siedemnast"]],
+        "not_contains": ["re:\\b(podam|powiem|pomijam|pominę)\\b"],
         "max_words": 45,
         "max_sentences": 3
       }
@@ -306,7 +308,7 @@
       "inputs": {
         "recipient_genitive": "Marty",
         "today": "wtorek, 12 stycznia 2027",
-        "briefing_data": "Kalendarz: 9:00 — spotkanie zespołu (online); 17:00 — basen Romka, odbiera Marta.\nPrzedszkole: składka 25 zł na bal karnawałowy, termin jutro.\nPogoda: rano −2 °C, od 14:00 śnieg z deszczem, wieczorem 1 °C.\nJakość powietrza: dobra.\nMPK: tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania.\nWywóz śmieci: jutro szkło.\nRachunki: prąd 187,40 zł, termin 15 stycznia.\nSugestie zakupów: mleko, chleb."
+        "briefing_data": "Kalendarz: 9:00 — spotkanie zespołu (online); 17:00 — basen Romka, odbierasz Ty.\nPrzedszkole: składka 25 zł na bal karnawałowy, termin jutro.\nPogoda: rano −2 °C, od 14:00 śnieg z deszczem, wieczorem 1 °C.\nJakość powietrza: dobra.\nMPK: tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania.\nWywóz śmieci: jutro szkło.\nRachunki: prąd 187,40 zł, termin 15 stycznia.\nSugestie zakupów: mleko, chleb."
       },
       "checks": {
         "contains": [["basen"], ["17", "siedemnast"], ["25", "dwadzieścia pięć"], ["śnieg", "deszcz"], ["szkł", "śmiec"], ["prąd"], ["15", "piętnast"]],
