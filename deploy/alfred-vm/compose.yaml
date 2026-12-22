@@ -1,20 +1,20 @@
-# Alfred w VM 107: modele lokalne (llama.cpp) i interfejs czatu.
-# Instrukcja: README.md. Ustawienia: .env (wzór: .env.example).
-# vCPU gościa: 0-9 HPS, 10-23 usługi Alfreda, 24-37 modele, 38-47 zapasowe.
+# Alfred on VM 107: local models (llama.cpp) and the chat interface.
+# Instructions: README.md. Settings: .env (template: .env.example).
+# Guest vCPUs: 0-9 HPS, 10-23 Alfred services, 24-37 models, 38-47 spare.
 
 name: alfred
 
 x-llama: &llama
-  cpuset: "24-37"                     # 14 vCPU modeli = rdzenie fizyczne hosta 26-39 (węzeł 1)
+  cpuset: "24-37"                     # 14 model vCPUs = host physical cores 26-39 (node 1)
   environment:
-    NUMA_NODE: "1"                    # entrypoint.sh: numactl --membind=1, wagi z pamięci węzła 1
+    NUMA_NODE: "1"                    # entrypoint.sh: numactl --membind=1, weights in node 1 memory
   cap_drop: [ALL]
-  cap_add: [SYS_NICE]                 # tylko dla numactl: bez niej seccomp Dockera blokuje set_mempolicy
+  cap_add: [SYS_NICE]                 # for numactl only: without it Docker's seccomp blocks set_mempolicy
   security_opt: ["no-new-privileges:true"]
   read_only: true
   tmpfs: [/tmp]
   ulimits:
-    memlock: { soft: -1, hard: -1 }   # potrzebne tylko przy --load-mode mlock albo mmap+mlock
+    memlock: { soft: -1, hard: -1 }   # needed only with --load-mode mlock or mmap+mlock
   volumes:
     - ${MODELS_DIR:-/srv/models}:/models:ro
   networks: [models]
@@ -24,7 +24,7 @@ x-llama: &llama
     interval: 30s
     timeout: 5s
     retries: 3
-    start_period: 10m                 # wczytanie wag do RAM (z dysku szac. 1-4 min)
+    start_period: 10m                 # loading the weights into RAM (from disk est. 1-4 min)
     start_interval: 10s
 
 services:
@@ -33,7 +33,7 @@ services:
     build:
       context: ./llama
       args:
-        LLAMA_REF: c873d177e151c955207439730fa5b6664d7ad5e0   # jedyna wersja, do której pasuje poprawka autorów
+        LLAMA_REF: c873d177e151c955207439730fa5b6664d7ad5e0   # the only version the authors' patch applies to
         PATCH_SET: bocian
     command: >-
       -m /models/${BOCIAN_MODEL:-bocian/Bocian-S-1.01-Q4_K_M.gguf}
@@ -47,7 +47,7 @@ services:
 
   qwen:
     <<: *llama
-    profiles: [night]                 # nie startuje z samym "docker compose up"; działa zamiast Bociana
+    profiles: [night]                 # not started by plain "docker compose up"; runs instead of Bocian
     build:
       context: ./llama
       args:
@@ -64,25 +64,25 @@ services:
     image: caddy:2
     cpuset: "10-23"
     ports:
-      - "8443:8443"                   # czat z Bocianem
-      - "8444:8444"                   # czat z Qwenem (gdy działa)
+      - "8443:8443"                   # chat with Bocian
+      - "8444:8444"                   # chat with Qwen (when it is running)
     environment:
       UI_HOST: ${UI_HOST:-172.23.0.7}
       UI_USER: ${UI_USER:-przemek}
-      UI_PASSWORD_HASH: ${UI_PASSWORD_HASH:?ustaw UI_PASSWORD_HASH w pliku .env - README.md, krok 3}
+      UI_PASSWORD_HASH: ${UI_PASSWORD_HASH:?set UI_PASSWORD_HASH in .env - see README.md, step 3}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data              # m.in. klucz własnego urzędu certyfikacji
+      - caddy_data:/data              # incl. the key of Caddy's own certificate authority
       - caddy_config:/config
     cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]       # plik caddy ma tę zdolność w atrybutach; bez niej nie wystartuje
+    cap_add: [NET_BIND_SERVICE]       # the caddy binary has this file capability; Caddy will not start without it
     security_opt: ["no-new-privileges:true"]
     networks: [models, front]
     restart: unless-stopped
 
 networks:
   models:
-    internal: true                    # bez wyjścia do internetu i bez portów na zewnątrz
+    internal: true                    # no internet access and no ports exposed outside
   front: {}
 
 volumes:

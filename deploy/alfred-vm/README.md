@@ -60,7 +60,7 @@ nano .env
 
 `hash-password` pyta o hasło dwa razy (nie zostaje w historii powłoki) i wypisuje skrót `$2a$14$…`. Wklej go do `UI_PASSWORD_HASH` **w apostrofach**. Bez skrótu `docker compose` odmówi startu. Ostrzeżenie `The "…" variable is not set` przy `docker compose` oznacza skrót bez apostrofów — Compose rozwija wtedy fragmenty po `$` i psuje skrót. Sprawdzenie: `docker compose config -q` nie wypisuje nic.
 
-Model: domyślnie Bocian w Q4_K_M przepakowanym z IQ3_S (decyzja z 21.12: ok. 30% szybsze generowanie przy tej samej jakości, [bench/llm](../../bench/llm/README.md)). Plik robi się raz z oryginalnego IQ3_S (`sh bench/llm/seria.sh --bocian-q4` albo polecenie z [bench/llm/README.md](../../bench/llm/README.md), „Opcjonalnie”) — to ok. 22 GB zapisu, więc najpierw limit dysku VM 107 z tamtego README. Oryginał: `BOCIAN_MODEL=bocian/Bocian-S-1.01-IQ3_S.gguf` w `.env`.
+Model: domyślnie Bocian w Q4_K_M przepakowanym z IQ3_S (decyzja z 21.12: ok. 30% szybsze generowanie przy tej samej jakości, [bench/llm](../../bench/llm/README.md)). Plik robi się raz z oryginalnego IQ3_S (`sh bench/llm/series.sh --bocian-q4` albo polecenie z [bench/llm/README.md](../../bench/llm/README.md), „Opcjonalnie”) — to ok. 22 GB zapisu, więc najpierw limit dysku VM 107 z tamtego README. Oryginał: `BOCIAN_MODEL=bocian/Bocian-S-1.01-IQ3_S.gguf` w `.env`.
 
 ### 4. Budowa i start
 
@@ -91,7 +91,7 @@ Oczekiwane:
 - `VmRSS`: szac. 32–35 GB (wagi Q4_K_M i osadzenia `ple`), `VmLck`: 0 (bez blokowania — zbyteczne bez swapu);
 - szybkość jak w testach z 21.12 (Q4_K_M): prompt ok. 52 t/s, generowanie ok. 12 t/s (oryginał IQ3_S: 45 i 9–9,5).
 
-Generowanie wyraźnie wolniejsze (szac. 8 t/s i mniej) i dużo pamięci w `Node 0` oznacza wagi na złym węźle — sprawdź w dzienniku (`docker compose logs bocian | head`), czy jest `entrypoint: pamięć na węźle NUMA 1` i nie ma błędu `set_mempolicy`, potem `docker compose restart bocian`.
+Generowanie wyraźnie wolniejsze (szac. 8 t/s i mniej) i dużo pamięci w `Node 0` oznacza wagi na złym węźle — sprawdź w dzienniku (`docker compose logs bocian | head`), czy jest `entrypoint: memory on NUMA node 1` i nie ma błędu `set_mempolicy`, potem `docker compose restart bocian`.
 
 ### 6. Czat w przeglądarce
 
@@ -141,10 +141,10 @@ Oba modele liczą na rdzeniach 24–37, więc nigdy nie działają naraz (pomiar
 
 | Objaw | Przyczyna i rada |
 | :--- | :--- |
-| budowa: „Brak poprawek w patches/bocian/” | krok 2 |
+| budowa: `No patches in patches/bocian/` | krok 2 |
 | budowa: `sha256sum: WARNING: 1 computed checksum did NOT match` | poprawka inna niż przejrzana (np. nowa wersja w repozytorium modelu) — nie budować, najpierw przegląd i nowy `SHA256SUMS` |
 | budowa: `patch does not apply` | poprawka nie pasuje do wersji `llama.cpp` — wersji Bociana w `compose.yaml` nie zmieniać bez nowej poprawki od autorów |
-| `docker compose`: „ustaw UI_PASSWORD_HASH” | krok 3 |
+| `docker compose`: `set UI_PASSWORD_HASH in .env` | krok 3 |
 | dziennik: `set_mempolicy: Operation not permitted` albo `No NUMA available` | brak `cap_add: SYS_NICE` w `compose.yaml` |
 | dziennik: `failed to mlock` | tylko przy `--load-mode mlock` albo `mmap+mlock` (21.12 blokada bufora 15,8 GiB się nie udała, przyczyna niewyjaśniona) — maszyna nie ma swapu, więc bez znaczenia; zostaw `--load-mode none` |
 | dziennik: `error: invalid argument: --mlock` | stary `compose.yaml` — ta wersja `llama.cpp` ma `--load-mode` zamiast `--mlock` (`git pull`) |

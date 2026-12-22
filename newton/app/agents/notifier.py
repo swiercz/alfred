@@ -7,7 +7,7 @@ from app.config import settings
 
 
 class NotificationBroker:
-    """Anti-spam broker: deduplikacja w Valkey, okna ciszy i grupowanie alertów w digest."""
+    """Anti-spam broker: deduplication in Valkey, quiet hours and grouping of alerts into a digest."""
 
     def __init__(self, valkey, send_callback: Callable[[str], Awaitable[None]]):
         self.valkey = valkey

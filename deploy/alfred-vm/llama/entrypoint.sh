@@ -1,25 +1,25 @@
 #!/bin/sh
-# Start llama-server z pamięcią na jednym węźle NUMA (NUMA_NODE; pusty = bez numactl).
-# Tryb wczytywania (--load-mode albo LLAMA_ARG_LOAD_MODE):
-# - mlock, none, dio: wagi trafiają do pamięci samego procesu, przydzielanej przez numactl
-#   na węźle NUMA_NODE, więc pamięć podręczna plików nie ma znaczenia i zostaje (kolejny start
-#   czyta pliki z niej zamiast z dysku);
-# - auto, mmap, mmap+mlock: wagi to strony pamięci podręcznej plików, więc najpierw usuwamy
-#   z niej pliki modelu (-m, --ple, --mmproj), żeby wczytały się na ten węzeł. Strony
-#   zostawione przez inny proces mogłyby leżeć na drugim węźle, a model czytałby wagi przez
-#   łącze między procesorami (docs/cpu-numa.md, rozdz. 3).
+# Starts llama-server with its memory on one NUMA node (NUMA_NODE; empty = no numactl).
+# Load mode (--load-mode or LLAMA_ARG_LOAD_MODE):
+# - mlock, none, dio: the weights go into the process's own memory, which numactl allocates
+#   on node NUMA_NODE, so the page cache does not matter and is kept (the next start
+#   reads the files from it instead of from disk);
+# - auto, mmap, mmap+mlock: the weights are page cache pages, so first we drop the model
+#   files (-m, --ple, --mmproj) from it, so that they get loaded onto this node. Pages
+#   left behind by another process could sit on the other node, and the model would read
+#   its weights over the link between the CPUs (docs/cpu-numa.md, section 3).
 set -eu
 
-tryb="${LLAMA_ARG_LOAD_MODE:-auto}"
+load_mode="${LLAMA_ARG_LOAD_MODE:-auto}"
 prev=""
 for a in "$@"; do
-  case "$prev" in -lm|--load-mode) tryb="$a" ;; esac
+  case "$prev" in -lm|--load-mode) load_mode="$a" ;; esac
   prev="$a"
 done
 
-case "$tryb" in
+case "$load_mode" in
   mlock|none|dio)
-    echo "entrypoint: tryb wczytywania $tryb - wagi w pamięci procesu, pamięć podręczna plików bez zmian" >&2
+    echo "entrypoint: load mode $load_mode - weights in process memory, page cache left unchanged" >&2
     ;;
   *)
     prev=""
@@ -27,9 +27,9 @@ case "$tryb" in
       case "$prev" in
         -m|--model|--ple|-mm|--mmproj)
           if dd if="$a" iflag=nocache count=0 status=none 2>/dev/null; then
-            echo "entrypoint: $a usunięty z pamięci podręcznej" >&2
+            echo "entrypoint: $a dropped from the page cache" >&2
           else
-            echo "entrypoint: nie udało się usunąć $a z pamięci podręcznej" >&2
+            echo "entrypoint: could not drop $a from the page cache" >&2
           fi
           ;;
       esac
@@ -39,7 +39,7 @@ case "$tryb" in
 esac
 
 if [ -n "${NUMA_NODE:-}" ]; then
-  echo "entrypoint: pamięć na węźle NUMA $NUMA_NODE" >&2
+  echo "entrypoint: memory on NUMA node $NUMA_NODE" >&2
   exec numactl --membind="$NUMA_NODE" /opt/llama/llama-server "$@"
 fi
 exec /opt/llama/llama-server "$@"

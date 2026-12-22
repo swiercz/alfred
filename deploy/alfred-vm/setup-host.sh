@@ -1,33 +1,34 @@
 #!/bin/sh
-# Przygotowanie VM 107 (Debian 13) pod Docker Compose. Uruchomić raz:
+# Prepares VM 107 (Debian 13) for Docker Compose. Run once:
 #   sudo sh setup-host.sh
-# 1. mniejszy bufor zapisu — duże zapisy nie zatykają wspólnego dysku NVMe hosta,
-# 2. konfiguracja Dockera — przed instalacją, żeby obowiązywała od pierwszego startu,
-# 3. Docker Engine i Compose z oficjalnego repozytorium (klucz sprawdzany po odcisku),
-# 4. użytkownik w grupie docker (uwaga: to uprawnienia równe rootowi).
+# 1. smaller write buffer — large writes do not clog the host's shared NVMe disk,
+# 2. Docker configuration — before installation, so that it applies from the first start,
+# 3. Docker Engine and Compose from the official repository (key checked by fingerprint),
+# 4. user in the docker group (note: this is equivalent to root privileges).
 set -eu
 
 if [ "$(id -u)" -ne 0 ]; then
-  echo "Uruchom przez sudo: sudo sh $0" >&2
+  echo "Run with sudo: sudo sh $0" >&2
   exit 1
 fi
 
-# Odcisk klucza repozytorium Dockera (https://docs.docker.com/engine/install/debian/)
+# Docker repository key fingerprint (https://docs.docker.com/engine/install/debian/)
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
-echo "== 1. Bufor zapisu"
+echo "== 1. Write buffer"
 cat > /etc/sysctl.d/90-alfred-writeback.conf <<'EOF'
-# Duże zapisy (pobieranie modeli, odtwarzanie kopii) idą na dysk równomiernie,
-# a nie dziesiątkami GB naraz — dysk NVMe hosta jest wspólny dla wszystkich maszyn.
+# Large writes (model downloads, backup restores) go to disk evenly,
+# not tens of GB at once — the host's NVMe disk is shared by all machines.
 vm.dirty_background_bytes = 268435456
 vm.dirty_bytes = 1073741824
 EOF
 sysctl -p /etc/sysctl.d/90-alfred-writeback.conf
 
-echo "== 2. Konfiguracja Dockera"
-# Sieci Dockera w 10.217.0.0/16: domyślne 172.17-31.x mogłyby się pokryć z siecią
-# maszyn (172.23.0.0/16) albo z sieciami mieszkania za VPN. Dzienniki z limitem,
-# live-restore: kontenery działają dalej przy restarcie lub aktualizacji Dockera.
+echo "== 2. Docker configuration"
+# Docker networks in 10.217.0.0/16: the default 172.17-31.x could overlap with the
+# machines' network (172.23.0.0/16) or with the apartment's networks behind the VPN.
+# Logs with a size limit; live-restore: containers keep running while Docker is
+# restarted or upgraded.
 install -d -m 0755 /etc/docker
 if [ -e /etc/docker/daemon.json ]; then
   cp /etc/docker/daemon.json /etc/docker/daemon.json.bak
@@ -42,14 +43,14 @@ cat > /etc/docker/daemon.json <<'EOF'
 }
 EOF
 
-echo "== 3. Docker z oficjalnego repozytorium"
+echo "== 3. Docker from the official repository"
 apt-get update
 apt-get install -y ca-certificates curl gnupg
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
 chmod a+r /etc/apt/keyrings/docker.asc
 if ! gpg --show-keys --with-colons /etc/apt/keyrings/docker.asc | grep -q "^fpr:::::::::${DOCKER_KEY_FPR}:"; then
-  echo "Klucz Dockera ma inny odcisk niż ${DOCKER_KEY_FPR} - przerywam." >&2
+  echo "Docker key fingerprint does not match ${DOCKER_KEY_FPR} - aborting." >&2
   rm -f /etc/apt/keyrings/docker.asc
   exit 1
 fi
@@ -66,15 +67,15 @@ apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin do
 systemctl enable docker
 systemctl restart docker
 
-echo "== 4. Grupa docker"
+echo "== 4. docker group"
 if [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then
   usermod -aG docker "${SUDO_USER}"
-  echo "Dodano ${SUDO_USER} do grupy docker - wyloguj się i zaloguj ponownie."
+  echo "Added ${SUDO_USER} to the docker group - log out and log back in."
 fi
 
-echo "== Gotowe"
+echo "== Done"
 docker --version
 docker compose version
-docker info --format 'dzienniki: {{.LoggingDriver}}, live-restore: {{.LiveRestoreEnabled}}, cgroup v{{.CgroupVersion}}'
+docker info --format 'log driver: {{.LoggingDriver}}, live-restore: {{.LiveRestoreEnabled}}, cgroup v{{.CgroupVersion}}'
 ip -br addr show docker0
 sysctl vm.dirty_background_bytes vm.dirty_bytes

@@ -1,5 +1,5 @@
 .DS_Store
 __pycache__/
-# wdrożenie w VM 107: hasła i poprawki z repozytoriów modeli (kopiowane lokalnie)
+# deployment on VM 107: passwords and patches from the model repositories (copied locally)
 deploy/alfred-vm/.env
 deploy/alfred-vm/llama/patches/*/*.patch

@@ -5,7 +5,7 @@ from app.config import settings
 
 
 class MarketAgent(BaseAgent):
-    """Agent giełdowy / krypto monitorujący zmiany 24h powyżej progu procentowego (bez porad inwestycyjnych)."""
+    """Stock / crypto agent that watches 24h changes above a percentage threshold (no investment advice)."""
 
     name = "MarketAgent"
 

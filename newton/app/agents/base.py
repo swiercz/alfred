@@ -27,7 +27,7 @@ class AgentAlert:
 
 
 class BaseAgent(ABC):
-    """Wspólny kontrakt każdego proaktywnego agenta Alfreda."""
+    """Common contract of every proactive Alfred agent."""
 
     name: str = "base_agent"
     owner: str = "jan"
@@ -38,5 +38,5 @@ class BaseAgent(ABC):
 
     @abstractmethod
     async def run_once(self) -> List[AgentAlert]:
-        """Wykonuje jeden cykl agenta i zwraca listę alertów do NotificationBroker."""
+        """Runs one agent cycle and returns a list of alerts for the NotificationBroker."""
         raise NotImplementedError

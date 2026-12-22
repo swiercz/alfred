@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     valkey_url: str = "redis://127.0.0.1:6379/0"
     embed_model: str = "BAAI/bge-m3"
 
-    # Bramki komunikacyjne
+    # Messaging gateways
     allowed_signal_senders: Dict[str, str] = {}
     allowed_gmail_senders: Dict[str, str] = {}
     allowed_whatsapp_senders: Dict[str, str] = {}
@@ -57,12 +57,12 @@ class Settings(BaseSettings):
     messenger_page_access_token: str = ""
     messenger_api_version: str = "v21.0"
 
-    # --- Proaktywność i NotificationBroker ---
+    # --- Proactivity and NotificationBroker ---
     proactive_owner: str = "jan"
     proactive_channel: str = "signal"  # signal | whatsapp | messenger | gmail
     proactive_recipient: str = ""
-    digest_interval_sec: int = 7200    # co 2h dla alertów niekrytycznych
-    quiet_hour_start: int = 23         # cisza nocna 23:00–07:00
+    digest_interval_sec: int = 7200    # every 2 h for non-critical alerts
+    quiet_hour_start: int = 23         # night quiet hours 23:00–07:00
     quiet_hour_end: int = 7
 
     # --- DealsAgent (Pepper.pl) ---
@@ -75,10 +75,10 @@ class Settings(BaseSettings):
     pepper_min_score: int = 7
     user_interests_fallback: List[str] = ["elektronika", "home lab", "serwery", "narzędzia", "kawa"]
 
-    # --- MarketAgent (giełda / ETF / krypto) ---
+    # --- MarketAgent (stocks / ETF / crypto) ---
     market_agent_enabled: bool = False
     market_interval_sec: int = 900
-    market_symbols: List[str] = ["BTCUSDT", "ETHUSDT"]  # domyślnie publiczne API Binance
+    market_symbols: List[str] = ["BTCUSDT", "ETHUSDT"]  # public Binance API by default
     market_alert_threshold_pct: float = 3.5
 
     class Config:

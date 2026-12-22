@@ -5,7 +5,7 @@ from app.agents.notifier import NotificationBroker
 
 
 class AgentRegistry:
-    """Nadzorca i harmonogram uruchamiający wszystkich zarejestrowanych agentów w tle."""
+    """Supervisor and scheduler that runs all registered agents in the background."""
 
     def __init__(self, broker: NotificationBroker):
         self.broker = broker

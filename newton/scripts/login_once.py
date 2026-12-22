@@ -1,4 +1,4 @@
-"""Jednorazowy skrypt logowania z widocznym oknem przeglądarki (omija CAPTCHA/2FA)."""
+"""One-time login script with a visible browser window (the user solves CAPTCHA/2FA by hand)."""
 import asyncio
 import os
 from playwright.async_api import async_playwright
@@ -14,11 +14,11 @@ async def main():
         context = await browser.new_context()
         page = await context.new_page()
         await page.goto(TARGET_URL)
-        print("Zaloguj się ręcznie w oknie przeglądarki, a następnie naciśnij Enter tutaj...")
+        print("Log in manually in the browser window, then press Enter here...")
         input()
         await context.storage_state(path=STORAGE_PATH)
         await browser.close()
-        print(f"Sesja zapisana w {STORAGE_PATH}")
+        print(f"Session saved to {STORAGE_PATH}")
 
 
 if __name__ == "__main__":

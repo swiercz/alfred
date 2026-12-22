@@ -1,7 +1,7 @@
-# llama-server z llama.cpp w przypiętej wersji (LLAMA_REF), opcjonalnie z poprawkami
-# z katalogu patches/<PATCH_SET>/. Obraz budujemy na VM 107, więc z instrukcjami
-# procesora hosta (GGML_NATIVE: AVX2, FMA, F16C). Bez pobierania modeli z sieci
-# (LLAMA_CURL i LLAMA_OPENSSL wyłączone) — modele są lokalne.
+# llama-server from llama.cpp at a pinned version (LLAMA_REF), optionally with patches
+# from the patches/<PATCH_SET>/ directory. The image is built on VM 107, so it uses the
+# host CPU's instruction set (GGML_NATIVE: AVX2, FMA, F16C). No model downloads from the
+# network (LLAMA_CURL and LLAMA_OPENSSL disabled) — the models are local.
 
 FROM debian:trixie-slim AS build
 ARG LLAMA_REF
@@ -13,12 +13,13 @@ RUN test -n "${LLAMA_REF}" \
  && git clone --filter=blob:none https://github.com/ggml-org/llama.cpp /src \
  && git -C /src checkout --detach "${LLAMA_REF}"
 COPY patches/ /patches/
-# Poprawki: wypisuje ich skróty SHA-256, sprawdza je z SHA256SUMS (jeśli jest w katalogu)
-# i nakłada; budowa przerywa się, gdy poprawki brakuje albo nie pasuje do wersji.
+# Patches: prints their SHA-256 hashes, checks them against SHA256SUMS (if the directory
+# has one) and applies them; the build fails when a patch is missing or does not apply
+# to this version.
 RUN set -e; cd /src; \
     if [ -n "${PATCH_SET}" ]; then \
       d="/patches/${PATCH_SET}"; \
-      ls "$d"/*.patch >/dev/null 2>&1 || { echo "Brak poprawek w patches/${PATCH_SET}/ - patrz README.md"; exit 1; }; \
+      ls "$d"/*.patch >/dev/null 2>&1 || { echo "No patches in patches/${PATCH_SET}/ - see README.md"; exit 1; }; \
       sha256sum "$d"/*.patch; \
       if [ -f "$d/SHA256SUMS" ]; then (cd "$d" && sha256sum -c SHA256SUMS); fi; \
       for p in "$d"/*.patch; do git apply "$p"; done; \

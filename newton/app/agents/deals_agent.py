@@ -9,7 +9,7 @@ from app.memory import AlfredMemory
 
 
 class DealsAgent(BaseAgent):
-    """Agent Playwright monitorujący okazje (np. Pepper.pl) pod zainteresowania z GraphRAG."""
+    """Playwright agent that watches deals (e.g. Pepper.pl) matching the interests from GraphRAG."""
 
     name = "DealsAgent"
 
