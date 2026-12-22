@@ -22,10 +22,13 @@ Usage:
   python3 bench/llm/skills_test.py --resume            skip cases saved without an error for the same request
   python3 bench/llm/skills_test.py --dry-run           print the requests, no server needed
   python3 bench/llm/skills_test.py --report            rebuild the Markdown reports from saved results
+  python3 bench/llm/skills_test.py --recheck           apply the current checks to saved answers, no server needed
 
 Results: bench/llm/results/skills/<model file>[-no-grammar].json and .md, saved after every case.
 A run of selected skills or cases replaces only those cases in the saved results. The report marks
 cases whose request has changed since they ran (prompt, skill metadata or test data edited) as stale.
+Checks are not part of the request: after editing them, --recheck (or --resume for the cases it skips)
+evaluates the saved answers again.
 A request without a response for LLM_TIMEOUT seconds (default 600) stops the run.
 """
 import argparse
@@ -260,6 +263,14 @@ def summary(cases):
     return ok, n
 
 
+def recheck(rec, case, skill):
+    """Saved result with its answer evaluated by the current checks (request errors stay as they are)."""
+    if rec.get("error"):
+        return rec
+    chk = run_checks(case, skill, rec.get("answer") or "", rec.get("tool_calls") or [], rec.get("finish_reason"))
+    return {**rec, "checks": [{"desc": d, "ok": ok} for d, ok in chk]}
+
+
 def write_report(path, result, suite, skills):
     """Markdown report (English) next to the results file."""
     cases = result["cases"]
@@ -331,6 +342,7 @@ def main():
     ap.add_argument("--name", help="name of the results file (default: model file name)")
     ap.add_argument("--dry-run", action="store_true", help="print the requests without sending them")
     ap.add_argument("--report", action="store_true", help="only rebuild the reports from saved results")
+    ap.add_argument("--recheck", action="store_true", help="apply the current checks to saved answers (no server)")
     args = ap.parse_args()
 
     suite, skills, problems = load_suite()
@@ -338,10 +350,17 @@ def main():
     if problems or unknown:
         print("\n".join(problems + [f"unknown skill or case: {u}" for u in unknown]))
         return 2
-    if args.report:
+    if args.report or args.recheck:
+        cases_by_id = {c["id"]: c for c in suite["cases"]}
         for path in sorted(OUT.glob("*.json")):
-            write_report(path, json.loads(path.read_text(encoding="utf-8")), suite, skills)
-            print(f"{path.with_suffix('.md')}")
+            result = json.loads(path.read_text(encoding="utf-8"))
+            if args.recheck:
+                result["cases"] = [recheck(r, cases_by_id[r["id"]], skills[cases_by_id[r["id"]]["skill"]])
+                                   if r["id"] in cases_by_id else r for r in result["cases"]]
+                save(result, str(path))
+            write_report(path, result, suite, skills)
+            ok, n = summary(result["cases"])
+            print(f"{path.with_suffix('.md')}: {ok}/{n} checks")
         return 0
     grammar = not args.no_grammar
     cases = selected_cases(suite, skills, args)
@@ -392,8 +411,10 @@ def main():
         rid = request_id(body)
         old = saved.get(case["id"])
         if args.resume and old and not old.get("error") and old.get("request") == rid:
+            records[case["id"]] = old = recheck(old, case, skill)
             done.append(old)
-            print(f"   {case['id']:<28} saved earlier", flush=True)
+            ok, n = summary([old])
+            print(f"   {case['id']:<28} saved earlier{'':<12} {ok:>2}/{n:<2}", flush=True)
             continue
         t0 = time.time()
         try:

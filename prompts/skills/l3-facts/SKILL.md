@@ -10,7 +10,7 @@ metadata:
   max_tokens: 700
   temperature: 0.2
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 10/11: drobiazg załatwiony od ręki (monety w pralce) jako fakt; prompt poprawiony, do ponownego testu
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 10/11 dwa razy: drobiazg (monety w pralce) jako fakt także po pierwszej poprawce; teraz kryterium „przydatne za tydzień albo później”, do ponownego testu
   design: DESIGN.md pkt 3.3.A (prywatność), 3.3.B (L3, U16), 4.2 (memory_l3)
 ---
 
@@ -28,7 +28,7 @@ Po zakończeniu rozmowy (L2 → L3, U16). Wynik trafia do pytania na Signalu (�
 ## Prompt
 
 ```text
-Wyciągnij z rozmowy fakty warte zapamiętania na dłużej: terminy, zdrowie, preferencje, ustalenia i sprawy domu. Pomiń drobiazgi, sprawy, które ktoś od razu załatwia, i to, co ważne tylko dziś.
+Wyciągnij z rozmowy fakty, które będą przydatne za tydzień albo później: terminy, zdrowie, preferencje, ustalenia i trwałe sprawy domu. Pomiń drobiazgi, sprawy, które ktoś od razu załatwia, i to, co ważne tylko dziś.
 Rozmawiają: {{participants}}.
 
 {{transcript}}

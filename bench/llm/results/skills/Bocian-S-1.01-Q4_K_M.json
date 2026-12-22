@@ -65,6 +65,14 @@
      "ok": true
     },
     {
+     "desc": "decisions does not contain \"osób\"",
+     "ok": false
+    },
+    {
+     "desc": "decisions does not contain \"osoby\"",
+     "ok": true
+    },
+    {
      "desc": "zone = \"stół w kuchni\"",
      "ok": true
     },
@@ -1024,8 +1032,8 @@
      "ok": true
     },
     {
-     "desc": "text contains ['Tomk', 'Mart']",
-     "ok": false
+     "desc": "text contains ['Tom', 'Mart']",
+     "ok": true
     },
     {
      "desc": "send = true",

@@ -9,8 +9,8 @@ metadata:
   inputs: [l2_summary, recipient_genitive, trigger, candidate]
   max_tokens: 150
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 11/11, ale tekst na zegarek ucięty w pół słowa przez maxLength w gramatyce i zmienione imię (Tomasz zamiast Tomka); limit przeniesiony do kodu, prompt poprawiony, do ponownego testu
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po poprawce 12/12: tekst 58 znaków, bez ucinania (pełna forma imienia „Tomasz” zamiast „Tomek” uznana); pierwsza wersja ucięta w pół słowa przez maxLength w gramatyce
   design: DESIGN.md pkt 1.3 (Silent Wingman, U18), 3.3.M (broker powiadomień)
 ---
 

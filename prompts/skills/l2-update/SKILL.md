@@ -10,7 +10,7 @@ metadata:
   max_tokens: 600
   temperature: 0.2
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 13/14: pominięte ustalenie godziny wyjazdu (angielska nazwa decisions węższa niż „ustalenia”); pola opisane po polsku, do ponownego testu
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — pierwsza wersja 13/14 (pominięte ustalenie godziny wyjazdu); po opisaniu pól po polsku godzina wyjazdu jest, ale z błędem „stolik dla osiemnastu osób” zamiast „na osiemnastą” (nowa kontrola, 15/16)
   design: DESIGN.md pkt 3.3.B (L2), 4.2 (memory_l2)
 ---
 
