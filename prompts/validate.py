@@ -10,15 +10,15 @@ Usage: python3 prompts/validate.py
 import json
 import re
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent
+import loader
+
+ROOT = loader.ROOT
 MODELS = {"continuous", "night", "gemini", "any"}
 SKILL_MODELS = MODELS - {"any"}
 STATUSES = {"tested", "draft"}
 OUTPUTS = {"json", "text", "tool_calls"}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
-PLACEHOLDER_RE = re.compile(r"\{\{\s*([a-z_][a-z0-9_]*)\s*\}\}")
 SKILL_SECTIONS = ["## Kiedy", "## Wejście", "## Prompt", "## Wynik"]
 
 errors = []
@@ -28,50 +28,14 @@ def error(path, message):
     errors.append(f"{path.relative_to(ROOT)}: {message}")
 
 
-def parse_value(raw):
-    raw = raw.strip()
-    if raw.startswith("[") and raw.endswith("]"):
-        inner = raw[1:-1].strip()
-        return [item.strip().strip("\"'") for item in inner.split(",")] if inner else []
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in "\"'":
-        return raw[1:-1]
-    return raw
-
-
 def front_matter(path):
-    """Return (fields, body) of a file that starts with a '---' block in a simple YAML subset:
-    'key: value' lines, one nested mapping level ('metadata:' + indented lines), inline lists."""
+    """(fields, body) of a file with a front matter block (format: loader.parse_front_matter)."""
     text = path.read_text(encoding="utf-8")
-    if not text.startswith("---\n"):
-        error(path, "missing front matter")
+    try:
+        return loader.parse_front_matter(text)
+    except ValueError as exc:
+        error(path, str(exc))
         return {}, text
-    end = text.find("\n---\n", 4)
-    if end < 0:
-        error(path, "unterminated front matter")
-        return {}, text
-    fields, current = {}, None
-    for line in text[4:end].splitlines():
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        if line.startswith("  ") and current is not None:
-            key, sep, value = line.strip().partition(":")
-            if not sep:
-                error(path, f"bad metadata line: {line!r}")
-                continue
-            fields[current][key.strip()] = parse_value(value)
-            continue
-        key, sep, value = line.partition(":")
-        if not sep:
-            error(path, f"bad front matter line: {line!r}")
-            continue
-        key = key.strip()
-        if value.strip():
-            fields[key] = parse_value(value)
-            current = None
-        else:
-            fields[key] = {}
-            current = key
-    return fields, text[end + 5:]
 
 
 def check_common(path, fields, id_key, expected_id, models):
@@ -104,22 +68,13 @@ def check_common(path, fields, id_key, expected_id, models):
 
 
 def check_placeholders(path, text, meta):
-    used = set(PLACEHOLDER_RE.findall(text))
+    used = loader.placeholders(text)
     declared = set(meta.get("inputs") or [])
     if used != declared:
         error(path, f"placeholders {sorted(used)} differ from metadata.inputs {sorted(declared)}")
     for candidate in re.findall(r"\{\{.*?\}\}", text):
-        if not PLACEHOLDER_RE.fullmatch(candidate):
+        if not loader.PLACEHOLDER_RE.fullmatch(candidate):
             error(path, f"malformed placeholder {candidate}")
-
-
-def section(body, header):
-    start = body.find(header + "\n")
-    if start < 0:
-        return ""
-    rest = body[start + len(header) + 1:]
-    nxt = re.search(r"^## ", rest, re.M)
-    return rest[:nxt.start()] if nxt else rest
 
 
 def check_schema(path):
@@ -162,7 +117,7 @@ def check_skill(skill_dir):
     for header in SKILL_SECTIONS:
         if header + "\n" not in body:
             error(path, f"missing section '{header}'")
-    blocks = re.findall(r"```text\n(.*?)\n```", section(body, "## Prompt"), re.S)
+    blocks = loader.PROMPT_BLOCK_RE.findall(loader.section(body, "## Prompt"))
     if len(blocks) != 1:
         error(path, "the '## Prompt' section needs exactly one ```text block")
     else:

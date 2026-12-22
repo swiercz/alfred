@@ -9,5 +9,5 @@ Hybrydowy, prywatny asystent domowy. Dokumentacja jest po polsku, kod po angiels
 | [docs/](docs/README.md) | analizy, plany mieszkania i przygotowanie Newtona |
 | [prompts/](prompts/README.md) | prompty systemowe i umiejętności dla modeli |
 | [deploy/alfred-vm/](deploy/alfred-vm/README.md) | wdrożenie modeli i czatu w VM 107 (Docker Compose) |
-| [bench/llm/](bench/llm/README.md) | test modeli lokalnych: szybkość i jakość |
+| [bench/llm/](bench/llm/README.md) | test modeli lokalnych (szybkość i jakość) i test umiejętności z `prompts/` |
 | [newton/](newton/README.md), [wyse/](wyse/) | propozycja v5 innego agenta (kod wzorcowy, [ocena](docs/propozycja-v5.md)) |

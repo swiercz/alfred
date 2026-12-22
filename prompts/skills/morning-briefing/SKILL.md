@@ -21,7 +21,7 @@ Rano, według harmonogramu albo na prośbę („Alfred, co dziś?”). Dane zbie
 ## Wejście
 
 - `recipient_genitive` — odbiorca w dopełniaczu, np. „Marty”.
-- `today` — dzisiejsza data z dniem tygodnia.
+- `today` — dzisiejsza data z dniem tygodnia, np. „wtorek, 12 stycznia 2027” (bez kropki na końcu — prompt ją dodaje).
 - `briefing_data` — dane na dziś, już przefiltrowane dla kanału odbiorcy (sejf tylko na kanale prywatnym właściciela).
 
 ## Prompt

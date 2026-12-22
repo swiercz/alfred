@@ -23,7 +23,7 @@ W trakcie rozmowy w domu, gdy kod znalazł kandydata: informację niedostępną 
 
 - `l2_summary` — streszczenie bieżącej rozmowy z L2.
 - `recipient_genitive` — odbiorca w dopełniaczu, np. „Marty”. Odbiorcę wybiera kod według zakresu danych.
-- `trigger` — powód: `bridge`, `conflict`, `fact_check` albo `urgent_message`.
+- `trigger` — powód po polsku, który kod wstawia zamiast nazwy wyzwalacza: „informacja niedostępna na kanale publicznym” (`bridge`), „konflikt w kalendarzu” (`conflict`), „błędny fakt w sporze” (`fact_check`) albo „pilna wiadomość” (`urgent_message`).
 - `candidate` — informacja do podpowiedzenia, przefiltrowana dla kanału prywatnego odbiorcy.
 
 ## Prompt

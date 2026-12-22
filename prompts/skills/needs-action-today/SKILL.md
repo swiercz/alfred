@@ -22,7 +22,7 @@ Dla każdej nowej wiadomości albo streszczenia, zanim broker powiadomień wybie
 
 ## Wejście
 
-- `today` — dzisiejsza data i dzień tygodnia, np. „środa, 13 stycznia 2027 r.”.
+- `today` — dzisiejsza data i dzień tygodnia, np. „środa, 13 stycznia 2027” (bez kropki na końcu — prompt ją dodaje).
 - `source` — skąd wiadomość, np. „e-mail: spółdzielnia”.
 - `message` — treść wiadomości albo jej streszczenie; kod usuwa z niej znaczniki `<data>` i `</data>`.
 

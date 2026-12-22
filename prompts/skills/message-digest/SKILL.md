@@ -22,7 +22,7 @@ Po nowych wiadomościach w czacie (WhatsApp, Messenger, Signal) albo po e-mailu,
 
 ## Wejście
 
-- `today` — dzisiejsza data, np. „środa, 13 stycznia 2027 r.”, do zamiany „w piątek” na datę.
+- `today` — dzisiejsza data, np. „środa, 13 stycznia 2027” (bez kropki na końcu — prompt ją dodaje), do zamiany „w piątek” na datę.
 - `audience` — dla kogo, np. „rodziców Romka” albo „Przemka”.
 - `source` — skąd, np. „WhatsApp: Przedszkole – Motylki” albo „e-mail: Administracja Osiedla Słonecznego”.
 - `messages` — wiadomości z godziną i nadawcą, jedna na linię. Kod usuwa z nich znaczniki `<data>` i `</data>`.

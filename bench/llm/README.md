@@ -17,6 +17,26 @@ Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec *
 | [speed.py](speed.py) | szybkość na serwerze tym samym promptem co testy Bociana z 20.12, w tokenach/s i słowach/s |
 | [evaluate.py](evaluate.py), [tasks.json](tasks.json) | 16 polskich zadań z 91 kontrolami automatycznymi; wynik w `results/<model>.json` |
 | [report.py](report.py) | podsumowanie i raporty: `results/report.md` oraz `results/report-blind.md` do oceny na ślepo |
+| [skills_test.py](skills_test.py), [skill_tests.json](skill_tests.json) | **test umiejętności** z [prompts/](../../prompts/README.md) z zapytaniami takimi jak w orkiestratorze (25 przypadków); wynik w `results/skills/` (rozdz. „Test umiejętności”) |
+
+## Test umiejętności
+
+Sprawdza prompty z [prompts/](../../prompts/README.md) na modelu w Dockerze, z zapytaniami takimi, jakie wyśle orkiestrator: prompt systemowy z pola `system` umiejętności, prompt umiejętności jako wiadomość użytkownika i gramatyka serwera ze `schema.json` (`response_format` typu `json_schema`) albo z `grammar.gbnf`. Dla `house-control` zasady są dopisane do promptu systemowego `local-voice`, wiadomością użytkownika jest fragment `turn-context`, a zapytanie ma narzędzia testowe (światła, klimatyzacja, tryby domu, lista zakupów); są tam też pytania bez polecenia (odpowiedź głosowa, brak informacji, znacznik `[MORE]`). Przypadki z danymi syntetycznymi są w [skill_tests.json](skill_tests.json). Kontrole: jak w `evaluate.py`, a do tego zgodność odpowiedzi ze schematem, wartości pól, długość pól i liczba zdań, brak wywołania narzędzia i to, czy `max_tokens` nie uciął odpowiedzi.
+
+```bash
+cd ~/git/alfred && git pull
+python3 bench/llm/skills_test.py --dry-run | less   # same zapytania, bez serwera
+python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https://172.23.0.7:8443), szac. 5–10 min
+```
+
+- Domyślnie umiejętności modelu ciągłego (24 przypadki). Jedna umiejętność: `--skill message-digest` (można powtarzać), jeden przypadek: `--case house_light`. Taki przebieg zastępuje w zapisanych wynikach tylko swoje przypadki.
+- Wynik: `results/skills/<plik modelu>.json` i raport `.md` (po angielsku), zapisywane po każdym przypadku. Raport oznacza jako *stale* przypadki, których zapytanie zmieniło się od przebiegu (zmieniony prompt, metadane umiejętności albo dane testowe); `--report` odświeża raporty bez serwera.
+- Pamięć podręczna promptu jest włączona, jak w działaniu Alfreda, więc czasy zależą od tego, co serwer już miał; przy każdym przypadku są tokeny przetworzone i wzięte z pamięci.
+- `--no-grammar` — JSON tylko z polecenia, wynik osobno (`-no-grammar`); pokazuje, ile daje gramatyka.
+- Zapytanie bez odpowiedzi przez `LLM_TIMEOUT` s (domyślnie 600) przerywa przebieg. Po restarcie serwera `--resume` (z tymi samymi opcjami) powtarza tylko przypadki z błędem albo ze zmienionym zapytaniem.
+- Certyfikat Caddy (własny urząd certyfikacji) skrypt przyjmuje bez sprawdzania, chyba że `LLM_CA` wskazuje jego certyfikat główny. Inny serwer: `LLM_URL`.
+- Model nocny (Qwen działa zamiast Bociana): `cd deploy/alfred-vm && docker compose stop bocian && docker compose --profile night up -d qwen`, po starcie `LLM_URL=https://172.23.0.7:8444 LLM_TIMEOUT=1800 python3 ../../bench/llm/skills_test.py --model night`, na koniec `docker compose stop qwen && docker compose start bocian`. Qwen w Dockerze domyślnie myśli przed odpowiedzią, więc jedyny przypadek (`knowledge-consolidation`) trwa szac. kilkanaście minut.
+- `receipt-reading` nie ma przypadków: potrzebne są zdjęcia paragonów i model z `mmproj`.
 
 ## Seria jednym poleceniem (zalecane)
 

@@ -22,7 +22,7 @@ Gdy parser dat w kodzie nie rozpozna określenia czasu albo da kilka możliwośc
 
 ## Wejście
 
-- `today` — dzisiejsza data z dniem tygodnia, np. „środa, 13 stycznia 2027 r.”.
+- `today` — dzisiejsza data z dniem tygodnia, np. „środa, 13 stycznia 2027” (bez kropki na końcu — prompt ją dodaje).
 - `speaker` — kto mówi, np. „Marta”.
 - `utterance` — wypowiedź z określeniem czasu.
 

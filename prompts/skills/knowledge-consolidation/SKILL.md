@@ -21,7 +21,7 @@ Co noc, w ramach zadania `kb_jobs` (`nightly`), partiami wznawianymi od miejsca 
 
 ## Wejście
 
-- `date` — dzień, którego dotyczą rozmowy.
+- `date` — dzień, którego dotyczą rozmowy, np. „12 stycznia 2027 (wtorek)” (bez kropki na końcu — prompt ją dodaje).
 - `l2_summaries` — streszczenia rozmów z dnia, o których fakty model ciągły nie zapytał po rozmowie (U16), z zakresem każdej rozmowy.
 - `existing_facts` — powiązane fakty z L3 (wyszukane po encjach), każdy z `fact_id`.
 

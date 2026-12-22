@@ -10,6 +10,7 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [fragments/](fragments/) | wspólne części promptów: [turn-context](fragments/turn-context.md) (ostatnia wiadomość z faktami do pytania i sytuacją w domu), [untrusted-data](fragments/untrusted-data.md) (blok danych z zewnątrz) |
 | [skills/](skills/) | umiejętności, każda w osobnym katalogu: `SKILL.md`, dla wyniku w JSON także `schema.json`, dla krótkiej odpowiedzi gramatyka `grammar.gbnf` |
 | [validate.py](validate.py) | sprawdza format wszystkich plików: `python3 prompts/validate.py` |
+| [loader.py](loader.py) | wczytuje prompty i umiejętności i wypełnia miejsca `{{nazwa}}`; korzystają z niego `validate.py`, test umiejętności, a później orkiestrator |
 
 ## Umiejętności
 
@@ -28,7 +29,7 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | projekt |
 | [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt |
 
-„Sprawdzona w teście” znaczy: ten sam prompt (czasem z polskimi nazwami pól albo w wariancie tekstowym) przeszedł test modeli lokalnych w [bench/llm](../bench/llm/README.md). Szczegóły są w polu `tested` każdej umiejętności.
+„Sprawdzona w teście” znaczy: ten sam prompt (czasem z polskimi nazwami pól albo w wariancie tekstowym) przeszedł test modeli lokalnych w [bench/llm](../bench/llm/README.md). Szczegóły są w polu `tested` każdej umiejętności. Obecne prompty sprawdza test umiejętności: `python3 bench/llm/skills_test.py` (przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md), rozdz. „Test umiejętności”).
 
 ## Format
 
@@ -59,7 +60,7 @@ Tekst promptu z miejscami do wypełnienia: {{question}}
 | `status`, `tested` | stan i opis testu |
 | `design` | gdzie w DESIGN.md opisano zadanie |
 
-Treść `SKILL.md` ma sekcje **Kiedy**, **Wejście**, **Prompt**, **Wynik** i **Uwagi**. Orkiestrator wysyła prompt systemowy z pola `system`, a jako wiadomość użytkownika jedyny blok ` ```text ` z sekcji **Prompt**, z wypełnionymi miejscami `{{nazwa}}`. Pozostałe sekcje są dla ludzi i agentów.
+Treść `SKILL.md` ma sekcje **Kiedy**, **Wejście**, **Prompt**, **Wynik** i **Uwagi**. Orkiestrator wysyła prompt systemowy z pola `system`, a jako wiadomość użytkownika jedyny blok ` ```text ` z sekcji **Prompt**, z wypełnionymi miejscami `{{nazwa}}`. Wyjątek to umiejętność z wynikiem `tool_calls` (`house-control`): jej blok to zasady dopisywane na końcu promptu systemowego, a wiadomością użytkownika jest [turn-context](fragments/turn-context.md). Pozostałe sekcje są dla ludzi i agentów.
 
 ## Zasady
 
@@ -68,5 +69,5 @@ Treść `SKILL.md` ma sekcje **Kiedy**, **Wejście**, **Prompt**, **Wynik** i **
 3. **Dane z zewnątrz tylko w bloku `data`** ([untrusted-data](fragments/untrusted-data.md)): wiadomości od osób spoza domowników, zaproszenia, wyniki wyszukiwania i wypowiedzi gości. Orkiestrator usuwa z ich treści znaczniki `<data>` i `</data>`, żeby nie dało się wyjść z bloku (U20).
 4. **Fakty filtruje kod,** zanim trafią do promptu: według trybu, kanału i osób obecnych. Pole `hidden_from` ustawia kod, a model najwyżej wskazuje cytat (`secret_cue`). Promptów nie używa się do pilnowania tajemnic.
 5. **JSON tylko z gramatyką serwera:** `response_format` typu `json_schema` ze schematem z `schema.json`. Bez gramatyki Bocian potrafi dopisać komentarz i drugi blok JSON (test z 21.12).
-6. **Stan `tested` tylko po teście:** zmieniony prompt wraca do stanu `draft`, dopóki nie przejdzie testu w [bench/llm](../bench/llm/README.md).
+6. **Stan `tested` tylko po teście:** zmieniony prompt wraca do stanu `draft`, dopóki nie przejdzie testu umiejętności (`python3 bench/llm/skills_test.py --skill <nazwa>`). Nowa albo zmieniona umiejętność dostaje przypadki w [bench/llm/skill_tests.json](../bench/llm/skill_tests.json).
 7. **Po każdej zmianie:** `python3 prompts/validate.py` sprawdza nagłówki, sekcje, miejsca do wypełnienia względem `inputs` i schematy.
