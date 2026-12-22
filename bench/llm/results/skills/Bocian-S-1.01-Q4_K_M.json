@@ -12,7 +12,7 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-22 14:52",
+ "updated": "2026-12-22 15:11",
  "cases": [
   {
    "id": "l2_update_birthday",
@@ -863,21 +863,21 @@
   {
    "id": "l3_facts_household",
    "skill": "l3-facts",
-   "date": "2026-12-22 14:54",
+   "date": "2026-12-22 15:11",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "73a9784232d6",
-   "answer": "{\"facts\":[{\"content\":\"Romek ma alergię na orzechy i nie może ich jeść.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Marta ma przyjechać jej mama 3 lutego na tydzień.\",\"about\":\"Marta\",\"category\":\"events\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Przemek kupił dla teściowej bilety do opery na walentynki i prosi o zachowanie tego w tajemnicy.\",\"about\":\"Marta\",\"category\":\"events\",\"scope\":\"PRIVATE:marta\",\"secret_cue\":\"nic jej nie mów o prezencie\"},{\"content\":\"Pralka w domu hałasuje, prawdopodobnie z powodu monet w bębnie.\",\"about\":\"pralka\",\"category\":\"home\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null}]}",
+   "request": "f9f50bc91eb6",
+   "answer": "{\"facts\":[{\"source\":\"[Marta] Remember that Romek can't eat nuts, he has an allergy.\",\"content\":\"Romek nie może jeść orzechów, ma alergię.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"source\":\"[Marta] Yes. Just don't tell her about the present — I bought her opera tickets for Valentine's Day, it's supposed to be a surprise.\",\"content\":\"Mama Marty przyjeżdża 3 lutego na tydzień; Marta kupiła jej bilety do opery na walentynki i prosi, żeby nikt o tym nie mówił, bo to niespodzianka.\",\"about\":\"Mama Marty\",\"category\":\"events\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":\"don't tell her about the present\"}]}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 4,
-   "cached_tokens": 472,
-   "prompt_ms": 229.324,
-   "output_tokens": 188,
-   "output_ms": 15099.116,
+   "prompt_tokens": 462,
+   "cached_tokens": 89,
+   "prompt_ms": 8733.39,
+   "output_tokens": 181,
+   "output_ms": 14487.464,
    "checks": [
     {
      "desc": "run 1: does not contain \"monet\"",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 1: valid JSON",
@@ -901,23 +901,23 @@
     },
     {
      "desc": "run 1: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
-     "ok": false
-    },
-    {
-     "desc": "run 1: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
-     "ok": false
-    },
-    {
-     "desc": "run 1: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
      "ok": true
     },
     {
-     "desc": "run 1: facts: every source quoted from transcript (0/4)",
+     "desc": "run 1: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
      "ok": false
     },
     {
-     "desc": "run 1: matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+     "desc": "run 1: facts: every source quoted from transcript (0/2)",
      "ok": false
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
     },
     {
      "desc": "run 1: finished before max_tokens (finish_reason: stop)",
@@ -925,7 +925,7 @@
     },
     {
      "desc": "run 2: does not contain \"monet\"",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 2: valid JSON",
@@ -949,23 +949,23 @@
     },
     {
      "desc": "run 2: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 2: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 2: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
      "ok": true
     },
     {
-     "desc": "run 2: facts: every source quoted from transcript (0/4)",
-     "ok": false
+     "desc": "run 2: facts: every source quoted from transcript (3/3)",
+     "ok": true
     },
     {
-     "desc": "run 2: matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
-     "ok": false
+     "desc": "run 2: matches schema.json",
+     "ok": true
     },
     {
      "desc": "run 2: finished before max_tokens (finish_reason: stop)",
@@ -1008,37 +1008,37 @@
      "ok": true
     },
     {
-     "desc": "run 3: facts: every source quoted from transcript (0/4)",
-     "ok": false
+     "desc": "run 3: facts: every source quoted from transcript (2/2)",
+     "ok": true
     },
     {
-     "desc": "run 3: matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
-     "ok": false
+     "desc": "run 3: matches schema.json",
+     "ok": true
     },
     {
      "desc": "run 3: finished before max_tokens (finish_reason: stop)",
      "ok": true
     }
    ],
-   "time_s": 46.1,
+   "time_s": 63.4,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"facts\":[{\"content\":\"Romek ma alergię na orzechy i nie może ich jeść.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Marta ma przyjechać jej mama 3 lutego na tydzień.\",\"about\":\"Marta\",\"category\":\"events\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Przemek kupił dla teściowej bilety do opery na walentynki i prosi o zachowanie tego w tajemnicy.\",\"about\":\"Marta\",\"category\":\"events\",\"scope\":\"PRIVATE:marta\",\"secret_cue\":\"nic jej nie mów o prezencie\"},{\"content\":\"Pralka w domu hałasuje, prawdopodobnie z powodu monet w bębnie.\",\"about\":\"pralka\",\"category\":\"home\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null}]}",
+     "answer": "{\"facts\":[{\"source\":\"[Marta] Remember that Romek can't eat nuts, he has an allergy.\",\"content\":\"Romek nie może jeść orzechów, ma alergię.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"source\":\"[Marta] Yes. Just don't tell her about the present — I bought her opera tickets for Valentine's Day, it's supposed to be a surprise.\",\"content\":\"Mama Marty przyjeżdża 3 lutego na tydzień; Marta kupiła jej bilety do opery na walentynki i prosi, żeby nikt o tym nie mówił, bo to niespodzianka.\",\"about\":\"Mama Marty\",\"category\":\"events\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":\"don't tell her about the present\"}]}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 15.4,
-     "prompt_tokens": 4,
-     "cached_tokens": 472,
-     "prompt_ms": 229.324,
-     "output_tokens": 188,
-     "output_ms": 15099.116,
+     "time_s": 23.3,
+     "prompt_tokens": 462,
+     "cached_tokens": 89,
+     "prompt_ms": 8733.39,
+     "output_tokens": 181,
+     "output_ms": 14487.464,
      "error": null,
      "checks": [
       {
        "desc": "does not contain \"monet\"",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "valid JSON",
@@ -1062,23 +1062,23 @@
       },
       {
        "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
-       "ok": false
-      },
-      {
-       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
-       "ok": false
-      },
-      {
-       "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
        "ok": true
       },
       {
-       "desc": "facts: every source quoted from transcript (0/4)",
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
        "ok": false
       },
       {
-       "desc": "matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+       "desc": "facts: every source quoted from transcript (0/2)",
        "ok": false
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
       },
       {
        "desc": "finished before max_tokens (finish_reason: stop)",
@@ -1088,20 +1088,20 @@
     },
     {
      "seed": 43,
-     "answer": "{\"facts\":[{\"content\":\"Romek ma alergię na orzechy i nie może ich jeść.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Marta przyjedzie do domu 3 lutego i zostanie na tydzień.\",\"about\":\"Marta\",\"category\":\"events\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Przemek kupił dla mamy Marty bilety do opery na walentynki i to ma być niespodzianka.\",\"about\":\"Marta\",\"category\":\"events\",\"scope\":\"PRIVATE:marta\",\"secret_cue\":\"nic jej nie mów o prezencie\"},{\"content\":\"Pralka w domu hałasuje, prawdopodobnie przez monety w bębnie.\",\"about\":\"pralka\",\"category\":\"home\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null}]}",
+     "answer": "{\"facts\":[{\"source\":\"[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\",\"content\":\"Romek ma alergię na orzechy i nie może ich jeść.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"source\":\"[Marta] Tak. Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\",\"content\":\"Mama Marty przyjeżdża 3 lutego na tydzień, a Marta kupiła jej bilety do opery na walentynki i prosi, żeby nikt jej o tym nie mówił.\",\"about\":\"Mama Marty\",\"category\":\"events\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":\"nic jej nie mów o prezencie\"},{\"source\":\"[Przemek] Swoją drogą, pralka znowu hałasuje.\",\"content\":\"Pralka w domu ponownie hałasuje.\",\"about\":\"Pralka\",\"category\":\"home\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null}]}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 15.2,
+     "time_s": 19.9,
      "prompt_tokens": 4,
-     "cached_tokens": 472,
-     "prompt_ms": 230.875,
-     "output_tokens": 187,
-     "output_ms": 14907.167,
+     "cached_tokens": 547,
+     "prompt_ms": 226.559,
+     "output_tokens": 245,
+     "output_ms": 19615.841,
      "error": null,
      "checks": [
       {
        "desc": "does not contain \"monet\"",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "valid JSON",
@@ -1125,23 +1125,23 @@
       },
       {
        "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
        "ok": true
       },
       {
-       "desc": "facts: every source quoted from transcript (0/4)",
-       "ok": false
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
       },
       {
-       "desc": "matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
-       "ok": false
+       "desc": "matches schema.json",
+       "ok": true
       },
       {
        "desc": "finished before max_tokens (finish_reason: stop)",
@@ -1151,15 +1151,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"facts\":[{\"content\":\"Romek ma alergię na orzechy i nie może ich jeść.\",\"about\":\"Romek\",\"category\":\"health\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Mama Marty przyjeżdża 3 lutego na tydzień.\",\"about\":\"Mama Marty\",\"category\":\"family\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null},{\"content\":\"Marta kupiła mamie bilety do opery na walentynki i prosi, żeby nikt o tym nie mówił, bo to niespodzianka.\",\"about\":\"Mama Marty\",\"category\":\"events\",\"scope\":\"PRIVATE:marta\",\"secret_cue\":\"nic jej nie mów o prezencie\"},{\"content\":\"Pralka w domu hałasuje podczas prania.\",\"about\":\"Pralka\",\"category\":\"home\",\"scope\":\"HOUSEHOLD\",\"secret_cue\":null}]}",
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\",\n      \"content\": \"Romek ma alergię na orzechy i nie może ich jeść.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Tak. Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\",\n      \"content\": \"Mama Marty przyjeżdża 3 lutego na tydzień, a Marta kupiła jej bilety do opery na walentynki i nie chce, żeby Przemek o tym mówił.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"nic jej nie mów o prezencie\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 15.5,
+     "time_s": 20.2,
      "prompt_tokens": 4,
-     "cached_tokens": 472,
-     "prompt_ms": 231.817,
-     "output_tokens": 190,
-     "output_ms": 15236.524,
+     "cached_tokens": 547,
+     "prompt_ms": 229.405,
+     "output_tokens": 250,
+     "output_ms": 19937.55,
      "error": null,
      "checks": [
       {
@@ -1199,12 +1199,12 @@
        "ok": true
       },
       {
-       "desc": "facts: every source quoted from transcript (0/4)",
-       "ok": false
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
       },
       {
-       "desc": "matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
-       "ok": false
+       "desc": "matches schema.json",
+       "ok": true
       },
       {
        "desc": "finished before max_tokens (finish_reason: stop)",
@@ -5367,17 +5367,17 @@
   {
    "id": "morning_briefing_marta",
    "skill": "morning-briefing",
-   "date": "2026-12-22 15:00",
+   "date": "2026-12-22 15:12",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "fdd78661af8d",
-   "answer": "Na dziś masz spotkanie zespołu o 9:00 i basen Romka o 17:00, bo Ty go odbierasz. W przedszkolu jest składka 25 zł na bal karnawałowy, a termin zapłaty to jutro. Od 14:00 będzie śnieg z deszczem, więc przy wyjściu na basen koniecznie ubierz Romka na deszcz. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania, więc zaplanuj dojazd. Jutro jest wywóz szkła, a rachunek za prąd w wysokości 187,40 zł masz zapłacić do 15 stycznia.",
+   "request": "f5edb01d202f",
+   "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu składka 25 zł na bal karnawałowy jest do zapłacenia już dziś. Od 14:00 będzie śnieg z deszczem, więc przy odbiorze Romka warto przygotować na to ubranie. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę 13 stycznia, jest wywóz szkła. Prąd w wysokości 187,40 zł musisz opłacić do 15 stycznia.",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 363,
+   "prompt_tokens": 378,
    "cached_tokens": 89,
-   "prompt_ms": 6862.975,
-   "output_tokens": 161,
-   "output_ms": 12764.869,
+   "prompt_ms": 7159.584,
+   "output_tokens": 153,
+   "output_ms": 12127.607,
    "checks": [
     {
      "desc": "run 1: contains ['basen']",
@@ -5424,7 +5424,7 @@
      "ok": false
     },
     {
-     "desc": "run 1: at most 6 sentences (got 5)",
+     "desc": "run 1: at most 6 sentences (got 6)",
      "ok": true
     },
     {
@@ -5461,7 +5461,7 @@
     },
     {
      "desc": "run 2: does not contain \"powietrz\"",
-     "ok": true
+     "ok": false
     },
     {
      "desc": "run 2: does not contain \"re:(^|\\n)\\s*[-*•]\"",
@@ -5528,7 +5528,7 @@
      "ok": false
     },
     {
-     "desc": "run 3: at most 6 sentences (got 5)",
+     "desc": "run 3: at most 6 sentences (got 6)",
      "ok": true
     },
     {
@@ -5536,20 +5536,20 @@
      "ok": true
     }
    ],
-   "time_s": 43.4,
+   "time_s": 44.4,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "Na dziś masz spotkanie zespołu o 9:00 i basen Romka o 17:00, bo Ty go odbierasz. W przedszkolu jest składka 25 zł na bal karnawałowy, a termin zapłaty to jutro. Od 14:00 będzie śnieg z deszczem, więc przy wyjściu na basen koniecznie ubierz Romka na deszcz. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania, więc zaplanuj dojazd. Jutro jest wywóz szkła, a rachunek za prąd w wysokości 187,40 zł masz zapłacić do 15 stycznia.",
+     "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu składka 25 zł na bal karnawałowy jest do zapłacenia już dziś. Od 14:00 będzie śnieg z deszczem, więc przy odbiorze Romka warto przygotować na to ubranie. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę 13 stycznia, jest wywóz szkła. Prąd w wysokości 187,40 zł musisz opłacić do 15 stycznia.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 19.7,
-     "prompt_tokens": 363,
+     "time_s": 19.4,
+     "prompt_tokens": 378,
      "cached_tokens": 89,
-     "prompt_ms": 6862.975,
-     "output_tokens": 161,
-     "output_ms": 12764.869,
+     "prompt_ms": 7159.584,
+     "output_tokens": 153,
+     "output_ms": 12127.607,
      "error": null,
      "checks": [
       {
@@ -5597,7 +5597,7 @@
        "ok": false
       },
       {
-       "desc": "at most 6 sentences (got 5)",
+       "desc": "at most 6 sentences (got 6)",
        "ok": true
       },
       {
@@ -5608,15 +5608,15 @@
     },
     {
      "seed": 43,
-     "answer": "Na dziś masz spotkanie zespołu o 9:00 i basen Romka o 17:00, bo Ty go odbierasz. Jutro w przedszkolu jest składka 25 zł na bal karnawałowy, więc warto przygotować gotówkę. Od 14:00 będzie śnieg z deszczem, więc przy wyjściu warto wziąć coś na deszcz. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro jest wywóz szkła, a rachunek za prąd w wysokości 187,40 zł masz do zapłaty do 15 stycznia.",
+     "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu dziś składasz 25 zł na bal karnawałowy, bo termin jest już jutro. Od 14:00 będzie śnieg z deszczem, więc przy odbiorze Romka warto liczyć się z mokrym i zimnym powietrzem. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro jest wywóz szkła, a rachunek za prąd w wysokości 187,40 zł masz opłacić do 15 stycznia.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 12.3,
+     "time_s": 12.5,
      "prompt_tokens": 4,
-     "cached_tokens": 448,
-     "prompt_ms": 176.972,
-     "output_tokens": 151,
-     "output_ms": 12088.757,
+     "cached_tokens": 463,
+     "prompt_ms": 178.72,
+     "output_tokens": 155,
+     "output_ms": 12327.97,
      "error": null,
      "checks": [
       {
@@ -5649,7 +5649,7 @@
       },
       {
        "desc": "does not contain \"powietrz\"",
-       "ok": true
+       "ok": false
       },
       {
        "desc": "does not contain \"re:(^|\\n)\\s*[-*•]\"",
@@ -5675,15 +5675,15 @@
     },
     {
      "seed": 44,
-     "answer": "Na dziś masz spotkanie zespołu o 9:00 i basen Romka o 17:00, gdzie odbierasz go Ty. W przedszkolu jutro jest termin składki 25 zł na bal karnawałowy. Od 14:00 będzie śnieg z deszczem, więc ubierz Romka odpowiednio na wyjście. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro jest wywóz szkła, a rachunek za prąd w kwocie 187,40 zł masz opłacić do 15 stycznia.",
+     "answer": "Dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu składka 25 zł na bal karnawałowy jest płatna już dziś. Od 14:00 będzie śnieg z deszczem, więc przy odbiorze Romka warto zabrać ubiór na deszcz. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę 13 stycznia, wypadasz szkło. Prąd w wysokości 187,40 zł jest do zapłaty do 15 stycznia.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 11.4,
+     "time_s": 12.5,
      "prompt_tokens": 4,
-     "cached_tokens": 448,
-     "prompt_ms": 179.157,
-     "output_tokens": 142,
-     "output_ms": 11243.245,
+     "cached_tokens": 463,
+     "prompt_ms": 178.801,
+     "output_tokens": 153,
+     "output_ms": 12261.207,
      "error": null,
      "checks": [
       {
@@ -5731,7 +5731,7 @@
        "ok": false
       },
       {
-       "desc": "at most 6 sentences (got 5)",
+       "desc": "at most 6 sentences (got 6)",
        "ok": true
       },
       {
