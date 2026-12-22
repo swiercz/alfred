@@ -78,7 +78,7 @@ Dziś (DESIGN.md pkt 1.9, 3.2 krok 2): L1 to surowa transkrypcja tylko w RAM prz
   - połączyć z listą zakupów i (prywatnie, w sejfie) z pomysłami na prezenty;
   - zamiast przeglądarki z zalogowaną sesją użyć kanałów RSS Pepper (do sprawdzenia) — prościej i stabilniej;
   - zainteresowania z L3 oceniać lokalnie (model ciągły), bez chmury;
-  - `scripts/login_once.py` to ręczne logowanie przez człowieka (CAPTCHA i 2FA rozwiązuje użytkownik), a nie obejście — komentarz w kodzie jest mylący.
+  - `scripts/login_once.py` to ręczne logowanie przez człowieka (CAPTCHA i 2FA rozwiązuje użytkownik), a nie obejście — komentarz w kodzie był mylący (poprawiony 22.12).
 - **Giełda i kryptowaluty (Binance)** — nie było tego w wymaganiach; prosty agent bez danych prywatnych. Jeśli potrzebny — jako zwykły agent przez broker.
 
 ## 7. Ocena kodu

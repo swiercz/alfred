@@ -1,7 +1,7 @@
 # DESIGN DOCUMENT: HPS (Home Positioning System) — śledzenie osób i rozpoznawanie tożsamości (niezależnie od Alfreda)
 
-**Wersja:** 0.8 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne kontenery Docker Compose, rdzenie 2–6, baza i sieć bez internetu, na razie bez szyfrowania; Newton bez karty graficznej)  
-**Data:** 2026-12-21  
+**Wersja:** 0.9 (propozycja; obszary w salonie: wejście, salon, RTV, kuchnia; wariant z Dell Wyse do decyzji; na Newtonie w tej samej maszynie co Alfred — własne kontenery Docker Compose, rdzenie 2–6, baza i sieć bez internetu, na razie bez szyfrowania; Newton bez karty graficznej)  
+**Data:** 2026-12-22  
 **Powiązania:** [DESIGN.md](DESIGN.md) — pkt 1.2 (tryby mieszkania), 1.6 (kategorie osób, śledzenie i identyfikacja), 1.9, 3.2 krok 1, 3.3.A, 3.3.L, 4.1, 4.2, sekcja 5 (etap 1, moduły 4–6); [docs/czujniki-mmwave.md](docs/czujniki-mmwave.md); [docs/modele.md](docs/modele.md); [docs/optymalizacja.md](docs/optymalizacja.md) (rozdz. 5.5)
 
 ---
@@ -71,7 +71,7 @@ Decyzja Przemka (18.12): Home Assistant dostaje pomieszczenie, w którym jest ka
   - Atrybuty: pewność tożsamości i czas wejścia do pomieszczenia.
 - **Tylko przy pewnej tożsamości.** Gdy tożsamość jest niepewna (np. po minięciu się osób), encja pokazuje `nieznane`, zamiast zgadywać.
 - **Bez migotania:** nowe pomieszczenie jest zgłaszane po krótkiej chwili w nim (propozycja 2–5 s), żeby przejście przez przedpokój nie przełączało automatyzacji.
-- **Obszary w salonie** (decyzja z 18.12; granice na planie interaktywnym, widok „Obszary HPS”, dane w `docs/plan/warstwy.json`):
+- **Obszary w salonie** (decyzja z 18.12; granice na planie interaktywnym, widok „Obszary HPS”, dane w `docs/plan/layers.json`):
 
   | Obszar | Co obejmuje |
   | :--- | :--- |

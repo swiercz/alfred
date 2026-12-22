@@ -26,13 +26,13 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 
 ### Interaktywny plan z warstwami
 
-[plan/interaktywny/index.html](plan/interaktywny/index.html) — otwórz w przeglądarce (działa z pliku, bez serwera i bez internetu).
+[plan/interactive/index.html](plan/interactive/index.html) — otwórz w przeglądarce (działa z pliku, bez serwera i bez internetu).
 
 * **Warstwy:** meble, opisy, wymiary (wszystkie wymiary z planu PDF), kamery i alarm, czujniki (temperatura, zalanie, dym), ekrany i głośniki, kino domowe, oświetlenie (oczka, lampy wiszące, kinkiety), ogrzewanie i klimatyzacja (pętle podłogówki, grzejnik, klimatyzator), instalacje i sieć, czujniki mmWave (propozycja), węzły audio (propozycja), prywatność i strefy, obszary HPS w salonie (wejście, salon, RTV, kuchnia). Gotowe widoki: stan obecny, umeblowanie, wymiary, oświetlenie, ogrzewanie, mmWave, audio, prywatność, obszary HPS, wszystko.
 * **Filtry:** status urządzeń (istniejące, planowane, propozycje), zasięgi i pola widzenia, etykiety, krycie mebli.
 * **Szczegóły:** kliknięcie urządzenia pokazuje opis, status, pomieszczenie, położenie w metrach i odnośniki do dokumentów; kliknięcie pomieszczenia — listę urządzeń, grup oświetlenia i pętli podłogówki; najechanie na wymiar — jego wartość i rodzaj.
 * **Narzędzia:** wyszukiwarka (<kbd>/</kbd>), zoom i przesuwanie (kółko, przeciąganie, szczypanie), linijka do mierzenia odległości (<kbd>R</kbd>), eksport do SVG i PNG z legendą, druk. Adres strony zapamiętuje widok i wybrane urządzenie, np. `index.html#widok=audio&u=A2`.
-* **Dane:** [plan/interaktywny/dane.js](plan/interaktywny/dane.js) — geometria, warstwy i urządzenia, w tych samych współrzędnych co skrypt obrazów PNG. Przy zmianie położenia urządzeń popraw oba pliki. Wymiary, punkty świetlne, pętle podłogówki i rozkład łazienki mają jedno źródło: [plan/warstwy.json](plan/warstwy.json) — skrypt PNG czyta je bezpośrednio i zapisuje kopię dla planu interaktywnego (`interaktywny/warstwy.js`, nie edytuj ręcznie).
+* **Dane:** [plan/interactive/data.js](plan/interactive/data.js) — geometria, warstwy i urządzenia, w tych samych współrzędnych co skrypt obrazów PNG. Przy zmianie położenia urządzeń popraw oba pliki. Wymiary, punkty świetlne, pętle podłogówki i rozkład łazienki mają jedno źródło: [plan/layers.json](plan/layers.json) — skrypt PNG czyta je bezpośrednio i zapisuje kopię dla planu interaktywnego (`interactive/layers.js`, nie edytuj ręcznie).
 
 > **Uwaga:** plan pokazuje kamery, czujki i ich martwe pola — otwieraj go lokalnie, nie publikuj (np. przez GitHub Pages).
 
@@ -48,10 +48,10 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 | [img/schemat_mmwave.png](img/schemat_mmwave.png) | propozycja czujników mmWave |
 | [img/schemat_audio.png](img/schemat_audio.png) | propozycja węzłów audio (mikrofony i głośniki Alfreda) |
 
-Plany są przerysowane z planu w PDF (ok. 1,7 cm/px; wymiary w cm — na planie wymiarów). Generuje je skrypt [plan/generuj_plany.py](plan/generuj_plany.py) — uruchom go też po każdej zmianie [plan/warstwy.json](plan/warstwy.json):
+Plany są przerysowane z planu w PDF (ok. 1,7 cm/px; wymiary w cm — na planie wymiarów). Generuje je skrypt [plan/generate_plans.py](plan/generate_plans.py) — uruchom go też po każdej zmianie [plan/layers.json](plan/layers.json):
 
 ```
-python docs/plan/generuj_plany.py
+python docs/plan/generate_plans.py
 ```
 
 ### Plany źródłowe

@@ -358,7 +358,7 @@ Te poprawki nie wymagają decyzji, chyba że zaznaczono inaczej.
 | S1 | 1.2 pkt 6 (l. 100–102), tabela trybów (l. 87), 4.3 (l. 801) | Jedna reguła pierwszeństwa. `hidden_from` obowiązuje na każdym kanale, także na zegarku i Signalu. Fakt z sejfu z listą `known_to` można powiedzieć publicznie tylko wtedy, gdy wszyscy obecni są na liście; dziś przykład z U13 przeczy zasadzie „sejfy zablokowane w `GUESTS`”. |
 | S2 | 1.2 pkt 7 (l. 104) i sekcja 5 | Minimum z U17 (ikona, E1001, tryb prywatny) jako warunek włączenia nasłuchu w module 6, a nie w etapach 3 i 5 (W3). |
 | S3 | 1.2 pkt 3 (l. 74), słownik (l. 941), 4.3 | Tablet jest kanałem prywatnym z ograniczeniem z U15 (przy gościach tylko `HOUSEHOLD`). W 4.3 rozdzielić „zegarek i Signal” od „tabletu”. |
-| S4 | F1 (l. 277), 3.3.C, dane.js | „Komunikat we wszystkich pomieszczeniach” jest niemożliwy: w łazience i pokoju Romka nie ma głośników Alfreda. Dopisać, czym alarm tam dociera (syrena czujnika, lampy). |
+| S4 | F1 (l. 277), 3.3.C, data.js | „Komunikat we wszystkich pomieszczeniach” jest niemożliwy: w łazience i pokoju Romka nie ma głośników Alfreda. Dopisać, czym alarm tam dociera (syrena czujnika, lampy). |
 | S5 | 1.10 (l. 245, 254) | W czasie wideorozmowy Wyse nie wysyła dźwięku, więc Newton nie wykryje jej końca. Wyse wysyła tylko flagi wykrywania mowy, a po „Alfred” sam fragment polecenia. Koniec rozmowy także po wyjściu osoby z biura. |
 | S6 | sekcja 5 (l. 909 i 889) | Konektory kalendarza wcześniej niż w etapie 4 (W3). |
 | S7 | 3.1 (l. 426–427), 3.3.E, 4.2 (l. 776) | Schemat 3.1 pomija konektory Lidl Plus i poczty. Źródła briefingu (pogoda, MPK, śmieci) nie są na liście dozwolonych adresów. `egress_log.destination` nie ma Google Calendar. |
