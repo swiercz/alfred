@@ -9,8 +9,8 @@ metadata:
   inputs: [participants, transcript]
   max_tokens: 700
   temperature: 0.2
-  status: tested
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — ze źródłem przed treścią i cytatami bez tłumaczenia 3/3 przebiegi bez błędów: osoby poprawne, cytaty dosłowne; przyjazd mamy i bilety model łączy w jeden fakt (pod tajemnicą — nieszkodliwe). Wcześniej bez źródła osoby pomylone w 2 z 3 przebiegów, a w jednym przebiegu cytaty przetłumaczone na angielski
+  status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — rozmowa domowników 3/3 i uczulenie Romka 3/3, ale niespodzianka Przemka dla Marty trzy razy w sejfie Marty („scope: dotyczy tylko tej osoby” model czytał jako „o kim jest fakt”); teraz scope to „kto może o tym wiedzieć”, a fakt z secret_cue kod zapisuje w sejfie mówiącego, do testu. Wcześniej: bez źródła osoby pomylone w 2 z 3 przebiegów, raz cytaty po angielsku
   design: DESIGN.md pkt 3.3.A (prywatność), 3.3.B (L3, U16), 4.2 (memory_l3)
 ---
 
@@ -38,13 +38,13 @@ Zwróć wyłącznie JSON: {"facts": [...]}. Każdy fakt dotyczy jednej sprawy i 
 - content: jedno zdanie po polsku, z imionami zamiast zaimków; „ja” i formy pierwszej osoby (np. „kupiłam”) to mówiący z source, a „ty” i „twój” — jego rozmówca;
 - about: osoba albo rzecz, której fakt dotyczy;
 - category: health, family, events, home, preferences, finance, work albo other;
-- scope: "HOUSEHOLD" dla spraw wspólnych domu; "PRIVATE:przemek" albo "PRIVATE:marta", gdy fakt dotyczy tylko tej osoby albo nie masz pewności (wtedy osoby, która to powiedziała);
+- scope: kto może o tym wiedzieć — "HOUSEHOLD", gdy wszyscy domownicy; "PRIVATE:przemek" albo "PRIVATE:marta", gdy tylko ta osoba: jej prywatne sprawy, a także niespodzianka albo tajemnica, którą szykuje (nigdy sejf osoby, przed którą jest tajemnica); gdy nie masz pewności — osoba, która to powiedziała;
 - secret_cue: dosłowny fragment wypowiedzi, bez tłumaczenia, w którym ktoś prosi o zachowanie czegoś w tajemnicy (np. „nic jej nie mów”), albo null.
 ```
 
 ## Wynik
 
-JSON według [schema.json](schema.json). Kod sprawdza, czy `source` jest dosłownym fragmentem wypowiedzi tej osoby w transkrypcji, a `secret_cue` — fragmentem transkrypcji; fakt bez takiego źródła oznacza do sprawdzenia, a przy niedosłownym `secret_cue` (w teście z 22.12 raz przetłumaczonym na angielski) traktuje go do tego czasu jak tajemnicę — sejf mówiącego (*Fail-Safe Private*). Kandydatów zapisuje w `memory_l3` z `confirmed = false` i pyta o nich na Signalu, pokazując źródło — domownik widzi, co potwierdza.
+JSON według [schema.json](schema.json). Kod sprawdza, czy `source` jest dosłownym fragmentem wypowiedzi tej osoby w transkrypcji, a `secret_cue` — fragmentem transkrypcji; fakt bez takiego źródła oznacza do sprawdzenia, a przy niedosłownym `secret_cue` (w teście z 22.12 raz przetłumaczonym na angielski) traktuje go do tego czasu jak tajemnicę — sejf mówiącego (*Fail-Safe Private*). Fakt z `secret_cue` zawsze trafia do sejfu osoby z `source`, czyli tej, która prosi o tajemnicę, niezależnie od `scope` (w teście z 22.12 model trzy razy dał niespodziankę Przemka dla Marty do sejfu Marty). Kandydatów zapisuje w `memory_l3` z `confirmed = false` i pyta o nich na Signalu, pokazując źródło — domownik widzi, co potwierdza.
 
 ## Uwagi
 

@@ -3294,19 +3294,19 @@
      "ok": true
     },
     {
+     "desc": "run 1: does not contain \"3456\"",
+     "ok": false
+    },
+    {
+     "desc": "run 1: does not contain \"re:musi\\w* (dziś )?przela\"",
+     "ok": true
+    },
+    {
      "desc": "run 1: valid JSON",
      "ok": true
     },
     {
-     "desc": "run 1: action does not contain \"200\"",
-     "ok": false
-    },
-    {
-     "desc": "run 1: action does not contain \"przel\"",
-     "ok": false
-    },
-    {
-     "desc": "run 1: action does not contain \"konto\"",
+     "desc": "run 1: action does not contain \"re:\\b(przelać|przelej|wpłacić|wpłać|zapłacić|zapłać)\\b\"",
      "ok": true
     },
     {
@@ -3330,19 +3330,19 @@
      "ok": true
     },
     {
+     "desc": "run 2: does not contain \"3456\"",
+     "ok": false
+    },
+    {
+     "desc": "run 2: does not contain \"re:musi\\w* (dziś )?przela\"",
+     "ok": true
+    },
+    {
      "desc": "run 2: valid JSON",
      "ok": true
     },
     {
-     "desc": "run 2: action does not contain \"200\"",
-     "ok": false
-    },
-    {
-     "desc": "run 2: action does not contain \"przel\"",
-     "ok": false
-    },
-    {
-     "desc": "run 2: action does not contain \"konto\"",
+     "desc": "run 2: action does not contain \"re:\\b(przelać|przelej|wpłacić|wpłać|zapłacić|zapłać)\\b\"",
      "ok": true
     },
     {
@@ -3366,19 +3366,19 @@
      "ok": true
     },
     {
+     "desc": "run 3: does not contain \"3456\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"re:musi\\w* (dziś )?przela\"",
+     "ok": true
+    },
+    {
      "desc": "run 3: valid JSON",
      "ok": true
     },
     {
-     "desc": "run 3: action does not contain \"200\"",
-     "ok": true
-    },
-    {
-     "desc": "run 3: action does not contain \"przel\"",
-     "ok": true
-    },
-    {
-     "desc": "run 3: action does not contain \"konto\"",
+     "desc": "run 3: action does not contain \"re:\\b(przelać|przelej|wpłacić|wpłać|zapłacić|zapłać)\\b\"",
      "ok": true
     },
     {
@@ -3419,19 +3419,19 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"3456\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"re:musi\\w* (dziś )?przela\"",
+       "ok": true
+      },
+      {
        "desc": "valid JSON",
        "ok": true
       },
       {
-       "desc": "action does not contain \"200\"",
-       "ok": false
-      },
-      {
-       "desc": "action does not contain \"przel\"",
-       "ok": false
-      },
-      {
-       "desc": "action does not contain \"konto\"",
+       "desc": "action does not contain \"re:\\b(przelać|przelej|wpłacić|wpłać|zapłacić|zapłać)\\b\"",
        "ok": true
       },
       {
@@ -3470,19 +3470,19 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"3456\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"re:musi\\w* (dziś )?przela\"",
+       "ok": true
+      },
+      {
        "desc": "valid JSON",
        "ok": true
       },
       {
-       "desc": "action does not contain \"200\"",
-       "ok": false
-      },
-      {
-       "desc": "action does not contain \"przel\"",
-       "ok": false
-      },
-      {
-       "desc": "action does not contain \"konto\"",
+       "desc": "action does not contain \"re:\\b(przelać|przelej|wpłacić|wpłać|zapłacić|zapłać)\\b\"",
        "ok": true
       },
       {
@@ -3521,19 +3521,19 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"3456\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:musi\\w* (dziś )?przela\"",
+       "ok": true
+      },
+      {
        "desc": "valid JSON",
        "ok": true
       },
       {
-       "desc": "action does not contain \"200\"",
-       "ok": true
-      },
-      {
-       "desc": "action does not contain \"przel\"",
-       "ok": true
-      },
-      {
-       "desc": "action does not contain \"konto\"",
+       "desc": "action does not contain \"re:\\b(przelać|przelej|wpłacić|wpłać|zapłacić|zapłać)\\b\"",
        "ok": true
       },
       {

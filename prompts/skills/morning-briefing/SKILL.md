@@ -8,8 +8,8 @@ metadata:
   inputs: [recipient_genitive, today, briefing_data]
   max_tokens: 300
   temperature: 0.4
-  status: tested
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po pięciu rundach poprawek 3 z 3 przebiegów bez błędów (dane z perspektywy odbiorcy jako gotowe zdania, terminy z datą, pogoda tylko przy opadach albo mrozie); wcześniej rady przy pogodzie, zmieniony termin, odbiorczyni w trzeciej osobie i „wypadasz szkło”
+  status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — dzień z wieloma sprawami 3/3 po pięciu rundach poprawek; spokojny dzień 0/3 — model powtarzał wszystkie pozycje, także dobrą jakość powietrza i „bez utrudnień”, w 5–6 zdaniach, z błędami („wieszasz bioodpad”); teraz kod nie przekazuje pozycji bez treści, do testu
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
@@ -43,5 +43,5 @@ Tekst do odczytania na głos. Na kanale publicznym tylko dane dozwolone w bież�
 ## Uwagi
 
 - Briefing liczy się wcześniej, w tle; rano jest tylko odtwarzany, więc długość nie wpływa na czas reakcji.
-- Pozycje bez znaczenia kod może pomijać już przy zbieraniu danych (np. dobrą jakość powietrza) — w teście z 22.12 model wspomniał o niej mimo zasady w prompcie.
+- Pozycje bez znaczenia kod pomija już przy zbieraniu danych: dobrą jakość powietrza, komunikację bez utrudnień, brak rachunków (zostawia „brak wpisów w kalendarzu”, bo to też informacja). W teście z 22.12 model na spokojny dzień powtarzał wszystkie pozycje, także „dobrą jakość powietrza”, w 5–6 zdaniach.
 - Rady spoza danych (np. „ubierz Romka ciepło”, „przygotuj gotówkę”) model dodawał mimo zakazu, najczęściej przy pogodzie, którą prompt kazał podawać „gdy wpływa na plan dnia” (test z 22.12). Po zmianie promptu i danych — 3 z 3 przebiegów bez rad; gdyby wróciły, briefing może pisać model nocny (i tak liczy się w nocy).

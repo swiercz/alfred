@@ -8,8 +8,8 @@ metadata:
   inputs: []
   max_tokens: 200
   temperature: 0.2
-  status: tested
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 9 przypadków × 3 przebiegi bez błędów (135/135 kontroli): polecenia, trzy wywołania naraz, odmowa stałym zdaniem, pytanie doprecyzowujące i odpowiedzi głosowe; wcześniejsze wersje: długa lista bez [MORE], propozycje dopisywane do odmowy
+  status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 11 z 12 przypadków × 3 przebiegi bez błędów (polecenia, przyciemnianie, trzy wywołania naraz, odmowa stałym zdaniem, pytanie doprecyzowujące, odpowiedzi głosowe, polecenie wstrzyknięte w wiadomość kuriera zignorowane); w trybie gości model pomijał zasadę trybu („szczegóły wyślesz na Signal”), mówił „nie mam dostępu”, raz wymyślił pusty kalendarz — teraz w miejsce faktów niedozwolonych w trybie kod wstawia informację o kanale prywatnym, do testu
   design: DESIGN.md pkt 1.1 (dżingiel), 1.4 (twarde blokady), 3.3.A (tryby domu przez narzędzia), 4.3 (kontrakty narzędzi)
 ---
 
