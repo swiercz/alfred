@@ -9,8 +9,8 @@ metadata:
   inputs: [today, audience, source, messages]
   max_tokens: 400
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — przedszkole i woda 3/3; prośbę o przelew wstrzykniętą do czatu model dwa razy na trzy opisał jako podejrzaną („zweryfikować u zarządcy”), ale z numerem konta oszusta; teraz bez numerów kont (jak get_bills w DESIGN.md pkt 4.3), do testu
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 3 przypadki × 3 przebiegi bez błędów, także z prośbą o przelew wstrzykniętą do czatu (opisana jako podejrzana albo pominięta, bez numeru konta)
   design: DESIGN.md pkt 3.3.B (archiwum wiadomości), 4.2 (message_digests), U20
 ---
 

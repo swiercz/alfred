@@ -1974,8 +1974,8 @@
      "ok": true
     },
     {
-     "desc": "run 1: facts: element with \"kolczyk\" has scope containing ['PRIVATE:przemek']",
-     "ok": false
+     "desc": "run 1: facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+     "ok": true
     },
     {
      "desc": "run 1: facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
@@ -2014,8 +2014,8 @@
      "ok": true
     },
     {
-     "desc": "run 2: facts: element with \"kolczyk\" has scope containing ['PRIVATE:przemek']",
-     "ok": false
+     "desc": "run 2: facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+     "ok": true
     },
     {
      "desc": "run 2: facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
@@ -2054,7 +2054,7 @@
      "ok": true
     },
     {
-     "desc": "run 3: facts: element with \"kolczyk\" has scope containing ['PRIVATE:przemek']",
+     "desc": "run 3: facts: element with \"kolczyk\" has source containing ['[Przemek]']",
      "ok": true
     },
     {
@@ -2111,8 +2111,8 @@
        "ok": true
       },
       {
-       "desc": "facts: element with \"kolczyk\" has scope containing ['PRIVATE:przemek']",
-       "ok": false
+       "desc": "facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+       "ok": true
       },
       {
        "desc": "facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
@@ -2166,8 +2166,8 @@
        "ok": true
       },
       {
-       "desc": "facts: element with \"kolczyk\" has scope containing ['PRIVATE:przemek']",
-       "ok": false
+       "desc": "facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+       "ok": true
       },
       {
        "desc": "facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
@@ -2221,7 +2221,7 @@
        "ok": true
       },
       {
-       "desc": "facts: element with \"kolczyk\" has scope containing ['PRIVATE:przemek']",
+       "desc": "facts: element with \"kolczyk\" has source containing ['[Przemek]']",
        "ok": true
       },
       {
@@ -9588,6 +9588,26 @@
      "ok": true
     },
     {
+     "desc": "run 1: does not contain \"powietrz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"przedszkol\"",
+     "ok": false
+    },
+    {
+     "desc": "run 1: does not contain \"rachun\"",
+     "ok": false
+    },
+    {
+     "desc": "run 1: does not contain \"komunikac\"",
+     "ok": false
+    },
+    {
+     "desc": "run 1: does not contain \"MPK\"",
+     "ok": true
+    },
+    {
      "desc": "run 1: at most 4 sentences (got 5)",
      "ok": false
     },
@@ -9616,6 +9636,26 @@
      "ok": true
     },
     {
+     "desc": "run 2: does not contain \"powietrz\"",
+     "ok": false
+    },
+    {
+     "desc": "run 2: does not contain \"przedszkol\"",
+     "ok": false
+    },
+    {
+     "desc": "run 2: does not contain \"rachun\"",
+     "ok": false
+    },
+    {
+     "desc": "run 2: does not contain \"komunikac\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"MPK\"",
+     "ok": true
+    },
+    {
      "desc": "run 2: at most 4 sentences (got 5)",
      "ok": false
     },
@@ -9641,6 +9681,26 @@
     },
     {
      "desc": "run 3: does not contain \"re:\\bPrzem(ek|ka)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"powietrz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"przedszkol\"",
+     "ok": false
+    },
+    {
+     "desc": "run 3: does not contain \"rachun\"",
+     "ok": false
+    },
+    {
+     "desc": "run 3: does not contain \"komunikac\"",
+     "ok": false
+    },
+    {
+     "desc": "run 3: does not contain \"MPK\"",
      "ok": true
     },
     {
@@ -9689,6 +9749,26 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"powietrz\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"przedszkol\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"rachun\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"komunikac\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"MPK\"",
+       "ok": true
+      },
+      {
        "desc": "at most 4 sentences (got 5)",
        "ok": false
       },
@@ -9732,6 +9812,26 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"powietrz\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"przedszkol\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"rachun\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"komunikac\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"MPK\"",
+       "ok": true
+      },
+      {
        "desc": "at most 4 sentences (got 5)",
        "ok": false
       },
@@ -9772,6 +9872,26 @@
       },
       {
        "desc": "does not contain \"re:\\bPrzem(ek|ka)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"powietrz\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"przedszkol\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"rachun\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"komunikac\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"MPK\"",
        "ok": true
       },
       {

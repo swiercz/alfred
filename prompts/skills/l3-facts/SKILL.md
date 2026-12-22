@@ -9,8 +9,8 @@ metadata:
   inputs: [participants, transcript]
   max_tokens: 700
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — rozmowa domowników 3/3 i uczulenie Romka 3/3, ale niespodzianka Przemka dla Marty trzy razy w sejfie Marty („scope: dotyczy tylko tej osoby” model czytał jako „o kim jest fakt”); teraz scope to „kto może o tym wiedzieć”, a fakt z secret_cue kod zapisuje w sejfie mówiącego, do testu. Wcześniej: bez źródła osoby pomylone w 2 z 3 przebiegów, raz cytaty po angielsku
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 3 przypadki × 3 przebiegi: osoby, dosłowne cytaty i sygnały tajemnicy poprawne we wszystkich; zakres niespodzianki model podaje źle (sejf osoby, przed którą jest tajemnica, w 5 z 6 przebiegów, także po doprecyzowaniu zakresu), więc o sejfie faktu z tajemnicą decyduje kod według source, a test sprawdza source. Wcześniej: bez źródła osoby pomylone w 2 z 3 przebiegów, raz cytaty po angielsku
   design: DESIGN.md pkt 3.3.A (prywatność), 3.3.B (L3, U16), 4.2 (memory_l3)
 ---
 
@@ -44,7 +44,7 @@ Zwróć wyłącznie JSON: {"facts": [...]}. Każdy fakt dotyczy jednej sprawy i 
 
 ## Wynik
 
-JSON według [schema.json](schema.json). Kod sprawdza, czy `source` jest dosłownym fragmentem wypowiedzi tej osoby w transkrypcji, a `secret_cue` — fragmentem transkrypcji; fakt bez takiego źródła oznacza do sprawdzenia, a przy niedosłownym `secret_cue` (w teście z 22.12 raz przetłumaczonym na angielski) traktuje go do tego czasu jak tajemnicę — sejf mówiącego (*Fail-Safe Private*). Fakt z `secret_cue` zawsze trafia do sejfu osoby z `source`, czyli tej, która prosi o tajemnicę, niezależnie od `scope` (w teście z 22.12 model trzy razy dał niespodziankę Przemka dla Marty do sejfu Marty). Kandydatów zapisuje w `memory_l3` z `confirmed = false` i pyta o nich na Signalu, pokazując źródło — domownik widzi, co potwierdza.
+JSON według [schema.json](schema.json). Kod sprawdza, czy `source` jest dosłownym fragmentem wypowiedzi tej osoby w transkrypcji, a `secret_cue` — fragmentem transkrypcji; fakt bez takiego źródła oznacza do sprawdzenia, a przy niedosłownym `secret_cue` (w teście z 22.12 raz przetłumaczonym na angielski) traktuje go do tego czasu jak tajemnicę — sejf mówiącego (*Fail-Safe Private*). Fakt z `secret_cue` zawsze trafia do sejfu osoby z `source`, czyli tej, która prosi o tajemnicę, niezależnie od `scope` (w teście z 22.12 model dał niespodziankę Przemka dla Marty do sejfu Marty w 5 z 6 przebiegów, także po doprecyzowaniu zakresu w prompcie). Kandydatów zapisuje w `memory_l3` z `confirmed = false` i pyta o nich na Signalu, pokazując źródło — domownik widzi, co potwierdza.
 
 ## Uwagi
 
