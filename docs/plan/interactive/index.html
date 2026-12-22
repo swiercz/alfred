@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Plan mieszkania — Alfred (interaktywny)</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <button type="button" id="toggle-panel" class="btn icon" aria-label="Pokaż lub ukryj panel" title="Panel">☰</button>
+    <h1>Plan mieszkania <span>Alfred</span></h1>
+    <div class="tools" role="toolbar" aria-label="Narzędzia planu">
+      <button type="button" id="zoom-plus" class="btn icon" title="Przybliż (+)" aria-label="Przybliż">+</button>
+      <button type="button" id="zoom-minus" class="btn icon" title="Oddal (−)" aria-label="Oddal">−</button>
+      <button type="button" id="zoom-fit" class="btn" title="Dopasuj do okna (F)">Dopasuj</button>
+      <button type="button" id="ruler-toggle" class="btn" title="Zmierz odległość (R); Shift — poziomo lub pionowo">Linijka</button>
+      <span class="separator" aria-hidden="true"></span>
+      <button type="button" id="export-svg" class="btn" title="Pobierz plan z widocznymi warstwami (SVG)">SVG</button>
+      <button type="button" id="export-png" class="btn" title="Pobierz plan z widocznymi warstwami (PNG)">PNG</button>
+      <button type="button" id="print-plan" class="btn" title="Drukuj plan z legendą">Drukuj</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside id="panel" aria-label="Warstwy i legenda">
+      <section>
+        <h2>Widoki</h2>
+        <div id="views" class="views"></div>
+      </section>
+
+      <section>
+        <h2>Warstwy
+          <span class="actions">
+            <button type="button" id="layers-all" class="link">wszystkie</button> ·
+            <button type="button" id="layers-none" class="link">tylko podkład</button>
+          </span>
+        </h2>
+        <div id="layer-list" class="layer-list"></div>
+      </section>
+
+      <section>
+        <h2>Status urządzeń</h2>
+        <div class="statuses">
+          <label><input type="checkbox" data-status="existing" checked> istniejące</label>
+          <label><input type="checkbox" data-status="planned" checked> planowane</label>
+          <label><input type="checkbox" data-status="proposed" checked> propozycje</label>
+        </div>
+      </section>
+
+      <section>
+        <h2>Wyświetlanie</h2>
+        <label class="toggle"><input type="checkbox" id="show-ranges" checked> zasięgi i pola widzenia</label>
+        <label class="toggle"><input type="checkbox" id="show-labels" checked> etykiety urządzeń</label>
+        <label class="slider">krycie mebli
+          <input type="range" id="furniture-opacity" min="0" max="100" step="5" value="55">
+          <output id="furniture-opacity-value">55%</output>
+        </label>
+      </section>
+
+      <section>
+        <h2>Szukaj</h2>
+        <input type="search" id="search" placeholder="np. PIR, Jabra, zalanie…" autocomplete="off" aria-describedby="search-help">
+        <div id="search-help" class="help">Skrót: / · kliknij wynik, żeby go pokazać</div>
+        <div id="results" class="results" role="listbox" aria-label="Wyniki wyszukiwania"></div>
+      </section>
+
+      <section class="legend-section">
+        <h2>Legenda</h2>
+        <div id="legend" class="legend"></div>
+      </section>
+
+      <footer id="footer" class="footer"></footer>
+    </aside>
+
+    <main id="plan-area">
+      <svg id="plan" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Plan mieszkania z warstwami"></svg>
+      <div id="tooltip" class="tooltip" hidden></div>
+      <div id="measurement" class="measurement" hidden></div>
+      <article id="details" class="card" hidden aria-live="polite"></article>
+      <div class="hint" id="hint">kółko lub szczypanie: zoom · przeciągnij: przesuń · kliknij pomieszczenie albo urządzenie: szczegóły</div>
+    </main>
+  </div>
+
+  <script src="layers.js"></script>
+  <script src="data.js"></script>
+  <script src="plan.js"></script>
+</body>
+</html>
