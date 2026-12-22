@@ -6,13 +6,14 @@
       "items": {
         "type": "object",
         "properties": {
+          "source": {"type": "string"},
           "content": {"type": "string"},
           "about": {"type": "string"},
           "category": {"type": "string", "enum": ["health", "family", "events", "home", "preferences", "finance", "work", "other"]},
           "scope": {"type": "string", "enum": ["HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"]},
           "secret_cue": {"type": ["string", "null"]}
         },
-        "required": ["content", "about", "category", "scope", "secret_cue"],
+        "required": ["source", "content", "about", "category", "scope", "secret_cue"],
         "additionalProperties": false
       }
     }

@@ -10,7 +10,7 @@ metadata:
   max_tokens: 600
   temperature: 0.2
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — pierwsza wersja 13/14 (pominięte ustalenie godziny wyjazdu); po opisaniu pól po polsku godzina wyjazdu jest, ale z błędem „stolik dla osiemnastu osób” zamiast „na osiemnastą” (nowa kontrola, 15/16); teraz godziny cyframi, do testu z powtórzeniami
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — pierwsza wersja 13/14 (pominięte ustalenie godziny wyjazdu); po opisaniu pól po polsku i z godzinami cyframi 2 z 3 przebiegów bez błędów — w jednym „stolik dla 18 osób” (błędnie przeczytane „na osiemnastą”)
   design: DESIGN.md pkt 3.3.B (L2), 4.2 (memory_l2)
 ---
 

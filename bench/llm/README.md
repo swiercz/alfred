@@ -29,7 +29,7 @@ python3 bench/llm/skills_test.py --dry-run | less   # same zapytania, bez serwer
 python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https://172.23.0.7:8443), szac. 5–10 min
 ```
 
-**Wynik (22.12, Bocian Q4_K_M w Dockerze):** pierwszy przebieg 149/154 kontroli (24 przypadki, 4,4 min), po dwóch rundach poprawek promptów 157/160 — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md). Pojedynczy przebieg jest zaszumiony: zmiana jednej zasady zmieniła odpowiedź w innym przypadku, więc stan `tested` dopiero po trzech przebiegach bez błędów (`--repeat 3`, [prompts/README.md](../../prompts/README.md), zasada 6).
+**Wynik (22.12, Bocian Q4_K_M w Dockerze):** pierwszy przebieg 149/154 kontroli (24 przypadki, 4,4 min); po trzech rundach poprawek promptów, z trzema przebiegami każdego przypadku: 485/489 kontroli, 70 z 72 przebiegów bez błędów (ok. 13 min) — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md). Pojedynczy przebieg jest zaszumiony: zmiana jednej zasady zmieniła odpowiedź w innym przypadku, więc stan `tested` dopiero po trzech przebiegach bez błędów (`--repeat 3`, [prompts/README.md](../../prompts/README.md), zasada 6).
 
 - Domyślnie umiejętności modelu ciągłego (24 przypadki). Jedna umiejętność: `--skill message-digest` (można powtarzać), jeden przypadek: `--case house_light`. Taki przebieg zastępuje w zapisanych wynikach tylko swoje przypadki.
 - Wynik: `results/skills/<plik modelu>.json` i raport `.md` (po angielsku), zapisywane po każdym przypadku. Raport oznacza jako *stale* przypadki, których zapytanie zmieniło się od przebiegu (zmieniony prompt, metadane umiejętności albo dane testowe); `--report` odświeża raporty bez serwera.

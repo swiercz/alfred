@@ -10,7 +10,7 @@ metadata:
   max_tokens: 400
   temperature: 0.2
   status: tested
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 2/2 przypadki, 24/24 kontroli; wcześniej bench/llm w wariantach z odpowiedzią tekstem (21.12)
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 2 przypadki × 3 przebiegi bez błędów (72/72 kontroli); wcześniej bench/llm w wariantach z odpowiedzią tekstem (21.12)
   design: DESIGN.md pkt 3.3.B (archiwum wiadomości), 4.2 (message_digests), U20
 ---
 

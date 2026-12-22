@@ -58,7 +58,7 @@ OUT = HERE / "results" / "skills"
 BASE_CHECKS = {"exactly", "contains", "not_contains", "max_words", "json", "fields", "field_contains",
                "field_not_contains", "element", "tool_call"}
 EXTRA_CHECKS = {"field_equals", "field_in", "field_max_chars", "field_max_words", "no_tool_call",
-                "tool_calls_contain", "max_sentences"}
+                "tool_calls_contain", "max_sentences", "quotes_from_input"}
 FIELD_CHECKS = ["fields", "field_contains", "field_not_contains", "field_equals", "field_in",
                 "field_max_chars", "field_max_words"]
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
@@ -136,6 +136,7 @@ def load_suite():
         if skill.schema:
             names = [n for key in FIELD_CHECKS for n in (spec.get(key) or [])]
             names += [e.get("list") for e in spec.get("element", [])]
+            names += [q.get("list") for q in spec.get("quotes_from_input", [])]
             bad = sorted(set(names) - set(skill.schema.get("properties", {})))
             if bad:
                 problems.append(f"{cid}: fields not in {skill.name}/schema.json: {bad}")
@@ -196,6 +197,21 @@ def call_arguments(call):
         return str(raw)
 
 
+def _normalized(text):
+    text = re.sub(r"[„”\"']", "", text).replace("—", "-").replace("–", "-")
+    return re.sub(r"\s+", " ", text).strip().rstrip(".…!?,;: ").lower()
+
+
+def quoted(source, text):
+    """Is source ('[Name] fragment') a verbatim fragment of a line '[Name] ...' of text?
+    The orchestrator checks the sources of fact candidates the same way."""
+    m = re.match(r"\s*\[([^\]]+)\]\s*(.*)", source or "", re.S)
+    if not m or not _normalized(m.group(2)):
+        return False
+    name, fragment = m.group(1).strip(), _normalized(m.group(2))
+    return any(line.startswith(f"[{name}]") and fragment in _normalized(line) for line in text.splitlines())
+
+
 def run_checks(case, skill, answer, calls, finish):
     """(description, ok) pairs: the checks of evaluate.py, the checks below and the format of the answer."""
     spec = dict(case.get("checks") or {})
@@ -228,6 +244,13 @@ def run_checks(case, skill, answer, calls, finish):
     if "max_sentences" in spec:
         n = len(sentences(answer))
         res.append((f"at most {spec['max_sentences']} sentences (got {n})", 0 < n <= spec["max_sentences"]))
+    for q in spec.get("quotes_from_input", []):
+        items = field(obj, q["list"])
+        sources = [field(el, q["field"]) for el in items] if isinstance(items, list) else []
+        text = case.get("inputs", {}).get(q["input"], "")
+        good = sum(quoted(s, text) for s in sources)
+        res.append((f"{q['list']}: every {q['field']} quoted from {q['input']} ({good}/{len(sources)})",
+                    bool(sources) and good == len(sources)))
     if output == "json" and skill.schema:
         try:
             problems = schema_problems(json.loads(answer), skill.schema)

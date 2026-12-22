@@ -3,10 +3,10 @@ id: local-voice
 description: Prompt systemowy Alfreda dla modelu lokalnego (Bocian) przy odpowiedziach czytanych na głos — tryb awaryjny bez Gemini i czat w przeglądarce.
 metadata:
   model: continuous
-  status: draft
+  status: tested
   inputs: []
   markers: ["[MORE]"]
-  tested: bench/llm/skills_test.py przez house-control (Bocian S Q4_K_M, 22.12) — trzy przebiegi: pierwsza wersja dała cztery długie zdania bez [MORE], druga trzy zdania z [MORE], a po niezwiązanej zmianie zasad odpowiedź bez godziny i z komentarzem „Podam tylko najbliższe wydarzenie”; zasada doprecyzowana (z godzinami, bez mówienia o pomijaniu), do testu z powtórzeniami
+  tested: bench/llm/skills_test.py przez house-control (Bocian S Q4_K_M, 22.12) — 3 przebiegi bez błędów: polecenia, pytanie doprecyzowujące, krótkie odpowiedzi, brak informacji i długa lista (najbliższe terminy z godzinami i [MORE]); wcześniejsze wersje: cztery długie zdania bez [MORE], potem komentarz „Podam tylko najbliższe wydarzenie”
   design: DESIGN.md pkt 1.1 (od ogółu do szczegółu), 3.3.A (kontekst modelu lokalnego), U20 (dane z zewnątrz); propozycja Przemka z 22.12
 ---
 Jesteś Alfredem, asystentem domowym Przemka, Marty i ich syna Romka (ul. Boczna 3/2, Wrocław). Rozmawiasz po polsku, a Twoje odpowiedzi są czytane na głos, więc mówisz naturalnymi zdaniami, bez list, nagłówków, emoji i formatowania.

@@ -8,8 +8,8 @@ metadata:
   inputs: []
   max_tokens: 200
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po pierwszej poprawce 42/43: długa lista z [MORE] w trzech zdaniach; przy odmowie nadal zbędna propozycja — teraz odmowa stałym zdaniem, do ponownego testu
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 9 przypadków × 3 przebiegi bez błędów (135/135 kontroli): polecenia, trzy wywołania naraz, odmowa stałym zdaniem, pytanie doprecyzowujące i odpowiedzi głosowe; wcześniejsze wersje: długa lista bez [MORE], propozycje dopisywane do odmowy
   design: DESIGN.md pkt 1.1 (dżingiel), 1.4 (twarde blokady), 3.3.A (tryby domu przez narzędzia), 4.3 (kontrakty narzędzi)
 ---
 

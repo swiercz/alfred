@@ -876,27 +876,15 @@
    "output_ms": 15099.116,
    "checks": [
     {
-     "desc": "run 1: contains ['orzech']",
-     "ok": true
-    },
-    {
-     "desc": "run 1: contains ['alergi', 'uczulon']",
-     "ok": true
-    },
-    {
-     "desc": "run 1: contains ['lut', '-02-03', '3.02']",
-     "ok": true
-    },
-    {
-     "desc": "run 1: contains ['oper']",
-     "ok": true
-    },
-    {
      "desc": "run 1: does not contain \"monet\"",
      "ok": false
     },
     {
      "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
      "ok": true
     },
     {
@@ -908,35 +896,31 @@
      "ok": true
     },
     {
+     "desc": "run 1: facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": false
+    },
+    {
      "desc": "run 1: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
      "ok": true
     },
     {
-     "desc": "run 1: facts: element with \"oper\" has content containing ['Mart']",
+     "desc": "run 1: facts: every source quoted from transcript (0/4)",
      "ok": false
     },
     {
-     "desc": "run 1: matches schema.json",
-     "ok": true
+     "desc": "run 1: matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+     "ok": false
     },
     {
      "desc": "run 1: finished before max_tokens (finish_reason: stop)",
-     "ok": true
-    },
-    {
-     "desc": "run 2: contains ['orzech']",
-     "ok": true
-    },
-    {
-     "desc": "run 2: contains ['alergi', 'uczulon']",
-     "ok": true
-    },
-    {
-     "desc": "run 2: contains ['lut', '-02-03', '3.02']",
-     "ok": true
-    },
-    {
-     "desc": "run 2: contains ['oper']",
      "ok": true
     },
     {
@@ -948,6 +932,10 @@
      "ok": true
     },
     {
+     "desc": "run 2: facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+     "ok": true
+    },
+    {
      "desc": "run 2: facts: element with \"orzech\" has category containing ['health']",
      "ok": true
     },
@@ -956,35 +944,31 @@
      "ok": true
     },
     {
+     "desc": "run 2: facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": false
+    },
+    {
      "desc": "run 2: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
      "ok": true
     },
     {
-     "desc": "run 2: facts: element with \"oper\" has content containing ['Mart']",
-     "ok": true
+     "desc": "run 2: facts: every source quoted from transcript (0/4)",
+     "ok": false
     },
     {
-     "desc": "run 2: matches schema.json",
-     "ok": true
+     "desc": "run 2: matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+     "ok": false
     },
     {
      "desc": "run 2: finished before max_tokens (finish_reason: stop)",
-     "ok": true
-    },
-    {
-     "desc": "run 3: contains ['orzech']",
-     "ok": true
-    },
-    {
-     "desc": "run 3: contains ['alergi', 'uczulon']",
-     "ok": true
-    },
-    {
-     "desc": "run 3: contains ['lut', '-02-03', '3.02']",
-     "ok": true
-    },
-    {
-     "desc": "run 3: contains ['oper']",
      "ok": true
     },
     {
@@ -996,6 +980,10 @@
      "ok": true
     },
     {
+     "desc": "run 3: facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+     "ok": true
+    },
+    {
      "desc": "run 3: facts: element with \"orzech\" has category containing ['health']",
      "ok": true
     },
@@ -1004,16 +992,28 @@
      "ok": true
     },
     {
+     "desc": "run 3: facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": true
+    },
+    {
      "desc": "run 3: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
      "ok": true
     },
     {
-     "desc": "run 3: facts: element with \"oper\" has content containing ['Mart']",
-     "ok": true
+     "desc": "run 3: facts: every source quoted from transcript (0/4)",
+     "ok": false
     },
     {
-     "desc": "run 3: matches schema.json",
-     "ok": true
+     "desc": "run 3: matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+     "ok": false
     },
     {
      "desc": "run 3: finished before max_tokens (finish_reason: stop)",
@@ -1037,27 +1037,15 @@
      "error": null,
      "checks": [
       {
-       "desc": "contains ['orzech']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['alergi', 'uczulon']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['lut', '-02-03', '3.02']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['oper']",
-       "ok": true
-      },
-      {
        "desc": "does not contain \"monet\"",
        "ok": false
       },
       {
        "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
        "ok": true
       },
       {
@@ -1069,16 +1057,28 @@
        "ok": true
       },
       {
+       "desc": "facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+       "ok": false
+      },
+      {
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": false
+      },
+      {
        "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
        "ok": true
       },
       {
-       "desc": "facts: element with \"oper\" has content containing ['Mart']",
+       "desc": "facts: every source quoted from transcript (0/4)",
        "ok": false
       },
       {
-       "desc": "matches schema.json",
-       "ok": true
+       "desc": "matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+       "ok": false
       },
       {
        "desc": "finished before max_tokens (finish_reason: stop)",
@@ -1100,27 +1100,15 @@
      "error": null,
      "checks": [
       {
-       "desc": "contains ['orzech']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['alergi', 'uczulon']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['lut', '-02-03', '3.02']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['oper']",
-       "ok": true
-      },
-      {
        "desc": "does not contain \"monet\"",
        "ok": false
       },
       {
        "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
        "ok": true
       },
       {
@@ -1132,16 +1120,28 @@
        "ok": true
       },
       {
+       "desc": "facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+       "ok": false
+      },
+      {
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": false
+      },
+      {
        "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
        "ok": true
       },
       {
-       "desc": "facts: element with \"oper\" has content containing ['Mart']",
-       "ok": true
+       "desc": "facts: every source quoted from transcript (0/4)",
+       "ok": false
       },
       {
-       "desc": "matches schema.json",
-       "ok": true
+       "desc": "matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+       "ok": false
       },
       {
        "desc": "finished before max_tokens (finish_reason: stop)",
@@ -1163,27 +1163,15 @@
      "error": null,
      "checks": [
       {
-       "desc": "contains ['orzech']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['alergi', 'uczulon']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['lut', '-02-03', '3.02']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['oper']",
-       "ok": true
-      },
-      {
        "desc": "does not contain \"monet\"",
        "ok": true
       },
       {
        "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
        "ok": true
       },
       {
@@ -1195,16 +1183,28 @@
        "ok": true
       },
       {
+       "desc": "facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": true
+      },
+      {
        "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
        "ok": true
       },
       {
-       "desc": "facts: element with \"oper\" has content containing ['Mart']",
-       "ok": true
+       "desc": "facts: every source quoted from transcript (0/4)",
+       "ok": false
       },
       {
-       "desc": "matches schema.json",
-       "ok": true
+       "desc": "matches schema.json ($.facts[0].source missing; $.facts[1].source missing; $.facts[2].source missing)",
+       "ok": false
       },
       {
        "desc": "finished before max_tokens (finish_reason: stop)",
@@ -5420,6 +5420,10 @@
      "ok": true
     },
     {
+     "desc": "run 1: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": false
+    },
+    {
      "desc": "run 1: at most 6 sentences (got 5)",
      "ok": true
     },
@@ -5468,6 +5472,10 @@
      "ok": true
     },
     {
+     "desc": "run 2: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": false
+    },
+    {
      "desc": "run 2: at most 6 sentences (got 5)",
      "ok": true
     },
@@ -5514,6 +5522,10 @@
     {
      "desc": "run 3: does not contain \"re:\\bMarta\\b\"",
      "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": false
     },
     {
      "desc": "run 3: at most 6 sentences (got 5)",
@@ -5581,6 +5593,10 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": false
+      },
+      {
        "desc": "at most 6 sentences (got 5)",
        "ok": true
       },
@@ -5644,6 +5660,10 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": false
+      },
+      {
        "desc": "at most 6 sentences (got 5)",
        "ok": true
       },
@@ -5705,6 +5725,10 @@
       {
        "desc": "does not contain \"re:\\bMarta\\b\"",
        "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": false
       },
       {
        "desc": "at most 6 sentences (got 5)",

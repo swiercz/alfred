@@ -10,7 +10,7 @@ metadata:
   max_tokens: 150
   temperature: 0.2
   status: tested
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po poprawce 12/12: tekst 58 znaków, bez ucinania (pełna forma imienia „Tomasz” zamiast „Tomek” uznana); pierwsza wersja ucięta w pół słowa przez maxLength w gramatyce
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 2 przypadki × 3 przebiegi bez błędów (36/36 kontroli), tekst do ok. 80 znaków, bez ucinania (pełna forma imienia „Tomasz” zamiast „Tomek” uznana); pierwsza wersja ucięta w pół słowa przez maxLength w gramatyce
   design: DESIGN.md pkt 1.3 (Silent Wingman, U18), 3.3.M (broker powiadomień)
 ---
 

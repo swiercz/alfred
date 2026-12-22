@@ -9,7 +9,7 @@ metadata:
   max_tokens: 300
   temperature: 0.4
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — trzy przebiegi: jakość powietrza pominięta od drugiego, ale odbiorczyni stale w trzeciej osobie („odbiera go Marta”, przepisane z danych) mimo dwóch zmian promptu; teraz dane z perspektywy odbiorcy, do testu z powtórzeniami
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — z danymi z perspektywy odbiorcy 3/3 przebiegi bez błędów w kontrolach, ale w każdym rady spoza danych („ubierz Romka na deszcz”, „zaplanuj dojazd”, raz wymyślone „przygotować gotówkę”) i niezgrabne „bo Ty go odbierasz”; teraz w danych gotowe zdanie („odbierasz Romka z basenu”), zdania tylko z faktów i nowa kontrola rad, do testu
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
@@ -23,13 +23,13 @@ Rano, według harmonogramu albo na prośbę („Alfred, co dziś?”). Dane zbie
 
 - `recipient_genitive` — odbiorca w dopełniaczu, np. „Marty”.
 - `today` — dzisiejsza data z dniem tygodnia, np. „wtorek, 12 stycznia 2027” (bez kropki na końcu — prompt ją dodaje).
-- `briefing_data` — dane na dziś, już przefiltrowane dla kanału odbiorcy (sejf tylko na kanale prywatnym właściciela) i zapisane z jego perspektywy: jego własne sprawy w drugiej osobie (np. „odbierasz Ty” zamiast „odbiera Marta”). Model nie wiąże sam imienia z odbiorcą — w teście z 22.12 trzy razy powtórzył „odbiera Marta” w briefingu dla Marty.
+- `briefing_data` — dane na dziś, już przefiltrowane dla kanału odbiorcy (sejf tylko na kanale prywatnym właściciela) i zapisane z jego perspektywy: jego własne sprawy jako zdania w drugiej osobie (np. „odbierasz Romka z basenu” zamiast „basen Romka, odbiera Marta”). Model nie wiąże sam imienia z odbiorcą — w teście z 22.12 trzy razy powtórzył „odbiera Marta” w briefingu dla Marty, a z danymi „odbierasz Ty” pisał niezgrabne „bo Ty go odbierasz”.
 
 ## Prompt
 
 ```text
 Przygotuj poranny briefing dla {{recipient_genitive}} na {{today}}. Będzie czytany na głos odbiorcy, więc mówisz do niego na „ty”. Najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania.
-Uwzględnij tylko to, co ma znaczenie dziś: terminy, sprawy przedszkola, komunikację, wywóz śmieci i rachunki z terminem. Pogodę podaj tylko wtedy, gdy wpływa na plan dnia (np. opady), a jakość powietrza tylko wtedy, gdy jest zła. Pomiń pozycje bez znaczenia na dziś. Nie dodawaj rad ani niczego spoza danych.
+Uwzględnij tylko to, co ma znaczenie dziś: terminy, sprawy przedszkola, komunikację, wywóz śmieci i rachunki z terminem. Pogodę podaj tylko wtedy, gdy wpływa na plan dnia (np. opady), a jakość powietrza tylko wtedy, gdy jest zła. Pomiń pozycje bez znaczenia na dziś. Każde zdanie podaje tylko fakty z danych (co, o której, ile, do kiedy), bez rad i komentarzy.
 
 <data source="dane na dziś">
 {{briefing_data}}
@@ -44,4 +44,4 @@ Tekst do odczytania na głos. Na kanale publicznym tylko dane dozwolone w bież�
 
 - Briefing liczy się wcześniej, w tle; rano jest tylko odtwarzany, więc długość nie wpływa na czas reakcji.
 - Pozycje bez znaczenia kod może pomijać już przy zbieraniu danych (np. dobrą jakość powietrza) — w teście z 22.12 model wspomniał o niej mimo zasady w prompcie.
-- Rady spoza danych (np. „ubierz Romka ciepło”) model dodaje mimo zakazu; test ich nie sprawdza, bo są nieszkodliwe.
+- Rady spoza danych (np. „ubierz Romka ciepło”, „przygotuj gotówkę”) model dodawał we wszystkich trzech przebiegach mimo zakazu (test z 22.12); prompt opisuje teraz, co ma być w zdaniu, zamiast zakazu.
