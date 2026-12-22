@@ -1,0 +1,22 @@
+{
+  "type": "object",
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "content": {"type": "string"},
+          "about": {"type": "string"},
+          "category": {"type": "string", "enum": ["health", "family", "events", "home", "preferences", "finance", "work", "other"]},
+          "scope": {"type": "string", "enum": ["HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"]},
+          "secret_cue": {"type": ["string", "null"]}
+        },
+        "required": ["content", "about", "category", "scope", "secret_cue"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["facts"],
+  "additionalProperties": false
+}

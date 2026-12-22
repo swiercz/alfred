@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "properties": {
+    "shopping": {"type": "array", "items": {"type": "string"}},
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "what": {"type": "string"},
+          "when": {"type": ["string", "null"]},
+          "who": {"type": ["string", "null"]}
+        },
+        "required": ["what", "when", "who"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["shopping", "tasks"],
+  "additionalProperties": false
+}

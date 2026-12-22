@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "topic_changed": {"type": "boolean"},
+    "new_topic": {"type": ["string", "null"]}
+  },
+  "required": ["topic_changed", "new_topic"],
+  "additionalProperties": false
+}

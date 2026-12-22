@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "send": {"type": "boolean"},
+    "text": {"type": ["string", "null"], "maxLength": 120},
+    "reason": {"type": "string"}
+  },
+  "required": ["send", "text", "reason"],
+  "additionalProperties": false
+}

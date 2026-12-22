@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "date": {"type": "string"},
+    "time": {"type": ["string", "null"]}
+  },
+  "required": ["date", "time"],
+  "additionalProperties": false
+}

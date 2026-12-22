@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "properties": {
+    "summary": {"type": "string"},
+    "points": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+    "action": {"type": ["string", "null"]},
+    "due": {"type": ["string", "null"]}
+  },
+  "required": ["summary", "points", "action", "due"],
+  "additionalProperties": false
+}

@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "properties": {
+    "zone": {"type": "string"},
+    "participants": {"type": "array", "items": {"type": "string"}},
+    "topic": {"type": "string"},
+    "decisions": {"type": "array", "items": {"type": "string"}},
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "who": {"type": "string"},
+          "what": {"type": "string"},
+          "when": {"type": ["string", "null"]}
+        },
+        "required": ["who", "what", "when"],
+        "additionalProperties": false
+      }
+    },
+    "open_questions": {"type": "array", "items": {"type": "string"}},
+    "positions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "who": {"type": "string"},
+          "stance": {"type": "string"}
+        },
+        "required": ["who", "stance"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["zone", "participants", "topic", "decisions", "tasks", "open_questions", "positions"],
+  "additionalProperties": false
+}

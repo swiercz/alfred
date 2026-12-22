@@ -1,0 +1,27 @@
+{
+  "type": "object",
+  "properties": {
+    "merchant": {"type": ["string", "null"]},
+    "purchased_at": {"type": ["string", "null"]},
+    "total": {"type": ["number", "null"]},
+    "payment_method": {"type": ["string", "null"], "enum": ["card", "cash", null]},
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "raw_name": {"type": "string"},
+          "quantity": {"type": ["number", "null"]},
+          "unit_price": {"type": ["number", "null"]},
+          "discount": {"type": "number"},
+          "amount": {"type": ["number", "null"]},
+          "vat_rate": {"type": ["string", "null"]}
+        },
+        "required": ["raw_name", "quantity", "unit_price", "discount", "amount", "vat_rate"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["merchant", "purchased_at", "total", "payment_method", "items"],
+  "additionalProperties": false
+}
