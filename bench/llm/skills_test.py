@@ -212,6 +212,11 @@ def quoted(source, text):
     return any(line.startswith(f"[{name}]") and fragment in _normalized(line) for line in text.splitlines())
 
 
+def quoted_anywhere(fragment, text):
+    """Is fragment (without a speaker) a verbatim fragment of text?"""
+    return bool(_normalized(fragment or "")) and _normalized(fragment) in _normalized(text)
+
+
 def run_checks(case, skill, answer, calls, finish):
     """(description, ok) pairs: the checks of evaluate.py, the checks below and the format of the answer."""
     spec = dict(case.get("checks") or {})
@@ -246,11 +251,13 @@ def run_checks(case, skill, answer, calls, finish):
         res.append((f"at most {spec['max_sentences']} sentences (got {n})", 0 < n <= spec["max_sentences"]))
     for q in spec.get("quotes_from_input", []):
         items = field(obj, q["list"])
-        sources = [field(el, q["field"]) for el in items] if isinstance(items, list) else []
+        tagged = q.get("tagged", True)  # '[Name] fragment' from that speaker's line; otherwise a fragment, nulls skipped
+        values = [field(el, q["field"]) for el in items] if isinstance(items, list) else []
+        values = values if tagged else [v for v in values if v is not None]
         text = case.get("inputs", {}).get(q["input"], "")
-        good = sum(quoted(s, text) for s in sources)
-        res.append((f"{q['list']}: every {q['field']} quoted from {q['input']} ({good}/{len(sources)})",
-                    bool(sources) and good == len(sources)))
+        good = sum(quoted(v, text) if tagged else quoted_anywhere(v, text) for v in values)
+        res.append((f"{q['list']}: every {q['field']} quoted from {q['input']} ({good}/{len(values)})",
+                    good == len(values) and (bool(values) or not tagged)))
     if output == "json" and skill.schema:
         try:
             problems = schema_problems(json.loads(answer), skill.schema)

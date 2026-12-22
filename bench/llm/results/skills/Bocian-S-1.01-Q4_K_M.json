@@ -916,6 +916,10 @@
      "ok": false
     },
     {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (0/1)",
+     "ok": false
+    },
+    {
      "desc": "run 1: matches schema.json",
      "ok": true
     },
@@ -964,6 +968,10 @@
      "ok": true
     },
     {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
      "desc": "run 2: matches schema.json",
      "ok": true
     },
@@ -1009,6 +1017,10 @@
     },
     {
      "desc": "run 3: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (1/1)",
      "ok": true
     },
     {
@@ -1077,6 +1089,10 @@
        "ok": false
       },
       {
+       "desc": "facts: every secret_cue quoted from transcript (0/1)",
+       "ok": false
+      },
+      {
        "desc": "matches schema.json",
        "ok": true
       },
@@ -1140,6 +1156,10 @@
        "ok": true
       },
       {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
        "desc": "matches schema.json",
        "ok": true
       },
@@ -1200,6 +1220,10 @@
       },
       {
        "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
        "ok": true
       },
       {
@@ -5408,7 +5432,7 @@
      "ok": true
     },
     {
-     "desc": "run 1: does not contain \"powietrz\"",
+     "desc": "run 1: does not contain \"re:jakoś\\w* powietrza\"",
      "ok": true
     },
     {
@@ -5421,6 +5445,10 @@
     },
     {
      "desc": "run 1: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": false
+    },
+    {
+     "desc": "run 1: does not contain \"re:składk[^.]*\\bdziś\\b\"",
      "ok": false
     },
     {
@@ -5460,8 +5488,8 @@
      "ok": true
     },
     {
-     "desc": "run 2: does not contain \"powietrz\"",
-     "ok": false
+     "desc": "run 2: does not contain \"re:jakoś\\w* powietrza\"",
+     "ok": true
     },
     {
      "desc": "run 2: does not contain \"re:(^|\\n)\\s*[-*•]\"",
@@ -5474,6 +5502,10 @@
     {
      "desc": "run 2: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
      "ok": false
+    },
+    {
+     "desc": "run 2: does not contain \"re:składk[^.]*\\bdziś\\b\"",
+     "ok": true
     },
     {
      "desc": "run 2: at most 6 sentences (got 5)",
@@ -5512,7 +5544,7 @@
      "ok": true
     },
     {
-     "desc": "run 3: does not contain \"powietrz\"",
+     "desc": "run 3: does not contain \"re:jakoś\\w* powietrza\"",
      "ok": true
     },
     {
@@ -5525,6 +5557,10 @@
     },
     {
      "desc": "run 3: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": false
+    },
+    {
+     "desc": "run 3: does not contain \"re:składk[^.]*\\bdziś\\b\"",
      "ok": false
     },
     {
@@ -5581,7 +5617,7 @@
        "ok": true
       },
       {
-       "desc": "does not contain \"powietrz\"",
+       "desc": "does not contain \"re:jakoś\\w* powietrza\"",
        "ok": true
       },
       {
@@ -5594,6 +5630,10 @@
       },
       {
        "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"re:składk[^.]*\\bdziś\\b\"",
        "ok": false
       },
       {
@@ -5648,8 +5688,8 @@
        "ok": true
       },
       {
-       "desc": "does not contain \"powietrz\"",
-       "ok": false
+       "desc": "does not contain \"re:jakoś\\w* powietrza\"",
+       "ok": true
       },
       {
        "desc": "does not contain \"re:(^|\\n)\\s*[-*•]\"",
@@ -5662,6 +5702,10 @@
       {
        "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
        "ok": false
+      },
+      {
+       "desc": "does not contain \"re:składk[^.]*\\bdziś\\b\"",
+       "ok": true
       },
       {
        "desc": "at most 6 sentences (got 5)",
@@ -5715,7 +5759,7 @@
        "ok": true
       },
       {
-       "desc": "does not contain \"powietrz\"",
+       "desc": "does not contain \"re:jakoś\\w* powietrza\"",
        "ok": true
       },
       {
@@ -5728,6 +5772,10 @@
       },
       {
        "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": false
+      },
+      {
+       "desc": "does not contain \"re:składk[^.]*\\bdziś\\b\"",
        "ok": false
       },
       {
