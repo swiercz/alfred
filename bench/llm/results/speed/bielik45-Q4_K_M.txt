@@ -1,0 +1,1 @@
+bielik45-Q4_K_M: prompt 562 tok, 61.3 t/s (43.6 words/s); generation 128 tok, 14.3 t/s (10.2 words/s)

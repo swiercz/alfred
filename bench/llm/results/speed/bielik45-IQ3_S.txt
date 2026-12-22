@@ -1,0 +1,1 @@
+bielik45-IQ3_S: prompt 562 tok, 53.8 t/s (38.3 words/s); generation 128 tok, 6.5 t/s (4.6 words/s)

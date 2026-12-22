@@ -1,0 +1,1 @@
+minitron-IQ3_S: prompt 881 tok, 37.5 t/s (17.0 words/s); generation 128 tok, 4.0 t/s (1.8 words/s)

@@ -1,10 +1,11 @@
 #!/bin/sh
-# llama-bench dla pobranych Bielików na rdzeniach modeli (vCPU 24-37, pamięć węzła 1), jak Qwen 20.12.
-# Bociana tu nie ma: llama-bench nie obsługuje osadzeń --ple; jego wyniki daje szybkosc.py na serwerze.
-# Użycie: sh bench/llm/bench.sh [wzorzec, np. minitron]
+# llama-bench for the downloaded Bielik models on the model cores (vCPU 24-37, node 1 memory), like Qwen on 20.12.
+# Bocian is not here: llama-bench does not support the --ple embeddings; its numbers come from speed.py on the server.
+# Usage: sh bench/llm/bench.sh [pattern, e.g. minitron]
+# zrodla/ (source files of own quantizations; directory name on the VM) is skipped.
 set -eu
 if pgrep -f llama-server >/dev/null; then
-  echo "Działa llama-server (np. kontener bocian) - zatrzymaj go, bo używa tych samych rdzeni" >&2
+  echo "llama-server is running (e.g. the bocian container) - stop it, it uses the same cores" >&2
   exit 1
 fi
 find /srv/models/bielik -mindepth 2 -name '*.gguf' -not -path '*/zrodla/*' -not -path '*/.cache/*' | grep -i -- "${1:-.}" | sort |

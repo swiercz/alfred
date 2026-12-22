@@ -1,1 +1,0 @@
-bocian-Q4_K_M: prompt 722 tok, 52.0 t/s (28.8 słów/s); generowanie 128 tok, 12.4 t/s (6.4 słów/s)

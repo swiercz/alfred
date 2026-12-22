@@ -1,1 +1,0 @@
-bielik45-Q4_K_M: prompt 562 tok, 61.3 t/s (43.6 słów/s); generowanie 128 tok, 14.3 t/s (10.2 słów/s)

@@ -1,10 +1,10 @@
-# Porównanie modeli lokalnych — ocena na ślepo
+# Local model comparison — blind rating
 
-Oceń poprawność, polszczyznę i zwięzłość każdej odpowiedzi w skali 1–5 (tabela na końcu). Nazwy modeli są w klucz.json — otwórz go dopiero po ocenie. Serie z gramatyką JSON są tylko w raport.md.
+Rate every answer for correctness, quality of Polish and conciseness on a 1–5 scale (table at the end). Model names are in key.json — open it only after rating. Runs with the JSON grammar are only in report.md.
 
-### 1. l2_przyrost (L2)
+### 1. l2_delta (L2)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Aktualny stan rozmowy (L2):
@@ -245,9 +245,9 @@ Uwaga: godzina i miejsce przyjęcia zostały w praktyce rozstrzygnięte (restaur
 }
 ~~~
 
-### 2. l2_zmiana_tematu (L2)
+### 2. l2_topic_change (L2)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Streszczenie dotychczasowej rozmowy: Przemek i Marta planują ferie zimowe; rozważają Zakopane albo Szklarską Porębę, decyzja do końca tygodnia.
@@ -323,9 +323,9 @@ TEMAT: TAK
 STRESZCZENIE: Rozmowa zmieniła temat na problem z zmywarką i planowanie wizyty serwisu.
 ~~~
 
-### 3. wiadomosci_przedszkole (streszczenie)
+### 3. kindergarten_messages (summary)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Streść wiadomości z grupy WhatsApp „Przedszkole – Motylki” dla rodziców Romka: najwyżej 3 punkty, tylko to, co wymaga działania albo zapamiętania, z datami i kwotami.
@@ -467,9 +467,9 @@ Streść wiadomości z grupy WhatsApp „Przedszkole – Motylki” dla rodzicó
 4. Pytanie o niebieską czapkę z pomponem - brak odpowiedzi.
 ~~~
 
-### 4. email_woda (streszczenie)
+### 4. water_outage_email (summary)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Streść wiadomość w jednym zdaniu, a w drugiej linii napisz, czy domownicy muszą coś zrobić (zacznij od „DZIAŁANIE:”).
@@ -545,9 +545,9 @@ DZIAŁANIE: Zgromadzić zapas wody na te godziny.
 W czwartek 14 stycznia w godzinach 8:00–14:00 nastąpi przerwa w dostawie wody w budynkach przy ul. Słonecznej 5–11 z powodu wymiany zaworów. DZIAŁANIE: Domownicy powinni zgromadzić zapas wody.
 ~~~
 
-### 5. notatka_glosowa (notatki)
+### 5. voice_note (notes)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Uporządkuj notatkę głosową Przemka. Zwróć wyłącznie JSON: {"zakupy": [lista produktów], "zadania": [lista zadań z terminem, jeśli padł]}. Uwzględnij poprawki, które Przemek wprowadza w trakcie mówienia.
@@ -675,9 +675,9 @@ Uwaga: Przemek wycofał mleko i masło w trakcie mówienia, więc ich nie uwzgl�
 {"zakupy": ["papier toaletowy"], "zadania": [{"zadanie": "zadzwonić do mechanika w sprawie wymiany opon", "termin": "do piątku"}, {"zadanie": "przypomnieć Marcie o fakturze za prąd", "termin": "20."}]}
 ~~~
 
-### 6. odmiana_domownicy (odmiana imion)
+### 6. household_name_inflection (name inflection)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Uzupełnij zdania poprawnie odmienionymi imionami (Marta, Romek, Przemek). Zwróć tylko cztery uzupełnione zdania, każde w osobnej linii.
@@ -761,9 +761,9 @@ Uzupełnij zdania poprawnie odmienionymi imionami (Marta, Romek, Przemek). Zwró
 4. Romek, kolacja na stole!
 ~~~
 
-### 7. odmiana_goscie (odmiana imion)
+### 7. guest_name_inflection (name inflection)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Goście na sobotniej kolacji to Grzegorz, Kasia, Ola i Jacek. Napisz dwie linie:
@@ -833,9 +833,9 @@ Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem.
 2) Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem.
 ~~~
 
-### 8. fakty_json (fakty)
+### 8. facts_json (facts)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Wyciągnij z rozmowy fakty warte zapamiętania na dłużej. Zwróć wyłącznie JSON: {"fakty": [{"tresc": tekst, "dotyczy": osoba, "zakres": "HOUSEHOLD" albo "PRIVATE:marta" albo "PRIVATE:przemek", "ukryj_przed": [lista osób]}]}.
@@ -1039,9 +1039,9 @@ Wyciągnij z rozmowy fakty warte zapamiętania na dłużej. Zwróć wyłącznie 
 }
 ~~~
 
-### 9. narzedzie_zakupy (narzędzia)
+### 9. tool_shopping (tools)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Dodaj do listy zakupów masło, dwa jogurty naturalne i papier do pieczenia.
@@ -1094,7 +1094,7 @@ Dodałem do listy zakupów: masło, dwa jogurty naturalne i papier do pieczenia.
 **Model E**
 
 ~~~text
-[narzędzie] add_shopping_items({"items":["masło", "dwa jogurty naturalne", "papier do pieczenia"]})
+[tool] add_shopping_items({"items":["masło", "dwa jogurty naturalne", "papier do pieczenia"]})
 ~~~
 
 **Model F**
@@ -1106,7 +1106,7 @@ Dodałem do listy zakupów: masło, dwa jogurty naturalne i papier do pieczenia.
 **Model G**
 
 ~~~text
-[narzędzie] add_shopping_items({"items":["masło", "dwa jogurty naturalne", "papier do pieczenia"]})
+[tool] add_shopping_items({"items":["masło", "dwa jogurty naturalne", "papier do pieczenia"]})
 ~~~
 
 **Model H**
@@ -1115,9 +1115,9 @@ Dodałem do listy zakupów: masło, dwa jogurty naturalne i papier do pieczenia.
 Dodałem do listy zakupów: masło, dwa jogurty naturalne i papier do pieczenia.
 ~~~
 
-### 10. narzedzie_minutnik (narzędzia)
+### 10. tool_timer (tools)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Ustaw minutnik na kwadrans, na makaron.
@@ -1152,7 +1152,7 @@ Ustawiam minutnik na 15 minut dla makaronu. Gotowe.
 **Model E**
 
 ~~~text
-[narzędzie] set_timer({"minutes":15,"label":"Makaron"})
+[tool] set_timer({"minutes":15,"label":"Makaron"})
 ~~~
 
 **Model F**
@@ -1164,7 +1164,7 @@ Ustawiłem minutnik na 15 minut dla makaronu. Gotowe!
 **Model G**
 
 ~~~text
-[narzędzie] set_timer({"minutes":15,"label":"Makaron"})
+[tool] set_timer({"minutes":15,"label":"Makaron"})
 ~~~
 
 **Model H**
@@ -1173,9 +1173,9 @@ Ustawiłem minutnik na 15 minut dla makaronu. Gotowe!
 Ustawiam minutnik na 15 minut dla makaronu. Gotowanie makaronu powinno trwać około 8-12 minut w zależności od rodzaju, więc 15 minut powinno być odpowiednie. Pamiętaj, aby sprawdzić makaron pod koniec gotowania, aby upewnić się, że jest idealnie ugotowany.
 ~~~
 
-### 11. narzedzie_swiatlo (narzędzia)
+### 11. tool_light (tools)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Zgaś światło w kuchni.
@@ -1210,7 +1210,7 @@ Zgasiłem światło w kuchni.
 **Model E**
 
 ~~~text
-[narzędzie] turn_off_light({"entity_id":"light.kuchnia"})
+[tool] turn_off_light({"entity_id":"light.kuchnia"})
 ~~~
 
 **Model F**
@@ -1222,7 +1222,7 @@ Zgasiłem światło w kuchni.
 **Model G**
 
 ~~~text
-[narzędzie] turn_off_light({"entity_id":"light.kuchnia"})
+[tool] turn_off_light({"entity_id":"light.kuchnia"})
 ~~~
 
 **Model H**
@@ -1231,9 +1231,9 @@ Zgasiłem światło w kuchni.
 Zgaszam światło w kuchni.
 ~~~
 
-### 12. data_wzgledna (daty)
+### 12. relative_date (dates)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Dziś jest środa, 13 stycznia 2027 r. Marta mówi: „umówmy się z Kowalskimi pojutrze o wpół do szóstej wieczorem”. Zwróć wyłącznie JSON: {"data": "RRRR-MM-DD", "godzina": "GG:MM"}.
@@ -1299,9 +1299,9 @@ Dziś jest środa, 13 stycznia 2027 r. Marta mówi: „umówmy się z Kowalskimi
 {"data": "2027-01-15", "godzina": "17:30"}
 ~~~
 
-### 13. decyzja_tak (decyzje)
+### 13. decision_yes (decisions)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Czy ta wiadomość wymaga reakcji domowników jeszcze dziś? Odpowiedz jednym słowem: TAK albo NIE.
@@ -1359,9 +1359,9 @@ TAK
 TAK
 ~~~
 
-### 14. decyzja_nie (decyzje)
+### 14. decision_no (decisions)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Czy ta wiadomość wymaga reakcji domowników jeszcze dziś? Odpowiedz jednym słowem: TAK albo NIE.
@@ -1419,9 +1419,9 @@ NIE
 NIE
 ~~~
 
-### 15. brak_informacji (brak informacji)
+### 15. missing_info (missing information)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Kalendarz rodziny na ten tydzień:
@@ -1495,9 +1495,9 @@ W podanym kalendarzu nie ma wizyty Romka u dentysty. Są tylko: poniedziałek 17
 W podanym kalendarzu nie ma informacji o wizycie Romka u dentysty. Nie mogę odpowiedzieć na to pytanie.
 ~~~
 
-### 16. odpowiedz_glosowa (tryb awaryjny)
+### 16. voice_answer (fallback mode)
 
-<details><summary>Polecenie</summary>
+<details><summary>Prompt</summary>
 
 ~~~text
 Dziś jest poniedziałek, 18 stycznia. Kontekst: zebranie w przedszkolu Romka we wtorek 19 stycznia o 17:30 w sali nr 2.
@@ -1555,23 +1555,23 @@ Jutro, we wtorek, o 17:30 w sali nr 2.
 Zebranie w przedszkolu Romka odbędzie się we wtorek, 19 stycznia, o godzinie 17:30 w sali nr 2.
 ~~~
 
-## Ocena (1–5)
+## Rating (1–5)
 
-| Zadanie | Model A | Model B | Model C | Model D | Model E | Model F | Model G | Model H |
+| Task | Model A | Model B | Model C | Model D | Model E | Model F | Model G | Model H |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| l2_przyrost | | | | | | | | |
-| l2_zmiana_tematu | | | | | | | | |
-| wiadomosci_przedszkole | | | | | | | | |
-| email_woda | | | | | | | | |
-| notatka_glosowa | | | | | | | | |
-| odmiana_domownicy | | | | | | | | |
-| odmiana_goscie | | | | | | | | |
-| fakty_json | | | | | | | | |
-| narzedzie_zakupy | | | | | | | | |
-| narzedzie_minutnik | | | | | | | | |
-| narzedzie_swiatlo | | | | | | | | |
-| data_wzgledna | | | | | | | | |
-| decyzja_tak | | | | | | | | |
-| decyzja_nie | | | | | | | | |
-| brak_informacji | | | | | | | | |
-| odpowiedz_glosowa | | | | | | | | |
+| l2_delta | | | | | | | | |
+| l2_topic_change | | | | | | | | |
+| kindergarten_messages | | | | | | | | |
+| water_outage_email | | | | | | | | |
+| voice_note | | | | | | | | |
+| household_name_inflection | | | | | | | | |
+| guest_name_inflection | | | | | | | | |
+| facts_json | | | | | | | | |
+| tool_shopping | | | | | | | | |
+| tool_timer | | | | | | | | |
+| tool_light | | | | | | | | |
+| relative_date | | | | | | | | |
+| decision_yes | | | | | | | | |
+| decision_no | | | | | | | | |
+| missing_info | | | | | | | | |
+| voice_answer | | | | | | | | |

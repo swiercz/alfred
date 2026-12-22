@@ -2,32 +2,32 @@
 
 Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec **Bielik-Minitron 7B v3.0** i **Bielik-4.5B v3.0** (Bielik 4.5B istnieje tylko w wersji v3). Najpierw `llama-bench`, potem ocena jakości na polskich zadaniach Alfreda. Szacunki i wcześniejsze pomiary: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3.
 
-**Stan (21.12): test zakończony.** Wyniki: [raport](wyniki/raport.md), wnioski: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3, i DESIGN, sekcja 6 pkt 18. Po teście na VM zostały tylko modele w użyciu: Bocian (IQ3_S jako oryginał, Q4_K_M, osadzenia `ple`), Bielik-4.5B Q4_K_M i Qwen3.8-27B (do testu modelu nocnego). `seria.sh` obejmuje już tylko je; polecenia ręczne niżej opisują pełny test z 21.12 i dla usuniętych modeli wymagają ponownego pobrania — każde pobranie i kwantyzacja to duży zapis na wolny dysk hosta ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
+**Stan (21.12): test zakończony.** Wyniki: [raport](results/report.md), wnioski: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3, i DESIGN, sekcja 6 pkt 18. Po teście na VM zostały tylko modele w użyciu: Bocian (IQ3_S jako oryginał, Q4_K_M, osadzenia `ple`), Bielik-4.5B Q4_K_M i Qwen3.8-27B (do testu modelu nocnego). `series.sh` obejmuje już tylko je; polecenia ręczne niżej opisują pełny test z 21.12 i dla usuniętych modeli wymagają ponownego pobrania — każde pobranie i kwantyzacja to duży zapis na wolny dysk hosta ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
 
 **Kwantyzacja (zmiana z 21.12):** każdy model w tej, w której naprawdę by działał na Newtonie. Bocian istnieje tylko w IQ3_S (autorzy nie dają innej). Bieliki — w oficjalnym Q4_K_M z konta `speakleash`: pamięci jest dużo, a na Broadwellu (tylko AVX2) IQ3_S szac. nie jest szybsze od Q4_K_M (rozpakowywanie IQ kosztuje obliczenia), za to traci na jakości. Własne IQ3_S (równa liczba bitów jak w Bocianie) zostaje jako dodatkowy punkt pomiaru — z zastrzeżeniem, że nasza macierz ważności może być gorsza od autorskiej. Plików GGUF od innych autorów nie używamy (zasada z [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
 
 | Plik | Co robi |
 | :--- | :--- |
-| [seria.sh](seria.sh) | **cała seria jednym poleceniem**, bez powtarzania zrobionych kroków (rozdz. „Seria jednym poleceniem”) |
-| [gguf_ok.py](gguf_ok.py) | sprawdza, czy plik GGUF jest kompletny (wykrywa przerwane pobieranie albo kwantyzację) |
-| [pobierz.py](pobierz.py) | szuka oficjalnych GGUF i pobiera wybraną kwantyzację (`--kwant`, np. Q4_K_M) albo najbliższą IQ3_S do `/srv/models/bielik/<model>/` (gdy brak 3-bitowej — plik źródłowy Q8_0) |
-| [kwantyzuj.sh](kwantyzuj.sh) | własne IQ3_S: tekst z polskiej Wikipedii ([kalibracja.py](kalibracja.py)), `llama-imatrix`, `llama-quantize` |
+| [series.sh](series.sh) | **cała seria jednym poleceniem**, bez powtarzania zrobionych kroków (rozdz. „Seria jednym poleceniem”) |
+| [gguf_check.py](gguf_check.py) | sprawdza, czy plik GGUF jest kompletny (wykrywa przerwane pobieranie albo kwantyzację) |
+| [download.py](download.py) | szuka oficjalnych GGUF i pobiera wybraną kwantyzację (`--quant`, np. Q4_K_M) albo najbliższą IQ3_S do `/srv/models/bielik/<model>/` (gdy brak 3-bitowej — plik źródłowy Q8_0) |
+| [quantize.sh](quantize.sh) | własne IQ3_S: tekst z polskiej Wikipedii ([calibration.py](calibration.py)), `llama-imatrix`, `llama-quantize` |
 | [bench.sh](bench.sh) | `llama-bench` dla Bielików (jak Qwen 20.12) |
 | [serve.sh](serve.sh) | `llama-server` z jednym modelem na rdzeniach modeli (port 18080); `stop` go zatrzymuje |
-| [szybkosc.py](szybkosc.py) | szybkość na serwerze tym samym promptem co testy Bociana z 20.12, w tokenach/s i słowach/s |
-| [ocena.py](ocena.py), [zadania.json](zadania.json) | 16 polskich zadań z 91 kontrolami automatycznymi; wynik w `wyniki/<model>.json` |
-| [raport.py](raport.py) | podsumowanie i raporty: `wyniki/raport.md` oraz `wyniki/raport-slepy.md` do oceny na ślepo |
+| [speed.py](speed.py) | szybkość na serwerze tym samym promptem co testy Bociana z 20.12, w tokenach/s i słowach/s |
+| [evaluate.py](evaluate.py), [tasks.json](tasks.json) | 16 polskich zadań z 91 kontrolami automatycznymi; wynik w `results/<model>.json` |
+| [report.py](report.py) | podsumowanie i raporty: `results/report.md` oraz `results/report-blind.md` do oceny na ślepo |
 
 ## Seria jednym poleceniem (zalecane)
 
 ```bash
 cd ~/git/alfred && git pull
-sh bench/llm/seria.sh --plan                       # co jest zrobione, a co zostanie zrobione (nic nie uruchamia)
-nohup sh bench/llm/seria.sh > /dev/null 2>&1 &    # seria w tle - działa dalej po zerwaniu SSH
-tail -f bench/llm/wyniki/seria.log                 # postęp; Ctrl+C kończy tylko podgląd
+sh bench/llm/series.sh --plan                      # co jest zrobione, a co zostanie zrobione (nic nie uruchamia)
+nohup sh bench/llm/series.sh > /dev/null 2>&1 &   # seria w tle - działa dalej po zerwaniu SSH
+tail -f bench/llm/results/series.log               # postęp; Ctrl+C kończy tylko podgląd
 ```
 
-- Każdy krok sprawdza, czy jego wynik już jest: modele (każdy plik sprawdza [gguf_ok.py](gguf_ok.py); urwane własne kwantyzacje usuwa i robi od nowa), `llama-bench` (`wyniki/bench/`), szybkość (`wyniki/szybkosc/`) i ocena (`wyniki/<model>.json`; przerwaną wznawia, wynik poprzedniej wersji oceny przenosi do `wyniki/stare/`). Po zawieszeniu albo restarcie wystarczy uruchomić ją jeszcze raz.
+- Każdy krok sprawdza, czy jego wynik już jest: modele (każdy plik sprawdza [gguf_check.py](gguf_check.py); urwane własne kwantyzacje usuwa i robi od nowa), `llama-bench` (`results/bench/`), szybkość (`results/speed/`) i ocena (`results/<model>.json`; przerwaną wznawia, wynik poprzedniej wersji oceny przenosi do `results/old/`). Po zawieszeniu albo restarcie wystarczy uruchomić ją jeszcze raz.
 - Jedna seria naraz (blokada); na czas serii zatrzymuje Bociana w Dockerze i potem go uruchamia. Odmawia startu, gdy działa jeszcze `llama-quantize`, `llama-imatrix` albo `llama-bench` z poprzedniej próby.
 - Kwantyzacje i pobieranie z najniższym priorytetem (`nice`, `ionice`).
 - **Przepakowanie Bociana do Q4_K_M tylko z `--bocian-q4`:** to ok. 21 GB zapisu na wspólny dysk NVMe hosta, który przy długim zapisie zwalnia do ok. 33 MB/s i blokuje pozostałe maszyny ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 1 i 3.2). Przedtem ogranicz dysk VM 107 na hoście: zapis do 20 MB/s, czyli poniżej tego, co dysk utrzymuje (50 MB/s to więcej niż te 33 MB/s), odczyt do 400 MB/s. Działa od razu, bez restartu; wypisana linia to konfiguracja do przywrócenia. Przepakowanie potrwa wtedy szac. 20 min:
@@ -53,17 +53,17 @@ Testy liczą na rdzeniach modeli (vCPU 24–37), więc nic innego nie może na n
 ### 1. Pobranie Bielików
 
 ```bash
-python3 bench/llm/pobierz.py --kwant Q4_K_M --lista
-python3 bench/llm/pobierz.py --kwant Q4_K_M
+python3 bench/llm/download.py --quant Q4_K_M --list
+python3 bench/llm/download.py --quant Q4_K_M
 ```
 
 Pierwsze polecenie tylko pokazuje oficjalne pliki i to, co zostanie wybrane; drugie pobiera (szac. 3–5 GB na model) do `/srv/models/bielik/<model>/`.
 
-**Opcjonalnie — równa liczba bitów jak w Bocianie (IQ3_S):** `python3 bench/llm/pobierz.py` szuka oficjalnej kwantyzacji 3-bitowej, a gdy jej nie ma, pobiera plik źródłowy Q8_0 do `/srv/models/bielik/zrodla/<model>/`; z niego własne IQ3_S (szac. 15–30 min na model; pierwsze uruchomienie dobuduje `llama-imatrix` i `llama-quantize`):
+**Opcjonalnie — równa liczba bitów jak w Bocianie (IQ3_S):** `python3 bench/llm/download.py` szuka oficjalnej kwantyzacji 3-bitowej, a gdy jej nie ma, pobiera plik źródłowy Q8_0 do `/srv/models/bielik/zrodla/<model>/`; z niego własne IQ3_S (szac. 15–30 min na model; pierwsze uruchomienie dobuduje `llama-imatrix` i `llama-quantize`):
 
 ```bash
-sh bench/llm/kwantyzuj.sh minitron
-sh bench/llm/kwantyzuj.sh bielik45
+sh bench/llm/quantize.sh minitron
+sh bench/llm/quantize.sh bielik45
 ```
 
 Tekst kalibracyjny (wstępy losowych artykułów polskiej Wikipedii, ok. 300 tys. znaków) pobiera się raz, z przerwami między zapytaniami; gdy Wikipedia odmawia (HTTP 429), skrypt czeka tyle, ile każe serwer. Zamiast tego można wstawić własny polski tekst do `/srv/models/bielik/kalibracja-pl.txt` (co najmniej 200 tys. znaków). Sam plik Q8_0 też można zmierzyć (najlepsza jakość, najwolniejszy): `mv /srv/models/bielik/zrodla/<model>/*Q8_0*.gguf /srv/models/bielik/<model>/`.
@@ -80,17 +80,17 @@ Dla każdego pobranego pliku Bielika (wszystkie kwantyzacje w `/srv/models/bieli
 
 ```bash
 for m in "bocian" "minitron Q4_K_M" "bielik45 Q4_K_M" "bielik45 Q8_0" "minitron IQ3_S" "bielik45 IQ3_S" "minitron Q8_0"; do
-  sh bench/llm/serve.sh $m && python3 bench/llm/szybkosc.py && python3 bench/llm/ocena.py
+  sh bench/llm/serve.sh $m && python3 bench/llm/speed.py && python3 bench/llm/evaluate.py
   sh bench/llm/serve.sh stop
 done
-python3 bench/llm/raport.py
+python3 bench/llm/report.py
 ```
 
 Drugie słowo to wzorzec pliku, gdy w katalogu modelu jest kilka kwantyzacji; najważniejsze konfiguracje są na początku listy, więc przerwana seria też daje użyteczne wyniki. Bielik-4.5B nie ma oficjalnego Q4_K_M — własne robi się z Q8_0 w sekundę (rozdz. „Własne Q4_K_M” niżej).
 
 - `serve.sh` uruchamia `llama-server` jak w testach Bociana: 14 wątków na vCPU 24–37, pamięć węzła 1, `-fa on`, kontekst 8192. Bocian — z wersji z poprawką, z `--ple` i bez myślenia; Bieliki — z bieżącego `llama.cpp`. Plik modelu czyta z dysku tylko wtedy, gdy trzeba: jeśli po starcie ponad 5% jego stron leży na węźle 0 (np. po pobraniu albo kwantyzacji), restartuje serwer z wyczyszczoną pamięcią podręczną tego pliku; kolejne starty biorą wagi z pamięci podręcznej maszyny (wspólny dysk NVMe hosta jest wolny — [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
-- `szybkosc.py` — prompt „Wrocław to miasto nad Odrą.” × 80 i 128 tokenów wyjścia. Modele mają różne tokenizery, dlatego także słowa na sekundę.
-- `ocena.py` — zadania: przyrosty L2, streszczenia wiadomości, notatka głosowa, odmiana imion, fakty w JSON, wywołania narzędzi, data względna, krótkie decyzje, brak informacji i odpowiedź głosowa. Wszystkie modele dostają te same zapytania i to samo próbkowanie (temperatura 0,2, min_p 0,1, seed 42), bez pamięci podręcznej promptu. Kontrole automatyczne sprawdzają fakty, format i formy wyrazów; stylu nie oceniają. JSON tylko z polecenia, bez gramatyki serwera: w pierwszej serii (21.12) zapytania Bielików z `response_format` kończyły się od razu błędem w nowej wersji `llama.cpp` (Bocian w starszej przeszedł), a koszt gramatyki zależy od wersji i słownika, więc czasy nie byłyby porównywalne. `--gramatyka` ją włącza i zapisuje wynik osobno (`<model>-gramatyka`) — z treścią błędu serwera, jeśli wystąpi.
+- `speed.py` — prompt „Wrocław to miasto nad Odrą.” × 80 i 128 tokenów wyjścia. Modele mają różne tokenizery, dlatego także słowa na sekundę.
+- `evaluate.py` — zadania: przyrosty L2, streszczenia wiadomości, notatka głosowa, odmiana imion, fakty w JSON, wywołania narzędzi, data względna, krótkie decyzje, brak informacji i odpowiedź głosowa. Wszystkie modele dostają te same zapytania i to samo próbkowanie (temperatura 0,2, min_p 0,1, seed 42), bez pamięci podręcznej promptu. Kontrole automatyczne sprawdzają fakty, format i formy wyrazów; stylu nie oceniają. JSON tylko z polecenia, bez gramatyki serwera: w pierwszej serii (21.12) zapytania Bielików z `response_format` kończyły się od razu błędem w nowej wersji `llama.cpp` (Bocian w starszej przeszedł), a koszt gramatyki zależy od wersji i słownika, więc czasy nie byłyby porównywalne. `--grammar` ją włącza i zapisuje wynik osobno (`<model>-grammar`) — z treścią błędu serwera, jeśli wystąpi.
 - Szac. 5–10 min na model. Wynik zapisuje się po każdym zadaniu.
 
 ### Gdy seria stanie
@@ -101,16 +101,16 @@ Zapytanie bez odpowiedzi przez 10 min (`LLM_TIMEOUT`, sekundy) przerywa serię d
 tail -n 20 /tmp/llm-<model>.log           # ostatnie zdarzenia serwera
 top -b -n 1 | head -12                    # czy llama-server liczy (ok. 1400% CPU), czy stoi
 sh bench/llm/serve.sh stop                # po 15 s bez reakcji kill -9
-sh bench/llm/serve.sh <model> [wzorzec] && python3 bench/llm/ocena.py --wznow
+sh bench/llm/serve.sh <model> [wzorzec] && python3 bench/llm/evaluate.py --resume
 ```
 
-`--wznow` pomija zadania zapisane wcześniej bez błędu. Gdy tylko ekran przestał się zmieniać, sprawdź najpierw, czy seria nie idzie dalej (plik `bench/llm/wyniki/<model>.json` zmienia się po każdym zadaniu): w tmux tryb przewijania zatrzymuje widok (wyjście: `q`), a Ctrl+S zamraża terminal (Ctrl+Q go odmraża).
+`--resume` pomija zadania zapisane wcześniej bez błędu. Gdy tylko ekran przestał się zmieniać, sprawdź najpierw, czy seria nie idzie dalej (plik `bench/llm/results/<model>.json` zmienia się po każdym zadaniu): w tmux tryb przewijania zatrzymuje widok (wyjście: `q`), a Ctrl+S zamraża terminal (Ctrl+Q go odmraża).
 
 ### 4. Wyniki
 
-- Do rozmowy: tabele z `bench.sh`, wiersze z `szybkosc.py` i podsumowanie z `raport.py`.
-- Ocena na ślepo: `bench/llm/wyniki/raport-slepy.md` (modele jako A, B, C). Oceń odpowiedzi w skali 1–5 (tabela na końcu), dopiero potem otwórz `klucz.json`. Pełny raport z niezaliczonymi kontrolami: `raport.md`.
-- Na Maca: `scp -r swiercz@172.23.0.7:git/alfred/bench/llm/wyniki ~/Downloads/alfred-wyniki`. Dane są syntetyczne (imiona domowników tylko w zadaniach z odmianą), więc wyniki mogą trafić do repozytorium.
+- Do rozmowy: tabele z `bench.sh`, wiersze z `speed.py` i podsumowanie z `report.py`.
+- Ocena na ślepo: `bench/llm/results/report-blind.md` (modele jako A, B, C). Oceń odpowiedzi w skali 1–5 (tabela na końcu), dopiero potem otwórz `key.json`. Pełny raport z niezaliczonymi kontrolami: `report.md`.
+- Na Maca: `scp -r swiercz@172.23.0.7:git/alfred/bench/llm/results ~/Downloads/alfred-results`. Dane są syntetyczne (imiona domowników tylko w zadaniach z odmianą), więc wyniki mogą trafić do repozytorium.
 
 ### 5. Na koniec
 
@@ -132,9 +132,9 @@ docker compose -f ~/git/alfred/deploy/alfred-vm/compose.yaml start bocian
   [ -x /srv/llama.cpp-bocian/build/bin/llama-quantize ] || (cd /srv/llama.cpp-bocian && cmake --build build -j 24 --target llama-quantize)
   f=/srv/models/bocian/Bocian-S-1.01-Q4_K_M.gguf
   [ -f $f ] || { /srv/llama.cpp-bocian/build/bin/llama-quantize --allow-requantize /srv/models/bocian/Bocian-S-1.01-IQ3_S.gguf $f.tmp Q4_K_M 14 && mv $f.tmp $f; }
-  sh bench/llm/serve.sh bocian Q4_K_M && python3 bench/llm/szybkosc.py && python3 bench/llm/ocena.py; sh bench/llm/serve.sh stop
+  sh bench/llm/serve.sh bocian Q4_K_M && python3 bench/llm/speed.py && python3 bench/llm/evaluate.py; sh bench/llm/serve.sh stop
   ```
   Plik ma szac. ok. 21 GB (zapis obciąży dysk hosta na kilka minut). Porównanie `bocian-IQ3_S` z `bocian-Q4_K_M` w raporcie pokaże, czy jakość została.
-- **Inne kwantyzacje:** `python3 bench/llm/pobierz.py minitron --kwant Q6_K` (albo Q5_K_M, Q8_0), potem `"minitron Q6_K"` w pętli z kroku 3.
-- **Bielik-PL-Minitron** (polski tokenizer): `python3 bench/llm/pobierz.py pl-minitron --kwant Q4_K_M` i `"pl-minitron Q4_K_M"` w pętli z kroku 3.
+- **Inne kwantyzacje:** `python3 bench/llm/download.py minitron --quant Q6_K` (albo Q5_K_M, Q8_0), potem `"minitron Q6_K"` w pętli z kroku 3.
+- **Bielik-PL-Minitron** (polski tokenizer): `python3 bench/llm/download.py pl-minitron --quant Q4_K_M` i `"pl-minitron Q4_K_M"` w pętli z kroku 3.
 - **Inny serwer:** skrypty Pythona czytają adres z `LLM_URL` (domyślnie `http://127.0.0.1:18080`).

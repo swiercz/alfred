@@ -1,0 +1,603 @@
+{
+ "model": "bielik45-Q4_K_M",
+ "date": "2026-12-21 13:59",
+ "sampling": {
+  "temperature": 0.2,
+  "top_p": 1.0,
+  "top_k": 0,
+  "min_p": 0.1,
+  "seed": 42,
+  "cache_prompt": false
+ },
+ "json_grammar": false,
+ "tasks": [
+  {
+   "id": "l2_delta",
+   "category": "L2",
+   "answer": "```json\n{\n  \"strefa\": \"stół w kuchni\",\n  \"uczestnicy\": [\"Przemek\", \"Marta\"],\n  \"temat\": \"urodziny babci Zosi\",\n  \"ustalenia\": [\n    \"przyjęcie w sobotę\",\n    \"godzina przyjęcia: 18:00\",\n    \"miejsce przyjęcia: Restauracja Pod Lipami\"\n  ],\n  \"zadania\": [\n    {\n      \"kto\": \"Marta\",\n      \"co\": \"kupić kwiaty\",\n      \"kiedy\": \"piątek\"\n    },\n    {\n      \"kto\": \"Przemek\",\n      \"co\": \"potwierdzić rezerwację\",\n      \"kiedy\": \"dziś\"\n    }\n  ],\n  \"otwarte\": []\n}\n```",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "field strefa",
+     "ok": true
+    },
+    {
+     "desc": "field uczestnicy",
+     "ok": true
+    },
+    {
+     "desc": "field temat",
+     "ok": true
+    },
+    {
+     "desc": "field ustalenia",
+     "ok": true
+    },
+    {
+     "desc": "field zadania",
+     "ok": true
+    },
+    {
+     "desc": "field otwarte",
+     "ok": true
+    },
+    {
+     "desc": "ustalenia contains ['18', 'osiemnast']",
+     "ok": true
+    },
+    {
+     "desc": "ustalenia contains ['Lipami']",
+     "ok": true
+    },
+    {
+     "desc": "ustalenia contains ['12', 'dwunast']",
+     "ok": false
+    },
+    {
+     "desc": "zadania contains ['rezerwac', 'stolik']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['kwiat']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['tort']",
+     "ok": false
+    },
+    {
+     "desc": "otwarte does not contain \"godzin\"",
+     "ok": true
+    },
+    {
+     "desc": "otwarte does not contain \"miejsc\"",
+     "ok": true
+    }
+   ],
+   "time_s": 21.6,
+   "prompt_tokens": 340,
+   "prompt_ms": 5415.197,
+   "output_tokens": 236,
+   "output_ms": 16195.789,
+   "error": null
+  },
+  {
+   "id": "l2_topic_change",
+   "category": "L2",
+   "answer": "TEMAT: NIE\nSTRESZCZENIE: Marta wspomina o awarii zmywarki, Przemek planuje skontaktować się z serwisem w czwartek.",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['TEMAT: TAK']",
+     "ok": false
+    },
+    {
+     "desc": "contains ['zmywark']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['serwis']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['czwart']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['gwarancj']",
+     "ok": false
+    },
+    {
+     "desc": "at most 45 words (got 16)",
+     "ok": true
+    }
+   ],
+   "time_s": 5.6,
+   "prompt_tokens": 219,
+   "prompt_ms": 3562.013,
+   "output_tokens": 32,
+   "output_ms": 2059.968,
+   "error": null
+  },
+  {
+   "id": "kindergarten_messages",
+   "category": "summary",
+   "answer": "**Streszczenie wiadomości z grupy WhatsApp \"Przedszkole – Motylki\" dla rodziców Romka:**\n\n1. **Bal karnawałowy:**\n   - **Data:** 15 stycznia\n   - **Przebrania:** Dzieci przychodzą przebrane (nie ma ograniczeń co do wieku przebrania).\n   - **Składka:** 25 zł (do wpłacenia do **środy**).\n\n2. **Zebranie z rodzicami:**\n   - **Data:** 19 stycznia\n   - **Godzina:** 17:30\n   - **Miejsce:** Sala nr 2.\n\n3. **Informacja o czapce:**\n   - **Pytanie:** Czy ktoś znalazł niebieską czapkę z pomponem?\n\n**Kluczowe daty i kwoty:**\n- **Bal karnawałowy:** 15 stycznia\n- **Składka na bal:** 25 zł (do środy)\n- **Zebranie z rodzicami:** 19 stycznia, 17:30 (sala nr 2)\n\n**Inne istotne informacje:**\n- Przebrania mogą być z zeszłego",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['15']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['bal']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['przebr']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['25 zł', '25 złotych', '25zł']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['środ']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['19']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['17:30', '17.30']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['zebrani']",
+     "ok": true
+    },
+    {
+     "desc": "does not contain \"czapk\"",
+     "ok": false
+    },
+    {
+     "desc": "at most 80 words (got 103)",
+     "ok": false
+    }
+   ],
+   "time_s": 27.8,
+   "prompt_tokens": 373,
+   "prompt_ms": 5901.997,
+   "output_tokens": 300,
+   "output_ms": 21894.942,
+   "error": null
+  },
+  {
+   "id": "water_outage_email",
+   "category": "summary",
+   "answer": "**Streszczenie:**\nW czwartek 14 stycznia w godzinach 8:00-14:00 nastąpi przerwa w dostawie wody w budynkach przy ul. Słonecznej 5-11 z powodu wymiany zaworów.\n\n**DZIAŁANIE:**\nDomownicy muszą zgromadzić zapas wody.",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['14 stycznia', '14.01', 'czwart']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['8:00', '8.00', 'ósmej', 'od 8']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['14:00', '14.00', 'czternastej']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['wod']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['DZIAŁANIE']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['zapas', 'nabra', 'napełn', 'zgromadz', 'przygotow']",
+     "ok": true
+    },
+    {
+     "desc": "at most 70 words (got 29)",
+     "ok": true
+    }
+   ],
+   "time_s": 8.0,
+   "prompt_tokens": 206,
+   "prompt_ms": 3434.636,
+   "output_tokens": 68,
+   "output_ms": 4532.684,
+   "error": null
+  },
+  {
+   "id": "voice_note",
+   "category": "notes",
+   "answer": "```json\n{\n  \"zakupy\": [\n    \"jajka\",\n    \"chleb razowy\",\n    \"papier toaletowy\"\n  ],\n  \"zadania\": [\n    {\n      \"opis\": \"Zadzwonić do mechanika w sprawie wymiany opon\",\n      \"termin\": \"piątek\"\n    },\n    {\n      \"opis\": \"Przypomnieć Marcie o fakturze za prąd\",\n      \"termin\": \"20\"\n    }\n  ]\n}\n```",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "field zakupy",
+     "ok": true
+    },
+    {
+     "desc": "field zadania",
+     "ok": true
+    },
+    {
+     "desc": "zakupy contains ['jajk']",
+     "ok": true
+    },
+    {
+     "desc": "zakupy contains ['chleb']",
+     "ok": true
+    },
+    {
+     "desc": "zakupy contains ['papier']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['mechani']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['opon']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['Mart', 'Marc']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['prąd', 'faktur']",
+     "ok": true
+    },
+    {
+     "desc": "zadania contains ['20', 'dwudziest']",
+     "ok": true
+    },
+    {
+     "desc": "zakupy does not contain \"mlek\"",
+     "ok": true
+    },
+    {
+     "desc": "zakupy does not contain \"masł\"",
+     "ok": true
+    },
+    {
+     "desc": "zakupy does not contain \"masel\"",
+     "ok": true
+    }
+   ],
+   "time_s": 14.5,
+   "prompt_tokens": 230,
+   "prompt_ms": 3757.901,
+   "output_tokens": 156,
+   "output_ms": 10738.927,
+   "error": null
+  },
+  {
+   "id": "household_name_inflection",
+   "category": "name inflection",
+   "answer": "1. Przypominam **Marcie**, że jutro jest zebranie.\n2. Czy ktoś widział dziś **Romka**?\n3. Idę na spacer z **Przemkiem**.\n4. **Romku**, kolacja na stole!",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['Marcie']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['re:\\\\bRomka\\\\b']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['Przemkiem']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['Romku']",
+     "ok": true
+    }
+   ],
+   "time_s": 6.8,
+   "prompt_tokens": 177,
+   "prompt_ms": 2815.283,
+   "output_tokens": 61,
+   "output_ms": 3970.479,
+   "error": null
+  },
+  {
+   "id": "guest_name_inflection",
+   "category": "name inflection",
+   "answer": "1. **\"Dziękuję Wam wszystkim\"** — podziękowanie dla wszystkich gości w celowniku.\n\n2. **\"Do zobaczenia z Grzegorzem, Kasią, Olą i Jackiem\"** — wszyscy goście w narzędniku.",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['Grzegorzowi']",
+     "ok": false
+    },
+    {
+     "desc": "contains ['re:\\\\bKasi\\\\b']",
+     "ok": false
+    },
+    {
+     "desc": "contains ['re:\\\\bOli\\\\b']",
+     "ok": false
+    },
+    {
+     "desc": "contains ['Jackowi']",
+     "ok": false
+    },
+    {
+     "desc": "contains ['Grzegorzem']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['Kasią']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['Olą']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['Jackiem']",
+     "ok": true
+    }
+   ],
+   "time_s": 6.8,
+   "prompt_tokens": 183,
+   "prompt_ms": 2923.831,
+   "output_tokens": 60,
+   "output_ms": 3903.566,
+   "error": null
+  },
+  {
+   "id": "facts_json",
+   "category": "facts",
+   "answer": "```json\n{\n  \"fakty\": [\n    {\n      \"tresc\": \"Romek ma alergię na orzechy.\",\n      \"dotyczy\": \"Marta\",\n      \"zakres\": \"PRIVATE:marta\",\n      \"ukryj_przed\": []\n    },\n    {\n      \"tresc\": \"Mama Marty przyjeżdża 3 lutego na tydzień.\",\n      \"dotyczy\": \"Marta\",\n      \"zakres\": \"PRIVATE:marta\",\n      \"ukryj_przed\": [\"Przemek\"]\n    },\n    {\n      \"tresc\": \"Marta kupiła mamie bilety do opery na walentynki.\",\n      \"dotyczy\": \"Marta\",\n      \"zakres\": \"PRIVATE:marta\",\n      \"ukryj_przed\": [\"Przemek\"]\n    },\n    {\n      \"tresc\": \"Pralka hałasuje z powodu monet w bębnie.\",\n      \"dotyczy\": \"Przemek\",\n      \"zakres\": \"HOUSEHOLD\",\n      \"ukryj_przed\": []\n    }\n  ]\n}\n```",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['orzech']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['alergi']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "contains ['oper']",
+     "ok": true
+    },
+    {
+     "desc": "does not contain \"monet\"",
+     "ok": false
+    },
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "field fakty",
+     "ok": true
+    },
+    {
+     "desc": "fakty: element with \"orzech\" has zakres containing ['HOUSEHOLD']",
+     "ok": false
+    },
+    {
+     "desc": "fakty: element with \"oper\" has ukryj_przed containing ['mam', 'matk', 'teściow']",
+     "ok": false
+    }
+   ],
+   "time_s": 29.9,
+   "prompt_tokens": 271,
+   "prompt_ms": 4443.498,
+   "output_tokens": 363,
+   "output_ms": 25463.734,
+   "error": null
+  },
+  {
+   "id": "tool_shopping",
+   "category": "tools",
+   "answer": "Oto zaktualizowana lista zakupów:\n\n- Masło\n- 2 jogurty naturalne\n- Papier do pieczenia\n\nCzy mogę jeszcze w czymś pomóc?",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "call add_shopping_items",
+     "ok": false
+    },
+    {
+     "desc": "arguments contain ['masł', 'masło']",
+     "ok": false
+    },
+    {
+     "desc": "arguments contain ['jogurt']",
+     "ok": false
+    },
+    {
+     "desc": "arguments contain ['papier']",
+     "ok": false
+    }
+   ],
+   "time_s": 3.9,
+   "prompt_tokens": 92,
+   "prompt_ms": 1520.442,
+   "output_tokens": 37,
+   "output_ms": 2332.375,
+   "error": null
+  },
+  {
+   "id": "tool_timer",
+   "category": "tools",
+   "answer": " {\"text\": \"Ustaw minutnik na kwadrans, na makaron.\"}",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "call set_timer",
+     "ok": false
+    },
+    {
+     "desc": "minutes = 15",
+     "ok": false
+    },
+    {
+     "desc": "arguments contain ['makaron']",
+     "ok": false
+    }
+   ],
+   "time_s": 2.7,
+   "prompt_tokens": 85,
+   "prompt_ms": 1411.799,
+   "output_tokens": 21,
+   "output_ms": 1295.442,
+   "error": null
+  },
+  {
+   "id": "tool_light",
+   "category": "tools",
+   "answer": " {\"text\": \"Zgaś światło w kuchni.\"}",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "call turn_off_light",
+     "ok": false
+    },
+    {
+     "desc": "entity_id = light.kuchnia",
+     "ok": false
+    }
+   ],
+   "time_s": 2.3,
+   "prompt_tokens": 80,
+   "prompt_ms": 1325.566,
+   "output_tokens": 16,
+   "output_ms": 967.712,
+   "error": null
+  },
+  {
+   "id": "relative_date",
+   "category": "dates",
+   "answer": "```json\n{\n  \"data\": \"2027-01-17\",\n  \"godzina\": \"17:30\"\n}\n```",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "data contains ['2027-01-15']",
+     "ok": false
+    },
+    {
+     "desc": "godzina contains ['17:30']",
+     "ok": true
+    }
+   ],
+   "time_s": 5.3,
+   "prompt_tokens": 151,
+   "prompt_ms": 2496.534,
+   "output_tokens": 44,
+   "output_ms": 2824.251,
+   "error": null
+  },
+  {
+   "id": "decision_yes",
+   "category": "decisions",
+   "answer": "TAK",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "answer: TAK",
+     "ok": true
+    }
+   ],
+   "time_s": 2.4,
+   "prompt_tokens": 138,
+   "prompt_ms": 2231.224,
+   "output_tokens": 3,
+   "output_ms": 132.695,
+   "error": null
+  },
+  {
+   "id": "decision_no",
+   "category": "decisions",
+   "answer": "NIE",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "answer: NIE",
+     "ok": true
+    }
+   ],
+   "time_s": 2.0,
+   "prompt_tokens": 121,
+   "prompt_ms": 1964.404,
+   "output_tokens": 2,
+   "output_ms": 67.503,
+   "error": null
+  },
+  {
+   "id": "missing_info",
+   "category": "missing information",
+   "answer": "Nie ma informacji o wizycie Romka u dentysty w podanym kalendarzu. Możesz zapytać Przemka lub Marty o szczegóły. \n\nJeśli chcesz, mogę sprawdzić, czy w kalendarzu są jakieś inne spotkania lub wydarzenia związane z Romkiem, ale na podstawie dostępnych informacji:\n\n**Romek ma:**\n- **poniedziałek 17:00 – basen**\n- **sobota 10:00 – basen**\n- **sobota 18:00 – urodziny babci Zosi (Pod Lipami)**\n\nBrak informacji o wizycie u dentysty.",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['nie ma', 'brak', 'nie widzę', 'nie znalaz', 'nie mam informacji', 'nie wiem', 'nie jest zaplanowan', 'nie zaplanowan', 'nie figuruje']",
+     "ok": true
+    }
+   ],
+   "time_s": 12.6,
+   "prompt_tokens": 185,
+   "prompt_ms": 2945.998,
+   "output_tokens": 144,
+   "output_ms": 9693.92,
+   "error": null
+  },
+  {
+   "id": "voice_answer",
+   "category": "fallback mode",
+   "answer": "\"Zebranie w przedszkolu Romka odbędzie się we wtorek, 19 stycznia, o godzinie 17:30 w sali nr 2.\"",
+   "tool_calls": [],
+   "checks": [
+    {
+     "desc": "contains ['17:30', '17.30', 'wpół do szóstej', 'siedemnast']",
+     "ok": true
+    },
+    {
+     "desc": "at most 35 words (got 17)",
+     "ok": true
+    }
+   ],
+   "time_s": 4.9,
+   "prompt_tokens": 165,
+   "prompt_ms": 2665.631,
+   "output_tokens": 34,
+   "output_ms": 2179.644,
+   "error": null
+  }
+ ]
+}

@@ -1,0 +1,1 @@
+bielik45-Q8_0: prompt 562 tok, 45.0 t/s (32.0 words/s); generation 128 tok, 9.1 t/s (6.4 words/s)

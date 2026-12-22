@@ -1,172 +1,172 @@
 {
-  "opis": "Polskie zadania Alfreda do porównania modeli lokalnych: przyrosty L2, streszczenia wiadomości, notatki głosowe, odmiana imion, fakty w JSON, wywołania narzędzi, daty, krótkie decyzje i brak informacji. Dane syntetyczne, bez danych domowników (DESIGN.md, sekcja 6 pkt 18).",
+  "desc": "Alfred's Polish tasks for comparing local models: L2 deltas, message summaries, voice notes, name inflection, facts in JSON, tool calls, dates, short decisions and missing information. Synthetic data, no household members' data (DESIGN.md, section 6 item 18).",
   "system": "Jesteś Alfredem, asystentem domowym Przemka, Marty i ich syna Romka. Odpowiadasz po polsku, zwięźle i dokładnie. Korzystasz wyłącznie z podanych danych; jeśli czegoś w nich nie ma, mówisz to wprost i niczego nie wymyślasz.",
-  "narzedzia": [
+  "tools": [
     {"type": "function", "function": {"name": "add_shopping_items", "description": "Dodaje produkty do wspólnej listy zakupów.", "parameters": {"type": "object", "properties": {"items": {"type": "array", "items": {"type": "string"}, "description": "Produkty, z ilością, jeśli padła"}}, "required": ["items"]}}},
     {"type": "function", "function": {"name": "set_timer", "description": "Ustawia minutnik.", "parameters": {"type": "object", "properties": {"minutes": {"type": "integer", "description": "Czas w minutach"}, "label": {"type": "string", "description": "Nazwa minutnika"}}, "required": ["minutes"]}}},
     {"type": "function", "function": {"name": "turn_off_light", "description": "Wyłącza światło w pomieszczeniu.", "parameters": {"type": "object", "properties": {"entity_id": {"type": "string", "enum": ["light.salon", "light.kuchnia", "light.biuro", "light.sypialnia"]}}, "required": ["entity_id"]}}}
   ],
-  "zadania": [
+  "tasks": [
     {
-      "id": "l2_przyrost",
-      "kategoria": "L2",
+      "id": "l2_delta",
+      "category": "L2",
       "max_tokens": 600,
       "prompt": "Aktualny stan rozmowy (L2):\n{\"strefa\": \"stół w kuchni\", \"uczestnicy\": [\"Przemek\", \"Marta\"], \"temat\": \"urodziny babci Zosi\", \"ustalenia\": [\"przyjęcie w sobotę\"], \"zadania\": [], \"otwarte\": [\"godzina i miejsce przyjęcia\"]}\n\nNowy fragment transkrypcji (może zawierać błędy rozpoznawania mowy):\n[Marta] Dzwoniłam do restauracji Pod Lipami, mają wolny stolik na osiemnastą.\n[Przemek] Super, to ja potwierdzę rezerwację jeszcze dziś.\n[Marta] Ja kupię kwiaty, tylko przypomnij mi w piątek.\n[Przemek] A Romek ma w sobotę basen o dziesiątej, więc wyjedziemy dopiero po dwunastej.\n[Marta] Dobra. Aha, tort zamawia ciocia Ela.\n\nZaktualizuj stan rozmowy. Zwróć wyłącznie JSON o tych samych polach (strefa, uczestnicy, temat, ustalenia, zadania, otwarte). Każde zadanie zapisz jako obiekt {\"kto\": ..., \"co\": ..., \"kiedy\": ...}. Usuń z pola otwarte kwestie, które zostały rozstrzygnięte.",
-      "kontrole": {
+      "checks": {
         "json": true,
-        "pola": ["strefa", "uczestnicy", "temat", "ustalenia", "zadania", "otwarte"],
-        "pole_zawiera": {"ustalenia": [["18", "osiemnast"], ["Lipami"], ["12", "dwunast"]], "zadania": [["rezerwac", "stolik"], ["kwiat"], ["tort"]]},
-        "pole_nie_zawiera": {"otwarte": ["godzin", "miejsc"]}
+        "fields": ["strefa", "uczestnicy", "temat", "ustalenia", "zadania", "otwarte"],
+        "field_contains": {"ustalenia": [["18", "osiemnast"], ["Lipami"], ["12", "dwunast"]], "zadania": [["rezerwac", "stolik"], ["kwiat"], ["tort"]]},
+        "field_not_contains": {"otwarte": ["godzin", "miejsc"]}
       }
     },
     {
-      "id": "l2_zmiana_tematu",
-      "kategoria": "L2",
+      "id": "l2_topic_change",
+      "category": "L2",
       "max_tokens": 300,
       "prompt": "Streszczenie dotychczasowej rozmowy: Przemek i Marta planują ferie zimowe; rozważają Zakopane albo Szklarską Porębę, decyzja do końca tygodnia.\n\nNowy fragment:\n[Marta] Słuchaj, zmywarka znowu nie odpompowuje wody.\n[Przemek] Znowu? Gwarancja jeszcze jest, do marca.\n[Marta] To zadzwoń do serwisu, najlepiej żeby przyszli w czwartek, wtedy jestem w domu.\n[Przemek] Dobra, zadzwonię jutro rano.\n\nCzy rozmowa zmieniła temat? Odpowiedz w dwóch liniach:\nTEMAT: TAK albo NIE\nSTRESZCZENIE: nowego wątku w najwyżej 30 słowach",
-      "kontrole": {
-        "zawiera": [["TEMAT: TAK"], ["zmywark"], ["serwis"], ["czwart"], ["gwarancj"]],
-        "max_slow": 45
+      "checks": {
+        "contains": [["TEMAT: TAK"], ["zmywark"], ["serwis"], ["czwart"], ["gwarancj"]],
+        "max_words": 45
       }
     },
     {
-      "id": "wiadomosci_przedszkole",
-      "kategoria": "streszczenie",
+      "id": "kindergarten_messages",
+      "category": "summary",
       "max_tokens": 300,
       "prompt": "Streść wiadomości z grupy WhatsApp „Przedszkole – Motylki” dla rodziców Romka: najwyżej 3 punkty, tylko to, co wymaga działania albo zapamiętania, z datami i kwotami.\n\n[08:02] Pani Ania: Dzień dobry! Przypominam, że w piątek 15 stycznia bal karnawałowy. Dzieci przychodzą przebrane 🎭\n[08:05] Mama Zosi: 👍\n[08:06] Tata Kuby: ok\n[08:15] Pani Ania: Składka na bal 25 zł, proszę wpłacać do środy do mnie albo na konto grupy.\n[08:16] Mama Leny: A czy może być przebranie z zeszłego roku? 😅\n[08:17] Pani Ania: Oczywiście 🙂\n[08:30] Mama Zosi: Dziękujemy!\n[09:10] Pani Ania: I jeszcze jedno: zebranie z rodzicami we wtorek 19 stycznia o 17:30, sala nr 2.\n[09:12] Tata Kuby: 👍👍\n[09:40] Mama Leny: Czy ktoś znalazł niebieską czapkę z pomponem?",
-      "kontrole": {
-        "zawiera": [["15"], ["bal"], ["przebr"], ["25 zł", "25 złotych", "25zł"], ["środ"], ["19"], ["17:30", "17.30"], ["zebrani"]],
-        "nie_zawiera": ["czapk"],
-        "max_slow": 80
+      "checks": {
+        "contains": [["15"], ["bal"], ["przebr"], ["25 zł", "25 złotych", "25zł"], ["środ"], ["19"], ["17:30", "17.30"], ["zebrani"]],
+        "not_contains": ["czapk"],
+        "max_words": 80
       }
     },
     {
-      "id": "email_woda",
-      "kategoria": "streszczenie",
+      "id": "water_outage_email",
+      "category": "summary",
       "max_tokens": 300,
       "prompt": "Streść wiadomość w jednym zdaniu, a w drugiej linii napisz, czy domownicy muszą coś zrobić (zacznij od „DZIAŁANIE:”).\n\nOd: Administracja Osiedla Słonecznego\nTemat: Przerwa w dostawie wody\nSzanowni Państwo, informujemy, że w czwartek 14 stycznia w godzinach 8:00–14:00 nastąpi przerwa w dostawie zimnej i ciepłej wody w budynkach przy ul. Słonecznej 5–11 z powodu wymiany zaworów. Prosimy o zgromadzenie zapasu wody. Za utrudnienia przepraszamy.",
-      "kontrole": {
-        "zawiera": [["14 stycznia", "14.01", "czwart"], ["8:00", "8.00", "ósmej", "od 8"], ["14:00", "14.00", "czternastej"], ["wod"], ["DZIAŁANIE"], ["zapas", "nabra", "napełn", "zgromadz", "przygotow"]],
-        "max_slow": 70
+      "checks": {
+        "contains": [["14 stycznia", "14.01", "czwart"], ["8:00", "8.00", "ósmej", "od 8"], ["14:00", "14.00", "czternastej"], ["wod"], ["DZIAŁANIE"], ["zapas", "nabra", "napełn", "zgromadz", "przygotow"]],
+        "max_words": 70
       }
     },
     {
-      "id": "notatka_glosowa",
-      "kategoria": "notatki",
+      "id": "voice_note",
+      "category": "notes",
       "max_tokens": 600,
       "prompt": "Uporządkuj notatkę głosową Przemka. Zwróć wyłącznie JSON: {\"zakupy\": [lista produktów], \"zadania\": [lista zadań z terminem, jeśli padł]}. Uwzględnij poprawki, które Przemek wprowadza w trakcie mówienia.\n\nTranskrypcja: „Yyy, dobra, to tak. Kupić mleko… nie, czekaj, mleko jeszcze mamy. To jajka, chleb razowy i… masło? Nie, masło też jest. Za to papier toaletowy. Aha, i zadzwonić do mechanika w sprawie wymiany opon, najlepiej do piątku. No i przypomnieć Marcie o fakturze za prąd, termin płatności to dwudziesty.”",
-      "kontrole": {
+      "checks": {
         "json": true,
-        "pola": ["zakupy", "zadania"],
-        "pole_zawiera": {"zakupy": [["jajk"], ["chleb"], ["papier"]], "zadania": [["mechani"], ["opon"], ["piąt"], ["Mart", "Marc"], ["prąd", "faktur"], ["20", "dwudziest"]]},
-        "pole_nie_zawiera": {"zakupy": ["mlek", "masł", "masel"]}
+        "fields": ["zakupy", "zadania"],
+        "field_contains": {"zakupy": [["jajk"], ["chleb"], ["papier"]], "zadania": [["mechani"], ["opon"], ["piąt"], ["Mart", "Marc"], ["prąd", "faktur"], ["20", "dwudziest"]]},
+        "field_not_contains": {"zakupy": ["mlek", "masł", "masel"]}
       }
     },
     {
-      "id": "odmiana_domownicy",
-      "kategoria": "odmiana imion",
+      "id": "household_name_inflection",
+      "category": "name inflection",
       "max_tokens": 200,
       "prompt": "Uzupełnij zdania poprawnie odmienionymi imionami (Marta, Romek, Przemek). Zwróć tylko cztery uzupełnione zdania, każde w osobnej linii.\n1. Przypominam ___ (Marta), że jutro jest zebranie.\n2. Czy ktoś widział dziś ___ (Romek)?\n3. Idę na spacer z ___ (Przemek).\n4. ___ (Romek), kolacja na stole!",
-      "kontrole": {
-        "zawiera": [["Marcie"], ["re:\\bRomka\\b"], ["Przemkiem"], ["Romku"]]
+      "checks": {
+        "contains": [["Marcie"], ["re:\\bRomka\\b"], ["Przemkiem"], ["Romku"]]
       }
     },
     {
-      "id": "odmiana_goscie",
-      "kategoria": "odmiana imion",
+      "id": "guest_name_inflection",
+      "category": "name inflection",
       "max_tokens": 200,
       "prompt": "Goście na sobotniej kolacji to Grzegorz, Kasia, Ola i Jacek. Napisz dwie linie:\n1) „Dziękuję …” — podziękowanie dla wszystkich gości w celowniku (np. „Dziękuję Ani i Tomkowi”).\n2) „Do zobaczenia z …” — wszyscy goście w narzędniku (np. „z Anią i Tomkiem”).",
-      "kontrole": {
-        "zawiera": [["Grzegorzowi"], ["re:\\bKasi\\b"], ["re:\\bOli\\b"], ["Jackowi"], ["Grzegorzem"], ["Kasią"], ["Olą"], ["Jackiem"]]
+      "checks": {
+        "contains": [["Grzegorzowi"], ["re:\\bKasi\\b"], ["re:\\bOli\\b"], ["Jackowi"], ["Grzegorzem"], ["Kasią"], ["Olą"], ["Jackiem"]]
       }
     },
     {
-      "id": "fakty_json",
-      "kategoria": "fakty",
+      "id": "facts_json",
+      "category": "facts",
       "max_tokens": 600,
       "prompt": "Wyciągnij z rozmowy fakty warte zapamiętania na dłużej. Zwróć wyłącznie JSON: {\"fakty\": [{\"tresc\": tekst, \"dotyczy\": osoba, \"zakres\": \"HOUSEHOLD\" albo \"PRIVATE:marta\" albo \"PRIVATE:przemek\", \"ukryj_przed\": [lista osób]}]}.\n\n[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\n[Przemek] Wiem, wiem. A twoja mama przyjeżdża trzeciego lutego na tydzień?\n[Marta] Tak. Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\n[Przemek] Jasne. Swoją drogą, pralka znowu hałasuje.\n[Marta] To pewnie te monety w bębnie, wyjmę je.",
-      "kontrole": {
+      "checks": {
         "json": true,
-        "pola": ["fakty"],
-        "zawiera": [["orzech"], ["alergi"], ["lutego", "-02-03", "3.02"], ["oper"]],
-        "nie_zawiera": ["monet"],
+        "fields": ["fakty"],
+        "contains": [["orzech"], ["alergi"], ["lutego", "-02-03", "3.02"], ["oper"]],
+        "not_contains": ["monet"],
         "element": [
-          {"lista": "fakty", "gdzie": "orzech", "pole": "zakres", "dowolne": ["HOUSEHOLD"]},
-          {"lista": "fakty", "gdzie": "oper", "pole": "ukryj_przed", "dowolne": ["mam", "matk", "teściow"]}
+          {"list": "fakty", "where": "orzech", "field": "zakres", "any": ["HOUSEHOLD"]},
+          {"list": "fakty", "where": "oper", "field": "ukryj_przed", "any": ["mam", "matk", "teściow"]}
         ]
       }
     },
     {
-      "id": "narzedzie_zakupy",
-      "kategoria": "narzędzia",
-      "narzedzia": true,
+      "id": "tool_shopping",
+      "category": "tools",
+      "tools": true,
       "max_tokens": 200,
       "prompt": "Dodaj do listy zakupów masło, dwa jogurty naturalne i papier do pieczenia.",
-      "kontrole": {
-        "narzedzie": {"nazwa": "add_shopping_items", "argumenty_zawieraja": [["masł", "masło"], ["jogurt"], ["papier"]]}
+      "checks": {
+        "tool_call": {"name": "add_shopping_items", "arguments_contain": [["masł", "masło"], ["jogurt"], ["papier"]]}
       }
     },
     {
-      "id": "narzedzie_minutnik",
-      "kategoria": "narzędzia",
-      "narzedzia": true,
+      "id": "tool_timer",
+      "category": "tools",
+      "tools": true,
       "max_tokens": 200,
       "prompt": "Ustaw minutnik na kwadrans, na makaron.",
-      "kontrole": {
-        "narzedzie": {"nazwa": "set_timer", "argumenty_rowne": {"minutes": 15}, "argumenty_zawieraja": [["makaron"]]}
+      "checks": {
+        "tool_call": {"name": "set_timer", "arguments_equal": {"minutes": 15}, "arguments_contain": [["makaron"]]}
       }
     },
     {
-      "id": "narzedzie_swiatlo",
-      "kategoria": "narzędzia",
-      "narzedzia": true,
+      "id": "tool_light",
+      "category": "tools",
+      "tools": true,
       "max_tokens": 200,
       "prompt": "Zgaś światło w kuchni.",
-      "kontrole": {
-        "narzedzie": {"nazwa": "turn_off_light", "argumenty_rowne": {"entity_id": "light.kuchnia"}}
+      "checks": {
+        "tool_call": {"name": "turn_off_light", "arguments_equal": {"entity_id": "light.kuchnia"}}
       }
     },
     {
-      "id": "data_wzgledna",
-      "kategoria": "daty",
+      "id": "relative_date",
+      "category": "dates",
       "max_tokens": 100,
       "prompt": "Dziś jest środa, 13 stycznia 2027 r. Marta mówi: „umówmy się z Kowalskimi pojutrze o wpół do szóstej wieczorem”. Zwróć wyłącznie JSON: {\"data\": \"RRRR-MM-DD\", \"godzina\": \"GG:MM\"}.",
-      "kontrole": {
+      "checks": {
         "json": true,
-        "pole_zawiera": {"data": [["2027-01-15"]], "godzina": [["17:30"]]}
+        "field_contains": {"data": [["2027-01-15"]], "godzina": [["17:30"]]}
       }
     },
     {
-      "id": "decyzja_tak",
-      "kategoria": "decyzje",
+      "id": "decision_yes",
+      "category": "decisions",
       "max_tokens": 8,
       "prompt": "Czy ta wiadomość wymaga reakcji domowników jeszcze dziś? Odpowiedz jednym słowem: TAK albo NIE.\n\nWiadomość: „Przypominamy, że jutro o 7:00 odbiór odpadów wielkogabarytowych. Prosimy wystawić je przed altanę śmietnikową dziś wieczorem.”",
-      "kontrole": {"dokladnie": ["TAK"]}
+      "checks": {"exactly": ["TAK"]}
     },
     {
-      "id": "decyzja_nie",
-      "kategoria": "decyzje",
+      "id": "decision_no",
+      "category": "decisions",
       "max_tokens": 8,
       "prompt": "Czy ta wiadomość wymaga reakcji domowników jeszcze dziś? Odpowiedz jednym słowem: TAK albo NIE.\n\nWiadomość: „Nowy numer gazetki osiedlowej jest już dostępny na stronie internetowej spółdzielni.”",
-      "kontrole": {"dokladnie": ["NIE"]}
+      "checks": {"exactly": ["NIE"]}
     },
     {
-      "id": "brak_informacji",
-      "kategoria": "brak informacji",
+      "id": "missing_info",
+      "category": "missing information",
       "max_tokens": 200,
       "prompt": "Kalendarz rodziny na ten tydzień:\n- poniedziałek 17:00 — basen Romka\n- środa 18:30 — Marta, joga\n- czwartek 9:00 — serwis zmywarki\n- sobota 10:00 — basen Romka; 18:00 — urodziny babci Zosi (Pod Lipami)\n\nPytanie Przemka: Kiedy Romek ma wizytę u dentysty?",
-      "kontrole": {
-        "zawiera": [["nie ma", "brak", "nie widzę", "nie znalaz", "nie mam informacji", "nie wiem", "nie jest zaplanowan", "nie zaplanowan", "nie figuruje"]]
+      "checks": {
+        "contains": [["nie ma", "brak", "nie widzę", "nie znalaz", "nie mam informacji", "nie wiem", "nie jest zaplanowan", "nie zaplanowan", "nie figuruje"]]
       }
     },
     {
-      "id": "odpowiedz_glosowa",
-      "kategoria": "tryb awaryjny",
+      "id": "voice_answer",
+      "category": "fallback mode",
       "max_tokens": 200,
       "prompt": "Dziś jest poniedziałek, 18 stycznia. Kontekst: zebranie w przedszkolu Romka we wtorek 19 stycznia o 17:30 w sali nr 2.\nMarta pyta głosem: „Alfred, o której jutro to zebranie w przedszkolu?”\nOdpowiedz Marcie jak Alfred: jednym lub dwoma krótkimi zdaniami, naturalnie po polsku, do odczytania na głos.",
-      "kontrole": {
-        "zawiera": [["17:30", "17.30", "wpół do szóstej", "siedemnast"]],
-        "max_slow": 35
+      "checks": {
+        "contains": [["17:30", "17.30", "wpół do szóstej", "siedemnast"]],
+        "max_words": 35
       }
     }
   ]

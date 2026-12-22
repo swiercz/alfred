@@ -1,0 +1,1 @@
+minitron-Q4_K_M: prompt 881 tok, 41.5 t/s (18.9 words/s); generation 128 tok, 9.4 t/s (3.6 words/s)

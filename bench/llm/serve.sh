@@ -1,25 +1,25 @@
 #!/bin/sh
-# Uruchamia llama-server z jednym modelem na rdzeniach modeli (vCPU 24-37, pamięć węzła 1),
-# tak jak w pomiarach Bociana z 20.12: 14 wątków, flash attention, kontekst 8192, jedno miejsce.
-# Wagi czytane z dysku tylko wtedy, gdy trzeba: najpierw start z tym, co jest w pamięci podręcznej
-# maszyny; gdy po starcie ponad 5% stron pliku modelu leży na węźle 0 (np. po pobraniu albo
-# kwantyzacji), restart z wyczyszczoną pamięcią podręczną tego pliku. Kolejne starty tego samego
-# modelu nie czytają więc całego pliku z dysku (wspólny, wolny NVMe hosta).
-# Użycie:
-#   sh bench/llm/serve.sh bocian [wzorzec, domyślnie IQ3_S; np. Q4_K_M dla wersji przepakowanej]
-#   sh bench/llm/serve.sh minitron|bielik45|pl-minitron [wzorzec, np. Q4_K_M]
-#   sh bench/llm/serve.sh stop      (po 15 s bez reakcji zabija proces)
+# Starts llama-server with one model on the model cores (vCPU 24-37, node 1 memory),
+# like the Bocian measurements of 20.12: 14 threads, flash attention, context 8192, one slot.
+# Weights are read from disk only when needed: first a start with whatever is in the machine's
+# page cache; when after the start more than 5% of the model file pages sit on node 0 (e.g. after a download or
+# quantization), a restart with the page cache of that file dropped. Later starts of the same
+# model therefore do not read the whole file from disk (the host's shared, slow NVMe).
+# Usage:
+#   sh bench/llm/serve.sh bocian [pattern, default IQ3_S; e.g. Q4_K_M for the requantized version]
+#   sh bench/llm/serve.sh minitron|bielik45|pl-minitron [pattern, e.g. Q4_K_M]
+#   sh bench/llm/serve.sh stop      (kills the process after 15 s without a reaction)
 set -eu
 PORT=18080
 PIDF=/tmp/llm-serve.pid
 
-zatrzymaj() {
+stop_server() {
   [ -f "$PIDF" ] && kill "$(cat "$PIDF")" 2>/dev/null || true
   i=0
   while pgrep -f -- "--port $PORT" >/dev/null; do
     i=$((i + 1))
     if [ "$i" -eq 15 ]; then
-      echo "serwer nie kończy pracy - zabijam (kill -9)" >&2
+      echo "server does not stop - killing it (kill -9)" >&2
       pkill -9 -f -- "--port $PORT" || true
     fi
     sleep 1
@@ -28,53 +28,53 @@ zatrzymaj() {
 }
 
 if [ "${1:-}" = stop ]; then
-  zatrzymaj
-  echo "serwer zatrzymany"
+  stop_server
+  echo "server stopped"
   exit 0
 fi
 
-wybierz() {  # dokładnie jeden plik .gguf w katalogu $1 pasujący do wzorca $2 (bez osadzeń ple)
-  pliki=$(find "$1" -maxdepth 1 -name '*.gguf' -not -name '*-ple-*' 2>/dev/null | grep -i -- "$2" | sort || true)
-  if [ "$(printf '%s\n' "$pliki" | grep -c .)" -ne 1 ]; then
-    echo "Potrzebny dokładnie jeden plik modelu w $1 pasujący do „$2” (najpierw pobierz.py; przy kilku podaj wzorzec):" >&2
-    printf '%s\n' "$pliki" >&2
+pick_model() {  # exactly one .gguf file in directory $1 matching pattern $2 (without the ple embeddings)
+  files=$(find "$1" -maxdepth 1 -name '*.gguf' -not -name '*-ple-*' 2>/dev/null | grep -i -- "$2" | sort || true)
+  if [ "$(printf '%s\n' "$files" | grep -c .)" -ne 1 ]; then
+    echo "Exactly one model file in $1 matching \"$2\" is needed (download.py first; if there are several, give a pattern):" >&2
+    printf '%s\n' "$files" >&2
     exit 1
   fi
-  M=$pliki
+  M=$files
 }
 
 case "${1:-}" in
   bocian)
     BIN=/srv/llama.cpp-bocian/build/bin/llama-server
-    wybierz /srv/models/bocian "${2:-IQ3_S}"
+    pick_model /srv/models/bocian "${2:-IQ3_S}"
     P=/srv/models/bocian/Bocian-S-1.01-ple-Q4_0.gguf
     set -- bocian --ple "$P" --reasoning off
     ;;
   minitron|bielik45|pl-minitron)
     BIN=/srv/llama.cpp/build/bin/llama-server
-    wybierz "/srv/models/bielik/$1" "${2:-.}"
+    pick_model "/srv/models/bielik/$1" "${2:-.}"
     P=""
     set -- "$1"
     ;;
   *)
-    echo "Użycie: sh $0 bocian|minitron|bielik45|pl-minitron [wzorzec] | stop" >&2
+    echo "Usage: sh $0 bocian|minitron|bielik45|pl-minitron [pattern] | stop" >&2
     exit 1
     ;;
 esac
 
 if pgrep -f llama-server >/dev/null; then
-  echo "Działa już llama-server (np. kontener bocian albo poprzedni test). Zatrzymaj go:" >&2
-  echo "  docker compose -f ~/git/alfred/deploy/alfred-vm/compose.yaml stop bocian   albo   sh $0 stop" >&2
+  echo "llama-server is already running (e.g. the bocian container or a previous test). Stop it:" >&2
+  echo "  docker compose -f ~/git/alfred/deploy/alfred-vm/compose.yaml stop bocian   or   sh $0 stop" >&2
   exit 1
 fi
 
-nazwa=$1
+name=$1
 shift
-kw=$(basename "$M" | grep -o -i -E 'I?Q[0-9]_[A-Z0-9_]*[A-Z0-9]' | head -n 1 | tr 'a-z' 'A-Z' || true)
-alias="$nazwa-${kw:-gguf}"
+quant=$(basename "$M" | grep -o -i -E 'I?Q[0-9]_[A-Z0-9_]*[A-Z0-9]' | head -n 1 | tr 'a-z' 'A-Z' || true)
+alias="$name-${quant:-gguf}"
 LOG="/tmp/llm-$alias.log"
 
-uruchom() {
+start_server() {
   nohup numactl --physcpubind=24-37 --membind=1 "$BIN" -m "$M" "$@" --alias "$alias" \
     -t 14 -fa on -c 8192 -np 1 --jinja --host 127.0.0.1 --port $PORT > "$LOG" 2>&1 &
   echo $! > "$PIDF"
@@ -92,28 +92,28 @@ sys.exit(1)
 EOF
 }
 
-na_wezle0() {  # odsetek stron pliku $1 (w pamięci serwera) leżących na węźle 0; -1, gdy za mało stron
+pct_on_node0() {  # percentage of the pages of file $1 (in the server's memory) on node 0; -1 when too few pages
   awk -v f="file=$1" 'index($0, f) { for (i = 1; i <= NF; i++) { if ($i ~ /^N0=/) n0 += substr($i, 4); if ($i ~ /^N1=/) n1 += substr($i, 4) } }
     END { t = n0 + n1; if (t < 1000) print -1; else printf "%d\n", 100 * n0 / t }' "/proc/$(cat "$PIDF")/numa_maps" 2>/dev/null || echo -1
 }
 
-if ! uruchom "$@"; then
-  echo "serwer nie wstał w 20 min - zobacz $LOG" >&2
+if ! start_server "$@"; then
+  echo "server did not come up within 20 min - see $LOG" >&2
   exit 1
 fi
-zle=""
+bad=""
 for f in "$M" $P; do
-  p=$(na_wezle0 "$f")
-  [ "$p" -gt 5 ] && zle="$zle $f" && echo "$p% stron $(basename "$f") na węźle 0"
+  p=$(pct_on_node0 "$f")
+  [ "$p" -gt 5 ] && bad="$bad $f" && echo "$p% of the pages of $(basename "$f") on node 0"
 done
-if [ -n "$zle" ]; then
-  echo "restart z wyczyszczoną pamięcią podręczną - wagi wczytają się na węzeł 1"
-  zatrzymaj
-  for f in $zle; do dd if="$f" iflag=nocache count=0 status=none; done
-  if ! uruchom "$@"; then
-    echo "serwer nie wstał w 20 min - zobacz $LOG" >&2
+if [ -n "$bad" ]; then
+  echo "restart with the page cache dropped - the weights will load onto node 1"
+  stop_server
+  for f in $bad; do dd if="$f" iflag=nocache count=0 status=none; done
+  if ! start_server "$@"; then
+    echo "server did not come up within 20 min - see $LOG" >&2
     exit 1
   fi
 fi
-echo "gotowy: $alias ($(du -h "$M" | cut -f1), $M; dziennik $LOG)"
+echo "ready: $alias ($(du -h "$M" | cut -f1), $M; log $LOG)"
 grep -h -E 'file (type|size)|model (ftype|size)' "$LOG" || true
