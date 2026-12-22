@@ -43,6 +43,7 @@ services:
       --jinja --reasoning ${BOCIAN_REASONING:-off}
       --temp 0.6 --min-p 0.1 --top-k 0 --top-p 1.0
       --host 0.0.0.0 --port 8080
+      ${BOCIAN_EXTRA_ARGS:-}
     restart: unless-stopped
 
   qwen:
@@ -68,8 +69,6 @@ services:
       - "8444:8444"                   # chat with Qwen (when it is running)
     environment:
       UI_HOST: ${UI_HOST:-172.23.0.7}
-      UI_USER: ${UI_USER:-przemek}
-      UI_PASSWORD_HASH: ${UI_PASSWORD_HASH:?set UI_PASSWORD_HASH in .env - see README.md, step 3}
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data              # incl. the key of Caddy's own certificate authority

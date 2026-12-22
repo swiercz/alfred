@@ -1,7 +1,8 @@
-# Chat interface for the local models: HTTPS (Caddy's own certificate authority) and a password.
-# Behind the password are llama-server's built-in web UI (chat history stays in the browser)
-# and its OpenAI-compatible API (/v1). The address, user and password hash come from .env;
-# ports 8443 (Bocian) and 8444 (Qwen) are published by compose.yaml.
+# Chat interface for the local models: HTTPS (Caddy's own certificate authority), no login —
+# the VM is reachable only from the home network over the VPN (decision of 22.12).
+# Behind it are llama-server's built-in web UI (chat history stays in the browser) and its
+# OpenAI-compatible API (/v1). The address comes from .env; ports 8443 (Bocian) and
+# 8444 (Qwen) are published by compose.yaml.
 
 {
 	admin off
@@ -14,9 +15,6 @@
 
 (chat) {
 	tls internal
-	basic_auth {
-		{$UI_USER} {$UI_PASSWORD_HASH}
-	}
 	reverse_proxy {args[0]}:8080
 }
 

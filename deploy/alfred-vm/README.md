@@ -6,7 +6,7 @@ Pierwsza część wdrożenia: model ciągły **Bocian S 1.01** z czatem w przegl
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `bocian` | `llama-server` z `llama.cpp` `c873d177` i poprawką autorów modelu | 24–37 | węzeł 1 (`numactl --membind=1`), wagi i osadzenia `ple` w pamięci procesu (`--load-mode none --lazy-mode off`; maszyna bez swapu, więc nie wypadną z RAM) | `models` — wewnętrzna, bez internetu | — |
 | `qwen` (profil `night`) | `llama-server` z `llama.cpp` `ddf699022` | 24–37, zamiast Bociana | węzeł 1, `--load-mode none` | `models` | — |
-| `webui` | Caddy: HTTPS z własnym urzędem certyfikacji i hasło przed wbudowanym czatem `llama-server` | 10–23 | — | `models` i `front` | 8443 (Bocian), 8444 (Qwen) |
+| `webui` | Caddy: HTTPS z własnym urzędem certyfikacji przed wbudowanym czatem `llama-server`, bez logowania (maszyna jest osiągalna tylko z sieci domowej przez VPN) | 10–23 | — | `models` i `front` | 8443 (Bocian), 8444 (Qwen) |
 
 Pliki: [compose.yaml](compose.yaml) (usługi), [llama/](llama/) (obraz `llama-server`: `Dockerfile`, `entrypoint.sh`, `patches/`), [caddy/Caddyfile](caddy/Caddyfile) (czat), [.env.example](.env.example) (wzór ustawień), [setup-host.sh](setup-host.sh) (Docker i ustawienia maszyny), [tools/speed-test.sh](tools/speed-test.sh) (pomiar szybkości modelu).
 
@@ -50,15 +50,13 @@ sha256sum llama/patches/bocian/nvfp4_act_sat.patch
 
 Plik nie trafia do git. Plik `SHA256SUMS` (w git) przypina przejrzaną wersję poprawki: budowa sprawdza skrót i przerywa się, gdy poprawka jest inna ([llama/patches/bocian/README.md](llama/patches/bocian/README.md)).
 
-### 3. Hasło i plik `.env`
+### 3. Plik `.env`
 
 ```bash
-cp .env.example .env && chmod 600 .env
-docker run --rm -it caddy:2 caddy hash-password
-nano .env
+cp .env.example .env
 ```
 
-`hash-password` pyta o hasło dwa razy (nie zostaje w historii powłoki) i wypisuje skrót `$2a$14$…`. Wklej go do `UI_PASSWORD_HASH` **w apostrofach**. Bez skrótu `docker compose` odmówi startu. Ostrzeżenie `The "…" variable is not set` przy `docker compose` oznacza skrót bez apostrofów — Compose rozwija wtedy fragmenty po `$` i psuje skrót. Sprawdzenie: `docker compose config -q` nie wypisuje nic.
+Czat działa bez logowania (decyzja z 22.12): maszyna jest osiągalna tylko z sieci domowej przez VPN. W OPNsense porty 8443 i 8444 powinny być otwarte tylko dla zaufanych sieci.
 
 Model: domyślnie Bocian w Q4_K_M przepakowanym z IQ3_S (decyzja z 21.12: ok. 30% szybsze generowanie przy tej samej jakości, [bench/llm](../../bench/llm/README.md)). Plik robi się raz z oryginalnego IQ3_S (`sh bench/llm/series.sh --bocian-q4` albo polecenie z [bench/llm/README.md](../../bench/llm/README.md), „Opcjonalnie”) — to ok. 22 GB zapisu, więc najpierw limit dysku VM 107 z tamtego README. Oryginał: `BOCIAN_MODEL=bocian/Bocian-S-1.01-IQ3_S.gguf` w `.env`.
 
@@ -73,7 +71,7 @@ docker compose logs -f bocian
 
 - **Budowa** (szac. 5–10 min) pobiera `llama.cpp` z GitHuba i pakiety Debiana, nakłada poprawkę i kompiluje pod ten procesor na wszystkich 48 vCPU — dlatego przed startem modelu. Potrzebuje internetu.
 - **Start:** wczytanie wag do pamięci procesu na węźle 1 (`--load-mode none`, bez `mmap`; ta wersja `llama.cpp` nie ma już `--mlock`). Maszyna nie ma swapu, więc wagi i tak nie wypadną z RAM — blokowanie (`--load-mode mlock`) nic tu nie daje, a `llama.cpp` nie blokuje wag przepakowanych dla AVX2 (bufor `CPU_REPACK`); próba z 21.12 kończyła się ostrzeżeniem `failed to mlock`. Wagi są kopią w pamięci procesu, więc pamięć podręczna plików nie musi być czyszczona: gdy pliki są w pamięci maszyny, start trwa szac. kilkanaście–kilkadziesiąt sekund, inaczej kontener czyta ok. 33 GB z dysku (wagi Q4_K_M i osadzenia `ple`) — 21.12 ok. 1 min; w tym czasie nie uruchamiaj innych dużych operacji dyskowych. Osadzenia są w całości w RAM (`--lazy-mode off`, +11,5 GB): czytane na żądanie (`--lazy-mode`) brałyby wiersze z dysku przy generowaniu, a dysk Newtona bywa zapchany. Ostrzeżenia `model has unused tensor blk.40.*` to głowica dekodowania spekulatywnego MTP, której nie używamy (była wolniejsza) — nie jest wczytywana. `docker compose ps` pokazuje `health: starting`, potem `healthy`.
-- **Dziennik:** czekaj na `server is listening`; Ctrl+C kończy podgląd, kontener działa dalej. Poprawka działa, gdy w dzienniku jest `NVFP4 activation saturation for N weights` (`docker compose logs bocian | grep -i saturation`).
+- **Dziennik:** czekaj na `server is listening`; Ctrl+C kończy podgląd, kontener działa dalej. Działanie poprawki widać po odpowiedziach: bez niej model pisze zepsuty tekst. Wpis `NVFP4 activation saturation for N weights` jest na poziomie INFO biblioteki i przy domyślnym dzienniku serwera się nie pokazuje.
 
 ### 5. Sprawdzenie przypięcia i szybkości
 
@@ -93,6 +91,17 @@ Oczekiwane:
 
 Generowanie wyraźnie wolniejsze (szac. 8 t/s i mniej) i dużo pamięci w `Node 0` oznacza wagi na złym węźle — sprawdź w dzienniku (`docker compose logs bocian | head`), czy jest `entrypoint: memory on NUMA node 1` i nie ma błędu `set_mempolicy`, potem `docker compose restart bocian`.
 
+**Strojenie serwera** (22.12). Na CPU wąskim gardłem jest wczytywanie promptu (ok. 50 tokenów/s), więc najważniejsze są pamięć podręczna promptu i szybkość wczytywania długiego promptu:
+
+```bash
+sh tools/cache-test.sh                                    # ok. 2 min
+BOCIAN_EXTRA_ARGS='-ub 2048' docker compose up -d bocian  # próba opcji; po „healthy” znowu cache-test.sh
+docker compose up -d bocian                               # powrót do ustawień z compose.yaml
+```
+
+- **`cache-test.sh`:** pytanie z promptem systemowym ok. 2 tys. tokenów, potem kolejne z tym samym początkiem, także po dwóch obcych zapytaniach, które zajmują oba sloty. Dla każdego wypisuje, ile tokenów serwer przetworzył, a ile wziął z pamięci. Gdy pamięć działa, pytania B i D przetwarzają tylko kilkadziesiąt tokenów. Pierwsze (zimne) pytanie mierzy też szybkość wczytywania długiego promptu.
+- **`BOCIAN_EXTRA_ARGS`:** dodatkowe opcje `llama-server` na czas próby, bez zmiany `compose.yaml`. Zmienna w poleceniu ma pierwszeństwo przed `.env`. Restart bierze wagi z pamięci maszyny, więc trwa kilkadziesiąt sekund.
+
 ### 6. Czat w przeglądarce
 
 - Adres: **https://172.23.0.7:8443** (Bocian). Z mieszkania przez VPN potrzebna reguła w OPNsense: TCP 8443–8444 do 172.23.0.7 tylko z zaufanych sieci.
@@ -104,9 +113,9 @@ Generowanie wyraźnie wolniejsze (szac. 8 t/s i mniej) i dużo pamięci w `Node 
   - iPhone: wyślij plik (AirDrop), zainstaluj profil, potem Ustawienia → Ogólne → To urządzenie → Ustawienia zaufania certyfikatów → włącz.
 
   > Klucz tego urzędu leży w wolumenie `alfred_caddy_data` w VM 107. Kto go przejmie, wystawi certyfikat, który urządzenia ufające temu urzędowi przyjmą dla dowolnej strony — dlatego zaufanie tylko na własnych urządzeniach albo zostań przy akceptowaniu ostrzeżenia.
-- **Logowanie:** użytkownik i hasło z kroku 3.
+- **Bez logowania** — maszyna jest osiągalna tylko z sieci domowej przez VPN (krok 3).
 - **Historia czatu** zostaje w przeglądarce (każde urządzenie ma swoją), na serwerze nic się nie zapisuje.
-- **API** zgodne z OpenAI: `https://172.23.0.7:8443/v1`, z tym samym hasłem — np. do testów ze skryptów na Macu.
+- **API** zgodne z OpenAI: `https://172.23.0.7:8443/v1` — np. do testów ze skryptów na Macu.
 
 ### 7. Qwen zamiast Bociana
 
@@ -144,7 +153,6 @@ Oba modele liczą na rdzeniach 24–37, więc nigdy nie działają naraz (pomiar
 | budowa: `No patches in patches/bocian/` | krok 2 |
 | budowa: `sha256sum: WARNING: 1 computed checksum did NOT match` | poprawka inna niż przejrzana (np. nowa wersja w repozytorium modelu) — nie budować, najpierw przegląd i nowy `SHA256SUMS` |
 | budowa: `patch does not apply` | poprawka nie pasuje do wersji `llama.cpp` — wersji Bociana w `compose.yaml` nie zmieniać bez nowej poprawki od autorów |
-| `docker compose`: `set UI_PASSWORD_HASH in .env` | krok 3 |
 | dziennik: `set_mempolicy: Operation not permitted` albo `No NUMA available` | brak `cap_add: SYS_NICE` w `compose.yaml` |
 | dziennik: `failed to mlock` | tylko przy `--load-mode mlock` albo `mmap+mlock` (21.12 blokada bufora 15,8 GiB się nie udała, przyczyna niewyjaśniona) — maszyna nie ma swapu, więc bez znaczenia; zostaw `--load-mode none` |
 | dziennik: `error: invalid argument: --mlock` | stary `compose.yaml` — ta wersja `llama.cpp` ma `--load-mode` zamiast `--mlock` (`git pull`) |
@@ -160,5 +168,6 @@ Oba modele liczą na rdzeniach 24–37, więc nigdy nie działają naraz (pomiar
 - **Zapora:** Docker sam zarządza swoimi regułami (iptables-nft). Własne reguły (HPS, `egress_guard`) — tylko w łańcuchu `DOCKER-USER`; bez `flush ruleset` w `/etc/nftables.conf`, bo usunąłby reguły Dockera i odciął kontenery.
 - **Internet do budowy:** github.com, deb.debian.org i Docker Hub (obrazy `debian`, `caddy`). Gdy OPNsense ograniczy maszynę do listy adresów, budowa i aktualizacje potrzebują ich na chwilę.
 - **Ustawienia Bociana** jak u autorów (`--temp 0.6 --min-p 0.1 --top-k 0 --top-p 1.0`), bez myślenia (`BOCIAN_REASONING=off`), 2 równoległe rozmowy po 32 768 tokenów kontekstu (`-c 65536 -np 2` — `-c` to kontekst wszystkich rozmów razem; do 21.12 było 32 768 na obie, czyli 16 tys. na rozmowę). Więcej nie ma sensu na CPU: pamięć podręczna KV Bociana jest mała (pełną uwagę ma co czwarta warstwa; szac. ok. 22 KB na token, czyli 256 tys. tokenów to ok. 6 GB na rozmowę), ale wczytanie promptu idzie ok. 50 tokenów/s — 32 tys. tokenów to szac. ok. 11 min, a 256 tys. ok. 1,5 h. Myślenie dla pojedynczego zapytania API: `"chat_template_kwargs": {"reasoning_effort": "high"}`.
-- **Długie rozmowy — do sprawdzenia:** czy pamięć podręczna promptu działa przy hybrydowej budowie Bociana. Po 3–4 wiadomościach w jednej rozmowie: `docker compose logs bocian | grep 'prompt eval time'`. Jeśli każda odpowiedź przetwarza całą historię (tysiące tokenów po ok. 45 t/s), czas oczekiwania rośnie z długością rozmowy.
+- **Długie rozmowy:** czy pamięć podręczna promptu działa przy hybrydowej budowie Bociana, pokazuje `tools/cache-test.sh` (krok 5). Serwer robi punkty kontrolne stanu na początku każdej wiadomości użytkownika, więc w rozmowie powinien przetwarzać tylko nową wiadomość i ostatnią odpowiedź.
+- **Bez logowania:** czat i API są dostępne dla każdego, kto dotrze do 172.23.0.7:8443 lub 8444. Gdy Alfred zacznie wysyłać do Bociana prywatne dane, czat trzeba odciąć od tej instancji albo znowu zabezpieczyć: serwer pokazuje bez hasła m.in. stan slotów z bieżącymi promptami (`/slots`).
 - **Open WebUI** — opcja na później (historia na serwerze, konta, dokumenty). Jest dużo cięższy (Python, kilka GB obrazu i ok. 1–2 GB RAM, szac.) i przy starcie pobiera modele z internetu, jeśli nie ustawi się trybu offline. Do rozmów z Bocianem wystarcza wbudowany czat `llama-server`.
