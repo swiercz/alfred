@@ -1,6 +1,6 @@
 # Alfred
 
-Hybrydowy, prywatny asystent domowy. Dokumentacja jest po polsku, kod po angielsku (DESIGN.md, sekcja 5).
+Hybrydowy, prywatny asystent domowy. Dokumentacja jest po polsku, kod po angielsku (DESIGN.md, sekcja 5). Agent, który przejmuje pracę, zaczyna od [docs/przekazanie-pracy.md](docs/przekazanie-pracy.md) — stan prac, sposób pracy i kolejne kroki.
 
 | Miejsce | Co zawiera |
 | :--- | :--- |

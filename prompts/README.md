@@ -26,7 +26,7 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [house-control](skills/house-control/SKILL.md) — zasady wywoływania narzędzi sterowania | ciągły | wywołania narzędzi | sprawdzona w teście |
 | [wingman-hint](skills/wingman-hint/SKILL.md) — cicha podpowiedź na zegarek | ciągły | JSON | sprawdzona w teście |
 | [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | ciągły | JSON | sprawdzona w teście |
-| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 22.12: spokojny dzień 0/3; wybór pozycji przeniesiony do kodu) |
+| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 22.12: 5 z 6; zły wołacz i komentarz o danych) |
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | projekt |
 | [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt |
 

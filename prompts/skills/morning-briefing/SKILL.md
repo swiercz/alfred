@@ -9,7 +9,7 @@ metadata:
   max_tokens: 300
   temperature: 0.4
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — dzień z wieloma sprawami 3/3 po pięciu rundach poprawek; spokojny dzień 0/3 dwa razy: najpierw model powtarzał wszystkie pozycje, także dobrą jakość powietrza, a bez nich wyliczał sprawy z listy w prompcie, których w danych nie było („przedszkole, komunikacja i rachunki nie wymagają dziś uwagi”), i komentował zasady („w powietrzu nie ma zła”); teraz wybór pozycji należy do kodu, a prompt każe mówić tylko o pozycjach z danych, do testu
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po przeniesieniu wyboru pozycji do kodu 5 z 6 przebiegów bez błędów w kontrolach (dzień z wieloma sprawami 3/3, spokojny dzień 2/3 — raz 5 zdań), ale w odpowiedziach zły wołacz „Cześć Marty” (2 razy, prompt zna tylko dopełniacz) i raz „To wszystko, co jest w danych”; do poprawy: wołacz z form imienia i kontrola komentarzy o danych
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
