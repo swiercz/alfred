@@ -5452,6 +5452,10 @@
      "ok": true
     },
     {
+     "desc": "run 1: does not contain \"wypadasz\"",
+     "ok": false
+    },
+    {
      "desc": "run 1: at most 6 sentences (got 5)",
      "ok": true
     },
@@ -5508,6 +5512,10 @@
      "ok": true
     },
     {
+     "desc": "run 2: does not contain \"wypadasz\"",
+     "ok": true
+    },
+    {
      "desc": "run 2: at most 6 sentences (got 6)",
      "ok": true
     },
@@ -5561,6 +5569,10 @@
     },
     {
      "desc": "run 3: does not contain \"re:składk[^.]*\\bdziś\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"wypadasz\"",
      "ok": true
     },
     {
@@ -5637,6 +5649,10 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"wypadasz\"",
+       "ok": false
+      },
+      {
        "desc": "at most 6 sentences (got 5)",
        "ok": true
       },
@@ -5708,6 +5724,10 @@
        "ok": true
       },
       {
+       "desc": "does not contain \"wypadasz\"",
+       "ok": true
+      },
+      {
        "desc": "at most 6 sentences (got 6)",
        "ok": true
       },
@@ -5776,6 +5796,10 @@
       },
       {
        "desc": "does not contain \"re:składk[^.]*\\bdziś\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"wypadasz\"",
        "ok": true
       },
       {

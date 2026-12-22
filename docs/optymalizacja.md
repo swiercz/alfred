@@ -108,7 +108,7 @@ Kolumna „Do Qwena lub Gemini” to szacunek, jaka część przypadków dojdzie
 | Duplikaty faktów | osadzenia i te same encje | sprzeczne fakty | rzadko |
 | Pomysły na prezenty (F22) | słownik wyzwalaczy („marzy mi się”, „przydałby się”) i klasyfikator | jest kandydat → zwięzła treść pomysłu | tylko kandydaci |
 | Tematy wrażliwe i emocje (U7) | słownik i klasyfikator; ożywioną wymianę zdań zdradzają cechy dźwięku: głośność, nakładanie się mowy, tempo | — | 0 |
-| Dygresje (U7) | warunki sprawdza kod: wspólne audytorium (`known_to`), podobieństwo tematu (osadzenia), brak emocji; treść z szablonu | — | 0 |
+| Dygresje (U7) | warunki sprawdza kod: wspólne audytorium (`known_to`), podobieństwo tematu (osadzenia), brak emocji, limit; zapasowo treść z szablonu | kandydat przeszedł warunki → zdanie napisane w tle przez model ciągły ([by-the-way](../prompts/skills/by-the-way/SKILL.md)), zanim ktoś wywoła Alfreda | 0 |
 
 **Wiadomości i dokumenty**
 

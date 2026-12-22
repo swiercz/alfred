@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "properties": {
+    "add": {"type": "boolean"},
+    "text": {"type": ["string", "null"]},
+    "reason": {"type": "string"}
+  },
+  "required": ["add", "text", "reason"],
+  "additionalProperties": false
+}

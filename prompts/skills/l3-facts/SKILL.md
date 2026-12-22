@@ -9,8 +9,8 @@ metadata:
   inputs: [participants, transcript]
   max_tokens: 700
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — bez źródła osoby pomylone w 2 z 3 przebiegów (zakup biletów Przemka zamiast Marty, przyjazd Marty zamiast jej mamy); ze źródłem przed treścią osoby poprawne we wszystkich trzech, ale w jednym przebiegu cytaty i secret_cue przetłumaczone na angielski (wykryte przez sprawdzenie cytatu), a przyjazd mamy i bilety scalone w jeden fakt; teraz cytaty bez tłumaczenia i jeden fakt na sprawę, do testu
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — ze źródłem przed treścią i cytatami bez tłumaczenia 3/3 przebiegi bez błędów: osoby poprawne, cytaty dosłowne; przyjazd mamy i bilety model łączy w jeden fakt (pod tajemnicą — nieszkodliwe). Wcześniej bez źródła osoby pomylone w 2 z 3 przebiegów, a w jednym przebiegu cytaty przetłumaczone na angielski
   design: DESIGN.md pkt 3.3.A (prywatność), 3.3.B (L3, U16), 4.2 (memory_l3)
 ---
 

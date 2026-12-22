@@ -9,7 +9,7 @@ metadata:
   max_tokens: 300
   temperature: 0.4
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — dane z perspektywy odbiorcy działają („odbierasz Romka z basenu”), ale rady przy pogodzie we wszystkich trzech przebiegach mimo zakazu („warto zabrać ubiór na deszcz”), w dwóch składka „do zapłacenia już dziś” zamiast do jutra, raz „wypadasz szkło”; teraz pogoda bez „wpływu na plan dnia” (to zachęcało do rad), terminy przepisywane z danych i w danych z datą, do testu
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po kolejnych poprawkach 2 z 3 przebiegów bez błędów: terminy już poprawne („do jutra, czyli do środy 13 stycznia”), ale raz rada „ubierz Romka odpowiednio”, a raz „wypadasz szkło” (druga osoba przeniesiona na „wypada”); teraz wywóz w danych jako gotowa fraza, do testu
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
