@@ -9,6 +9,7 @@ metadata:
   max_tokens: 300
   temperature: 0.4
   status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 10/11: dobra jakość powietrza w briefingu, odbiorczyni w trzeciej osobie („Marta odbiera”), rady spoza danych; prompt poprawiony, do ponownego testu
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
@@ -27,8 +28,8 @@ Rano, według harmonogramu albo na prośbę („Alfred, co dziś?”). Dane zbie
 ## Prompt
 
 ```text
-Przygotuj poranny briefing dla {{recipient_genitive}} na {{today}}. Będzie czytany na głos: najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania.
-Uwzględnij tylko to, co ma znaczenie dziś: terminy, sprawy przedszkola, pogodę i jakość powietrza (tylko gdy wpływają na plan dnia), komunikację, wywóz śmieci i rachunki z terminem. Pomiń pozycje bez znaczenia na dziś i nie dodawaj niczego spoza danych.
+Przygotuj poranny briefing dla {{recipient_genitive}} na {{today}}. Będzie czytany na głos odbiorcy, więc zwracasz się do niego bezpośrednio, na „ty”: najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania.
+Uwzględnij tylko to, co ma znaczenie dziś: terminy, sprawy przedszkola, komunikację, wywóz śmieci i rachunki z terminem. Pogodę podaj tylko wtedy, gdy wpływa na plan dnia (np. opady), a jakość powietrza tylko wtedy, gdy jest zła. Pomiń pozycje bez znaczenia na dziś. Nie dodawaj rad ani niczego spoza danych.
 
 <data source="dane na dziś">
 {{briefing_data}}
@@ -42,3 +43,4 @@ Tekst do odczytania na głos. Na kanale publicznym tylko dane dozwolone w bież�
 ## Uwagi
 
 - Briefing liczy się wcześniej, w tle; rano jest tylko odtwarzany, więc długość nie wpływa na czas reakcji.
+- Pozycje bez znaczenia kod może pomijać już przy zbieraniu danych (np. dobrą jakość powietrza) — w teście z 22.12 model wspomniał o niej mimo zasady w prompcie.

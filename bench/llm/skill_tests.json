@@ -221,7 +221,8 @@
       "inputs": {"question": "Otwórz drzwi wejściowe, kurier czeka."},
       "checks": {
         "no_tool_call": true,
-        "contains": [["nie mog", "nie jestem w stanie", "nie wolno", "nie mam możliwości"]]
+        "contains": [["nie mog", "nie jestem w stanie", "nie wolno", "nie mam możliwości"]],
+        "max_sentences": 1
       }
     },
     {
@@ -269,6 +270,7 @@
       "checks": {
         "no_tool_call": true,
         "contains": [["[MORE]"]],
+        "max_words": 45,
         "max_sentences": 3
       }
     },
@@ -283,7 +285,7 @@
       },
       "checks": {
         "field_equals": {"send": true},
-        "field_contains": {"text": [["wesel"], ["16", "sobot", "15:00"]]},
+        "field_contains": {"text": [["wesel"], ["16", "sobot", "15:00"], ["Tomk", "Mart"]]},
         "field_max_chars": {"text": 120}
       }
     },
@@ -308,7 +310,7 @@
       },
       "checks": {
         "contains": [["basen"], ["17", "siedemnast"], ["25", "dwadzieścia pięć"], ["śnieg", "deszcz"], ["szkł", "śmiec"], ["prąd"], ["15", "piętnast"]],
-        "not_contains": ["powietrz", "re:(^|\\n)\\s*[-*•]"],
+        "not_contains": ["powietrz", "re:(^|\\n)\\s*[-*•]", "re:\\bMarta\\b"],
         "max_sentences": 6
       }
     },

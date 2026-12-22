@@ -2,7 +2,7 @@
   "type": "object",
   "properties": {
     "send": {"type": "boolean"},
-    "text": {"type": ["string", "null"], "maxLength": 120},
+    "text": {"type": ["string", "null"]},
     "reason": {"type": "string"}
   },
   "required": ["send", "text", "reason"],

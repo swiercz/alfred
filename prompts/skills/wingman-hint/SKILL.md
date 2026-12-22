@@ -10,6 +10,7 @@ metadata:
   max_tokens: 150
   temperature: 0.2
   status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 11/11, ale tekst na zegarek ucięty w pół słowa przez maxLength w gramatyce i zmienione imię (Tomasz zamiast Tomka); limit przeniesiony do kodu, prompt poprawiony, do ponownego testu
   design: DESIGN.md pkt 1.3 (Silent Wingman, U18), 3.3.M (broker powiadomień)
 ---
 
@@ -34,13 +35,13 @@ Kandydat na cichą podpowiedź na zegarek {{recipient_genitive}} (powód: {{trig
 {{candidate}}
 
 Oceń, czy podpowiedź jest teraz naprawdę przydatna: dotyczy tego, o czym mowa, i odbiorca może z niej skorzystać od razu. Jeśli nie, send to false.
-Jeśli tak, napisz tekst na zegarek: najwyżej 120 znaków, krótki tytuł i jedno zdanie, bez zbędnych słów.
-Zwróć wyłącznie JSON: {"send": true albo false, "text": tekst albo null, "reason": krótko, dlaczego}.
+Jeśli tak, napisz tekst na zegarek: krótki tytuł i jedno zdanie, razem najwyżej 100 znaków. Imiona, daty i godziny przepisz z kandydata.
+Zwróć wyłącznie JSON: {"send": true albo false, "text": tekst albo null, "reason": powód w najwyżej 10 słowach}.
 ```
 
 ## Wynik
 
-JSON według [schema.json](schema.json). Przy `send: true` tekst idzie przez broker powiadomień, z limitem 1 podpowiedzi na 3 minuty na osobę i tylko do osoby obecnej w domu. `reason` trafia do dziennika i pomaga stroić progi.
+JSON według [schema.json](schema.json). Przy `send: true` tekst idzie przez broker powiadomień, z limitem 1 podpowiedzi na 3 minuty na osobę i tylko do osoby obecnej w domu. `reason` trafia do dziennika i pomaga stroić progi. Limit 120 znaków (DESIGN.md pkt 1.3) sprawdza kod, nie gramatyka: `maxLength` w schemacie ucinał tekst w pół słowa (test z 22.12). Za długi tekst kod odsyła modelowi z prośbą o skrócenie, a gdy dalej jest za długi, pomija podpowiedź.
 
 ## Uwagi
 

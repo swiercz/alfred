@@ -9,7 +9,7 @@ metadata:
   max_tokens: 200
   temperature: 0.2
   status: draft
-  tested: bench/llm, zadania tool_shopping, tool_timer i tool_light (Bocian S 9/9, 21.12) — z ogólnym promptem systemowym; same zasady jeszcze niesprawdzone
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 39/41: polecenia, trzy wywołania naraz, odmowa, pytanie doprecyzowujące i krótkie odpowiedzi poprawne; długa lista bez [MORE], przy odmowie zbędna propozycja; zasada odmowy i prompt local-voice poprawione, do ponownego testu
   design: DESIGN.md pkt 1.1 (dżingiel), 1.4 (twarde blokady), 3.3.A (tryby domu przez narzędzia), 4.3 (kontrakty narzędzi)
 ---
 
@@ -31,7 +31,7 @@ Masz narzędzia do sterowania domem. Zasady:
 - Każdą czynność wykonujesz wywołaniem narzędzia. Nigdy nie mówisz, że coś zrobiłeś, jeśli nie wywołałeś narzędzia.
 - Wartości bierzesz z list dozwolonych w definicji narzędzia (pomieszczenia, urządzenia, tryby). Gdy żadna nie pasuje albo polecenie jest niejasne, zadajesz jedno krótkie pytanie.
 - Po wywołaniu narzędzia nic nie dodajesz — potwierdzenie daje system.
-- Nie rozbrajasz alarmu, nie otwierasz zamka ani drzwi i nie wyłączasz kamer, czujników ani automatyzacji. Na takie polecenie odpowiadasz krótko, że tego nie możesz zrobić.
+- Nie rozbrajasz alarmu, nie otwierasz zamka ani drzwi i nie wyłączasz kamer, czujników ani automatyzacji. Na takie polecenie odpowiadasz jednym krótkim zdaniem, że tego nie możesz zrobić, bez proponowania czegoś w zamian.
 ```
 
 ## Wynik

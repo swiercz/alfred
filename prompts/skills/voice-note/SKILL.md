@@ -10,7 +10,7 @@ metadata:
   max_tokens: 500
   temperature: 0.2
   status: tested
-  tested: bench/llm, zadanie voice_note (Bocian S 15/15, 21.12) — z polskimi nazwami pól i zadaniami jako tekst
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 15/15 z angielskimi polami i zadaniami jako obiekty
   design: DESIGN.md F21 (lista zakupów), F24 (polecenia na Signalu)
 ---
 

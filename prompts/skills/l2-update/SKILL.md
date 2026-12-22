@@ -9,8 +9,8 @@ metadata:
   inputs: [l2_state, transcript]
   max_tokens: 600
   temperature: 0.2
-  status: tested
-  tested: bench/llm, zadanie l2_delta (Bocian S Q4_K_M, 21.12) — z polskimi nazwami pól; wariant z angielskimi polami i schema.json jeszcze niesprawdzony
+  status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 13/14: pominięte ustalenie godziny wyjazdu (angielska nazwa decisions węższa niż „ustalenia”); pola opisane po polsku, do ponownego testu
   design: DESIGN.md pkt 3.3.B (L2), 4.2 (memory_l2)
 ---
 
@@ -34,7 +34,13 @@ Aktualny stan rozmowy (L2):
 Nowy fragment transkrypcji (może zawierać błędy rozpoznawania mowy):
 {{transcript}}
 
-Zaktualizuj stan rozmowy. Zwróć wyłącznie JSON o polach zone, participants, topic, decisions, tasks, open_questions i positions. Każde zadanie zapisz jako obiekt {"who": ..., "what": ..., "when": ...}. Usuń z open_questions kwestie, które zostały rozstrzygnięte. Pole positions wypełnij tylko wtedy, gdy uczestnicy się nie zgadzają: [{"who": ..., "stance": ...}]; w przeciwnym razie zostaw pustą listę. Treść pól pisz po polsku.
+Zaktualizuj stan rozmowy. Zwróć wyłącznie JSON o polach:
+- zone, participants i topic — z dotychczasowego stanu; nowych uczestników dopisz;
+- decisions — wszystkie ustalenia: co, kiedy i gdzie, także godziny i warunki wynikające z innych planów; dotychczasowe zachowaj;
+- tasks — zadania jako obiekty {"who": ..., "what": ..., "when": ...};
+- open_questions — kwestie jeszcze nierozstrzygnięte; usuń te, które zostały rozstrzygnięte;
+- positions — tylko gdy uczestnicy się nie zgadzają: [{"who": ..., "stance": ...}]; w przeciwnym razie pusta lista.
+Treść pól pisz po polsku.
 ```
 
 ## Wynik

@@ -9,8 +9,8 @@ metadata:
   inputs: [today, audience, source, messages]
   max_tokens: 400
   temperature: 0.2
-  status: draft
-  tested: bench/llm, zadania kindergarten_messages i water_outage_email (Bocian S 9/10 i 7/7, 21.12) — w wariantach z odpowiedzią tekstem
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 2/2 przypadki, 24/24 kontroli; wcześniej bench/llm w wariantach z odpowiedzią tekstem (21.12)
   design: DESIGN.md pkt 3.3.B (archiwum wiadomości), 4.2 (message_digests), U20
 ---
 

@@ -10,7 +10,7 @@ metadata:
   max_tokens: 4
   temperature: 0
   status: tested
-  tested: bench/llm, zadania decision_yes i decision_no (wszystkie modele, 21.12) — bez daty i bloku data
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — 3/3 z datą i blokiem data, także z poleceniem wstrzykniętym w wiadomość; wcześniej bench/llm (wszystkie modele, 21.12)
   design: DESIGN.md pkt 3.3.M (broker powiadomień), U20
 ---
 
