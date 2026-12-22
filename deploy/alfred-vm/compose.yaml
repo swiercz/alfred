@@ -39,7 +39,7 @@ services:
       -m /models/${BOCIAN_MODEL:-bocian/Bocian-S-1.01-Q4_K_M.gguf}
       --ple /models/${BOCIAN_PLE:-bocian/Bocian-S-1.01-ple-Q4_0.gguf}
       --alias bocian-s-1.01
-      -t 14 -fa on -c 32768 -np 2 --load-mode none --lazy-mode off
+      -t 14 -fa on -c 65536 -np 2 --load-mode none --lazy-mode off
       --jinja --reasoning ${BOCIAN_REASONING:-off}
       --temp 0.6 --min-p 0.1 --top-k 0 --top-p 1.0
       --host 0.0.0.0 --port 8080
