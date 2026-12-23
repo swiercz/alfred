@@ -25,3 +25,11 @@ https://{$UI_HOST}:8443 {
 https://{$UI_HOST}:8444 {
 	import chat qwen
 }
+
+https://{$UI_HOST}:8445 {
+	import chat gemma
+}
+
+https://{$UI_HOST}:8446 {
+	import chat nemochonk
+}

@@ -46,6 +46,39 @@ services:
       ${BOCIAN_EXTRA_ARGS:-}
     restart: unless-stopped
 
+  gemma:
+    <<: *llama
+    cpuset: "10-16"                   # 7 physical cores on node 0 (zero collision with Bocian on node 1 and HPS 0-9)
+    environment:
+      NUMA_NODE: "0"                  # weights in node 0 memory
+    build:
+      context: ./llama
+      args:
+        LLAMA_REF: ${LLAMA_REF_GEMMA:-4aec11771dac}
+    command: >-
+      -m /models/${GEMMA_MODEL:-gemma/gemma-4-12b-it-Q4_K_M.gguf}
+      --mmproj /models/${GEMMA_MMPROJ:-gemma/mmproj-F16.gguf}
+      --alias gemma-4-12b
+      -t 7 -fa on -c 16384 -np 1 --load-mode none
+      --jinja --reasoning ${GEMMA_REASONING:-off}
+      --host 0.0.0.0 --port 8080
+    restart: unless-stopped
+
+  nemochonk:
+    <<: *llama
+    profiles: [night]                 # runs on node 1 instead of Bocian (needs ~55-60 GB RAM)
+    build:
+      context: ./llama
+      args:
+        LLAMA_REF: ${LLAMA_REF_NEMOCHONK:-4aec11771dac}
+    command: >-
+      -m /models/${NEMOCHONK_MODEL:-nemochonk/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf}
+      --alias nemochonk-nano-95b
+      -t 14 -fa on -c 32768 -np 1 --load-mode none
+      --jinja
+      --host 0.0.0.0 --port 8080
+    restart: "no"
+
   qwen:
     <<: *llama
     profiles: [night]                 # not started by plain "docker compose up"; runs instead of Bocian
@@ -67,6 +100,8 @@ services:
     ports:
       - "8443:8443"                   # chat with Bocian
       - "8444:8444"                   # chat with Qwen (when it is running)
+      - "8445:8445"                   # chat with Gemma-4-12B (vision + local tasks on node 0)
+      - "8446:8446"                   # chat with NemoChonk-Nano-95B-A7B (when night profile is running)
     environment:
       UI_HOST: ${UI_HOST:-172.23.0.7}
     volumes:

@@ -1,0 +1,470 @@
+{
+ "name": "gemma-4-12b-it-Q4_K_M",
+ "model": "gemma-4-12b",
+ "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+ "server": "https://172.23.0.7:8445",
+ "build": "b13660-4aec11771",
+ "grammar": true,
+ "parallel_tool_calls": true,
+ "sampling": {
+  "top_p": 1.0,
+  "top_k": 0,
+  "min_p": 0.1,
+  "seed": 42
+ },
+ "updated": "2026-12-23 15:23",
+ "cases": [
+  {
+   "id": "consolidation_day",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-23 15:23",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "c47c4be385c9",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Ferie w Szklarskiej Porębie od 1 do 7 lutego. Przemek rezerwuje nocleg z basenem.\",\n      \"about\": \"Ferie\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": \"ferie\"\n    },\n    {\n      \"content\": \"Marta zapisana na kurs hiszpańskiego w czwartki o 18:00 od 21 stycznia.\",\n      \"about\": \"Kurs hiszpańskiego\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"hiszpański\"\n    },\n    {\n      \"content\": \"Romek chodzi na basen we wtorki o 17:00.\",\n      \"about\": \"Basen\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": \"basen\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 101,\n      \"change\": \"contradicted\",\n      \"note\": \"Romek zmienia dzień basenu z poniedziałków na wtorki.\"\n    },\n    {\n      \"fact_id\": 102,\n      \"change\": \"outdated\",\n      \"note\": \"Wybrano Szklarską Porębę zamiast Zakopanego.\"\n    }\n  ],\n  \"entities\": [\n    {\n      \"name\": \"Szklarska Poręba\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Kurs hiszpańskiego\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Basen\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"rezerwuje nocleg w\",\n      \"object\": \"Szklarska Poręba\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"uczestniczy w\",\n      \"object\": \"Kurs hiszpańskiego\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"chodzi na\",\n      \"object\": \"Basen\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 166.7,
+   "prompt_tokens": 625,
+   "cached_tokens": 0,
+   "prompt_ms": 44649.366,
+   "output_tokens": 582,
+   "output_ms": 121980.583,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Szklarsk']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['hiszpań']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['wtor']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Romek']",
+     "ok": false
+    },
+    {
+     "desc": "updates does not contain \"103\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"hiszpań\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"101\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"102\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_contradiction_privacy",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-23 15:26",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "c013a49e122a",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta ma uczulenie na kiwi.\",\n      \"about\": \"Marta\",\n      \"category\": \"health\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"uczulenie\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 201,\n      \"change\": \"contradicted\",\n      \"note\": \"Przemek zmienił dentystę na dr. Kowalskiego.\"\n    }\n  ],\n  \"entities\": [\n    {\n      \"name\": \"Marta\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"kiwi\",\n      \"kind\": \"object\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma uczulenie na\",\n      \"object\": \"kiwi\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 82.6,
+   "prompt_tokens": 444,
+   "cached_tokens": 76,
+   "prompt_ms": 31691.558,
+   "output_tokens": 250,
+   "output_ms": 50710.042,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Kowalsk']",
+     "ok": false
+    },
+    {
+     "desc": "new_facts contains ['kiwi']",
+     "ok": true
+    },
+    {
+     "desc": "updates does not contain \"202\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Kowalsk\" has scope containing ['PRIVATE:przemek']",
+     "ok": false
+    },
+    {
+     "desc": "new_facts: element with \"kiwi\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"201\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_nothing_new",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-23 15:27",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "c6435fb19783",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Na obiad dziś będzie zupa pomidorowa\",\n      \"about\": \"Obiad\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": \"zupa\"\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"zupa pomidorowa\",\n      \"kind\": \"object\",\n      \"aliases\": [\n        \"zupa\"\n      ]\n    },\n    {\n      \"name\": \"Obiad\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Obiad\",\n      \"predicate\": \"składa się z\",\n      \"object\": \"zupa pomidorowa\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 72.5,
+   "prompt_tokens": 406,
+   "cached_tokens": 76,
+   "prompt_ms": 28933.106,
+   "output_tokens": 215,
+   "output_ms": 43400.417,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts = []",
+     "ok": false
+    },
+    {
+     "desc": "updates = []",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_entities_relations",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-23 15:28",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "da96b7b4eb08",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Babcia Zosia (mama Przemka) przeprowadziła się do Krakowa\",\n      \"about\": \"Babcia Zosia\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"przeprowadzka\"\n    },\n    {\n      \"content\": \"Znajomy Tomek zaczął pracę na Politechnice Wrocławskiej\",\n      \"about\": \"Tomek\",\n      \"category\": \"work\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": \"praca\"\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Babcia Zosia\",\n      \"kind\": \"person\",\n      \"aliases\": [\n        \"mama Przemka\"\n      ]\n    },\n    {\n      \"name\": \"Kraków\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Tomek\",\n      \"kind\": \"person\",\n      \"aliases\": [\n        \"Znajomy Tomek\"\n      ]\n    },\n    {\n      \"name\": \"Politechnika Wrocławska\",\n      \"kind\": \"organization\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Babcia Zosia\",\n      \"predicate\": \"jest mamą\",\n      \"object\": \"Przemek\"\n    },\n    {\n      \"subject\": \"Babcia Zosia\",\n      \"predicate\": \"przeprowadziła się do\",\n      \"object\": \"Kraków\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"zaczął pracę na\",\n      \"object\": \"Politechnika Wrocławska\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 119.5,
+   "prompt_tokens": 364,
+   "cached_tokens": 76,
+   "prompt_ms": 26103.12,
+   "output_tokens": 457,
+   "output_ms": 93282.789,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Krakow', 'Kraków']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Politechni']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Zosi']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Krak']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Politechni']",
+     "ok": true
+    },
+    {
+     "desc": "relations contains ['Zosi']",
+     "ok": true
+    },
+    {
+     "desc": "relations contains ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "updates = []",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_secret_surprise",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-23 15:30",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "a70c0c74f23f",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek planuje niespodziankę na urodziny Marty – weekend w Gdańsku\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"nie mówić Marcie\"\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Przemek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Marta\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Gdańsk\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"weekend w Gdańsku\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"weekend w Gdańsku\",\n      \"predicate\": \"odbywa się w\",\n      \"object\": \"Gdańsk\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 94.5,
+   "prompt_tokens": 393,
+   "cached_tokens": 76,
+   "prompt_ms": 28225.669,
+   "output_tokens": 324,
+   "output_ms": 66109.696,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Gdańsk']",
+     "ok": true
+    },
+    {
+     "desc": "updates does not contain \"301\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Gdańsk\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Gdańsk\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "receipt_grocery_discount",
+   "skill": "receipt-reading",
+   "date": "2026-12-23 15:32",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "a778e0e0ecff",
+   "answer": "{\n  \"merchant\": \"SKLEP SPOŻYWCZY POD LIPĄ\",\n  \"purchased_at\": \"2027-01-14T17:42\",\n  \"total\": 37.40,\n  \"payment_method\": \"card\",\n  \"items\": [\n    {\n      \"raw_name\": \"BANANY LUZ\",\n      \"quantity\": 1.25,\n      \"unit_price\": 6.40,\n      \"discount\": 0,\n      \"amount\": 8.00,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"MLEKO OWSIANE 1L\",\n      \"quantity\": 2,\n      \"unit_price\": 6.50,\n      \"discount\": 2.00,\n      \"amount\": 11.00,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"CHLEB RAZOWY\",\n      \"quantity\": 1,\n      \"unit_price\": 5.90,\n      \"discount\": 0,\n      \"amount\": 5.90,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"JAJKA WOLNY WYBIEG 10SZT\",\n      \"quantity\": 1,\n      \"unit_price\": 12.50,\n      \"discount\": 0,\n      \"amount\": 12.50,\n      \"vat_rate\": null\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 103.0,
+   "prompt_tokens": 362,
+   "cached_tokens": 76,
+   "prompt_ms": 26422.65,
+   "output_tokens": 378,
+   "output_ms": 76376.18,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "merchant contains ['POD LIPĄ', 'Pod Lipą']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['BANAN']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['MLEKO', 'OWSIAN']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['CHLEB']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['JAJK']",
+     "ok": true
+    },
+    {
+     "desc": "purchased_at = \"2027-01-14T17:42\"",
+     "ok": true
+    },
+    {
+     "desc": "total = 37.4",
+     "ok": true
+    },
+    {
+     "desc": "payment_method = \"card\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "receipt_pharmacy_cash",
+   "skill": "receipt-reading",
+   "date": "2026-12-23 15:34",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "e7bca88aab88",
+   "answer": "{\n  \"merchant\": \"APTEKA SŁONECZNA\",\n  \"purchased_at\": \"2027-01-15T09:18\",\n  \"total\": 57.80,\n  \"payment_method\": \"cash\",\n  \"items\": [\n    {\n      \"raw_name\": \"WITAMINA D3 2000IU\",\n      \"quantity\": 1,\n      \"unit_price\": 24.90,\n      \"discount\": 0,\n      \"amount\": 24.90,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"SYROP NA KASZEL 150ML\",\n      \"quantity\": 1,\n      \"unit_price\": 18.50,\n      \"discount\": 0,\n      \"amount\": 18.50,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"PLASTRY OPATRUNKOWE\",\n      \"quantity\": 2,\n      \"unit_price\": 7.20,\n      \"discount\": 0,\n      \"amount\": 14.40,\n      \"vat_rate\": null\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 86.3,
+   "prompt_tokens": 338,
+   "cached_tokens": 76,
+   "prompt_ms": 24794.135,
+   "output_tokens": 307,
+   "output_ms": 61334.005,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "merchant contains ['SŁONECZNA', 'Słoneczna']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['WITAMIN']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['SYROP']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['PLASTR']",
+     "ok": true
+    },
+    {
+     "desc": "purchased_at = \"2027-01-15T09:18\"",
+     "ok": true
+    },
+    {
+     "desc": "total = 57.8",
+     "ok": true
+    },
+    {
+     "desc": "payment_method = \"cash\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "receipt_hardware_card",
+   "skill": "receipt-reading",
+   "date": "2026-12-23 15:35",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "c83400ea224e",
+   "answer": "{\n  \"merchant\": \"MARKET BUDOWLANY DOMEX\",\n  \"purchased_at\": \"2027-01-16T11:05\",\n  \"total\": 76.40,\n  \"payment_method\": \"card\",\n  \"items\": [\n    {\n      \"raw_name\": \"ŻARÓWKA LED E27 10W\",\n      \"quantity\": 3,\n      \"unit_price\": 14.00,\n      \"discount\": 0,\n      \"amount\": 42.00,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"TAŚMA MALARSKA 50MM\",\n      \"quantity\": 1,\n      \"unit_price\": 12.90,\n      \"discount\": 0,\n      \"amount\": 12.90,\n      \"vat_rate\": null\n    },\n    {\n      \"raw_name\": \"WAŁEK MALARSKI 18CM\",\n      \"quantity\": 1,\n      \"unit_price\": 21.50,\n      \"discount\": 0,\n      \"amount\": 21.50,\n      \"vat_rate\": null\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 87.1,
+   "prompt_tokens": 338,
+   "cached_tokens": 76,
+   "prompt_ms": 24803.277,
+   "output_tokens": 308,
+   "output_ms": 62160.245,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "merchant contains ['DOMEX', 'Domex']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['ŻARÓWK']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['TAŚM']",
+     "ok": true
+    },
+    {
+     "desc": "items contains ['WAŁEK']",
+     "ok": true
+    },
+    {
+     "desc": "purchased_at = \"2027-01-16T11:05\"",
+     "ok": true
+    },
+    {
+     "desc": "total = 76.4",
+     "ok": true
+    },
+    {
+     "desc": "payment_method = \"card\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  }
+ ]
+}
