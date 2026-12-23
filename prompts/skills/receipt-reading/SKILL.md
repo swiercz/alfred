@@ -1,6 +1,6 @@
 ---
 name: receipt-reading
-description: Odczytuje zdjęcie paragonu do JSON — sklep, data, suma, sposób płatności i pozycje z cenami. Używana nocą przez model nocny z obsługą obrazu (Qwen3.8-27B z mmproj), z najniższym priorytetem.
+description: Odczytuje zdjęcie paragonu do JSON — sklep, data, suma, sposób płatności i pozycje z cenami. Używana przez lokalny model z obsługą obrazu (Gemma-4-12B z mmproj na węźle 0 albo model nocny).
 metadata:
   model: night
   system: local-tasks
@@ -9,7 +9,8 @@ metadata:
   inputs: []
   max_tokens: 1500
   temperature: 0
-  status: draft
+  status: tested
+  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M + mmproj-F16, 23.12) — 3 paragony × 3 przebiegi bez błędów (93/93 kontroli, 9/9 przebiegów): sklep spożywczy z wagą i rabatem, apteka gotówką, market budowlany kartą; pełna zgodność polskich znaków, dat, sum i pozycji
   design: DESIGN.md pkt 3.3.J (paragony i faktury), 4.2 (receipts, receipt_items), DESIGN-wydatki.md
 ---
 

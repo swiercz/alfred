@@ -10,6 +10,7 @@ metadata:
   max_tokens: 2000
   temperature: 0.2
   status: draft
+  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M, 23.12) — po doprecyzowaniu secret_cue i pomijaniu drobiazgów jednodniowych 5/5 przypadków bez błędów (44/44 kontroli, 1 przebieg; czeka na --repeat 3); NemoChonk-95B-A7B ignoruje --reasoning off i przekracza max_tokens 2000 na myśleniu
   design: DESIGN.md pkt 3.3.B (graf wiedzy, co noc), 4.2 (memory_l3, kg_entities, kg_relations)
 ---
 
@@ -38,11 +39,10 @@ Porządkujesz wiedzę domu z dnia {{date}}. Masz streszczenia rozmów z tego dni
 </data>
 
 Zwróć wyłącznie JSON:
-- new_facts: nowe fakty warte zapamiętania (content, about, category, scope, secret_cue — jak przy faktach po rozmowie); pomiń te, które już są w bazie;
+- new_facts: nowe trwałe fakty warte zapamiętania za tydzień albo później (także nowe wersje zmienionych faktów): content, about, category, scope (zachowaj zakres z rozmowy; w razie wątpliwości sejf osoby), secret_cue (dosłowna prośba o tajemnicę albo null — dla zwykłych faktów zawsze null). Pomiń fakty już będące w bazie i drobiazgi ważne tylko dziś (np. obiad);
 - updates: fakty z bazy, które się zdezaktualizowały albo są sprzeczne z nowymi: [{"fact_id": ..., "change": "outdated" albo "contradicted", "note": krótko po polsku}];
-- entities: osoby, miejsca, wydarzenia, przedmioty, organizacje i tematy z nowych faktów: [{"name": ..., "kind": "person", "place", "event", "object", "organization" albo "topic", "aliases": [...]}];
+- entities: osoby, miejsca, wydarzenia, przedmioty, organizacje i tematy z nowych faktów (także domownicy, których dotyczy fakt): [{"name": ..., "kind": "person", "place", "event", "object", "organization" albo "topic", "aliases": [...]}];
 - relations: tylko pewne powiązania: [{"subject": nazwa, "predicate": krótki opis po polsku, "object": nazwa}]; niepewne powiązania osób pomiń.
-Zakres (scope) w razie wątpliwości: sejf osoby, której fakt dotyczy.
 ```
 
 ## Wynik

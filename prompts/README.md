@@ -27,8 +27,8 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [wingman-hint](skills/wingman-hint/SKILL.md) — cicha podpowiedź na zegarek | ciągły | JSON | sprawdzona w teście |
 | [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | ciągły | JSON | sprawdzona w teście |
 | [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | sprawdzona w teście |
-| [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | projekt |
-| [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt |
+| [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | sprawdzona w teście (Gemma-4-12B + mmproj) |
+| [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt (Gemma-4-12B: 5/5 bez błędów w 1 przebiegu; czeka na ×3) |
 
 „Sprawdzona w teście” znaczy: obecny prompt przeszedł bez błędów test umiejętności na Bocianie (`python3 bench/llm/skills_test.py`, przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md), rozdz. „Test umiejętności”; wynik z 23.12: [raport](../bench/llm/results/skills/Bocian-S-1.01-Q4_K_M.md)). „Poprawiona” znaczy: prompt zmieniony po teście czeka na ponowny. Szczegóły są w polu `tested` każdej umiejętności.
 
