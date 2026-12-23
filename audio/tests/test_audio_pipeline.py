@@ -1,0 +1,324 @@
+"""Unit and live E2E tests for the pull-based audio pipeline, dual-pass Polish STT, and standalone L1Archiver."""
+
+from __future__ import annotations
+
+import array
+import math
+import os
+import threading
+import time
+import unittest
+import uuid
+
+from audio.archiver import L1Archiver
+from audio.dedup import MultiNodeDeduplicator
+from audio.edge_streamer import CHUNK_BYTES, EdgeAudioServer, SAMPLE_RATE
+from audio.gateway import AudioGateway, NodeSource
+from audio.protocol import FRAME_META, FRAME_PCM16, encode_meta_frame, encode_pcm_frame
+from audio.stt import (
+    DualPassPolicy,
+    DualPassTranscriber,
+    MockSTTBackend,
+    PolishHouseDictionary,
+    detect_wake_word,
+    is_hallucination,
+)
+from audio.vad import AdaptiveEnergyVAD, SpeechSegmenter, UtteranceSegment
+
+
+def _tone_pcm(duration_ms: int, *, amplitude: int = 8000, freq_hz: float = 300.0) -> bytes:
+    """Generate a synthetic 16 kHz mono s16le sine wave (speech-like low ZCR)."""
+    n = int(SAMPLE_RATE * duration_ms / 1000)
+    buf = array.array("h", (int(amplitude * math.sin(2.0 * math.pi * freq_hz * i / SAMPLE_RATE)) for i in range(n)))
+    return buf.tobytes()
+
+
+def _silence_pcm(duration_ms: int) -> bytes:
+    n = int(SAMPLE_RATE * duration_ms / 1000)
+    return b"\x00\x00" * n
+
+
+class _InMemoryStream:
+    """In-memory RedisL1Stream double for deterministic unit tests."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict[str, str]]] = []
+        self._lock = threading.Lock()
+        self._cursor = 0
+        self.acked: list[str] = []
+
+    def publish(self, **kwargs) -> str:
+        with self._lock:
+            eid = f"{len(self.events) + 1}-0"
+            fields = {k: str(v) for k, v in kwargs.items() if v is not None}
+            self.events.append((eid, fields))
+            return eid
+
+    def publish_refined(
+        self,
+        *,
+        utterance_id: str,
+        zone: str,
+        speaker: str,
+        text: str,
+        stt_model: str,
+        confidence: float | None = None,
+        ts: float | None = None,
+    ) -> str:
+        return self.publish(
+            zone=zone,
+            speaker=speaker,
+            text=text,
+            ts=ts,
+            utterance_id=utterance_id,
+            event="utterance_refined",
+            stt_model=stt_model,
+            confidence=confidence,
+        )
+
+    def read_batch(self, consumer: str = "test", *, count: int = 50, block_ms: int = 100):
+        with self._lock:
+            batch = self.events[self._cursor : self._cursor + count]
+            self._cursor += len(batch)
+            return list(batch)
+
+    def ack(self, *entry_ids: str) -> int:
+        self.acked.extend(entry_ids)
+        return len(entry_ids)
+
+
+class _InMemoryPG:
+    """In-memory PostgresStore double verifying idempotent draft + refinement updates."""
+
+    def __init__(self) -> None:
+        self.rows: dict[str, dict] = {}
+
+    def save_l1_utterance(self, **kwargs) -> int:
+        uid = kwargs.get("external_utterance_id") or uuid.uuid4().hex
+        if uid not in self.rows:
+            self.rows[uid] = {
+                "zone": kwargs["zone"],
+                "speaker": kwargs["speaker"],
+                "text": kwargs["text"],
+                "text_fast": kwargs["text"],
+                "text_refined": None,
+                "stt_model_fast": kwargs.get("stt_model_fast"),
+                "stt_model_refined": None,
+                "priority": kwargs.get("priority", "normal"),
+            }
+        return len(self.rows)
+
+    def apply_l1_refinement(
+        self,
+        *,
+        external_utterance_id: str,
+        text_refined: str,
+        stt_model_refined: str,
+        confidence: float | None = None,
+    ) -> bool:
+        row = self.rows.get(external_utterance_id)
+        if row is None:
+            return False
+        row["text"] = text_refined
+        row["text_refined"] = text_refined
+        row["stt_model_refined"] = stt_model_refined
+        row["confidence"] = confidence
+        return True
+
+
+class TestAudioComponents(unittest.TestCase):
+    def test_polish_hallucination_and_wake_detection(self) -> None:
+        self.assertTrue(is_hallucination("Napisy stworzone przez społeczność Amara.org"))
+        self.assertTrue(is_hallucination("Dziękuję za obejrzenie."))
+        self.assertTrue(is_hallucination("..."))
+        self.assertFalse(is_hallucination("Przemek, pamiętaj o mleku."))
+
+        is_w, cmd = detect_wake_word("Hej Alfred, jaka będzie jutro pogoda?")
+        self.assertTrue(is_w)
+        self.assertEqual(cmd, "jaka będzie jutro pogoda?")
+
+        is_w2, cmd2 = detect_wake_word("Kupiliśmy dwa kilo jabłek.")
+        self.assertFalse(is_w2)
+        self.assertEqual(cmd2, "Kupiliśmy dwa kilo jabłek.")
+
+        d = PolishHouseDictionary()
+        self.assertIn("Przemek", d.initial_prompt())
+        self.assertEqual(d.normalize("Pszemek i Alfret rozmawiają"), "Przemek i Alfred rozmawiają")
+
+    def test_vad_segmenter_pre_and_post_roll(self) -> None:
+        seg = SpeechSegmenter(node_id="wyse-office", zone="biuro", vad=AdaptiveEnergyVAD())
+        frames = (
+            [_silence_pcm(30) for _ in range(15)]
+            + [_tone_pcm(30, amplitude=9000) for _ in range(25)]  # 750 ms speech
+            + [_silence_pcm(30) for _ in range(15)]
+        )
+        emitted: list[UtteranceSegment] = []
+        ts = 1_700_000_000_000
+        for f in frames:
+            out = seg.push(f, ts_ms=ts)
+            if out is not None:
+                emitted.append(out)
+            ts += 30
+        self.assertEqual(len(emitted), 1)
+        # Should contain ~240ms pre-roll + 750ms speech + 300ms post-roll (~1290 ms)
+        self.assertGreaterEqual(emitted[0].duration_ms, 1000)
+        self.assertGreater(emitted[0].snr_db, 10.0)
+
+    def test_multinode_deduplicator_picks_best_snr(self) -> None:
+        dedup = MultiNodeDeduplicator(window_ms=350)
+        weak = UtteranceSegment(
+            node_id="cam-salon",
+            zone="salon",
+            pcm=_tone_pcm(600, amplitude=2000),
+            start_ts_ms=1000,
+            end_ts_ms=1600,
+            rms=1400.0,
+            snr_db=8.0,
+        )
+        strong = UtteranceSegment(
+            node_id="table-jabra",
+            zone="kuchnia",  # shared acoustic space with salon
+            pcm=_tone_pcm(600, amplitude=9000),
+            start_ts_ms=1050,
+            end_ts_ms=1650,
+            rms=6300.0,
+            snr_db=22.0,
+        )
+        self.assertEqual(dedup.submit(weak), [])
+        self.assertEqual(dedup.submit(strong), [])
+        winners = dedup.flush_ready(now_ms=2100)
+        self.assertEqual(len(winners), 1)
+        self.assertEqual(winners[0].node_id, "table-jabra")
+
+    def test_pull_edge_to_gateway_dual_pass_and_standalone_archiver(self) -> None:
+        """Full in-process E2E: Wyse EdgeAudioServer <-(TCP pull)- AudioGateway -> Redis -> L1Archiver -> PG."""
+        # Build synthetic audio: 450ms silence + 900ms speech + 450ms silence
+        raw_audio = _silence_pcm(450) + _tone_pcm(900, amplitude=10000) + _silence_pcm(450)
+        chunks = [raw_audio[i : i + CHUNK_BYTES] for i in range(0, len(raw_audio), CHUNK_BYTES)]
+
+        sent_once = threading.Event()
+
+        def source_factory():
+            if sent_once.is_set():
+                time.sleep(0.2)
+                return iter(())
+            sent_once.set()
+            return iter(chunks)
+
+        edge = EdgeAudioServer(
+            host="127.0.0.1",
+            port=0,
+            node_id="wyse-office",
+            zone="biuro",
+            source_factory=source_factory,
+        )
+        edge.start()
+
+        fast = MockSTTBackend("faster-whisper:small", lambda _pcm: ("Hej Alfret, włącz światło w biurze.", 0.72))
+        accurate = MockSTTBackend(
+            "faster-whisper:large-v3-turbo",
+            lambda _pcm: ("Hej Alfred, włącz światło w biurze na pięćdziesiąt procent.", 0.96),
+        )
+        transcriber = DualPassTranscriber(
+            fast=fast,
+            accurate=accurate,
+            policy=DualPassPolicy(mode="always", min_refine_ms=500),
+        )
+
+        l1_stream = _InMemoryStream()
+        wake_stream = _InMemoryStream()
+        gw = AudioGateway(
+            sources=[NodeSource(url=f"tcp://127.0.0.1:{edge.bound_port}", node_id="wyse-office", zone="biuro")],
+            transcriber=transcriber,
+            l1_stream=l1_stream,
+            wake_stream=wake_stream,
+            dedup=MultiNodeDeduplicator(window_ms=100),
+        )
+        gw.start()
+        try:
+            deadline = time.time() + 5.0
+            while time.time() < deadline and gw.stats["refined_published"] < 1:
+                time.sleep(0.05)
+        finally:
+            gw.stop()
+            edge.stop()
+
+        self.assertEqual(gw.stats["drafts_published"], 1)
+        self.assertEqual(gw.stats["refined_published"], 1)
+        self.assertEqual(gw.stats["wake_published"], 1)
+        self.assertEqual(len(wake_stream.events), 1)
+        self.assertEqual(wake_stream.events[0][1]["text"], "włącz światło w biurze.")
+
+        # Now run standalone L1Archiver on the Redis events -> PostgreSQL
+        pg = _InMemoryPG()
+        archiver = L1Archiver(stream=l1_stream, pg=pg)
+        archived = archiver.process_batch(count=10, block_ms=10)
+        self.assertEqual(archived, 2)  # draft + refined
+        self.assertEqual(archiver.stats["drafts_archived"], 1)
+        self.assertEqual(archiver.stats["refinements_applied"], 1)
+        self.assertEqual(len(pg.rows), 1)
+        row = next(iter(pg.rows.values()))
+        self.assertEqual(row["text_fast"], "Hej Alfred, włącz światło w biurze.")
+        self.assertEqual(row["text_refined"], "Hej Alfred, włącz światło w biurze na pięćdziesiąt procent.")
+        self.assertEqual(row["text"], row["text_refined"])
+
+
+@unittest.skipUnless(os.environ.get("ALFRED_LIVE_TESTS") == "1", "Set ALFRED_LIVE_TESTS=1 for live Redis+Postgres E2E")
+class TestAudioLiveRedisPostgres(unittest.TestCase):
+    def test_live_gateway_to_redis_to_archiver_to_postgres(self) -> None:
+        from orchestrator.storage import PostgresStore, RedisL1Stream  # noqa: PLC0415
+
+        stream_key = f"stream:test_audio_{uuid.uuid4().hex[:8]}"
+        group = "archiver"
+        l1_stream = RedisL1Stream(stream_key=stream_key, group=group)
+        pg = PostgresStore()
+
+        fast = MockSTTBackend("faster-whisper:small", lambda _pcm: ("Przemek kupił mleko w Biedronce.", 0.74))
+        accurate = MockSTTBackend(
+            "faster-whisper:large-v3-turbo",
+            lambda _pcm: ("Przemek kupił mleko bez laktozy w Biedronce za 6 zł.", 0.97),
+        )
+        gw = AudioGateway(
+            sources=[],
+            transcriber=DualPassTranscriber(fast=fast, accurate=accurate, policy=DualPassPolicy(mode="always", min_refine_ms=100)),
+            l1_stream=l1_stream,
+        )
+        gw.start()
+        seg = UtteranceSegment(
+            node_id="wyse-office",
+            zone="biuro",
+            pcm=_tone_pcm(900),
+            start_ts_ms=int(time.time() * 1000) - 900,
+            end_ts_ms=int(time.time() * 1000),
+            rms=5000.0,
+            snr_db=20.0,
+        )
+        uid = gw.process_segment(seg)
+        self.assertIsNotNone(uid)
+        gw.stop(drain_refine=True)
+
+        archiver = L1Archiver(stream=l1_stream, pg=pg, consumer="test-archiver")
+        count = archiver.process_batch(count=10, block_ms=500)
+        self.assertEqual(count, 2)
+        self.assertEqual(archiver.stats["drafts_archived"], 1)
+        self.assertEqual(archiver.stats["refinements_applied"], 1)
+
+        with pg._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT text, text_fast, text_refined, stt_model_fast, stt_model_refined FROM memory_l1 WHERE external_utterance_id = %s",
+                (uid,),
+            )
+            row = cur.fetchone()
+            self.assertIsNotNone(row)
+            self.assertEqual(row[0], "Przemek kupił mleko bez laktozy w Biedronce za 6 zł.")
+            self.assertEqual(row[1], "Przemek kupił mleko w Biedronce.")
+            self.assertEqual(row[2], "Przemek kupił mleko bez laktozy w Biedronce za 6 zł.")
+            self.assertEqual(row[3], "faster-whisper:small")
+            self.assertEqual(row[4], "faster-whisper:large-v3-turbo")
+            # Clean up test row & stream
+            cur.execute("DELETE FROM memory_l1 WHERE external_utterance_id = %s", (uid,))
+        l1_stream._r.delete(stream_key)
+
+
+if __name__ == "__main__":
+    unittest.main()

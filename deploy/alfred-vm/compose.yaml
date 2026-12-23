@@ -169,6 +169,47 @@ services:
     networks: [data]
     restart: unless-stopped
 
+  audio-gateway:
+    profiles: [audio]
+    build:
+      context: ./audio-stt
+    cpuset: "17-23"                   # services pool on node 0 (isolated from Bocian on node 1)
+    environment:
+      ALFRED_REDIS_HOST: redis
+      ALFRED_REDIS_PORT: "6379"
+      ALFRED_STT_MODELS_DIR: /models/stt
+      ALFRED_STT_FAST_MODEL: ${ALFRED_STT_FAST_MODEL:-small}
+      ALFRED_STT_ACCURATE_MODEL: ${ALFRED_STT_ACCURATE_MODEL:-large-v3-turbo}
+      ALFRED_STT_FAST_THREADS: ${ALFRED_STT_FAST_THREADS:-4}
+      ALFRED_STT_ACCURATE_THREADS: ${ALFRED_STT_ACCURATE_THREADS:-4}
+      ALFRED_AUDIO_SOURCES: ${ALFRED_AUDIO_SOURCES:-}
+    volumes:
+      - ../..:/app:ro
+      - ${MODELS_DIR:-/srv/models}:/models
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks: [data, front]
+    restart: unless-stopped
+
+  l1-archiver:
+    profiles: [audio]
+    build:
+      context: ./audio-stt
+    cpuset: "17-23"
+    command: ["python3", "-m", "audio.archiver", "--redis-host", "redis", "--redis-port", "6379"]
+    environment:
+      ALFRED_PG_DSN: postgresql://${POSTGRES_USER:-alfred}:${POSTGRES_PASSWORD:-alfred_local_dev}@postgres:5432/${POSTGRES_DB:-alfred}
+    volumes:
+      - ../..:/app:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks: [data]
+    restart: unless-stopped
+
 networks:
   models:
     internal: true                    # no internet access and no ports exposed outside

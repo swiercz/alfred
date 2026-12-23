@@ -1,0 +1,155 @@
+"""CLI runner for Alfred AudioGateway (pull audio from Wyse/RTSP -> Dual-Pass Polish STT -> Redis Streams).
+
+Example:
+  PYTHONDONTWRITEBYTECODE=1 python3 -m audio.run_gateway \
+    --backend faster-whisper --fast-model small --accurate-model large-v3-turbo \
+    --source wyse-office=biuro=tcp://172.23.0.15:8765
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import signal
+import sys
+import time
+
+from orchestrator.storage import RedisL1Stream
+
+from .gateway import AudioGateway, NodeSource
+from .stt import (
+    DualPassPolicy,
+    DualPassTranscriber,
+    FasterWhisperBackend,
+    SherpaOnnxBackend,
+)
+from .vad import AdaptiveEnergyVAD, SileroOnnxVAD
+
+log = logging.getLogger("alfred.audio.run_gateway")
+
+
+def parse_sources(specs: list[str]) -> list[NodeSource]:
+    out: list[NodeSource] = []
+    for raw in specs:
+        parts = raw.split("=", 2)
+        if len(parts) != 3:
+            raise ValueError(f"Source must be node_id=zone=url, got: {raw!r}")
+        out.append(NodeSource(node_id=parts[0].strip(), zone=parts[1].strip(), url=parts[2].strip()))
+    return out
+
+
+def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
+    policy = DualPassPolicy(
+        mode=args.refine_mode,
+        min_refine_ms=args.min_refine_ms,
+        confidence_threshold=args.confidence_threshold,
+    )
+    if args.backend == "faster-whisper":
+        fast = FasterWhisperBackend(
+            args.fast_model,
+            compute_type="int8",
+            cpu_threads=args.fast_threads,
+            beam_size=1,
+            download_root=args.models_dir,
+        )
+        accurate = (
+            FasterWhisperBackend(
+                args.accurate_model,
+                compute_type="int8",
+                cpu_threads=args.accurate_threads,
+                beam_size=3,
+                download_root=args.models_dir,
+            )
+            if args.accurate_model
+            else None
+        )
+        return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
+    if args.backend == "sherpa-onnx":
+        fast = SherpaOnnxBackend(
+            model_name="parakeet-tdt-0.6b-v3",
+            model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
+            model_type="transducer",
+            num_threads=args.fast_threads,
+        )
+        canary_dir = os.path.join(args.models_dir, "canary-1b-v2")
+        accurate = (
+            SherpaOnnxBackend(
+                model_name="canary-1b-v2",
+                model_dir=canary_dir,
+                model_type="nemo_canary",
+                num_threads=args.accurate_threads,
+            )
+            if os.path.isdir(canary_dir)
+            else None
+        )
+        return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
+    raise ValueError(f"Unknown backend: {args.backend}")
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Alfred AudioGateway runner")
+    parser.add_argument("--backend", choices=("faster-whisper", "sherpa-onnx"), default="faster-whisper")
+    parser.add_argument("--fast-model", default=os.environ.get("ALFRED_STT_FAST_MODEL", "small"))
+    parser.add_argument("--accurate-model", default=os.environ.get("ALFRED_STT_ACCURATE_MODEL", "large-v3-turbo"))
+    parser.add_argument("--fast-threads", type=int, default=int(os.environ.get("ALFRED_STT_FAST_THREADS", "4")))
+    parser.add_argument("--accurate-threads", type=int, default=int(os.environ.get("ALFRED_STT_ACCURATE_THREADS", "4")))
+    parser.add_argument("--models-dir", default=os.environ.get("ALFRED_STT_MODELS_DIR", "/srv/models/stt"))
+    parser.add_argument("--silero-onnx", default=os.environ.get("ALFRED_SILERO_ONNX", ""))
+    parser.add_argument("--refine-mode", choices=("always", "selective"), default="always")
+    parser.add_argument("--min-refine-ms", type=int, default=800)
+    parser.add_argument("--confidence-threshold", type=float, default=0.80)
+    parser.add_argument("--redis-host", default=os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1"))
+    parser.add_argument("--redis-port", type=int, default=int(os.environ.get("ALFRED_REDIS_PORT", "6379")))
+    parser.add_argument(
+        "--source",
+        action="append",
+        default=[],
+        help="Audio source as node_id=zone=url (repeatable, e.g. wyse-office=biuro=tcp://172.23.0.15:8765)",
+    )
+    args = parser.parse_args()
+
+    env_sources = [s.strip() for s in os.environ.get("ALFRED_AUDIO_SOURCES", "").split(",") if s.strip()]
+    sources = parse_sources(args.source or env_sources)
+    if not sources:
+        parser.error("Provide at least one --source or ALFRED_AUDIO_SOURCES")
+
+    transcriber = build_transcriber(args)
+    l1_stream = RedisL1Stream(host=args.redis_host, port=args.redis_port, stream_key="stream:l1_transcripts")
+    wake_stream = RedisL1Stream(host=args.redis_host, port=args.redis_port, stream_key="stream:wake_commands")
+
+    vad_factory = (
+        (lambda: SileroOnnxVAD(args.silero_onnx))
+        if args.silero_onnx and os.path.isfile(args.silero_onnx)
+        else (lambda: AdaptiveEnergyVAD())
+    )
+
+    gw = AudioGateway(
+        sources=sources,
+        transcriber=transcriber,
+        l1_stream=l1_stream,
+        wake_stream=wake_stream,
+        vad_factory=vad_factory,
+    )
+    gw.start()
+    log.info("AudioGateway started with %d source(s), backend=%s", len(sources), args.backend)
+
+    running = True
+
+    def _stop(_sig, _frame) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+
+    while running:
+        time.sleep(0.5)
+    gw.stop()
+    log.info("AudioGateway stopped. stats=%s", gw.stats)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

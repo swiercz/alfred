@@ -1,0 +1,94 @@
+"""Binary TCP framing protocol (ALFA) for pull-based audio streaming from edge nodes (Wyse/RPi/Brix) to Newton.
+
+Model: edge node listens on TCP (e.g. :8765) and streams 16 kHz mono s16le PCM + JSON state frames.
+Newton's AudioGateway actively connects (pull) with automatic reconnect and backoff.
+"""
+
+from __future__ import annotations
+
+import json
+import socket
+import struct
+import time
+from dataclasses import dataclass
+from typing import Any
+
+MAGIC = b"ALFA"
+HEADER_STRUCT = struct.Struct("!4sBBHQ I")  # magic(4), frame_type(1), flags(1), reserved(2), ts_ms(8), length(4) = 20B
+HEADER_SIZE = HEADER_STRUCT.size
+
+FRAME_PCM16 = 0x01      # 16 kHz, mono, signed 16-bit little-endian PCM
+FRAME_META = 0x02       # UTF-8 JSON metadata: node_id, zone, muted, doa_deg, sample_rate
+FRAME_HEARTBEAT = 0x03  # Keepalive with empty payload
+
+FLAG_MUTED = 0x01
+FLAG_WAKE_LOCAL = 0x02  # Edge node (e.g. Wyse in remote call mode) detected local wake word
+
+MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MiB safety cap per frame
+
+
+@dataclass(frozen=True)
+class AudioFrame:
+    frame_type: int
+    flags: int
+    ts_ms: int
+    payload: bytes
+
+    @property
+    def is_muted(self) -> bool:
+        return bool(self.flags & FLAG_MUTED)
+
+    @property
+    def local_wake(self) -> bool:
+        return bool(self.flags & FLAG_WAKE_LOCAL)
+
+    def decode_meta(self) -> dict[str, Any]:
+        if self.frame_type != FRAME_META:
+            raise ValueError(f"Expected FRAME_META, got {self.frame_type}")
+        return dict(json.loads(self.payload.decode("utf-8")))
+
+
+def encode_frame(
+    frame_type: int,
+    payload: bytes = b"",
+    *,
+    flags: int = 0,
+    ts_ms: int | None = None,
+) -> bytes:
+    if len(payload) > MAX_PAYLOAD_BYTES:
+        raise ValueError(f"Payload too large: {len(payload)} bytes")
+    ts = int(time.time() * 1000) if ts_ms is None else int(ts_ms)
+    header = HEADER_STRUCT.pack(MAGIC, frame_type, flags, 0, ts, len(payload))
+    return header + payload
+
+
+def encode_pcm_frame(pcm: bytes, *, muted: bool = False, local_wake: bool = False, ts_ms: int | None = None) -> bytes:
+    flags = (FLAG_MUTED if muted else 0) | (FLAG_WAKE_LOCAL if local_wake else 0)
+    return encode_frame(FRAME_PCM16, pcm, flags=flags, ts_ms=ts_ms)
+
+
+def encode_meta_frame(meta: dict[str, Any], *, ts_ms: int | None = None) -> bytes:
+    payload = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return encode_frame(FRAME_META, payload, ts_ms=ts_ms)
+
+
+def _recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError("Socket closed while reading frame")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def read_frame(sock: socket.socket) -> AudioFrame:
+    """Read one ALFA frame from a blocking TCP socket."""
+    raw_hdr = _recv_exact(sock, HEADER_SIZE)
+    magic, frame_type, flags, _reserved, ts_ms, length = HEADER_STRUCT.unpack(raw_hdr)
+    if magic != MAGIC:
+        raise ValueError(f"Invalid ALFA magic: {magic!r}")
+    if length > MAX_PAYLOAD_BYTES:
+        raise ValueError(f"Frame payload exceeds limit: {length}")
+    payload = _recv_exact(sock, length) if length else b""
+    return AudioFrame(frame_type=frame_type, flags=flags, ts_ms=ts_ms, payload=payload)

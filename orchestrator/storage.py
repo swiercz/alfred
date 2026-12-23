@@ -166,17 +166,75 @@ class PostgresStore:
         speaker: str,
         text: str,
         session_id: str | None = None,
+        external_utterance_id: str | None = None,
+        stt_model_fast: str | None = None,
+        confidence: float | None = None,
+        priority: str = "normal",
+        node_id: str | None = None,
+        audio_duration_ms: int | None = None,
     ) -> int:
+        with self._connect() as conn, conn.cursor() as cur:
+            if external_utterance_id:
+                cur.execute(
+                    """
+                    INSERT INTO memory_l1 (
+                        zone, speaker, text, text_fast, session_id, external_utterance_id,
+                        stt_model_fast, confidence, priority, node_id, audio_duration_ms
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (external_utterance_id) WHERE external_utterance_id IS NOT NULL
+                    DO UPDATE SET
+                        text = COALESCE(memory_l1.text_refined, EXCLUDED.text),
+                        text_fast = COALESCE(memory_l1.text_fast, EXCLUDED.text_fast)
+                    RETURNING utterance_id
+                    """,
+                    (
+                        zone,
+                        speaker,
+                        text,
+                        text,
+                        session_id,
+                        external_utterance_id,
+                        stt_model_fast,
+                        confidence,
+                        priority,
+                        node_id,
+                        audio_duration_ms,
+                    ),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO memory_l1 (zone, speaker, text, session_id)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING utterance_id
+                    """,
+                    (zone, speaker, text, session_id),
+                )
+            return int(cur.fetchone()[0])
+
+    def apply_l1_refinement(
+        self,
+        *,
+        external_utterance_id: str,
+        text_refined: str,
+        stt_model_refined: str,
+        confidence: float | None = None,
+    ) -> bool:
+        """Apply accurate 2nd-pass STT text to an archived L1 utterance (also updates search_tsv)."""
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO memory_l1 (zone, speaker, text, session_id)
-                VALUES (%s, %s, %s, %s)
-                RETURNING utterance_id
+                UPDATE memory_l1
+                SET text = %s,
+                    text_refined = %s,
+                    stt_model_refined = %s,
+                    confidence = COALESCE(%s, confidence)
+                WHERE external_utterance_id = %s
                 """,
-                (zone, speaker, text, session_id),
+                (text_refined, text_refined, stt_model_refined, confidence, external_utterance_id),
             )
-            return int(cur.fetchone()[0])
+            return cur.rowcount > 0
 
     def search_memory_l3(self, query: str, *, limit: int = 8, include_unconfirmed: bool = False) -> list[L3Fact]:
         """Full-text search over memory_l3 (GIN search_tsv + fallback token ILIKE)."""
@@ -670,15 +728,64 @@ class RedisL1Stream:
             if "BUSYGROUP" not in str(exc):
                 raise
 
-    def publish(self, *, zone: str, speaker: str, text: str, ts: float | None = None) -> str:
+    def publish(
+        self,
+        *,
+        zone: str,
+        speaker: str,
+        text: str,
+        ts: float | None = None,
+        utterance_id: str | None = None,
+        event: str = "utterance_draft",
+        stt_model: str | None = None,
+        confidence: float | None = None,
+        priority: str = "normal",
+        node_id: str | None = None,
+        duration_ms: int | None = None,
+    ) -> str:
         """Producer (ASR): append a new utterance event to the Redis Stream."""
-        fields = {
+        fields: dict[str, str] = {
+            "event": event,
             "zone": zone,
             "speaker": speaker,
             "text": text,
+            "priority": priority,
             "ts": str(time.time() if ts is None else ts),
         }
-        return str(self._r.xadd(self.stream_key, fields, maxlen=10000, approximate=True))
+        if utterance_id:
+            fields["utterance_id"] = utterance_id
+        if stt_model:
+            fields["stt_model"] = stt_model
+        if confidence is not None:
+            fields["confidence"] = f"{float(confidence):.4f}"
+        if node_id:
+            fields["node_id"] = node_id
+        if duration_ms is not None:
+            fields["duration_ms"] = str(int(duration_ms))
+        return str(self._r.xadd(self.stream_key, fields, maxlen=20000, approximate=True))
+
+    def publish_refined(
+        self,
+        *,
+        utterance_id: str,
+        zone: str,
+        speaker: str,
+        text: str,
+        stt_model: str,
+        confidence: float | None = None,
+        ts: float | None = None,
+    ) -> str:
+        """Publish 2nd-pass accurate STT refinement for an existing utterance_id."""
+        return self.publish(
+            zone=zone,
+            speaker=speaker,
+            text=text,
+            ts=ts,
+            utterance_id=utterance_id,
+            event="utterance_refined",
+            stt_model=stt_model,
+            confidence=confidence,
+        )
 
     def read_batch(
         self,

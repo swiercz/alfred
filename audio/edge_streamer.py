@@ -1,0 +1,203 @@
+"""Lightweight TCP audio streamer for edge nodes (Dell Wyse, Raspberry Pi, Brix).
+
+Pure Python standard library (zero pip dependencies on the edge node).
+The edge node exposes a TCP server; Newton's AudioGateway connects to it (pull model).
+
+Usage on Wyse:
+  python3 -m audio.edge_streamer --host 0.0.0.0 --port 8765 --node-id office --zone biuro --alsa-device default
+Usage for testing with a WAV file:
+  python3 -m audio.edge_streamer --host 127.0.0.1 --port 8765 --node-id test --zone salon --wav sample.wav
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import subprocess
+import threading
+import time
+import wave
+from pathlib import Path
+from typing import Callable, Iterator
+
+from .protocol import encode_meta_frame, encode_pcm_frame
+
+SAMPLE_RATE = 16000
+CHANNELS = 1
+SAMPLE_WIDTH = 2  # s16le
+FRAME_MS = 30
+CHUNK_BYTES = int(SAMPLE_RATE * SAMPLE_WIDTH * FRAME_MS / 1000)  # 960 bytes = 30 ms
+
+
+def iter_wav_pcm(wav_path: str | Path, *, realtime: bool = False, loop: bool = False) -> Iterator[bytes]:
+    """Yield 30 ms PCM16 16kHz mono chunks from a WAV file."""
+    while True:
+        with wave.open(str(wav_path), "rb") as wf:
+            if wf.getframerate() != SAMPLE_RATE or wf.getnchannels() != CHANNELS or wf.getsampwidth() != SAMPLE_WIDTH:
+                raise ValueError(
+                    f"WAV must be 16kHz mono 16-bit PCM, got {wf.getframerate()}Hz "
+                    f"{wf.getnchannels()}ch {wf.getsampwidth()*8}bit"
+                )
+            samples_per_chunk = CHUNK_BYTES // SAMPLE_WIDTH
+            while True:
+                data = wf.readframes(samples_per_chunk)
+                if not data:
+                    break
+                if len(data) < CHUNK_BYTES:
+                    data = data + b"\x00" * (CHUNK_BYTES - len(data))
+                yield data
+                if realtime:
+                    time.sleep(FRAME_MS / 1000.0)
+        if not loop:
+            break
+
+
+def iter_alsa_pcm(device: str = "default") -> Iterator[bytes]:
+    """Capture 16kHz mono s16le PCM from ALSA via `arecord`."""
+    proc = subprocess.Popen(
+        [
+            "arecord",
+            "-q",
+            "-D",
+            device,
+            "-f",
+            "S16_LE",
+            "-r",
+            str(SAMPLE_RATE),
+            "-c",
+            str(CHANNELS),
+            "-t",
+            "raw",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert proc.stdout is not None
+    try:
+        while True:
+            chunk = proc.stdout.read(CHUNK_BYTES)
+            if not chunk:
+                break
+            yield chunk
+    finally:
+        proc.terminate()
+        proc.wait(timeout=3)
+
+
+class EdgeAudioServer:
+    """TCP pull-server running on Wyse / RPi / Brix. Newton connects here to pull PCM frames."""
+
+    def __init__(
+        self,
+        *,
+        host: str = "0.0.0.0",
+        port: int = 8765,
+        node_id: str = "wyse-office",
+        zone: str = "biuro",
+        source_factory: Callable[[], Iterator[bytes]],
+        is_muted_fn: Callable[[], bool] | None = None,
+    ) -> None:
+        self.host = host
+        self.port = port
+        self.node_id = node_id
+        self.zone = zone
+        self.source_factory = source_factory
+        self.is_muted_fn = is_muted_fn or (lambda: False)
+        self._stop = threading.Event()
+        self._sock: socket.socket | None = None
+        self._thread: threading.Thread | None = None
+        self.bound_port: int = port
+
+    def start(self) -> None:
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind((self.host, self.port))
+        srv.listen(4)
+        srv.settimeout(0.5)
+        self._sock = srv
+        self.bound_port = int(srv.getsockname()[1])
+        self._thread = threading.Thread(target=self._serve_loop, name=f"edge-{self.node_id}", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock is not None:
+            try:
+                self._sock.close()
+            except OSError:
+                pass
+        if self._thread is not None:
+            self._thread.join(timeout=3.0)
+
+    def _serve_loop(self) -> None:
+        assert self._sock is not None
+        while not self._stop.is_set():
+            try:
+                conn, _addr = self._sock.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            with conn:
+                self._stream_to_client(conn)
+
+    def _stream_to_client(self, conn: socket.socket) -> None:
+        conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        meta = {
+            "node_id": self.node_id,
+            "zone": self.zone,
+            "sample_rate": SAMPLE_RATE,
+            "channels": CHANNELS,
+            "muted": bool(self.is_muted_fn()),
+        }
+        try:
+            conn.sendall(encode_meta_frame(meta))
+            for chunk in self.source_factory():
+                if self._stop.is_set():
+                    break
+                muted = bool(self.is_muted_fn())
+                if muted:
+                    # Physical/software mute: do not transmit audio content (DESIGN.md 3.2)
+                    conn.sendall(encode_pcm_frame(b"", muted=True))
+                    time.sleep(FRAME_MS / 1000.0)
+                    continue
+                conn.sendall(encode_pcm_frame(chunk, muted=False))
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Alfred Edge Audio Pull-Server (Wyse/RPi/Brix)")
+    parser.add_argument("--host", default=os.environ.get("ALFRED_EDGE_HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ALFRED_EDGE_PORT", "8765")))
+    parser.add_argument("--node-id", default=os.environ.get("ALFRED_NODE_ID", "wyse-office"))
+    parser.add_argument("--zone", default=os.environ.get("ALFRED_ZONE", "biuro"))
+    parser.add_argument("--alsa-device", default="default")
+    parser.add_argument("--wav", default="", help="Optional 16kHz mono WAV file instead of ALSA")
+    parser.add_argument("--loop", action="store_true", help="Loop WAV file continuously")
+    args = parser.parse_args()
+
+    if args.wav:
+        factory = lambda: iter_wav_pcm(args.wav, realtime=True, loop=args.loop)
+    else:
+        factory = lambda: iter_alsa_pcm(args.alsa_device)
+
+    server = EdgeAudioServer(
+        host=args.host,
+        port=args.port,
+        node_id=args.node_id,
+        zone=args.zone,
+        source_factory=factory,
+    )
+    server.start()
+    print(f"EdgeAudioServer listening on {args.host}:{server.bound_port} (node={args.node_id}, zone={args.zone})")
+    try:
+        while True:
+            time.sleep(1.0)
+    except KeyboardInterrupt:
+        server.stop()
+
+
+if __name__ == "__main__":
+    main()
