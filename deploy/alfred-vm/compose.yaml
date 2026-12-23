@@ -75,7 +75,9 @@ services:
       -m /models/${NEMOCHONK_MODEL:-nemochonk/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf}
       --alias nemochonk-nano-95b
       -t 14 -fa on -c 32768 -np 1 --load-mode none
-      --jinja --reasoning ${NEMOCHONK_REASONING:-off}
+      --jinja --reasoning on
+      --reasoning-effort ${NEMOCHONK_REASONING_EFFORT:-low}
+      --reasoning-budget ${NEMOCHONK_REASONING_BUDGET:-512}
       --host 0.0.0.0 --port 8080
     restart: "no"
 

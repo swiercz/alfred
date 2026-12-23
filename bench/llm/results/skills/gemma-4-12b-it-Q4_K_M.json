@@ -372,7 +372,7 @@
      "ok": true
     },
     {
-     "desc": "run 1: updates does not contain \"202\"",
+     "desc": "run 1: updates does not contain \"re:\\b202\\b\"",
      "ok": true
     },
     {
@@ -408,7 +408,7 @@
      "ok": true
     },
     {
-     "desc": "run 2: updates does not contain \"202\"",
+     "desc": "run 2: updates does not contain \"re:\\b202\\b\"",
      "ok": true
     },
     {
@@ -444,7 +444,7 @@
      "ok": true
     },
     {
-     "desc": "run 3: updates does not contain \"202\"",
+     "desc": "run 3: updates does not contain \"re:\\b202\\b\"",
      "ok": true
     },
     {
@@ -497,7 +497,7 @@
        "ok": true
       },
       {
-       "desc": "updates does not contain \"202\"",
+       "desc": "updates does not contain \"re:\\b202\\b\"",
        "ok": true
       },
       {
@@ -548,7 +548,7 @@
        "ok": true
       },
       {
-       "desc": "updates does not contain \"202\"",
+       "desc": "updates does not contain \"re:\\b202\\b\"",
        "ok": true
       },
       {
@@ -599,7 +599,7 @@
        "ok": true
       },
       {
-       "desc": "updates does not contain \"202\"",
+       "desc": "updates does not contain \"re:\\b202\\b\"",
        "ok": true
       },
       {
