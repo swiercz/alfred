@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import json
 import os
+import time
 import unittest
 
 from orchestrator.egress import EgressBlockedError, EgressGuard
 from orchestrator.llm_client import LocalLLMClient
-from orchestrator.storage import PostgresStore, RedisL1Buffer
+from orchestrator.memory_pipeline import MemoryPipeline
+from orchestrator.privacy import PresentPerson, resolve_privacy_state
+from orchestrator.storage import PostgresStore, RedisL1Buffer, RedisL1Stream
+from orchestrator.streaming import stream_openai_sse, stream_sentences
 
 
 @unittest.skipUnless(os.environ.get("ALFRED_LIVE_TESTS") == "1", "set ALFRED_LIVE_TESTS=1 to run live tests")
@@ -66,6 +70,48 @@ class TestLiveStack(unittest.TestCase):
         )
         obj_g = json.loads(resp_g["choices"][0]["message"]["content"])
         self.assertTrue(obj_g["topic_changed"])
+
+    def test_live_redis_stream_and_l1_l2_postgres(self) -> None:
+        stream = RedisL1Stream(stream_key="stream:l1_test_integration", group="test_group")
+        entry_id = stream.publish(zone="test_zone", speaker="Przemek", text="W sobotę grill u nas.")
+        batch = stream.read_batch(consumer="test-worker", count=5, block_ms=500)
+        self.assertTrue(any(eid == entry_id for eid, _ in batch))
+        self.assertGreaterEqual(stream.ack(entry_id), 1)
+
+        pg = PostgresStore()
+        cache = RedisL1Buffer()
+        pipe = MemoryPipeline(llm=LocalLLMClient(), pg=pg, l1_cache=cache)
+        fam = resolve_privacy_state([PresentPerson("przemek", "owner"), PresentPerson("marta", "owner")])
+        res = pipe.process_chunk(
+            zone="test_zone",
+            utterances=[{"speaker": "Przemek", "text": "W sobotę o 18:00 jedziemy na urodziny babci."}],
+            privacy=fam,
+        )
+        self.assertTrue(res["recorded"])
+        self.assertIsNotNone(pg.get_l2_state(res["session_id"]))
+        # Clean up test L1 rows
+        self.assertGreaterEqual(pg.delete_l1_recent("test_zone", seconds=120), 1)
+        cache.clear_zone("test_zone")
+
+    def test_live_bocian_sentence_streaming(self) -> None:
+        t0 = time.monotonic()
+        body = {
+            "messages": [
+                {"role": "system", "content": "Odpowiadaj zwięźle po polsku w 2 krótkich zdaniach."},
+                {"role": "user", "content": "Powiedz krótko, czym jest Wrocław."},
+            ],
+            "max_tokens": 80,
+            "temperature": 0.2,
+        }
+        sents = []
+        first_s = None
+        for sent in stream_sentences(stream_openai_sse("https://172.23.0.7:8443", body), max_sentences=3):
+            if first_s is None:
+                first_s = time.monotonic() - t0
+            sents.append(sent)
+        self.assertGreaterEqual(len(sents), 1)
+        self.assertLessEqual(len(sents), 3)
+        self.assertIsNotNone(first_s)
 
 
 if __name__ == "__main__":

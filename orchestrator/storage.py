@@ -156,6 +156,198 @@ class PostgresStore:
                 (owner_id, record_type, int(record_id), accessor, purpose, channel),
             )
 
+    # --- L1 permanent STRICT_LOCAL archive ---
+
+    def save_l1_utterance(
+        self,
+        *,
+        zone: str,
+        speaker: str,
+        text: str,
+        session_id: str | None = None,
+    ) -> int:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO memory_l1 (zone, speaker, text, session_id)
+                VALUES (%s, %s, %s, %s)
+                RETURNING utterance_id
+                """,
+                (zone, speaker, text, session_id),
+            )
+            return int(cur.fetchone()[0])
+
+    def delete_l1_recent(self, zone: str, *, seconds: int = 60) -> int:
+        """Delete recent L1 utterances in a zone (F16 'zapomnij' / REMOTE_AUDIENCE ~60s scrub)."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                DELETE FROM memory_l1
+                WHERE zone = %s AND ts >= NOW() - (%s * INTERVAL '1 second')
+                """,
+                (zone, int(seconds)),
+            )
+            return int(cur.rowcount)
+
+    # --- L2 rolling conversation state ---
+
+    def upsert_l2_state(
+        self,
+        *,
+        session_id: str,
+        zone: str,
+        state: Mapping[str, Any],
+        ttl_hours: int = 24,
+    ) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO memory_l2 (
+                    session_id, zone, participants, active_topic, positions, rolling_summary, expires_at
+                ) VALUES (%s, %s, %s::jsonb, %s, %s::jsonb, %s, NOW() + (%s * INTERVAL '1 hour'))
+                ON CONFLICT (session_id) DO UPDATE SET
+                    updated_at = NOW(),
+                    participants = EXCLUDED.participants,
+                    active_topic = EXCLUDED.active_topic,
+                    positions = EXCLUDED.positions,
+                    rolling_summary = EXCLUDED.rolling_summary,
+                    expires_at = EXCLUDED.expires_at
+                """,
+                (
+                    session_id,
+                    zone,
+                    json.dumps(state.get("participants", []), ensure_ascii=False),
+                    str(state.get("topic", "")),
+                    json.dumps(state.get("positions", []), ensure_ascii=False),
+                    json.dumps(
+                        {
+                            "decisions": state.get("decisions", []),
+                            "tasks": state.get("tasks", []),
+                            "open_questions": state.get("open_questions", []),
+                        },
+                        ensure_ascii=False,
+                    ),
+                    int(ttl_hours),
+                ),
+            )
+
+    def get_l2_state(self, session_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT zone, participants, active_topic, positions, rolling_summary
+                FROM memory_l2 WHERE session_id = %s
+                """,
+                (session_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return None
+            summary = json.loads(row[4]) if row[4] else {}
+            return {
+                "zone": row[0],
+                "participants": list(row[1] or []),
+                "topic": row[2] or "",
+                "decisions": list(summary.get("decisions", [])),
+                "tasks": list(summary.get("tasks", [])),
+                "open_questions": list(summary.get("open_questions", [])),
+                "positions": list(row[3] or []),
+            }
+
+    # --- L3 long-term fact candidates ---
+
+    def save_l3_fact_candidate(
+        self,
+        *,
+        scope: str,
+        owner_id: str,
+        category: str,
+        content: str,
+        source: str,
+        flags: list[str] | None = None,
+        known_to: list[str] | None = None,
+        hidden_from: list[str] | None = None,
+        confirmed: bool = False,
+    ) -> int:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO memory_l3 (
+                    scope, flags, known_to, hidden_from, owner_id, category, content, source, confirmed
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING fact_id
+                """,
+                (
+                    scope,
+                    list(flags or []),
+                    list(known_to or []),
+                    list(hidden_from or []),
+                    owner_id,
+                    category,
+                    content,
+                    source,
+                    bool(confirmed),
+                ),
+            )
+            return int(cur.fetchone()[0])
+
+
+class RedisL1Stream:
+    """Durable event-driven IPC (Redis Streams) from ASR/transcription to orchestrator workers."""
+
+    def __init__(
+        self,
+        host: str = "127.0.0.1",
+        port: int = 6379,
+        stream_key: str = "stream:l1_transcripts",
+        group: str = "orchestrator",
+    ) -> None:
+        import redis  # noqa: PLC0415
+
+        self._r = redis.Redis(host=host, port=port, decode_responses=True)
+        self.stream_key = stream_key
+        self.group = group
+
+    def ensure_group(self) -> None:
+        import redis  # noqa: PLC0415
+
+        try:
+            self._r.xgroup_create(self.stream_key, self.group, id="0", mkstream=True)
+        except redis.ResponseError as exc:
+            if "BUSYGROUP" not in str(exc):
+                raise
+
+    def publish(self, *, zone: str, speaker: str, text: str, ts: float | None = None) -> str:
+        """Producer (ASR): append a new utterance event to the Redis Stream."""
+        fields = {
+            "zone": zone,
+            "speaker": speaker,
+            "text": text,
+            "ts": str(time.time() if ts is None else ts),
+        }
+        return str(self._r.xadd(self.stream_key, fields, maxlen=10000, approximate=True))
+
+    def read_batch(
+        self,
+        consumer: str = "memory-worker-1",
+        *,
+        count: int = 20,
+        block_ms: int = 1000,
+    ) -> list[tuple[str, dict[str, str]]]:
+        """Consumer (Orchestrator): block for new utterance events in the consumer group."""
+        self.ensure_group()
+        resp = self._r.xreadgroup(
+            self.group, consumer, {self.stream_key: ">"}, count=count, block=block_ms
+        )
+        if not resp:
+            return []
+        return list(resp[0][1])
+
+    def ack(self, *entry_ids: str) -> int:
+        if not entry_ids:
+            return 0
+        return int(self._r.xack(self.stream_key, self.group, *entry_ids))
+
 
 class RedisL1Buffer:
     """RAM-only L1 transcript buffer backed by redis-l1 (port 6380, no disk persistence)."""

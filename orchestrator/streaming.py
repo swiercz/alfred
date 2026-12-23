@@ -1,0 +1,189 @@
+"""Streaming LLM clients (Bocian SSE + Gemini API SSE) and incremental SentenceChunker for TTS.
+
+Streams sentences immediately to TTS (ElevenLabs / Piper) as soon as sentence boundaries arrive,
+enforcing the 3-sentence voice limit and [MORE] marker on the fly.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import ssl
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Iterator, Mapping
+
+from .egress import EgressGuard
+
+_SENTENCE_END_RE = re.compile(r"(.*?[.!?…])(?:\s+|$)", re.S)
+_CONTROL_MARKER_RE = re.compile(r"\[[A-Z_]+\]")
+
+
+@dataclass
+class SentenceChunker:
+    """Buffers streaming tokens and yields complete spoken sentences immediately for TTS."""
+
+    max_sentences: int = 3
+    _buf: str = ""
+    emitted_count: int = 0
+    has_more: bool = False
+    stopped: bool = False
+
+    def feed(self, token: str) -> list[str]:
+        """Feed a new token delta; returns 0+ complete sentences ready for TTS right now."""
+        if self.stopped or not token:
+            return []
+        self._buf += token
+        if "[MORE]" in self._buf:
+            self.has_more = True
+            self._buf = self._buf.replace("[MORE]", "")
+
+        out: list[str] = []
+        while self.emitted_count < self.max_sentences:
+            m = _SENTENCE_END_RE.match(self._buf)
+            if not m:
+                break
+            sent = _CONTROL_MARKER_RE.sub("", m.group(1)).strip()
+            self._buf = self._buf[m.end():]
+            if sent:
+                out.append(sent)
+                self.emitted_count += 1
+                if self.emitted_count >= self.max_sentences:
+                    if self._buf.strip():
+                        self.has_more = True
+                    self.stopped = True
+                    break
+        return out
+
+    def flush(self) -> list[str]:
+        """Flush any trailing partial sentence at end-of-stream."""
+        if self.stopped:
+            return []
+        tail = _CONTROL_MARKER_RE.sub("", self._buf).strip()
+        self._buf = ""
+        if tail and self.emitted_count < self.max_sentences:
+            self.emitted_count += 1
+            return [tail]
+        if tail:
+            self.has_more = True
+        return []
+
+
+def stream_openai_sse(
+    url: str,
+    body: Mapping[str, Any],
+    *,
+    timeout: int = 120,
+    ca_file: str | None = None,
+) -> Iterator[str]:
+    """Stream text token deltas from a local OpenAI-compatible llama-server SSE endpoint."""
+    payload = dict(body, stream=True)
+    req = urllib.request.Request(
+        f"{url.rstrip('/')}/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+    )
+    ctx = None
+    if url.startswith("https://"):
+        if ca_file:
+            ctx = ssl.create_default_context(cafile=ca_file)
+        else:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+        for raw_line in resp:
+            line = raw_line.decode("utf-8", errors="replace").strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue
+            delta = (chunk.get("choices") or [{}])[0].get("delta") or {}
+            content = delta.get("content")
+            if content:
+                yield content
+
+
+def stream_sentences(token_iter: Iterator[str], *, max_sentences: int = 3) -> Iterator[str]:
+    """Convert any token stream into a sentence stream ready for incremental TTS."""
+    chunker = SentenceChunker(max_sentences=max_sentences)
+    for tok in token_iter:
+        for sent in chunker.feed(tok):
+            yield sent
+        if chunker.stopped:
+            break
+    for sent in chunker.flush():
+        yield sent
+
+
+@dataclass
+class GeminiClient:
+    """Streaming Gemini API client gated by EgressGuard (never sends STRICT_LOCAL data)."""
+
+    egress: EgressGuard
+    api_key: str | None = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY"))
+    default_model: str = "gemini-2.5-flash"
+    timeout: int = 60
+
+    def stream_answer(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        purpose: str = "voice_answer",
+        data_classes: set[str] | frozenset[str] = frozenset(),
+        model: str | None = None,
+    ) -> Iterator[str]:
+        """Check EgressGuard and stream text tokens from Gemini API (`streamGenerateContent?alt=sse`)."""
+        chosen_model = model or self.default_model
+        body = {
+            "systemInstruction": {"parts": [{"text": system_prompt}]},
+            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 300},
+        }
+        encoded = json.dumps(body).encode("utf-8")
+
+        # Mandatory EgressGuard gate BEFORE checking key or opening any network socket
+        self.egress.check_and_log(
+            destination="gemini",
+            model=chosen_model,
+            purpose=purpose,
+            payload_bytes=len(encoded),
+            data_classes=data_classes,
+        )
+
+        if not self.api_key:
+            raise RuntimeError("GEMINI_API_KEY is not configured")
+
+        endpoint = (
+            f"https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{chosen_model}:streamGenerateContent?alt=sse&key={self.api_key}"
+        )
+        req = urllib.request.Request(
+            endpoint,
+            data=encoded,
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            for raw_line in resp:
+                line = raw_line.decode("utf-8", errors="replace").strip()
+                if not line.startswith("data:"):
+                    continue
+                data = line[5:].strip()
+                if not data or data == "[DONE]":
+                    continue
+                try:
+                    chunk = json.loads(data)
+                except ValueError:
+                    continue
+                for cand in chunk.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        if part.get("text"):
+                            yield part["text"]

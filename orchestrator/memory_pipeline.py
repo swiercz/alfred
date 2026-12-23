@@ -1,0 +1,191 @@
+"""L1 -> L2 -> L3 conversation memory pipeline backed by Gemma-4-12B, Postgres, and Redis."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
+
+from .llm_client import LocalLLMClient, extract_source_speaker, resolve_l3_fact_candidate
+from .privacy import PrivacyState
+from .storage import PostgresStore, RedisL1Buffer
+
+
+def empty_l2_state(zone: str, participants: Sequence[str] = ()) -> dict[str, Any]:
+    return {
+        "zone": zone,
+        "participants": list(participants),
+        "topic": "",
+        "decisions": [],
+        "tasks": [],
+        "open_questions": [],
+        "positions": [],
+    }
+
+
+def format_l1_lines(utterances: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join(f"[{u['speaker']}] {u['text']}" for u in utterances)
+
+
+@dataclass
+class ZoneSession:
+    session_id: str
+    zone: str
+    l2_state: dict[str, Any]
+    recent_lines: list[str] = field(default_factory=list)
+
+
+class MemoryPipeline:
+    """Processes L1 utterances -> permanent Postgres + Redis cache -> L2 (Gemma) -> L3 candidates (Gemma)."""
+
+    def __init__(
+        self,
+        *,
+        llm: LocalLLMClient,
+        pg: PostgresStore | None = None,
+        l1_cache: RedisL1Buffer | None = None,
+    ) -> None:
+        self.llm = llm
+        self.pg = pg
+        self.l1_cache = l1_cache
+        self.sessions: dict[str, ZoneSession] = {}
+
+    def ingest_utterance(
+        self,
+        *,
+        zone: str,
+        speaker: str,
+        text: str,
+        privacy: PrivacyState,
+        ts: float | None = None,
+    ) -> int | None:
+        """Persist a single L1 utterance or scrub recent L1 if recording is disallowed."""
+        if not privacy.allow_recording:
+            # REMOTE_AUDIENCE or PRIVATE_MODE: drop utterance and scrub last 60s from cache + Postgres
+            if self.l1_cache is not None:
+                self.l1_cache.forget_last(zone, seconds=60)
+            if self.pg is not None:
+                self.pg.delete_l1_recent(zone, seconds=60)
+            return None
+
+        sess = self._ensure_session(zone, [speaker])
+        if speaker not in sess.l2_state["participants"]:
+            sess.l2_state["participants"].append(speaker)
+        sess.recent_lines.append(f"[{speaker}] {text}")
+
+        if self.l1_cache is not None:
+            self.l1_cache.append_utterance(zone, speaker, text, ts=ts)
+        if self.pg is not None:
+            return self.pg.save_l1_utterance(
+                zone=zone, speaker=speaker, text=text, session_id=sess.session_id
+            )
+        return None
+
+    def process_chunk(
+        self,
+        *,
+        zone: str,
+        utterances: Sequence[Mapping[str, str]],
+        privacy: PrivacyState,
+    ) -> dict[str, Any]:
+        """Run L1 -> L2 (topic-change + l2-update) and L2 -> L3 on topic switch via Gemma-4-12B."""
+        if not privacy.allow_recording or not utterances:
+            return {"recorded": False, "topic_changed": False, "l2_state": None, "l3_candidates": []}
+
+        for u in utterances:
+            self.ingest_utterance(zone=zone, speaker=u["speaker"], text=u["text"], privacy=privacy)
+
+        sess = self._ensure_session(zone, [u["speaker"] for u in utterances])
+        transcript = format_l1_lines(utterances)
+        topic_changed = False
+        l3_candidates: list[dict[str, Any]] = []
+
+        # 1. If session already has a topic, check whether conversation switched topic (Gemma)
+        if sess.l2_state.get("topic"):
+            summary = self._summarize_l2(sess.l2_state)
+            tc_resp = self.llm.run_skill(
+                "l2-topic-change", {"summary": summary, "transcript": transcript}
+            )
+            tc = json.loads(tc_resp["choices"][0]["message"]["content"])
+            if tc.get("topic_changed"):
+                topic_changed = True
+                # Close previous thread -> extract L3 candidates
+                l3_candidates = self.extract_l3_candidates(sess)
+                # Start fresh L2 session for new topic
+                new_participants = list(dict.fromkeys(u["speaker"] for u in utterances))
+                fresh = empty_l2_state(zone, new_participants)
+                fresh["topic"] = tc.get("new_topic") or ""
+                sess = ZoneSession(
+                    session_id=f"l2:{zone}:{uuid.uuid4().hex[:8]}",
+                    zone=zone,
+                    l2_state=fresh,
+                    recent_lines=[f"[{u['speaker']}] {u['text']}" for u in utterances],
+                )
+                self.sessions[zone] = sess
+
+        # 2. Update L2 state (Gemma)
+        upd_resp = self.llm.run_skill(
+            "l2-update",
+            {
+                "l2_state": json.dumps(sess.l2_state, ensure_ascii=False),
+                "transcript": transcript,
+            },
+        )
+        new_l2 = json.loads(upd_resp["choices"][0]["message"]["content"])
+        sess.l2_state = new_l2
+        if self.pg is not None:
+            self.pg.upsert_l2_state(session_id=sess.session_id, zone=zone, state=new_l2)
+
+        return {
+            "recorded": True,
+            "session_id": sess.session_id,
+            "topic_changed": topic_changed,
+            "l2_state": new_l2,
+            "l3_candidates": l3_candidates,
+        }
+
+    def extract_l3_candidates(self, session: ZoneSession) -> list[dict[str, Any]]:
+        """Run l3-facts on a closed conversation, apply Fail-Safe Private, and persist unconfirmed."""
+        transcript = "\n".join(session.recent_lines)
+        if not transcript.strip():
+            return []
+        participants = ", ".join(session.l2_state.get("participants", [])) or "domownicy"
+        resp = self.llm.run_skill(
+            "l3-facts", {"participants": participants, "transcript": transcript}
+        )
+        parsed = json.loads(resp["choices"][0]["message"]["content"])
+        saved: list[dict[str, Any]] = []
+        for raw in parsed.get("facts", []):
+            resolved = resolve_l3_fact_candidate(raw, transcript)
+            owner = extract_source_speaker(resolved.get("source", "")) or "przemek"
+            if self.pg is not None:
+                fact_id = self.pg.save_l3_fact_candidate(
+                    scope=resolved["scope"],
+                    owner_id=owner,
+                    category=resolved.get("category", "other"),
+                    content=resolved["content"],
+                    source=resolved["source"],
+                    confirmed=False,
+                )
+                resolved["fact_id"] = fact_id
+            saved.append(resolved)
+        return saved
+
+    def _ensure_session(self, zone: str, participants: Sequence[str]) -> ZoneSession:
+        sess = self.sessions.get(zone)
+        if sess is None:
+            sess = ZoneSession(
+                session_id=f"l2:{zone}:{uuid.uuid4().hex[:8]}",
+                zone=zone,
+                l2_state=empty_l2_state(zone, list(dict.fromkeys(participants))),
+            )
+            self.sessions[zone] = sess
+        return sess
+
+    @staticmethod
+    def _summarize_l2(state: Mapping[str, Any]) -> str:
+        parts = [f"Temat: {state.get('topic', '')}"]
+        if state.get("decisions"):
+            parts.append("Ustalenia: " + "; ".join(str(d) for d in state["decisions"]))
+        return ". ".join(parts)
