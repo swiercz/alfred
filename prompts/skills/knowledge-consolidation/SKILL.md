@@ -9,8 +9,8 @@ metadata:
   inputs: [date, l2_summaries, existing_facts]
   max_tokens: 2000
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M, 23.12) — po doprecyzowaniu secret_cue i pomijaniu drobiazgów jednodniowych 5/5 przypadków bez błędów (44/44 kontroli, 1 przebieg; czeka na --repeat 3); NemoChonk-95B-A7B ignoruje --reasoning off i przekracza max_tokens 2000 na myśleniu
+  status: tested
+  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M, 23.12) — 5 przypadków × 3 przebiegi bez błędów (132/132 kontroli, 15/15 przebiegów): nowe fakty, sprzeczności i nieaktualności, zachowanie PRIVATE:*, secret_cue=null dla zwykłych faktów i pusty wynik gdy brak nowości; NemoChonk-95B-A7B ignoruje --reasoning off i przekracza max_tokens 2000 na myśleniu
   design: DESIGN.md pkt 3.3.B (graf wiedzy, co noc), 4.2 (memory_l3, kg_entities, kg_relations)
 ---
 
