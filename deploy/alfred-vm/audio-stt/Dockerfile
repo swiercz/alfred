@@ -11,6 +11,7 @@ RUN pip install --no-cache-dir \
         onnxruntime \
         faster-whisper \
         sherpa-onnx \
+        piper-tts \
         redis \
         psycopg2-binary
 

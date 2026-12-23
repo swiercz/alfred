@@ -153,16 +153,20 @@ class EdgeAudioServer:
         }
         try:
             conn.sendall(encode_meta_frame(meta))
+            last_ts_ms = int(time.time() * 1000) - FRAME_MS
             for chunk in self.source_factory():
                 if self._stop.is_set():
                     break
+                now_ms = int(time.time() * 1000)
+                ts_ms = now_ms if now_ms >= last_ts_ms + FRAME_MS else last_ts_ms + FRAME_MS
+                last_ts_ms = ts_ms
                 muted = bool(self.is_muted_fn())
                 if muted:
                     # Physical/software mute: do not transmit audio content (DESIGN.md 3.2)
-                    conn.sendall(encode_pcm_frame(b"", muted=True))
+                    conn.sendall(encode_pcm_frame(b"", muted=True, ts_ms=ts_ms))
                     time.sleep(FRAME_MS / 1000.0)
                     continue
-                conn.sendall(encode_pcm_frame(chunk, muted=False))
+                conn.sendall(encode_pcm_frame(chunk, muted=False, ts_ms=ts_ms))
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
 

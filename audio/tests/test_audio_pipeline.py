@@ -23,6 +23,7 @@ from audio.stt import (
     detect_wake_word,
     is_hallucination,
 )
+from audio.tts import MockTTSBackend, StreamingTTSSynthesizer
 from audio.vad import AdaptiveEnergyVAD, SpeechSegmenter, UtteranceSegment
 
 
@@ -261,6 +262,14 @@ class TestAudioComponents(unittest.TestCase):
         self.assertEqual(row["text_fast"], "Hej Alfred, włącz światło w biurze.")
         self.assertEqual(row["text_refined"], "Hej Alfred, włącz światło w biurze na pięćdziesiąt procent.")
         self.assertEqual(row["text"], row["text_refined"])
+
+    def test_streaming_tts_synthesizer_sentence_by_sentence(self) -> None:
+        backend = MockTTSBackend(sample_rate=22050)
+        synth = StreamingTTSSynthesizer(backend)
+        chunks = list(synth.stream_sentences(["Cześć Przemek.", " ", "Światło w salonie włączone."]))
+        self.assertEqual(len(chunks), 2)
+        self.assertEqual(backend.calls, ["Cześć Przemek.", "Światło w salonie włączone."])
+        self.assertTrue(chunks[0].to_wav_bytes().startswith(b"RIFF"))
 
 
 @unittest.skipUnless(os.environ.get("ALFRED_LIVE_TESTS") == "1", "Set ALFRED_LIVE_TESTS=1 for live Redis+Postgres E2E")

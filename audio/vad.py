@@ -79,7 +79,7 @@ class AdaptiveEnergyVAD:
 
 
 class SileroOnnxVAD:
-    """Silero VAD v5 via onnxruntime (optional; requires onnxruntime + numpy + silero_vad.onnx)."""
+    """Silero VAD v5 via onnxruntime (exact 512-sample window + 64-sample context at 16 kHz)."""
 
     def __init__(self, model_path: str, *, threshold: float = 0.45, sample_rate: int = SAMPLE_RATE) -> None:
         import numpy as np  # noqa: PLC0415
@@ -88,36 +88,45 @@ class SileroOnnxVAD:
         self._np = np
         self.threshold = threshold
         self.sample_rate = sample_rate
+        self._win = 512 if sample_rate == 16000 else 256
+        self._ctx_len = 64 if sample_rate == 16000 else 32
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = 1
         opts.inter_op_num_threads = 1
         self._sess = ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
-        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self.reset()
 
     def reset(self) -> None:
-        self._state = self._np.zeros((2, 1, 128), dtype=self._np.float32)
+        np = self._np
+        self._state = np.zeros((2, 1, 128), dtype=np.float32)
+        self._context = np.zeros((1, self._ctx_len), dtype=np.float32)
+        self._buf = np.zeros((0,), dtype=np.float32)
+        self._last_prob = 0.0
 
     def is_speech(self, pcm: bytes) -> bool:
         np = self._np
         audio = np.frombuffer(pcm, dtype=np.int16).astype(np.float32) / 32768.0
-        # Silero v5 expects 512-sample (32 ms) windows at 16 kHz; process chunks and take max prob
-        win = 512
-        max_prob = 0.0
-        for i in range(0, len(audio), win):
-            chunk = audio[i : i + win]
-            if len(chunk) < win:
-                chunk = np.pad(chunk, (0, win - len(chunk)))
+        self._buf = np.concatenate((self._buf, audio))
+        max_prob = self._last_prob
+        ran = False
+        while len(self._buf) >= self._win:
+            chunk = self._buf[: self._win][np.newaxis, :]
+            self._buf = self._buf[self._win :]
+            inp = np.concatenate((self._context, chunk), axis=1)
             out, self._state = self._sess.run(
                 None,
                 {
-                    "input": chunk[np.newaxis, :],
+                    "input": inp,
                     "state": self._state,
                     "sr": np.array(self.sample_rate, dtype=np.int64),
                 },
             )
+            self._context = inp[:, -self._ctx_len :]
             prob = float(out[0][0])
-            if prob > max_prob:
+            self._last_prob = prob
+            if not ran or prob > max_prob:
                 max_prob = prob
+            ran = True
         return max_prob >= self.threshold
 
 

@@ -45,6 +45,25 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
         min_refine_ms=args.min_refine_ms,
         confidence_threshold=args.confidence_threshold,
     )
+    if args.backend == "hybrid":
+        fast = SherpaOnnxBackend(
+            model_name="parakeet-tdt-0.6b-v3",
+            model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
+            model_type="transducer",
+            num_threads=args.fast_threads,
+        )
+        accurate = (
+            FasterWhisperBackend(
+                args.accurate_model,
+                compute_type="int8",
+                cpu_threads=args.accurate_threads,
+                beam_size=3,
+                download_root=args.models_dir,
+            )
+            if args.accurate_model
+            else None
+        )
+        return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     if args.backend == "faster-whisper":
         fast = FasterWhisperBackend(
             args.fast_model,
@@ -90,7 +109,11 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     parser = argparse.ArgumentParser(description="Alfred AudioGateway runner")
-    parser.add_argument("--backend", choices=("faster-whisper", "sherpa-onnx"), default="faster-whisper")
+    parser.add_argument(
+        "--backend",
+        choices=("hybrid", "faster-whisper", "sherpa-onnx"),
+        default=os.environ.get("ALFRED_STT_BACKEND", "hybrid"),
+    )
     parser.add_argument("--fast-model", default=os.environ.get("ALFRED_STT_FAST_MODEL", "small"))
     parser.add_argument("--accurate-model", default=os.environ.get("ALFRED_STT_ACCURATE_MODEL", "large-v3-turbo"))
     parser.add_argument("--fast-threads", type=int, default=int(os.environ.get("ALFRED_STT_FAST_THREADS", "4")))
