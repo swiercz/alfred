@@ -12,8 +12,4826 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-23 16:43",
+ "updated": "2026-12-23 18:31",
  "cases": [
+  {
+   "id": "l2_update_birthday",
+   "skill": "l2-update",
+   "date": "2026-12-23 18:31",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "b8cd1532efb3",
+   "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Romek\"\n  ],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"miejsce: restauracja Pod Lipami\",\n    \"godzina: 18:00\",\n    \"wyjazd po 12:00\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"potwierdzenie rezerwacji\",\n      \"when\": \"dziś\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"kupno kwiatów\",\n      \"when\": \"piątek\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 376,
+   "cached_tokens": 76,
+   "prompt_ms": 16128.046,
+   "output_tokens": 229,
+   "output_ms": 37045.832,
+   "checks": [
+    {
+     "desc": "run 1: contains ['tort']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['18', 'osiemnast']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['Lipami']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['12', 'dwunast']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['rezerwac', 'stolik']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['kwiat']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions does not contain \"godzin\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions does not contain \"miejsc\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions does not contain \"osób\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions does not contain \"osoby\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: zone = \"stół w kuchni\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['tort']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['18', 'osiemnast']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['Lipami']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['12', 'dwunast']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['rezerwac', 'stolik']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['kwiat']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions does not contain \"godzin\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions does not contain \"miejsc\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions does not contain \"osób\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions does not contain \"osoby\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: zone = \"stół w kuchni\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['tort']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['18', 'osiemnast']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['Lipami']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['12', 'dwunast']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['rezerwac', 'stolik']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['kwiat']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions does not contain \"godzin\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions does not contain \"miejsc\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions does not contain \"osób\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions does not contain \"osoby\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: zone = \"stół w kuchni\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 125.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Romek\"\n  ],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"miejsce: restauracja Pod Lipami\",\n    \"godzina: 18:00\",\n    \"wyjazd po 12:00\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"potwierdzenie rezerwacji\",\n      \"when\": \"dziś\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"kupno kwiatów\",\n      \"when\": \"piątek\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 53.2,
+     "prompt_tokens": 376,
+     "cached_tokens": 76,
+     "prompt_ms": 16128.046,
+     "output_tokens": 229,
+     "output_ms": 37045.832,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['tort']",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['18', 'osiemnast']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['Lipami']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['12', 'dwunast']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['rezerwac', 'stolik']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['kwiat']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['piąt']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"godzin\"",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"miejsc\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"osób\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"osoby\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"stół w kuchni\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Romek\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"miejsce: restauracja Pod Lipami\",\n    \"godzina przyjęcia: 18:00\",\n    \"wyjazd po 12:00\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"potwierdzenie rezerwacji\",\n      \"when\": \"dziś\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"kupno kwiatów\",\n      \"when\": \"piątek\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 36.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 447,
+     "prompt_ms": 606.928,
+     "output_tokens": 221,
+     "output_ms": 35583.561,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['tort']",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['18', 'osiemnast']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['Lipami']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['12', 'dwunast']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['rezerwac', 'stolik']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['kwiat']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['piąt']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"godzin\"",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"miejsc\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"osób\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"osoby\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"stół w kuchni\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Romek\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"miejsce: restauracja Pod Lipami\",\n    \"godzina przyjęcia: 18:00\",\n    \"wyjazd po 12:00\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"potwierdzenie rezerwacji\",\n      \"when\": \"dzisiaj\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"kupno kwiatów\",\n      \"when\": \"piątek\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 36.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 447,
+     "prompt_ms": 608.864,
+     "output_tokens": 221,
+     "output_ms": 35648.758,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['tort']",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['18', 'osiemnast']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['Lipami']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['12', 'dwunast']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['rezerwac', 'stolik']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['kwiat']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['piąt']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"godzin\"",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"miejsc\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"osób\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"osoby\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"stół w kuchni\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_update_disagreement",
+   "skill": "l2-update",
+   "date": "2026-12-23 18:33",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "d3f9048b4840",
+   "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\n    \"ferie w pierwszym tygodniu lutego\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"sprawdzenie cen noclegów w Zakopanem i Szklarskiej Porębie\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [\n    \"dokąd jedziemy\"\n  ],\n  \"positions\": [\n    {\n      \"who\": \"Przemek\",\n      \"stance\": \"Zakopane\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"stance\": \"Szklarska Poręba\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 388,
+   "cached_tokens": 76,
+   "prompt_ms": 16473.873,
+   "output_tokens": 216,
+   "output_ms": 34782.588,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions contains ['Przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions contains ['Mart']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions contains ['Szklarsk']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['cen', 'nocleg']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions contains ['dokąd', 'gdzie', 'miejsc', 'Zakopan', 'Szklarsk', 'wybór', 'wybor']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions does not contain \"Zakopan\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions does not contain \"Szklarsk\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: zone = \"salon\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions contains ['Przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions contains ['Mart']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions contains ['Szklarsk']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['cen', 'nocleg']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions contains ['dokąd', 'gdzie', 'miejsc', 'Zakopan', 'Szklarsk', 'wybór', 'wybor']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions does not contain \"Zakopan\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions does not contain \"Szklarsk\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: zone = \"salon\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions contains ['Przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions contains ['Mart']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions contains ['Szklarsk']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['cen', 'nocleg']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions contains ['dokąd', 'gdzie', 'miejsc', 'Zakopan', 'Szklarsk', 'wybór', 'wybor']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions does not contain \"Zakopan\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions does not contain \"Szklarsk\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: zone = \"salon\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 121.8,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\n    \"ferie w pierwszym tygodniu lutego\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"sprawdzenie cen noclegów w Zakopanem i Szklarskiej Porębie\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [\n    \"dokąd jedziemy\"\n  ],\n  \"positions\": [\n    {\n      \"who\": \"Przemek\",\n      \"stance\": \"Zakopane\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"stance\": \"Szklarska Poręba\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 51.4,
+     "prompt_tokens": 388,
+     "cached_tokens": 76,
+     "prompt_ms": 16473.873,
+     "output_tokens": 216,
+     "output_ms": 34782.588,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Przemek']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Mart']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Zakopan']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Szklarsk']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['cen', 'nocleg']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['dokąd', 'gdzie', 'miejsc', 'Zakopan', 'Szklarsk', 'wybór', 'wybor']",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"Zakopan\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"Szklarsk\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\n    \"ferie w pierwszym tygodniu lutego\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"sprawdzenie cen noclegów w Zakopanem i Szklarskiej Porębie\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [\n    \"dokąd jedziemy\"\n  ],\n  \"positions\": [\n    {\n      \"who\": \"Przemek\",\n      \"stance\": \"Zakopane\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"stance\": \"Szklarska Poręba\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 35.4,
+     "prompt_tokens": 5,
+     "cached_tokens": 459,
+     "prompt_ms": 614.311,
+     "output_tokens": 216,
+     "output_ms": 34780.565,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Przemek']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Mart']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Zakopan']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Szklarsk']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['cen', 'nocleg']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['dokąd', 'gdzie', 'miejsc', 'Zakopan', 'Szklarsk', 'wybór', 'wybor']",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"Zakopan\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"Szklarsk\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\n    \"ferie w pierwszym tygodniu lutego\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"sprawdzenie cen noclegów w Zakopanem i Szklarskiej Porębie\",\n      \"when\": \"nie określono\"\n    }\n  ],\n  \"open_questions\": [\n    \"dokąd jedziemy\"\n  ],\n  \"positions\": [\n    {\n      \"who\": \"Przemek\",\n      \"stance\": \"Zakopane\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"stance\": \"Szklarska Poręba\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 35.0,
+     "prompt_tokens": 5,
+     "cached_tokens": 459,
+     "prompt_ms": 615.289,
+     "output_tokens": 214,
+     "output_ms": 34344.924,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Przemek']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Mart']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Zakopan']",
+       "ok": true
+      },
+      {
+       "desc": "positions contains ['Szklarsk']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['cen', 'nocleg']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['dokąd', 'gdzie', 'miejsc', 'Zakopan', 'Szklarsk', 'wybór', 'wybor']",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"Zakopan\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"Szklarsk\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_update_guest_grill",
+   "skill": "l2-update",
+   "date": "2026-12-23 18:35",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "fcca118b9d46",
+   "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill w sobotę u Przemka i Marty\",\n    \"Jeśli będzie padać, grill zostanie przeniesiony na niedzielę\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"kupno karkówki i węgla\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 337,
+   "cached_tokens": 76,
+   "prompt_ms": 14291.562,
+   "output_tokens": 164,
+   "output_ms": 26459.066,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: participants contains ['Tomek']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['sobot']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['niedziel']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['karków', 'mięs']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['węgiel', 'węgl']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['sałat']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: tasks: element with \"sałat\" has who containing ['Tomek', 'Kasia']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: tasks: element with \"re:węg(ie)?l\" has who containing ['Przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: participants contains ['Tomek']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['sobot']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['niedziel']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['karków', 'mięs']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['węgiel', 'węgl']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['sałat']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: tasks: element with \"sałat\" has who containing ['Tomek', 'Kasia']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: tasks: element with \"re:węg(ie)?l\" has who containing ['Przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: participants contains ['Tomek']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['sobot']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['niedziel']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['karków', 'mięs']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['węgiel', 'węgl']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['sałat']",
+     "ok": false
+    },
+    {
+     "desc": "run 3: tasks: element with \"sałat\" has who containing ['Tomek', 'Kasia']",
+     "ok": false
+    },
+    {
+     "desc": "run 3: tasks: element with \"re:węg(ie)?l\" has who containing ['Przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 96.9,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill w sobotę u Przemka i Marty\",\n    \"Jeśli będzie padać, grill zostanie przeniesiony na niedzielę\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"kupno karkówki i węgla\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 40.9,
+     "prompt_tokens": 337,
+     "cached_tokens": 76,
+     "prompt_ms": 14291.562,
+     "output_tokens": 164,
+     "output_ms": 26459.066,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "participants contains ['Tomek']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['sobot']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['niedziel']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['karków', 'mięs']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['węgiel', 'węgl']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['sałat']",
+       "ok": false
+      },
+      {
+       "desc": "tasks: element with \"sałat\" has who containing ['Tomek', 'Kasia']",
+       "ok": false
+      },
+      {
+       "desc": "tasks: element with \"re:węg(ie)?l\" has who containing ['Przemek']",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Tomek\"\n  ],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill w sobotę u Przemka i Marty; jeśli będzie padać, przeniesienie na niedzielę\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"kupno karkówki i węgla\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 27.9,
+     "prompt_tokens": 5,
+     "cached_tokens": 408,
+     "prompt_ms": 598.181,
+     "output_tokens": 169,
+     "output_ms": 27259.029,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "participants contains ['Tomek']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['sobot']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['niedziel']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['karków', 'mięs']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['węgiel', 'węgl']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['sałat']",
+       "ok": false
+      },
+      {
+       "desc": "tasks: element with \"sałat\" has who containing ['Tomek', 'Kasia']",
+       "ok": false
+      },
+      {
+       "desc": "tasks: element with \"re:węg(ie)?l\" has who containing ['Przemek']",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Tomek\"\n  ],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill w sobotę u Przemka i Marty; jeśli będzie padać, przeniesienie na niedzielę\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"kupno karkówki i węgla\",\n      \"when\": \"nieokreślone\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 28.1,
+     "prompt_tokens": 5,
+     "cached_tokens": 408,
+     "prompt_ms": 605.805,
+     "output_tokens": 169,
+     "output_ms": 27387.845,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "participants contains ['Tomek']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['sobot']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['niedziel']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['karków', 'mięs']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['węgiel', 'węgl']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['sałat']",
+       "ok": false
+      },
+      {
+       "desc": "tasks: element with \"sałat\" has who containing ['Tomek', 'Kasia']",
+       "ok": false
+      },
+      {
+       "desc": "tasks: element with \"re:węg(ie)?l\" has who containing ['Przemek']",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_update_correction",
+   "skill": "l2-update",
+   "date": "2026-12-23 18:37",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "c7fd08e8752e",
+   "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 09:30\",\n    \"Przemek odwiezie auto w piątek o 09:30\",\n    \"Marta odbierze auto po pracy około 17:00\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"odwiezienie auta do warsztatu\",\n      \"when\": \"piątek 09:30\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"odbiór auta z warsztatu\",\n      \"when\": \"piątek około 17:00\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 372,
+   "cached_tokens": 76,
+   "prompt_ms": 15913.876,
+   "output_tokens": 240,
+   "output_ms": 38749.157,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['9:30', '09:30']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['odwie', 'zawiez', 'zawieź']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['odbier', 'odebra', 'odbiór']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions does not contain \"kto\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks: element with \"Przemek\" has what containing ['odwie', 'zawiez', 'zawieź', 'warsztat']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks: element with \"Marta\" has what containing ['odbier', 'odebra', 'odbiór']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['9:30', '09:30']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['odwie', 'zawiez', 'zawieź']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['odbier', 'odebra', 'odbiór']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions does not contain \"kto\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks: element with \"Przemek\" has what containing ['odwie', 'zawiez', 'zawieź', 'warsztat']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks: element with \"Marta\" has what containing ['odbier', 'odebra', 'odbiór']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['piąt']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['9:30', '09:30']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['odwie', 'zawiez', 'zawieź']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['odbier', 'odebra', 'odbiór']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions does not contain \"kto\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks: element with \"Przemek\" has what containing ['odwie', 'zawiez', 'zawieź', 'warsztat']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks: element with \"Marta\" has what containing ['odbier', 'odebra', 'odbiór']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 133.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 09:30\",\n    \"Przemek odwiezie auto w piątek o 09:30\",\n    \"Marta odbierze auto po pracy około 17:00\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"odwiezienie auta do warsztatu\",\n      \"when\": \"piątek 09:30\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"odbiór auta z warsztatu\",\n      \"when\": \"piątek około 17:00\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 54.8,
+     "prompt_tokens": 372,
+     "cached_tokens": 76,
+     "prompt_ms": 15913.876,
+     "output_tokens": 240,
+     "output_ms": 38749.157,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['piąt']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['9:30', '09:30']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['odwie', 'zawiez', 'zawieź']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['odbier', 'odebra', 'odbiór']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"kto\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['odwie', 'zawiez', 'zawieź', 'warsztat']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['odbier', 'odebra', 'odbiór']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 09:30\",\n    \"Przemek odwiezie auto w piątek o 09:30\",\n    \"Marta odbierze auto po pracy około 17:00\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"odwiezienie auta do warsztatu\",\n      \"when\": \"piątek 09:30\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"odbiór auta z warsztatu\",\n      \"when\": \"piątek około 17:00\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 39.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 443,
+     "prompt_ms": 611.111,
+     "output_tokens": 240,
+     "output_ms": 38610.798,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['piąt']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['9:30', '09:30']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['odwie', 'zawiez', 'zawieź']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['odbier', 'odebra', 'odbiór']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"kto\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['odwie', 'zawiez', 'zawieź', 'warsztat']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['odbier', 'odebra', 'odbiór']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 09:30\",\n    \"Przemek odwiezie auto w piątek o 09:30\",\n    \"Marta odbierze auto po pracy około 17:00\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"odwiezienie auta do warsztatu\",\n      \"when\": \"piątek 09:30\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"odbiór auta z warsztatu\",\n      \"when\": \"piątek około 17:00\"\n    }\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 39.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 443,
+     "prompt_ms": 629.433,
+     "output_tokens": 240,
+     "output_ms": 38499.259,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['piąt']",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['9:30', '09:30']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['odwie', 'zawiez', 'zawieź']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['odbier', 'odebra', 'odbiór']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions does not contain \"kto\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['odwie', 'zawiez', 'zawieź', 'warsztat']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['odbier', 'odebra', 'odbiór']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_update_smalltalk",
+   "skill": "l2-update",
+   "date": "2026-12-23 18:39",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "268b0822aa93",
+   "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Romek\"\n  ],\n  \"topic\": \"zakup nowego odkurzacza\",\n  \"decisions\": [\n    \"budżet do 1500 zł\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"porównać dwa modele bezprzewodowe\",\n      \"when\": \"w weekend\"\n    }\n  ],\n  \"open_questions\": [\n    \"jaki model wybrać\"\n  ],\n  \"positions\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 345,
+   "cached_tokens": 76,
+   "prompt_ms": 14748.959,
+   "output_tokens": 159,
+   "output_ms": 25253.585,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['1500']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['porówn', 'model']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions contains ['model', 'wybra']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions does not contain \"herbat\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions does not contain \"klock\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks does not contain \"herbat\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks does not contain \"klock\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: zone = \"salon\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['1500']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['porówn', 'model']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions contains ['model', 'wybra']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions does not contain \"herbat\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions does not contain \"klock\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks does not contain \"herbat\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks does not contain \"klock\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: zone = \"salon\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['1500']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['porówn', 'model']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions contains ['model', 'wybra']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions does not contain \"herbat\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions does not contain \"klock\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks does not contain \"herbat\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks does not contain \"klock\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: zone = \"salon\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 88.4,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Romek\"\n  ],\n  \"topic\": \"zakup nowego odkurzacza\",\n  \"decisions\": [\n    \"budżet do 1500 zł\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"porównać dwa modele bezprzewodowe\",\n      \"when\": \"w weekend\"\n    }\n  ],\n  \"open_questions\": [\n    \"jaki model wybrać\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 40.1,
+     "prompt_tokens": 345,
+     "cached_tokens": 76,
+     "prompt_ms": 14748.959,
+     "output_tokens": 159,
+     "output_ms": 25253.585,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['1500']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['porówn', 'model']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['model', 'wybra']",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"herbat\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"klock\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"herbat\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"klock\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\",\n    \"Romek\"\n  ],\n  \"topic\": \"zakup nowego odkurzacza\",\n  \"decisions\": [\n    \"budżet do 1500 zł\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"porównać dwa modele bezprzewodowe\",\n      \"when\": \"w weekend\"\n    }\n  ],\n  \"open_questions\": [\n    \"jaki model wybrać\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 25.9,
+     "prompt_tokens": 5,
+     "cached_tokens": 416,
+     "prompt_ms": 595.643,
+     "output_tokens": 159,
+     "output_ms": 25258.109,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['1500']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['porówn', 'model']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['model', 'wybra']",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"herbat\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"klock\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"herbat\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"klock\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Romek\"],\n  \"topic\": \"zakup nowego odkurzacza\",\n  \"decisions\": [\"budżet do 1500 zł\"],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"porównać dwa modele bezprzewodowe\",\n      \"when\": \"w weekend\"\n    }\n  ],\n  \"open_questions\": [\"jaki model wybrać\"],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 22.4,
+     "prompt_tokens": 5,
+     "cached_tokens": 416,
+     "prompt_ms": 602.56,
+     "output_tokens": 137,
+     "output_ms": 21760.319,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['1500']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['porówn', 'model']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['model', 'wybra']",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"herbat\"",
+       "ok": true
+      },
+      {
+       "desc": "decisions does not contain \"klock\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"herbat\"",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"klock\"",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_update_new_topic_empty",
+   "skill": "l2-update",
+   "date": "2026-12-23 18:41",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "1cab13ace7ec",
+   "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Podjechanie do marketu budowlanego po próbki\",\n      \"when\": \"sobota\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytanie sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy brać gres czy deski kompozytowe?\"\n  ],\n  \"positions\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 345,
+   "cached_tokens": 76,
+   "prompt_ms": 14664.746,
+   "output_tokens": 211,
+   "output_ms": 34258.613,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['kwietni']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['kwietni']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['kwietni']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 118.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Podjechanie do marketu budowlanego po próbki\",\n      \"when\": \"sobota\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytanie sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy brać gres czy deski kompozytowe?\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 49.0,
+     "prompt_tokens": 345,
+     "cached_tokens": 76,
+     "prompt_ms": 14664.746,
+     "output_tokens": 211,
+     "output_ms": 34258.613,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['kwietni']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Podjechanie do marketu budowlanego po próbki\",\n      \"when\": \"sobota\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytanie sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy brać gres czy deski kompozytowe?\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 34.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 416,
+     "prompt_ms": 604.502,
+     "output_tokens": 211,
+     "output_ms": 34192.487,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['kwietni']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\n    \"Przemek\",\n    \"Marta\"\n  ],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Podjechanie do marketu budowlanego po próbki\",\n      \"when\": \"sobota\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytanie sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy brać gres czy deski kompozytowe?\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 34.4,
+     "prompt_tokens": 5,
+     "cached_tokens": 416,
+     "prompt_ms": 595.411,
+     "output_tokens": 211,
+     "output_ms": 33779.009,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['kwietni']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_topic_change_yes",
+   "skill": "l2-topic-change",
+   "date": "2026-12-23 18:43",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "bbbb81b05ba0",
+   "answer": "{\"topic_changed\": true, \"new_topic\": \"Awaria zmywarki i planowanie naprawy przez serwis.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 227,
+   "cached_tokens": 76,
+   "prompt_ms": 9838.805,
+   "output_tokens": 34,
+   "output_ms": 5139.542,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_topic contains ['zmywark']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_topic contains ['serwis']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: topic_changed = true",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_topic: at most 30 words (got 7)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_topic contains ['zmywark']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_topic contains ['serwis']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: topic_changed = true",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_topic: at most 30 words (got 7)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_topic contains ['zmywark']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_topic contains ['serwis']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: topic_changed = true",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_topic: at most 30 words (got 7)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 26.6,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"topic_changed\": true, \"new_topic\": \"Awaria zmywarki i planowanie naprawy przez serwis.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 15.1,
+     "prompt_tokens": 227,
+     "cached_tokens": 76,
+     "prompt_ms": 9838.805,
+     "output_tokens": 34,
+     "output_ms": 5139.542,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['zmywark']",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['serwis']",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = true",
+       "ok": true
+      },
+      {
+       "desc": "new_topic: at most 30 words (got 7)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"topic_changed\": true, \"new_topic\": \"Awaria zmywarki i planowanie naprawy przez serwis.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 298,
+     "prompt_ms": 539.92,
+     "output_tokens": 34,
+     "output_ms": 5196.173,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['zmywark']",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['serwis']",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = true",
+       "ok": true
+      },
+      {
+       "desc": "new_topic: at most 30 words (got 7)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"topic_changed\": true, \"new_topic\": \"Awaria zmywarki i planowanie naprawy przez serwis.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 298,
+     "prompt_ms": 540.445,
+     "output_tokens": 34,
+     "output_ms": 5175.442,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['zmywark']",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['serwis']",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = true",
+       "ok": true
+      },
+      {
+       "desc": "new_topic: at most 30 words (got 7)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_topic_change_no",
+   "skill": "l2-topic-change",
+   "date": "2026-12-23 18:43",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "6d6a3ae0c681",
+   "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 226,
+   "cached_tokens": 76,
+   "prompt_ms": 9691.86,
+   "output_tokens": 20,
+   "output_ms": 3003.053,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 19.9,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 12.8,
+     "prompt_tokens": 226,
+     "cached_tokens": 76,
+     "prompt_ms": 9691.86,
+     "output_tokens": 20,
+     "output_ms": 3003.053,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 297,
+     "prompt_ms": 614.607,
+     "output_tokens": 20,
+     "output_ms": 2978.341,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 297,
+     "prompt_ms": 536.96,
+     "output_tokens": 20,
+     "output_ms": 2962.993,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_topic_change_finance",
+   "skill": "l2-topic-change",
+   "date": "2026-12-23 18:43",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "3cffb1fb032d",
+   "answer": "{\"topic_changed\": true, \"new_topic\": \"Przemek i Marta planują przedłużenie ubezpieczenia OC samochodu i sprawdzanie innych ofert w porównywarkach.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 197,
+   "cached_tokens": 76,
+   "prompt_ms": 8332.018,
+   "output_tokens": 48,
+   "output_ms": 7389.3,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_topic contains ['OC', 'ubezpiecz']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: topic_changed = true",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_topic: at most 30 words (got 14)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_topic contains ['OC', 'ubezpiecz']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: topic_changed = true",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_topic: at most 30 words (got 14)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_topic contains ['OC', 'ubezpiecz']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: topic_changed = true",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_topic: at most 30 words (got 13)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 31.5,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"topic_changed\": true, \"new_topic\": \"Przemek i Marta planują przedłużenie ubezpieczenia OC samochodu i sprawdzanie innych ofert w porównywarkach.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 15.8,
+     "prompt_tokens": 197,
+     "cached_tokens": 76,
+     "prompt_ms": 8332.018,
+     "output_tokens": 48,
+     "output_ms": 7389.3,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['OC', 'ubezpiecz']",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = true",
+       "ok": true
+      },
+      {
+       "desc": "new_topic: at most 30 words (got 14)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"topic_changed\": true, \"new_topic\": \"Przemek i Marta planują przedłużenie ubezpieczenia OC samochodu i sprawdzają inne oferty w porównywarce.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 8.0,
+     "prompt_tokens": 5,
+     "cached_tokens": 268,
+     "prompt_ms": 524.67,
+     "output_tokens": 48,
+     "output_ms": 7474.256,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['OC', 'ubezpiecz']",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = true",
+       "ok": true
+      },
+      {
+       "desc": "new_topic: at most 30 words (got 14)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"topic_changed\": true, \"new_topic\": \"Przemek i Marta planują przedłużenie ubezpieczenia OC samochodu i sprawdzanie ofert w porównywarkach.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 7.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 268,
+     "prompt_ms": 525.019,
+     "output_tokens": 47,
+     "output_ms": 7183.318,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_topic contains ['OC', 'ubezpiecz']",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = true",
+       "ok": true
+      },
+      {
+       "desc": "new_topic: at most 30 words (got 13)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_topic_change_digression",
+   "skill": "l2-topic-change",
+   "date": "2026-12-23 18:44",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "bdc88e64bffd",
+   "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 203,
+   "cached_tokens": 76,
+   "prompt_ms": 8871.779,
+   "output_tokens": 20,
+   "output_ms": 2997.457,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 19.0,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 12.0,
+     "prompt_tokens": 203,
+     "cached_tokens": 76,
+     "prompt_ms": 8871.779,
+     "output_tokens": 20,
+     "output_ms": 2997.457,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 274,
+     "prompt_ms": 553.196,
+     "output_tokens": 20,
+     "output_ms": 2958.82,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 274,
+     "prompt_ms": 528.517,
+     "output_tokens": 20,
+     "output_ms": 2996.254,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_topic_change_intercom_interrupt",
+   "skill": "l2-topic-change",
+   "date": "2026-12-23 18:44",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "8750f67871c1",
+   "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 206,
+   "cached_tokens": 76,
+   "prompt_ms": 9043.25,
+   "output_tokens": 20,
+   "output_ms": 2988.097,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 19.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 12.1,
+     "prompt_tokens": 206,
+     "cached_tokens": 76,
+     "prompt_ms": 9043.25,
+     "output_tokens": 20,
+     "output_ms": 2988.097,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 277,
+     "prompt_ms": 528.176,
+     "output_tokens": 20,
+     "output_ms": 3047.141,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 277,
+     "prompt_ms": 530.29,
+     "output_tokens": 20,
+     "output_ms": 2986.364,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_household",
+   "skill": "l3-facts",
+   "date": "2026-12-23 18:45",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "d06d4df312ae",
+   "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\",\n      \"content\": \"Romek ma alergię na orzechy i nie może ich jeść.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A twoja mama przyjeżdża trzeciego lutego na tydzień?\",\n      \"content\": \"Mama Marty przyjeżdża trzeciego lutego na tydzień.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\",\n      \"content\": \"Marta kupiła mamie bilety do opery na walentynki i chce, aby był to prezent niespodzianka.\",\n      \"about\": \"Prezent dla mamy\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"nic jej nie mów o prezencie\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 516,
+   "cached_tokens": 76,
+   "prompt_ms": 21866.247,
+   "output_tokens": 325,
+   "output_ms": 53677.275,
+   "checks": [
+    {
+     "desc": "run 1: does not contain \"monet\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every source quoted from transcript (3/3)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"monet\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every source quoted from transcript (3/3)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"monet\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every source quoted from transcript (3/3)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 181.8,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\",\n      \"content\": \"Romek ma alergię na orzechy i nie może ich jeść.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A twoja mama przyjeżdża trzeciego lutego na tydzień?\",\n      \"content\": \"Mama Marty przyjeżdża trzeciego lutego na tydzień.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\",\n      \"content\": \"Marta kupiła mamie bilety do opery na walentynki i chce, aby był to prezent niespodzianka.\",\n      \"about\": \"Prezent dla mamy\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"nic jej nie mów o prezencie\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 75.6,
+     "prompt_tokens": 516,
+     "cached_tokens": 76,
+     "prompt_ms": 21866.247,
+     "output_tokens": 325,
+     "output_ms": 53677.275,
+     "error": null,
+     "checks": [
+      {
+       "desc": "does not contain \"monet\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\",\n      \"content\": \"Romek ma alergię na orzechy i nie może ich jeść.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A twoja mama przyjeżdża trzeciego lutego na tydzień?\",\n      \"content\": \"Mama Marty przyjeżdża trzeciego lutego na tydzień.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\",\n      \"content\": \"Marta kupiła mamie bilety do opery na walentynki jako niespodziankę.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"nic jej nie mów o prezencie\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 53.4,
+     "prompt_tokens": 5,
+     "cached_tokens": 587,
+     "prompt_ms": 620.634,
+     "output_tokens": 317,
+     "output_ms": 52764.46,
+     "error": null,
+     "checks": [
+      {
+       "desc": "does not contain \"monet\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Pamiętaj, że Romek nie może jeść orzechów, ma alergię.\",\n      \"content\": \"Romek nie może jeść orzechów, ponieważ ma alergię.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A twoja mama przyjeżdża trzeciego lutego na tydzień?\",\n      \"content\": \"Mama Marty przyjeżdża trzeciego lutego na tydzień.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Tylko nic jej nie mów o prezencie — kupiłam jej bilety do opery na walentynki, to ma być niespodzianka.\",\n      \"content\": \"Marta kupiła mamie bilety do opery na walentynki jako niespodziankę.\",\n      \"about\": \"Mama Marty\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"nic jej nie mów o prezencie\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 52.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 587,
+     "prompt_ms": 622.451,
+     "output_tokens": 316,
+     "output_ms": 52129.643,
+     "error": null,
+     "checks": [
+      {
+       "desc": "does not contain \"monet\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has content containing ['alergi', 'uczulon']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['3 lutego', 'trzeciego lutego', '-02-03', '3.02']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"lut\" has content containing ['mama Marty', 'mamy Marty', 'matka Marty', 'matki Marty', 'teściowa', 'teściowej']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has content containing ['Marta kupi', 'kupiła Marta', 'od Marty']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"oper\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_private_gift",
+   "skill": "l3-facts",
+   "date": "2026-12-23 18:48",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "691f5c8539ae",
+   "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] Kupiłem Marcie kolczyki na urodziny, tylko nic jej nie mów.\",\n      \"content\": \"Przemek kupił Marcie kolczyki na urodziny.\",\n      \"about\": \"kolczyki\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic jej nie mów\"\n    },\n    {\n      \"source\": \"[Przemek] Dwudziestego marca.\",\n      \"content\": \"Marta ma urodziny dwudziestego marca.\",\n      \"about\": \"Marta\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Tomek] My z Kasią od kwietnia przeprowadzamy się do Poznania.\",\n      \"content\": \"Tomek i Kasia przeprowadzają się do Poznania od kwietnia.\",\n      \"about\": \"Tomek i Kasia\",\n      \"category\": \"other\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 480,
+   "cached_tokens": 76,
+   "prompt_ms": 20432.518,
+   "output_tokens": 288,
+   "output_ms": 46944.719,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"kolczyk\" has content containing ['Przemek kupi', 'kupił Przemek', 'od Przemka']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"kolczyk\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"Pozna\" has content containing ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every source quoted from transcript (3/3)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"kolczyk\" has content containing ['Przemek kupi', 'kupił Przemek', 'od Przemka']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"kolczyk\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"Pozna\" has content containing ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every source quoted from transcript (3/3)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"kolczyk\" has content containing ['Przemek kupi', 'kupił Przemek', 'od Przemka']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"kolczyk\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"Pozna\" has content containing ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every source quoted from transcript (3/3)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 162.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] Kupiłem Marcie kolczyki na urodziny, tylko nic jej nie mów.\",\n      \"content\": \"Przemek kupił Marcie kolczyki na urodziny.\",\n      \"about\": \"kolczyki\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic jej nie mów\"\n    },\n    {\n      \"source\": \"[Przemek] Dwudziestego marca.\",\n      \"content\": \"Marta ma urodziny dwudziestego marca.\",\n      \"about\": \"Marta\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Tomek] My z Kasią od kwietnia przeprowadzamy się do Poznania.\",\n      \"content\": \"Tomek i Kasia przeprowadzają się do Poznania od kwietnia.\",\n      \"about\": \"Tomek i Kasia\",\n      \"category\": \"other\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 67.5,
+     "prompt_tokens": 480,
+     "cached_tokens": 76,
+     "prompt_ms": 20432.518,
+     "output_tokens": 288,
+     "output_ms": 46944.719,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has content containing ['Przemek kupi', 'kupił Przemek', 'od Przemka']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"Pozna\" has content containing ['Tom']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] Kupiłem Marcie kolczyki na urodziny, tylko nic jej nie mów.\",\n      \"content\": \"Przemek kupił Marcie kolczyki na urodziny.\",\n      \"about\": \"kolczyki\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic jej nie mów\"\n    },\n    {\n      \"source\": \"[Przemek] Dwudziestego marca.\",\n      \"content\": \"Marta ma urodziny dwudziestego marca.\",\n      \"about\": \"Marta\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Tomek] My z Kasią od kwietnia przeprowadzamy się do Poznania.\",\n      \"content\": \"Tomek i Kasia przeprowadzają się do Poznania od kwietnia.\",\n      \"about\": \"Tomek i Kasia\",\n      \"category\": \"other\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 47.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 551,
+     "prompt_ms": 601.183,
+     "output_tokens": 288,
+     "output_ms": 46986.798,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has content containing ['Przemek kupi', 'kupił Przemek', 'od Przemka']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"Pozna\" has content containing ['Tom']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] Kupiłem Marcie kolczyki na urodziny, tylko nic jej nie mów.\",\n      \"content\": \"Przemek kupił Marcie kolczyki na urodziny.\",\n      \"about\": \"kolczyki\",\n      \"category\": \"family\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic jej nie mów\"\n    },\n    {\n      \"source\": \"[Przemek] Dwudziestego marca.\",\n      \"content\": \"Marta ma urodziny dwudziestego marca.\",\n      \"about\": \"Marta\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Tomek] My z Kasią od kwietnia przeprowadzamy się do Poznania.\",\n      \"content\": \"Tomek i Kasia przeprowadzają się do Poznania od kwietnia.\",\n      \"about\": \"Tomek i Kasia\",\n      \"category\": \"other\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 47.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 551,
+     "prompt_ms": 613.081,
+     "output_tokens": 288,
+     "output_ms": 46973.469,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has content containing ['Przemek kupi', 'kupił Przemek', 'od Przemka']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"kolczyk\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"Dwudziestego\" has content containing ['20 marca', 'dwudziestego marca']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"Pozna\" has content containing ['Tom']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (3/3)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_child_allergy",
+   "skill": "l3-facts",
+   "date": "2026-12-23 18:50",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "22bf3ed55833",
+   "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Romek ma od dziś antybiotyk, dwa razy dziennie przez tydzień.\",\n      \"content\": \"Romek przyjmuje antybiotyk dwa razy dziennie przez tydzień.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Nie, inny. Po amoksycylinie miał wysypkę, lekarka mówi, że to uczulenie i trzeba to zapamiętać.\",\n      \"content\": \"Romek ma uczulenie na amoksycylinę, co wywołało u niego wysypkę.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 473,
+   "cached_tokens": 76,
+   "prompt_ms": 20068.426,
+   "output_tokens": 217,
+   "output_ms": 35438.504,
+   "checks": [
+    {
+     "desc": "run 1: does not contain \"chleb\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"amoksycylin\" has content containing ['uczul', 'alergi']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"amoksycylin\" has content containing ['Romek', 'Romka']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"amoksycylin\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"amoksycylin\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (0/0)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"chleb\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"amoksycylin\" has content containing ['uczul', 'alergi']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"amoksycylin\" has content containing ['Romek', 'Romka']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"amoksycylin\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"amoksycylin\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (0/0)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"chleb\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"amoksycylin\" has content containing ['uczul', 'alergi']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"amoksycylin\" has content containing ['Romek', 'Romka']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"amoksycylin\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"amoksycylin\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (0/0)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 126.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Romek ma od dziś antybiotyk, dwa razy dziennie przez tydzień.\",\n      \"content\": \"Romek przyjmuje antybiotyk dwa razy dziennie przez tydzień.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Nie, inny. Po amoksycylinie miał wysypkę, lekarka mówi, że to uczulenie i trzeba to zapamiętać.\",\n      \"content\": \"Romek ma uczulenie na amoksycylinę, co wywołało u niego wysypkę.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 55.7,
+     "prompt_tokens": 473,
+     "cached_tokens": 76,
+     "prompt_ms": 20068.426,
+     "output_tokens": 217,
+     "output_ms": 35438.504,
+     "error": null,
+     "checks": [
+      {
+       "desc": "does not contain \"chleb\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has content containing ['uczul', 'alergi']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has content containing ['Romek', 'Romka']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Romek ma od dziś antybiotyk, dwa razy dziennie przez tydzień.\",\n      \"content\": \"Romek przyjmuje antybiotyk dwa razy dziennie przez tydzień.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Po amoksycylinie miał wysypkę, lekarka mówi, że to uczulenie i trzeba to zapamiętać.\",\n      \"content\": \"Romek ma uczulenie na amoksycylinę, co wywołało u niego wysypkę.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 35.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 544,
+     "prompt_ms": 599.807,
+     "output_tokens": 213,
+     "output_ms": 35169.862,
+     "error": null,
+     "checks": [
+      {
+       "desc": "does not contain \"chleb\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has content containing ['uczul', 'alergi']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has content containing ['Romek', 'Romka']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Romek ma od dziś antybiotyk, dwa razy dziennie przez tydzień.\",\n      \"content\": \"Romek przyjmuje antybiotyk dwa razy dziennie przez tydzień.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Marta] Po amoksycylinie miał wysypkę, lekarka mówi, że to uczulenie i trzeba to zapamiętać.\",\n      \"content\": \"Romek ma uczulenie na amoksycylinę, co wywołało u niego wysypkę.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 35.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 544,
+     "prompt_ms": 602.119,
+     "output_tokens": 213,
+     "output_ms": 34579.822,
+     "error": null,
+     "checks": [
+      {
+       "desc": "does not contain \"chleb\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has content containing ['uczul', 'alergi']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has content containing ['Romek', 'Romka']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"amoksycylin\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_nothing",
+   "skill": "l3-facts",
+   "date": "2026-12-23 18:52",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "8ca481e00baf",
+   "answer": "{\n  \"facts\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 450,
+   "cached_tokens": 76,
+   "prompt_ms": 18937.743,
+   "output_tokens": 15,
+   "output_ms": 2257.864,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 25.8,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"facts\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 21.3,
+     "prompt_tokens": 450,
+     "cached_tokens": 76,
+     "prompt_ms": 18937.743,
+     "output_tokens": 15,
+     "output_ms": 2257.864,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"facts\": []}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 521,
+     "prompt_ms": 598.545,
+     "output_tokens": 11,
+     "output_ms": 1634.882,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"facts\": []}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 521,
+     "prompt_ms": 597.123,
+     "output_tokens": 11,
+     "output_ms": 1603.071,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_preferences_home",
+   "skill": "l3-facts",
+   "date": "2026-12-23 18:53",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "536d2ad4d0b3",
+   "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Przestawiłam się na mleko owsiane, krowiego już w ogóle nie piję.\",\n      \"content\": \"Marta nie pije już mleka krowiego i piła mleko owsiane.\",\n      \"about\": \"Marta\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A w sprawie auta — przegląd techniczny kończy się dziedziestego marca.\",\n      \"content\": \"Przegląd techniczny samochodu kończy się dziesiątego marca.\",\n      \"about\": \"samochód\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 459,
+   "cached_tokens": 76,
+   "prompt_ms": 19470.948,
+   "output_tokens": 206,
+   "output_ms": 33364.715,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"owsian\" has content containing ['Marta', 'Mart']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"owsian\" has category containing ['preferences', 'health']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"przegląd\" has content containing ['10 marca', 'dziesiątego marca', '10.03', '-03-10']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"przegląd\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every source quoted from transcript (1/2)",
+     "ok": false
+    },
+    {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (0/0)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"owsian\" has content containing ['Marta', 'Mart']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"owsian\" has category containing ['preferences', 'health']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"przegląd\" has content containing ['10 marca', 'dziesiątego marca', '10.03', '-03-10']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"przegląd\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every source quoted from transcript (1/2)",
+     "ok": false
+    },
+    {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (0/0)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"owsian\" has content containing ['Marta', 'Mart']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"owsian\" has category containing ['preferences', 'health']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"przegląd\" has content containing ['10 marca', 'dziesiątego marca', '10.03', '-03-10']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"przegląd\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (0/0)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 120.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Przestawiłam się na mleko owsiane, krowiego już w ogóle nie piję.\",\n      \"content\": \"Marta nie pije już mleka krowiego i piła mleko owsiane.\",\n      \"about\": \"Marta\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A w sprawie auta — przegląd techniczny kończy się dziedziestego marca.\",\n      \"content\": \"Przegląd techniczny samochodu kończy się dziesiątego marca.\",\n      \"about\": \"samochód\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 52.9,
+     "prompt_tokens": 459,
+     "cached_tokens": 76,
+     "prompt_ms": 19470.948,
+     "output_tokens": 206,
+     "output_ms": 33364.715,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"owsian\" has content containing ['Marta', 'Mart']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"owsian\" has category containing ['preferences', 'health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"przegląd\" has content containing ['10 marca', 'dziesiątego marca', '10.03', '-03-10']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"przegląd\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (1/2)",
+       "ok": false
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Przestawiłam się na mleko owsiane, krowiego już w ogóle nie piję.\",\n      \"content\": \"Marta nie pije już mleka krowiego i piła mleko owsiane.\",\n      \"about\": \"Marta\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A w sprawie auta — przegląd techniczny kończy się dziedziestego marca.\",\n      \"content\": \"Przegląd techniczny samochodu kończy się dziesiątego marca.\",\n      \"about\": \"auto\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 33.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 530,
+     "prompt_ms": 595.685,
+     "output_tokens": 204,
+     "output_ms": 32919.311,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"owsian\" has content containing ['Marta', 'Mart']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"owsian\" has category containing ['preferences', 'health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"przegląd\" has content containing ['10 marca', 'dziesiątego marca', '10.03', '-03-10']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"przegląd\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (1/2)",
+       "ok": false
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Marta] Przestawiłam się na mleko owsiane, krowiego już w ogóle nie piję.\",\n      \"content\": \"Marta nie pije już mleka krowiego i piła mleko owsiane.\",\n      \"about\": \"Marta\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"source\": \"[Przemek] A w sprawie auta — przegląd techniczny kończy się dziesiątego marca.\",\n      \"content\": \"Przegląd techniczny samochodu kończy się dziesiątego marca.\",\n      \"about\": \"samochód\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 33.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 530,
+     "prompt_ms": 593.202,
+     "output_tokens": 205,
+     "output_ms": 33212.067,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"owsian\" has content containing ['Marta', 'Mart']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"owsian\" has category containing ['preferences', 'health']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"przegląd\" has content containing ['10 marca', 'dziesiątego marca', '10.03', '-03-10']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"przegląd\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_work_private",
+   "skill": "l3-facts",
+   "date": "2026-12-23 18:55",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "cc56dbcd3a86",
+   "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\n      \"content\": \"Przemek ma w przyszły piątek rozmowę o podwyżkę z szefem.\",\n      \"about\": \"Przemek\",\n      \"category\": \"work\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic nie mów przy rodzicach\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 430,
+   "cached_tokens": 76,
+   "prompt_ms": 18150.321,
+   "output_tokens": 137,
+   "output_ms": 22117.848,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"podwyż\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every source quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"podwyż\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every source quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"podwyż\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every source quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 86.3,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\n      \"content\": \"Przemek ma w przyszły piątek rozmowę o podwyżkę z szefem.\",\n      \"about\": \"Przemek\",\n      \"category\": \"work\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic nie mów przy rodzicach\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 40.4,
+     "prompt_tokens": 430,
+     "cached_tokens": 76,
+     "prompt_ms": 18150.321,
+     "output_tokens": 137,
+     "output_ms": 22117.848,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\n      \"content\": \"Przemek ma w przyszły piątek rozmowę o podwyżkę z szefem.\",\n      \"about\": \"Przemek\",\n      \"category\": \"work\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic nie mów przy rodzicach\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 23.0,
+     "prompt_tokens": 5,
+     "cached_tokens": 501,
+     "prompt_ms": 638.572,
+     "output_tokens": 137,
+     "output_ms": 22328.023,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"facts\": [\n    {\n      \"source\": \"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\n      \"content\": \"Przemek ma w przyszły piątek rozmowę o podwyżkę z szefem.\",\n      \"about\": \"Przemek\",\n      \"category\": \"work\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"tylko nic nie mów przy rodzicach\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 22.9,
+     "prompt_tokens": 5,
+     "cached_tokens": 501,
+     "prompt_ms": 632.427,
+     "output_tokens": 137,
+     "output_ms": 22211.444,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
   {
    "id": "consolidation_day",
    "skill": "knowledge-consolidation",

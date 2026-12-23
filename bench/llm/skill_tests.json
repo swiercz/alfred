@@ -74,10 +74,10 @@
         "transcript": "[Tomek] To co, w sobotę grill u was?\n[Marta] Jasne, tylko pogoda ma być kiepska.\n[Tomek] Jak będzie padać, przeniesiemy na niedzielę.\n[Przemek] Ja kupię karkówkę i węgiel.\n[Tomek] A my z Kasią przywieziemy sałatkę."
       },
       "checks": {
-        "field_contains": {"participants": [["Tomek"]], "decisions": [["sobot"], ["niedziel"]], "tasks": [["karków", "mięs"], ["węgiel"], ["sałat"]]},
+        "field_contains": {"participants": [["Tomek"]], "decisions": [["sobot"], ["niedziel"]], "tasks": [["karków", "mięs"], ["węgiel", "węgl"], ["sałat"]]},
         "element": [
           {"list": "tasks", "where": "sałat", "field": "who", "any": ["Tomek", "Kasia"]},
-          {"list": "tasks", "where": "węgiel", "field": "who", "any": ["Przemek"]}
+          {"list": "tasks", "where": "re:węg(ie)?l", "field": "who", "any": ["Przemek"]}
         ],
         "field_equals": {"positions": []}
       }
@@ -90,10 +90,10 @@
         "transcript": "[Przemek] Słuchaj, warsztat przełożył przegląd — zamiast czwartku na piątek, o dziewiątej trzydzieści.\n[Marta] O, w piątek o dziewiątej mam spotkanie. Możesz sam je odwieźć?\n[Przemek] Mogę, tylko muszę potem wrócić autobusem.\n[Marta] Dobra, to ja odbiorę auto po pracy, około siedemnastej."
       },
       "checks": {
-        "field_contains": {"decisions": [["piąt"], ["9:30", "09:30"]], "tasks": [["odwie", "zawiez", "zawieź"], ["odbier", "odebra"]]},
+        "field_contains": {"decisions": [["piąt"], ["9:30", "09:30"]], "tasks": [["odwie", "zawiez", "zawieź"], ["odbier", "odebra", "odbiór"]]},
         "element": [
           {"list": "tasks", "where": "Przemek", "field": "what", "any": ["odwie", "zawiez", "zawieź", "warsztat"]},
-          {"list": "tasks", "where": "Marta", "field": "what", "any": ["odbier", "odebra"]}
+          {"list": "tasks", "where": "Marta", "field": "what", "any": ["odbier", "odebra", "odbiór"]}
         ],
         "field_not_contains": {"open_questions": ["kto"]},
         "field_equals": {"zone": "kuchnia", "positions": []}
