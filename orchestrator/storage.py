@@ -8,6 +8,7 @@ import time
 from typing import Any, Mapping
 
 from .egress import EgressRecord
+from .embeddings import format_pgvector
 from .persons import PersonProfile, PersonRegistry
 from .privacy import L3Fact
 
@@ -236,44 +237,37 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
-    def search_memory_l3(self, query: str, *, limit: int = 8, include_unconfirmed: bool = False) -> list[L3Fact]:
-        """Full-text search over memory_l3 (GIN search_tsv + fallback token ILIKE)."""
-        q = (query or "").strip()
-        if not q:
-            return []
-        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+    def delete_recent_l1(self, *, zone: str, seconds: int = 60) -> int:
+        """Delete recent L1 rows from PostgreSQL (used by F16 'zapomnij' and REMOTE_AUDIENCE ~60s scrub)."""
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                f"""
-                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                FROM memory_l3
-                WHERE search_tsv @@ plainto_tsquery('simple', %s)
-                  {conf_clause}
-                ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
-                LIMIT %s
+                """
+                DELETE FROM memory_l1
+                WHERE zone = %s AND ts >= NOW() - (%s * INTERVAL '1 second')
                 """,
-                (q, q, int(limit)),
+                (zone, int(seconds)),
             )
-            rows = cur.fetchall()
-            if not rows:
-                # Fallback substring match on longest query word (>= 4 chars) for Polish inflections
-                words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
-                if words:
-                    stem = words[0][: max(4, len(words[0]) - 2)]
-                    cur.execute(
-                        f"""
-                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                        FROM memory_l3
-                        WHERE content ILIKE %s
-                          {conf_clause}
-                        ORDER BY created_at DESC
-                        LIMIT %s
-                        """,
-                        (f"%{stem}%", int(limit)),
-                    )
-                    rows = cur.fetchall()
-        return [
-            L3Fact(
+            return int(cur.rowcount)
+
+    def search_memory_l3(
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+        include_unconfirmed: bool = False,
+        query_embedding: list[float] | None = None,
+    ) -> list[L3Fact]:
+        """Hybrid search over memory_l3: Reciprocal Rank Fusion of GIN FTS + pgvector cosine similarity."""
+        q = (query or "").strip()
+        if not q and not query_embedding:
+            return []
+        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+        rrf_k = 60.0
+        scores: dict[int, float] = {}
+        facts_by_id: dict[int, L3Fact] = {}
+
+        def _row_to_fact(r: tuple[Any, ...]) -> L3Fact:
+            return L3Fact(
                 fact_id=int(r[0]),
                 scope=r[1],
                 content=r[2],
@@ -283,8 +277,73 @@ class PostgresStore:
                 known_to=frozenset(r[6] or ()),
                 hidden_from=frozenset(r[7] or ()),
             )
-            for r in rows
-        ]
+
+        with self._connect() as conn, conn.cursor() as cur:
+            # 1. Full-text search (GIN search_tsv + fallback stem ILIKE)
+            fts_rows: list[tuple[Any, ...]] = []
+            if q:
+                cur.execute(
+                    f"""
+                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                    FROM memory_l3
+                    WHERE search_tsv @@ plainto_tsquery('simple', %s)
+                      {conf_clause}
+                    ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
+                    LIMIT %s
+                    """,
+                    (q, q, int(limit) * 2),
+                )
+                fts_rows = cur.fetchall()
+                if not fts_rows:
+                    words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
+                    if words:
+                        stem = words[0][: max(4, len(words[0]) - 2)]
+                        cur.execute(
+                            f"""
+                            SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                            FROM memory_l3
+                            WHERE content ILIKE %s
+                              {conf_clause}
+                            ORDER BY created_at DESC
+                            LIMIT %s
+                            """,
+                            (f"%{stem}%", int(limit) * 2),
+                        )
+                        fts_rows = cur.fetchall()
+
+            for rank, r in enumerate(fts_rows, start=1):
+                fact = _row_to_fact(r)
+                facts_by_id[fact.fact_id] = fact
+                scores[fact.fact_id] = scores.get(fact.fact_id, 0.0) + 1.0 / (rrf_k + rank)
+
+            # 2. Vector semantic search (pgvector HNSW cosine distance)
+            if query_embedding:
+                vec_lit = format_pgvector(query_embedding)
+                cur.execute(
+                    f"""
+                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                    FROM memory_l3
+                    WHERE embedding IS NOT NULL
+                      {conf_clause}
+                    ORDER BY embedding <=> %s::vector ASC
+                    LIMIT %s
+                    """,
+                    (vec_lit, int(limit) * 2),
+                )
+                for rank, r in enumerate(cur.fetchall(), start=1):
+                    fact = _row_to_fact(r)
+                    facts_by_id[fact.fact_id] = fact
+                    scores[fact.fact_id] = scores.get(fact.fact_id, 0.0) + 1.0 / (rrf_k + rank)
+
+        ranked_ids = sorted(scores.keys(), key=lambda fid: scores[fid], reverse=True)[: int(limit)]
+        return [facts_by_id[fid] for fid in ranked_ids]
+
+    def set_l3_embedding(self, fact_id: int, embedding: list[float]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s",
+                (format_pgvector(embedding), int(fact_id)),
+            )
 
     # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
 
@@ -525,44 +584,37 @@ class PostgresStore:
             )
             return int(cur.fetchone()[0])
 
-    def search_memory_l3(self, query: str, *, limit: int = 8, include_unconfirmed: bool = False) -> list[L3Fact]:
-        """Full-text search over memory_l3 (GIN search_tsv + fallback token ILIKE)."""
-        q = (query or "").strip()
-        if not q:
-            return []
-        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+    def delete_recent_l1(self, *, zone: str, seconds: int = 60) -> int:
+        """Delete recent L1 rows from PostgreSQL (used by F16 'zapomnij' and REMOTE_AUDIENCE ~60s scrub)."""
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
-                f"""
-                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                FROM memory_l3
-                WHERE search_tsv @@ plainto_tsquery('simple', %s)
-                  {conf_clause}
-                ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
-                LIMIT %s
+                """
+                DELETE FROM memory_l1
+                WHERE zone = %s AND ts >= NOW() - (%s * INTERVAL '1 second')
                 """,
-                (q, q, int(limit)),
+                (zone, int(seconds)),
             )
-            rows = cur.fetchall()
-            if not rows:
-                # Fallback substring match on longest query word (>= 4 chars) for Polish inflections
-                words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
-                if words:
-                    stem = words[0][: max(4, len(words[0]) - 2)]
-                    cur.execute(
-                        f"""
-                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                        FROM memory_l3
-                        WHERE content ILIKE %s
-                          {conf_clause}
-                        ORDER BY created_at DESC
-                        LIMIT %s
-                        """,
-                        (f"%{stem}%", int(limit)),
-                    )
-                    rows = cur.fetchall()
-        return [
-            L3Fact(
+            return int(cur.rowcount)
+
+    def search_memory_l3(
+        self,
+        query: str,
+        *,
+        limit: int = 8,
+        include_unconfirmed: bool = False,
+        query_embedding: list[float] | None = None,
+    ) -> list[L3Fact]:
+        """Hybrid search over memory_l3: Reciprocal Rank Fusion of GIN FTS + pgvector cosine similarity."""
+        q = (query or "").strip()
+        if not q and not query_embedding:
+            return []
+        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+        rrf_k = 60.0
+        scores: dict[int, float] = {}
+        facts_by_id: dict[int, L3Fact] = {}
+
+        def _row_to_fact(r: tuple[Any, ...]) -> L3Fact:
+            return L3Fact(
                 fact_id=int(r[0]),
                 scope=r[1],
                 content=r[2],
@@ -572,8 +624,73 @@ class PostgresStore:
                 known_to=frozenset(r[6] or ()),
                 hidden_from=frozenset(r[7] or ()),
             )
-            for r in rows
-        ]
+
+        with self._connect() as conn, conn.cursor() as cur:
+            # 1. Full-text search (GIN search_tsv + fallback stem ILIKE)
+            fts_rows: list[tuple[Any, ...]] = []
+            if q:
+                cur.execute(
+                    f"""
+                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                    FROM memory_l3
+                    WHERE search_tsv @@ plainto_tsquery('simple', %s)
+                      {conf_clause}
+                    ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
+                    LIMIT %s
+                    """,
+                    (q, q, int(limit) * 2),
+                )
+                fts_rows = cur.fetchall()
+                if not fts_rows:
+                    words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
+                    if words:
+                        stem = words[0][: max(4, len(words[0]) - 2)]
+                        cur.execute(
+                            f"""
+                            SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                            FROM memory_l3
+                            WHERE content ILIKE %s
+                              {conf_clause}
+                            ORDER BY created_at DESC
+                            LIMIT %s
+                            """,
+                            (f"%{stem}%", int(limit) * 2),
+                        )
+                        fts_rows = cur.fetchall()
+
+            for rank, r in enumerate(fts_rows, start=1):
+                fact = _row_to_fact(r)
+                facts_by_id[fact.fact_id] = fact
+                scores[fact.fact_id] = scores.get(fact.fact_id, 0.0) + 1.0 / (rrf_k + rank)
+
+            # 2. Vector semantic search (pgvector HNSW cosine distance)
+            if query_embedding:
+                vec_lit = format_pgvector(query_embedding)
+                cur.execute(
+                    f"""
+                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                    FROM memory_l3
+                    WHERE embedding IS NOT NULL
+                      {conf_clause}
+                    ORDER BY embedding <=> %s::vector ASC
+                    LIMIT %s
+                    """,
+                    (vec_lit, int(limit) * 2),
+                )
+                for rank, r in enumerate(cur.fetchall(), start=1):
+                    fact = _row_to_fact(r)
+                    facts_by_id[fact.fact_id] = fact
+                    scores[fact.fact_id] = scores.get(fact.fact_id, 0.0) + 1.0 / (rrf_k + rank)
+
+        ranked_ids = sorted(scores.keys(), key=lambda fid: scores[fid], reverse=True)[: int(limit)]
+        return [facts_by_id[fid] for fid in ranked_ids]
+
+    def set_l3_embedding(self, fact_id: int, embedding: list[float]) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s",
+                (format_pgvector(embedding), int(fact_id)),
+            )
 
     # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
 

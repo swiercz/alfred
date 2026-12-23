@@ -21,7 +21,14 @@ import wave
 from pathlib import Path
 from typing import Callable, Iterator
 
-from .protocol import encode_meta_frame, encode_pcm_frame
+from .protocol import (
+    FRAME_TTS_PLAY,
+    FRAME_TTS_STOP,
+    decode_tts_play_payload,
+    encode_meta_frame,
+    encode_pcm_frame,
+    read_frame,
+)
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -97,6 +104,9 @@ class EdgeAudioServer:
         zone: str = "biuro",
         source_factory: Callable[[], Iterator[bytes]],
         is_muted_fn: Callable[[], bool] | None = None,
+        alsa_playback_device: str = "default",
+        on_tts_play: Callable[[int, bytes], None] | None = None,
+        on_tts_stop: Callable[[], None] | None = None,
     ) -> None:
         self.host = host
         self.port = port
@@ -104,9 +114,14 @@ class EdgeAudioServer:
         self.zone = zone
         self.source_factory = source_factory
         self.is_muted_fn = is_muted_fn or (lambda: False)
+        self.alsa_playback_device = alsa_playback_device
+        self.on_tts_play = on_tts_play
+        self.on_tts_stop = on_tts_stop
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
+        self._aplay_lock = threading.Lock()
+        self._aplay_proc: subprocess.Popen | None = None
         self.bound_port: int = port
 
     def start(self) -> None:
@@ -142,8 +157,72 @@ class EdgeAudioServer:
             with conn:
                 self._stream_to_client(conn)
 
+    def _play_local_pcm(self, sample_rate: int, pcm16: bytes) -> None:
+        if self.on_tts_play is not None:
+            self.on_tts_play(sample_rate, pcm16)
+            return
+        with self._aplay_lock:
+            self._stop_local_playback_locked()
+            proc = subprocess.Popen(
+                [
+                    "aplay",
+                    "-q",
+                    "-D",
+                    self.alsa_playback_device,
+                    "-f",
+                    "S16_LE",
+                    "-r",
+                    str(sample_rate),
+                    "-c",
+                    "1",
+                    "-t",
+                    "raw",
+                ],
+                stdin=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+            )
+            self._aplay_proc = proc
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write(pcm16)
+                proc.stdin.close()
+            proc.wait(timeout=30)
+        except Exception:
+            with self._aplay_lock:
+                self._stop_local_playback_locked()
+
+    def _stop_local_playback_locked(self) -> None:
+        if self._aplay_proc is not None and self._aplay_proc.poll() is None:
+            try:
+                self._aplay_proc.terminate()
+            except OSError:
+                pass
+        self._aplay_proc = None
+
+    def _recv_downlink_loop(self, conn: socket.socket, done: threading.Event) -> None:
+        """Listen for Newton -> Edge speaker frames (FRAME_TTS_PLAY / FRAME_TTS_STOP barge-in)."""
+        conn.settimeout(0.5)
+        while not self._stop.is_set() and not done.is_set():
+            try:
+                frame = read_frame(conn)
+            except socket.timeout:
+                continue
+            except (EOFError, OSError, ValueError):
+                break
+            if frame.frame_type == FRAME_TTS_STOP:
+                with self._aplay_lock:
+                    self._stop_local_playback_locked()
+                if self.on_tts_stop is not None:
+                    self.on_tts_stop()
+            elif frame.frame_type == FRAME_TTS_PLAY:
+                sr, pcm = decode_tts_play_payload(frame.payload)
+                threading.Thread(target=self._play_local_pcm, args=(sr, pcm), daemon=True).start()
+
     def _stream_to_client(self, conn: socket.socket) -> None:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        done = threading.Event()
+        rx_thread = threading.Thread(target=self._recv_downlink_loop, args=(conn, done), daemon=True)
+        rx_thread.start()
         meta = {
             "node_id": self.node_id,
             "zone": self.zone,
@@ -169,6 +248,9 @@ class EdgeAudioServer:
                 conn.sendall(encode_pcm_frame(chunk, muted=False, ts_ms=ts_ms))
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
+        finally:
+            done.set()
+            rx_thread.join(timeout=1.0)
 
 
 def main() -> None:

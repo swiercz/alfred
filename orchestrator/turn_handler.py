@@ -12,6 +12,7 @@ Combines:
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -31,6 +32,19 @@ from .storage import PostgresStore
 from .streaming import GeminiClient, SentenceChunker, stream_openai_sse
 
 SENSITIVE_FACT_CATEGORIES = frozenset({"health", "finance"})
+
+_FORGET_CMD_RE = re.compile(
+    r"^\s*(?:alfred(?:zie)?[\s,]*)?(?:zapomnij(?:\s+to|\s+ostatni[ąae]\s+(?:minut[ęe]|chwil[ęe]|zdanie|rozmow[ęe]))?|skasuj\s+ostatni[ąae]\s+(?:minut[ęe]|zdanie))\s*[\.!\?]*$",
+    re.IGNORECASE,
+)
+_PRIVATE_ON_RE = re.compile(
+    r"^\s*(?:alfred(?:zie)?[\s,]*)?(?:włącz\s+)?tryb\s+prywatny\s*[\.!\?]*$",
+    re.IGNORECASE,
+)
+_PRIVATE_OFF_RE = re.compile(
+    r"^\s*(?:alfred(?:zie)?[\s,]*)?(?:wyłącz\s+tryb\s+prywatny|koniec\s+trybu\s+prywatnego)\s*[\.!\?]*$",
+    re.IGNORECASE,
+)
 
 
 def has_sensitive_context(facts: Iterable[L3Fact]) -> bool:
@@ -68,6 +82,8 @@ class TurnHandler:
         pg: PostgresStore | None = None,
         ha_tools_schema: list[dict[str, Any]] | None = None,
         tool_executor: Callable[[str, dict[str, Any]], Any] | None = None,
+        on_forget: Callable[[str, int], None] | None = None,
+        on_private_mode: Callable[[str, bool], None] | None = None,
     ) -> None:
         self.local_llm = local_llm
         self.safety = safety
@@ -75,6 +91,8 @@ class TurnHandler:
         self.pg = pg
         self.ha_tools_schema = ha_tools_schema or []
         self.tool_executor = tool_executor
+        self.on_forget = on_forget
+        self.on_private_mode = on_private_mode
 
     def handle_turn(
         self,
@@ -94,6 +112,27 @@ class TurnHandler:
         on_sentence: Callable[[str], None] | None = None,
     ) -> TurnResult:
         """Route, filter context, execute tools or stream sentences to `on_sentence` (TTS)."""
+        # Hardcoded deterministic privacy commands BEFORE any LLM or cloud router (DESIGN.md 1.2, F16)
+        if _FORGET_CMD_RE.match(question or ""):
+            if self.on_forget is not None:
+                self.on_forget(zone, 60)
+            if self.pg is not None:
+                self.pg.delete_recent_l1(zone=zone, seconds=60)
+            sents, has_more = self._emit_text("Zapomniałem ostatnią minutę.", on_sentence)
+            return TurnResult(route=RouteTarget.LOCAL_PRIVATE, backend="system_command", sentences=sents, has_more=has_more)
+
+        if _PRIVATE_ON_RE.match(question or ""):
+            if self.on_private_mode is not None:
+                self.on_private_mode(zone, True)
+            sents, has_more = self._emit_text("Tryb prywatny włączony.", on_sentence)
+            return TurnResult(route=RouteTarget.LOCAL_PRIVATE, backend="system_command", sentences=sents, has_more=has_more)
+
+        if _PRIVATE_OFF_RE.match(question or ""):
+            if self.on_private_mode is not None:
+                self.on_private_mode(zone, False)
+            sents, has_more = self._emit_text("Tryb prywatny wyłączony.", on_sentence)
+            return TurnResult(route=RouteTarget.LOCAL_PRIVATE, backend="system_command", sentences=sents, has_more=has_more)
+
         cloud_ok = self.gemini is not None and bool(self.gemini.api_key)
         decision = classify_query(
             question,

@@ -210,6 +210,41 @@ services:
     networks: [data]
     restart: unless-stopped
 
+  orchestrator:
+    profiles: [audio]
+    build:
+      context: ./audio-stt
+    cpuset: "17-23"
+    command: ["python3", "-m", "orchestrator.scheduler"]
+    environment:
+      ALFRED_PG_DSN: postgresql://${POSTGRES_USER:-alfred}:${POSTGRES_PASSWORD:-alfred_local_dev}@postgres:5432/${POSTGRES_DB:-alfred}
+      ALFRED_REDIS_HOST: redis
+      ALFRED_REDIS_PORT: "6379"
+      ALFRED_REDIS_L1_HOST: redis-l1
+      ALFRED_REDIS_L1_PORT: "6379"
+      ALFRED_TTS_MODELS_DIR: /models/tts
+      ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-gosia-medium}
+      BOCIAN_URL: http://bocian:8080
+      GEMMA_URL: http://gemma:8080
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      HA_URL: ${HA_URL:-}
+      HA_TOKEN: ${HA_TOKEN:-}
+      SIGNAL_API_URL: ${SIGNAL_API_URL:-}
+      SIGNAL_SENDER_NUMBER: ${SIGNAL_SENDER_NUMBER:-}
+      ALFRED_CALENDAR_ICS_URLS: ${ALFRED_CALENDAR_ICS_URLS:-}
+    volumes:
+      - ../..:/app:ro
+      - ${MODELS_DIR:-/srv/models}:/models:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+      redis-l1:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    networks: [data, models, front]
+    restart: unless-stopped
+
 networks:
   models:
     internal: true                    # no internet access and no ports exposed outside

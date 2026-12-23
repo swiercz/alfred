@@ -21,7 +21,13 @@ from urllib.parse import urlparse
 
 from .dedup import MultiNodeDeduplicator
 from .edge_streamer import CHUNK_BYTES, FRAME_MS, SAMPLE_RATE
-from .protocol import FRAME_META, FRAME_PCM16, read_frame
+from .protocol import (
+    FRAME_META,
+    FRAME_PCM16,
+    encode_tts_play_frame,
+    encode_tts_stop_frame,
+    read_frame,
+)
 from .stt import DualPassTranscriber, detect_wake_word
 from .vad import FrameVAD, SpeechSegmenter, UtteranceSegment
 
@@ -106,6 +112,8 @@ class AudioGateway:
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
         self._refine_q: queue.Queue[_RefineTask | None] = queue.Queue(maxsize=refine_queue_size)
+        self._sockets_lock = threading.Lock()
+        self._zone_sockets: dict[str, socket.socket] = {}
         self._stats_lock = threading.Lock()
         self.stats = {
             "drafts_published": 0,
@@ -173,6 +181,30 @@ class AudioGateway:
                 self._stop.wait(backoff)
                 backoff = min(self.reconnect_max_s, backoff * 2.0)
 
+    def play_tts(self, zone: str, pcm16: bytes, *, sample_rate: int = 22050) -> bool:
+        """Send TTS audio downlink over the active TCP connection to the edge node in `zone`."""
+        with self._sockets_lock:
+            sock = self._zone_sockets.get(zone)
+        if sock is None:
+            return False
+        try:
+            sock.sendall(encode_tts_play_frame(pcm16, sample_rate=sample_rate))
+            return True
+        except OSError:
+            return False
+
+    def stop_tts(self, zone: str) -> bool:
+        """Send immediate barge-in stop frame to the edge node speaker in `zone`."""
+        with self._sockets_lock:
+            sock = self._zone_sockets.get(zone)
+        if sock is None:
+            return False
+        try:
+            sock.sendall(encode_tts_stop_frame())
+            return True
+        except OSError:
+            return False
+
     def _consume_tcp_source(self, src: NodeSource, host: str, port: int) -> None:
         segmenter = SpeechSegmenter(
             node_id=src.node_id,
@@ -181,6 +213,8 @@ class AudioGateway:
         )
         sock = socket.create_connection((host, port), timeout=5.0)
         sock.settimeout(2.0)
+        with self._sockets_lock:
+            self._zone_sockets[src.zone] = sock
         try:
             while not self._stop.is_set():
                 try:
@@ -192,7 +226,11 @@ class AudioGateway:
                 if frame.frame_type == FRAME_META:
                     meta = frame.decode_meta()
                     if "zone" in meta:
-                        segmenter.zone = str(meta["zone"])
+                        new_zone = str(meta["zone"])
+                        with self._sockets_lock:
+                            self._zone_sockets.pop(segmenter.zone, None)
+                            self._zone_sockets[new_zone] = sock
+                        segmenter.zone = new_zone
                     continue
                 if frame.frame_type != FRAME_PCM16:
                     continue
@@ -205,6 +243,9 @@ class AudioGateway:
                 if seg is not None:
                     self._submit_segment(seg)
         finally:
+            with self._sockets_lock:
+                if self._zone_sockets.get(segmenter.zone) is sock:
+                    self._zone_sockets.pop(segmenter.zone, None)
             flushed = segmenter.flush(end_ts_ms=int(time.time() * 1000))
             if flushed is not None:
                 self._submit_segment(flushed)
@@ -300,6 +341,9 @@ class AudioGateway:
         )
         self._inc("drafts_published")
 
+        if is_wake:
+            # Barge-in: immediately interrupt any ongoing TTS playback in this zone
+            self.stop_tts(seg.zone)
         if is_wake and self.wake_stream is not None:
             self.wake_stream.publish(
                 zone=seg.zone,

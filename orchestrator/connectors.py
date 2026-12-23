@@ -1,0 +1,175 @@
+"""Private channel & external schedule connectors: Signal (`signal-cli-rest-api`) and iCal/CalDAV calendar.
+
+Security invariants:
+- All incoming external text is sanitized via `sanitize_untrusted` before entering LLM prompts (U20).
+- Receipt photos stay strictly local (processed only by local Gemma-4-12B `receipt-reading` skill).
+- Dry-run mode when SIGNAL_API_URL / CALENDAR_ICS_URL are not configured.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import re
+import urllib.request
+from dataclasses import dataclass
+from typing import Any
+
+from .egress import sanitize_untrusted
+from .llm_client import LocalLLMClient
+
+
+@dataclass
+class SignalConnector:
+    """REST client for local `signal-cli-rest-api` (private channel for Przemek & Marta)."""
+
+    base_url: str = ""
+    sender_number: str = ""
+    timeout: int = 15
+    dry_run: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.base_url:
+            self.base_url = os.environ.get("SIGNAL_API_URL", "").rstrip("/")
+        if not self.sender_number:
+            self.sender_number = os.environ.get("SIGNAL_SENDER_NUMBER", "")
+        if not self.base_url or not self.sender_number:
+            self.dry_run = True
+
+    def send_message(self, recipient: str, message: str) -> dict[str, Any]:
+        payload = {
+            "message": message,
+            "number": self.sender_number,
+            "recipients": [recipient],
+        }
+        if self.dry_run:
+            return {"status": "dry_run", "recipient": recipient, "message": message}
+        req = urllib.request.Request(
+            f"{self.base_url}/v2/send",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return {"status": "ok", "http": resp.status}
+
+    def receive_messages(self) -> list[dict[str, Any]]:
+        """Poll incoming Signal messages and sanitize untrusted text."""
+        if self.dry_run:
+            return []
+        req = urllib.request.Request(
+            f"{self.base_url}/v1/receive/{self.sender_number}",
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        out: list[dict[str, Any]] = []
+        for item in raw or []:
+            env = item.get("envelope") or {}
+            dm = env.get("dataMessage") or {}
+            text = sanitize_untrusted(str(dm.get("message") or ""))
+            attachments = dm.get("attachments") or []
+            if text or attachments:
+                out.append(
+                    {
+                        "source": str(env.get("source") or ""),
+                        "timestamp": env.get("timestamp"),
+                        "text": text,
+                        "attachments": attachments,
+                    }
+                )
+        return out
+
+    @staticmethod
+    def parse_receipt_locally(local_llm: LocalLLMClient, image_b64: str, *, mime: str = "image/jpeg") -> dict[str, Any]:
+        """Process a receipt photo strictly locally via Gemma-4-12B `receipt-reading` skill."""
+        return local_llm.run_skill(
+            "receipt-reading",
+            {"image_url": f"data:{mime};base64,{image_b64}"},
+            model="gemma",
+        )
+
+
+@dataclass(frozen=True)
+class CalendarEvent:
+    start: dt.datetime
+    end: dt.datetime | None
+    summary: str
+    location: str = ""
+
+
+def parse_ics_events(ics_text: str) -> list[CalendarEvent]:
+    """Zero-dependency iCalendar (.ics) parser supporting VEVENT SUMMARY/DTSTART/DTEND/LOCATION."""
+    # Unfold RFC 5545 folded lines
+    unfolded = re.sub(r"\r?\n[ \t]", "", ics_text or "")
+    events: list[CalendarEvent] = []
+    in_event = False
+    cur: dict[str, str] = {}
+
+    for raw_line in unfolded.splitlines():
+        line = raw_line.strip()
+        if line == "BEGIN:VEVENT":
+            in_event = True
+            cur = {}
+            continue
+        if line == "END:VEVENT":
+            in_event = False
+            start = _parse_ics_dt(cur.get("DTSTART", ""))
+            summary = sanitize_untrusted(cur.get("SUMMARY", "")).strip()
+            if start is not None and summary:
+                events.append(
+                    CalendarEvent(
+                        start=start,
+                        end=_parse_ics_dt(cur.get("DTEND", "")),
+                        summary=summary,
+                        location=sanitize_untrusted(cur.get("LOCATION", "")).strip(),
+                    )
+                )
+            continue
+        if in_event and ":" in line:
+            key_part, val = line.split(":", 1)
+            key = key_part.split(";", 1)[0].upper()
+            cur[key] = val.replace("\\,", ",").replace("\\n", " ")
+
+    events.sort(key=lambda e: e.start)
+    return events
+
+
+def _parse_ics_dt(val: str) -> dt.datetime | None:
+    v = (val or "").strip()
+    if not v:
+        return None
+    for fmt in ("%Y%m%dT%H%M%SZ", "%Y%m%dT%H%M%S", "%Y%m%d"):
+        try:
+            parsed = dt.datetime.strptime(v, fmt)
+            return parsed
+        except ValueError:
+            continue
+    return None
+
+
+@dataclass
+class CalendarConnector:
+    """Fetches upcoming household events from one or more private iCal/CalDAV URLs."""
+
+    ics_urls: tuple[str, ...] = ()
+    timeout: int = 15
+
+    def __post_init__(self) -> None:
+        if not self.ics_urls:
+            env = os.environ.get("ALFRED_CALENDAR_ICS_URLS", "")
+            self.ics_urls = tuple(u.strip() for u in env.split(",") if u.strip())
+
+    def upcoming_events(self, *, days: int = 2, now: dt.datetime | None = None) -> list[CalendarEvent]:
+        ref = now or dt.datetime.now()
+        end = ref + dt.timedelta(days=days)
+        all_events: list[CalendarEvent] = []
+        for url in self.ics_urls:
+            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+                text = resp.read().decode("utf-8", errors="replace")
+            for ev in parse_ics_events(text):
+                if ref - dt.timedelta(hours=1) <= ev.start <= end:
+                    all_events.append(ev)
+        all_events.sort(key=lambda e: e.start)
+        return all_events

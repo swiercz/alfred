@@ -1,0 +1,193 @@
+"""24/7 Alfred Orchestrator daemon: runs L1MemoryWorker, VoiceWorker, HPS presence bridge,
+and built-in cron scheduler (nightly dreaming 03:00, weekly 90-day dreaming Sun 03:30).
+
+Usage:
+  PYTHONDONTWRITEBYTECODE=1 python3 -m orchestrator.scheduler
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import os
+import signal
+import sys
+import threading
+import time
+from dataclasses import dataclass, field
+from typing import Callable
+
+from audio.tts import MockTTSBackend, PiperTTSBackend, StreamingTTSSynthesizer, default_piper_model_path
+
+from .classifier import AdaptiveQueryClassifier
+from .connectors import CalendarConnector, SignalConnector
+from .dreaming import DreamingJob
+from .egress import EgressGuard
+from .ha_client import HomeAssistantClient
+from .hps_bridge import HpsPresenceBridge
+from .llm_client import LocalLLMClient
+from .memory_pipeline import MemoryPipeline
+from .safety import SafetyPolicy
+from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream
+from .streaming import GeminiClient
+from .turn_handler import TurnHandler
+from .voice_worker import VoiceWorker
+
+log = logging.getLogger("alfred.scheduler")
+
+
+@dataclass
+class CronSchedule:
+    """Simple, deterministic local-time scheduler for nightly and weekly jobs."""
+
+    nightly_hour: int = 3
+    nightly_minute: int = 0
+    weekly_weekday: int = 6  # Sunday (Monday=0 .. Sunday=6)
+    weekly_hour: int = 3
+    weekly_minute: int = 30
+    _last_run: dict[str, str] = field(default_factory=dict)
+
+    def due_jobs(self, now: dt.datetime) -> list[str]:
+        day_key = now.strftime("%Y-%m-%d")
+        due: list[str] = []
+        if now.hour == self.nightly_hour and now.minute == self.nightly_minute:
+            if self._last_run.get("nightly") != day_key:
+                self._last_run["nightly"] = day_key
+                due.append("nightly")
+        if (
+            now.weekday() == self.weekly_weekday
+            and now.hour == self.weekly_hour
+            and now.minute == self.weekly_minute
+        ):
+            if self._last_run.get("weekly") != day_key:
+                self._last_run["weekly"] = day_key
+                due.append("weekly")
+        return due
+
+
+def build_default_tts() -> StreamingTTSSynthesizer:
+    piper_path = default_piper_model_path()
+    if piper_path.is_file():
+        return StreamingTTSSynthesizer(PiperTTSBackend(piper_path, num_threads=4))
+    log.warning("Piper model not found at %s; using MockTTSBackend", piper_path)
+    return StreamingTTSSynthesizer(MockTTSBackend())
+
+
+def run_daemon(
+    *,
+    stop_event: threading.Event | None = None,
+    schedule: CronSchedule | None = None,
+) -> None:
+    stop = stop_event or threading.Event()
+    sched = schedule or CronSchedule()
+
+    redis_host = os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
+    redis_port = int(os.environ.get("ALFRED_REDIS_PORT", "6379"))
+    redis_l1_host = os.environ.get("ALFRED_REDIS_L1_HOST", redis_host)
+    redis_l1_port = int(os.environ.get("ALFRED_REDIS_L1_PORT", "6380"))
+
+    pg = PostgresStore()
+    egress = EgressGuard(log_sink=pg.log_egress)
+    llm = LocalLLMClient()
+    safety = SafetyPolicy()
+    ha = HomeAssistantClient(safety=safety)
+    hps = HpsPresenceBridge()
+    redis_l1 = RedisL1Buffer(host=redis_l1_host, port=redis_l1_port)
+    gemini = GeminiClient(egress=egress)
+    classifier = AdaptiveQueryClassifier()
+    dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier)
+    _signal_conn = SignalConnector()
+    _calendar_conn = CalendarConnector()
+
+    turn_handler = TurnHandler(
+        local_llm=llm,
+        safety=safety,
+        gemini=gemini,
+        pg=pg,
+        tool_executor=ha.as_tool_executor(device_state_provider=ha.fetch_device_state),
+        on_forget=lambda zone, secs: redis_l1.forget_last(zone, seconds=secs),
+        on_private_mode=hps.set_private_mode,
+    )
+
+    l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
+    wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
+    pipeline = MemoryPipeline(llm=llm, pg=pg, redis_l1=redis_l1)
+    voice_worker = VoiceWorker(
+        wake_stream=wake_stream,
+        turn_handler=turn_handler,
+        tts=build_default_tts(),
+        pg=pg,
+        privacy_provider=hps.privacy_state_for,
+    )
+
+    def _l1_loop() -> None:
+        while not stop.is_set():
+            try:
+                entries = l1_stream.read_batch(consumer="orchestrator-l1", count=20, block_ms=500)
+                acked: list[str] = []
+                for eid, fields in entries:
+                    if fields.get("event") == "utterance_refined":
+                        acked.append(eid)
+                        continue
+                    zone = str(fields.get("zone") or "salon")
+                    speaker = str(fields.get("speaker") or "unknown")
+                    text = str(fields.get("text") or "").strip()
+                    if text:
+                        pipeline.ingest_utterance(zone=zone, speaker=speaker, text=text, privacy=hps.privacy_state_for(zone))
+                    acked.append(eid)
+                if acked:
+                    l1_stream.ack(*acked)
+            except Exception as exc:
+                log.error("L1 loop error: %s", exc)
+                stop.wait(1.0)
+
+    def _voice_loop() -> None:
+        while not stop.is_set():
+            try:
+                voice_worker.process_batch(count=5, block_ms=500)
+            except Exception as exc:
+                log.error("Voice loop error: %s", exc)
+                stop.wait(1.0)
+
+    def _cron_loop() -> None:
+        while not stop.is_set():
+            for job in sched.due_jobs(dt.datetime.now()):
+                try:
+                    if job == "nightly":
+                        log.info("Running scheduled nightly dreaming...")
+                        log.info("Nightly dreaming done: %s", dreaming.run_nightly())
+                    elif job == "weekly":
+                        log.info("Running scheduled weekly 90-day dreaming...")
+                        log.info("Weekly dreaming done: %s", dreaming.run_weekly_deep())
+                except Exception as exc:
+                    log.error("Scheduled job %s failed: %s", job, exc)
+            stop.wait(15.0)
+
+    threads = [
+        threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
+        threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
+        threading.Thread(target=_voice_loop, name="voice-worker", daemon=True),
+        threading.Thread(target=_cron_loop, name="cron-scheduler", daemon=True),
+    ]
+    for t in threads:
+        t.start()
+    log.info("Alfred 24/7 Orchestrator daemon started (L1, Voice, HPS, Cron)")
+
+    while not stop.is_set():
+        stop.wait(0.5)
+    for t in threads:
+        t.join(timeout=3.0)
+    log.info("Alfred Orchestrator daemon stopped.")
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    stop = threading.Event()
+    signal.signal(signal.SIGINT, lambda *_: stop.set())
+    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    run_daemon(stop_event=stop)
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

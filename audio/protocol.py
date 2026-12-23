@@ -17,9 +17,11 @@ MAGIC = b"ALFA"
 HEADER_STRUCT = struct.Struct("!4sBBHQ I")  # magic(4), frame_type(1), flags(1), reserved(2), ts_ms(8), length(4) = 20B
 HEADER_SIZE = HEADER_STRUCT.size
 
-FRAME_PCM16 = 0x01      # 16 kHz, mono, signed 16-bit little-endian PCM
-FRAME_META = 0x02       # UTF-8 JSON metadata: node_id, zone, muted, doa_deg, sample_rate
-FRAME_HEARTBEAT = 0x03  # Keepalive with empty payload
+FRAME_PCM16 = 0x01      # Edge -> Newton: 16 kHz, mono, signed 16-bit little-endian PCM
+FRAME_META = 0x02       # Edge -> Newton: UTF-8 JSON metadata (node_id, zone, muted, doa_deg)
+FRAME_HEARTBEAT = 0x03  # Bidirectional keepalive with empty payload
+FRAME_TTS_PLAY = 0x04   # Newton -> Edge: 4-byte uint32 sample_rate + raw s16le mono PCM16
+FRAME_TTS_STOP = 0x05   # Newton -> Edge: immediately stop speaker playback (barge-in)
 
 FLAG_MUTED = 0x01
 FLAG_WAKE_LOCAL = 0x02  # Edge node (e.g. Wyse in remote call mode) detected local wake word
@@ -70,6 +72,24 @@ def encode_pcm_frame(pcm: bytes, *, muted: bool = False, local_wake: bool = Fals
 def encode_meta_frame(meta: dict[str, Any], *, ts_ms: int | None = None) -> bytes:
     payload = json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return encode_frame(FRAME_META, payload, ts_ms=ts_ms)
+
+
+def encode_tts_play_frame(pcm16: bytes, *, sample_rate: int = 22050, ts_ms: int | None = None) -> bytes:
+    """Encode a Newton -> Edge speaker playback frame: 4-byte big-endian sample_rate + PCM16."""
+    payload = struct.pack("!I", int(sample_rate)) + pcm16
+    return encode_frame(FRAME_TTS_PLAY, payload, ts_ms=ts_ms)
+
+
+def decode_tts_play_payload(payload: bytes) -> tuple[int, bytes]:
+    if len(payload) < 4:
+        raise ValueError("FRAME_TTS_PLAY payload too short")
+    (sample_rate,) = struct.unpack("!I", payload[:4])
+    return int(sample_rate), payload[4:]
+
+
+def encode_tts_stop_frame(*, ts_ms: int | None = None) -> bytes:
+    """Encode a Newton -> Edge barge-in stop frame."""
+    return encode_frame(FRAME_TTS_STOP, b"", ts_ms=ts_ms)
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
