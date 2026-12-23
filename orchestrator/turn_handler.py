@@ -100,6 +100,9 @@ class TurnHandler:
             private_mode=privacy.private_mode,
             cloud_available=cloud_ok,
         )
+        if decision.needs_background_label and self.pg is not None:
+            # Queue uncertain queries for nightly Gemma labeling (zero daytime latency)
+            self.pg.enqueue_router_sample(question, decision.target.value, decision.confidence)
 
         # Filter L3 facts according to channel & HouseMode (and audit vault reads)
         def _audit_vault(fact: L3Fact) -> None:

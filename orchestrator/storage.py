@@ -228,6 +228,133 @@ class PostgresStore:
             for r in rows
         ]
 
+    # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
+
+    def recent_l2_summaries(self, *, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                FROM memory_l2
+                WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
+                ORDER BY updated_at ASC
+                LIMIT %s
+                """,
+                (int(days), int(limit)),
+            )
+            return [
+                {
+                    "session_id": r[0],
+                    "zone": r[1],
+                    "topic": r[2],
+                    "summary": r[3],
+                    "updated_at": r[4].isoformat() if r[4] else "",
+                }
+                for r in cur.fetchall()
+            ]
+
+    def recent_l3_facts(self, *, days: int = 90, limit: int = 200) -> list[L3Fact]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                FROM memory_l3
+                WHERE created_at >= NOW() - (%s * INTERVAL '1 day')
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                (int(days), int(limit)),
+            )
+            return [
+                L3Fact(
+                    fact_id=int(r[0]),
+                    scope=r[1],
+                    content=r[2],
+                    owner_id=r[3],
+                    category=r[4],
+                    flags=frozenset(r[5] or ()),
+                    known_to=frozenset(r[6] or ()),
+                    hidden_from=frozenset(r[7] or ()),
+                )
+                for r in cur.fetchall()
+            ]
+
+    def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO kg_entities (kind, name, aliases, scope)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (kind, name) DO UPDATE SET
+                    aliases = ARRAY(SELECT DISTINCT unnest(kg_entities.aliases || EXCLUDED.aliases)),
+                    updated_at = NOW()
+                """,
+                (kind, name, list(aliases or []), scope),
+            )
+
+    def upsert_kg_relation(self, *, subject: str, predicate: str, obj: str, scope: str = "HOUSEHOLD") -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO kg_relations (subject_name, predicate, object_name, scope)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (subject_name, predicate, object_name) DO NOTHING
+                """,
+                (subject, predicate, obj, scope),
+            )
+
+    def record_kb_job(self, *, kind: str, lookback_days: int, stats: Mapping[str, Any], status: str = "done") -> int:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO kb_jobs (kind, lookback_days, stats, status, finished_at)
+                VALUES (%s, %s, %s::jsonb, %s, NOW())
+                RETURNING job_id
+                """,
+                (kind, int(lookback_days), json.dumps(dict(stats), ensure_ascii=False), status),
+            )
+            return int(cur.fetchone()[0])
+
+    def enqueue_router_sample(self, query_text: str, predicted_label: str, confidence: float) -> None:
+        """Queue an uncertain daytime query for nightly Gemma labeling (zero daytime LLM cost)."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO router_training_queue (query_text, predicted_label, confidence)
+                VALUES (%s, %s, %s)
+                """,
+                (query_text, predicted_label, float(confidence)),
+            )
+
+    def pop_pending_router_samples(self, *, limit: int = 50) -> list[tuple[int, str]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, query_text FROM router_training_queue
+                WHERE processed = FALSE
+                ORDER BY ts ASC
+                LIMIT %s
+                """,
+                (int(limit),),
+            )
+            return [(int(r[0]), str(r[1])) for r in cur.fetchall()]
+
+    def mark_router_sample_processed(self, sample_id: int) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE router_training_queue SET processed = TRUE WHERE id = %s", (int(sample_id),))
+
+    def save_router_example(self, query_text: str, label: str, *, source: str = "gemma") -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO router_training_examples (query_text, label, source) VALUES (%s, %s, %s)",
+                (query_text, label, source),
+            )
+
+    def load_router_examples(self) -> list[tuple[str, str, str]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT query_text, label, source FROM router_training_examples ORDER BY id ASC")
+            return [(str(r[0]), str(r[1]), str(r[2])) for r in cur.fetchall()]
+
     def delete_l1_recent(self, zone: str, *, seconds: int = 60) -> int:
         """Delete recent L1 utterances in a zone (F16 'zapomnij' / REMOTE_AUDIENCE ~60s scrub)."""
         with self._connect() as conn, conn.cursor() as cur:
@@ -248,21 +375,20 @@ class PostgresStore:
         session_id: str,
         zone: str,
         state: Mapping[str, Any],
-        ttl_hours: int = 24,
     ) -> None:
+        """Persist L2 state permanently in PostgreSQL (expires_at = NULL)."""
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l2 (
                     session_id, zone, participants, active_topic, positions, rolling_summary, expires_at
-                ) VALUES (%s, %s, %s::jsonb, %s, %s::jsonb, %s, NOW() + (%s * INTERVAL '1 hour'))
+                ) VALUES (%s, %s, %s::jsonb, %s, %s::jsonb, %s, NULL)
                 ON CONFLICT (session_id) DO UPDATE SET
                     updated_at = NOW(),
                     participants = EXCLUDED.participants,
                     active_topic = EXCLUDED.active_topic,
                     positions = EXCLUDED.positions,
-                    rolling_summary = EXCLUDED.rolling_summary,
-                    expires_at = EXCLUDED.expires_at
+                    rolling_summary = EXCLUDED.rolling_summary
                 """,
                 (
                     session_id,
@@ -278,7 +404,6 @@ class PostgresStore:
                         },
                         ensure_ascii=False,
                     ),
-                    int(ttl_hours),
                 ),
             )
 
@@ -391,6 +516,133 @@ class PostgresStore:
             )
             for r in rows
         ]
+
+    # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
+
+    def recent_l2_summaries(self, *, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                FROM memory_l2
+                WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
+                ORDER BY updated_at ASC
+                LIMIT %s
+                """,
+                (int(days), int(limit)),
+            )
+            return [
+                {
+                    "session_id": r[0],
+                    "zone": r[1],
+                    "topic": r[2],
+                    "summary": r[3],
+                    "updated_at": r[4].isoformat() if r[4] else "",
+                }
+                for r in cur.fetchall()
+            ]
+
+    def recent_l3_facts(self, *, days: int = 90, limit: int = 200) -> list[L3Fact]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                FROM memory_l3
+                WHERE created_at >= NOW() - (%s * INTERVAL '1 day')
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                (int(days), int(limit)),
+            )
+            return [
+                L3Fact(
+                    fact_id=int(r[0]),
+                    scope=r[1],
+                    content=r[2],
+                    owner_id=r[3],
+                    category=r[4],
+                    flags=frozenset(r[5] or ()),
+                    known_to=frozenset(r[6] or ()),
+                    hidden_from=frozenset(r[7] or ()),
+                )
+                for r in cur.fetchall()
+            ]
+
+    def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO kg_entities (kind, name, aliases, scope)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (kind, name) DO UPDATE SET
+                    aliases = ARRAY(SELECT DISTINCT unnest(kg_entities.aliases || EXCLUDED.aliases)),
+                    updated_at = NOW()
+                """,
+                (kind, name, list(aliases or []), scope),
+            )
+
+    def upsert_kg_relation(self, *, subject: str, predicate: str, obj: str, scope: str = "HOUSEHOLD") -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO kg_relations (subject_name, predicate, object_name, scope)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (subject_name, predicate, object_name) DO NOTHING
+                """,
+                (subject, predicate, obj, scope),
+            )
+
+    def record_kb_job(self, *, kind: str, lookback_days: int, stats: Mapping[str, Any], status: str = "done") -> int:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO kb_jobs (kind, lookback_days, stats, status, finished_at)
+                VALUES (%s, %s, %s::jsonb, %s, NOW())
+                RETURNING job_id
+                """,
+                (kind, int(lookback_days), json.dumps(dict(stats), ensure_ascii=False), status),
+            )
+            return int(cur.fetchone()[0])
+
+    def enqueue_router_sample(self, query_text: str, predicted_label: str, confidence: float) -> None:
+        """Queue an uncertain daytime query for nightly Gemma labeling (zero daytime LLM cost)."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO router_training_queue (query_text, predicted_label, confidence)
+                VALUES (%s, %s, %s)
+                """,
+                (query_text, predicted_label, float(confidence)),
+            )
+
+    def pop_pending_router_samples(self, *, limit: int = 50) -> list[tuple[int, str]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, query_text FROM router_training_queue
+                WHERE processed = FALSE
+                ORDER BY ts ASC
+                LIMIT %s
+                """,
+                (int(limit),),
+            )
+            return [(int(r[0]), str(r[1])) for r in cur.fetchall()]
+
+    def mark_router_sample_processed(self, sample_id: int) -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("UPDATE router_training_queue SET processed = TRUE WHERE id = %s", (int(sample_id),))
+
+    def save_router_example(self, query_text: str, label: str, *, source: str = "gemma") -> None:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO router_training_examples (query_text, label, source) VALUES (%s, %s, %s)",
+                (query_text, label, source),
+            )
+
+    def load_router_examples(self) -> list[tuple[str, str, str]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute("SELECT query_text, label, source FROM router_training_examples ORDER BY id ASC")
+            return [(str(r[0]), str(r[1]), str(r[2])) for r in cur.fetchall()]
 
 
 class RedisL1Stream:

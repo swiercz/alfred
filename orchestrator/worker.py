@@ -12,6 +12,7 @@ import sys
 import time
 
 from .apartment import build_default_safety_policy
+from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
@@ -89,12 +90,20 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Alfred orchestrator worker and interactive test CLI.")
     ap.add_argument("--l1-worker", action="store_true", help="run Redis Streams L1->L2->L3 consumer loop")
     ap.add_argument("--chat", action="store_true", help="run interactive TurnHandler chat loop")
+    ap.add_argument("--nightly", action="store_true", help="run nightly Gemma dreaming + classifier training")
+    ap.add_argument("--weekly", action="store_true", help="run weekly 90-day Gemma deep consolidation")
     ap.add_argument("--speaker", default="przemek", help="speaker_id for --chat (default: przemek)")
     args = ap.parse_args()
     if args.l1_worker:
         return run_l1_worker()
     if args.chat:
         return run_interactive_chat(speaker=args.speaker)
+    if args.nightly:
+        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore()).run_nightly())
+        return 0
+    if args.weekly:
+        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore()).run_weekly_deep(lookback_days=90))
+        return 0
     ap.print_help()
     return 0
 
