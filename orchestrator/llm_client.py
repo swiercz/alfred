@@ -27,6 +27,16 @@ if str(REPO_ROOT / "prompts") not in sys.path:
 
 import loader as prompt_loader  # noqa: E402
 
+# Skills routed to Gemma-4-12B (NUMA node 0, 24/7): L1->L2, L2->L3, consolidation, vision OCR.
+# Bocian (NUMA node 1, 24/7) stays dedicated to Alfred's voice responses and fast interactive tasks.
+GEMMA_SKILLS = frozenset({
+    "l2-update",
+    "l2-topic-change",
+    "l3-facts",
+    "knowledge-consolidation",
+    "receipt-reading",
+})
+
 _SPEAKER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(.*)$", re.S)
 
 
@@ -194,7 +204,7 @@ class LocalLLMClient:
         elif skill.grammar:
             body["grammar"] = skill.grammar
 
-        slot = "night" if meta.get("model") == "night" else "continuous"
+        slot = "night" if (skill_name in GEMMA_SKILLS or meta.get("model") == "night") else "continuous"
         return slot, body
 
     def run_skill(

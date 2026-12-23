@@ -214,7 +214,8 @@ class TestLLMClientGuardrails(unittest.TestCase):
         slot, body = client.build_skill_request(
             "l3-facts", {"participants": "Przemek, Marta", "transcript": "[Marta] Test."}
         )
-        self.assertEqual(slot, "continuous")
+        # L1->L2 and L2->L3 route to Gemma-4-12B ('night' slot, NUMA node 0)
+        self.assertEqual(slot, "night")
         self.assertEqual(body["response_format"]["type"], "json_schema")
 
         slot_g, body_g = client.build_skill_request(

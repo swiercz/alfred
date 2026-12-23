@@ -116,11 +116,67 @@ services:
     networks: [models, front]
     restart: unless-stopped
 
+  postgres:
+    image: pgvector/pgvector:pg17
+    cpuset: "17-23"                   # services pool on node 0 (never touches Bocian node 1 or HPS 0-9)
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-alfred}
+      POSTGRES_USER: ${POSTGRES_USER:-alfred}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-alfred_local_dev}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-alfred} -d ${POSTGRES_DB:-alfred}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks: [data]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    cpuset: "17-23"
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [data]
+    restart: unless-stopped
+
+  redis-l1:
+    image: redis:7-alpine
+    cpuset: "17-23"
+    # STRICT_LOCAL RAM-only L1 buffer: persistence completely disabled (DESIGN.md sec. 5)
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "127.0.0.1:6380:6379"
+    read_only: true
+    tmpfs: [/data]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks: [data]
+    restart: unless-stopped
+
 networks:
   models:
     internal: true                    # no internet access and no ports exposed outside
+  data: {}                            # local DB and Redis network (ports strictly bound to 127.0.0.1)
   front: {}
 
 volumes:
   caddy_data: {}
   caddy_config: {}
+  postgres_data: {}
+  redis_data: {}
