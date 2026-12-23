@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator, Mapping
 
 from .egress import EgressGuard
+from .pii import PiiMapping, PolishPiiScrubber
 
 _SENTENCE_END_RE = re.compile(r"(.*?[.!?…])(?:\s+|$)", re.S)
 _CONTROL_MARKER_RE = re.compile(r"\[[A-Z_]+\]")
@@ -125,12 +126,13 @@ def stream_sentences(token_iter: Iterator[str], *, max_sentences: int = 3) -> It
 
 @dataclass
 class GeminiClient:
-    """Streaming Gemini API client gated by EgressGuard (never sends STRICT_LOCAL data)."""
+    """Streaming Gemini API client gated by EgressGuard + reversible Polish PII scrubbing."""
 
     egress: EgressGuard
     api_key: str | None = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY"))
     default_model: str = "gemini-2.5-flash"
     timeout: int = 60
+    pii_scrubber: PolishPiiScrubber | None = field(default_factory=PolishPiiScrubber)
 
     def stream_answer(
         self,
@@ -141,11 +143,16 @@ class GeminiClient:
         data_classes: set[str] | frozenset[str] = frozenset(),
         model: str | None = None,
     ) -> Iterator[str]:
-        """Check EgressGuard and stream text tokens from Gemini API (`streamGenerateContent?alt=sse`)."""
+        """Scrub Polish PII, check EgressGuard, stream from Gemini SSE, and deanonymize on the fly."""
         chosen_model = model or self.default_model
+        mapping = PiiMapping()
+        safe_user_prompt = user_prompt
+        if self.pii_scrubber is not None:
+            safe_user_prompt, mapping = self.pii_scrubber.anonymize(user_prompt, mapping)
+
         body = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+            "contents": [{"role": "user", "parts": [{"text": safe_user_prompt}]}],
             "generationConfig": {"temperature": 0.3, "maxOutputTokens": 300},
         }
         encoded = json.dumps(body).encode("utf-8")
@@ -162,28 +169,31 @@ class GeminiClient:
         if not self.api_key:
             raise RuntimeError("GEMINI_API_KEY is not configured")
 
-        endpoint = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{chosen_model}:streamGenerateContent?alt=sse&key={self.api_key}"
-        )
-        req = urllib.request.Request(
-            endpoint,
-            data=encoded,
-            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            for raw_line in resp:
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data:"):
-                    continue
-                data = line[5:].strip()
-                if not data or data == "[DONE]":
-                    continue
-                try:
-                    chunk = json.loads(data)
-                except ValueError:
-                    continue
-                for cand in chunk.get("candidates") or []:
-                    for part in (cand.get("content") or {}).get("parts") or []:
-                        if part.get("text"):
-                            yield part["text"]
+        def _raw_tokens() -> Iterator[str]:
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/"
+                f"{chosen_model}:streamGenerateContent?alt=sse&key={self.api_key}"
+            )
+            req = urllib.request.Request(
+                endpoint,
+                data=encoded,
+                headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            )
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                for raw_line in resp:
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if not data or data == "[DONE]":
+                        continue
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    for cand in chunk.get("candidates") or []:
+                        for part in (cand.get("content") or {}).get("parts") or []:
+                            if part.get("text"):
+                                yield part["text"]
+
+        yield from mapping.deanonymize_stream(_raw_tokens())

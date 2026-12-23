@@ -1,0 +1,143 @@
+"""Home Assistant REST API client guarded by hardcoded SafetyPolicy (DESIGN.md 1.4, 4.3).
+
+Every service call passes through `SafetyPolicy.check_ha_call` before touching the network
+(defense-in-depth alongside TurnHandler). Supports dry-run mode when HA_TOKEN is unset.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.request
+from dataclasses import dataclass
+from typing import Any, Callable, Mapping
+
+from .safety import DeviceState, SafetyPolicy
+
+
+@dataclass
+class HomeAssistantClient:
+    """Thin REST client for Home Assistant (`/api/services/...` and `/api/states/...`)."""
+
+    safety: SafetyPolicy
+    base_url: str = ""
+    token: str = ""
+    timeout: int = 10
+    dry_run: bool = False
+    projector_entity: str = "media_player.projektor"
+    balcony_sensor_entity: str = "binary_sensor.drzwi_balkonowe"
+    on_house_mode: Callable[[str], None] | None = None
+
+    def __post_init__(self) -> None:
+        if not self.base_url:
+            self.base_url = os.environ.get("HA_URL", "http://127.0.0.1:8123").rstrip("/")
+        if not self.token:
+            self.token = os.environ.get("HA_TOKEN", "")
+        if not self.token:
+            self.dry_run = True
+
+    def _headers(self) -> dict[str, str]:
+        return {
+            "Authorization": f"Bearer {self.token}",
+            "Content-Type": "application/json",
+        }
+
+    def get_state(self, entity_id: str) -> dict[str, Any] | None:
+        if self.dry_run:
+            return None
+        req = urllib.request.Request(
+            f"{self.base_url}/api/states/{entity_id}",
+            headers=self._headers(),
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            return dict(json.loads(resp.read().decode("utf-8")))
+
+    def fetch_device_state(self, *, people_home: bool = True) -> DeviceState:
+        """Read live projector and balcony door state for sequence guardrails."""
+        if self.dry_run:
+            return DeviceState(people_home=people_home)
+        projector_on = False
+        projector_cooling = False
+        balcony_open = False
+        try:
+            proj = self.get_state(self.projector_entity)
+            if proj:
+                st = str(proj.get("state") or "").lower()
+                projector_on = st in ("on", "playing", "paused", "idle")
+                projector_cooling = st == "cooling"
+        except Exception:
+            pass
+        try:
+            bal = self.get_state(self.balcony_sensor_entity)
+            if bal:
+                balcony_open = str(bal.get("state") or "").lower() == "on"
+        except Exception:
+            pass
+        return DeviceState(
+            projector_on=projector_on,
+            projector_cooling=projector_cooling,
+            balcony_door_open=balcony_open,
+            people_home=people_home,
+        )
+
+    def call_service(
+        self,
+        domain: str,
+        service: str,
+        entity_id: str,
+        data: Mapping[str, Any] | None = None,
+        *,
+        voice_access: str = "full",
+        device_state: DeviceState | None = None,
+    ) -> dict[str, Any]:
+        """Enforce SafetyPolicy and execute POST /api/services/{domain}/{service}."""
+        self.safety.check_ha_call(
+            domain,
+            service,
+            entity_id,
+            data,
+            voice_access=voice_access,
+            device_state=device_state,
+        )
+        payload = dict(data or {})
+        payload["entity_id"] = entity_id
+
+        if self.dry_run:
+            return {"status": "dry_run", "domain": domain, "service": service, "payload": payload}
+
+        req = urllib.request.Request(
+            f"{self.base_url}/api/services/{domain}/{service}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers=self._headers(),
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return {"status": "ok", "http": resp.status, "response": json.loads(raw) if raw else []}
+
+    def as_tool_executor(
+        self,
+        *,
+        voice_access: str = "full",
+        device_state_provider: Callable[[], DeviceState] | None = None,
+    ) -> Callable[[str, dict[str, Any]], dict[str, Any]]:
+        """Return a `tool_executor(tool_name, args)` callable ready for `TurnHandler`."""
+
+        def _execute(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+            if tool_name == "ha_call_service":
+                dom = str(args.get("domain") or "")
+                svc = str(args.get("service") or "")
+                ent = str(args.get("entity_id") or "")
+                data = dict(args.get("data") or {})
+                ds = device_state_provider() if device_state_provider else None
+                return self.call_service(dom, svc, ent, data, voice_access=voice_access, device_state=ds)
+            if tool_name == "set_house_mode":
+                mode = str(args.get("mode") or "")
+                self.safety.check_house_mode(mode, voice_access=voice_access)
+                if self.on_house_mode is not None:
+                    self.on_house_mode(mode)
+                return {"status": "ok", "mode": mode}
+            raise ValueError(f"Unsupported HA tool: {tool_name}")
+
+        return _execute

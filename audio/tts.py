@@ -139,17 +139,113 @@ class MockTTSBackend:
 class StreamingTTSSynthesizer:
     """Streams sentences (e.g. from SentenceChunker / TurnHandler) into TTS audio chunks immediately."""
 
-    def __init__(self, backend: TTSBackend) -> None:
+    def __init__(self, backend: TTSBackend, *, fallback: TTSBackend | None = None) -> None:
         self.backend = backend
+        self.fallback = fallback
 
-    def stream_sentences(self, sentences: Iterable[str]) -> Iterator[SynthesisResult]:
-        for sentence in sentences:
-            text = (sentence or "").strip()
-            if not text:
-                continue
+    def synthesize_one(self, sentence: str, *, strict_local: bool = False) -> SynthesisResult | None:
+        text = (sentence or "").strip()
+        if not text:
+            return None
+        if strict_local and self.fallback is not None and getattr(self.backend, "is_cloud", False):
+            return self.fallback.synthesize(text)
+        try:
             res = self.backend.synthesize(text)
             if res.pcm16:
+                return res
+        except Exception:
+            if self.fallback is not None:
+                return self.fallback.synthesize(text)
+            raise
+        return None
+
+    def stream_sentences(self, sentences: Iterable[str], *, strict_local: bool = False) -> Iterator[SynthesisResult]:
+        for sentence in sentences:
+            res = self.synthesize_one(sentence, strict_local=strict_local)
+            if res is not None and res.pcm16:
                 yield res
+
+
+class ElevenLabsTTSBackend:
+    """ElevenLabs streaming TTS backend gated by EgressGuard (never sends STRICT_LOCAL text)."""
+
+    is_cloud = True
+
+    def __init__(
+        self,
+        *,
+        egress,
+        voice_id: str | None = None,
+        api_key: str | None = None,
+        model_id: str = "eleven_flash_v2_5",
+        sample_rate: int = 24000,
+        timeout: int = 20,
+    ) -> None:
+        self.egress = egress
+        self.voice_id = voice_id or os.environ.get("ELEVENLABS_VOICE_ID", "")
+        self.api_key = api_key or os.environ.get("ELEVENLABS_API_KEY", "")
+        self.model_id = model_id
+        self.sample_rate = sample_rate
+        self.timeout = timeout
+        self.model_name = f"elevenlabs:{model_id}"
+
+    def synthesize(
+        self,
+        text: str,
+        *,
+        data_classes: set[str] | frozenset[str] = frozenset(),
+    ) -> SynthesisResult:
+        import json  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text="")
+
+        payload = json.dumps(
+            {
+                "text": cleaned,
+                "model_id": self.model_id,
+                "language_code": "pl",
+            }
+        ).encode("utf-8")
+
+        # Mandatory EgressGuard gate BEFORE touching the network
+        self.egress.check_and_log(
+            destination="elevenlabs",
+            model=self.model_id,
+            purpose="voice_tts",
+            payload_bytes=len(payload),
+            data_classes=data_classes,
+        )
+        if not self.api_key or not self.voice_id:
+            raise RuntimeError("ELEVENLABS_API_KEY and ELEVENLABS_VOICE_ID must be configured")
+
+        t0 = time.monotonic()
+        url = (
+            f"https://api.elevenlabs.io/v1/text-to-speech/{self.voice_id}/stream"
+            f"?output_format=pcm_{self.sample_rate}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "xi-api-key": self.api_key,
+                "Content-Type": "application/json",
+                "Accept": "application/octet-stream",
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            pcm = resp.read()
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return SynthesisResult(
+            pcm16=pcm,
+            sample_rate=self.sample_rate,
+            model=self.model_name,
+            latency_ms=elapsed_ms,
+            text=cleaned,
+        )
 
 
 def default_piper_model_path() -> Path:
