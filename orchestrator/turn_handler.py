@@ -1,0 +1,399 @@
+"""End-to-end voice/text turn handler (DESIGN.md 1.2, 1.4, 1.7, 3.2, 4.3).
+
+Combines:
+1. Fast sub-ms query routing (`classify_query`)
+2. Context filtering (`filter_l3_facts`) + context-sensitivity downgrade (Fail-Safe Local:
+   any matched health/finance/PRIVATE fact forces local Bocian, never Gemini!)
+3. Streaming sentence-by-sentence output (`SentenceChunker`) to TTS callback
+4. Hardcoded `SafetyPolicy` enforcement on every HA / house-mode tool call
+5. Automatic local Bocian fallback when Gemini is unavailable
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable, Iterable, Mapping
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT / "prompts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "prompts"))
+
+import loader as prompt_loader  # noqa: E402
+
+from .llm_client import LocalLLMClient
+from .privacy import L3Fact, PrivacyState, filter_l3_facts
+from .router import RouteTarget, classify_query
+from .safety import REFUSAL_TEXT, DeviceState, SafetyPolicy, SecurityViolationError
+from .storage import PostgresStore
+from .streaming import GeminiClient, SentenceChunker, stream_openai_sse
+
+SENSITIVE_FACT_CATEGORIES = frozenset({"health", "finance"})
+
+
+def has_sensitive_context(facts: Iterable[L3Fact]) -> bool:
+    """True if any retrieved fact belongs to a private vault or sensitive category (Fail-Safe Local)."""
+    for f in facts:
+        if f.scope.startswith("PRIVATE:") or f.category in SENSITIVE_FACT_CATEGORIES:
+            return True
+    return False
+
+
+@dataclass
+class TurnResult:
+    route: RouteTarget
+    backend: str  # 'bocian' | 'gemini' | 'policy_block'
+    sentences: list[str] = field(default_factory=list)
+    has_more: bool = False
+    tool_results: list[dict[str, Any]] = field(default_factory=list)
+    blocked_tools: list[str] = field(default_factory=list)
+    private_channel_note: str | None = None
+
+    @property
+    def text(self) -> str:
+        return " ".join(self.sentences)
+
+
+class TurnHandler:
+    """Executes one user turn end-to-end with zero-leak cloud gating and incremental TTS streaming."""
+
+    def __init__(
+        self,
+        *,
+        local_llm: LocalLLMClient,
+        safety: SafetyPolicy,
+        gemini: GeminiClient | None = None,
+        pg: PostgresStore | None = None,
+        ha_tools_schema: list[dict[str, Any]] | None = None,
+        tool_executor: Callable[[str, dict[str, Any]], Any] | None = None,
+    ) -> None:
+        self.local_llm = local_llm
+        self.safety = safety
+        self.gemini = gemini
+        self.pg = pg
+        self.ha_tools_schema = ha_tools_schema or []
+        self.tool_executor = tool_executor
+
+    def handle_turn(
+        self,
+        *,
+        question: str,
+        requester_id: str,
+        speaker_name: str,
+        zone: str,
+        channel: str,  # 'public' | 'private'
+        privacy: PrivacyState,
+        voice_access: str = "full",
+        now_label: str = "",
+        presence_label: str = "",
+        l3_candidates: Iterable[L3Fact] = (),
+        l2_summary: str = "",
+        device_state: DeviceState | None = None,
+        on_sentence: Callable[[str], None] | None = None,
+    ) -> TurnResult:
+        """Route, filter context, execute tools or stream sentences to `on_sentence` (TTS)."""
+        cloud_ok = self.gemini is not None and bool(self.gemini.api_key)
+        decision = classify_query(
+            question,
+            private_mode=privacy.private_mode,
+            cloud_available=cloud_ok,
+        )
+
+        # Filter L3 facts according to channel & HouseMode (and audit vault reads)
+        def _audit_vault(fact: L3Fact) -> None:
+            if self.pg is not None:
+                self.pg.log_vault_access(
+                    owner_id=fact.owner_id,
+                    record_type="fact",
+                    record_id=fact.fact_id,
+                    accessor=requester_id,
+                    purpose="turn_context",
+                    channel=channel,
+                )
+
+        allowed_facts, private_note = filter_l3_facts(
+            l3_candidates,
+            privacy,
+            channel=channel,
+            requester_id=requester_id,
+            on_vault_read=_audit_vault,
+        )
+
+        route = decision.target
+        # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:* or health/finance,
+        # force LOCAL_PRIVATE (Bocian) — never send sensitive context to Gemini!
+        if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT):
+            if has_sensitive_context(allowed_facts):
+                route = RouteTarget.LOCAL_PRIVATE
+            elif allowed_facts or l2_summary:
+                route = RouteTarget.GEMINI_WITH_CONTEXT
+
+        if route == RouteTarget.LOCAL_HA:
+            return self._handle_ha_turn(
+                question=question,
+                requester_id=requester_id,
+                speaker_name=speaker_name,
+                channel=channel,
+                privacy=privacy,
+                voice_access=voice_access,
+                now_label=now_label,
+                presence_label=presence_label,
+                facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
+                device_state=device_state,
+                on_sentence=on_sentence,
+                private_note=private_note,
+            )
+
+        if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT) and self.gemini is not None:
+            try:
+                return self._handle_gemini_stream(
+                    route=route,
+                    question=question,
+                    facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
+                    has_context=bool(allowed_facts or l2_summary),
+                    on_sentence=on_sentence,
+                    private_note=private_note,
+                )
+            except Exception:
+                # Seamless offline/API fallback to local Bocian
+                route = RouteTarget.LOCAL_PRIVATE
+
+        return self._handle_local_voice_stream(
+            route=route,
+            question=question,
+            speaker_name=speaker_name,
+            privacy=privacy,
+            now_label=now_label,
+            presence_label=presence_label,
+            facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
+            on_sentence=on_sentence,
+            private_note=private_note,
+        )
+
+    def _handle_ha_turn(
+        self,
+        *,
+        question: str,
+        requester_id: str,
+        speaker_name: str,
+        channel: str,
+        privacy: PrivacyState,
+        voice_access: str,
+        now_label: str,
+        presence_label: str,
+        facts_text: str,
+        device_state: DeviceState | None,
+        on_sentence: Callable[[str], None] | None,
+        private_note: str | None,
+    ) -> TurnResult:
+        inputs = {
+            "facts": facts_text or "brak",
+            "speaker": speaker_name,
+            "now": now_label,
+            "presence": presence_label,
+            "house_mode": privacy.mode.value,
+            "mode_rules": private_note or "",
+            "question": question,
+        }
+        resp = self.local_llm.run_skill("house-control", inputs, tools=self.ha_tools_schema)
+        msg = (resp.get("choices") or [{}])[0].get("message") or {}
+        tool_calls = msg.get("tool_calls") or []
+
+        if not tool_calls:
+            text = (msg.get("content") or "").strip()
+            sents, has_more = self._emit_text(text, on_sentence)
+            return TurnResult(
+                route=RouteTarget.LOCAL_HA,
+                backend="bocian",
+                sentences=sents,
+                has_more=has_more,
+                private_channel_note=private_note,
+            )
+
+        executed: list[dict[str, Any]] = []
+        blocked: list[str] = []
+        for tc in tool_calls:
+            fn = tc.get("function") or {}
+            name = str(fn.get("name") or "")
+            raw_args = fn.get("arguments") or "{}"
+            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            try:
+                if name == "ha_mcp_call":
+                    self.safety.check_ha_call(
+                        args.get("domain", ""),
+                        args.get("service", ""),
+                        args.get("entity_id", ""),
+                        args.get("data"),
+                        voice_access=voice_access,
+                        device_state=device_state,
+                    )
+                elif name == "set_house_mode":
+                    self.safety.check_house_mode(args.get("mode", ""), voice_access=voice_access)
+                elif name == "update_shopping_list":
+                    if voice_access == "none":
+                        raise SecurityViolationError("voice_access='none' cannot update shopping list")
+                else:
+                    raise SecurityViolationError(f"unknown tool {name!r}")
+            except SecurityViolationError as exc:
+                blocked.append(f"{name}: {exc}")
+                self._log_action(requester_id, channel, name, args, str(exc), blocked=True)
+                continue
+
+            res = self.tool_executor(name, args) if self.tool_executor else {"ok": True}
+            executed.append({"tool": name, "args": args, "result": res})
+            self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+
+        if blocked and not executed:
+            sents, _ = self._emit_text(REFUSAL_TEXT, on_sentence)
+            return TurnResult(
+                route=RouteTarget.LOCAL_HA,
+                backend="policy_block",
+                sentences=sents,
+                blocked_tools=blocked,
+                private_channel_note=private_note,
+            )
+
+        return TurnResult(
+            route=RouteTarget.LOCAL_HA,
+            backend="bocian",
+            tool_results=executed,
+            blocked_tools=blocked,
+            private_channel_note=private_note,
+        )
+
+    def _handle_gemini_stream(
+        self,
+        *,
+        route: RouteTarget,
+        question: str,
+        facts_text: str,
+        has_context: bool,
+        on_sentence: Callable[[str], None] | None,
+        private_note: str | None,
+    ) -> TurnResult:
+        assert self.gemini is not None
+        sys_prompt = prompt_loader.load_text("system", "gemini-voice")[1]
+        user_prompt = question if not has_context else f"Kontekst domu:\n{facts_text}\n\nPytanie: {question}"
+        data_classes = {"synthesized_context"} if has_context else set()
+        tok_iter = self.gemini.stream_answer(
+            system_prompt=sys_prompt,
+            user_prompt=user_prompt,
+            purpose="voice_answer",
+            data_classes=data_classes,
+        )
+        sents, has_more = self._consume_stream(tok_iter, on_sentence)
+        return TurnResult(
+            route=route,
+            backend="gemini",
+            sentences=sents,
+            has_more=has_more,
+            private_channel_note=private_note,
+        )
+
+    def _handle_local_voice_stream(
+        self,
+        *,
+        route: RouteTarget,
+        question: str,
+        speaker_name: str,
+        privacy: PrivacyState,
+        now_label: str,
+        presence_label: str,
+        facts_text: str,
+        on_sentence: Callable[[str], None] | None,
+        private_note: str | None,
+    ) -> TurnResult:
+        sys_prompt = prompt_loader.load_text("system", "local-voice")[1]
+        turn_frag = prompt_loader.load_text("fragments", "turn-context")[1]
+        user_prompt = prompt_loader.render(
+            turn_frag,
+            {
+                "facts": facts_text or "brak",
+                "speaker": speaker_name,
+                "now": now_label,
+                "presence": presence_label,
+                "house_mode": privacy.mode.value,
+                "mode_rules": private_note or "",
+                "question": question,
+            },
+        )
+        body = {
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "max_tokens": 200,
+            "temperature": 0.2,
+            "top_p": 1.0,
+            "top_k": 0,
+            "min_p": 0.1,
+        }
+        tok_iter = stream_openai_sse(self.local_llm.urls["continuous"], body, ca_file=self.local_llm.ca_file)
+        sents, has_more = self._consume_stream(tok_iter, on_sentence)
+        return TurnResult(
+            route=route,
+            backend="bocian",
+            sentences=sents,
+            has_more=has_more,
+            private_channel_note=private_note,
+        )
+
+    def _consume_stream(
+        self,
+        tok_iter: Iterable[str],
+        on_sentence: Callable[[str], None] | None,
+    ) -> tuple[list[str], bool]:
+        chunker = SentenceChunker(max_sentences=3)
+        sents: list[str] = []
+        for tok in tok_iter:
+            for sent in chunker.feed(tok):
+                sents.append(sent)
+                if on_sentence is not None:
+                    on_sentence(sent)
+            if chunker.stopped:
+                break
+        for sent in chunker.flush():
+            sents.append(sent)
+            if on_sentence is not None:
+                on_sentence(sent)
+        return sents, chunker.has_more
+
+    def _emit_text(
+        self,
+        text: str,
+        on_sentence: Callable[[str], None] | None,
+    ) -> tuple[list[str], bool]:
+        return self._consume_stream([text], on_sentence)
+
+    def _log_action(
+        self,
+        requester_id: str,
+        channel: str,
+        tool: str,
+        args: Mapping[str, Any],
+        result: str,
+        *,
+        blocked: bool,
+    ) -> None:
+        if self.pg is not None:
+            self.pg.log_action(
+                requester_person_id=requester_id,
+                channel=channel,
+                tool=tool,
+                params_redacted=args,
+                result=result,
+                blocked=blocked,
+            )
+
+    @staticmethod
+    def _format_facts(facts: list[L3Fact], l2_summary: str, private_note: str | None) -> str:
+        lines: list[str] = []
+        if l2_summary:
+            lines.append(f"Bieżąca rozmowa: {l2_summary}")
+        for f in facts:
+            lines.append(f"- {f.content}")
+        if private_note:
+            lines.append(private_note)
+        return "\n".join(lines) if lines else "brak"

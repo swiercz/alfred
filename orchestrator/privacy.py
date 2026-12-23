@@ -63,6 +63,7 @@ class L3Fact:
     scope: str  # 'HOUSEHOLD' | 'PRIVATE:przemek' | 'PRIVATE:marta'
     content: str
     owner_id: str
+    category: str = "other"
     flags: frozenset[str] = field(default_factory=frozenset)
     known_to: frozenset[str] = field(default_factory=frozenset)
     hidden_from: frozenset[str] = field(default_factory=frozenset)
