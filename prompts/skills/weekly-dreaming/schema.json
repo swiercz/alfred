@@ -1,0 +1,61 @@
+{
+  "type": "object",
+  "properties": {
+    "new_facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "content": {"type": "string"},
+          "about": {"type": "string"},
+          "category": {"type": "string", "enum": ["health", "family", "events", "home", "preferences", "finance", "work", "other"]},
+          "scope": {"type": "string", "enum": ["HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"]},
+          "secret_cue": {"type": ["string", "null"]}
+        },
+        "required": ["content", "about", "category", "scope", "secret_cue"],
+        "additionalProperties": false
+      }
+    },
+    "updates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "fact_id": {"type": "integer"},
+          "change": {"type": "string", "enum": ["outdated", "contradicted", "duplicate"]},
+          "note": {"type": "string"}
+        },
+        "required": ["fact_id", "change", "note"],
+        "additionalProperties": false
+      }
+    },
+    "entity_merges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "canonical": {"type": "string"},
+          "alias": {"type": "string"},
+          "kind": {"type": "string", "enum": ["person", "place", "event", "object", "organization", "topic"]}
+        },
+        "required": ["canonical", "alias", "kind"],
+        "additionalProperties": false
+      }
+    },
+    "relations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "subject": {"type": "string"},
+          "predicate": {"type": "string"},
+          "object": {"type": "string"}
+        },
+        "required": ["subject", "predicate", "object"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["new_facts", "updates", "entity_merges", "relations"],
+  "additionalProperties": false
+}

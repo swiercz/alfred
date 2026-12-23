@@ -112,5 +112,64 @@ class DreamingJob:
         return {"router_labeled": labeled, **cons}
 
     def run_weekly_deep(self, *, lookback_days: int = 90) -> dict[str, Any]:
-        """Weekly deep dreaming: 90-day lookback consolidation for cross-week linking."""
-        return self.run_consolidation(kind="weekly", lookback_days=lookback_days)
+        """Weekly deep dreaming: 90-day lookback using the `weekly-dreaming` skill on Gemma-4-12B."""
+        l2_rows = self.pg.recent_l2_summaries(days=lookback_days)
+        l3_rows = self.pg.recent_l3_facts(days=lookback_days)
+        stats: dict[str, Any] = {
+            "l2_count": len(l2_rows),
+            "existing_l3_count": len(l3_rows),
+            "new_facts": 0,
+            "updates": 0,
+            "entity_merges": 0,
+            "relations": 0,
+        }
+        if not l2_rows and not l3_rows:
+            self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="skipped_empty")
+            return stats
+
+        l2_text = (
+            "\n".join(f"[{r['updated_at'][:10]}, {r['zone']}] {r['topic']}: {r['summary']}" for r in l2_rows)
+            if l2_rows
+            else "brak nowych rozmów"
+        )
+        l3_text = (
+            "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
+            if l3_rows
+            else "brak"
+        )
+        window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
+        resp = self.llm.run_skill(
+            "weekly-dreaming",
+            {
+                "window": window,
+                "l2_history": l2_text,
+                "existing_facts": l3_text,
+                "existing_entities": "brak",
+            },
+        )
+        parsed = json.loads(resp["choices"][0]["message"]["content"])
+
+        for nf in parsed.get("new_facts", []):
+            owner = nf["scope"].split(":", 1)[1] if ":" in nf["scope"] else "przemek"
+            self.pg.save_l3_fact_candidate(
+                scope=nf["scope"],
+                owner_id=owner,
+                category=nf.get("category", "other"),
+                content=nf["content"],
+                source=f"[dreaming:weekly] {nf.get('about', '')}",
+                confirmed=False,
+            )
+            stats["new_facts"] += 1
+
+        stats["updates"] = len(parsed.get("updates", []))
+        for m in parsed.get("entity_merges", []):
+            self.pg.upsert_kg_entity(kind=m["kind"], name=m["canonical"], aliases=[m["alias"]])
+            stats["entity_merges"] += 1
+        for rel in parsed.get("relations", []):
+            self.pg.upsert_kg_relation(
+                subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"]
+            )
+            stats["relations"] += 1
+
+        self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="done")
+        return stats

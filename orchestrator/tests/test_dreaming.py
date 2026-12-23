@@ -31,7 +31,7 @@ class _FakePG:
         self.saved_examples.append((query_text, label))
 
     def recent_l2_summaries(self, *, days: int = 1, limit: int = 100):
-        return [{"zone": "salon", "topic": "ferie", "summary": "Wyjazd do Szklarskiej Poręby"}]
+        return [{"zone": "salon", "topic": "ferie", "summary": "Wyjazd do Szklarskiej Poręby", "updated_at": "2027-02-01"}]
 
     def recent_l3_facts(self, *, days: int = 90, limit: int = 200):
         return [L3Fact(101, "HOUSEHOLD", "Romek chodzi na basen we wtorki.", "marta")]
@@ -53,8 +53,8 @@ class _FakePG:
 
 class _FakeLLM:
     def run_skill(self, skill_name, inputs, **_kw):
-        assert skill_name == "knowledge-consolidation"
-        return {"choices": [{"message": {"content": json.dumps({
+        assert skill_name in ("knowledge-consolidation", "weekly-dreaming")
+        payload = {
             "new_facts": [{
                 "content": "Ferie w Szklarskiej Porębie.",
                 "about": "ferie",
@@ -63,9 +63,13 @@ class _FakeLLM:
                 "secret_cue": None,
             }],
             "updates": [],
-            "entities": [{"name": "Szklarska Poręba", "kind": "place", "aliases": []}],
             "relations": [{"subject": "Przemek", "predicate": "jedzie do", "object": "Szklarska Poręba"}],
-        }, ensure_ascii=False)}}]}
+        }
+        if skill_name == "weekly-dreaming":
+            payload["entity_merges"] = [{"canonical": "Katarzyna Nowak", "alias": "Kasia", "kind": "person"}]
+        else:
+            payload["entities"] = [{"name": "Szklarska Poręba", "kind": "place", "aliases": []}]
+        return {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
 
 
 class TestDreamingJob(unittest.TestCase):

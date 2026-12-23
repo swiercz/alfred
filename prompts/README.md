@@ -29,6 +29,8 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | sprawdzona w teście |
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | sprawdzona w teście (Gemma-4-12B + mmproj) |
 | [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | sprawdzona w teście (Gemma-4-12B) |
+| [weekly-dreaming](skills/weekly-dreaming/SKILL.md) — cotygodniowe głębokie porządkowanie wiedzy (90 dni) | nocny | JSON | sprawdzona w teście (Gemma-4-12B) |
+| [query-routing](skills/query-routing/SKILL.md) — nocne etykietowanie zapytań do douczania klasyfikatora | nocny | JSON | sprawdzona w teście (Gemma-4-12B) |
 
 „Sprawdzona w teście” znaczy: obecny prompt przeszedł bez błędów test umiejętności na Bocianie (`python3 bench/llm/skills_test.py`, przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md), rozdz. „Test umiejętności”; wynik z 23.12: [raport](../bench/llm/results/skills/Bocian-S-1.01-Q4_K_M.md)). „Poprawiona” znaczy: prompt zmieniony po teście czeka na ponowny. Szczegóły są w polu `tested` każdej umiejętności.
 

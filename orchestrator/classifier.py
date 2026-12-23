@@ -275,41 +275,8 @@ class AdaptiveQueryClassifier:
         return len(items)
 
     def label_with_gemma(self, text: str, local_llm) -> RouteTarget | None:
-        """Background teacher: ask Gemma-4-12B (node 0) to classify an uncertain query for online training."""
-        prompt = (
-            "Sklasyfikuj polecenie albo pytanie domownika do dokładnie jednej kategorii:\n"
-            "- LOCAL_HA: sterowanie urządzeniami domu, tryby domu, lista zakupów\n"
-            "- LOCAL_PRIVATE: zdrowie, leki, alergie, finanse, faktury, paragony, tajemnice, sejf\n"
-            "- GEMINI_WITH_CONTEXT: pytanie o kalendarz, plany rodziny, wiadomości, zakupy albo mix wiedzy ogólnej z planami domu\n"
-            "- GEMINI_GENERAL: czysta wiedza ogólna (nauka, historia, przepisy, tłumaczenia, ciekawostki)\n"
-            f"Wypowiedź: „{text}”\n"
-            'Zwróć wyłącznie JSON: {"label": "LOCAL_HA"|"LOCAL_PRIVATE"|"GEMINI_WITH_CONTEXT"|"GEMINI_GENERAL"}'
-        )
-        schema = {
-            "type": "object",
-            "properties": {
-                "label": {"type": "string", "enum": [t.value for t in RouteTarget]},
-            },
-            "required": ["label"],
-            "additionalProperties": False,
-        }
-        body = {
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 30,
-            "temperature": 0.0,
-            "response_format": {"type": "json_schema", "json_schema": {"name": "route_label", "strict": True, "schema": schema}},
-        }
-        import urllib.request  # noqa: PLC0415
-
-        url = local_llm.urls["night"]
-        req = urllib.request.Request(
-            f"{url}/v1/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with local_llm._locks["night"]:
-            with urllib.request.urlopen(req, timeout=60, context=local_llm._ssl_context(url)) as resp:
-                data = json.load(resp)
+        """Background teacher: run the `query-routing` skill on Gemma-4-12B for nightly training."""
+        data = local_llm.run_skill("query-routing", {"query": text})
         raw = json.loads(data["choices"][0]["message"]["content"])
         lbl = RouteTarget(raw["label"])
         self.learn(text, lbl, source="gemma")

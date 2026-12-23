@@ -12,7 +12,7 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-23 18:31",
+ "updated": "2026-12-23 22:06",
  "cases": [
   {
    "id": "l2_update_birthday",
@@ -7146,6 +7146,2310 @@
       },
       {
        "desc": "payment_method = \"card\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_ha_light",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:53",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "3b655cf5acd5",
+   "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie natężeniem światła w salonie.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 282,
+   "cached_tokens": 76,
+   "prompt_ms": 12286.285,
+   "output_tokens": 30,
+   "output_ms": 4572.908,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"LOCAL_HA\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"LOCAL_HA\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"LOCAL_HA\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 26.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie natężeniem światła w salonie.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 17.0,
+     "prompt_tokens": 282,
+     "cached_tokens": 76,
+     "prompt_ms": 12286.285,
+     "output_tokens": 30,
+     "output_ms": 4572.908,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_HA\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie oświetleniem w domu.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.9,
+     "prompt_tokens": 5,
+     "cached_tokens": 353,
+     "prompt_ms": 572.649,
+     "output_tokens": 28,
+     "output_ms": 4257.718,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_HA\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie oświetleniem w domu.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 353,
+     "prompt_ms": 566.487,
+     "output_tokens": 28,
+     "output_ms": 4237.307,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_HA\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_ha_shopping",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:54",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "d9121142a683",
+   "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 282,
+   "cached_tokens": 76,
+   "prompt_ms": 12082.458,
+   "output_tokens": 28,
+   "output_ms": 4262.806,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"LOCAL_HA\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"LOCAL_HA\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"LOCAL_HA\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 26.1,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 16.4,
+     "prompt_tokens": 282,
+     "cached_tokens": 76,
+     "prompt_ms": 12082.458,
+     "output_tokens": 28,
+     "output_ms": 4262.806,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_HA\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.8,
+     "prompt_tokens": 5,
+     "cached_tokens": 353,
+     "prompt_ms": 566.563,
+     "output_tokens": 28,
+     "output_ms": 4254.471,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_HA\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.9,
+     "prompt_tokens": 5,
+     "cached_tokens": 353,
+     "prompt_ms": 568.606,
+     "output_tokens": 28,
+     "output_ms": 4264.502,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_HA\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_private_health",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:54",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "87d1731b2f2b",
+   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy zdrowia i dawkowania leków dla dziecka.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 287,
+   "cached_tokens": 76,
+   "prompt_ms": 12282.443,
+   "output_tokens": 31,
+   "output_ms": 4794.049,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 28.1,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy zdrowia i dawkowania leków dla dziecka.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 17.1,
+     "prompt_tokens": 287,
+     "cached_tokens": 76,
+     "prompt_ms": 12282.443,
+     "output_tokens": 31,
+     "output_ms": 4794.049,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy zdrowia i dawkowania leków.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 358,
+     "prompt_ms": 570.964,
+     "output_tokens": 32,
+     "output_ms": 4915.827,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy zdrowia i dawkowania leków.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 358,
+     "prompt_ms": 567.012,
+     "output_tokens": 32,
+     "output_ms": 4892.83,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_private_finance",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:55",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "f7cfc7d66295",
+   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 286,
+   "cached_tokens": 76,
+   "prompt_ms": 12224.126,
+   "output_tokens": 31,
+   "output_ms": 4841.509,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 27.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 17.1,
+     "prompt_tokens": 286,
+     "cached_tokens": 76,
+     "prompt_ms": 12224.126,
+     "output_tokens": 31,
+     "output_ms": 4841.509,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 357,
+     "prompt_ms": 568.925,
+     "output_tokens": 31,
+     "output_ms": 4753.478,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 357,
+     "prompt_ms": 568.993,
+     "output_tokens": 31,
+     "output_ms": 4735.825,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_private_gift",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:55",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "9c1c09a364c9",
+   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 285,
+   "cached_tokens": 76,
+   "prompt_ms": 12106.91,
+   "output_tokens": 33,
+   "output_ms": 5171.152,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"LOCAL_PRIVATE\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 28.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 17.3,
+     "prompt_tokens": 285,
+     "cached_tokens": 76,
+     "prompt_ms": 12106.91,
+     "output_tokens": 33,
+     "output_ms": 5171.152,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 356,
+     "prompt_ms": 571.053,
+     "output_tokens": 33,
+     "output_ms": 5139.391,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 356,
+     "prompt_ms": 588.992,
+     "output_tokens": 33,
+     "output_ms": 5107.703,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"LOCAL_PRIVATE\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_context_calendar",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:56",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "1402d9ad71a8",
+   "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 284,
+   "cached_tokens": 76,
+   "prompt_ms": 12202.532,
+   "output_tokens": 36,
+   "output_ms": 5691.006,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"GEMINI_WITH_CONTEXT\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"GEMINI_WITH_CONTEXT\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"GEMINI_WITH_CONTEXT\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 30.3,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 17.9,
+     "prompt_tokens": 284,
+     "cached_tokens": 76,
+     "prompt_ms": 12202.532,
+     "output_tokens": 36,
+     "output_ms": 5691.006,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_WITH_CONTEXT\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 355,
+     "prompt_ms": 575.434,
+     "output_tokens": 36,
+     "output_ms": 5585.715,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_WITH_CONTEXT\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 355,
+     "prompt_ms": 569.364,
+     "output_tokens": 36,
+     "output_ms": 5624.253,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_WITH_CONTEXT\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_context_mix",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:56",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "7cebb3cdd9f5",
+   "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 289,
+   "cached_tokens": 76,
+   "prompt_ms": 12317.595,
+   "output_tokens": 39,
+   "output_ms": 6276.864,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"GEMINI_WITH_CONTEXT\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"GEMINI_WITH_CONTEXT\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"GEMINI_WITH_CONTEXT\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 32.0,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 18.6,
+     "prompt_tokens": 289,
+     "cached_tokens": 76,
+     "prompt_ms": 12317.595,
+     "output_tokens": 39,
+     "output_ms": 6276.864,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_WITH_CONTEXT\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 360,
+     "prompt_ms": 572.233,
+     "output_tokens": 39,
+     "output_ms": 6142.261,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_WITH_CONTEXT\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 360,
+     "prompt_ms": 577.629,
+     "output_tokens": 39,
+     "output_ms": 6085.8,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_WITH_CONTEXT\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_general_science",
+   "skill": "query-routing",
+   "date": "2026-12-23 21:57",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "4acb9264c308",
+   "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 286,
+   "cached_tokens": 76,
+   "prompt_ms": 12132.06,
+   "output_tokens": 33,
+   "output_ms": 5125.519,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label = \"GEMINI_GENERAL\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label = \"GEMINI_GENERAL\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label = \"GEMINI_GENERAL\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 28.5,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 17.3,
+     "prompt_tokens": 286,
+     "cached_tokens": 76,
+     "prompt_ms": 12132.06,
+     "output_tokens": 33,
+     "output_ms": 5125.519,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_GENERAL\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 357,
+     "prompt_ms": 568.615,
+     "output_tokens": 33,
+     "output_ms": 5021.095,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_GENERAL\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 357,
+     "prompt_ms": 571.405,
+     "output_tokens": 33,
+     "output_ms": 5043.68,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label = \"GEMINI_GENERAL\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_merges_and_contradictions",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-23 22:06",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "d44b20a288c0",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kasia mieszka w Poznaniu\",\n      \"about\": \"Kasia\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta regularnie biega we wtorki i czwartki rano przed pracą\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeniosła się do Poznania w marcu.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 535,
+   "cached_tokens": 149,
+   "prompt_ms": 22816.611,
+   "output_tokens": 296,
+   "output_ms": 49973.28,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['Pozna']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['bieg']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges contains ['Katarzyna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges contains ['Kasia']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates does not contain \"re:\\b402\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['Pozna']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['bieg']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges contains ['Katarzyna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges contains ['Kasia']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates does not contain \"re:\\b402\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['Pozna']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['bieg']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges contains ['Katarzyna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges contains ['Kasia']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates does not contain \"re:\\b402\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 172.1,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kasia mieszka w Poznaniu\",\n      \"about\": \"Kasia\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta regularnie biega we wtorki i czwartki rano przed pracą\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeniosła się do Poznania w marcu.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 72.9,
+     "prompt_tokens": 535,
+     "cached_tokens": 149,
+     "prompt_ms": 22816.611,
+     "output_tokens": 296,
+     "output_ms": 49973.28,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Pozna']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['bieg']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Katarzyna Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Kasia']",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b402\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kasia mieszka w Poznaniu\",\n      \"about\": \"Kasia\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta regularnie biega we wtorki i czwartki rano przed pracą\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeniosła się do Poznania w marcu.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 49.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 679,
+     "prompt_ms": 652.193,
+     "output_tokens": 295,
+     "output_ms": 48975.604,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Pozna']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['bieg']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Katarzyna Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Kasia']",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b402\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kasia mieszka w Poznaniu\",\n      \"about\": \"Kasia\",\n      \"category\": \"preferences\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeniosła się do Poznania w marcu.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Kasia\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 49.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 679,
+     "prompt_ms": 657.74,
+     "output_tokens": 293,
+     "output_ms": 48855.726,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Pozna']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['bieg']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Katarzyna Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Kasia']",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b402\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_health_and_privacy",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-23 22:09",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "759ca50c2805",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje niespodziankę na rocznicę ślubu — weekend w Zakopanem\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Rozmowa z 2027-02-12 wskazuje na uczulenie na orzechy ziemne.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma syna\",\n      \"object\": \"Romek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma żonę\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"jest matką\",\n      \"object\": \"Romek\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 485,
+   "cached_tokens": 148,
+   "prompt_ms": 20513.614,
+   "output_tokens": 360,
+   "output_ms": 59246.827,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['orzech']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['orzech']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['orzech']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 191.0,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje niespodziankę na rocznicę ślubu — weekend w Zakopanem\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Rozmowa z 2027-02-12 wskazuje na uczulenie na orzechy ziemne.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma syna\",\n      \"object\": \"Romek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma żonę\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"jest matką\",\n      \"object\": \"Romek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 80.0,
+     "prompt_tokens": 485,
+     "cached_tokens": 148,
+     "prompt_ms": 20513.614,
+     "output_tokens": 360,
+     "output_ms": 59246.827,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['orzech']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Zakopan']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"orzech\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje niespodziankę na rocznicę ślubu — weekend w Zakopanem\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Rozmowa z 2027-02-12 wskazuje na uczulenie Romka na orzechy ziemne.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje wyjazd do\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 55.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 628,
+     "prompt_ms": 715.303,
+     "output_tokens": 332,
+     "output_ms": 54919.862,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['orzech']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Zakopan']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"orzech\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Rozmowa z 2027-02-12 wskazuje na uczulenie Romka na orzechy ziemne.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje weekend w\",\n      \"object\": \"Zakopane\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma związek małżeński z\",\n      \"object\": \"Marta\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 55.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 628,
+     "prompt_ms": 633.305,
+     "output_tokens": 327,
+     "output_ms": 54656.077,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['orzech']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Zakopan']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"orzech\" has category containing ['health']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_duplicates",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-23 22:12",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "b2baf053f435",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 601 (ten sam termin i przedmiot).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 424,
+   "cached_tokens": 147,
+   "prompt_ms": 18001.656,
+   "output_tokens": 124,
+   "output_ms": 19897.242,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"60\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"60\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"60\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 79.4,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 601 (ten sam termin i przedmiot).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 38.1,
+     "prompt_tokens": 424,
+     "cached_tokens": 147,
+     "prompt_ms": 18001.656,
+     "output_tokens": 124,
+     "output_ms": 19897.242,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"60\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt 602 jest duplikatem faktu 601.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 20.7,
+     "prompt_tokens": 5,
+     "cached_tokens": 566,
+     "prompt_ms": 616.805,
+     "output_tokens": 125,
+     "output_ms": 20090.548,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"60\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 601 (ten sam termin i przedmiot).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 20.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 566,
+     "prompt_ms": 606.888,
+     "output_tokens": 124,
+     "output_ms": 19965.032,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"60\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_clean_quiet",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-23 22:13",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "f8a24418d8f8",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 431,
+   "cached_tokens": 146,
+   "prompt_ms": 18314.126,
+   "output_tokens": 38,
+   "output_ms": 6070.516,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 37.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 24.5,
+     "prompt_tokens": 431,
+     "cached_tokens": 146,
+     "prompt_ms": 18314.126,
+     "output_tokens": 38,
+     "output_ms": 6070.516,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "updates = []",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 572,
+     "prompt_ms": 610.561,
+     "output_tokens": 38,
+     "output_ms": 5962.996,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "updates = []",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.6,
+     "prompt_tokens": 5,
+     "cached_tokens": 572,
+     "prompt_ms": 610.774,
+     "output_tokens": 38,
+     "output_ms": 5993.063,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "updates = []",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges = []",
        "ok": true
       },
       {

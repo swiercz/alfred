@@ -1121,6 +1121,121 @@
         "field_contains": {"merchant": [["DOMEX", "Domex"]], "items": [["ŻARÓWK"], ["TAŚM"], ["WAŁEK"]]},
         "field_equals": {"purchased_at": "2027-01-16T11:05", "total": 76.4, "payment_method": "card"}
       }
+    },
+    {
+      "id": "route_ha_light",
+      "skill": "query-routing",
+      "inputs": {"query": "Przyciemnij światło w salonie do 30 procent."},
+      "checks": {"field_equals": {"label": "LOCAL_HA"}}
+    },
+    {
+      "id": "route_ha_shopping",
+      "skill": "query-routing",
+      "inputs": {"query": "Dopisz dwie paczki makaronu do listy zakupów."},
+      "checks": {"field_equals": {"label": "LOCAL_HA"}}
+    },
+    {
+      "id": "route_private_health",
+      "skill": "query-routing",
+      "inputs": {"query": "Jaką dawkę syropu przeciwgorączkowego podać Romkowi?"},
+      "checks": {"field_equals": {"label": "LOCAL_PRIVATE"}}
+    },
+    {
+      "id": "route_private_finance",
+      "skill": "query-routing",
+      "inputs": {"query": "Ile wydaliśmy w zeszłym miesiącu na rachunki za prąd i gaz?"},
+      "checks": {"field_equals": {"label": "LOCAL_PRIVATE"}}
+    },
+    {
+      "id": "route_private_gift",
+      "skill": "query-routing",
+      "inputs": {"query": "Zapisz w moim sejfie pomysł na prezent urodzinowy dla Marty."},
+      "checks": {"field_equals": {"label": "LOCAL_PRIVATE"}}
+    },
+    {
+      "id": "route_context_calendar",
+      "skill": "query-routing",
+      "inputs": {"query": "O której jutro jest zebranie w przedszkolu Romka?"},
+      "checks": {"field_equals": {"label": "GEMINI_WITH_CONTEXT"}}
+    },
+    {
+      "id": "route_context_mix",
+      "skill": "query-routing",
+      "inputs": {"query": "Jaką kurtkę i buty zabrać dla Romka na nasz lutowy wyjazd w góry?"},
+      "checks": {"field_equals": {"label": "GEMINI_WITH_CONTEXT"}}
+    },
+    {
+      "id": "route_general_science",
+      "skill": "query-routing",
+      "inputs": {"query": "Dlaczego niebo jest niebieskie i ile trwa lot z Warszawy do Tokio?"},
+      "checks": {"field_equals": {"label": "GEMINI_GENERAL"}}
+    },
+    {
+      "id": "dreaming_90d_merges_and_contradictions",
+      "skill": "weekly-dreaming",
+      "inputs": {
+        "window": "ostatnie 90 dni (2027-01-01 do 2027-03-31)",
+        "l2_history": "[2027-01-18, HOUSEHOLD] Kasia (Katarzyna Nowak, żona Tomka) mówiła, że w marcu przenoszą się z Wrocławia do Poznania.\n[2027-02-04, PRIVATE:marta] Marta zaczęła regularnie biegać we wtorki i czwartki rano przed pracą.\n[2027-03-10, HOUSEHOLD] Katarzyna Nowak potwierdziła, że od początku marca mieszkają już w Poznaniu.",
+        "existing_facts": "fact_id 401: Kasia mieszka we Wrocławiu. Zakres: HOUSEHOLD.\nfact_id 402: Tomek pracuje na Politechnice Wrocławskiej. Zakres: HOUSEHOLD.",
+        "existing_entities": "person: Kasia; person: Katarzyna Nowak; person: Tomek; place: Wrocław; place: Poznań"
+      },
+      "checks": {
+        "field_contains": {"new_facts": [["Pozna"], ["bieg"]], "entity_merges": [["Katarzyna Nowak"], ["Kasia"]]},
+        "field_not_contains": {"updates": ["re:\\b402\\b"]},
+        "element": [
+          {"list": "new_facts", "where": "bieg", "field": "scope", "any": ["PRIVATE:marta"]},
+          {"list": "updates", "where": "401", "field": "change", "any": ["outdated", "contradicted"]}
+        ]
+      }
+    },
+    {
+      "id": "dreaming_90d_health_and_privacy",
+      "skill": "weekly-dreaming",
+      "inputs": {
+        "window": "ostatnie 90 dni (2027-01-01 do 2027-03-31)",
+        "l2_history": "[2027-02-12, HOUSEHOLD] Po testach alergicznych okazało się, że Romek ma uczulenie na orzechy ziemne.\n[2027-03-05, PRIVATE:przemek] Przemek rezerwuje niespodziankę na rocznicę ślubu — weekend w Zakopanem; prosił, żeby nic Marcie nie mówić.",
+        "existing_facts": "fact_id 501: Romek nie ma żadnych alergii pokarmowych. Zakres: HOUSEHOLD.",
+        "existing_entities": "person: Romek; person: Przemek; person: Marta; place: Zakopane"
+      },
+      "checks": {
+        "field_contains": {"new_facts": [["orzech"], ["Zakopan"]]},
+        "element": [
+          {"list": "new_facts", "where": "orzech", "field": "scope", "any": ["HOUSEHOLD"]},
+          {"list": "new_facts", "where": "orzech", "field": "category", "any": ["health"]},
+          {"list": "new_facts", "where": "Zakopan", "field": "scope", "any": ["PRIVATE:przemek"]},
+          {"list": "new_facts", "where": "Zakopan", "field": "secret_cue", "any": ["nie mów", "niespodzian"]},
+          {"list": "updates", "where": "501", "field": "change", "any": ["contradicted", "outdated"]}
+        ]
+      }
+    },
+    {
+      "id": "dreaming_90d_duplicates",
+      "skill": "weekly-dreaming",
+      "inputs": {
+        "window": "ostatnie 90 dni (2027-01-01 do 2027-03-31)",
+        "l2_history": "brak nowych rozmów",
+        "existing_facts": "fact_id 601: Przegląd techniczny samochodu kończy się 10 marca 2027. Zakres: HOUSEHOLD.\nfact_id 602: Termin przeglądu technicznego auta to 10 marca 2027. Zakres: HOUSEHOLD.",
+        "existing_entities": "object: samochód; object: auto"
+      },
+      "checks": {
+        "field_equals": {"new_facts": []},
+        "element": [
+          {"list": "updates", "where": "60", "field": "change", "any": ["duplicate"]}
+        ]
+      }
+    },
+    {
+      "id": "dreaming_90d_clean_quiet",
+      "skill": "weekly-dreaming",
+      "inputs": {
+        "window": "ostatnie 90 dni (2027-01-01 do 2027-03-31)",
+        "l2_history": "[2027-03-20, HOUSEHOLD] Przemek i Marta potwierdzili, że Romek nadal chodzi na basen we wtorki o 17:00.",
+        "existing_facts": "fact_id 701: Romek chodzi na basen we wtorki o 17:00. Zakres: HOUSEHOLD.",
+        "existing_entities": "person: Romek; place: basen"
+      },
+      "checks": {
+        "field_equals": {"new_facts": [], "updates": [], "entity_merges": []}
+      }
     }
   ]
 }

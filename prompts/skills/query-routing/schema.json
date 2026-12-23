@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "properties": {
+    "label": {
+      "type": "string",
+      "enum": ["LOCAL_HA", "LOCAL_PRIVATE", "GEMINI_WITH_CONTEXT", "GEMINI_GENERAL"]
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "required": ["label", "reason"],
+  "additionalProperties": false
+}
