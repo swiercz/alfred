@@ -19,7 +19,7 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | sprawdzona w teście |
 | [l2-topic-change](skills/l2-topic-change/SKILL.md) — czy rozmowa zmieniła temat | ciągły | JSON | sprawdzona w teście |
 | [l3-facts](skills/l3-facts/SKILL.md) — kandydaci faktów do L3 po rozmowie | ciągły | JSON | sprawdzona w teście (sejf faktu z tajemnicą ustala kod) |
-| [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | ciągły | JSON | projekt (test 23.12: 17 z 18 przebiegów; raz dopisał zamknięty drobiazg z szumu) |
+| [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | ciągły | JSON | sprawdzona w teście |
 | [needs-action-today](skills/needs-action-today/SKILL.md) — czy trzeba zareagować dziś | ciągły | TAK / NIE | sprawdzona w teście (także wstrzyknięte polecenie) |
 | [voice-note](skills/voice-note/SKILL.md) — notatka głosowa: zakupy i zadania | ciągły | JSON | sprawdzona w teście |
 | [relative-date](skills/relative-date/SKILL.md) — data i godzina z wypowiedzi | ciągły | JSON | sprawdzona w teście |

@@ -9,8 +9,8 @@ metadata:
   inputs: [today, audience, source, messages]
   max_tokens: 400
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 6 przypadków × 3 przebiegi: 17 z 18 bez błędów (185/186 kontroli); w nowym przypadku z szumem na czacie raz dopisał w punkcie znalezioną rękawiczkę
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 6 przypadków × 3 przebiegi bez błędów (186/186 kontroli, 18/18 przebiegów): przedszkole, przerwa w wodzie, wstrzyknięty przelew, czysta informacja bez działania, faktura bez numeru konta oraz czat z szumem i zamkniętą zgubą
   design: DESIGN.md pkt 3.3.B (archiwum wiadomości), 4.2 (message_digests), U20
 ---
 
@@ -30,7 +30,7 @@ Po nowych wiadomościach w czacie (WhatsApp, Messenger, Signal) albo po e-mailu,
 ## Prompt
 
 ```text
-Dziś jest {{today}}. Streść wiadomości dla {{audience}}: tylko to, co wymaga działania albo zapamiętania, z datami i kwotami. Pomiń powitania, podziękowania, reakcje i sprawy bez znaczenia dla domowników. Numerów kont i danych do przelewów nie przepisuj.
+Dziś jest {{today}}. Streść wiadomości dla {{audience}}: tylko to, co wymaga działania albo zapamiętania, z datami i kwotami. Pomiń powitania, podziękowania, reakcje, cudze zguby i sprawy już zakończone. Numerów kont i danych do przelewów nie przepisuj.
 
 <data source="{{source}}">
 {{messages}}
