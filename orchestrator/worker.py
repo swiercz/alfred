@@ -1,0 +1,103 @@
+"""Orchestrator CLI & Redis Streams L1->L2->L3 background worker.
+
+Usage:
+  python3 -m orchestrator.worker --chat          interactive test turn loop (Bocian/Gemma/Gemini + Postgres)
+  python3 -m orchestrator.worker --l1-worker     consume Redis Stream `stream:l1_transcripts` -> Postgres + Gemma L2/L3
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+
+from .apartment import build_default_safety_policy
+from .egress import EgressGuard
+from .llm_client import LocalLLMClient
+from .memory_pipeline import MemoryPipeline
+from .privacy import PresentPerson, resolve_privacy_state
+from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream
+from .streaming import GeminiClient
+from .turn_handler import TurnHandler
+
+
+def run_l1_worker() -> int:
+    pg = PostgresStore()
+    cache = RedisL1Buffer()
+    stream = RedisL1Stream()
+    pipe = MemoryPipeline(llm=LocalLLMClient(), pg=pg, l1_cache=cache)
+    default_privacy = resolve_privacy_state([PresentPerson("przemek", "owner"), PresentPerson("marta", "owner")])
+    print("Alfred L1->L2->L3 worker listening on Redis Stream `stream:l1_transcripts`...", flush=True)
+    while True:
+        batch = stream.read_batch(count=10, block_ms=2000)
+        if not batch:
+            continue
+        by_zone: dict[str, list[dict[str, str]]] = {}
+        entry_ids: list[str] = []
+        for eid, fields in batch:
+            entry_ids.append(eid)
+            by_zone.setdefault(fields["zone"], []).append(
+                {"speaker": fields["speaker"], "text": fields["text"]}
+            )
+        for zone, utterances in by_zone.items():
+            res = pipe.process_chunk(zone=zone, utterances=utterances, privacy=default_privacy)
+            print(
+                f"[{time.strftime('%H:%M:%S')}] zone={zone} topic_changed={res['topic_changed']} "
+                f"l3_candidates={len(res['l3_candidates'])}",
+                flush=True,
+            )
+        stream.ack(*entry_ids)
+
+
+def run_interactive_chat(speaker: str = "przemek") -> int:
+    pg = PostgresStore()
+    llm = LocalLLMClient()
+    egress = EgressGuard(log_sink=pg.log_egress)
+    gemini = GeminiClient(egress=egress)
+    handler = TurnHandler(
+        local_llm=llm,
+        safety=build_default_safety_policy(),
+        gemini=gemini,
+        pg=pg,
+    )
+    privacy = resolve_privacy_state([PresentPerson(speaker, "owner")])
+    print(f"Alfred interactive test ({speaker}, mode={privacy.mode.value}). Ctrl+C / empty line to exit.")
+    while True:
+        try:
+            q = input("\nTy> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 0
+        if not q:
+            return 0
+        facts = pg.search_memory_l3(q, limit=5, include_unconfirmed=True)
+        print("Alfred> ", end="", flush=True)
+        res = handler.handle_turn(
+            question=q,
+            requester_id=speaker,
+            speaker_name=speaker.capitalize(),
+            zone="salon",
+            channel="public",
+            privacy=privacy,
+            l3_candidates=facts,
+            on_sentence=lambda s: print(s, end=" ", flush=True),
+        )
+        print(f"\n   [route={res.route.value} backend={res.backend} facts={len(facts)}]")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Alfred orchestrator worker and interactive test CLI.")
+    ap.add_argument("--l1-worker", action="store_true", help="run Redis Streams L1->L2->L3 consumer loop")
+    ap.add_argument("--chat", action="store_true", help="run interactive TurnHandler chat loop")
+    ap.add_argument("--speaker", default="przemek", help="speaker_id for --chat (default: przemek)")
+    args = ap.parse_args()
+    if args.l1_worker:
+        return run_l1_worker()
+    if args.chat:
+        return run_interactive_chat(speaker=args.speaker)
+    ap.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

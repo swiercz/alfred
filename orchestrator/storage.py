@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 from .egress import EgressRecord
 from .persons import PersonProfile, PersonRegistry
+from .privacy import L3Fact
 
 
 def default_pg_dsn() -> str:
@@ -177,6 +178,56 @@ class PostgresStore:
             )
             return int(cur.fetchone()[0])
 
+    def search_memory_l3(self, query: str, *, limit: int = 8, include_unconfirmed: bool = False) -> list[L3Fact]:
+        """Full-text search over memory_l3 (GIN search_tsv + fallback token ILIKE)."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                FROM memory_l3
+                WHERE search_tsv @@ plainto_tsquery('simple', %s)
+                  {conf_clause}
+                ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
+                LIMIT %s
+                """,
+                (q, q, int(limit)),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                # Fallback substring match on longest query word (>= 4 chars) for Polish inflections
+                words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
+                if words:
+                    stem = words[0][: max(4, len(words[0]) - 2)]
+                    cur.execute(
+                        f"""
+                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                        FROM memory_l3
+                        WHERE content ILIKE %s
+                          {conf_clause}
+                        ORDER BY created_at DESC
+                        LIMIT %s
+                        """,
+                        (f"%{stem}%", int(limit)),
+                    )
+                    rows = cur.fetchall()
+        return [
+            L3Fact(
+                fact_id=int(r[0]),
+                scope=r[1],
+                content=r[2],
+                owner_id=r[3],
+                category=r[4],
+                flags=frozenset(r[5] or ()),
+                known_to=frozenset(r[6] or ()),
+                hidden_from=frozenset(r[7] or ()),
+            )
+            for r in rows
+        ]
+
     def delete_l1_recent(self, zone: str, *, seconds: int = 60) -> int:
         """Delete recent L1 utterances in a zone (F16 'zapomnij' / REMOTE_AUDIENCE ~60s scrub)."""
         with self._connect() as conn, conn.cursor() as cur:
@@ -290,6 +341,56 @@ class PostgresStore:
                 ),
             )
             return int(cur.fetchone()[0])
+
+    def search_memory_l3(self, query: str, *, limit: int = 8, include_unconfirmed: bool = False) -> list[L3Fact]:
+        """Full-text search over memory_l3 (GIN search_tsv + fallback token ILIKE)."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                FROM memory_l3
+                WHERE search_tsv @@ plainto_tsquery('simple', %s)
+                  {conf_clause}
+                ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
+                LIMIT %s
+                """,
+                (q, q, int(limit)),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                # Fallback substring match on longest query word (>= 4 chars) for Polish inflections
+                words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
+                if words:
+                    stem = words[0][: max(4, len(words[0]) - 2)]
+                    cur.execute(
+                        f"""
+                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                        FROM memory_l3
+                        WHERE content ILIKE %s
+                          {conf_clause}
+                        ORDER BY created_at DESC
+                        LIMIT %s
+                        """,
+                        (f"%{stem}%", int(limit)),
+                    )
+                    rows = cur.fetchall()
+        return [
+            L3Fact(
+                fact_id=int(r[0]),
+                scope=r[1],
+                content=r[2],
+                owner_id=r[3],
+                category=r[4],
+                flags=frozenset(r[5] or ()),
+                known_to=frozenset(r[6] or ()),
+                hidden_from=frozenset(r[7] or ()),
+            )
+            for r in rows
+        ]
 
 
 class RedisL1Stream:
