@@ -9,8 +9,8 @@ metadata:
   inputs: [l2_summary, audience, candidate]
   max_tokens: 120
   temperature: 0.3
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 5 przypadków × 3 przebiegi: 11 z 15 bez błędów (110/114 kontroli); usunięto formę „Państwo” (objazd tramwaju 3/3), raz 28 słów w zakupach, ale przy tej samej osobie w innym temacie (buty dla Romka vs bal za 3 tygodnie) model 3/3 naciągał związek — bramką pozostaje kod i próg podobieństwa
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 6 przypadków × 3 przebiegi bez błędów (144/144 kontroli, 18/18 przebiegów; skrócony prompt, bez „Państwo”, odrzuca tę samą osobę w innym temacie i wyłapuje kolizję tego samego dnia)
   design: DESIGN.md pkt 1.1 (Tactful By-the-Way, U7), sekcja 3 krok 5 pkt 8
 ---
 
@@ -35,13 +35,13 @@ Zdanie powstaje w tle, zanim ktoś wywoła Alfreda, więc nie wydłuża odpowied
 ## Prompt
 
 ```text
-Trwa rozmowa w domu. Streszczenie: {{l2_summary}}
+Rozmowa: {{l2_summary}}
 Obecni: {{audience}}.
-Kandydat na dygresję, którą Alfred może dopowiedzieć po odpowiedzi na najbliższe pytanie:
+Kandydat na dygresję po najbliższej odpowiedzi:
 {{candidate}}
 
-Oceń, czy kandydat bezpośrednio łączy się z bieżącym tematem rozmowy i przyda się obecnym właśnie teraz. Sama zbieżność osoby (np. ta sama osoba w innym, odległym temacie) nie wystarcza — nie naciągaj związku; jeśli brak bezpośredniego powiązania, add to false.
-Jeśli tak, napisz jedno krótkie zdanie (najwyżej 20 słów), które zaczyna się od „A tak przy okazji”: nawiąż do tematu rozmowy i podaj sprawę z kandydata, z imionami, datą i godziną z kandydata. Mówisz do obecnych bezpośrednio na „wy” (bez formy „Państwo”). Bez rad, ocen i niczego spoza kandydata.
+Czy kandydat dotyczy tego samego planu albo czynności z rozmowy lub koliduje z nim tego samego dnia (nie tylko tej samej osoby ani odległego wydarzenia)? Jeśli nie, add to false.
+Jeśli tak, napisz jedno krótkie zdanie (najwyżej 20 słów) zaczynające się od „A tak przy okazji”: podaj fakt z kandydata (z imionami, datą i godziną). Mów na „wy” (bez „Państwo”), bez rad i ocen.
 Zwróć wyłącznie JSON: {"add": true albo false, "text": zdanie albo null, "reason": powód w najwyżej 10 słowach}.
 ```
 

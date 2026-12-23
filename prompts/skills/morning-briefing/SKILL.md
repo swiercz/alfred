@@ -8,8 +8,8 @@ metadata:
   inputs: [recipient_genitive, today, briefing_data]
   max_tokens: 300
   temperature: 0.2
-  status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 3 przypadki × 3 przebiegi (temp. 0,2): 8 z 9 bez błędów (125/126 kontroli); bez błędnego wołacza i komentarzy o danych (Marta 3/3, Przemek 3/3), w spokojnym dniu raz „W powietrzu jest słonecznie” i niezręczne „W pogodę jest słonecznie”
+  status: tested
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 4 przypadki × 3 przebiegi bez błędów (153/153 kontroli, 12/12 przebiegów; skrócony prompt, temp. 0,2, bez błędnego wołacza, rad i komentarzy o danych)
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
@@ -28,8 +28,8 @@ Rano, według harmonogramu albo na prośbę („Alfred, co dziś?”). Dane zbie
 ## Prompt
 
 ```text
-Przygotuj poranny briefing dla {{recipient_genitive}} na {{today}}. Będzie czytany na głos odbiorcy, więc mówisz do niego na „ty”. Zacznij od razu od spraw na dziś, bez powitania po imieniu. Najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania; gdy pozycji jest mało, mów krótko.
-Powiedz o każdej pozycji z danych (niczego nie pomijaj): co, o której, ile, do kiedy — terminy i kwoty przepisuj z danych. Nie wspominaj o sprawach, których w danych nie ma, i nie dodawaj rad, komentarzy o danych ani zdań podsumowujących typu „to wszystko” czy „nie ma innych zadań”.
+Poranny briefing na głos dla {{recipient_genitive}} na {{today}}. Mówisz naturalną polszczyzną na „ty”, od razu od spraw na dziś (bez powitania po imieniu). Najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania.
+Ujmij każdą pozycję z danych z jej godziną, terminem i kwotą. Nie dodawaj rad, komentarzy o danych ani zdań podsumowujących.
 
 <data source="dane na dziś">
 {{briefing_data}}

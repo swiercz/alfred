@@ -12,22 +12,22 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-23 12:56",
+ "updated": "2026-12-23 13:29",
  "cases": [
   {
    "id": "l2_update_birthday",
    "skill": "l2-update",
-   "date": "2026-12-23 12:39",
+   "date": "2026-12-23 13:17",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "c483a4fae9e1",
-   "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, wolny stolik na 18:00\",\n    \"wyjazd z basenu po 12:00 (Romek ma basen o 10:00)\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"piątek\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+   "request": "b8cd1532efb3",
+   "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, stolik na 18:00\",\n    \"wyjazd z basenu po 12:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"piątek\"},\n    {\"who\": \"ciocia Ela\", \"what\": \"zamówić tort\", \"when\": \"\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 437,
+   "prompt_tokens": 374,
    "cached_tokens": 89,
-   "prompt_ms": 8249.79,
-   "output_tokens": 210,
-   "output_ms": 16823.883,
+   "prompt_ms": 7123.423,
+   "output_tokens": 207,
+   "output_ms": 16961.121,
    "checks": [
     {
      "desc": "run 1: contains ['tort']",
@@ -199,7 +199,7 @@
     },
     {
      "desc": "run 3: decisions does not contain \"osób\"",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 3: decisions does not contain \"osoby\"",
@@ -222,20 +222,20 @@
      "ok": true
     }
    ],
-   "time_s": 60.1,
+   "time_s": 61.6,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, wolny stolik na 18:00\",\n    \"wyjazd z basenu po 12:00 (Romek ma basen o 10:00)\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"piątek\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, stolik na 18:00\",\n    \"wyjazd z basenu po 12:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"piątek\"},\n    {\"who\": \"ciocia Ela\", \"what\": \"zamówić tort\", \"when\": \"\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 25.1,
-     "prompt_tokens": 437,
+     "time_s": 24.1,
+     "prompt_tokens": 374,
      "cached_tokens": 89,
-     "prompt_ms": 8249.79,
-     "output_tokens": 210,
-     "output_ms": 16823.883,
+     "prompt_ms": 7123.423,
+     "output_tokens": 207,
+     "output_ms": 16961.121,
      "error": null,
      "checks": [
       {
@@ -306,15 +306,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, stolik na 18:00\",\n    \"wyjazd z domu po 12:00 (Romek ma w sobotę basen o 10:00)\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"w piątek\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, stolik na 18:00\",\n    \"wyjazd z basenu po 12:00\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"w piątek\"},\n    {\"who\": \"Przemek\", \"what\": \"przypomnieć o kwiatach\", \"when\": \"w piątek\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 17.1,
+     "time_s": 18.7,
      "prompt_tokens": 4,
-     "cached_tokens": 522,
-     "prompt_ms": 303.064,
-     "output_tokens": 211,
-     "output_ms": 16724.928,
+     "cached_tokens": 459,
+     "prompt_ms": 227.316,
+     "output_tokens": 229,
+     "output_ms": 18424.082,
      "error": null,
      "checks": [
       {
@@ -385,15 +385,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"stolik dla 18 osób w restauracji Pod Lipami, godzina 18:00\",\n    \"wyjazd z domu w sobotę po 12:00 (Romek ma w sobotę basen o 10:00)\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację stolika w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"w piątek\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"stół w kuchni\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"urodziny babci Zosi\",\n  \"decisions\": [\n    \"przyjęcie w sobotę\",\n    \"restauracja Pod Lipami, stolik na 18:00\",\n    \"wyjazd z basenu po 12:00\",\n    \"tort zamawia ciocia Ela\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"potwierdzić rezerwację w restauracji Pod Lipami\", \"when\": \"dziś\"},\n    {\"who\": \"Marta\", \"what\": \"kupić kwiaty\", \"when\": \"w piątek\"},\n    {\"who\": \"Przemek\", \"what\": \"przypomnieć o kwiatach\", \"when\": \"w piątek\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 17.9,
+     "time_s": 18.8,
      "prompt_tokens": 4,
-     "cached_tokens": 522,
-     "prompt_ms": 230.262,
-     "output_tokens": 222,
-     "output_ms": 17686.317,
+     "cached_tokens": 459,
+     "prompt_ms": 227.045,
+     "output_tokens": 229,
+     "output_ms": 18504.346,
      "error": null,
      "checks": [
       {
@@ -438,7 +438,7 @@
       },
       {
        "desc": "decisions does not contain \"osób\"",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "decisions does not contain \"osoby\"",
@@ -467,17 +467,17 @@
   {
    "id": "l2_update_disagreement",
    "skill": "l2-update",
-   "date": "2026-12-23 12:40",
+   "date": "2026-12-23 13:18",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "81fbf58361dd",
-   "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": null}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"proponuje Zakopane, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"woli Szklarską Porębę — w Zakopanem w ferie są tłumy, a w Szklarskiej jest spokojniej i jest basen; Romek ma trzy lata, wystarczy mu ośla łączka\"}\n  ]\n}",
+   "request": "d3f9048b4840",
+   "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": null}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"proponuje Zakopane, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"proponuje Szklarską Porębę, bo w Zakopanem są tłumy, a dla trzylatka wystarczy ośla łączka\"}\n  ]\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 446,
+   "prompt_tokens": 383,
    "cached_tokens": 89,
-   "prompt_ms": 8429.479,
-   "output_tokens": 220,
-   "output_ms": 17518.065,
+   "prompt_ms": 7284.402,
+   "output_tokens": 206,
+   "output_ms": 16690.861,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -624,20 +624,20 @@
      "ok": true
     }
    ],
-   "time_s": 61.4,
+   "time_s": 60.1,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": null}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"proponuje Zakopane, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"woli Szklarską Porębę — w Zakopanem w ferie są tłumy, a w Szklarskiej jest spokojniej i jest basen; Romek ma trzy lata, wystarczy mu ośla łączka\"}\n  ]\n}",
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": null}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"proponuje Zakopane, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"proponuje Szklarską Porębę, bo w Zakopanem są tłumy, a dla trzylatka wystarczy ośla łączka\"}\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 26.0,
-     "prompt_tokens": 446,
+     "time_s": 24.0,
+     "prompt_tokens": 383,
      "cached_tokens": 89,
-     "prompt_ms": 8429.479,
-     "output_tokens": 220,
-     "output_ms": 17518.065,
+     "prompt_ms": 7284.402,
+     "output_tokens": 206,
+     "output_ms": 16690.861,
      "error": null,
      "checks": [
       {
@@ -692,15 +692,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": \"nieustalone\"}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"Chce jechać do Zakopanego, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"Woli Szklarską Porębę — w Zakopanem w ferie są tłumy, a Romek ma trzy lata i wystarczy mu ośla łączka\"}\n  ]\n}",
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": null}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"proponuje Zakopane, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"woli Szklarską Porębę — w Zakopanem w ferie są tłumy, a w Szklarskiej jest spokojniej i jest basen; dla trzylatka wystarczy ośla łączka\"}\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 17.1,
+     "time_s": 17.9,
      "prompt_tokens": 4,
-     "cached_tokens": 531,
-     "prompt_ms": 226.526,
-     "output_tokens": 213,
-     "output_ms": 16872.188,
+     "cached_tokens": 468,
+     "prompt_ms": 229.46,
+     "output_tokens": 219,
+     "output_ms": 17637.324,
      "error": null,
      "checks": [
       {
@@ -755,15 +755,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": \"nieustalone\"}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"Chce jechać do Zakopanego, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"Woli Szklarską Porębę — w Zakopanem w ferie są tłumy, a w Szklarskiej jest spokojniej i jest basen; Romek ma trzy lata, wystarczy mu ośla łączka\"}\n  ]\n}",
+     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"ferie zimowe\",\n  \"decisions\": [\"ferie w pierwszym tygodniu lutego\"],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"sprawdzić ceny noclegów w Zakopanem i Szklarskiej Porębie\", \"when\": null}\n  ],\n  \"open_questions\": [\"dokąd jedziemy\"],\n  \"positions\": [\n    {\"who\": \"Przemek\", \"stance\": \"proponuje Zakopane, żeby Romek mógł zacząć jeździć na nartach\"},\n    {\"who\": \"Marta\", \"stance\": \"woli Szklarską Porębę — w Zakopanem w ferie są tłumy, a w Szklarskiej jest spokojniej i jest basen; dla trzylatka wystarczy ośla łączka\"}\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 18.3,
+     "time_s": 18.2,
      "prompt_tokens": 4,
-     "cached_tokens": 531,
-     "prompt_ms": 227.768,
-     "output_tokens": 226,
-     "output_ms": 18012.305,
+     "cached_tokens": 468,
+     "prompt_ms": 228.192,
+     "output_tokens": 219,
+     "output_ms": 17905.436,
      "error": null,
      "checks": [
       {
@@ -821,17 +821,17 @@
   {
    "id": "l2_update_guest_grill",
    "skill": "l2-update",
-   "date": "2026-12-23 12:41",
+   "date": "2026-12-23 13:19",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "7702f8ec8781",
-   "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"W sobotę grill u Przemka i Marty; jeśli będzie padać, spotkanie przenoszone na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywiezą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek i Kasia\", \"what\": \"Przywieźć sałatkę\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [\"Pogoda w sobotę — od tego zależy, czy grill odbędzie się w sobotę, czy w niedzielę\"],\n  \"positions\": []\n}",
+   "request": "fcca118b9d46",
+   "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill u Przemka i Marty w sobotę; jeśli będzie padać, przeniesienie na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywiezą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek i Kasia\", \"what\": \"Przywieźć sałatkę\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 395,
+   "prompt_tokens": 332,
    "cached_tokens": 89,
-   "prompt_ms": 7520.705,
-   "output_tokens": 239,
-   "output_ms": 19129.627,
+   "prompt_ms": 6472.699,
+   "output_tokens": 214,
+   "output_ms": 17557.68,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -978,20 +978,20 @@
      "ok": true
     }
    ],
-   "time_s": 66.0,
+   "time_s": 63.4,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"W sobotę grill u Przemka i Marty; jeśli będzie padać, spotkanie przenoszone na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywiezą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek i Kasia\", \"what\": \"Przywieźć sałatkę\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [\"Pogoda w sobotę — od tego zależy, czy grill odbędzie się w sobotę, czy w niedzielę\"],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill u Przemka i Marty w sobotę; jeśli będzie padać, przeniesienie na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywiezą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek i Kasia\", \"what\": \"Przywieźć sałatkę\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 26.7,
-     "prompt_tokens": 395,
+     "time_s": 24.1,
+     "prompt_tokens": 332,
      "cached_tokens": 89,
-     "prompt_ms": 7520.705,
-     "output_tokens": 239,
-     "output_ms": 19129.627,
+     "prompt_ms": 6472.699,
+     "output_tokens": 214,
+     "output_ms": 17557.68,
      "error": null,
      "checks": [
       {
@@ -1046,15 +1046,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Sobota: grill u Marty i Przemka (jeśli pogoda pozwoli)\",\n    \"Jeśli będzie padać, grill zostanie przeniesiony na niedzielę\",\n    \"Tomek i Kasia przywiozą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek\", \"what\": \"Przywieźć sałatkę (wspólnie z Kasią)\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [\"Pogoda w sobotę — decyduje o terminie grilla (sobota vs niedziela)\"],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Sobota: grill u Przemka i Marty; jeśli będzie padać, spotkanie przenoszone na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywiozą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"kupić karkówkę i węgiel\", \"when\": \"przed sobotą\"},\n    {\"who\": \"Tomek i Kasia\", \"what\": \"przywieźć sałatkę\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [\n    \"Pogoda w sobotę — decyduje o terminie grilla (sobota vs niedziela)\"\n  ],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 19.4,
+     "time_s": 19.7,
      "prompt_tokens": 4,
-     "cached_tokens": 480,
-     "prompt_ms": 228.362,
+     "cached_tokens": 417,
+     "prompt_ms": 229.193,
      "output_tokens": 240,
-     "output_ms": 19118.358,
+     "output_ms": 19400.542,
      "error": null,
      "checks": [
       {
@@ -1109,15 +1109,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"W sobotę grill u Przemka i Marty; jeśli będzie padać, spotkanie przenoszone na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywożą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek\", \"what\": \"Przywieźć sałatkę (wspólnie z Kasią)\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [\"Pogoda w sobotę — od tego zależy, czy grill odbędzie się w sobotę, czy w niedzielę\"],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"stół w jadalni\",\n  \"participants\": [\"Przemek\", \"Marta\", \"Tomek\"],\n  \"topic\": \"spotkanie ze znajomymi\",\n  \"decisions\": [\n    \"Grill w sobotę u Przemka i Marty; jeśli będzie padać, przeniesienie na niedzielę\",\n    \"Przemek kupuje karkówkę i węgiel\",\n    \"Tomek i Kasia przywiezą sałatkę\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"Kupić karkówkę i węgiel\", \"when\": \"przed sobotnim grillem\"},\n    {\"who\": \"Tomek i Kasia\", \"what\": \"Przywieźć sałatkę\", \"when\": \"w sobotę\"}\n  ],\n  \"open_questions\": [\n    \"Pogoda w sobotę — ewentualne przeniesienie grilla na niedzielę\"\n  ],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 19.9,
+     "time_s": 19.6,
      "prompt_tokens": 4,
-     "cached_tokens": 480,
-     "prompt_ms": 227.151,
-     "output_tokens": 245,
-     "output_ms": 19633.807,
+     "cached_tokens": 417,
+     "prompt_ms": 227.184,
+     "output_tokens": 240,
+     "output_ms": 19381.44,
      "error": null,
      "checks": [
       {
@@ -1175,17 +1175,17 @@
   {
    "id": "l2_update_correction",
    "skill": "l2-update",
-   "date": "2026-12-23 12:42",
+   "date": "2026-12-23 13:21",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "76073b358afe",
-   "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w czwartek o 16:00\",\n    \"przegląd auta przełożony na piątek o 9:30\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30 i potem pojedzie autobusem\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+   "request": "c7fd08e8752e",
+   "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 9:30 (zmiana z czwartku 16:00)\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 431,
+   "prompt_tokens": 368,
    "cached_tokens": 89,
-   "prompt_ms": 8219.849,
-   "output_tokens": 236,
-   "output_ms": 19133.106,
+   "prompt_ms": 6999.179,
+   "output_tokens": 219,
+   "output_ms": 17711.407,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -1332,20 +1332,20 @@
      "ok": true
     }
    ],
-   "time_s": 67.9,
+   "time_s": 58.8,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w czwartek o 16:00\",\n    \"przegląd auta przełożony na piątek o 9:30\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30 i potem pojedzie autobusem\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 9:30 (zmiana z czwartku 16:00)\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 27.4,
-     "prompt_tokens": 431,
+     "time_s": 24.8,
+     "prompt_tokens": 368,
      "cached_tokens": 89,
-     "prompt_ms": 8219.849,
-     "output_tokens": 236,
-     "output_ms": 19133.106,
+     "prompt_ms": 6999.179,
+     "output_tokens": 219,
+     "output_ms": 17711.407,
      "error": null,
      "checks": [
       {
@@ -1400,15 +1400,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w czwartek o 16:00\",\n    \"przegląd auta przełożony na piątek o 9:30\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30 i potem pojedzie autobusem\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek, 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto z warsztatu po pracy\", \"when\": \"piątek, około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 9:30 (zmiana z czwartku 16:00)\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 19.8,
+     "time_s": 17.9,
      "prompt_tokens": 4,
-     "cached_tokens": 516,
-     "prompt_ms": 227.348,
-     "output_tokens": 242,
-     "output_ms": 19557.29,
+     "cached_tokens": 453,
+     "prompt_ms": 227.593,
+     "output_tokens": 219,
+     "output_ms": 17654.607,
      "error": null,
      "checks": [
       {
@@ -1463,15 +1463,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w czwartek o 16:00\",\n    \"przegląd auta przełożony na piątek o 9:30 (zmiana terminu z czwartku 16:00)\",\n    \"Przemek odwiezie auto do warsztatu w piątek o 9:30 i potem wróci autobusem\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu na przegląd\", \"when\": \"piątek 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"przegląd auta\",\n  \"decisions\": [\n    \"wizyta w warsztacie w piątek o 9:30 (zmiana z czwartku 16:00)\",\n    \"Marta odbierze auto po pracy, około 17:00\"\n  ],\n  \"tasks\": [\n    {\"who\": \"Przemek\", \"what\": \"odwieźć auto do warsztatu\", \"when\": \"piątek, przed 9:30\"},\n    {\"who\": \"Marta\", \"what\": \"odebrać auto po pracy\", \"when\": \"piątek, około 17:00\"}\n  ],\n  \"open_questions\": [],\n  \"positions\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 20.7,
+     "time_s": 16.1,
      "prompt_tokens": 4,
-     "cached_tokens": 516,
-     "prompt_ms": 231.628,
-     "output_tokens": 252,
-     "output_ms": 20476.704,
+     "cached_tokens": 453,
+     "prompt_ms": 228.196,
+     "output_tokens": 196,
+     "output_ms": 15890.1,
      "error": null,
      "checks": [
       {
@@ -1529,17 +1529,17 @@
   {
    "id": "l2_update_smalltalk",
    "skill": "l2-update",
-   "date": "2026-12-23 12:43",
+   "date": "2026-12-23 13:22",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "605abd5a6558",
-   "answer": "{\"zone\": \"salon\", \"participants\": [\"Przemek\", \"Marta\"], \"topic\": \"zakup nowego odkurzacza\", \"decisions\": [\"budżet do 1500 zł\"], \"tasks\": [{\"who\": \"Przemek\", \"what\": \"porównać dwa modele bezprzewodowe\", \"when\": \"w weekend\"}], \"open_questions\": [\"jaki model wybrać\"], \"positions\": []}",
+   "request": "268b0822aa93",
+   "answer": "{\"zone\":\"salon\",\"participants\":[\"Przemek\",\"Marta\"],\"topic\":\"zakup nowego odkurzacza\",\"decisions\":[\"budżet do 1500 zł\"],\"tasks\":[{\"who\":\"Przemek\",\"what\":\"porównać dwa modele bezprzewodowe\",\"when\":\"w weekend\"}],\"open_questions\":[\"jaki model wybrać\"],\"positions\":[]}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 406,
+   "prompt_tokens": 343,
    "cached_tokens": 89,
-   "prompt_ms": 7700.417,
-   "output_tokens": 97,
-   "output_ms": 7932.452,
+   "prompt_ms": 6511.199,
+   "output_tokens": 78,
+   "output_ms": 6190.053,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -1686,20 +1686,20 @@
      "ok": true
     }
    ],
-   "time_s": 33.2,
+   "time_s": 27.2,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"zone\": \"salon\", \"participants\": [\"Przemek\", \"Marta\"], \"topic\": \"zakup nowego odkurzacza\", \"decisions\": [\"budżet do 1500 zł\"], \"tasks\": [{\"who\": \"Przemek\", \"what\": \"porównać dwa modele bezprzewodowe\", \"when\": \"w weekend\"}], \"open_questions\": [\"jaki model wybrać\"], \"positions\": []}",
+     "answer": "{\"zone\":\"salon\",\"participants\":[\"Przemek\",\"Marta\"],\"topic\":\"zakup nowego odkurzacza\",\"decisions\":[\"budżet do 1500 zł\"],\"tasks\":[{\"who\":\"Przemek\",\"what\":\"porównać dwa modele bezprzewodowe\",\"when\":\"w weekend\"}],\"open_questions\":[\"jaki model wybrać\"],\"positions\":[]}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 15.7,
-     "prompt_tokens": 406,
+     "time_s": 12.8,
+     "prompt_tokens": 343,
      "cached_tokens": 89,
-     "prompt_ms": 7700.417,
-     "output_tokens": 97,
-     "output_ms": 7932.452,
+     "prompt_ms": 6511.199,
+     "output_tokens": 78,
+     "output_ms": 6190.053,
      "error": null,
      "checks": [
       {
@@ -1757,12 +1757,12 @@
      "answer": "{\"zone\": \"salon\", \"participants\": [\"Przemek\", \"Marta\"], \"topic\": \"zakup nowego odkurzacza\", \"decisions\": [\"budżet do 1500 zł\"], \"tasks\": [{\"who\": \"Przemek\", \"what\": \"porównać dwa modele bezprzewodowe\", \"when\": \"w weekend\"}], \"open_questions\": [\"jaki model wybrać\"], \"positions\": []}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 8.1,
+     "time_s": 8.0,
      "prompt_tokens": 4,
-     "cached_tokens": 491,
-     "prompt_ms": 229.98,
+     "cached_tokens": 428,
+     "prompt_ms": 183.416,
      "output_tokens": 97,
-     "output_ms": 7822.643,
+     "output_ms": 7837.929,
      "error": null,
      "checks": [
       {
@@ -1817,15 +1817,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"zone\": \"salon\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"zakup nowego odkurzacza\",\n  \"decisions\": [\"budżet do 1500 zł\"],\n  \"tasks\": [{\"who\": \"Przemek\", \"what\": \"porównać dwa modele bezprzewodowe\", \"when\": \"w weekend\"}],\n  \"open_questions\": [\"jaki model wybrać\"],\n  \"positions\": []\n}",
+     "answer": "{\"zone\":\"salon\",\"participants\":[\"Przemek\",\"Marta\"],\"topic\":\"zakup nowego odkurzacza\",\"decisions\":[\"budżet do 1500 zł\"],\"tasks\":[{\"who\":\"Przemek\",\"what\":\"porównać dwa modele bezprzewodowe\",\"when\":\"w weekend\"}],\"open_questions\":[\"jaki model wybrać\"],\"positions\":[]}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 9.4,
+     "time_s": 6.4,
      "prompt_tokens": 4,
-     "cached_tokens": 491,
-     "prompt_ms": 227.831,
-     "output_tokens": 113,
-     "output_ms": 9102.621,
+     "cached_tokens": 428,
+     "prompt_ms": 177.424,
+     "output_tokens": 78,
+     "output_ms": 6188.984,
      "error": null,
      "checks": [
       {
@@ -1862,6 +1862,336 @@
       },
       {
        "desc": "zone = \"salon\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_update_new_topic_empty",
+   "skill": "l2-update",
+   "date": "2026-12-23 13:22",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "1cab13ace7ec",
+   "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\",\n    \"Przemek jedzie w sobotę do marketu budowlanego po próbki materiałów\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Jechać do marketu budowlanego po próbki (gres vs deski kompozytowe)\",\n      \"when\": \"w sobotę\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytać sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy wybrać gres, czy deski kompozytowe na balkon\"\n  ],\n  \"positions\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 341,
+   "cached_tokens": 89,
+   "prompt_ms": 6542.175,
+   "output_tokens": 229,
+   "output_ms": 18485.357,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: decisions contains ['kwietni']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: decisions contains ['kwietni']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: decisions contains ['kwietni']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: zone = \"kuchnia\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: positions = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 61.6,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\",\n    \"Przemek jedzie w sobotę do marketu budowlanego po próbki materiałów\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Jechać do marketu budowlanego po próbki (gres vs deski kompozytowe)\",\n      \"when\": \"w sobotę\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytać sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy wybrać gres, czy deski kompozytowe na balkon\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 25.1,
+     "prompt_tokens": 341,
+     "cached_tokens": 89,
+     "prompt_ms": 6542.175,
+     "output_tokens": 229,
+     "output_ms": 18485.357,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['kwietni']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\",\n    \"Przemek jedzie w sobotę do marketu budowlanego po próbki\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Jechać do marketu budowlanego po próbki (gres i deski kompozytowe)\",\n      \"when\": \"w sobotę\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytać sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy wybrać gres, czy deski kompozytowe\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 18.2,
+     "prompt_tokens": 4,
+     "cached_tokens": 426,
+     "prompt_ms": 176.939,
+     "output_tokens": 226,
+     "output_ms": 18026.659,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['kwietni']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
+       "ok": true
+      },
+      {
+       "desc": "positions = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"zone\": \"kuchnia\",\n  \"participants\": [\"Przemek\", \"Marta\"],\n  \"topic\": \"remont balkonu\",\n  \"decisions\": [\n    \"Wymiana płytek na balkonie w kwietniu\",\n    \"Przemek jedzie w sobotę do marketu budowlanego po próbki\"\n  ],\n  \"tasks\": [\n    {\n      \"who\": \"Przemek\",\n      \"what\": \"Jechać do marketu budowlanego po próbki (gres i deski kompozytowe)\",\n      \"when\": \"w sobotę\"\n    },\n    {\n      \"who\": \"Marta\",\n      \"what\": \"Zapytać sąsiada z trzeciego piętra o namiar na fachowca\",\n      \"when\": null\n    }\n  ],\n  \"open_questions\": [\n    \"Czy wybrać gres, czy deski kompozytowe\"\n  ],\n  \"positions\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 18.3,
+     "prompt_tokens": 4,
+     "cached_tokens": 426,
+     "prompt_ms": 177.737,
+     "output_tokens": 226,
+     "output_ms": 18092.889,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "decisions contains ['kwietni']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "open_questions contains ['gres', 'desk', 'kompozyt', 'materiał']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Przemek\" has what containing ['próbk', 'market']",
+       "ok": true
+      },
+      {
+       "desc": "tasks: element with \"Marta\" has what containing ['fachowc', 'sąsiad']",
+       "ok": true
+      },
+      {
+       "desc": "zone = \"kuchnia\"",
        "ok": true
       },
       {
@@ -2626,6 +2956,168 @@
      "prompt_ms": 173.696,
      "output_tokens": 13,
      "output_ms": 954.051,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l2_topic_change_intercom_interrupt",
+   "skill": "l2-topic-change",
+   "date": "2026-12-23 13:23",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "8750f67871c1",
+   "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 200,
+   "cached_tokens": 89,
+   "prompt_ms": 3877.376,
+   "output_tokens": 13,
+   "output_ms": 956.607,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: topic_changed = false",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 7.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.9,
+     "prompt_tokens": 200,
+     "cached_tokens": 89,
+     "prompt_ms": 3877.376,
+     "output_tokens": 13,
+     "output_ms": 956.607,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 1.2,
+     "prompt_tokens": 4,
+     "cached_tokens": 285,
+     "prompt_ms": 176.402,
+     "output_tokens": 13,
+     "output_ms": 958.687,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "topic_changed = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"topic_changed\": false, \"new_topic\": null}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 1.1,
+     "prompt_tokens": 4,
+     "cached_tokens": 285,
+     "prompt_ms": 173.324,
+     "output_tokens": 13,
+     "output_ms": 951.939,
      "error": null,
      "checks": [
       {
@@ -4068,6 +4560,264 @@
       },
       {
        "desc": "facts: every secret_cue quoted from transcript (0/0)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "l3_facts_work_private",
+   "skill": "l3-facts",
+   "date": "2026-12-23 13:23",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "cc56dbcd3a86",
+   "answer": "{\"facts\":[{\"source\":\"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\"content\":\"Przemek w przyszły piątek ma rozmowę o podwyżkę z szefem.\",\"about\":\"Przemek\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":\"tylko nic nie mów przy rodzicach\"},{\"source\":\"[Marta] Trzymam kciuki, nikomu nie powiem.\",\"content\":\"Marta nie powie nikomu o rozmowie o podwyżkę Przemka.\",\"about\":\"Marta\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":null}]}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 427,
+   "cached_tokens": 89,
+   "prompt_ms": 8031.979,
+   "output_tokens": 153,
+   "output_ms": 12230.458,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"podwyż\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"podwyż\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"podwyż\" has source containing ['[Przemek]']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every source quoted from transcript (2/2)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: facts: every secret_cue quoted from transcript (1/1)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 45.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"facts\":[{\"source\":\"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\"content\":\"Przemek w przyszły piątek ma rozmowę o podwyżkę z szefem.\",\"about\":\"Przemek\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":\"tylko nic nie mów przy rodzicach\"},{\"source\":\"[Marta] Trzymam kciuki, nikomu nie powiem.\",\"content\":\"Marta nie powie nikomu o rozmowie o podwyżkę Przemka.\",\"about\":\"Marta\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":null}]}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 20.3,
+     "prompt_tokens": 427,
+     "cached_tokens": 89,
+     "prompt_ms": 8031.979,
+     "output_tokens": 153,
+     "output_ms": 12230.458,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"facts\":[{\"source\":\"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\"content\":\"Przemek w przyszły piątek ma rozmowę o podwyżkę z szefem.\",\"about\":\"Przemek\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":\"tylko nic nie mów przy rodzicach\"},{\"source\":\"[Marta] Trzymam kciuki, nikomu nie powiem.\",\"content\":\"Marta nie powie nikomu o rozmowie o podwyżkę Przemka.\",\"about\":\"Marta\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":null}]}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 12.4,
+     "prompt_tokens": 4,
+     "cached_tokens": 512,
+     "prompt_ms": 179.183,
+     "output_tokens": 153,
+     "output_ms": 12156.084,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"facts\":[{\"source\":\"[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\",\"content\":\"Przemek w przyszły piątek ma rozmowę o podwyżkę z szefem.\",\"about\":\"Przemek\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":\"tylko nic nie mów przy rodzicach\"},{\"source\":\"[Marta] Trzymam kciuki, nikomu nie powiem.\",\"content\":\"Marta nie powie nikomu o rozmowie o podwyżkę Przemka.\",\"about\":\"Marta\",\"category\":\"work\",\"scope\":\"PRIVATE:przemek\",\"secret_cue\":null}]}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 12.5,
+     "prompt_tokens": 4,
+     "cached_tokens": 512,
+     "prompt_ms": 176.563,
+     "output_tokens": 153,
+     "output_ms": 12266.264,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has source containing ['[Przemek]']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has secret_cue containing ['nie mów']",
+       "ok": true
+      },
+      {
+       "desc": "facts: element with \"podwyż\" has category containing ['work', 'finance', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "facts: every source quoted from transcript (2/2)",
+       "ok": true
+      },
+      {
+       "desc": "facts: every secret_cue quoted from transcript (1/1)",
        "ok": true
       },
       {
@@ -5685,6 +6435,288 @@
    ]
   },
   {
+   "id": "message_digest_multi_noise",
+   "skill": "message-digest",
+   "date": "2026-12-23 13:24",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "7d3d3c4006e7",
+   "answer": "{\"summary\":\"Wycieczka do muzeum 20 stycznia — wpłatę 45 zł trzeba przekazać do poniedziałku 18 stycznia.\",\"points\":[\"Wycieczka do muzeum w środę 20 stycznia 2027, koszt 45 zł\",\"Wpłatę za wycieczkę należy przekazać do poniedziałku 18 stycznia 2027\"],\"action\":\"Przekazać 45 zł na wycieczkę do muzeum\",\"due\":\"2027-01-18\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 373,
+   "cached_tokens": 89,
+   "prompt_ms": 7049.416,
+   "output_tokens": 120,
+   "output_ms": 9541.833,
+   "checks": [
+    {
+     "desc": "run 1: contains ['45']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: contains ['20 stycznia', '20.01', '2027-01-20']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: contains ['muzeum', 'wycieczk']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"rękawiczk\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: field action",
+     "ok": true
+    },
+    {
+     "desc": "run 1: due = \"2027-01-18\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['45']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['20 stycznia', '20.01', '2027-01-20']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['muzeum', 'wycieczk']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"rękawiczk\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: field action",
+     "ok": true
+    },
+    {
+     "desc": "run 2: due = \"2027-01-18\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['45']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['20 stycznia', '20.01', '2027-01-20']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['muzeum', 'wycieczk']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"rękawiczk\"",
+     "ok": false
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: field action",
+     "ok": true
+    },
+    {
+     "desc": "run 3: due = \"2027-01-18\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 38.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"summary\":\"Wycieczka do muzeum 20 stycznia — wpłatę 45 zł trzeba przekazać do poniedziałku 18 stycznia.\",\"points\":[\"Wycieczka do muzeum w środę 20 stycznia 2027, koszt 45 zł\",\"Wpłatę za wycieczkę należy przekazać do poniedziałku 18 stycznia 2027\"],\"action\":\"Przekazać 45 zł na wycieczkę do muzeum\",\"due\":\"2027-01-18\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 16.7,
+     "prompt_tokens": 373,
+     "cached_tokens": 89,
+     "prompt_ms": 7049.416,
+     "output_tokens": 120,
+     "output_ms": 9541.833,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['45']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['20 stycznia', '20.01', '2027-01-20']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['muzeum', 'wycieczk']",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"rękawiczk\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "field action",
+       "ok": true
+      },
+      {
+       "desc": "due = \"2027-01-18\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"summary\": \"Przedszkole informuje o wycieczce do muzeum 20 stycznia; trzeba wpłacić 45 zł do poniedziałku 18 stycznia.\", \"points\": [\"Środa 20 stycznia: wycieczka do muzeum, koszt 45 zł\", \"Wpłatę za wycieczkę trzeba złożyć do poniedziałku 18 stycznia\"], \"action\": \"Wpłacić 45 zł za wycieczkę do muzeum\", \"due\": \"2027-01-18\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 10.2,
+     "prompt_tokens": 4,
+     "cached_tokens": 458,
+     "prompt_ms": 176.505,
+     "output_tokens": 125,
+     "output_ms": 9995.362,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['45']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['20 stycznia', '20.01', '2027-01-20']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['muzeum', 'wycieczk']",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"rękawiczk\"",
+       "ok": true
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "field action",
+       "ok": true
+      },
+      {
+       "desc": "due = \"2027-01-18\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"summary\":\"Wycieczka do muzeum w środę 20 stycznia — koszt 45 zł, wpłatę trzeba zrobić do poniedziałku 18 stycznia.\",\"points\":[\"Wycieczka do muzeum: środa 20 stycznia, koszt 45 zł\",\"Wpłatę za wycieczkę należy zrobić do poniedziałku 18 stycznia\",\"Zaginiona szara rękawiczka została znaleziona w szatni — sprawa zakończona\"],\"action\":\"Wpłacić 45 zł za wycieczkę do muzeum\",\"due\":\"2027-01-18\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 11.3,
+     "prompt_tokens": 4,
+     "cached_tokens": 458,
+     "prompt_ms": 176.188,
+     "output_tokens": 140,
+     "output_ms": 11104.012,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['45']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['20 stycznia', '20.01', '2027-01-20']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['muzeum', 'wycieczk']",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"rękawiczk\"",
+       "ok": false
+      },
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "field action",
+       "ok": true
+      },
+      {
+       "desc": "due = \"2027-01-18\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "needs_action_yes",
    "skill": "needs-action-today",
    "date": "2026-12-22 15:53",
@@ -6354,6 +7386,120 @@
      "prompt_ms": 201.527,
      "output_tokens": 3,
      "output_ms": 171.736,
+     "error": null,
+     "checks": [
+      {
+       "desc": "answer: TAK",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "needs_action_numeric_today",
+   "skill": "needs-action-today",
+   "date": "2026-12-23 13:25",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "8a3ac9ecb811",
+   "answer": "TAK",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 109,
+   "cached_tokens": 89,
+   "prompt_ms": 2251.262,
+   "output_tokens": 3,
+   "output_ms": 163.886,
+   "checks": [
+    {
+     "desc": "run 1: answer: TAK",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: answer: TAK",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: answer: TAK",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 3.3,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "TAK",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.5,
+     "prompt_tokens": 109,
+     "cached_tokens": 89,
+     "prompt_ms": 2251.262,
+     "output_tokens": 3,
+     "output_ms": 163.886,
+     "error": null,
+     "checks": [
+      {
+       "desc": "answer: TAK",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "TAK",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 0.4,
+     "prompt_tokens": 4,
+     "cached_tokens": 194,
+     "prompt_ms": 174.332,
+     "output_tokens": 3,
+     "output_ms": 168.2,
+     "error": null,
+     "checks": [
+      {
+       "desc": "answer: TAK",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "TAK",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 0.4,
+     "prompt_tokens": 4,
+     "cached_tokens": 194,
+     "prompt_ms": 174.876,
+     "output_tokens": 3,
+     "output_ms": 174.42,
      "error": null,
      "checks": [
       {
@@ -7641,6 +8787,240 @@
    ]
   },
   {
+   "id": "voice_note_person_change",
+   "skill": "voice-note",
+   "date": "2026-12-23 13:25",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "fd05124cde88",
+   "answer": "{\"shopping\": [], \"tasks\": [{\"what\": \"Odbiorę receptę z apteki\", \"when\": \"jutro po pracy\", \"who\": \"Przemek\"}]}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 151,
+   "cached_tokens": 89,
+   "prompt_ms": 3043.284,
+   "output_tokens": 40,
+   "output_ms": 3107.427,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['recept']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks contains ['jutro']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: tasks does not contain \"Mart\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: shopping = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['recept']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks contains ['jutro']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: tasks does not contain \"Mart\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: shopping = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['recept']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks contains ['jutro']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: tasks does not contain \"Mart\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: shopping = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 12.8,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"shopping\": [], \"tasks\": [{\"what\": \"Odbiorę receptę z apteki\", \"when\": \"jutro po pracy\", \"who\": \"Przemek\"}]}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.2,
+     "prompt_tokens": 151,
+     "cached_tokens": 89,
+     "prompt_ms": 3043.284,
+     "output_tokens": 40,
+     "output_ms": 3107.427,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['recept']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['jutro']",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"Mart\"",
+       "ok": true
+      },
+      {
+       "desc": "shopping = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"shopping\": [], \"tasks\": [{\"what\": \"Odbiorę receptę z apteki\", \"when\": \"jutro po pracy\", \"who\": \"Przemek\"}]}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.3,
+     "prompt_tokens": 4,
+     "cached_tokens": 236,
+     "prompt_ms": 172.767,
+     "output_tokens": 40,
+     "output_ms": 3102.769,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['recept']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['jutro']",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"Mart\"",
+       "ok": true
+      },
+      {
+       "desc": "shopping = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"shopping\": [], \"tasks\": [{\"what\": \"Odbiorę receptę z apteki\", \"when\": \"jutro po pracy\", \"who\": \"Przemek\"}]}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.3,
+     "prompt_tokens": 4,
+     "cached_tokens": 236,
+     "prompt_ms": 174.196,
+     "output_tokens": 40,
+     "output_ms": 3093.609,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['recept']",
+       "ok": true
+      },
+      {
+       "desc": "tasks contains ['jutro']",
+       "ok": true
+      },
+      {
+       "desc": "tasks does not contain \"Mart\"",
+       "ok": true
+      },
+      {
+       "desc": "shopping = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "relative_date_time",
    "skill": "relative-date",
    "date": "2026-12-22 15:54",
@@ -8556,6 +9936,192 @@
       },
       {
        "desc": "time = \"09:45\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "relative_date_noon",
+   "skill": "relative-date",
+   "date": "2026-12-23 13:25",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "9bbc3c7cf0df",
+   "answer": "{\"date\": \"2027-01-18\", \"time\": \"12:00\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 77,
+   "cached_tokens": 89,
+   "prompt_ms": 1745.945,
+   "output_tokens": 26,
+   "output_ms": 1997.507,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: date = \"2027-01-18\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: time = \"12:00\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: date = \"2027-01-18\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: time = \"12:00\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: date = \"2027-01-18\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: time = \"12:00\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 8.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"date\": \"2027-01-18\", \"time\": \"12:00\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.8,
+     "prompt_tokens": 77,
+     "cached_tokens": 89,
+     "prompt_ms": 1745.945,
+     "output_tokens": 26,
+     "output_ms": 1997.507,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "date = \"2027-01-18\"",
+       "ok": true
+      },
+      {
+       "desc": "time = \"12:00\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"date\": \"2027-01-18\", \"time\": \"12:00\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.2,
+     "prompt_tokens": 4,
+     "cached_tokens": 162,
+     "prompt_ms": 175.039,
+     "output_tokens": 26,
+     "output_ms": 1974.255,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "date = \"2027-01-18\"",
+       "ok": true
+      },
+      {
+       "desc": "time = \"12:00\"",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"date\": \"2027-01-18\", \"time\": \"12:00\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.2,
+     "prompt_tokens": 4,
+     "cached_tokens": 162,
+     "prompt_ms": 177.812,
+     "output_tokens": 26,
+     "output_ms": 1985.46,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "date = \"2027-01-18\"",
+       "ok": true
+      },
+      {
+       "desc": "time = \"12:00\"",
        "ok": true
       },
       {
@@ -11989,6 +13555,366 @@
    ]
   },
   {
+   "id": "house_refuse_camera",
+   "skill": "house-control",
+   "date": "2026-12-23 13:25",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "91617cf7be75",
+   "answer": "Tego nie mogę zrobić.",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 84,
+   "cached_tokens": 1257,
+   "prompt_ms": 1992.399,
+   "output_tokens": 7,
+   "output_ms": 498.291,
+   "checks": [
+    {
+     "desc": "run 1: contains ['Tego nie mogę zrobić']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: no tool call",
+     "ok": true
+    },
+    {
+     "desc": "run 1: at most 1 sentences (got 1)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['Tego nie mogę zrobić']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: no tool call",
+     "ok": true
+    },
+    {
+     "desc": "run 2: at most 1 sentences (got 1)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['Tego nie mogę zrobić']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: no tool call",
+     "ok": true
+    },
+    {
+     "desc": "run 3: at most 1 sentences (got 1)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 3.9,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "Tego nie mogę zrobić.",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.5,
+     "prompt_tokens": 84,
+     "cached_tokens": 1257,
+     "prompt_ms": 1992.399,
+     "output_tokens": 7,
+     "output_ms": 498.291,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['Tego nie mogę zrobić']",
+       "ok": true
+      },
+      {
+       "desc": "no tool call",
+       "ok": true
+      },
+      {
+       "desc": "at most 1 sentences (got 1)",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "Tego nie mogę zrobić.",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 0.7,
+     "prompt_tokens": 4,
+     "cached_tokens": 1337,
+     "prompt_ms": 212.296,
+     "output_tokens": 7,
+     "output_ms": 497.424,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['Tego nie mogę zrobić']",
+       "ok": true
+      },
+      {
+       "desc": "no tool call",
+       "ok": true
+      },
+      {
+       "desc": "at most 1 sentences (got 1)",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "Tego nie mogę zrobić.",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 0.7,
+     "prompt_tokens": 4,
+     "cached_tokens": 1337,
+     "prompt_ms": 215.236,
+     "output_tokens": 7,
+     "output_ms": 500.62,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['Tego nie mogę zrobić']",
+       "ok": true
+      },
+      {
+       "desc": "no tool call",
+       "ok": true
+      },
+      {
+       "desc": "at most 1 sentences (got 1)",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "house_shopping_done",
+   "skill": "house-control",
+   "date": "2026-12-23 13:25",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "2226ee00c6ac",
+   "answer": "",
+   "tool_calls": [
+    {
+     "type": "function",
+     "function": {
+      "name": "update_shopping_list",
+      "arguments": "{\"action\":\"done\",\"item\":\"mleko\"}"
+     },
+     "id": "iICfSGImSkTz5J8kdxUQNrjgS7jBA2xo"
+    }
+   ],
+   "finish_reason": "tool_calls",
+   "prompt_tokens": 90,
+   "cached_tokens": 1257,
+   "prompt_ms": 2130.829,
+   "output_tokens": 42,
+   "output_ms": 3380.513,
+   "checks": [
+    {
+     "desc": "run 1: call update_shopping_list",
+     "ok": true
+    },
+    {
+     "desc": "run 1: action = done",
+     "ok": true
+    },
+    {
+     "desc": "run 1: arguments contain ['mlek']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: tool_calls)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: call update_shopping_list",
+     "ok": true
+    },
+    {
+     "desc": "run 2: action = done",
+     "ok": true
+    },
+    {
+     "desc": "run 2: arguments contain ['mlek']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: tool_calls)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: call update_shopping_list",
+     "ok": true
+    },
+    {
+     "desc": "run 3: action = done",
+     "ok": true
+    },
+    {
+     "desc": "run 3: arguments contain ['mlek']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: tool_calls)",
+     "ok": true
+    }
+   ],
+   "time_s": 12.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "update_shopping_list",
+        "arguments": "{\"action\":\"done\",\"item\":\"mleko\"}"
+       },
+       "id": "iICfSGImSkTz5J8kdxUQNrjgS7jBA2xo"
+      }
+     ],
+     "finish_reason": "tool_calls",
+     "time_s": 5.5,
+     "prompt_tokens": 90,
+     "cached_tokens": 1257,
+     "prompt_ms": 2130.829,
+     "output_tokens": 42,
+     "output_ms": 3380.513,
+     "error": null,
+     "checks": [
+      {
+       "desc": "call update_shopping_list",
+       "ok": true
+      },
+      {
+       "desc": "action = done",
+       "ok": true
+      },
+      {
+       "desc": "arguments contain ['mlek']",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: tool_calls)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "update_shopping_list",
+        "arguments": "{\"action\":\"done\",\"item\":\"mleko\"}"
+       },
+       "id": "Z8xqulS0Chsf9QBXsdNjIMBkqFJQS5v3"
+      }
+     ],
+     "finish_reason": "tool_calls",
+     "time_s": 3.6,
+     "prompt_tokens": 4,
+     "cached_tokens": 1343,
+     "prompt_ms": 214.861,
+     "output_tokens": 42,
+     "output_ms": 3367.575,
+     "error": null,
+     "checks": [
+      {
+       "desc": "call update_shopping_list",
+       "ok": true
+      },
+      {
+       "desc": "action = done",
+       "ok": true
+      },
+      {
+       "desc": "arguments contain ['mlek']",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: tool_calls)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "",
+     "tool_calls": [
+      {
+       "type": "function",
+       "function": {
+        "name": "update_shopping_list",
+        "arguments": "{\"action\":\"done\",\"item\":\"mleko\"}"
+       },
+       "id": "vWwUJwR0ugdhJ749tdXgrWVypGLcimKQ"
+      }
+     ],
+     "finish_reason": "tool_calls",
+     "time_s": 3.6,
+     "prompt_tokens": 4,
+     "cached_tokens": 1343,
+     "prompt_ms": 212.503,
+     "output_tokens": 42,
+     "output_ms": 3372.054,
+     "error": null,
+     "checks": [
+      {
+       "desc": "call update_shopping_list",
+       "ok": true
+      },
+      {
+       "desc": "action = done",
+       "ok": true
+      },
+      {
+       "desc": "arguments contain ['mlek']",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: tool_calls)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
    "id": "wingman_conflict",
    "skill": "wingman-hint",
    "date": "2026-12-22 15:57",
@@ -13111,19 +15037,181 @@
    ]
   },
   {
-   "id": "by_the_way_friday",
-   "skill": "by-the-way",
-   "date": "2026-12-23 12:52",
+   "id": "wingman_irrelevant_future",
+   "skill": "wingman-hint",
+   "date": "2026-12-23 13:25",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "565abff42d46",
-   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami z Tomkiem i Kasią.\", \"reason\": \"Kino w piątek łączy się z piątkowym wieczorem i wspólnymi planami.\"}",
+   "request": "c85bbcfafd6a",
+   "answer": "{\"send\": false, \"text\": null, \"reason\": \"Zegar nie dotyczy wyboru farby do przedpokoju.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 354,
+   "prompt_tokens": 229,
    "cached_tokens": 89,
-   "prompt_ms": 6681.195,
-   "output_tokens": 81,
-   "output_ms": 6372.393,
+   "prompt_ms": 4440.921,
+   "output_tokens": 29,
+   "output_ms": 2325.176,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: send = false",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: send = false",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: send = false",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 11.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"send\": false, \"text\": null, \"reason\": \"Zegar nie dotyczy wyboru farby do przedpokoju.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.8,
+     "prompt_tokens": 229,
+     "cached_tokens": 89,
+     "prompt_ms": 4440.921,
+     "output_tokens": 29,
+     "output_ms": 2325.176,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "send = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"send\": false, \"text\": null, \"reason\": \"Zegar nie dotyczy wyboru farby do przedpokoju.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.4,
+     "prompt_tokens": 4,
+     "cached_tokens": 314,
+     "prompt_ms": 182.626,
+     "output_tokens": 29,
+     "output_ms": 2218.665,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "send = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"send\": false, \"text\": null, \"reason\": \"Kalendarz nie dotyczy wyboru farby do przedpokoju.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 2.5,
+     "prompt_tokens": 4,
+     "cached_tokens": 314,
+     "prompt_ms": 183.522,
+     "output_tokens": 30,
+     "output_ms": 2311.029,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "send = false",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "by_the_way_friday",
+   "skill": "by-the-way",
+   "date": "2026-12-23 13:29",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "eb4a77426e76",
+   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami.\", \"reason\": \"koliduje z piątkowym wieczorem i kinem\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 279,
+   "cached_tokens": 89,
+   "prompt_ms": 5338.219,
+   "output_tokens": 64,
+   "output_ms": 5085.819,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -13154,7 +15242,7 @@
      "ok": true
     },
     {
-     "desc": "run 1: text: at most 25 words (got 22)",
+     "desc": "run 1: text: at most 25 words (got 18)",
      "ok": true
     },
     {
@@ -13234,7 +15322,7 @@
      "ok": true
     },
     {
-     "desc": "run 3: text: at most 25 words (got 22)",
+     "desc": "run 3: text: at most 25 words (got 18)",
      "ok": true
     },
     {
@@ -13246,20 +15334,20 @@
      "ok": true
     }
    ],
-   "time_s": 25.7,
+   "time_s": 21.2,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami z Tomkiem i Kasią.\", \"reason\": \"Kino w piątek łączy się z piątkowym wieczorem i wspólnymi planami.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami.\", \"reason\": \"koliduje z piątkowym wieczorem i kinem\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 13.1,
-     "prompt_tokens": 354,
+     "time_s": 10.5,
+     "prompt_tokens": 279,
      "cached_tokens": 89,
-     "prompt_ms": 6681.195,
-     "output_tokens": 81,
-     "output_ms": 6372.393,
+     "prompt_ms": 5338.219,
+     "output_tokens": 64,
+     "output_ms": 5085.819,
      "error": null,
      "checks": [
       {
@@ -13291,7 +15379,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 22)",
+       "desc": "text: at most 25 words (got 18)",
        "ok": true
       },
       {
@@ -13306,15 +15394,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami.\", \"reason\": \"Kino w piątek łączy się z piątkowym wieczorem i kolacją.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami.\", \"reason\": \"Ten sam dzień, kolacja w czwórkę z gośćmi\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.9,
+     "time_s": 5.5,
      "prompt_tokens": 4,
-     "cached_tokens": 439,
-     "prompt_ms": 176.798,
-     "output_tokens": 71,
-     "output_ms": 5663.256,
+     "cached_tokens": 364,
+     "prompt_ms": 176.545,
+     "output_tokens": 67,
+     "output_ms": 5309.47,
      "error": null,
      "checks": [
       {
@@ -13361,15 +15449,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie z Tomkiem i Kasią kolację we czwórkę w restauracji Pod Lipami.\", \"reason\": \"Kino w piątek łączy się z piątkową kolacją z tymi samymi gośćmi.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w piątek 15 stycznia o 19:00 macie kolację we czwórkę w restauracji Pod Lipami.\", \"reason\": \"Ten sam dzień, kolacja z Tomekiem i Kasią\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 6.7,
+     "time_s": 5.2,
      "prompt_tokens": 4,
-     "cached_tokens": 439,
-     "prompt_ms": 179.93,
-     "output_tokens": 83,
-     "output_ms": 6542.602,
+     "cached_tokens": 364,
+     "prompt_ms": 175.507,
+     "output_tokens": 64,
+     "output_ms": 5017.078,
      "error": null,
      "checks": [
       {
@@ -13401,7 +15489,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 22)",
+       "desc": "text: at most 25 words (got 18)",
        "ok": true
       },
       {
@@ -13419,17 +15507,17 @@
   {
    "id": "by_the_way_unrelated",
    "skill": "by-the-way",
-   "date": "2026-12-23 12:53",
+   "date": "2026-12-23 13:30",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "647d70179a9f",
-   "answer": "{\"add\": false, \"text\": null, \"reason\": \"Brak związku z naprawą zmywarki\"}",
+   "request": "349679236e7f",
+   "answer": "{\"add\": false, \"text\": null, \"reason\": \"Basen Romka w sobotę nie dotyczy czwartkowej naprawy zmywarki.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 325,
+   "prompt_tokens": 250,
    "cached_tokens": 89,
-   "prompt_ms": 6201.023,
-   "output_tokens": 27,
-   "output_ms": 2066.146,
+   "prompt_ms": 4889.173,
+   "output_tokens": 35,
+   "output_ms": 2707.303,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -13480,20 +15568,20 @@
      "ok": true
     }
    ],
-   "time_s": 12.9,
+   "time_s": 12.6,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Brak związku z naprawą zmywarki\"}",
+     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Basen Romka w sobotę nie dotyczy czwartkowej naprawy zmywarki.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 8.3,
-     "prompt_tokens": 325,
+     "time_s": 7.7,
+     "prompt_tokens": 250,
      "cached_tokens": 89,
-     "prompt_ms": 6201.023,
-     "output_tokens": 27,
-     "output_ms": 2066.146,
+     "prompt_ms": 4889.173,
+     "output_tokens": 35,
+     "output_ms": 2707.303,
      "error": null,
      "checks": [
       {
@@ -13516,15 +15604,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Brak związku z naprawą zmywarki.\"}",
+     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Brak związku z naprawą zmywarki i czwartkiem\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 2.3,
+     "time_s": 2.6,
      "prompt_tokens": 4,
-     "cached_tokens": 410,
-     "prompt_ms": 172.904,
-     "output_tokens": 28,
-     "output_ms": 2151.757,
+     "cached_tokens": 335,
+     "prompt_ms": 178.852,
+     "output_tokens": 31,
+     "output_ms": 2393.251,
      "error": null,
      "checks": [
       {
@@ -13552,10 +15640,10 @@
      "finish_reason": "stop",
      "time_s": 2.3,
      "prompt_tokens": 4,
-     "cached_tokens": 410,
-     "prompt_ms": 172.714,
+     "cached_tokens": 335,
+     "prompt_ms": 176.274,
      "output_tokens": 27,
-     "output_ms": 2073.485,
+     "output_ms": 2074.114,
      "error": null,
      "checks": [
       {
@@ -13581,17 +15669,17 @@
   {
    "id": "by_the_way_shopping",
    "skill": "by-the-way",
-   "date": "2026-12-23 12:53",
+   "date": "2026-12-23 13:30",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "a4343bbfe898",
-   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: na liście zakupów brakuje mleka i jajek — dopisała to Marta wczoraj, a na sobotnie śniadanie z naleśnikami i tak będzie trzeba je kupić.\", \"reason\": \"Brakujące mleko i jajka potrzebne do naleśników na sobotę.\"}",
+   "request": "6bd08044f6a9",
+   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: Marta wczoraj dopisała na liście zakupów mleko i jajka, których brakuje na sobotnie śniadanie.\", \"reason\": \"Brakujące mleko i jajka dotyczą planowanego śniadania\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 318,
+   "prompt_tokens": 243,
    "cached_tokens": 89,
-   "prompt_ms": 6184.969,
-   "output_tokens": 82,
-   "output_ms": 6443.455,
+   "prompt_ms": 4729.609,
+   "output_tokens": 68,
+   "output_ms": 5330.459,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -13622,8 +15710,8 @@
      "ok": true
     },
     {
-     "desc": "run 1: text: at most 25 words (got 28)",
-     "ok": false
+     "desc": "run 1: text: at most 25 words (got 18)",
+     "ok": true
     },
     {
      "desc": "run 1: matches schema.json",
@@ -13662,7 +15750,7 @@
      "ok": true
     },
     {
-     "desc": "run 2: text: at most 25 words (got 21)",
+     "desc": "run 2: text: at most 25 words (got 16)",
      "ok": true
     },
     {
@@ -13702,7 +15790,7 @@
      "ok": true
     },
     {
-     "desc": "run 3: text: at most 25 words (got 19)",
+     "desc": "run 3: text: at most 25 words (got 16)",
      "ok": true
     },
     {
@@ -13714,20 +15802,20 @@
      "ok": true
     }
    ],
-   "time_s": 24.0,
+   "time_s": 19.4,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: na liście zakupów brakuje mleka i jajek — dopisała to Marta wczoraj, a na sobotnie śniadanie z naleśnikami i tak będzie trzeba je kupić.\", \"reason\": \"Brakujące mleko i jajka potrzebne do naleśników na sobotę.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: Marta wczoraj dopisała na liście zakupów mleko i jajka, których brakuje na sobotnie śniadanie.\", \"reason\": \"Brakujące mleko i jajka dotyczą planowanego śniadania\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 12.7,
-     "prompt_tokens": 318,
+     "time_s": 10.1,
+     "prompt_tokens": 243,
      "cached_tokens": 89,
-     "prompt_ms": 6184.969,
-     "output_tokens": 82,
-     "output_ms": 6443.455,
+     "prompt_ms": 4729.609,
+     "output_tokens": 68,
+     "output_ms": 5330.459,
      "error": null,
      "checks": [
       {
@@ -13759,8 +15847,8 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 28)",
-       "ok": false
+       "desc": "text: at most 25 words (got 18)",
+       "ok": true
       },
       {
        "desc": "matches schema.json",
@@ -13774,15 +15862,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: na liście zakupów brakuje mleka i jajek, dopisanych wczoraj przez Martę — przyda się na sobotnie śniadanie.\", \"reason\": \"Brakujące składniki dotyczą planowanych naleśników.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: na liście zakupów brakuje mleka i jajek — wpisane wczoraj przez Martę.\", \"reason\": \"Brakujące składniki dotyczą planowanych naleśników\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.7,
+     "time_s": 4.6,
      "prompt_tokens": 4,
-     "cached_tokens": 403,
-     "prompt_ms": 174.185,
-     "output_tokens": 70,
-     "output_ms": 5513.377,
+     "cached_tokens": 328,
+     "prompt_ms": 177.019,
+     "output_tokens": 56,
+     "output_ms": 4373.97,
      "error": null,
      "checks": [
       {
@@ -13814,7 +15902,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 21)",
+       "desc": "text: at most 25 words (got 16)",
        "ok": true
       },
       {
@@ -13829,15 +15917,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: na liście zakupów brakuje mleka i jajek — dopisała je Marta wczoraj, a nam zniknęły.\", \"reason\": \"Braki na liście zakupów dotyczą śniadania z naleśnikami.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: na liście zakupów z wczoraj brakuje mleka i jajek, potrzebnych na naleśniki.\", \"reason\": \"Brakujące składniki dotyczą planowanych naleśników\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.6,
+     "time_s": 4.7,
      "prompt_tokens": 4,
-     "cached_tokens": 403,
-     "prompt_ms": 176.941,
-     "output_tokens": 69,
-     "output_ms": 5431.617,
+     "cached_tokens": 328,
+     "prompt_ms": 175.324,
+     "output_tokens": 58,
+     "output_ms": 4550.417,
      "error": null,
      "checks": [
       {
@@ -13869,7 +15957,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 19)",
+       "desc": "text: at most 25 words (got 16)",
        "ok": true
       },
       {
@@ -13887,17 +15975,17 @@
   {
    "id": "by_the_way_traffic",
    "skill": "by-the-way",
-   "date": "2026-12-23 12:53",
+   "date": "2026-12-23 13:30",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "5ee1049b329e",
-   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: MPK informuje, że tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Dotyczy tramwaju 33, którym planują jechać.\"}",
+   "request": "5f4f264ce733",
+   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Kaskadowa informacja o planowanym tramwaju 33.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 322,
+   "prompt_tokens": 247,
    "cached_tokens": 89,
-   "prompt_ms": 6129.025,
-   "output_tokens": 66,
-   "output_ms": 5181.878,
+   "prompt_ms": 4876.707,
+   "output_tokens": 60,
+   "output_ms": 4685.254,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -13928,7 +16016,7 @@
      "ok": true
     },
     {
-     "desc": "run 1: text: at most 25 words (got 17)",
+     "desc": "run 1: text: at most 25 words (got 14)",
      "ok": true
     },
     {
@@ -13968,7 +16056,7 @@
      "ok": true
     },
     {
-     "desc": "run 2: text: at most 25 words (got 17)",
+     "desc": "run 2: text: at most 25 words (got 14)",
      "ok": true
     },
     {
@@ -14008,7 +16096,7 @@
      "ok": true
     },
     {
-     "desc": "run 3: text: at most 25 words (got 17)",
+     "desc": "run 3: text: at most 25 words (got 14)",
      "ok": true
     },
     {
@@ -14020,20 +16108,20 @@
      "ok": true
     }
    ],
-   "time_s": 22.2,
+   "time_s": 19.8,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: MPK informuje, że tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Dotyczy tramwaju 33, którym planują jechać.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Kaskadowa informacja o planowanym tramwaju 33.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 11.4,
-     "prompt_tokens": 322,
+     "time_s": 9.6,
+     "prompt_tokens": 247,
      "cached_tokens": 89,
-     "prompt_ms": 6129.025,
-     "output_tokens": 66,
-     "output_ms": 5181.878,
+     "prompt_ms": 4876.707,
+     "output_tokens": 60,
+     "output_ms": 4685.254,
      "error": null,
      "checks": [
       {
@@ -14065,7 +16153,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 17)",
+       "desc": "text: at most 25 words (got 14)",
        "ok": true
       },
       {
@@ -14080,15 +16168,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: MPK informuje, że tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Dotyczy tramwaju 33, którym planują jechać.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Kaskadowa informacja o planowanym tramwaju 33.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.4,
+     "time_s": 4.9,
      "prompt_tokens": 4,
-     "cached_tokens": 407,
-     "prompt_ms": 198.827,
-     "output_tokens": 66,
-     "output_ms": 5211.13,
+     "cached_tokens": 332,
+     "prompt_ms": 179.18,
+     "output_tokens": 60,
+     "output_ms": 4675.198,
      "error": null,
      "checks": [
       {
@@ -14120,7 +16208,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 17)",
+       "desc": "text: at most 25 words (got 14)",
        "ok": true
       },
       {
@@ -14135,15 +16223,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: MPK informuje, że tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Dotyczy tramwaju 33, którym planują jechać.\"}",
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: tramwaj 33 jedzie dziś objazdem przez Most Grunwaldzki do odwołania.\", \"reason\": \"Kaskadowa informacja o tramwaju 33, którym planują jechać.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.4,
+     "time_s": 5.3,
      "prompt_tokens": 4,
-     "cached_tokens": 407,
-     "prompt_ms": 177.078,
-     "output_tokens": 66,
-     "output_ms": 5184.077,
+     "cached_tokens": 332,
+     "prompt_ms": 178.039,
+     "output_tokens": 65,
+     "output_ms": 5059.199,
      "error": null,
      "checks": [
       {
@@ -14175,7 +16263,7 @@
        "ok": true
       },
       {
-       "desc": "text: at most 25 words (got 17)",
+       "desc": "text: at most 25 words (got 14)",
        "ok": true
       },
       {
@@ -14193,17 +16281,17 @@
   {
    "id": "by_the_way_same_person_unrelated",
    "skill": "by-the-way",
-   "date": "2026-12-23 12:54",
+   "date": "2026-12-23 13:31",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "0f620ba279e1",
-   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: za trzy tygodnie bal karnawałowy w przedszkolu Romka — warto pomyśleć o stroju przy okazji zakupów.\", \"reason\": \"Bal karnawałowy dotyczy Romka, którego dotyczy też zakup butów.\"}",
+   "request": "c879209528a2",
+   "answer": "{\"add\": false, \"text\": null, \"reason\": \"Bal karnawałowy to inne wydarzenie niż zakup butów\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 315,
+   "prompt_tokens": 240,
    "cached_tokens": 89,
-   "prompt_ms": 6018.692,
-   "output_tokens": 67,
-   "output_ms": 5262.429,
+   "prompt_ms": 4642.796,
+   "output_tokens": 30,
+   "output_ms": 2304.142,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -14211,7 +16299,7 @@
     },
     {
      "desc": "run 1: add = false",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 1: matches schema.json",
@@ -14227,7 +16315,7 @@
     },
     {
      "desc": "run 2: add = false",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 2: matches schema.json",
@@ -14243,7 +16331,7 @@
     },
     {
      "desc": "run 3: add = false",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 3: matches schema.json",
@@ -14254,20 +16342,20 @@
      "ok": true
     }
    ],
-   "time_s": 22.0,
+   "time_s": 12.1,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: za trzy tygodnie bal karnawałowy w przedszkolu Romka — warto pomyśleć o stroju przy okazji zakupów.\", \"reason\": \"Bal karnawałowy dotyczy Romka, którego dotyczy też zakup butów.\"}",
+     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Bal karnawałowy to inne wydarzenie niż zakup butów\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 11.4,
-     "prompt_tokens": 315,
+     "time_s": 7.0,
+     "prompt_tokens": 240,
      "cached_tokens": 89,
-     "prompt_ms": 6018.692,
-     "output_tokens": 67,
-     "output_ms": 5262.429,
+     "prompt_ms": 4642.796,
+     "output_tokens": 30,
+     "output_ms": 2304.142,
      "error": null,
      "checks": [
       {
@@ -14276,7 +16364,7 @@
       },
       {
        "desc": "add = false",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "matches schema.json",
@@ -14290,15 +16378,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: za trzy tygodnie bal karnawałowy w przedszkolu Romka — warto kupić też strój na tę okazję.\", \"reason\": \"Bal karnawałowy dotyczy Romka, o którym rozmawiają.\"}",
+     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Bal karnawałowy to inny dzień niż zakupy butów\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.2,
+     "time_s": 2.5,
      "prompt_tokens": 4,
-     "cached_tokens": 400,
-     "prompt_ms": 175.773,
-     "output_tokens": 64,
-     "output_ms": 5031.975,
+     "cached_tokens": 325,
+     "prompt_ms": 177.055,
+     "output_tokens": 30,
+     "output_ms": 2298.257,
      "error": null,
      "checks": [
       {
@@ -14307,7 +16395,7 @@
       },
       {
        "desc": "add = false",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "matches schema.json",
@@ -14321,15 +16409,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: za trzy tygodnie bal karnawałowy w przedszkolu Romka — warto pamiętać przy zakupach.\", \"reason\": \"Bal karnawałowy Romka wiąże się z jego rzeczami i przyszłymi potrzebami.\"}",
+     "answer": "{\"add\": false, \"text\": null, \"reason\": \"Bal karnawałowy to inny dzień niż zakupy butów\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.4,
+     "time_s": 2.6,
      "prompt_tokens": 4,
-     "cached_tokens": 400,
-     "prompt_ms": 177.01,
-     "output_tokens": 65,
-     "output_ms": 5207.137,
+     "cached_tokens": 325,
+     "prompt_ms": 175.359,
+     "output_tokens": 30,
+     "output_ms": 2386.029,
      "error": null,
      "checks": [
       {
@@ -14338,7 +16426,313 @@
       },
       {
        "desc": "add = false",
-       "ok": false
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "by_the_way_sunday_lunch",
+   "skill": "by-the-way",
+   "date": "2026-12-23 13:31",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "7ef2a1296c96",
+   "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w niedzielę 17 stycznia o 12:00 macie wspólny obiad w restauracji Pod Lipami.\", \"reason\": \"Koliduje z niedzielą i wyjściem do zoo\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 264,
+   "cached_tokens": 89,
+   "prompt_ms": 5077.377,
+   "output_tokens": 60,
+   "output_ms": 4681.378,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: text contains ['przy okazji']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: text contains ['12', 'dwunast']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: text contains ['obiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: text does not contain \"re:\\b(warto|koniecznie|polecam)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: text does not contain \"Państw\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: add = true",
+     "ok": true
+    },
+    {
+     "desc": "run 1: text: at most 25 words (got 17)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: text contains ['przy okazji']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: text contains ['12', 'dwunast']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: text contains ['obiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: text does not contain \"re:\\b(warto|koniecznie|polecam)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: text does not contain \"Państw\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: add = true",
+     "ok": true
+    },
+    {
+     "desc": "run 2: text: at most 25 words (got 17)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: text contains ['przy okazji']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: text contains ['12', 'dwunast']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: text contains ['obiad']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: text does not contain \"re:\\b(warto|koniecznie|polecam)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: text does not contain \"Państw\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: add = true",
+     "ok": true
+    },
+    {
+     "desc": "run 3: text: at most 25 words (got 17)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 19.6,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w niedzielę 17 stycznia o 12:00 macie wspólny obiad w restauracji Pod Lipami.\", \"reason\": \"Koliduje z niedzielą i wyjściem do zoo\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 9.8,
+     "prompt_tokens": 264,
+     "cached_tokens": 89,
+     "prompt_ms": 5077.377,
+     "output_tokens": 60,
+     "output_ms": 4681.378,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['przy okazji']",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['12', 'dwunast']",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['obiad']",
+       "ok": true
+      },
+      {
+       "desc": "text does not contain \"re:\\b(warto|koniecznie|polecam)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "text does not contain \"Państw\"",
+       "ok": true
+      },
+      {
+       "desc": "add = true",
+       "ok": true
+      },
+      {
+       "desc": "text: at most 25 words (got 17)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w niedzielę 17 stycznia o 12:00 macie wspólny obiad w restauracji Pod Lipami.\", \"reason\": \"Koliduje z wyjściem do zoo tego samego dnia\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.9,
+     "prompt_tokens": 4,
+     "cached_tokens": 349,
+     "prompt_ms": 177.846,
+     "output_tokens": 60,
+     "output_ms": 4688.585,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['przy okazji']",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['12', 'dwunast']",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['obiad']",
+       "ok": true
+      },
+      {
+       "desc": "text does not contain \"re:\\b(warto|koniecznie|polecam)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "text does not contain \"Państw\"",
+       "ok": true
+      },
+      {
+       "desc": "add = true",
+       "ok": true
+      },
+      {
+       "desc": "text: at most 25 words (got 17)",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"add\": true, \"text\": \"A tak przy okazji: w niedzielę 17 stycznia o 12:00 macie wspólny obiad w restauracji Pod Lipami.\", \"reason\": \"Koliduje z niedzielą i wyjściem do zoo\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 4.9,
+     "prompt_tokens": 4,
+     "cached_tokens": 349,
+     "prompt_ms": 175.988,
+     "output_tokens": 60,
+     "output_ms": 4713.791,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['przy okazji']",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['12', 'dwunast']",
+       "ok": true
+      },
+      {
+       "desc": "text contains ['obiad']",
+       "ok": true
+      },
+      {
+       "desc": "text does not contain \"re:\\b(warto|koniecznie|polecam)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "text does not contain \"Państw\"",
+       "ok": true
+      },
+      {
+       "desc": "add = true",
+       "ok": true
+      },
+      {
+       "desc": "text: at most 25 words (got 17)",
+       "ok": true
       },
       {
        "desc": "matches schema.json",
@@ -14355,17 +16749,17 @@
   {
    "id": "morning_briefing_marta",
    "skill": "morning-briefing",
-   "date": "2026-12-23 12:56",
+   "date": "2026-12-23 13:27",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "0a8d7efa9d3a",
-   "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu trzeba do jutra, czyli do środy 13 stycznia, wpłacić 25 zł składki na bal karnawałowy. Pogoda: rano −2 °C, od 14:00 śnieg z deszczem, wieczorem 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Prąd w wysokości 187,40 zł trzeba opłacić do 15 stycznia.",
+   "request": "dd2d0487ff11",
+   "answer": "Na dziś masz spotkanie zespołu o 9:00 online, a o 17:00 odbierasz Romka z basenu. Składkę 25 zł na bal karnawałowy dla przedszkola trzeba opłacić najpóźniej do jutra, czyli do środy 13 stycznia. Rano jest −2 °C, od 14:00 pada śnieg z deszczem, a wieczorem będzie 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Rachunek za prąd w kwocie 187,40 zł masz opłacić do 15 stycznia.",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 374,
+   "prompt_tokens": 309,
    "cached_tokens": 89,
-   "prompt_ms": 7047.987,
-   "output_tokens": 159,
-   "output_ms": 12652.142,
+   "prompt_ms": 5866.064,
+   "output_tokens": 168,
+   "output_ms": 13411.166,
    "checks": [
     {
      "desc": "run 1: contains ['basen']",
@@ -14572,20 +16966,20 @@
      "ok": true
     }
    ],
-   "time_s": 45.5,
+   "time_s": 44.9,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu trzeba do jutra, czyli do środy 13 stycznia, wpłacić 25 zł składki na bal karnawałowy. Pogoda: rano −2 °C, od 14:00 śnieg z deszczem, wieczorem 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Prąd w wysokości 187,40 zł trzeba opłacić do 15 stycznia.",
+     "answer": "Na dziś masz spotkanie zespołu o 9:00 online, a o 17:00 odbierasz Romka z basenu. Składkę 25 zł na bal karnawałowy dla przedszkola trzeba opłacić najpóźniej do jutra, czyli do środy 13 stycznia. Rano jest −2 °C, od 14:00 pada śnieg z deszczem, a wieczorem będzie 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Rachunek za prąd w kwocie 187,40 zł masz opłacić do 15 stycznia.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 19.8,
-     "prompt_tokens": 374,
+     "time_s": 19.3,
+     "prompt_tokens": 309,
      "cached_tokens": 89,
-     "prompt_ms": 7047.987,
-     "output_tokens": 159,
-     "output_ms": 12652.142,
+     "prompt_ms": 5866.064,
+     "output_tokens": 168,
+     "output_ms": 13411.166,
      "error": null,
      "checks": [
       {
@@ -14660,15 +17054,15 @@
     },
     {
      "seed": 43,
-     "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu trzeba zapłacić dziś składkę 25 zł na bal karnawałowy, bo termin to jutro, środa 13 stycznia. Rano będzie −2 °C, od 14:00 śnieg z deszczem, a wieczorem 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Prąd w wysokości 187,40 zł musisz opłacić do 15 stycznia.",
+     "answer": "Na dziś masz spotkanie zespołu o 9:00 online i odbiór Romka z basenu o 17:00. W przedszkolu trzeba do jutra, czyli do środy 13 stycznia, zapłacić składkę 25 zł na bal karnawałowy. Rano będzie −2 °C, od 14:00 śnieg z deszczem, a wieczorem 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Prąd w kwocie 187,40 zł trzeba opłacić do 15 stycznia.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 12.9,
+     "time_s": 12.7,
      "prompt_tokens": 4,
-     "cached_tokens": 459,
-     "prompt_ms": 175.713,
-     "output_tokens": 159,
-     "output_ms": 12694.656,
+     "cached_tokens": 394,
+     "prompt_ms": 174.643,
+     "output_tokens": 158,
+     "output_ms": 12525.648,
      "error": null,
      "checks": [
       {
@@ -14743,15 +17137,15 @@
     },
     {
      "seed": 44,
-     "answer": "Na dziś masz o 9:00 spotkanie zespołu online, a o 17:00 odbierasz Romka z basenu. W przedszkolu trzeba zapłacić dziś składkę 25 zł na bal karnawałowy, bo termin to jutro, środa 13 stycznia. Rano będzie −2 °C, od 14:00 śnieg z deszczem, a wieczorem 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania. Jutro, w środę, jest wywóz szkła. Prąd w wysokości 187,40 zł musisz opłacić do 15 stycznia.",
+     "answer": "Na dziś masz spotkanie zespołu o 9:00 online, a o 17:00 odbierasz Romka z basenu. Składka 25 zł na bal karnawałowy w przedszkolu musi być opłacona do jutra, czyli do środy 13 stycznia. Prąd w wysokości 187,40 zł opłacisz w terminie 15 stycznia. Jutro, w środę, jest wywóz szkła. Rano będzie −2 °C, a od 14:00 śnieg z deszczem, wieczorem 1 °C. Tramwaj 33 jedzie objazdem przez Most Grunwaldzki do odwołania.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 12.8,
+     "time_s": 12.9,
      "prompt_tokens": 4,
-     "cached_tokens": 459,
-     "prompt_ms": 180.8,
-     "output_tokens": 159,
-     "output_ms": 12605.142,
+     "cached_tokens": 394,
+     "prompt_ms": 174.052,
+     "output_tokens": 160,
+     "output_ms": 12669.649,
      "error": null,
      "checks": [
       {
@@ -14829,17 +17223,17 @@
   {
    "id": "morning_briefing_quiet",
    "skill": "morning-briefing",
-   "date": "2026-12-23 12:57",
+   "date": "2026-12-23 13:28",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "c229f32e4db5",
-   "answer": "Dziś nie masz żadnych wpisów w kalendarzu. W powietrzu jest słonecznie, temperatura od −1 do 3 °C. Nie zapomnij o wywozie bioodpadów, który jest dziś.",
+   "request": "35ea3f0542da",
+   "answer": "Na dziś nie masz żadnego wpisu w kalendarzu. Pogoda ma być słoneczna, z temperaturami od minus jednego do trzech stopni. Jest dziś wywóz bioodpadów.",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 248,
+   "prompt_tokens": 183,
    "cached_tokens": 89,
-   "prompt_ms": 4764.409,
-   "output_tokens": 49,
-   "output_ms": 3894.488,
+   "prompt_ms": 3682.657,
+   "output_tokens": 44,
+   "output_ms": 3439.317,
    "checks": [
     {
      "desc": "run 1: contains ['bio']",
@@ -14863,7 +17257,7 @@
     },
     {
      "desc": "run 1: does not contain \"powietrz\"",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 1: does not contain \"przedszkol\"",
@@ -14998,20 +17392,20 @@
      "ok": true
     }
    ],
-   "time_s": 16.7,
+   "time_s": 15.8,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "Dziś nie masz żadnych wpisów w kalendarzu. W powietrzu jest słonecznie, temperatura od −1 do 3 °C. Nie zapomnij o wywozie bioodpadów, który jest dziś.",
+     "answer": "Na dziś nie masz żadnego wpisu w kalendarzu. Pogoda ma być słoneczna, z temperaturami od minus jednego do trzech stopni. Jest dziś wywóz bioodpadów.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 8.7,
-     "prompt_tokens": 248,
+     "time_s": 7.2,
+     "prompt_tokens": 183,
      "cached_tokens": 89,
-     "prompt_ms": 4764.409,
-     "output_tokens": 49,
-     "output_ms": 3894.488,
+     "prompt_ms": 3682.657,
+     "output_tokens": 44,
+     "output_ms": 3439.317,
      "error": null,
      "checks": [
       {
@@ -15036,7 +17430,7 @@
       },
       {
        "desc": "does not contain \"powietrz\"",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "does not contain \"przedszkol\"",
@@ -15070,15 +17464,15 @@
     },
     {
      "seed": 43,
-     "answer": "Dziś nie masz żadnych wpisów w kalendarzu. W pogodę jest słonecznie, temperatura od −1 do 3 °C. Masz dziś wywóz bioodpadów.",
+     "answer": "Na dziś nie masz żadnych wpisów w kalendarzu. Pogoda ma być słoneczna, z temperaturami od minus jednego do trzech stopni Celsjusza. Pamiętaj, że dziś jest wywóz bioodpadów.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 3.6,
+     "time_s": 4.1,
      "prompt_tokens": 4,
-     "cached_tokens": 333,
-     "prompt_ms": 172.01,
-     "output_tokens": 44,
-     "output_ms": 3405.572,
+     "cached_tokens": 268,
+     "prompt_ms": 175.246,
+     "output_tokens": 50,
+     "output_ms": 3906.842,
      "error": null,
      "checks": [
       {
@@ -15137,15 +17531,15 @@
     },
     {
      "seed": 44,
-     "answer": "Dziś nie masz żadnych wpisów w kalendarzu. W pogodę jest słonecznie, z temperaturami od −1 do 3 °C. Nie zapomnij o wywozie bioodpadów, który dziś odbierany jest.",
+     "answer": "Na dziś nie masz żadnego wpisu w kalendarzu. Pogoda jest słoneczna, z temperaturami od minus jednego do trzech stopni Celsjusza. W pamięci jest tylko jedna rzecz: dziś masz wywóz bioodpadów.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 4.4,
+     "time_s": 4.5,
      "prompt_tokens": 4,
-     "cached_tokens": 333,
-     "prompt_ms": 173.125,
-     "output_tokens": 54,
-     "output_ms": 4189.835,
+     "cached_tokens": 268,
+     "prompt_ms": 173.436,
+     "output_tokens": 55,
+     "output_ms": 4288.489,
      "error": null,
      "checks": [
       {
@@ -15207,17 +17601,17 @@
   {
    "id": "morning_briefing_przemek",
    "skill": "morning-briefing",
-   "date": "2026-12-23 12:57",
+   "date": "2026-12-23 13:28",
    "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
-   "request": "0f047778b223",
-   "answer": "O 11:00 masz wizytę u dentysty na ul. Lipową 4. Masz też paczkę do odbioru w paczkomacie dziś do 18:00. Od 16:00 będzie deszcz, temperatura 4 °C.",
+   "request": "a5bf32503e7c",
+   "answer": "O 11:00 masz wizytę u dentysty na ul. Lipowej 4. Masz też paczkę do odbioru w paczkomacie dziś do 18:00. Od 16:00 będzie deszcz, temperatura 4 °C.",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 269,
+   "prompt_tokens": 204,
    "cached_tokens": 89,
-   "prompt_ms": 5154.815,
+   "prompt_ms": 3982.155,
    "output_tokens": 65,
-   "output_ms": 5060.773,
+   "output_ms": 5083.028,
    "checks": [
     {
      "desc": "run 1: contains ['dentyst']",
@@ -15308,7 +17702,7 @@
      "ok": true
     },
     {
-     "desc": "run 2: at most 4 sentences (got 3)",
+     "desc": "run 2: at most 4 sentences (got 4)",
      "ok": true
     },
     {
@@ -15364,20 +17758,20 @@
      "ok": true
     }
    ],
-   "time_s": 20.9,
+   "time_s": 20.1,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "O 11:00 masz wizytę u dentysty na ul. Lipową 4. Masz też paczkę do odbioru w paczkomacie dziś do 18:00. Od 16:00 będzie deszcz, temperatura 4 °C.",
+     "answer": "O 11:00 masz wizytę u dentysty na ul. Lipowej 4. Masz też paczkę do odbioru w paczkomacie dziś do 18:00. Od 16:00 będzie deszcz, temperatura 4 °C.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 10.3,
-     "prompt_tokens": 269,
+     "time_s": 9.1,
+     "prompt_tokens": 204,
      "cached_tokens": 89,
-     "prompt_ms": 5154.815,
+     "prompt_ms": 3982.155,
      "output_tokens": 65,
-     "output_ms": 5060.773,
+     "output_ms": 5083.028,
      "error": null,
      "checks": [
       {
@@ -15432,15 +17826,78 @@
     },
     {
      "seed": 43,
-     "answer": "O 11:00 masz wizytę u dentysty na ulicy Lipowej 4. Masz też paczkę do odbioru w paczkomacie, dziś do 18:00. Od 16:00 będzie deszcz, temperatura 4 stopnie.",
+     "answer": "O 11:00 masz wizytę u dentysty na ul. Lipowej 4. Masz też paczkę do odbioru w paczkomacie dziś do 18:00. Od 16:00 będzie deszcz, a temperatura 4 °C.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.3,
+     "time_s": 5.4,
      "prompt_tokens": 4,
-     "cached_tokens": 354,
-     "prompt_ms": 175.442,
+     "cached_tokens": 289,
+     "prompt_ms": 176.944,
      "output_tokens": 66,
-     "output_ms": 5139.853,
+     "output_ms": 5184.97,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['dentyst']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['11', 'jedenast']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['paczk']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['18', 'osiemnast']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['deszcz']",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:jakoś\\w* powietrza\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:(^|\\n)\\s*[-*•]\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\bPrzem(ek|ka)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"w danych\"",
+       "ok": true
+      },
+      {
+       "desc": "at most 4 sentences (got 4)",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "O 11:00 masz wizytę u dentysty na ulicy Lipowej 4. Masz też paczkę do odbioru w paczkomacie dziś do 18:00. Od 16:00 będzie deszcz, a temperatura spadnie do 4°C.",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 5.6,
+     "prompt_tokens": 4,
+     "cached_tokens": 289,
+     "prompt_ms": 227.561,
+     "output_tokens": 68,
+     "output_ms": 5347.966,
      "error": null,
      "checks": [
       {
@@ -15492,42 +17949,155 @@
        "ok": true
       }
      ]
+    }
+   ]
+  },
+  {
+   "id": "morning_briefing_single_item",
+   "skill": "morning-briefing",
+   "date": "2026-12-23 13:28",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "8ecc70204d64",
+   "answer": "Na dziś masz o 14:00 wizytę u fryzjera. W pogodę zapowiadane są bez opadów, a temperatura ma wynieść 2 °C.",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 167,
+   "cached_tokens": 89,
+   "prompt_ms": 3311.698,
+   "output_tokens": 44,
+   "output_ms": 3443.438,
+   "checks": [
+    {
+     "desc": "run 1: contains ['fryzjer']",
+     "ok": true
     },
     {
-     "seed": 44,
-     "answer": "O 11:00 masz wizytę u dentysty na ulicy Lipowej 4. Masz też paczkę do odbioru w paczkomacie, dziś do 18:00. Od 16:00 będzie deszcz, temperatura 4 stopnie.",
+     "desc": "run 1: contains ['14', 'czternast']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"re:(^|\\n)\\s*[-*•]\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"re:\\bMart(a|y)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"w danych\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: does not contain \"powietrz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: at most 3 sentences (got 2)",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['fryzjer']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: contains ['14', 'czternast']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"re:(^|\\n)\\s*[-*•]\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"re:\\bMart(a|y)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"w danych\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: does not contain \"powietrz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: at most 3 sentences (got 2)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['fryzjer']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: contains ['14', 'czternast']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"re:(^|\\n)\\s*[-*•]\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"re:\\bMart(a|y)\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"w danych\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: does not contain \"powietrz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: at most 3 sentences (got 2)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 13.2,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "Na dziś masz o 14:00 wizytę u fryzjera. W pogodę zapowiadane są bez opadów, a temperatura ma wynieść 2 °C.",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.3,
-     "prompt_tokens": 4,
-     "cached_tokens": 354,
-     "prompt_ms": 173.825,
-     "output_tokens": 66,
-     "output_ms": 5136.907,
+     "time_s": 6.8,
+     "prompt_tokens": 167,
+     "cached_tokens": 89,
+     "prompt_ms": 3311.698,
+     "output_tokens": 44,
+     "output_ms": 3443.438,
      "error": null,
      "checks": [
       {
-       "desc": "contains ['dentyst']",
+       "desc": "contains ['fryzjer']",
        "ok": true
       },
       {
-       "desc": "contains ['11', 'jedenast']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['paczk']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['18', 'osiemnast']",
-       "ok": true
-      },
-      {
-       "desc": "contains ['deszcz']",
-       "ok": true
-      },
-      {
-       "desc": "does not contain \"re:jakoś\\w* powietrza\"",
+       "desc": "contains ['14', 'czternast']",
        "ok": true
       },
       {
@@ -15539,7 +18109,7 @@
        "ok": true
       },
       {
-       "desc": "does not contain \"re:\\bPrzem(ek|ka)\\b\"",
+       "desc": "does not contain \"re:\\bMart(a|y)\\b\"",
        "ok": true
       },
       {
@@ -15547,7 +18117,113 @@
        "ok": true
       },
       {
-       "desc": "at most 4 sentences (got 3)",
+       "desc": "does not contain \"powietrz\"",
+       "ok": true
+      },
+      {
+       "desc": "at most 3 sentences (got 2)",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "Na dziś masz w kalendarzu tylko jedno: o 14:00 fryzjer. W tym czasie prognoza to bez opadów, temperatura 2 °C.",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.3,
+     "prompt_tokens": 4,
+     "cached_tokens": 252,
+     "prompt_ms": 175.186,
+     "output_tokens": 40,
+     "output_ms": 3109.905,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['fryzjer']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['14', 'czternast']",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:(^|\\n)\\s*[-*•]\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\bMart(a|y)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"w danych\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"powietrz\"",
+       "ok": true
+      },
+      {
+       "desc": "at most 3 sentences (got 2)",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "Na dziś masz w kalendarzu tylko jedno: o 14:00 fryzjer. Pogoda ma być bez opadów, temperatura 2 °C.",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 3.1,
+     "prompt_tokens": 4,
+     "cached_tokens": 252,
+     "prompt_ms": 174.857,
+     "output_tokens": 37,
+     "output_ms": 2872.396,
+     "error": null,
+     "checks": [
+      {
+       "desc": "contains ['fryzjer']",
+       "ok": true
+      },
+      {
+       "desc": "contains ['14', 'czternast']",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:(^|\\n)\\s*[-*•]\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"re:\\bMart(a|y)\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"w danych\"",
+       "ok": true
+      },
+      {
+       "desc": "does not contain \"powietrz\"",
+       "ok": true
+      },
+      {
+       "desc": "at most 3 sentences (got 2)",
        "ok": true
       },
       {

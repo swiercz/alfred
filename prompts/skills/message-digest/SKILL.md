@@ -9,8 +9,8 @@ metadata:
   inputs: [today, audience, source, messages]
   max_tokens: 400
   temperature: 0.2
-  status: tested
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 5 przypadków × 3 przebiegi bez błędów (159/159 kontroli): przedszkole, przerwa w wodzie, wstrzyknięty przelew, czysta informacja bez działania (action i due = null) oraz faktura z numerem konta bez przepisywania numeru konta
+  status: draft
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 6 przypadków × 3 przebiegi: 17 z 18 bez błędów (185/186 kontroli); w nowym przypadku z szumem na czacie raz dopisał w punkcie znalezioną rękawiczkę
   design: DESIGN.md pkt 3.3.B (archiwum wiadomości), 4.2 (message_digests), U20
 ---
 

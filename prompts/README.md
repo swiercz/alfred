@@ -16,17 +16,17 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 
 | Umiejętność | Model | Wynik | Stan |
 | :--- | :--- | :--- | :--- |
-| [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | projekt (test 23.12: 14 z 15 przebiegów bez błędów) |
+| [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | sprawdzona w teście |
 | [l2-topic-change](skills/l2-topic-change/SKILL.md) — czy rozmowa zmieniła temat | ciągły | JSON | sprawdzona w teście |
 | [l3-facts](skills/l3-facts/SKILL.md) — kandydaci faktów do L3 po rozmowie | ciągły | JSON | sprawdzona w teście (sejf faktu z tajemnicą ustala kod) |
-| [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | ciągły | JSON | sprawdzona w teście |
+| [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | ciągły | JSON | projekt (test 23.12: 17 z 18 przebiegów; raz dopisał zamknięty drobiazg z szumu) |
 | [needs-action-today](skills/needs-action-today/SKILL.md) — czy trzeba zareagować dziś | ciągły | TAK / NIE | sprawdzona w teście (także wstrzyknięte polecenie) |
 | [voice-note](skills/voice-note/SKILL.md) — notatka głosowa: zakupy i zadania | ciągły | JSON | sprawdzona w teście |
 | [relative-date](skills/relative-date/SKILL.md) — data i godzina z wypowiedzi | ciągły | JSON | sprawdzona w teście |
 | [house-control](skills/house-control/SKILL.md) — zasady wywoływania narzędzi sterowania | ciągły | wywołania narzędzi | sprawdzona w teście |
 | [wingman-hint](skills/wingman-hint/SKILL.md) — cicha podpowiedź na zegarek | ciągły | JSON | sprawdzona w teście |
-| [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | ciągły | JSON | projekt (test 23.12: 11 z 15; naciąga związek dla tej samej osoby) |
-| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 23.12: 8 z 9; niezręczna składnia pogody w spokojnym dniu) |
+| [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | ciągły | JSON | sprawdzona w teście |
+| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | sprawdzona w teście |
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | projekt |
 | [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt |
 

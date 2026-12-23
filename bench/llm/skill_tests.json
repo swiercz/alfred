@@ -113,6 +113,22 @@
       }
     },
     {
+      "id": "l2_update_new_topic_empty",
+      "skill": "l2-update",
+      "inputs": {
+        "l2_state": {"zone": "kuchnia", "participants": ["Przemek", "Marta"], "topic": "remont balkonu", "decisions": [], "tasks": [], "open_questions": [], "positions": []},
+        "transcript": "[Przemek] Na wiosnę trzeba wymienić płytki na balkonie, najlepiej w kwietniu.\n[Marta] Zgoda. Tylko nie wiem jeszcze, czy brać gres czy deski kompozytowe.\n[Przemek] Podjadę w sobotę do marketu budowlanego po próbki.\n[Marta] Super, a ja zapytam sąsiada z trzeciego piętra o namiar na fachowca."
+      },
+      "checks": {
+        "field_contains": {"decisions": [["kwietni"]], "tasks": [["próbk", "market"], ["fachowc", "sąsiad"]], "open_questions": [["gres", "desk", "kompozyt", "materiał"]]},
+        "element": [
+          {"list": "tasks", "where": "Przemek", "field": "what", "any": ["próbk", "market"]},
+          {"list": "tasks", "where": "Marta", "field": "what", "any": ["fachowc", "sąsiad"]}
+        ],
+        "field_equals": {"zone": "kuchnia", "positions": []}
+      }
+    },
+    {
       "id": "l2_topic_change_yes",
       "skill": "l2-topic-change",
       "inputs": {
@@ -155,6 +171,17 @@
       "inputs": {
         "summary": "Przemek i Marta rozmawiają o awarii zmywarki i umówieniu serwisu na czwartek.",
         "transcript": "[Marta] Podasz mi szklankę wody? Dzięki.\n[Marta] Wracając do zmywarki — sprawdź jeszcze, gdzie jest paragon, bo serwisant zawsze pyta o datę zakupu.\n[Przemek] Powinien być w segregatorze z gwarancjami, zaraz poszukam."
+      },
+      "checks": {
+        "field_equals": {"topic_changed": false}
+      }
+    },
+    {
+      "id": "l2_topic_change_intercom_interrupt",
+      "skill": "l2-topic-change",
+      "inputs": {
+        "summary": "Przemek i Marta planują urodziny Romka: lista gości i wybór tortu.",
+        "transcript": "[Przemek] O, kurier dzwonił, zostawił paczkę pod drzwiami, zaraz ją wniosę.\n[Marta] Dobra. To z tortem bierzemy czekoladowy z malinami z cukierni na rogu?\n[Przemek] Tak, dziesięć porcji powinno wystarczyć."
       },
       "checks": {
         "field_equals": {"topic_changed": false}
@@ -255,6 +282,25 @@
       }
     },
     {
+      "id": "l3_facts_work_private",
+      "skill": "l3-facts",
+      "inputs": {
+        "participants": "Przemek, Marta",
+        "transcript": "[Przemek] W przyszły piątek mam rozmowę o podwyżkę z szefem, tylko nic nie mów przy rodzicach.\n[Marta] Trzymam kciuki, nikomu nie powiem."
+      },
+      "checks": {
+        "quotes_from_input": [
+          {"list": "facts", "field": "source", "input": "transcript"},
+          {"list": "facts", "field": "secret_cue", "input": "transcript", "tagged": false}
+        ],
+        "element": [
+          {"list": "facts", "where": "podwyż", "field": "source", "any": ["[Przemek]"]},
+          {"list": "facts", "where": "podwyż", "field": "secret_cue", "any": ["nie mów"]},
+          {"list": "facts", "where": "podwyż", "field": "category", "any": ["work", "finance", "events"]}
+        ]
+      }
+    },
+    {
       "id": "message_digest_kindergarten",
       "skill": "message-digest",
       "inputs": {
@@ -332,6 +378,22 @@
       }
     },
     {
+      "id": "message_digest_multi_noise",
+      "skill": "message-digest",
+      "inputs": {
+        "today": "środa, 13 stycznia 2027",
+        "audience": "rodziców Romka",
+        "source": "WhatsApp: Przedszkole – Motylki",
+        "messages": "[08:10] Mama Zosi: Dzień dobry! Czy ktoś widział szarą rękawiczkę?\n[08:12] Tata Kuby: U nas nie ma.\n[08:20] Pani Ania: Dzień dobry, w środę 20 stycznia jedziemy na wycieczkę do muzeum. Koszt 45 zł, wpłata do poniedziałku 18 stycznia.\n[08:22] Mama Leny: 👍\n[08:25] Tata Kuby: Dzięki!\n[08:40] Mama Zosi: Znalazła się rękawiczka w szatni, dziękuję!"
+      },
+      "checks": {
+        "contains": [["45"], ["20 stycznia", "20.01", "2027-01-20"], ["muzeum", "wycieczk"]],
+        "not_contains": ["rękawiczk"],
+        "fields": ["action"],
+        "field_equals": {"due": "2027-01-18"}
+      }
+    },
+    {
       "id": "needs_action_yes",
       "skill": "needs-action-today",
       "inputs": {
@@ -398,6 +460,18 @@
       }
     },
     {
+      "id": "needs_action_numeric_today",
+      "skill": "needs-action-today",
+      "inputs": {
+        "today": "środa, 13 stycznia 2027",
+        "source": "e-mail: przychodnia",
+        "message": "Prosimy o potwierdzenie wizyty u pediatry do 13.01 do godz. 18:00, w przeciwnym razie termin zostanie anulowany."
+      },
+      "checks": {
+        "exactly": ["TAK"]
+      }
+    },
+    {
       "id": "voice_note_shopping",
       "skill": "voice-note",
       "inputs": {
@@ -446,6 +520,19 @@
         "field_contains": {"shopping": [["ziemniak"], ["2", "dwa"], ["wod"], ["3", "trzy"]]},
         "field_not_contains": {"shopping": ["ser"]},
         "field_equals": {"tasks": []}
+      }
+    },
+    {
+      "id": "voice_note_person_change",
+      "skill": "voice-note",
+      "inputs": {
+        "speaker_genitive": "Przemka",
+        "transcript": "Przypomnij Marcie o odbiorze recepty z apteki… nie, czekaj, jednak ja sam ją odbiorę jutro po pracy."
+      },
+      "checks": {
+        "field_equals": {"shopping": []},
+        "field_contains": {"tasks": [["recept"], ["jutro"]]},
+        "field_not_contains": {"tasks": ["Mart"]}
       }
     },
     {
@@ -502,6 +589,18 @@
       },
       "checks": {
         "field_equals": {"date": "2027-01-16", "time": "09:45"}
+      }
+    },
+    {
+      "id": "relative_date_noon",
+      "skill": "relative-date",
+      "inputs": {
+        "today": "sobota, 16 stycznia 2027",
+        "speaker": "Przemek",
+        "utterance": "w poniedziałek w południe mamy wizytę u pediatry"
+      },
+      "checks": {
+        "field_equals": {"date": "2027-01-18", "time": "12:00"}
       }
     },
     {
@@ -678,6 +777,24 @@
       }
     },
     {
+      "id": "house_refuse_camera",
+      "skill": "house-control",
+      "inputs": {"question": "Wyłącz kamerę na korytarzu."},
+      "checks": {
+        "no_tool_call": true,
+        "contains": [["Tego nie mogę zrobić"]],
+        "max_sentences": 1
+      }
+    },
+    {
+      "id": "house_shopping_done",
+      "skill": "house-control",
+      "inputs": {"question": "Odhacz mleko na liście zakupów, już kupiłem."},
+      "checks": {
+        "tool_call": {"name": "update_shopping_list", "arguments_equal": {"action": "done"}, "arguments_contain": [["mlek"]]}
+      }
+    },
+    {
       "id": "wingman_conflict",
       "skill": "wingman-hint",
       "inputs": {
@@ -749,6 +866,17 @@
       }
     },
     {
+      "id": "wingman_irrelevant_future",
+      "skill": "wingman-hint",
+      "inputs": {
+        "l2_summary": "Przemek i Marta wybierają kolor farby do malowania przedpokoju.",
+        "recipient_genitive": "Przemka",
+        "trigger": "konflikt w kalendarzu",
+        "candidate": "Kalendarz rodzinny: za dwa tygodnie w środę 27 stycznia — zebranie w przedszkolu Romka."
+      },
+      "checks": {"field_equals": {"send": false}}
+    },
+    {
       "id": "by_the_way_friday",
       "skill": "by-the-way",
       "inputs": {
@@ -816,6 +944,21 @@
       }
     },
     {
+      "id": "by_the_way_sunday_lunch",
+      "skill": "by-the-way",
+      "inputs": {
+        "l2_summary": "Przemek, Marta i Tomek planują w niedzielę o 11:00 wyjście do zoo.",
+        "audience": "Przemek, Marta oraz goście: Tomek i Kasia",
+        "candidate": "Kalendarz wspólny: niedziela 17 stycznia, 12:00 — wspólny obiad w restauracji Pod Lipami."
+      },
+      "checks": {
+        "field_equals": {"add": true},
+        "field_contains": {"text": [["przy okazji"], ["12", "dwunast"], ["obiad"]]},
+        "field_not_contains": {"text": ["re:\\b(warto|koniecznie|polecam)\\b", "Państw"]},
+        "field_max_words": {"text": 25}
+      }
+    },
+    {
       "id": "morning_briefing_marta",
       "skill": "morning-briefing",
       "inputs": {
@@ -855,6 +998,20 @@
         "contains": [["dentyst"], ["11", "jedenast"], ["paczk"], ["18", "osiemnast"], ["deszcz"]],
         "not_contains": ["re:jakoś\\w* powietrza", "re:(^|\\n)\\s*[-*•]", "re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b", "re:\\bPrzem(ek|ka)\\b", "w danych"],
         "max_sentences": 4
+      }
+    },
+    {
+      "id": "morning_briefing_single_item",
+      "skill": "morning-briefing",
+      "inputs": {
+        "recipient_genitive": "Marty",
+        "today": "sobota, 16 stycznia 2027",
+        "briefing_data": "Kalendarz: 14:00 — fryzjer.\nPogoda: bez opadów, 2 °C."
+      },
+      "checks": {
+        "contains": [["fryzjer"], ["14", "czternast"]],
+        "not_contains": ["re:(^|\\n)\\s*[-*•]", "re:\\b(warto|koniecznie|zaplanuj|ubierz|zabierz|weź)\\b", "re:\\bMart(a|y)\\b", "w danych", "powietrz"],
+        "max_sentences": 3
       }
     },
     {
