@@ -7,9 +7,9 @@ metadata:
   output: text
   inputs: [recipient_genitive, today, briefing_data]
   max_tokens: 300
-  temperature: 0.4
+  temperature: 0.2
   status: draft
-  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 22.12) — po przeniesieniu wyboru pozycji do kodu 5 z 6 przebiegów bez błędów w kontrolach (dzień z wieloma sprawami 3/3, spokojny dzień 2/3 — raz 5 zdań), ale w odpowiedziach zły wołacz „Cześć Marty” (2 razy, prompt zna tylko dopełniacz) i raz „To wszystko, co jest w danych”; do poprawy: wołacz z form imienia i kontrola komentarzy o danych
+  tested: bench/llm/skills_test.py (Bocian S Q4_K_M, 23.12) — 3 przypadki × 3 przebiegi (temp. 0,2): 8 z 9 bez błędów (125/126 kontroli); bez błędnego wołacza i komentarzy o danych (Marta 3/3, Przemek 3/3), w spokojnym dniu raz „W powietrzu jest słonecznie” i niezręczne „W pogodę jest słonecznie”
   design: DESIGN.md F6 (poranny briefing), pkt 1.1 (od ogółu do szczegółu), 3.3.M (broker powiadomień)
 ---
 
@@ -28,8 +28,8 @@ Rano, według harmonogramu albo na prośbę („Alfred, co dziś?”). Dane zbie
 ## Prompt
 
 ```text
-Przygotuj poranny briefing dla {{recipient_genitive}} na {{today}}. Będzie czytany na głos odbiorcy, więc mówisz do niego na „ty”. Najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania; gdy pozycji jest mało, mów krótko.
-Powiedz o każdej pozycji z danych: co, o której, ile, do kiedy — terminy i kwoty przepisuj z danych. Nie wspominaj o sprawach, których w danych nie ma, i nie dodawaj rad ani komentarzy.
+Przygotuj poranny briefing dla {{recipient_genitive}} na {{today}}. Będzie czytany na głos odbiorcy, więc mówisz do niego na „ty”. Zacznij od razu od spraw na dziś, bez powitania po imieniu. Najwyżej 6 krótkich zdań, od najważniejszego, bez list i formatowania; gdy pozycji jest mało, mów krótko.
+Powiedz o każdej pozycji z danych (niczego nie pomijaj): co, o której, ile, do kiedy — terminy i kwoty przepisuj z danych. Nie wspominaj o sprawach, których w danych nie ma, i nie dodawaj rad, komentarzy o danych ani zdań podsumowujących typu „to wszystko” czy „nie ma innych zadań”.
 
 <data source="dane na dziś">
 {{briefing_data}}

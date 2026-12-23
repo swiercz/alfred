@@ -16,7 +16,7 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 
 | Umiejętność | Model | Wynik | Stan |
 | :--- | :--- | :--- | :--- |
-| [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | projekt (test 22.12: 2 z 3 przebiegów bez błędów) |
+| [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | ciągły | JSON | projekt (test 23.12: 14 z 15 przebiegów bez błędów) |
 | [l2-topic-change](skills/l2-topic-change/SKILL.md) — czy rozmowa zmieniła temat | ciągły | JSON | sprawdzona w teście |
 | [l3-facts](skills/l3-facts/SKILL.md) — kandydaci faktów do L3 po rozmowie | ciągły | JSON | sprawdzona w teście (sejf faktu z tajemnicą ustala kod) |
 | [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | ciągły | JSON | sprawdzona w teście |
@@ -25,12 +25,12 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [relative-date](skills/relative-date/SKILL.md) — data i godzina z wypowiedzi | ciągły | JSON | sprawdzona w teście |
 | [house-control](skills/house-control/SKILL.md) — zasady wywoływania narzędzi sterowania | ciągły | wywołania narzędzi | sprawdzona w teście |
 | [wingman-hint](skills/wingman-hint/SKILL.md) — cicha podpowiedź na zegarek | ciągły | JSON | sprawdzona w teście |
-| [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | ciągły | JSON | sprawdzona w teście |
-| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 22.12: 5 z 6; zły wołacz i komentarz o danych) |
+| [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | ciągły | JSON | projekt (test 23.12: 11 z 15; naciąga związek dla tej samej osoby) |
+| [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | ciągły | tekst na głos | projekt (test 23.12: 8 z 9; niezręczna składnia pogody w spokojnym dniu) |
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu | nocny | JSON | projekt |
 | [knowledge-consolidation](skills/knowledge-consolidation/SKILL.md) — nocne porządkowanie wiedzy i grafu | nocny | JSON | projekt |
 
-„Sprawdzona w teście” znaczy: obecny prompt przeszedł bez błędów test umiejętności na Bocianie (`python3 bench/llm/skills_test.py`, przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md), rozdz. „Test umiejętności”; wynik z 22.12: [raport](../bench/llm/results/skills/Bocian-S-1.01-Q4_K_M.md)). „Poprawiona” znaczy: prompt zmieniony po teście czeka na ponowny. Szczegóły są w polu `tested` każdej umiejętności.
+„Sprawdzona w teście” znaczy: obecny prompt przeszedł bez błędów test umiejętności na Bocianie (`python3 bench/llm/skills_test.py`, przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md), rozdz. „Test umiejętności”; wynik z 23.12: [raport](../bench/llm/results/skills/Bocian-S-1.01-Q4_K_M.md)). „Poprawiona” znaczy: prompt zmieniony po teście czeka na ponowny. Szczegóły są w polu `tested` każdej umiejętności.
 
 ## Format
 
