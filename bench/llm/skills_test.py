@@ -33,6 +33,7 @@ evaluates the saved answers again.
 A request without a response for LLM_TIMEOUT seconds (default 600) stops the run.
 """
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -95,7 +96,17 @@ def build_request(case, skill, suite, grammar):
         user = loader.render(loader.load_text("fragments", "turn-context")[1], inputs)
     else:
         user = loader.render(skill.prompt, inputs)
-    body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+    if case.get("image"):
+        img_path = (HERE / case["image"]).resolve()
+        if not img_path.is_file():
+            raise ValueError(f"image not found: {case['image']}")
+        mime = "image/jpeg" if img_path.suffix.lower() in (".jpg", ".jpeg") else "image/png"
+        b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+        user_content = [{"type": "text", "text": user},
+                        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]
+    else:
+        user_content = user
+    body = {"messages": [{"role": "system", "content": system}, {"role": "user", "content": user_content}],
             "max_tokens": int(meta.get("max_tokens", 300)), "temperature": float(meta.get("temperature", 0.2)),
             **SAMPLING}
     if meta["output"] == "tool_calls":
@@ -277,7 +288,11 @@ def selected_cases(suite, skills, args):
 def print_request(case, body):
     print(f"===== {case['id']} ({case['skill']}), request {request_id(body)}")
     for m in body["messages"]:
-        print(f"--- {m['role']}\n{m['content']}")
+        if isinstance(m["content"], list):
+            parts = [p["text"] if p.get("type") == "text" else f"<image: {case.get('image')}>" for p in m["content"]]
+            print(f"--- {m['role']}\n" + "\n".join(parts))
+        else:
+            print(f"--- {m['role']}\n{m['content']}")
     params = {k: v for k, v in body.items() if k not in ("messages", "tools", "response_format", "grammar")}
     if "tools" in body:
         params["tools"] = [t["function"]["name"] for t in body["tools"]]

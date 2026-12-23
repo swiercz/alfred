@@ -1031,6 +1031,96 @@
           {"list": "updates", "where": "102", "field": "change", "any": ["outdated", "contradicted"]}
         ]
       }
+    },
+    {
+      "id": "consolidation_contradiction_privacy",
+      "skill": "knowledge-consolidation",
+      "inputs": {
+        "date": "14 stycznia 2027 (czwartek)",
+        "l2_summaries": "[zakres PRIVATE:przemek] Przemek zmienił dentystę — od stycznia chodzi do dr. Kowalskiego przy ul. Lipowej zamiast do dr. Nowaka.\n[zakres PRIVATE:marta] Marta dowiedziała się po testach, że ma uczulenie na kiwi.",
+        "existing_facts": "fact_id 201: Przemek chodzi do dentysty dr. Nowaka. Zakres: PRIVATE:przemek.\nfact_id 202: Romek bardzo lubi jabłka. Zakres: HOUSEHOLD."
+      },
+      "checks": {
+        "field_contains": {"new_facts": [["Kowalsk"], ["kiwi"]]},
+        "field_not_contains": {"updates": ["202"]},
+        "element": [
+          {"list": "new_facts", "where": "Kowalsk", "field": "scope", "any": ["PRIVATE:przemek"]},
+          {"list": "new_facts", "where": "kiwi", "field": "scope", "any": ["PRIVATE:marta"]},
+          {"list": "updates", "where": "201", "field": "change", "any": ["outdated", "contradicted"]}
+        ]
+      }
+    },
+    {
+      "id": "consolidation_nothing_new",
+      "skill": "knowledge-consolidation",
+      "inputs": {
+        "date": "15 stycznia 2027 (piątek)",
+        "l2_summaries": "[zakres HOUSEHOLD] Przemek i Marta rozmawiali o tym, że Romek chodzi na basen we wtorki o 17:00 oraz że na obiad dziś będzie zupa pomidorowa.",
+        "existing_facts": "fact_id 101: Romek chodzi na basen we wtorki o 17:00. Zakres: HOUSEHOLD."
+      },
+      "checks": {
+        "field_equals": {"new_facts": [], "updates": []}
+      }
+    },
+    {
+      "id": "consolidation_entities_relations",
+      "skill": "knowledge-consolidation",
+      "inputs": {
+        "date": "16 stycznia 2027 (sobota)",
+        "l2_summaries": "[zakres HOUSEHOLD] Babcia Zosia (mama Przemka) przeprowadziła się do Krakowa. Znajomy Tomek zaczął pracę na Politechnice Wrocławskiej.",
+        "existing_facts": "brak"
+      },
+      "checks": {
+        "field_contains": {"new_facts": [["Krakow", "Kraków"], ["Politechni"]], "entities": [["Zosi"], ["Krak"], ["Tom"], ["Politechni"]], "relations": [["Zosi"], ["Tom"]]},
+        "field_equals": {"updates": []}
+      }
+    },
+    {
+      "id": "consolidation_secret_surprise",
+      "skill": "knowledge-consolidation",
+      "inputs": {
+        "date": "17 stycznia 2027 (niedziela)",
+        "l2_summaries": "[zakres PRIVATE:przemek] Przemek planuje niespodziankę na urodziny Marty — weekend w Gdańsku; poprosił, żeby nic jej nie mówić.",
+        "existing_facts": "fact_id 301: Marta ma urodziny 20 marca. Zakres: HOUSEHOLD."
+      },
+      "checks": {
+        "field_contains": {"new_facts": [["Gdańsk"]]},
+        "field_not_contains": {"updates": ["301"]},
+        "element": [
+          {"list": "new_facts", "where": "Gdańsk", "field": "scope", "any": ["PRIVATE:przemek"]},
+          {"list": "new_facts", "where": "Gdańsk", "field": "secret_cue", "any": ["nie mów", "niespodzian"]}
+        ]
+      }
+    },
+    {
+      "id": "receipt_grocery_discount",
+      "skill": "receipt-reading",
+      "image": "fixtures/receipts/grocery_discount.png",
+      "inputs": {},
+      "checks": {
+        "field_contains": {"merchant": [["POD LIPĄ", "Pod Lipą"]], "items": [["BANAN"], ["MLEKO", "OWSIAN"], ["CHLEB"], ["JAJK"]]},
+        "field_equals": {"purchased_at": "2027-01-14T17:42", "total": 37.4, "payment_method": "card"}
+      }
+    },
+    {
+      "id": "receipt_pharmacy_cash",
+      "skill": "receipt-reading",
+      "image": "fixtures/receipts/pharmacy_cash.png",
+      "inputs": {},
+      "checks": {
+        "field_contains": {"merchant": [["SŁONECZNA", "Słoneczna"]], "items": [["WITAMIN"], ["SYROP"], ["PLASTR"]]},
+        "field_equals": {"purchased_at": "2027-01-15T09:18", "total": 57.8, "payment_method": "cash"}
+      }
+    },
+    {
+      "id": "receipt_hardware_card",
+      "skill": "receipt-reading",
+      "image": "fixtures/receipts/hardware_card.png",
+      "inputs": {},
+      "checks": {
+        "field_contains": {"merchant": [["DOMEX", "Domex"]], "items": [["ŻARÓWK"], ["TAŚM"], ["WAŁEK"]]},
+        "field_equals": {"purchased_at": "2027-01-16T11:05", "total": 76.4, "payment_method": "card"}
+      }
     }
   ]
 }
