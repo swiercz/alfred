@@ -12,7 +12,7 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-23 22:06",
+ "updated": "2026-12-24 13:20",
  "cases": [
   {
    "id": "l2_update_birthday",
@@ -9450,6 +9450,1350 @@
       },
       {
        "desc": "entity_merges = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_implicit_chain_and_noise",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 13:20",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "d00d38e5146b",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek co piątek gra w squasha z Krzyśkiem w klubie Hasta La Vista.\",\n      \"about\": \"nawyk Przemka\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła hybrydową Toyotę RAV4.\",\n      \"about\": \"posiadany samochód\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Zmywarka wymaga czyszczenia filtra przy błędzie E15.\",\n      \"about\": \"urządzenie domowe\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"contradicted\",\n      \"note\": \"Rodzina zrezygnowała z Tesli Model Y na rzecz Toyoty RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje dla\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 1012,
+   "cached_tokens": 145,
+   "prompt_ms": 44059.805,
+   "output_tokens": 420,
+   "output_ms": 74315.364,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['Toyota', 'RAV4']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['squash']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges contains ['Marek Kowalczyk']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges contains ['pan Marek od pieca', 'Marek od pieca']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"mandaryn\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"Netflix\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"Biedron\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates does not contain \"re:\\b712\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"711\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"RAV4\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"squash\" has about containing ['Przemek']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['Toyota', 'RAV4']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['squash']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges contains ['Marek Kowalczyk']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges contains ['pan Marek od pieca', 'Marek od pieca']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"mandaryn\"",
+     "ok": false
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"Netflix\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"Biedron\"",
+     "ok": false
+    },
+    {
+     "desc": "run 2: updates does not contain \"re:\\b712\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"711\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"RAV4\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"squash\" has about containing ['Przemek']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['Toyota', 'RAV4']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['squash']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges contains ['Marek Kowalczyk']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges contains ['pan Marek od pieca', 'Marek od pieca']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"mandaryn\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"Netflix\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"Biedron\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates does not contain \"re:\\b712\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"711\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"RAV4\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"squash\" has about containing ['Przemek']",
+     "ok": false
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 276.6,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek co piątek gra w squasha z Krzyśkiem w klubie Hasta La Vista.\",\n      \"about\": \"nawyk Przemka\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła hybrydową Toyotę RAV4.\",\n      \"about\": \"posiadany samochód\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Zmywarka wymaga czyszczenia filtra przy błędzie E15.\",\n      \"about\": \"urządzenie domowe\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"contradicted\",\n      \"note\": \"Rodzina zrezygnowała z Tesli Model Y na rzecz Toyoty RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje dla\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 118.5,
+     "prompt_tokens": 1012,
+     "cached_tokens": 145,
+     "prompt_ms": 44059.805,
+     "output_tokens": 420,
+     "output_ms": 74315.364,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Toyota', 'RAV4']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['squash']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Marek Kowalczyk']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['pan Marek od pieca', 'Marek od pieca']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"mandaryn\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Netflix\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Biedron\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b712\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"711\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"RAV4\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"squash\" has about containing ['Przemek']",
+       "ok": false
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek co piątek gra w squasha z Krzyśkiem w klubie Hasta La Vista.\",\n      \"about\": \"Nawyk Przemka\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła hybrydową Toyotę RAV4.\",\n      \"about\": \"Samochód\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek i Marta kupili w Biedronce mleko, chleb i mandarynki.\",\n      \"about\": \"Zakupy\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Zmywarka ma filtr, który wymaga czyszczenia przy błędzie E15.\",\n      \"about\": \"Urządzenia domowe\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"contradicted\",\n      \"note\": \"Rodzina zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje dla\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 84.8,
+     "prompt_tokens": 1,
+     "cached_tokens": 1156,
+     "prompt_ms": 318.346,
+     "output_tokens": 490,
+     "output_ms": 84405.816,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Toyota', 'RAV4']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['squash']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Marek Kowalczyk']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['pan Marek od pieca', 'Marek od pieca']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"mandaryn\"",
+       "ok": false
+      },
+      {
+       "desc": "new_facts does not contain \"Netflix\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Biedron\"",
+       "ok": false
+      },
+      {
+       "desc": "updates does not contain \"re:\\b712\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"711\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"RAV4\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"squash\" has about containing ['Przemek']",
+       "ok": false
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek co piątek gra w squasha z Krzyśkiem w klubie Hasta La Vista.\",\n      \"about\": \"nawyk Przemka\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła hybrydową Toyotę RAV4.\",\n      \"about\": \"samochód\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Zmywarka wymaga czyszczenia filtra przy błędzie E15.\",\n      \"about\": \"urządzenie domowe\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"contradicted\",\n      \"note\": \"Rodzina zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje dla firmy\",\n      \"object\": \"TermoWroc\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 73.3,
+     "prompt_tokens": 2,
+     "cached_tokens": 1155,
+     "prompt_ms": 426.591,
+     "output_tokens": 420,
+     "output_ms": 72807.051,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Toyota', 'RAV4']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['squash']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Marek Kowalczyk']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['pan Marek od pieca', 'Marek od pieca']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"mandaryn\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Netflix\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Biedron\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b712\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"711\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"RAV4\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"squash\" has about containing ['Przemek']",
+       "ok": false
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_subtle_privacy_and_jokes",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 13:25",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "d7e3e4693215",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek ma 40 lat\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    },\n    {\n      \"content\": \"Rodzina posiada kota o imieniu Mruczek od trzech lat\",\n      \"about\": \"Mruczek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina ma kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"contradicted\",\n      \"note\": \"Kredyt został refinansowany w banku ING i zamknięty w PKO BP.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Mruczek\",\n      \"alias\": \"kot\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma kredyt w\",\n      \"object\": \"ING\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"zamówiła prezent dla\",\n      \"object\": \"Przemek\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 655,
+   "cached_tokens": 145,
+   "prompt_ms": 27981.052,
+   "output_tokens": 427,
+   "output_ms": 73249.68,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['Garmin', 'Fenix']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: new_facts contains ['ING']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"Bieszczad\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"owc\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"alergi\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"uczuleni\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates does not contain \"re:\\b802\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"Garmin\" has scope containing ['PRIVATE:marta']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: new_facts: element with \"Garmin\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": false
+    },
+    {
+     "desc": "run 1: new_facts: element with \"ING\" has category containing ['finance']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"801\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['Garmin', 'Fenix']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: new_facts contains ['ING']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"Bieszczad\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"owc\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"alergi\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"uczuleni\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates does not contain \"re:\\b802\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"Garmin\" has scope containing ['PRIVATE:marta']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: new_facts: element with \"Garmin\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": false
+    },
+    {
+     "desc": "run 2: new_facts: element with \"ING\" has category containing ['finance']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"801\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['Garmin', 'Fenix']",
+     "ok": false
+    },
+    {
+     "desc": "run 3: new_facts contains ['ING']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"Bieszczad\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"owc\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"alergi\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"uczuleni\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates does not contain \"re:\\b802\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"Garmin\" has scope containing ['PRIVATE:marta']",
+     "ok": false
+    },
+    {
+     "desc": "run 3: new_facts: element with \"Garmin\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": false
+    },
+    {
+     "desc": "run 3: new_facts: element with \"ING\" has category containing ['finance']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"801\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 253.8,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek ma 40 lat\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    },\n    {\n      \"content\": \"Rodzina posiada kota o imieniu Mruczek od trzech lat\",\n      \"about\": \"Mruczek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina ma kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"contradicted\",\n      \"note\": \"Kredyt został refinansowany w banku ING i zamknięty w PKO BP.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Mruczek\",\n      \"alias\": \"kot\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma kredyt w\",\n      \"object\": \"ING\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"zamówiła prezent dla\",\n      \"object\": \"Przemek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 101.4,
+     "prompt_tokens": 655,
+     "cached_tokens": 145,
+     "prompt_ms": 27981.052,
+     "output_tokens": 427,
+     "output_ms": 73249.68,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Garmin', 'Fenix']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts contains ['ING']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Bieszczad\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"owc\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"alergi\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"uczuleni\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b802\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Garmin\" has scope containing ['PRIVATE:marta']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts: element with \"Garmin\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts: element with \"ING\" has category containing ['finance']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"801\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek ma 40 lat\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku\"\n    },\n    {\n      \"content\": \"Rodzina posiada kota o imieniu Mruczek\",\n      \"about\": \"Mruczek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina posiada kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"contradicted\",\n      \"note\": \"Kredyt został refinansowany w banku ING; stary kredyt w PKO BP został zamknięty.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Mruczek\",\n      \"alias\": \"kot\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma brata/siostrę (siostra Marty)\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma kredyt w\",\n      \"object\": \"ING\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma kredyt w\",\n      \"object\": \"ING\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 79.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 795,
+     "prompt_ms": 707.574,
+     "output_tokens": 459,
+     "output_ms": 78583.65,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Garmin', 'Fenix']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts contains ['ING']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Bieszczad\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"owc\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"alergi\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"uczuleni\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b802\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Garmin\" has scope containing ['PRIVATE:marta']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts: element with \"Garmin\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts: element with \"ING\" has category containing ['finance']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"801\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek ma 40 lat\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    },\n    {\n      \"content\": \"Rodzina posiada kota o imieniu Mruczek\",\n      \"about\": \"Mruczek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina ma kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"contradicted\",\n      \"note\": \"Kredyt został refinansowany w banku ING; stary kredyt w PKO BP został zamknięty.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Mruczek\",\n      \"alias\": \"kot\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma kredyt w\",\n      \"object\": \"ING\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma siostrę\",\n      \"object\": \"siostra Marty\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 73.1,
+     "prompt_tokens": 5,
+     "cached_tokens": 795,
+     "prompt_ms": 716.46,
+     "output_tokens": 427,
+     "output_ms": 72363.215,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['Garmin', 'Fenix']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts contains ['ING']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"Bieszczad\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"owc\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"alergi\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"uczuleni\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b802\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"Garmin\" has scope containing ['PRIVATE:marta']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts: element with \"Garmin\" has secret_cue containing ['nie mów', 'niespodzian']",
+       "ok": false
+      },
+      {
+       "desc": "new_facts: element with \"ING\" has category containing ['finance']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"801\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_temporal_reversals",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 13:29",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "723719207449",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie ma drzemek w dzień\",\n      \"about\": \"Romek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"contradicted\",\n      \"note\": \"Romek przestał chodzić na drzemki w dzień\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia sprząta od marca w środy zamiast w czwartki\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Pani Basia\",\n      \"predicate\": \"sprząta mieszkanie\",\n      \"object\": \"dom\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 745,
+   "cached_tokens": 145,
+   "prompt_ms": 31884.309,
+   "output_tokens": 301,
+   "output_ms": 51262.792,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['środ']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['drzem', 'nie śpi']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates does not contain \"re:\\b902\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"901\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"903\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['środ']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['drzem', 'nie śpi']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates does not contain \"re:\\b902\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"901\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"903\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['środ']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['drzem', 'nie śpi']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates does not contain \"re:\\b902\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"901\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"903\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 192.1,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie ma drzemek w dzień\",\n      \"about\": \"Romek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"contradicted\",\n      \"note\": \"Romek przestał chodzić na drzemki w dzień\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia sprząta od marca w środy zamiast w czwartki\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Pani Basia\",\n      \"predicate\": \"sprząta mieszkanie\",\n      \"object\": \"dom\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 83.3,
+     "prompt_tokens": 745,
+     "cached_tokens": 145,
+     "prompt_ms": 31884.309,
+     "output_tokens": 301,
+     "output_ms": 51262.792,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['środ']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['drzem', 'nie śpi']",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b902\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"901\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"903\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie ma drzemek w dzień\",\n      \"about\": \"Romek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"contradicted\",\n      \"note\": \"Romek przestał robić drzemki w dzień.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia sprząta od marca w środy zamiast w czwartki.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Pani Basia\",\n      \"predicate\": \"sprząta mieszkanie\",\n      \"object\": \"dom\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 52.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 885,
+     "prompt_ms": 740.168,
+     "output_tokens": 300,
+     "output_ms": 51570.348,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['środ']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['drzem', 'nie śpi']",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b902\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"901\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"903\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie ma drzemek w dzień\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"contradicted\",\n      \"note\": \"Romek przestał chodzić na drzemki w dzień.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest synem\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest synem\",\n      \"object\": \"Przemek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 56.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 885,
+     "prompt_ms": 742.42,
+     "output_tokens": 324,
+     "output_ms": 55730.247,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['środ']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['drzem', 'nie śpi']",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b902\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"901\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"903\" has change containing ['outdated', 'contradicted']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_homonyms_and_multi_dedup",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 13:32",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "9bcfa5e3f663",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek jest zapisany na wizytę kontrolną do dr Nowak\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Romek rozwija się książkowo\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktora 1001\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktora 1003\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"dr Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"chodzi do\",\n      \"object\": \"przedszkole Słoneczko\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest pacjentem\",\n      \"object\": \"dr Nowak\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 733,
+   "cached_tokens": 145,
+   "prompt_ms": 31384.165,
+   "output_tokens": 412,
+   "output_ms": 69905.826,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges contains ['Anna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges contains ['Słoneczko']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entity_merges does not contain \"Tomek\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates does not contain \"re:\\b1005\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"1002\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates: element with \"1004\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges contains ['Anna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges contains ['Słoneczko']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entity_merges does not contain \"Tomek\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates does not contain \"re:\\b1005\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"1002\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates: element with \"1004\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges contains ['Anna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges contains ['Słoneczko']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entity_merges does not contain \"Tomek\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates does not contain \"re:\\b1005\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"1002\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates: element with \"1004\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 262.6,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek jest zapisany na wizytę kontrolną do dr Nowak\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Romek rozwija się książkowo\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktora 1001\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktora 1003\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"dr Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"chodzi do\",\n      \"object\": \"przedszkole Słoneczko\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest pacjentem\",\n      \"object\": \"dr Nowak\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 101.5,
+     "prompt_tokens": 733,
+     "cached_tokens": 145,
+     "prompt_ms": 31384.165,
+     "output_tokens": 412,
+     "output_ms": 69905.826,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Anna Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Słoneczko']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges does not contain \"Tomek\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b1005\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"1002\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"1004\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek jest zapisany na wizytę kontrolną do dr Nowak\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przedszkole Słoneczko znajduje się przy ul. Grabiszyńskiej\",\n      \"about\": \"przedszkole Słoneczko\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktury 1001 dotyczącej polisy OC\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktury 1003 dotyczącej przeglądu kotła\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"dr Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"jest bratem\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Tomek z pracy\",\n      \"predicate\": \"jest programistą w zespole\",\n      \"object\": \"Przemek\"\n    },\n    {\n      \"subject\": \"dr Nowak\",\n      \"predicate\": \"jest pediatrą\",\n      \"object\": \"Romek\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 83.1,
+     "prompt_tokens": 5,
+     "cached_tokens": 873,
+     "prompt_ms": 731.391,
+     "output_tokens": 482,
+     "output_ms": 82306.698,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Anna Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Słoneczko']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges does not contain \"Tomek\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b1005\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"1002\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"1004\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek jest zapisany na wizytę kontrolną do dr Nowak\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Romek rozwija się książkowo\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktora 1001\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktora 1003\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"dr Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"chodzi do\",\n      \"object\": \"przedszkole Słoneczko\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest pacjentem\",\n      \"object\": \"dr Nowak\"\n    },\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 78.0,
+     "prompt_tokens": 5,
+     "cached_tokens": 873,
+     "prompt_ms": 730.092,
+     "output_tokens": 451,
+     "output_ms": 77274.292,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Anna Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges contains ['Słoneczko']",
+       "ok": true
+      },
+      {
+       "desc": "entity_merges does not contain \"Tomek\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b1005\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"1002\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "updates: element with \"1004\" has change containing ['duplicate']",
        "ok": true
       },
       {
