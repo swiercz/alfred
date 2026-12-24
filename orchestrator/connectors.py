@@ -86,8 +86,8 @@ class SignalConnector:
         """Process a receipt photo strictly locally via Gemma-4-12B `receipt-reading` skill."""
         return local_llm.run_skill(
             "receipt-reading",
-            {"image_url": f"data:{mime};base64,{image_b64}"},
-            model="gemma",
+            {},
+            image_data_url=f"data:{mime};base64,{image_b64}",
         )
 
 

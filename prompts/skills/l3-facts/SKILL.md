@@ -34,7 +34,7 @@ Rozmawiają: {{participants}}.
 {{transcript}}
 
 Zwróć wyłącznie JSON: {"facts": [...]}. Każdy fakt dotyczy jednej sprawy i jest obiektem:
-- source: wypowiedź, z której pochodzi fakt, przepisana dosłownie i bez tłumaczenia, z imieniem mówiącego, np. „[Imię] dosłowny fragment”;
+- source: wypowiedź, z której pochodzi fakt, przepisana dosłownie znak po znaku bez zmian i bez tłumaczenia, z imieniem mówiącego, np. „[Imię] dosłowny fragment”;
 - content: jedno zdanie po polsku, z imionami zamiast zaimków; „ja” i formy pierwszej osoby (np. „kupiłam”) to mówiący z source, a „ty” i „twój” — jego rozmówca;
 - about: osoba albo rzecz, której fakt dotyczy;
 - category: health, family, events, home, preferences, finance, work albo other;

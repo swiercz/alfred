@@ -437,6 +437,30 @@ class PostgresStore:
                 for r in cur.fetchall()
             ]
 
+    def list_kg_entities(self, *, limit: int = 200) -> list[dict[str, Any]]:
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                "SELECT kind, name, aliases FROM kg_entities ORDER BY entity_id ASC LIMIT %s",
+                (int(limit),),
+            )
+            return [{"kind": r[0], "name": r[1], "aliases": list(r[2] or [])} for r in cur.fetchall()]
+
+    def flag_l3_fact(self, fact_id: int, flag: str) -> bool:
+        """Mark an existing L3 fact with a lifecycle flag (outdated/contradicted/duplicate) without deleting."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE memory_l3
+                SET flags = CASE
+                    WHEN %s = ANY(flags) THEN flags
+                    ELSE array_append(flags, %s)
+                END
+                WHERE fact_id = %s
+                """,
+                (flag, flag, int(fact_id)),
+            )
+            return cur.rowcount > 0
+
     def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> None:
         with self._connect() as conn, conn.cursor() as cur:
             cur.execute(
@@ -630,282 +654,6 @@ class PostgresStore:
             )
             return int(cur.fetchone()[0])
 
-    def delete_recent_l1(self, *, zone: str, seconds: int = 60) -> int:
-        """Delete recent L1 rows from PostgreSQL (used by F16 'zapomnij' and REMOTE_AUDIENCE ~60s scrub)."""
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                DELETE FROM memory_l1
-                WHERE zone = %s AND ts >= NOW() - (%s * INTERVAL '1 second')
-                """,
-                (zone, int(seconds)),
-            )
-            return int(cur.rowcount)
-
-    def search_memory_l3(
-        self,
-        query: str,
-        *,
-        limit: int = 8,
-        include_unconfirmed: bool = False,
-        query_embedding: list[float] | None = None,
-    ) -> list[L3Fact]:
-        """Hybrid search over memory_l3: Reciprocal Rank Fusion of GIN FTS + pgvector cosine similarity."""
-        q = (query or "").strip()
-        if not q and not query_embedding:
-            return []
-        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
-        rrf_k = 60.0
-        scores: dict[int, float] = {}
-        facts_by_id: dict[int, L3Fact] = {}
-
-        def _row_to_fact(r: tuple[Any, ...]) -> L3Fact:
-            return L3Fact(
-                fact_id=int(r[0]),
-                scope=r[1],
-                content=r[2],
-                owner_id=r[3],
-                category=r[4],
-                flags=frozenset(r[5] or ()),
-                known_to=frozenset(r[6] or ()),
-                hidden_from=frozenset(r[7] or ()),
-            )
-
-        with self._connect() as conn, conn.cursor() as cur:
-            # 1. Full-text search (GIN search_tsv + fallback stem ILIKE)
-            fts_rows: list[tuple[Any, ...]] = []
-            if q:
-                cur.execute(
-                    f"""
-                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                    FROM memory_l3
-                    WHERE search_tsv @@ plainto_tsquery('simple', %s)
-                      {conf_clause}
-                    ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
-                    LIMIT %s
-                    """,
-                    (q, q, int(limit) * 2),
-                )
-                fts_rows = cur.fetchall()
-                if not fts_rows:
-                    words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
-                    if words:
-                        stem = words[0][: max(4, len(words[0]) - 2)]
-                        cur.execute(
-                            f"""
-                            SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                            FROM memory_l3
-                            WHERE content ILIKE %s
-                              {conf_clause}
-                            ORDER BY created_at DESC
-                            LIMIT %s
-                            """,
-                            (f"%{stem}%", int(limit) * 2),
-                        )
-                        fts_rows = cur.fetchall()
-
-            for rank, r in enumerate(fts_rows, start=1):
-                fact = _row_to_fact(r)
-                facts_by_id[fact.fact_id] = fact
-                scores[fact.fact_id] = scores.get(fact.fact_id, 0.0) + 1.0 / (rrf_k + rank)
-
-            # 2. Vector semantic search (pgvector HNSW cosine distance)
-            if query_embedding:
-                vec_lit = format_pgvector(query_embedding)
-                cur.execute(
-                    f"""
-                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                    FROM memory_l3
-                    WHERE embedding IS NOT NULL
-                      {conf_clause}
-                    ORDER BY embedding <=> %s::vector ASC
-                    LIMIT %s
-                    """,
-                    (vec_lit, int(limit) * 2),
-                )
-                for rank, r in enumerate(cur.fetchall(), start=1):
-                    fact = _row_to_fact(r)
-                    facts_by_id[fact.fact_id] = fact
-                    scores[fact.fact_id] = scores.get(fact.fact_id, 0.0) + 1.0 / (rrf_k + rank)
-
-        ranked_ids = sorted(scores.keys(), key=lambda fid: scores[fid], reverse=True)[: int(limit)]
-        return [facts_by_id[fid] for fid in ranked_ids]
-
-    def set_l3_embedding(self, fact_id: int, embedding: list[float]) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s",
-                (format_pgvector(embedding), int(fact_id)),
-            )
-
-    # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
-
-    def recent_l2_summaries(
-        self,
-        *,
-        days: int = 1,
-        hours: int | None = None,
-        limit: int = 100,
-    ) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            if hours is not None:
-                cur.execute(
-                    """
-                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
-                    FROM memory_l2
-                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
-                    ORDER BY updated_at ASC
-                    LIMIT %s
-                    """,
-                    (int(hours), int(limit)),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
-                    FROM memory_l2
-                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
-                    ORDER BY updated_at ASC
-                    LIMIT %s
-                    """,
-                    (int(days), int(limit)),
-                )
-            def _format_l2_summary(raw: Any) -> str:
-                if not raw:
-                    return ""
-                if isinstance(raw, str):
-                    try:
-                        parsed = json.loads(raw)
-                    except ValueError:
-                        return raw
-                else:
-                    parsed = raw
-                if not isinstance(parsed, dict):
-                    return str(raw)
-                parts: list[str] = []
-                if parsed.get("summary"):
-                    parts.append(str(parsed["summary"]))
-                if parsed.get("decisions"):
-                    parts.append("Ustalenia: " + "; ".join(str(x) for x in parsed["decisions"]))
-                if parsed.get("tasks"):
-                    parts.append("Zadania: " + "; ".join(str(x) for x in parsed["tasks"]))
-                if parsed.get("open_questions"):
-                    parts.append("Otwarte pytania: " + "; ".join(str(x) for x in parsed["open_questions"]))
-                return " ".join(parts)
-
-            return [
-                {
-                    "session_id": r[0],
-                    "zone": r[1],
-                    "topic": r[2],
-                    "summary": _format_l2_summary(r[3]),
-                    "updated_at": r[4].isoformat() if r[4] else "",
-                }
-                for r in cur.fetchall()
-            ]
-
-    def recent_l3_facts(self, *, days: int = 90, limit: int = 200) -> list[L3Fact]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                FROM memory_l3
-                WHERE created_at >= NOW() - (%s * INTERVAL '1 day')
-                ORDER BY created_at DESC
-                LIMIT %s
-                """,
-                (int(days), int(limit)),
-            )
-            return [
-                L3Fact(
-                    fact_id=int(r[0]),
-                    scope=r[1],
-                    content=r[2],
-                    owner_id=r[3],
-                    category=r[4],
-                    flags=frozenset(r[5] or ()),
-                    known_to=frozenset(r[6] or ()),
-                    hidden_from=frozenset(r[7] or ()),
-                )
-                for r in cur.fetchall()
-            ]
-
-    def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO kg_entities (kind, name, aliases, scope)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (kind, name) DO UPDATE SET
-                    aliases = ARRAY(SELECT DISTINCT unnest(kg_entities.aliases || EXCLUDED.aliases)),
-                    updated_at = NOW()
-                """,
-                (kind, name, list(aliases or []), scope),
-            )
-
-    def upsert_kg_relation(self, *, subject: str, predicate: str, obj: str, scope: str = "HOUSEHOLD") -> None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO kg_relations (subject_name, predicate, object_name, scope)
-                VALUES (%s, %s, %s, %s)
-                ON CONFLICT (subject_name, predicate, object_name) DO NOTHING
-                """,
-                (subject, predicate, obj, scope),
-            )
-
-    def record_kb_job(self, *, kind: str, lookback_days: int, stats: Mapping[str, Any], status: str = "done") -> int:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO kb_jobs (kind, lookback_days, stats, status, finished_at)
-                VALUES (%s, %s, %s::jsonb, %s, NOW())
-                RETURNING job_id
-                """,
-                (kind, int(lookback_days), json.dumps(dict(stats), ensure_ascii=False), status),
-            )
-            return int(cur.fetchone()[0])
-
-    def enqueue_router_sample(self, query_text: str, predicted_label: str, confidence: float) -> None:
-        """Queue an uncertain daytime query for nightly Gemma labeling (zero daytime LLM cost)."""
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                INSERT INTO router_training_queue (query_text, predicted_label, confidence)
-                VALUES (%s, %s, %s)
-                """,
-                (query_text, predicted_label, float(confidence)),
-            )
-
-    def pop_pending_router_samples(self, *, limit: int = 50) -> list[tuple[int, str]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT id, query_text FROM router_training_queue
-                WHERE processed = FALSE
-                ORDER BY ts ASC
-                LIMIT %s
-                """,
-                (int(limit),),
-            )
-            return [(int(r[0]), str(r[1])) for r in cur.fetchall()]
-
-    def mark_router_sample_processed(self, sample_id: int) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("UPDATE router_training_queue SET processed = TRUE WHERE id = %s", (int(sample_id),))
-
-    def save_router_example(self, query_text: str, label: str, *, source: str = "gemma") -> None:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                "INSERT INTO router_training_examples (query_text, label, source) VALUES (%s, %s, %s)",
-                (query_text, label, source),
-            )
-
-    def load_router_examples(self) -> list[tuple[str, str, str]]:
-        with self._connect() as conn, conn.cursor() as cur:
-            cur.execute("SELECT query_text, label, source FROM router_training_examples ORDER BY id ASC")
-            return [(str(r[0]), str(r[1]), str(r[2])) for r in cur.fetchall()]
-
 
 class RedisL1Stream:
     """Durable event-driven IPC (Redis Streams) from ASR/transcription to orchestrator workers."""
@@ -1046,3 +794,44 @@ class RedisL1Buffer:
 
     def clear_zone(self, zone: str) -> None:
         self._r.delete(f"l1:{zone}")
+
+
+class RedisTtsBus:
+    """Redis Pub/Sub bus delivering synthesized TTS PCM frames from VoiceWorker to AudioGateway."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 6379, channel: str = "tts:play") -> None:
+        import redis  # noqa: PLC0415
+
+        self._r = redis.Redis(host=host, port=port, decode_responses=True)
+        self.channel = channel
+
+    def publish_audio(self, zone: str, pcm16: bytes, *, sample_rate: int = 22050) -> int:
+        import base64  # noqa: PLC0415
+
+        payload = json.dumps(
+            {
+                "zone": zone,
+                "sample_rate": int(sample_rate),
+                "pcm_b64": base64.b64encode(pcm16).decode("ascii"),
+            },
+            separators=(",", ":"),
+        )
+        return int(self._r.publish(self.channel, payload))
+
+    def listen(self, on_play, *, stop_event) -> None:
+        import base64  # noqa: PLC0415
+
+        pubsub = self._r.pubsub(ignore_subscribe_messages=True)
+        pubsub.subscribe(self.channel)
+        try:
+            while not stop_event.is_set():
+                msg = pubsub.get_message(timeout=0.5)
+                if msg and msg.get("type") == "message":
+                    try:
+                        data = json.loads(str(msg["data"]))
+                        pcm = base64.b64decode(data["pcm_b64"])
+                        on_play(str(data["zone"]), pcm, int(data.get("sample_rate", 22050)))
+                    except Exception:
+                        continue
+        finally:
+            pubsub.close()

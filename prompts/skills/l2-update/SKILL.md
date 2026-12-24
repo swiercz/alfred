@@ -37,7 +37,7 @@ Nowy fragment transkrypcji:
 Zaktualizuj stan rozmowy po polsku. Zwróć wyłącznie JSON:
 - zone, participants, topic — ze stanu; nowych uczestników dopisz;
 - decisions — ustalenia (co, kiedy, gdzie, godziny cyframi np. 18:00, warunki); dotychczasowe zachowaj, zmienione zaktualizuj; nie myl godzin z liczbą osób;
-- tasks — zadania {"who", "what", "when"}; pomiń drobne czynności robione od razu (np. herbata);
+- tasks — zadania {"who", "what", "when"} (także zadania gości); pomiń drobne czynności robione od razu (np. herbata);
 - open_questions — tylko nierozstrzygnięte (rozstrzygnięte usuń);
 - positions — tylko przy sporze: [{"who", "stance"}]; inaczej [].
 ```

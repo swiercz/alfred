@@ -12,6 +12,7 @@ from typing import Any, Callable
 
 from audio.tts import StreamingTTSSynthesizer, SynthesisResult
 
+from .embeddings import Embedder, HashingPolishEmbedder
 from .privacy import HouseMode, PrivacyState
 from .storage import PostgresStore, RedisL1Stream
 from .turn_handler import TurnHandler, TurnResult
@@ -29,6 +30,8 @@ class VoiceWorker:
         turn_handler: TurnHandler,
         tts: StreamingTTSSynthesizer,
         pg: PostgresStore | None = None,
+        embedder: Embedder | None = None,
+        l2_provider: Callable[[str], str] | None = None,
         privacy_provider: Callable[[str], PrivacyState] | None = None,
         on_audio: Callable[[str, SynthesisResult], None] | None = None,
         consumer: str = "voice-worker-1",
@@ -37,6 +40,8 @@ class VoiceWorker:
         self.turn_handler = turn_handler
         self.tts = tts
         self.pg = pg
+        self.embedder: Embedder = embedder or HashingPolishEmbedder()
+        self.l2_provider = l2_provider
         self.privacy_provider = privacy_provider or (
             lambda _zone: PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset())
         )
@@ -71,7 +76,17 @@ class VoiceWorker:
         speaker = str(fields.get("speaker") or "unknown")
         privacy = self.privacy_provider(zone)
 
-        l3_candidates = self.pg.search_memory_l3(question, limit=6) if self.pg is not None else []
+        l3_candidates = (
+            self.pg.search_memory_l3(
+                question,
+                limit=6,
+                include_unconfirmed=True,
+                query_embedding=self.embedder.embed_query(question),
+            )
+            if self.pg is not None
+            else []
+        )
+        l2_summary = self.l2_provider(zone) if self.l2_provider is not None else ""
         strict_local_tts = bool(privacy.private_mode)
 
         def _speak_sentence(sentence: str) -> None:
@@ -89,6 +104,7 @@ class VoiceWorker:
             channel="public",
             privacy=privacy,
             l3_candidates=l3_candidates,
+            l2_summary=l2_summary,
             on_sentence=_speak_sentence,
         )
         self.stats["turns_handled"] += 1

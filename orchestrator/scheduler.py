@@ -20,6 +20,7 @@ from typing import Callable
 
 from audio.tts import MockTTSBackend, PiperTTSBackend, StreamingTTSSynthesizer, default_piper_model_path
 
+from .apartment import build_default_safety_policy
 from .classifier import AdaptiveQueryClassifier
 from .connectors import CalendarConnector, SignalConnector
 from .dreaming import DreamingJob
@@ -28,8 +29,8 @@ from .ha_client import HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
-from .safety import SafetyPolicy
-from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream
+from .router import RouteTarget, get_default_classifier
+from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisTtsBus
 from .streaming import GeminiClient
 from .turn_handler import TurnHandler
 from .voice_worker import VoiceWorker
@@ -96,12 +97,21 @@ def run_daemon(
     pg = PostgresStore()
     egress = EgressGuard(log_sink=pg.log_egress)
     llm = LocalLLMClient()
-    safety = SafetyPolicy()
+    safety = build_default_safety_policy()
     ha = HomeAssistantClient(safety=safety)
     hps = HpsPresenceBridge()
     redis_l1 = RedisL1Buffer(host=redis_l1_host, port=redis_l1_port)
+    tts_bus = RedisTtsBus(host=redis_host, port=redis_port)
     gemini = GeminiClient(egress=egress)
-    classifier = AdaptiveQueryClassifier()
+    classifier = get_default_classifier()
+    try:
+        for q_text, lbl, _src in pg.load_router_examples():
+            try:
+                classifier.add_example(q_text, RouteTarget(lbl))
+            except ValueError:
+                continue
+    except Exception as exc:
+        log.warning("Could not load persisted router examples on startup: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier)
     _signal_conn = SignalConnector()
     _calendar_conn = CalendarConnector()
@@ -118,20 +128,30 @@ def run_daemon(
 
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
     wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
-    pipeline = MemoryPipeline(llm=llm, pg=pg, redis_l1=redis_l1)
+    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1)
+
+    def _zone_l2_summary(zone: str) -> str:
+        sess = pipeline.sessions.get(zone)
+        return pipeline._summarize_l2(sess.l2_state) if sess and sess.l2_state.get("topic") else ""
+
     voice_worker = VoiceWorker(
         wake_stream=wake_stream,
         turn_handler=turn_handler,
         tts=build_default_tts(),
         pg=pg,
+        l2_provider=_zone_l2_summary,
         privacy_provider=hps.privacy_state_for,
+        on_audio=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
     )
 
     def _l1_loop() -> None:
         while not stop.is_set():
             try:
                 entries = l1_stream.read_batch(consumer="orchestrator-l1", count=20, block_ms=500)
+                if not entries:
+                    continue
                 acked: list[str] = []
+                by_zone: dict[str, list[dict[str, str]]] = {}
                 for eid, fields in entries:
                     if fields.get("event") == "utterance_refined":
                         acked.append(eid)
@@ -140,8 +160,16 @@ def run_daemon(
                     speaker = str(fields.get("speaker") or "unknown")
                     text = str(fields.get("text") or "").strip()
                     if text:
-                        pipeline.ingest_utterance(zone=zone, speaker=speaker, text=text, privacy=hps.privacy_state_for(zone))
+                        by_zone.setdefault(zone, []).append({"speaker": speaker, "text": text})
                     acked.append(eid)
+                for zone, utts in by_zone.items():
+                    # persist_l1=False because standalone L1Archiver persists raw L1 to memory_l1
+                    pipeline.process_chunk(
+                        zone=zone,
+                        utterances=utts,
+                        privacy=hps.privacy_state_for(zone),
+                        persist_l1=False,
+                    )
                 if acked:
                     l1_stream.ack(*acked)
             except Exception as exc:

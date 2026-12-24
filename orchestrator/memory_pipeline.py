@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient, extract_source_speaker, resolve_l3_fact_candidate
 from .privacy import PrivacyState
 from .storage import PostgresStore, RedisL1Buffer
@@ -45,10 +46,12 @@ class MemoryPipeline:
         llm: LocalLLMClient,
         pg: PostgresStore | None = None,
         l1_cache: RedisL1Buffer | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self.llm = llm
         self.pg = pg
         self.l1_cache = l1_cache
+        self.embedder: Embedder = embedder or HashingPolishEmbedder()
         self.sessions: dict[str, ZoneSession] = {}
 
     def ingest_utterance(
@@ -59,6 +62,7 @@ class MemoryPipeline:
         text: str,
         privacy: PrivacyState,
         ts: float | None = None,
+        persist_l1: bool = True,
     ) -> int | None:
         """Persist a single L1 utterance or scrub recent L1 if recording is disallowed."""
         if not privacy.allow_recording:
@@ -76,7 +80,7 @@ class MemoryPipeline:
 
         if self.l1_cache is not None:
             self.l1_cache.append_utterance(zone, speaker, text, ts=ts)
-        if self.pg is not None:
+        if persist_l1 and self.pg is not None:
             return self.pg.save_l1_utterance(
                 zone=zone, speaker=speaker, text=text, session_id=sess.session_id
             )
@@ -88,13 +92,20 @@ class MemoryPipeline:
         zone: str,
         utterances: Sequence[Mapping[str, str]],
         privacy: PrivacyState,
+        persist_l1: bool = True,
     ) -> dict[str, Any]:
         """Run L1 -> L2 (topic-change + l2-update) and L2 -> L3 on topic switch via Gemma-4-12B."""
         if not privacy.allow_recording or not utterances:
             return {"recorded": False, "topic_changed": False, "l2_state": None, "l3_candidates": []}
 
         for u in utterances:
-            self.ingest_utterance(zone=zone, speaker=u["speaker"], text=u["text"], privacy=privacy)
+            self.ingest_utterance(
+                zone=zone,
+                speaker=u["speaker"],
+                text=u["text"],
+                privacy=privacy,
+                persist_l1=persist_l1,
+            )
 
         sess = self._ensure_session(zone, [u["speaker"] for u in utterances])
         transcript = format_l1_lines(utterances)
@@ -168,6 +179,8 @@ class MemoryPipeline:
                     source=resolved["source"],
                     confirmed=False,
                 )
+                if fact_id and hasattr(self.pg, "set_l3_embedding"):
+                    self.pg.set_l3_embedding(int(fact_id), self.embedder.embed_passage(resolved["content"]))
                 resolved["fact_id"] = fact_id
             saved.append(resolved)
         return saved

@@ -109,7 +109,10 @@ class DreamingJob:
             self._index_fact_embedding(fid, nf["content"])
             stats["new_facts"] += 1
 
-        stats["updates"] = len(parsed.get("updates", []))
+        for upd in parsed.get("updates", []):
+            if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
+                self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
+            stats["updates"] += 1
 
         for ent in parsed.get("entities", []):
             self.pg.upsert_kg_entity(
@@ -167,6 +170,12 @@ class DreamingJob:
             if l3_rows
             else "brak"
         )
+        existing_ent_rows = self.pg.list_kg_entities(limit=200) if hasattr(self.pg, "list_kg_entities") else []
+        existing_ent_text = (
+            "; ".join(f"{e['kind']}: {e['name']}" for e in existing_ent_rows)
+            if existing_ent_rows
+            else "brak"
+        )
         window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
         resp = self.llm.run_skill(
             "weekly-dreaming",
@@ -174,7 +183,7 @@ class DreamingJob:
                 "window": window,
                 "l2_history": l2_text,
                 "existing_facts": l3_text,
-                "existing_entities": "brak",
+                "existing_entities": existing_ent_text,
             },
         )
         parsed = json.loads(resp["choices"][0]["message"]["content"])
@@ -192,7 +201,10 @@ class DreamingJob:
             self._index_fact_embedding(fid, nf["content"])
             stats["new_facts"] += 1
 
-        stats["updates"] = len(parsed.get("updates", []))
+        for upd in parsed.get("updates", []):
+            if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
+                self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
+            stats["updates"] += 1
         for m in parsed.get("entity_merges", []):
             self.pg.upsert_kg_entity(kind=m["kind"], name=m["canonical"], aliases=[m["alias"]])
             stats["entity_merges"] += 1

@@ -13,9 +13,10 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 
-from orchestrator.storage import RedisL1Stream
+from orchestrator.storage import RedisL1Stream, RedisTtsBus
 
 from .gateway import AudioGateway, NodeSource
 from .stt import (
@@ -156,7 +157,17 @@ def main() -> None:
         vad_factory=vad_factory,
     )
     gw.start()
-    log.info("AudioGateway started with %d source(s), backend=%s", len(sources), args.backend)
+    tts_bus = RedisTtsBus(host=args.redis_host, port=args.redis_port)
+    tts_stop = threading.Event()
+    tts_thread = threading.Thread(
+        target=tts_bus.listen,
+        args=(lambda z, pcm, sr: gw.play_tts(z, pcm, sample_rate=sr),),
+        kwargs={"stop_event": tts_stop},
+        name="tts-playback-sub",
+        daemon=True,
+    )
+    tts_thread.start()
+    log.info("AudioGateway started with %d source(s), backend=%s (TTS bus active)", len(sources), args.backend)
 
     running = True
 
@@ -169,6 +180,8 @@ def main() -> None:
 
     while running:
         time.sleep(0.5)
+    tts_stop.set()
+    tts_thread.join(timeout=2.0)
     gw.stop()
     log.info("AudioGateway stopped. stats=%s", gw.stats)
     sys.exit(0)

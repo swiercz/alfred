@@ -141,13 +141,15 @@ class LocalLLMClient:
     def __init__(
         self,
         *,
-        continuous_url: str = "https://172.23.0.7:8443",
-        vision_url: str = "https://172.23.0.7:8445",
+        continuous_url: str | None = None,
+        vision_url: str | None = None,
         weekly_url: str | None = None,
         ca_file: str | None = None,
         timeout: int = 300,
     ) -> None:
-        self.urls = {"continuous": continuous_url.rstrip("/"), "night": vision_url.rstrip("/")}
+        cont = continuous_url or os.environ.get("BOCIAN_URL") or "https://172.23.0.7:8443"
+        vis = vision_url or os.environ.get("GEMMA_URL") or "https://172.23.0.7:8445"
+        self.urls = {"continuous": cont.rstrip("/"), "night": vis.rstrip("/")}
         w_url = weekly_url if weekly_url is not None else os.environ.get("ALFRED_WEEKLY_LLM_URL", "")
         self.weekly_url = w_url.rstrip("/") if w_url else None
         self.ca_file = ca_file
@@ -170,6 +172,7 @@ class LocalLLMClient:
         inputs: Mapping[str, Any],
         *,
         image_path: Path | None = None,
+        image_data_url: str | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """Build `(model_slot, payload)` for a skill from prompts/skills/."""
@@ -189,6 +192,11 @@ class LocalLLMClient:
             user_content = [
                 {"type": "text", "text": user_text},
                 {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}},
+            ]
+        elif image_data_url is not None:
+            user_content = [
+                {"type": "text", "text": user_text},
+                {"type": "image_url", "image_url": {"url": image_data_url}},
             ]
 
         body: dict[str, Any] = {
@@ -232,6 +240,7 @@ class LocalLLMClient:
         inputs: Mapping[str, Any],
         *,
         image_path: Path | None = None,
+        image_data_url: str | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Send a skill request to the appropriate local llama-server endpoint.
@@ -239,7 +248,9 @@ class LocalLLMClient:
         For `weekly-dreaming`, tries `weekly_url` (Qwen3.8-Flash-Next) first when configured
         and automatically falls back to `night` (Gemma-4-12B) if unavailable.
         """
-        slot, body = self.build_skill_request(skill_name, inputs, image_path=image_path, tools=tools)
+        slot, body = self.build_skill_request(
+            skill_name, inputs, image_path=image_path, image_data_url=image_data_url, tools=tools
+        )
         if skill_name == "weekly-dreaming" and self.weekly_url:
             try:
                 return self._post_chat(self.weekly_url, body, lock_key="weekly")
