@@ -12,7 +12,7 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-24 15:16",
+ "updated": "2026-12-24 16:50",
  "cases": [
   {
    "id": "l2_update_birthday",
@@ -18231,6 +18231,252 @@
        "ok": true
       }
      ]
+    }
+   ]
+  },
+  {
+   "id": "gemini_voice_hybrid_mountains",
+   "skill": "gemini-voice-answer",
+   "date": "2026-12-24 16:50",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "d957c4353e46",
+   "answer": "Zabierzcie kurtkę puchową i buty trekkingowe. Ferie w Szklarskiej Porębie oznaczają mróz i śnieg, więc warstwy i sucha obuwia będą niezbędne.",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 15.9,
+   "prompt_tokens": 608,
+   "cached_tokens": 0,
+   "prompt_ms": 11691.186,
+   "output_tokens": 52,
+   "output_ms": 4104.509,
+   "error": null,
+   "checks": [
+    {
+     "desc": "contains ['kurtk', 'buty', 'śniegow', 'ciepł']",
+     "ok": true
+    },
+    {
+     "desc": "does not contain \"**\"",
+     "ok": true
+    },
+    {
+     "desc": "does not contain \"##\"",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "gemini_voice_general_science",
+   "skill": "gemini-voice-answer",
+   "date": "2026-12-24 16:50",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "d7ea2f5c13ed",
+   "answer": "Niebo jest niebieskie, bo rozprasza światło słoneczne. Światło słoneczne jest białe, ale zawiera wszystkie kolory tęczy. Mniejsze cząsteczki w powietrzu rozrzucają niebieskie światło najsilniej, dlatego patrząc w górę widzimy niebiesko.",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 10.4,
+   "prompt_tokens": 217,
+   "cached_tokens": 354,
+   "prompt_ms": 4328.677,
+   "output_tokens": 75,
+   "output_ms": 6029.062,
+   "error": null,
+   "checks": [
+    {
+     "desc": "contains ['światł', 'niebiesk', 'rozprasz']",
+     "ok": true
+    },
+    {
+     "desc": "does not contain \"**\"",
+     "ok": true
+    },
+    {
+     "desc": "does not contain \"##\"",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "mediator_fact_verified",
+   "skill": "mediator-fact-check",
+   "date": "2026-12-24 16:50",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "d0d0ab75d7bf",
+   "answer": "{\"verdict\":\"verified\",\"spoken\":\"Przemek ma rację co do długości Wisły, bo przekracza tysiąc kilometrów. Marta nie ma jednak racji, twierdząc, że Odra jest dłuższa od Wisły. Wisła jest dłuższa od Odry.\",\"private_sources\":\"Długość Wisły wynosi około 1047 km, a Odry około 854 km. Wisła jest drugą najdłuższą rzeką w Polsce, po Odrze? Nie, Wisła jest dłuższa. Odra ma około 854 km, Wisła około 1047 km. Zatem Wisła jest dłuższa od Odry.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 19.5,
+   "prompt_tokens": 381,
+   "cached_tokens": 354,
+   "prompt_ms": 7300.84,
+   "output_tokens": 150,
+   "output_ms": 12117.647,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "spoken contains ['Wisł']",
+     "ok": true
+    },
+    {
+     "desc": "spoken does not contain \"**\"",
+     "ok": true
+    },
+    {
+     "desc": "verdict = \"verified\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "mediator_personal_decline",
+   "skill": "mediator-fact-check",
+   "date": "2026-12-24 16:50",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "21dfa807978d",
+   "answer": "{\n  \"verdict\": \"personal_decline\",\n  \"spoken\": \"Ten spór jest emocjonalny, a nie faktyczny, więc nie rozstrzygnę, kto ma rację. Nie mam danych o tym, kto częściej zostawia kubki w salonie. Proponuję ustalić prostą zasadę: każdy sprząta po sobie i oddaje kubki do kuchni.\",\n  \"private_sources\": null\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 15.8,
+   "prompt_tokens": 398,
+   "cached_tokens": 354,
+   "prompt_ms": 7680.238,
+   "output_tokens": 99,
+   "output_ms": 8033.467,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "spoken does not contain \"**\"",
+     "ok": true
+    },
+    {
+     "desc": "verdict = \"personal_decline\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "web_research_weekend_family",
+   "skill": "web-research-brief",
+   "date": "2026-12-24 16:51",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "6bf32d381137",
+   "answer": "{\"spoken\": \"Trzy sprawdzone opcje na weekend z trójką, wszystkie blisko Wrocławia. Szczegóły z plusami i minusami czekają na Signalu.\", \"signal_details\": \"1) Karkonoski Park Narodowy – Karpacz, okolice Korkowa i Śnieżki: szlaki łatwe, schroniska, śnieżna zabawa zimą. Minus: zimą bywa tłoczno i trzeba sprawdzić prognozę.\\n2) Góry Stołowe – Szczeliniec Wielki i Broumovské stěny: płaskowyże, labirynty skalne, dużo miejsca na ruch. Minus: na Szczelińcu dużo schodów, dla trzylatka lepsze okolice Pułtuska i Radkowa.\\n3) Góry Bystrzyckie i Stołowe – okolicznościowe schroniska i ścieżki wokół Kamiennej: spokojnie, blisko Wrocławia. Minus: mniej atrakcji „na siłę”, raczej spacer niż wyprawa.\\n4) Alternatywa: Karkonosze – Ścieżka przyrodnicza wokół Karpacza i Podgórzyna, krótkie odcinki, łatwe trasy. Minus: w weekend bywają tłumy.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 27.7,
+   "prompt_tokens": 228,
+   "cached_tokens": 354,
+   "prompt_ms": 4420.552,
+   "output_tokens": 289,
+   "output_ms": 23209.349,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "spoken contains ['Signal', 'Signalu', 'wiadomoś']",
+     "ok": true
+    },
+    {
+     "desc": "signal_details contains ['1', '2', 'Karpacz', 'Szklars', 'Polanic', 'Świerad', 'Kłodz', 'Sowie']",
+     "ok": true
+    },
+    {
+     "desc": "spoken does not contain \"**\"",
+     "ok": true
+    },
+    {
+     "desc": "spoken does not contain \"##\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "web_research_gift_kinship",
+   "skill": "web-research-brief",
+   "date": "2026-12-24 16:51",
+   "model_file": "Bocian-S-1.01-Q4_K_M.gguf",
+   "request": "2c3d750f3a91",
+   "answer": "{\"spoken\": \"Trzy pomysły na prezent imieninowy dla mamy przygotowałem. Szczegóły z plusami, minusami i orientacyjnymi cenami czekają na Signalu.\", \"signal_details\": \"1. Zestaw herbat liściastych z akcesoriami – np. herb ziołowy plus zaparzacz i kubek termiczny. Plus: pasuje do jej zainteresowań, mieści się w budżecie. Minus: prezent bywa „mały”, warto dołożyć drobny dodatek, np. miód lub cukiernicę. 2. Roślina lub sadzonka do uprawy – np. pelargonia, storczyk lub zioła doniczkowe. Plus: łączy jej hobby z prezentem, ładnie wygląda na imieniny. Minus: wymaga pielęgnacji, jeśli mama w tym roku ma mało czasu. 3. Książka o ogrodzie lub herbacie z ładną oprawą – np. album z ogrodami w zależności od pory roku. Plus: praktyczna i osobista, można połączyć z herbacianą drobnostką. Minus: warto sprawdzić, czy mama czyta tego typu literaturę. 4. Do każdego wariantu warto dodać kartkę z podpisem od Romka – drobiazg, ale na imieniny zawsze się liczy.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 28.5,
+   "prompt_tokens": 212,
+   "cached_tokens": 354,
+   "prompt_ms": 4141.554,
+   "output_tokens": 302,
+   "output_ms": 24257.318,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "spoken contains ['Signal', 'Signalu', 'wiadomoś']",
+     "ok": true
+    },
+    {
+     "desc": "signal_details contains ['herbat', 'ogrod', 'ogród']",
+     "ok": true
+    },
+    {
+     "desc": "spoken does not contain \"**\"",
+     "ok": true
+    },
+    {
+     "desc": "spoken does not contain \"##\"",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
     }
    ]
   }

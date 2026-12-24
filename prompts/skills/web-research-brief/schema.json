@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["spoken", "signal_details"],
+  "properties": {
+    "spoken": {
+      "type": "string"
+    },
+    "signal_details": {
+      "type": "string"
+    }
+  }
+}

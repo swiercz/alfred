@@ -10,9 +10,17 @@ import json
 import os
 import re
 import ssl
+import sys
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Iterator, Mapping
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT / "prompts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "prompts"))
+
+import loader as prompt_loader  # noqa: E402
 
 from .egress import EgressGuard
 from .pii import PiiMapping, PolishPiiScrubber
@@ -197,3 +205,28 @@ class GeminiClient:
                                 yield part["text"]
 
         yield from mapping.deanonymize_stream(_raw_tokens())
+
+    def build_skill_prompts(self, skill_name: str, inputs: Mapping[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+        """Load a `model: gemini` skill from prompts/skills/ and return `(system, user, schema)`."""
+        skill = prompt_loader.load_skill(skill_name)
+        system = prompt_loader.load_text("system", skill.meta.get("system", "gemini-voice"))[1]
+        user = prompt_loader.render(skill.prompt, inputs)
+        return system, user, skill.schema
+
+    def stream_skill(
+        self,
+        skill_name: str,
+        inputs: Mapping[str, Any],
+        *,
+        data_classes: set[str] | frozenset[str] = frozenset(),
+        model: str | None = None,
+    ) -> Iterator[str]:
+        """Run a Gemini skill through PolishPiiScrubber + EgressGuard and stream deanonymized tokens."""
+        system, user, _schema = self.build_skill_prompts(skill_name, inputs)
+        yield from self.stream_answer(
+            system_prompt=system,
+            user_prompt=user,
+            purpose=f"skill:{skill_name}",
+            data_classes=data_classes,
+            model=model,
+        )

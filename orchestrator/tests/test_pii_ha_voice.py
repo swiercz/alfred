@@ -23,26 +23,32 @@ class TestPolishPiiScrubber(unittest.TestCase):
         self.assertFalse(is_valid_nip("526-000-12-40"))  # wrong checksum
 
     def test_reversible_anonymize_and_streaming_deanonymize(self) -> None:
-        scrubber = PolishPiiScrubber()
+        scrubber = PolishPiiScrubber()  # default: names/surnames/kinship are public (allowed to Gemini)
         src = (
-            "Przemka numer telefonu to +48 601-234-567, email przem@example.pl, "
-            "PESEL 44051401359, adres ul. Kwiatowa 12/4, 50-100. Zapytaj Martę."
+            "Dla Przemka Kowalskiego, żony Marty i syna Romka (ksywka Romuś): "
+            "numer telefonu to +48 601-234-567, email przem@example.pl, "
+            "PESEL 44051401359, adres ul. Kwiatowa 12/4, 50-100."
         )
         anon, mapping = scrubber.anonymize(src)
-        self.assertNotIn("Przemka", anon)
+        # Public identity/kinship MUST remain intact for natural Gemini responses
+        self.assertIn("Przemka Kowalskiego", anon)
+        self.assertIn("żony Marty", anon)
+        self.assertIn("syna Romka", anon)
+        self.assertIn("Romuś", anon)
+        # Sensitive identifiers & contact info MUST be scrubbed
         self.assertNotIn("601-234-567", anon)
         self.assertNotIn("przem@example.pl", anon)
         self.assertNotIn("44051401359", anon)
         self.assertNotIn("Kwiatowa", anon)
-        self.assertNotIn("Martę", anon)
-        self.assertIn("<PERSON_1>", anon)
         self.assertIn("<PESEL_1>", anon)
         self.assertIn("<PHONE_1>", anon)
+        self.assertIn("<EMAIL_1>", anon)
+        self.assertIn("<ADDRESS_1>", anon)
 
-        # Simulate SSE chunks splitting a placeholder right in the middle: "<PER" + "SON_1>"
-        reply_chunks = ["Cześć ", "<PER", "SON_1>", ", przekażę ", "<PERSON_", "2>."]
+        # Simulate SSE chunks splitting a placeholder right in the middle: "<PH" + "ONE_1>"
+        reply_chunks = ["Cześć Przemku, zadzwoń na ", "<PH", "ONE_1>", " albo napisz na ", "<EMAIL_", "1>."]
         restored = "".join(mapping.deanonymize_stream(reply_chunks))
-        self.assertEqual(restored, "Cześć Przemka, przekażę Martę.")
+        self.assertEqual(restored, "Cześć Przemku, zadzwoń na +48 601-234-567 albo napisz na przem@example.pl.")
 
 
 class TestHomeAssistantClient(unittest.TestCase):

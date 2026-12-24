@@ -1,11 +1,12 @@
 """Polish PII Scrubber with reversible pseudonymization (defense-in-depth before Gemini egress).
 
-Features:
-- Checksum-validated Polish PESEL and NIP detectors (zero false positives on random numbers)
-- Polish IBAN/NRB, phone numbers, emails, street addresses + postal codes
-- Inflected Polish household member names (Przemek/Przemka/Przemkowi, Marta/Marty/Marcie, Romek/Romka...)
-- Optional Microsoft Presidio (`presidio_analyzer`) NER augmentation when installed
-- Streaming-safe `deanonymize` that restores `<TAG_N>` placeholders even when split across SSE chunks
+Policy (DESIGN.md v2.96):
+- Names, surnames, nicknames, and family kinship terms (e.g. Przemek, Marta, syn Romek, brat)
+  are treated as public/non-secret and MAY be sent to Gemini (so `scrub_names=False` by default).
+- Hard personal identifiers and contact details are ALWAYS scrubbed before cloud egress:
+  checksum-validated PESEL & NIP, Polish IBAN/NRB, phone numbers, email addresses, and street addresses.
+- Optional Microsoft Presidio (`presidio_analyzer`) NER augmentation (excluding `PERSON`) when installed.
+- Streaming-safe `deanonymize_stream` restores `<TAG_N>` placeholders even when split across SSE chunks.
 """
 
 from __future__ import annotations
@@ -114,19 +115,24 @@ class PiiMapping:
 
 
 class PolishPiiScrubber:
-    """Scrubs Polish PII before cloud egress with optional Microsoft Presidio NER support."""
+    """Scrubs sensitive Polish identifiers (PESEL/NIP/IBAN/phone/email/address) before cloud egress.
+
+    Names, surnames, nicknames, and kinship relations are public by default (`scrub_names=False`).
+    """
 
     def __init__(
         self,
         *,
+        scrub_names: bool = False,
         household_names: Sequence[str] = DEFAULT_HOUSEHOLD_NAMES,
         use_presidio: bool = False,
         presidio_language: str = "pl",
     ) -> None:
+        self.scrub_names = scrub_names
         sorted_names = sorted({n.strip() for n in household_names if n.strip()}, key=len, reverse=True)
         self._names_re = (
             re.compile(r"\b(" + "|".join(re.escape(n) for n in sorted_names) + r")\b", re.IGNORECASE)
-            if sorted_names
+            if (scrub_names and sorted_names)
             else None
         )
         self._presidio = None
@@ -178,11 +184,13 @@ class PolishPiiScrubber:
         if self._names_re is not None:
             out = self._names_re.sub(lambda match: m.get_or_create("PERSON", match.group(0)), out)
 
-        # 3. Optional Microsoft Presidio NER pass (when installed & enabled)
+        # 3. Optional Microsoft Presidio NER pass (when installed & enabled; skips PERSON when scrub_names=False)
         if self._presidio is not None:
             results = self._presidio.analyze(text=out, language=self._presidio_lang, score_threshold=0.65)
             # Replace from right to left so character offsets remain valid
             for res in sorted(results, key=lambda r: r.start, reverse=True):
+                if not self.scrub_names and res.entity_type.upper() == "PERSON":
+                    continue
                 span = out[res.start : res.end]
                 if not span or _PLACEHOLDER_RE.search(span):
                     continue

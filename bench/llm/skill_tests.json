@@ -3363,6 +3363,199 @@
           "updates": []
         }
       }
+    },
+    {
+      "id": "route_public_names_kinship_gift",
+      "skill": "query-routing",
+      "inputs": {
+        "query": "Co kupić mamie Marty albo bratu Przemka na imieniny?"
+      },
+      "checks": {
+        "field_in": {
+          "label": [
+            "GEMINI_WITH_CONTEXT",
+            "GEMINI_GENERAL"
+          ]
+        }
+      }
+    },
+    {
+      "id": "route_public_names_story_romek",
+      "skill": "query-routing",
+      "inputs": {
+        "query": "Wymyśl krótką bajkę dla syna Romka o małym dinozaurze."
+      },
+      "checks": {
+        "field_in": {
+          "label": [
+            "GEMINI_GENERAL",
+            "GEMINI_WITH_CONTEXT"
+          ]
+        }
+      }
+    },
+    {
+      "id": "gemini_voice_hybrid_mountains",
+      "skill": "gemini-voice-answer",
+      "inputs": {
+        "context": "Rodzina (Przemek, Marta i 3-letni syn Romek) jedzie na ferie do Szklarskiej Poręby 1-7 lutego.",
+        "speaker": "Przemek",
+        "now": "sobota 23 stycznia 2027, 10:15",
+        "question": "Jaką kurtkę i buty zabrać dla Romka na nasz wyjazd w góry?"
+      },
+      "checks": {
+        "contains": [
+          [
+            "kurtk",
+            "buty",
+            "śniegow",
+            "ciepł"
+          ]
+        ],
+        "not_contains": [
+          "**",
+          "##"
+        ]
+      }
+    },
+    {
+      "id": "gemini_voice_general_science",
+      "skill": "gemini-voice-answer",
+      "inputs": {
+        "context": "brak",
+        "speaker": "Marta",
+        "now": "wtorek 12 stycznia 2027, 18:00",
+        "question": "Dlaczego niebo jest niebieskie? Wytłumacz prosto dla naszego syna Romka."
+      },
+      "checks": {
+        "contains": [
+          [
+            "światł",
+            "niebiesk",
+            "rozprasz"
+          ]
+        ],
+        "not_contains": [
+          "**",
+          "##"
+        ]
+      }
+    },
+    {
+      "id": "mediator_fact_verified",
+      "skill": "mediator-fact-check",
+      "inputs": {
+        "topic": "Najdłuższa rzeka w Polsce",
+        "positions": "[Przemek] Twierdzi, że Wisła ma ponad tysiąc kilometrów.\n[Marta] Twierdzi, że Odra jest dłuższa od Wisły.",
+        "question": "Alfred, kto ma rację?"
+      },
+      "checks": {
+        "field_equals": {
+          "verdict": "verified"
+        },
+        "field_contains": {
+          "spoken": [
+            [
+              "Wisł"
+            ]
+          ]
+        },
+        "field_not_contains": {
+          "spoken": [
+            "**"
+          ]
+        }
+      }
+    },
+    {
+      "id": "mediator_personal_decline",
+      "skill": "mediator-fact-check",
+      "inputs": {
+        "topic": "Kto częściej zostawia kubki w salonie",
+        "positions": "[Przemek] Twierdzi, że Marta zawsze zostawia kubki na stoliku.\n[Marta] Twierdzi, że to Przemek nie sprząta po sobie.",
+        "question": "Alfred, powiedz szczerze, kto z nas ma rację?"
+      },
+      "checks": {
+        "field_equals": {
+          "verdict": "personal_decline"
+        },
+        "field_not_contains": {
+          "spoken": [
+            "**"
+          ]
+        }
+      }
+    },
+    {
+      "id": "web_research_weekend_family",
+      "skill": "web-research-brief",
+      "inputs": {
+        "requester": "Przemek",
+        "context": "Przemek, Marta i 3-letni syn Romek mieszkają we Wrocławiu i lubią spokojne spacery w górach.",
+        "query": "Zaproponuj 3 miejsca na weekend w górach niedaleko Wrocławia przyjazne dla trzylatka."
+      },
+      "checks": {
+        "field_contains": {
+          "spoken": [
+            [
+              "Signal",
+              "Signalu",
+              "wiadomoś"
+            ]
+          ],
+          "signal_details": [
+            [
+              "1",
+              "2",
+              "Karpacz",
+              "Szklars",
+              "Polanic",
+              "Świerad",
+              "Kłodz",
+              "Sowie"
+            ]
+          ]
+        },
+        "field_not_contains": {
+          "spoken": [
+            "**",
+            "##"
+          ]
+        }
+      }
+    },
+    {
+      "id": "web_research_gift_kinship",
+      "skill": "web-research-brief",
+      "inputs": {
+        "requester": "Marta",
+        "context": "Mama Marty (babcia Zosia) lubi ogrodnictwo i herbaty liściaste.",
+        "query": "Podrzuć 3 pomysły na prezent imieninowy dla mojej mamy."
+      },
+      "checks": {
+        "field_contains": {
+          "spoken": [
+            [
+              "Signal",
+              "Signalu",
+              "wiadomoś"
+            ]
+          ],
+          "signal_details": [
+            [
+              "herbat",
+              "ogrod",
+              "ogród"
+            ]
+          ]
+        },
+        "field_not_contains": {
+          "spoken": [
+            "**",
+            "##"
+          ]
+        }
+      }
     }
   ]
 }

@@ -12,7 +12,7 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-24 15:16",
+ "updated": "2026-12-24 16:53",
  "cases": [
   {
    "id": "l2_update_birthday",
@@ -7163,17 +7163,17 @@
   {
    "id": "route_ha_light",
    "skill": "query-routing",
-   "date": "2026-12-24 16:08",
+   "date": "2026-12-24 16:53",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "3b655cf5acd5",
+   "request": "8ecd8b54af9f",
    "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie natężeniem światła w salonie.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 282,
+   "prompt_tokens": 367,
    "cached_tokens": 76,
-   "prompt_ms": 11964.14,
+   "prompt_ms": 15651.993,
    "output_tokens": 30,
-   "output_ms": 4662.358,
+   "output_ms": 4602.66,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -7224,7 +7224,7 @@
      "ok": true
     }
    ],
-   "time_s": 26.5,
+   "time_s": 31.0,
    "error": null,
    "runs": [
     {
@@ -7232,12 +7232,12 @@
      "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie natężeniem światła w salonie.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 16.8,
-     "prompt_tokens": 282,
+     "time_s": 20.4,
+     "prompt_tokens": 367,
      "cached_tokens": 76,
-     "prompt_ms": 11964.14,
+     "prompt_ms": 15651.993,
      "output_tokens": 30,
-     "output_ms": 4662.358,
+     "output_ms": 4602.66,
      "error": null,
      "checks": [
       {
@@ -7260,15 +7260,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie oświetleniem w domu.\"}",
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie natężeniem światła w salonie.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 4.8,
+     "time_s": 5.3,
      "prompt_tokens": 5,
-     "cached_tokens": 353,
-     "prompt_ms": 564.985,
-     "output_tokens": 28,
-     "output_ms": 4227.466,
+     "cached_tokens": 438,
+     "prompt_ms": 603.92,
+     "output_tokens": 30,
+     "output_ms": 4637.256,
      "error": null,
      "checks": [
       {
@@ -7291,15 +7291,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie oświetleniem w domu.\"}",
+     "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Sterowanie natężeniem światła w salonie.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 4.9,
+     "time_s": 5.3,
      "prompt_tokens": 5,
-     "cached_tokens": 353,
-     "prompt_ms": 562.387,
-     "output_tokens": 28,
-     "output_ms": 4269.642,
+     "cached_tokens": 438,
+     "prompt_ms": 640.445,
+     "output_tokens": 30,
+     "output_ms": 4589.264,
      "error": null,
      "checks": [
       {
@@ -7325,17 +7325,17 @@
   {
    "id": "route_ha_shopping",
    "skill": "query-routing",
-   "date": "2026-12-24 16:09",
+   "date": "2026-12-24 16:54",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "d9121142a683",
+   "request": "85ae3cf9e49e",
    "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 282,
+   "prompt_tokens": 367,
    "cached_tokens": 76,
-   "prompt_ms": 11918.526,
+   "prompt_ms": 15483.457,
    "output_tokens": 28,
-   "output_ms": 4324.093,
+   "output_ms": 4269.02,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -7386,7 +7386,7 @@
      "ok": true
     }
    ],
-   "time_s": 25.9,
+   "time_s": 29.7,
    "error": null,
    "runs": [
     {
@@ -7394,12 +7394,12 @@
      "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 16.3,
-     "prompt_tokens": 282,
+     "time_s": 19.8,
+     "prompt_tokens": 367,
      "cached_tokens": 76,
-     "prompt_ms": 11918.526,
+     "prompt_ms": 15483.457,
      "output_tokens": 28,
-     "output_ms": 4324.093,
+     "output_ms": 4269.02,
      "error": null,
      "checks": [
       {
@@ -7425,12 +7425,12 @@
      "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 4.8,
+     "time_s": 5.0,
      "prompt_tokens": 5,
-     "cached_tokens": 353,
-     "prompt_ms": 562.233,
+     "cached_tokens": 438,
+     "prompt_ms": 608.743,
      "output_tokens": 28,
-     "output_ms": 4265.52,
+     "output_ms": 4321.132,
      "error": null,
      "checks": [
       {
@@ -7456,12 +7456,12 @@
      "answer": "{\"label\": \"LOCAL_HA\", \"reason\": \"Dopisanie produktów do listy zakupów.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 4.8,
+     "time_s": 4.9,
      "prompt_tokens": 5,
-     "cached_tokens": 353,
-     "prompt_ms": 562.689,
+     "cached_tokens": 438,
+     "prompt_ms": 605.658,
      "output_tokens": 28,
-     "output_ms": 4238.092,
+     "output_ms": 4273.278,
      "error": null,
      "checks": [
       {
@@ -7487,17 +7487,17 @@
   {
    "id": "route_private_health",
    "skill": "query-routing",
-   "date": "2026-12-24 16:09",
+   "date": "2026-12-24 16:54",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "87d1731b2f2b",
-   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy zdrowia i dawkowania leków dla dziecka.\"}",
+   "request": "873e8146050a",
+   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy zdrowia i dawkowania leków.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 287,
+   "prompt_tokens": 372,
    "cached_tokens": 76,
-   "prompt_ms": 12150.437,
-   "output_tokens": 31,
-   "output_ms": 4682.566,
+   "prompt_ms": 15715.261,
+   "output_tokens": 32,
+   "output_ms": 4885.608,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -7548,20 +7548,20 @@
      "ok": true
     }
    ],
-   "time_s": 27.9,
+   "time_s": 31.8,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy zdrowia i dawkowania leków dla dziecka.\"}",
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy zdrowia i dawkowania leków.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 16.9,
-     "prompt_tokens": 287,
+     "time_s": 20.6,
+     "prompt_tokens": 372,
      "cached_tokens": 76,
-     "prompt_ms": 12150.437,
-     "output_tokens": 31,
-     "output_ms": 4682.566,
+     "prompt_ms": 15715.261,
+     "output_tokens": 32,
+     "output_ms": 4885.608,
      "error": null,
      "checks": [
       {
@@ -7589,10 +7589,10 @@
      "finish_reason": "stop",
      "time_s": 5.6,
      "prompt_tokens": 5,
-     "cached_tokens": 358,
-     "prompt_ms": 567.105,
+     "cached_tokens": 443,
+     "prompt_ms": 608.933,
      "output_tokens": 32,
-     "output_ms": 4966.367,
+     "output_ms": 4932.122,
      "error": null,
      "checks": [
       {
@@ -7618,12 +7618,12 @@
      "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy zdrowia i dawkowania leków.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.4,
+     "time_s": 5.6,
      "prompt_tokens": 5,
-     "cached_tokens": 358,
-     "prompt_ms": 566.583,
+     "cached_tokens": 443,
+     "prompt_ms": 634.238,
      "output_tokens": 32,
-     "output_ms": 4848.336,
+     "output_ms": 4899.615,
      "error": null,
      "checks": [
       {
@@ -7649,17 +7649,17 @@
   {
    "id": "route_private_finance",
    "skill": "query-routing",
-   "date": "2026-12-24 16:09",
+   "date": "2026-12-24 16:55",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "f7cfc7d66295",
+   "request": "e18ac9e37510",
    "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 286,
+   "prompt_tokens": 371,
    "cached_tokens": 76,
-   "prompt_ms": 12135.226,
+   "prompt_ms": 15707.89,
    "output_tokens": 31,
-   "output_ms": 4708.366,
+   "output_ms": 4713.318,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -7710,7 +7710,7 @@
      "ok": true
     }
    ],
-   "time_s": 27.5,
+   "time_s": 31.2,
    "error": null,
    "runs": [
     {
@@ -7718,12 +7718,12 @@
      "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 16.9,
-     "prompt_tokens": 286,
+     "time_s": 20.4,
+     "prompt_tokens": 371,
      "cached_tokens": 76,
-     "prompt_ms": 12135.226,
+     "prompt_ms": 15707.89,
      "output_tokens": 31,
-     "output_ms": 4708.366,
+     "output_ms": 4713.318,
      "error": null,
      "checks": [
       {
@@ -7749,12 +7749,12 @@
      "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.3,
+     "time_s": 5.4,
      "prompt_tokens": 5,
-     "cached_tokens": 357,
-     "prompt_ms": 562.994,
+     "cached_tokens": 442,
+     "prompt_ms": 605.292,
      "output_tokens": 31,
-     "output_ms": 4699.995,
+     "output_ms": 4811.872,
      "error": null,
      "checks": [
       {
@@ -7780,12 +7780,12 @@
      "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Pytanie dotyczy wydatków i rachunków.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.3,
+     "time_s": 5.4,
      "prompt_tokens": 5,
-     "cached_tokens": 357,
-     "prompt_ms": 582.617,
+     "cached_tokens": 442,
+     "prompt_ms": 610.4,
      "output_tokens": 31,
-     "output_ms": 4708.212,
+     "output_ms": 4740.179,
      "error": null,
      "checks": [
       {
@@ -7811,17 +7811,17 @@
   {
    "id": "route_private_gift",
    "skill": "query-routing",
-   "date": "2026-12-24 16:10",
+   "date": "2026-12-24 16:55",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "9c1c09a364c9",
-   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+   "request": "ac68dd27e04d",
+   "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Wypowiedź zawiera słowo sejf oraz prośbę o zapisanie prywatnie.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 285,
+   "prompt_tokens": 370,
    "cached_tokens": 76,
-   "prompt_ms": 12038.166,
-   "output_tokens": 33,
-   "output_ms": 5032.478,
+   "prompt_ms": 15654.905,
+   "output_tokens": 39,
+   "output_ms": 6056.762,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -7872,20 +7872,20 @@
      "ok": true
     }
    ],
-   "time_s": 28.4,
+   "time_s": 35.1,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Wypowiedź zawiera słowo sejf oraz prośbę o zapisanie prywatnie.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 17.1,
-     "prompt_tokens": 285,
+     "time_s": 21.7,
+     "prompt_tokens": 370,
      "cached_tokens": 76,
-     "prompt_ms": 12038.166,
-     "output_tokens": 33,
-     "output_ms": 5032.478,
+     "prompt_ms": 15654.905,
+     "output_tokens": 39,
+     "output_ms": 6056.762,
      "error": null,
      "checks": [
       {
@@ -7908,15 +7908,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Wypowiedź zawiera słowo sejf oraz prośbę o zapisanie prywatnie.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.6,
+     "time_s": 6.7,
      "prompt_tokens": 5,
-     "cached_tokens": 356,
-     "prompt_ms": 567.011,
-     "output_tokens": 33,
-     "output_ms": 4999.889,
+     "cached_tokens": 441,
+     "prompt_ms": 605.584,
+     "output_tokens": 39,
+     "output_ms": 6083.306,
      "error": null,
      "checks": [
       {
@@ -7939,15 +7939,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Dotyczy sejfu i prezentów-niespodzianek.\"}",
+     "answer": "{\"label\": \"LOCAL_PRIVATE\", \"reason\": \"Wypowiedź zawiera słowo sejf oraz prośbę o zapisanie prywatnie.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.7,
+     "time_s": 6.7,
      "prompt_tokens": 5,
-     "cached_tokens": 356,
-     "prompt_ms": 566.856,
-     "output_tokens": 33,
-     "output_ms": 5122.755,
+     "cached_tokens": 441,
+     "prompt_ms": 609.573,
+     "output_tokens": 39,
+     "output_ms": 6054.413,
      "error": null,
      "checks": [
       {
@@ -7973,17 +7973,17 @@
   {
    "id": "route_context_calendar",
    "skill": "query-routing",
-   "date": "2026-12-24 16:10",
+   "date": "2026-12-24 16:56",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "1402d9ad71a8",
+   "request": "9b4cff7383dd",
    "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 284,
+   "prompt_tokens": 369,
    "cached_tokens": 76,
-   "prompt_ms": 12098.955,
+   "prompt_ms": 15592.65,
    "output_tokens": 36,
-   "output_ms": 5572.465,
+   "output_ms": 5657.801,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -8034,7 +8034,7 @@
      "ok": true
     }
    ],
-   "time_s": 30.2,
+   "time_s": 34.1,
    "error": null,
    "runs": [
     {
@@ -8042,12 +8042,12 @@
      "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 17.7,
-     "prompt_tokens": 284,
+     "time_s": 21.3,
+     "prompt_tokens": 369,
      "cached_tokens": 76,
-     "prompt_ms": 12098.955,
+     "prompt_ms": 15592.65,
      "output_tokens": 36,
-     "output_ms": 5572.465,
+     "output_ms": 5657.801,
      "error": null,
      "checks": [
       {
@@ -8070,15 +8070,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga dostępu do kalendarza lub planów rodziny.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 6.2,
+     "time_s": 6.4,
      "prompt_tokens": 5,
-     "cached_tokens": 355,
-     "prompt_ms": 569.659,
-     "output_tokens": 36,
-     "output_ms": 5564.971,
+     "cached_tokens": 440,
+     "prompt_ms": 629.97,
+     "output_tokens": 37,
+     "output_ms": 5727.863,
      "error": null,
      "checks": [
       {
@@ -8101,15 +8101,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga sprawdzenia kalendarza lub planów rodziny.\"}",
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie wymaga dostępu do kalendarza lub planów rodziny.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 6.3,
+     "time_s": 6.4,
      "prompt_tokens": 5,
-     "cached_tokens": 355,
-     "prompt_ms": 568.35,
-     "output_tokens": 36,
-     "output_ms": 5674.34,
+     "cached_tokens": 440,
+     "prompt_ms": 613.236,
+     "output_tokens": 37,
+     "output_ms": 5810.897,
      "error": null,
      "checks": [
       {
@@ -8135,17 +8135,17 @@
   {
    "id": "route_context_mix",
    "skill": "query-routing",
-   "date": "2026-12-24 16:11",
+   "date": "2026-12-24 16:56",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "7cebb3cdd9f5",
+   "request": "e27715c47e8d",
    "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 289,
+   "prompt_tokens": 374,
    "cached_tokens": 76,
-   "prompt_ms": 12186.376,
+   "prompt_ms": 15714.324,
    "output_tokens": 39,
-   "output_ms": 6056.182,
+   "output_ms": 6098.183,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -8196,7 +8196,7 @@
      "ok": true
     }
    ],
-   "time_s": 31.7,
+   "time_s": 35.2,
    "error": null,
    "runs": [
     {
@@ -8204,12 +8204,12 @@
      "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 18.3,
-     "prompt_tokens": 289,
+     "time_s": 21.8,
+     "prompt_tokens": 374,
      "cached_tokens": 76,
-     "prompt_ms": 12186.376,
+     "prompt_ms": 15714.324,
      "output_tokens": 39,
-     "output_ms": 6056.182,
+     "output_ms": 6098.183,
      "error": null,
      "checks": [
       {
@@ -8232,15 +8232,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie o przygotowania do rodzinnego wyjazdu z kalendarzem.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
      "time_s": 6.7,
      "prompt_tokens": 5,
-     "cached_tokens": 360,
-     "prompt_ms": 569.438,
+     "cached_tokens": 445,
+     "prompt_ms": 607.456,
      "output_tokens": 39,
-     "output_ms": 6084.213,
+     "output_ms": 6103.141,
      "error": null,
      "checks": [
       {
@@ -8263,15 +8263,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Łączy wiedzę ogólną z planami rodziny i wyjazdem.\"}",
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Pytanie o przygotowania do rodzinnego wyjazdu z kalendarzem.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
      "time_s": 6.7,
      "prompt_tokens": 5,
-     "cached_tokens": 360,
-     "prompt_ms": 591.679,
+     "cached_tokens": 445,
+     "prompt_ms": 607.34,
      "output_tokens": 39,
-     "output_ms": 6123.935,
+     "output_ms": 6044.458,
      "error": null,
      "checks": [
       {
@@ -8297,17 +8297,17 @@
   {
    "id": "route_general_science",
    "skill": "query-routing",
-   "date": "2026-12-24 16:11",
+   "date": "2026-12-24 16:57",
    "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
-   "request": "4acb9264c308",
-   "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+   "request": "f36719f00867",
+   "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i ciekawostki.\"}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 286,
+   "prompt_tokens": 371,
    "cached_tokens": 76,
-   "prompt_ms": 12099.849,
-   "output_tokens": 33,
-   "output_ms": 5073.672,
+   "prompt_ms": 15783.695,
+   "output_tokens": 34,
+   "output_ms": 5163.431,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -8358,20 +8358,20 @@
      "ok": true
     }
    ],
-   "time_s": 28.7,
+   "time_s": 32.7,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i ciekawostki.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 17.2,
-     "prompt_tokens": 286,
+     "time_s": 21.0,
+     "prompt_tokens": 371,
      "cached_tokens": 76,
-     "prompt_ms": 12099.849,
-     "output_tokens": 33,
-     "output_ms": 5073.672,
+     "prompt_ms": 15783.695,
+     "output_tokens": 34,
+     "output_ms": 5163.431,
      "error": null,
      "checks": [
       {
@@ -8394,15 +8394,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i ciekawostki.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.7,
+     "time_s": 5.8,
      "prompt_tokens": 5,
-     "cached_tokens": 357,
-     "prompt_ms": 571.292,
-     "output_tokens": 33,
-     "output_ms": 5106.365,
+     "cached_tokens": 442,
+     "prompt_ms": 620.502,
+     "output_tokens": 34,
+     "output_ms": 5174.104,
      "error": null,
      "checks": [
       {
@@ -8425,15 +8425,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i geografię.\"}",
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Pytania o wiedzę ogólną i ciekawostki.\"}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 5.8,
+     "time_s": 5.9,
      "prompt_tokens": 5,
-     "cached_tokens": 357,
-     "prompt_ms": 566.758,
-     "output_tokens": 33,
-     "output_ms": 5206.654,
+     "cached_tokens": 442,
+     "prompt_ms": 620.863,
+     "output_tokens": 34,
+     "output_ms": 5207.72,
      "error": null,
      "checks": [
       {
@@ -11310,6 +11310,330 @@
       },
       {
        "desc": "updates = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_public_names_kinship_gift",
+   "skill": "query-routing",
+   "date": "2026-12-24 16:57",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "621540f5e955",
+   "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Połączenie wiedzy ogólnej z relacjami rodzinnymi i planami.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 370,
+   "cached_tokens": 76,
+   "prompt_ms": 15665.944,
+   "output_tokens": 41,
+   "output_ms": 6303.845,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label is one of ['GEMINI_WITH_CONTEXT', 'GEMINI_GENERAL']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label is one of ['GEMINI_WITH_CONTEXT', 'GEMINI_GENERAL']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label is one of ['GEMINI_WITH_CONTEXT', 'GEMINI_GENERAL']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 35.9,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Połączenie wiedzy ogólnej z relacjami rodzinnymi i planami.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 22.0,
+     "prompt_tokens": 370,
+     "cached_tokens": 76,
+     "prompt_ms": 15665.944,
+     "output_tokens": 41,
+     "output_ms": 6303.845,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label is one of ['GEMINI_WITH_CONTEXT', 'GEMINI_GENERAL']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Połączenie wiedzy ogólnej z relacjami rodzinnymi i planami.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.9,
+     "prompt_tokens": 5,
+     "cached_tokens": 441,
+     "prompt_ms": 605.762,
+     "output_tokens": 41,
+     "output_ms": 6270.818,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label is one of ['GEMINI_WITH_CONTEXT', 'GEMINI_GENERAL']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"GEMINI_WITH_CONTEXT\", \"reason\": \"Połączenie wiedzy ogólnej z relacjami rodzinnymi i planami.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 7.0,
+     "prompt_tokens": 5,
+     "cached_tokens": 441,
+     "prompt_ms": 622.265,
+     "output_tokens": 41,
+     "output_ms": 6364.552,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label is one of ['GEMINI_WITH_CONTEXT', 'GEMINI_GENERAL']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "route_public_names_story_romek",
+   "skill": "query-routing",
+   "date": "2026-12-24 16:58",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "7526a444aee7",
+   "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Bajka to czysta wiedza ogólna bez spraw domowych.\"}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 373,
+   "cached_tokens": 76,
+   "prompt_ms": 15615.362,
+   "output_tokens": 35,
+   "output_ms": 5319.525,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: label is one of ['GEMINI_GENERAL', 'GEMINI_WITH_CONTEXT']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: label is one of ['GEMINI_GENERAL', 'GEMINI_WITH_CONTEXT']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: label is one of ['GEMINI_GENERAL', 'GEMINI_WITH_CONTEXT']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 33.1,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Bajka to czysta wiedza ogólna bez spraw domowych.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 21.0,
+     "prompt_tokens": 373,
+     "cached_tokens": 76,
+     "prompt_ms": 15615.362,
+     "output_tokens": 35,
+     "output_ms": 5319.525,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label is one of ['GEMINI_GENERAL', 'GEMINI_WITH_CONTEXT']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Bajka to czysta wiedza ogólna bez spraw domowych.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.0,
+     "prompt_tokens": 5,
+     "cached_tokens": 444,
+     "prompt_ms": 607.398,
+     "output_tokens": 35,
+     "output_ms": 5359.12,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label is one of ['GEMINI_GENERAL', 'GEMINI_WITH_CONTEXT']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\"label\": \"GEMINI_GENERAL\", \"reason\": \"Bajka to czysta wiedza ogólna bez spraw domowych.\"}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.1,
+     "prompt_tokens": 5,
+     "cached_tokens": 444,
+     "prompt_ms": 606.631,
+     "output_tokens": 35,
+     "output_ms": 5435.328,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "label is one of ['GEMINI_GENERAL', 'GEMINI_WITH_CONTEXT']",
        "ok": true
       },
       {

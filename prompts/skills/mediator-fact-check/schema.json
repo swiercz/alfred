@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["verdict", "spoken", "private_sources"],
+  "properties": {
+    "verdict": {
+      "type": "string",
+      "enum": ["verified", "uncertain", "personal_decline"]
+    },
+    "spoken": {
+      "type": "string"
+    },
+    "private_sources": {
+      "type": ["string", "null"]
+    }
+  }
+}
