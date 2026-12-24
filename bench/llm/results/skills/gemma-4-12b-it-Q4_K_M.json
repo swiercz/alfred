@@ -12,7 +12,7 @@
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-24 13:20",
+ "updated": "2026-12-24 14:13",
  "cases": [
   {
    "id": "l2_update_birthday",
@@ -10794,6 +10794,522 @@
       },
       {
        "desc": "updates: element with \"1004\" has change containing ['duplicate']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "consolidation_hourly_fresh_dentist",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 14:13",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "69b9878f7d8e",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma wizytę u dentysty dr. Marka Nowaka w piątek 9 kwietnia o 15:00.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Romek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"dr. Marek Nowak\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"wizyta u dentysty\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"ma wizytę u\",\n      \"object\": \"dr. Marek Nowak\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 510,
+   "cached_tokens": 76,
+   "prompt_ms": 21564.3,
+   "output_tokens": 249,
+   "output_ms": 41055.382,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['dentyst', 'Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts contains ['15:00']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: entities contains ['Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"kaw\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts does not contain \"deszcz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates does not contain \"re:\\b1101\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"dentyst\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts: element with \"dentyst\" has category containing ['health', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['dentyst', 'Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts contains ['15:00']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: entities contains ['Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"kaw\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts does not contain \"deszcz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates does not contain \"re:\\b1101\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"dentyst\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts: element with \"dentyst\" has category containing ['health', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['dentyst', 'Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts contains ['15:00']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: entities contains ['Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"kaw\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts does not contain \"deszcz\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates does not contain \"re:\\b1101\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"dentyst\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts: element with \"dentyst\" has category containing ['health', 'events']",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 145.7,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma wizytę u dentysty dr. Marka Nowaka w piątek 9 kwietnia o 15:00.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Romek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"dr. Marek Nowak\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"wizyta u dentysty\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"ma wizytę u\",\n      \"object\": \"dr. Marek Nowak\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 62.8,
+     "prompt_tokens": 510,
+     "cached_tokens": 76,
+     "prompt_ms": 21564.3,
+     "output_tokens": 249,
+     "output_ms": 41055.382,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['dentyst', 'Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['15:00']",
+       "ok": true
+      },
+      {
+       "desc": "entities contains ['Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"kaw\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"deszcz\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b1101\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"dentyst\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"dentyst\" has category containing ['health', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma wizytę u dentysty dr. Marka Nowaka w piątek 9 kwietnia o 15:00.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Romek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"dr. Marek Nowak\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"wizyta u dentysty\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"ma wizytę u\",\n      \"object\": \"dr. Marek Nowak\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 41.5,
+     "prompt_tokens": 5,
+     "cached_tokens": 581,
+     "prompt_ms": 629.633,
+     "output_tokens": 249,
+     "output_ms": 40842.08,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['dentyst', 'Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['15:00']",
+       "ok": true
+      },
+      {
+       "desc": "entities contains ['Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"kaw\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"deszcz\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b1101\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"dentyst\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"dentyst\" has category containing ['health', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma wizytę u dentysty dr. Marka Nowaka w piątek 9 kwietnia o 15:00.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Romek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"dr. Marek Nowak\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"wizyta u dentysty\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"ma wizytę u\",\n      \"object\": \"dr. Marek Nowak\"\n    }\n  ]\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 41.4,
+     "prompt_tokens": 5,
+     "cached_tokens": 581,
+     "prompt_ms": 624.878,
+     "output_tokens": 249,
+     "output_ms": 40776.753,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['dentyst', 'Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts contains ['15:00']",
+       "ok": true
+      },
+      {
+       "desc": "entities contains ['Nowak']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"kaw\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts does not contain \"deszcz\"",
+       "ok": true
+      },
+      {
+       "desc": "updates does not contain \"re:\\b1101\\b\"",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"dentyst\" has scope containing ['HOUSEHOLD']",
+       "ok": true
+      },
+      {
+       "desc": "new_facts: element with \"dentyst\" has category containing ['health', 'events']",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "consolidation_hourly_quiet_no_duplicates",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 14:15",
+   "model_file": "gemma-4-12b-it-Q4_K_M.gguf",
+   "request": "769f96d802e8",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entities\": [],\n  \"relations\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "prompt_tokens": 491,
+   "cached_tokens": 76,
+   "prompt_ms": 20813.323,
+   "output_tokens": 35,
+   "output_ms": 5572.695,
+   "checks": [
+    {
+     "desc": "run 1: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 1: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: updates = []",
+     "ok": true
+    },
+    {
+     "desc": "run 1: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 1: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 2: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 2: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: updates = []",
+     "ok": true
+    },
+    {
+     "desc": "run 2: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 2: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    },
+    {
+     "desc": "run 3: valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "run 3: new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: updates = []",
+     "ok": true
+    },
+    {
+     "desc": "run 3: matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "run 3: finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ],
+   "time_s": 39.0,
+   "error": null,
+   "runs": [
+    {
+     "seed": 42,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entities\": [],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 26.5,
+     "prompt_tokens": 491,
+     "cached_tokens": 76,
+     "prompt_ms": 20813.323,
+     "output_tokens": 35,
+     "output_ms": 5572.695,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "updates = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 43,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entities\": [],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.3,
+     "prompt_tokens": 5,
+     "cached_tokens": 562,
+     "prompt_ms": 607.64,
+     "output_tokens": 35,
+     "output_ms": 5681.683,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "updates = []",
+       "ok": true
+      },
+      {
+       "desc": "matches schema.json",
+       "ok": true
+      },
+      {
+       "desc": "finished before max_tokens (finish_reason: stop)",
+       "ok": true
+      }
+     ]
+    },
+    {
+     "seed": 44,
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entities\": [],\n  \"relations\": []\n}",
+     "tool_calls": [],
+     "finish_reason": "stop",
+     "time_s": 6.2,
+     "prompt_tokens": 5,
+     "cached_tokens": 562,
+     "prompt_ms": 612.371,
+     "output_tokens": 35,
+     "output_ms": 5590.808,
+     "error": null,
+     "checks": [
+      {
+       "desc": "valid JSON",
+       "ok": true
+      },
+      {
+       "desc": "new_facts = []",
+       "ok": true
+      },
+      {
+       "desc": "updates = []",
        "ok": true
       },
       {

@@ -17,12 +17,13 @@ import time
 from typing import Any
 
 from .classifier import AdaptiveQueryClassifier
+from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient
 from .storage import PostgresStore
 
 
 class DreamingJob:
-    """Runs nightly and weekly (90-day) knowledge consolidation & classifier training on Gemma-4-12B."""
+    """Runs hourly (Gemma), nightly (Gemma), and weekly 90-day (Qwen3.8-Flash-Next / Gemma fallback) dreaming."""
 
     def __init__(
         self,
@@ -30,10 +31,16 @@ class DreamingJob:
         llm: LocalLLMClient,
         pg: PostgresStore,
         classifier: AdaptiveQueryClassifier | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self.llm = llm
         self.pg = pg
         self.classifier = classifier or AdaptiveQueryClassifier()
+        self.embedder: Embedder = embedder or HashingPolishEmbedder()
+
+    def _index_fact_embedding(self, fact_id: int | None, content: str) -> None:
+        if fact_id and hasattr(self.pg, "set_l3_embedding"):
+            self.pg.set_l3_embedding(int(fact_id), self.embedder.embed_passage(content))
 
     def train_classifier_from_queue(self, *, max_samples: int = 50) -> int:
         """Nightly job: label queued uncertain daytime queries using Gemma-4-12B."""
@@ -47,9 +54,19 @@ class DreamingJob:
             self.pg.mark_router_sample_processed(sample_id)
         return labeled
 
-    def run_consolidation(self, *, kind: str, lookback_days: int, date_label: str | None = None) -> dict[str, Any]:
-        """Run `knowledge-consolidation` on Gemma-4-12B for the given lookback window."""
-        l2_rows = self.pg.recent_l2_summaries(days=lookback_days)
+    def run_consolidation(
+        self,
+        *,
+        kind: str,
+        lookback_days: int = 1,
+        lookback_hours: int | None = None,
+        date_label: str | None = None,
+    ) -> dict[str, Any]:
+        """Run `knowledge-consolidation` on Gemma-4-12B for the given lookback window (hours or days)."""
+        if lookback_hours is not None:
+            l2_rows = self.pg.recent_l2_summaries(hours=lookback_hours)
+        else:
+            l2_rows = self.pg.recent_l2_summaries(days=lookback_days)
         l3_rows = self.pg.recent_l3_facts(days=max(lookback_days, 90))
         stats: dict[str, Any] = {
             "l2_count": len(l2_rows),
@@ -63,7 +80,10 @@ class DreamingJob:
             self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="skipped_empty")
             return stats
 
-        l2_text = "\n".join(f"[{r['zone']}] {r['topic']}: {r['summary']}" for r in l2_rows)
+        l2_text = "\n".join(
+            f"Temat {idx} ({r['zone']}, HOUSEHOLD): {r['topic']} — {r['summary']}"
+            for idx, r in enumerate(l2_rows, start=1)
+        )
         l3_text = (
             "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
             if l3_rows
@@ -78,7 +98,7 @@ class DreamingJob:
 
         for nf in parsed.get("new_facts", []):
             owner = nf["scope"].split(":", 1)[1] if ":" in nf["scope"] else "przemek"
-            self.pg.save_l3_fact_candidate(
+            fid = self.pg.save_l3_fact_candidate(
                 scope=nf["scope"],
                 owner_id=owner,
                 category=nf.get("category", "other"),
@@ -86,6 +106,7 @@ class DreamingJob:
                 source=f"[dreaming:{kind}] {nf.get('about', '')}",
                 confirmed=False,
             )
+            self._index_fact_embedding(fid, nf["content"])
             stats["new_facts"] += 1
 
         stats["updates"] = len(parsed.get("updates", []))
@@ -104,6 +125,15 @@ class DreamingJob:
 
         self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="done")
         return stats
+
+    def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
+        """Hourly daytime job on Gemma-4-12B: extract fresh L3 facts + pgvector embeddings from recent L2."""
+        return self.run_consolidation(
+            kind="hourly",
+            lookback_days=1,
+            lookback_hours=lookback_hours,
+            date_label=date_label,
+        )
 
     def run_nightly(self) -> dict[str, Any]:
         """Nightly dreaming: train router classifier from daytime queue + consolidate last 24h."""
@@ -151,7 +181,7 @@ class DreamingJob:
 
         for nf in parsed.get("new_facts", []):
             owner = nf["scope"].split(":", 1)[1] if ":" in nf["scope"] else "przemek"
-            self.pg.save_l3_fact_candidate(
+            fid = self.pg.save_l3_fact_candidate(
                 scope=nf["scope"],
                 owner_id=owner,
                 category=nf.get("category", "other"),
@@ -159,6 +189,7 @@ class DreamingJob:
                 source=f"[dreaming:weekly] {nf.get('about', '')}",
                 confirmed=False,
             )
+            self._index_fact_embedding(fid, nf["content"])
             stats["new_facts"] += 1
 
         stats["updates"] = len(parsed.get("updates", []))

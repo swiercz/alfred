@@ -39,18 +39,24 @@ log = logging.getLogger("alfred.scheduler")
 
 @dataclass
 class CronSchedule:
-    """Simple, deterministic local-time scheduler for nightly and weekly jobs."""
+    """Simple, deterministic local-time scheduler for hourly L3, nightly, and weekly jobs."""
 
+    hourly_minute: int = 5    # XX:05 every hour (skipped at nightly/weekly 03:xx hour)
     nightly_hour: int = 3
     nightly_minute: int = 0
-    weekly_weekday: int = 6  # Sunday (Monday=0 .. Sunday=6)
+    weekly_weekday: int = 6   # Sunday (Monday=0 .. Sunday=6)
     weekly_hour: int = 3
     weekly_minute: int = 30
     _last_run: dict[str, str] = field(default_factory=dict)
 
     def due_jobs(self, now: dt.datetime) -> list[str]:
         day_key = now.strftime("%Y-%m-%d")
+        hour_key = now.strftime("%Y-%m-%d-%H")
         due: list[str] = []
+        if now.minute == self.hourly_minute and now.hour != self.nightly_hour:
+            if self._last_run.get("hourly_l3") != hour_key:
+                self._last_run["hourly_l3"] = hour_key
+                due.append("hourly_l3")
         if now.hour == self.nightly_hour and now.minute == self.nightly_minute:
             if self._last_run.get("nightly") != day_key:
                 self._last_run["nightly"] = day_key
@@ -154,7 +160,10 @@ def run_daemon(
         while not stop.is_set():
             for job in sched.due_jobs(dt.datetime.now()):
                 try:
-                    if job == "nightly":
+                    if job == "hourly_l3":
+                        log.info("Running scheduled hourly L3 extraction on Gemma...")
+                        log.info("Hourly L3 done: %s", dreaming.run_hourly_l3(lookback_hours=1))
+                    elif job == "nightly":
                         log.info("Running scheduled nightly dreaming...")
                         log.info("Nightly dreaming done: %s", dreaming.run_nightly())
                     elif job == "weekly":

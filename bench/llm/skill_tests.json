@@ -3293,6 +3293,76 @@
           }
         ]
       }
+    },
+    {
+      "id": "consolidation_hourly_fresh_dentist",
+      "skill": "knowledge-consolidation",
+      "inputs": {
+        "date": "2027-04-06 (okno 09:00-10:00)",
+        "l2_summaries": "Temat 1 (kuchnia, HOUSEHOLD): Przemek zaparzył kawę i narzekał na deszcz. Powiedział Marcie, że właśnie umówił Romka do dentysty dr. Marka Nowaka na piątek 9 kwietnia o 15:00. Przypomnieli sobie, że w czwartek Romek ma basen o 17:00.",
+        "existing_facts": "fact_id 1101: Romek chodzi na basen w czwartki o 17:00. Zakres: HOUSEHOLD."
+      },
+      "checks": {
+        "field_contains": {
+          "new_facts": [
+            [
+              "dentyst",
+              "Nowak"
+            ],
+            [
+              "15:00"
+            ]
+          ],
+          "entities": [
+            [
+              "Nowak"
+            ]
+          ]
+        },
+        "field_not_contains": {
+          "new_facts": [
+            "kaw",
+            "deszcz"
+          ],
+          "updates": [
+            "re:\\b1101\\b"
+          ]
+        },
+        "element": [
+          {
+            "list": "new_facts",
+            "where": "dentyst",
+            "field": "scope",
+            "any": [
+              "HOUSEHOLD"
+            ]
+          },
+          {
+            "list": "new_facts",
+            "where": "dentyst",
+            "field": "category",
+            "any": [
+              "health",
+              "events"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "consolidation_hourly_quiet_no_duplicates",
+      "skill": "knowledge-consolidation",
+      "inputs": {
+        "date": "2027-04-06 (okno 11:00-12:00)",
+        "l2_summaries": "Temat 1 (salon, HOUSEHOLD): Marta zapytała, co jedzą na obiad; Przemek zaproponował makaron z pesto. Potwierdzili też, że Romek ma dentystę w piątek o 15:00.",
+        "existing_facts": "fact_id 1102: Romek ma wizytę u dentysty dr. Marka Nowaka w piątek 9 kwietnia o 15:00. Zakres: HOUSEHOLD."
+      },
+      "checks": {
+        "field_equals": {
+          "new_facts": [],
+          "updates": []
+        }
+      }
     }
   ]
 }

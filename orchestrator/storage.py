@@ -347,24 +347,65 @@ class PostgresStore:
 
     # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
 
-    def recent_l2_summaries(self, *, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+    def recent_l2_summaries(
+        self,
+        *,
+        days: int = 1,
+        hours: int | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT session_id, zone, active_topic, rolling_summary, updated_at
-                FROM memory_l2
-                WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
-                ORDER BY updated_at ASC
-                LIMIT %s
-                """,
-                (int(days), int(limit)),
-            )
+            if hours is not None:
+                cur.execute(
+                    """
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                    FROM memory_l2
+                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
+                    ORDER BY updated_at ASC
+                    LIMIT %s
+                    """,
+                    (int(hours), int(limit)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                    FROM memory_l2
+                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
+                    ORDER BY updated_at ASC
+                    LIMIT %s
+                    """,
+                    (int(days), int(limit)),
+                )
+            def _format_l2_summary(raw: Any) -> str:
+                if not raw:
+                    return ""
+                if isinstance(raw, str):
+                    try:
+                        parsed = json.loads(raw)
+                    except ValueError:
+                        return raw
+                else:
+                    parsed = raw
+                if not isinstance(parsed, dict):
+                    return str(raw)
+                parts: list[str] = []
+                if parsed.get("summary"):
+                    parts.append(str(parsed["summary"]))
+                if parsed.get("decisions"):
+                    parts.append("Ustalenia: " + "; ".join(str(x) for x in parsed["decisions"]))
+                if parsed.get("tasks"):
+                    parts.append("Zadania: " + "; ".join(str(x) for x in parsed["tasks"]))
+                if parsed.get("open_questions"):
+                    parts.append("Otwarte pytania: " + "; ".join(str(x) for x in parsed["open_questions"]))
+                return " ".join(parts)
+
             return [
                 {
                     "session_id": r[0],
                     "zone": r[1],
                     "topic": r[2],
-                    "summary": r[3],
+                    "summary": _format_l2_summary(r[3]),
                     "updated_at": r[4].isoformat() if r[4] else "",
                 }
                 for r in cur.fetchall()
@@ -511,13 +552,18 @@ class PostgresStore:
                     session_id,
                     zone,
                     json.dumps(state.get("participants", []), ensure_ascii=False),
-                    str(state.get("topic", "")),
+                    str(state.get("topic") or state.get("active_topic") or ""),
                     json.dumps(state.get("positions", []), ensure_ascii=False),
                     json.dumps(
                         {
                             "decisions": state.get("decisions", []),
                             "tasks": state.get("tasks", []),
                             "open_questions": state.get("open_questions", []),
+                            **(
+                                {"summary": str(state.get("summary") or state.get("rolling_summary"))}
+                                if (state.get("summary") or state.get("rolling_summary"))
+                                else {}
+                            ),
                         },
                         ensure_ascii=False,
                     ),
@@ -694,24 +740,65 @@ class PostgresStore:
 
     # --- Knowledge Graph, Dreaming Jobs & Nightly Router Training Queue ---
 
-    def recent_l2_summaries(self, *, days: int = 1, limit: int = 100) -> list[dict[str, Any]]:
+    def recent_l2_summaries(
+        self,
+        *,
+        days: int = 1,
+        hours: int | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
         with self._connect() as conn, conn.cursor() as cur:
-            cur.execute(
-                """
-                SELECT session_id, zone, active_topic, rolling_summary, updated_at
-                FROM memory_l2
-                WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
-                ORDER BY updated_at ASC
-                LIMIT %s
-                """,
-                (int(days), int(limit)),
-            )
+            if hours is not None:
+                cur.execute(
+                    """
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                    FROM memory_l2
+                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
+                    ORDER BY updated_at ASC
+                    LIMIT %s
+                    """,
+                    (int(hours), int(limit)),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                    FROM memory_l2
+                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
+                    ORDER BY updated_at ASC
+                    LIMIT %s
+                    """,
+                    (int(days), int(limit)),
+                )
+            def _format_l2_summary(raw: Any) -> str:
+                if not raw:
+                    return ""
+                if isinstance(raw, str):
+                    try:
+                        parsed = json.loads(raw)
+                    except ValueError:
+                        return raw
+                else:
+                    parsed = raw
+                if not isinstance(parsed, dict):
+                    return str(raw)
+                parts: list[str] = []
+                if parsed.get("summary"):
+                    parts.append(str(parsed["summary"]))
+                if parsed.get("decisions"):
+                    parts.append("Ustalenia: " + "; ".join(str(x) for x in parsed["decisions"]))
+                if parsed.get("tasks"):
+                    parts.append("Zadania: " + "; ".join(str(x) for x in parsed["tasks"]))
+                if parsed.get("open_questions"):
+                    parts.append("Otwarte pytania: " + "; ".join(str(x) for x in parsed["open_questions"]))
+                return " ".join(parts)
+
             return [
                 {
                     "session_id": r[0],
                     "zone": r[1],
                     "topic": r[2],
-                    "summary": r[3],
+                    "summary": _format_l2_summary(r[3]),
                     "updated_at": r[4].isoformat() if r[4] else "",
                 }
                 for r in cur.fetchall()
