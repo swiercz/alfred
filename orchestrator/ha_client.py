@@ -15,6 +15,72 @@ from typing import Any, Callable, Mapping
 from .safety import DeviceState, SafetyPolicy
 
 
+# Canonical Home Assistant tool schemas matching prompts/skills/house-control (267/267 on Bocian)
+DEFAULT_HA_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "ha_mcp_call",
+            "description": "Wywołuje usługę Home Assistant dla urządzenia w domu.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "domain": {"type": "string", "enum": ["light", "media_player", "climate", "cover"]},
+                    "service": {
+                        "type": "string",
+                        "enum": ["turn_on", "turn_off", "toggle", "set_temperature", "open_cover", "close_cover"],
+                    },
+                    "entity_id": {
+                        "type": "string",
+                        "enum": [
+                            "light.salon",
+                            "light.kuchnia",
+                            "light.biuro",
+                            "light.sypialnia",
+                            "light.pokoj_romka",
+                            "media_player.tv_salon",
+                            "climate.salon",
+                            "climate.sypialnia",
+                            "cover.ekran_projekcyjny",
+                        ],
+                    },
+                    "data": {"type": "object"},
+                },
+                "required": ["domain", "service", "entity_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "set_house_mode",
+            "description": "Ustawia tryb domu (day, night, movie, away, holiday).",
+            "parameters": {
+                "type": "object",
+                "properties": {"mode": {"type": "string", "enum": ["day", "night", "movie", "away", "holiday"]}},
+                "required": ["mode"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_shopping_list",
+            "description": "Zmienia wspólną listę zakupów. Jedno wywołanie na jeden produkt.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["add", "remove", "done", "dismiss"]},
+                    "item": {"type": "string"},
+                    "private": {"type": "boolean"},
+                },
+                "required": ["action", "item"],
+            },
+        },
+    },
+]
+
+
 @dataclass
 class HomeAssistantClient:
     """Thin REST client for Home Assistant (`/api/services/...` and `/api/states/...`)."""
@@ -27,6 +93,7 @@ class HomeAssistantClient:
     projector_entity: str = "media_player.projektor"
     balcony_sensor_entity: str = "binary_sensor.drzwi_balkonowe"
     on_house_mode: Callable[[str], None] | None = None
+    on_shopping_list: Callable[[str, str, bool], dict[str, Any]] | None = None
 
     def __post_init__(self) -> None:
         if not self.base_url:
@@ -125,7 +192,7 @@ class HomeAssistantClient:
         """Return a `tool_executor(tool_name, args)` callable ready for `TurnHandler`."""
 
         def _execute(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
-            if tool_name == "ha_call_service":
+            if tool_name in ("ha_mcp_call", "ha_call_service"):
                 dom = str(args.get("domain") or "")
                 svc = str(args.get("service") or "")
                 ent = str(args.get("entity_id") or "")
@@ -138,6 +205,13 @@ class HomeAssistantClient:
                 if self.on_house_mode is not None:
                     self.on_house_mode(mode)
                 return {"status": "ok", "mode": mode}
+            if tool_name == "update_shopping_list":
+                action = str(args.get("action") or "add")
+                item = str(args.get("item") or "").strip()
+                private = bool(args.get("private", False))
+                if self.on_shopping_list is not None:
+                    return self.on_shopping_list(action, item, private)
+                return {"status": "dry_run" if self.dry_run else "ok", "action": action, "item": item, "private": private}
             raise ValueError(f"Unsupported HA tool: {tool_name}")
 
         return _execute

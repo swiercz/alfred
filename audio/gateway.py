@@ -103,7 +103,16 @@ class AudioGateway:
         self.l1_stream = l1_stream
         self.wake_stream = wake_stream
         self.vad_factory = vad_factory
-        self.dedup = dedup or MultiNodeDeduplicator()
+        if dedup is not None:
+            self.dedup = dedup
+        else:
+            # Zones with only one configured source outside shared acoustic rooms get 0 ms passthrough
+            zone_counts: dict[str, int] = {}
+            for s in self.sources:
+                zone_counts[s.zone] = zone_counts.get(s.zone, 0) + 1
+            shared = frozenset({"salon", "kuchnia", "przedpokoj"})
+            passthrough = frozenset(z for z, cnt in zone_counts.items() if cnt == 1 and z not in shared)
+            self.dedup = MultiNodeDeduplicator(window_ms=180, passthrough_zones=passthrough)
         self.privacy_check = privacy_check or (lambda _zone: False)
         self.speaker_resolver = speaker_resolver
         self.reconnect_initial_s = reconnect_initial_s
@@ -160,7 +169,7 @@ class AudioGateway:
             now_ms = int(time.time() * 1000)
             for seg in self.dedup.flush_ready(now_ms=now_ms):
                 self.process_segment(seg)
-            self._stop.wait(0.1)
+            self._stop.wait(0.03)
 
     def _pull_source_loop(self, src: NodeSource) -> None:
         backoff = self.reconnect_initial_s

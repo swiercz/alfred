@@ -27,27 +27,56 @@ from .pii import PiiMapping, PolishPiiScrubber
 
 _SENTENCE_END_RE = re.compile(r"(.*?[.!?…])(?:\s+|$)", re.S)
 _CONTROL_MARKER_RE = re.compile(r"\[[A-Z_]+\]")
+_SIGNAL_SEP = "---SIGNAL---"
 
 
 @dataclass
 class SentenceChunker:
-    """Buffers streaming tokens and yields complete spoken sentences immediately for TTS."""
+    """Buffers streaming tokens and yields complete spoken sentences immediately for TTS.
+
+    Also cleanly splits `---SIGNAL---` (DESIGN.md 1.1 / gemini-voice): everything after
+    the separator is captured in `signal_tail` and NEVER read aloud by TTS.
+    """
 
     max_sentences: int = 3
     _buf: str = ""
     emitted_count: int = 0
     has_more: bool = False
     stopped: bool = False
+    in_signal_tail: bool = False
+    signal_tail: str = ""
+    chime_confirm: bool = False
 
     def feed(self, token: str) -> list[str]:
         """Feed a new token delta; returns 0+ complete sentences ready for TTS right now."""
-        if self.stopped or not token:
+        if not token:
             return []
+        if self.in_signal_tail:
+            self.signal_tail += token
+            return []
+        if self.stopped:
+            return []
+
         self._buf += token
+        if "[CHIME_CONFIRM]" in self._buf:
+            self.chime_confirm = True
+            self._buf = self._buf.replace("[CHIME_CONFIRM]", "")
         if "[MORE]" in self._buf:
             self.has_more = True
             self._buf = self._buf.replace("[MORE]", "")
 
+        if _SIGNAL_SEP in self._buf:
+            spoken_part, tail_part = self._buf.split(_SIGNAL_SEP, 1)
+            self._buf = spoken_part
+            self.in_signal_tail = True
+            self.signal_tail = tail_part
+            out = self._drain_sentences(flush_tail=True)
+            self.stopped = True
+            return out
+
+        return self._drain_sentences(flush_tail=False)
+
+    def _drain_sentences(self, *, flush_tail: bool) -> list[str]:
         out: list[str] = []
         while self.emitted_count < self.max_sentences:
             m = _SENTENCE_END_RE.match(self._buf)
@@ -59,14 +88,23 @@ class SentenceChunker:
                 out.append(sent)
                 self.emitted_count += 1
                 if self.emitted_count >= self.max_sentences:
-                    if self._buf.strip():
+                    if self._buf.strip() and not self.in_signal_tail:
                         self.has_more = True
                     self.stopped = True
                     break
+        if flush_tail and self.emitted_count < self.max_sentences:
+            tail = _CONTROL_MARKER_RE.sub("", self._buf).strip()
+            self._buf = ""
+            if tail:
+                out.append(tail)
+                self.emitted_count += 1
         return out
 
     def flush(self) -> list[str]:
         """Flush any trailing partial sentence at end-of-stream."""
+        if self.in_signal_tail:
+            self.signal_tail = self.signal_tail.strip()
+            return []
         if self.stopped:
             return []
         tail = _CONTROL_MARKER_RE.sub("", self._buf).strip()

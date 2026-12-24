@@ -18,6 +18,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable
 
+from audio.chimes import FillerBank
 from audio.tts import MockTTSBackend, PiperTTSBackend, StreamingTTSSynthesizer, default_piper_model_path
 
 from .apartment import build_default_safety_policy
@@ -25,7 +26,7 @@ from .classifier import AdaptiveQueryClassifier
 from .connectors import CalendarConnector, SignalConnector
 from .dreaming import DreamingJob
 from .egress import EgressGuard
-from .ha_client import HomeAssistantClient
+from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
@@ -113,7 +114,7 @@ def run_daemon(
     except Exception as exc:
         log.warning("Could not load persisted router examples on startup: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier)
-    _signal_conn = SignalConnector()
+    signal_conn = SignalConnector()
     _calendar_conn = CalendarConnector()
 
     turn_handler = TurnHandler(
@@ -121,6 +122,7 @@ def run_daemon(
         safety=safety,
         gemini=gemini,
         pg=pg,
+        ha_tools_schema=DEFAULT_HA_TOOLS_SCHEMA,
         tool_executor=ha.as_tool_executor(device_state_provider=ha.fetch_device_state),
         on_forget=lambda zone, secs: redis_l1.forget_last(zone, seconds=secs),
         on_private_mode=hps.set_private_mode,
@@ -129,6 +131,13 @@ def run_daemon(
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
     wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
     pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1)
+    tts = build_default_tts()
+    filler_bank = FillerBank()
+    try:
+        n_fillers = filler_bank.preload(tts.backend)
+        log.info("Preloaded %d in-RAM Polish TTS fillers for zero-silence responses", n_fillers)
+    except Exception as exc:
+        log.warning("Could not preload TTS fillers: %s", exc)
 
     def _zone_l2_summary(zone: str) -> str:
         sess = pipeline.sessions.get(zone)
@@ -137,12 +146,34 @@ def run_daemon(
     voice_worker = VoiceWorker(
         wake_stream=wake_stream,
         turn_handler=turn_handler,
-        tts=build_default_tts(),
+        tts=tts,
         pg=pg,
         l2_provider=_zone_l2_summary,
         privacy_provider=hps.privacy_state_for,
+        person_registry=hps.registry,
+        signal_connector=signal_conn,
+        filler_bank=filler_bank,
         on_audio=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
     )
+
+    # Warm Bocian's system prompt KV cache in the background so the very first voice turn is fast
+    def _warmup_bocian_cache() -> None:
+        try:
+            from .streaming import stream_openai_sse  # noqa: PLC0415
+            from .llm_client import prompt_loader  # noqa: PLC0415
+
+            sys_prompt = prompt_loader.load_text("system", "local-voice")[1]
+            body = {
+                "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "Cześć."}],
+                "max_tokens": 1,
+                "temperature": 0.0,
+            }
+            list(stream_openai_sse(llm.urls["continuous"], body, timeout=30, ca_file=llm.ca_file))
+            log.info("Bocian system prompt KV cache warmed up")
+        except Exception as exc:
+            log.debug("Bocian warmup skipped: %s", exc)
+
+    threading.Thread(target=_warmup_bocian_cache, name="bocian-warmup", daemon=True).start()
 
     def _l1_loop() -> None:
         while not stop.is_set():

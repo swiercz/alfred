@@ -21,12 +21,23 @@ class _Cluster:
 
 
 class MultiNodeDeduplicator:
-    """Thread-safe best-node selector across overlapping utterances in the same acoustic space."""
+    """Thread-safe best-node selector across overlapping utterances in the same acoustic space.
 
-    def __init__(self, *, window_ms: int = 350, shared_zones: tuple[frozenset[str], ...] | None = None) -> None:
+    Fast-path: if `passthrough_zones` contains `seg.zone` (single-microphone isolated zone),
+    segments are emitted immediately with 0 ms dedup wait for minimum voice latency.
+    """
+
+    def __init__(
+        self,
+        *,
+        window_ms: int = 180,
+        shared_zones: tuple[frozenset[str], ...] | None = None,
+        passthrough_zones: frozenset[str] = frozenset(),
+    ) -> None:
         self.window_ms = window_ms
         # Salon, kuchnia and przedpokój are acoustically open to each other (DESIGN.md 1.1)
         self.shared_zones = shared_zones or (frozenset({"salon", "kuchnia", "przedpokoj"}),)
+        self.passthrough_zones = frozenset(passthrough_zones)
         self._lock = threading.Lock()
         self._pending: list[_Cluster] = []
 
@@ -41,6 +52,8 @@ class MultiNodeDeduplicator:
 
     def submit(self, seg: UtteranceSegment) -> list[UtteranceSegment]:
         """Submit a completed segment and return any matured winning segments ready for STT."""
+        if seg.zone in self.passthrough_zones:
+            return [seg]
         with self._lock:
             matched: _Cluster | None = None
             for cluster in self._pending:

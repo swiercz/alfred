@@ -58,12 +58,14 @@ def has_sensitive_context(facts: Iterable[L3Fact]) -> bool:
 @dataclass
 class TurnResult:
     route: RouteTarget
-    backend: str  # 'bocian' | 'gemini' | 'policy_block'
+    backend: str  # 'bocian' | 'gemini' | 'policy_block' | 'system_command'
     sentences: list[str] = field(default_factory=list)
     has_more: bool = False
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     blocked_tools: list[str] = field(default_factory=list)
     private_channel_note: str | None = None
+    signal_details: str | None = None
+    chime_confirm: bool = False
 
     @property
     def text(self) -> str:
@@ -303,6 +305,7 @@ class TurnHandler:
             tool_results=executed,
             blocked_tools=blocked,
             private_channel_note=private_note,
+            chime_confirm=bool(executed and not blocked),
         )
 
     def _handle_gemini_stream(
@@ -325,13 +328,15 @@ class TurnHandler:
             purpose="voice_answer",
             data_classes=data_classes,
         )
-        sents, has_more = self._consume_stream(tok_iter, on_sentence)
+        sents, has_more, signal_tail, chime_confirm = self._consume_stream(tok_iter, on_sentence)
         return TurnResult(
             route=route,
             backend="gemini",
             sentences=sents,
             has_more=has_more,
             private_channel_note=private_note,
+            signal_details=signal_tail or None,
+            chime_confirm=chime_confirm,
         )
 
     def _handle_local_voice_stream(
@@ -373,20 +378,22 @@ class TurnHandler:
             "min_p": 0.1,
         }
         tok_iter = stream_openai_sse(self.local_llm.urls["continuous"], body, ca_file=self.local_llm.ca_file)
-        sents, has_more = self._consume_stream(tok_iter, on_sentence)
+        sents, has_more, signal_tail, chime_confirm = self._consume_stream(tok_iter, on_sentence)
         return TurnResult(
             route=route,
             backend="bocian",
             sentences=sents,
             has_more=has_more,
             private_channel_note=private_note,
+            signal_details=signal_tail or None,
+            chime_confirm=chime_confirm,
         )
 
     def _consume_stream(
         self,
         tok_iter: Iterable[str],
         on_sentence: Callable[[str], None] | None,
-    ) -> tuple[list[str], bool]:
+    ) -> tuple[list[str], bool, str, bool]:
         chunker = SentenceChunker(max_sentences=3)
         sents: list[str] = []
         for tok in tok_iter:
@@ -394,20 +401,21 @@ class TurnHandler:
                 sents.append(sent)
                 if on_sentence is not None:
                     on_sentence(sent)
-            if chunker.stopped:
+            if chunker.stopped and not chunker.in_signal_tail:
                 break
         for sent in chunker.flush():
             sents.append(sent)
             if on_sentence is not None:
                 on_sentence(sent)
-        return sents, chunker.has_more
+        return sents, chunker.has_more, chunker.signal_tail.strip(), chunker.chime_confirm
 
     def _emit_text(
         self,
         text: str,
         on_sentence: Callable[[str], None] | None,
     ) -> tuple[list[str], bool]:
-        return self._consume_stream([text], on_sentence)
+        sents, has_more, _tail, _chime = self._consume_stream([text], on_sentence)
+        return sents, has_more
 
     def _log_action(
         self,

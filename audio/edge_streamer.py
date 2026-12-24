@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import queue
 import socket
 import subprocess
 import threading
@@ -122,6 +123,8 @@ class EdgeAudioServer:
         self._thread: threading.Thread | None = None
         self._aplay_lock = threading.Lock()
         self._aplay_proc: subprocess.Popen | None = None
+        self._play_q: queue.Queue[tuple[int, bytes] | None] = queue.Queue(maxsize=64)
+        self._play_thread: threading.Thread | None = None
         self.bound_port: int = port
 
     def start(self) -> None:
@@ -132,11 +135,18 @@ class EdgeAudioServer:
         srv.settimeout(0.5)
         self._sock = srv
         self.bound_port = int(srv.getsockname()[1])
+        self._play_thread = threading.Thread(target=self._playback_loop, name=f"play-{self.node_id}", daemon=True)
+        self._play_thread.start()
         self._thread = threading.Thread(target=self._serve_loop, name=f"edge-{self.node_id}", daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
         self._stop.set()
+        self._clear_playback_queue()
+        try:
+            self._play_q.put_nowait(None)
+        except queue.Full:
+            pass
         if self._sock is not None:
             try:
                 self._sock.close()
@@ -144,6 +154,8 @@ class EdgeAudioServer:
                 pass
         if self._thread is not None:
             self._thread.join(timeout=3.0)
+        if self._play_thread is not None:
+            self._play_thread.join(timeout=2.0)
 
     def _serve_loop(self) -> None:
         assert self._sock is not None
@@ -157,12 +169,29 @@ class EdgeAudioServer:
             with conn:
                 self._stream_to_client(conn)
 
+    def _clear_playback_queue(self) -> None:
+        while True:
+            try:
+                self._play_q.get_nowait()
+            except queue.Empty:
+                break
+        with self._aplay_lock:
+            self._stop_local_playback_locked()
+
+    def _playback_loop(self) -> None:
+        """Play queued TTS sentences sequentially (gapless) without cutting off previous sentences."""
+        while not self._stop.is_set():
+            item = self._play_q.get()
+            if item is None:
+                break
+            sample_rate, pcm16 = item
+            self._play_local_pcm(sample_rate, pcm16)
+
     def _play_local_pcm(self, sample_rate: int, pcm16: bytes) -> None:
         if self.on_tts_play is not None:
             self.on_tts_play(sample_rate, pcm16)
             return
         with self._aplay_lock:
-            self._stop_local_playback_locked()
             proc = subprocess.Popen(
                 [
                     "aplay",
@@ -200,7 +229,7 @@ class EdgeAudioServer:
         self._aplay_proc = None
 
     def _recv_downlink_loop(self, conn: socket.socket, done: threading.Event) -> None:
-        """Listen for Newton -> Edge speaker frames (FRAME_TTS_PLAY / FRAME_TTS_STOP barge-in)."""
+        """Listen for Newton -> Edge speaker frames (FRAME_TTS_PLAY FIFO queue / FRAME_TTS_STOP barge-in)."""
         conn.settimeout(0.5)
         while not self._stop.is_set() and not done.is_set():
             try:
@@ -210,13 +239,15 @@ class EdgeAudioServer:
             except (EOFError, OSError, ValueError):
                 break
             if frame.frame_type == FRAME_TTS_STOP:
-                with self._aplay_lock:
-                    self._stop_local_playback_locked()
+                self._clear_playback_queue()
                 if self.on_tts_stop is not None:
                     self.on_tts_stop()
             elif frame.frame_type == FRAME_TTS_PLAY:
                 sr, pcm = decode_tts_play_payload(frame.payload)
-                threading.Thread(target=self._play_local_pcm, args=(sr, pcm), daemon=True).start()
+                try:
+                    self._play_q.put_nowait((sr, pcm))
+                except queue.Full:
+                    pass
 
     def _stream_to_client(self, conn: socket.socket) -> None:
         conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
