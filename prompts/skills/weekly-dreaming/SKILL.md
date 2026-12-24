@@ -1,6 +1,6 @@
 ---
 name: weekly-dreaming
-description: Cotygodniowe głębokie porządkowanie pamięci (zakres 90 dni wstecz) — wyłapuje powtarzające się nawyki, sprzeczności i duplikaty w L3 oraz łączy aliasy encji w grafie wiedzy. Używana przez Gemmę-4-12B.
+description: Cotygodniowe głębokie porządkowanie pamięci (zakres 90 dni wstecz) — wyłapuje powtarzające się nawyki, sprzeczności i duplikaty w L3 oraz łączy aliasy encji w grafie wiedzy. Używana w niedzielę o 03:30 przez Qwen3.8-Flash-Next (z fallbackiem na Gemmę-4-12B).
 metadata:
   model: night
   system: local-tasks
@@ -10,8 +10,8 @@ metadata:
   max_tokens: 2000
   temperature: 0.2
   status: tested
-  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M, 23.12) — 4 przypadki × 3 przebiegi bez błędów (93/93 kontroli, 12/12 przebiegów): scalanie aliasów encji, sprzeczności wielotygodniowe, nawyki PRIVATE:*, zdrowie + tajemnica, duplikaty faktów oraz czyste 90 dni bez zmian
-  design: DESIGN.md pkt 3.3.B (głęboka przebudowa grafu), v2.95 (cotygodniowe dreaming 90 dni)
+  tested: bench/llm/skills_test.py (Qwen3.8-Flash-Next UD-IQ4_XS, 24.12) — 8 przypadków (4 podstawowe + 4 trudne 90-dniowe) × 3 przebiegi: 227/228 kontroli (99,6%, 23/24 czystych); na 4 trudnych przypadkach 134/135 (99%) wobec 121/135 (90%) Gemmy-4-12B; fallback na Gemmę 93/93 na przypadkach podstawowych
+  design: DESIGN.md pkt 3.3.A–B, v2.96 (niedzielne weekly-dreaming 90 dni na Qwen3.8-Flash-Next)
 ---
 
 # Cotygodniowe głębokie porządkowanie wiedzy (90 dni)

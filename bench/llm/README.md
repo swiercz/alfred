@@ -2,7 +2,7 @@
 
 Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec **Bielik-Minitron 7B v3.0** i **Bielik-4.5B v3.0** (Bielik 4.5B istnieje tylko w wersji v3). Najpierw `llama-bench`, potem ocena jakości na polskich zadaniach Alfreda. Szacunki i wcześniejsze pomiary: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3.
 
-**Stan (21.12): test zakończony.** Wyniki: [raport](results/report.md), wnioski: [docs/cpu-numa.md](../../docs/cpu-numa.md), rozdz. 3, i DESIGN, sekcja 6 pkt 18. Po teście na VM zostały tylko modele w użyciu: Bocian (IQ3_S jako oryginał, Q4_K_M, osadzenia `ple`), Bielik-4.5B Q4_K_M i Qwen3.8-27B (do testu modelu nocnego). `series.sh` obejmuje już tylko je; polecenia ręczne niżej opisują pełny test z 21.12 i dla usuniętych modeli wymagają ponownego pobrania — każde pobranie i kwantyzacja to duży zapis na wolny dysk hosta ([newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
+**Stan (24.12):** porównanie modeli ciągłych (Bocian vs Bieliki, 21.12 — [raport](results/report.md)) oraz wybór układu 3-modelowego (23–24.12) zakończone. Katalog `/srv/models` leży teraz na **TrueNAS po NFS** (`172.23.0.2:/mnt/dual-six-mirror/alfred-models`) i zawiera wyłącznie aktywne modele: **Bocian S 1.01** (`Q4_K_M`, `IQ3_S`, `ple-Q4_0`), **Gemma-4-12B** (`Q4_K_M` + `mmproj-F16`), **Qwen3.8-Flash-Next** (`UD-IQ4_XS`), modele `stt/` (Parakeet + Whisper), `tts/` (Piper PL) oraz `bielik/` (Bielik-4.5B). Nieużywane modele (`Qwen3.8-27B`, `NemoChonk-95B`, `Muse-Glimmer-30B`) zostały usunięte z NFS. Poniższe polecenia dla Bielików zostają jako dokumentacja historycznej serii z 21.12.
 
 **Kwantyzacja (zmiana z 21.12):** każdy model w tej, w której naprawdę by działał na Newtonie. Bocian istnieje tylko w IQ3_S (autorzy nie dają innej). Bieliki — w oficjalnym Q4_K_M z konta `speakleash`: pamięci jest dużo, a na Broadwellu (tylko AVX2) IQ3_S szac. nie jest szybsze od Q4_K_M (rozpakowywanie IQ kosztuje obliczenia), za to traci na jakości. Własne IQ3_S (równa liczba bitów jak w Bocianie) zostaje jako dodatkowy punkt pomiaru — z zastrzeżeniem, że nasza macierz ważności może być gorsza od autorskiej. Plików GGUF od innych autorów nie używamy (zasada z [newton-przygotowanie.md](../../docs/newton-przygotowanie.md), rozdz. 3.2).
 
@@ -17,7 +17,7 @@ Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec *
 | [speed.py](speed.py) | szybkość na serwerze tym samym promptem co testy Bociana z 20.12, w tokenach/s i słowach/s |
 | [evaluate.py](evaluate.py), [tasks.json](tasks.json) | 16 polskich zadań z 91 kontrolami automatycznymi; wynik w `results/<model>.json` |
 | [report.py](report.py) | podsumowanie i raporty: `results/report.md` oraz `results/report-blind.md` do oceny na ślepo |
-| [skills_test.py](skills_test.py), [skill_tests.json](skill_tests.json) | **test umiejętności** z [prompts/](../../prompts/README.md) z zapytaniami takimi jak w orkiestratorze (41 przypadków); wynik w `results/skills/` (rozdz. „Test umiejętności”) |
+| [skills_test.py](skills_test.py), [skill_tests.json](skill_tests.json) | **test umiejętności** z [prompts/](../../prompts/README.md) z zapytaniami takimi jak w orkiestratorze (110 przypadków / 18 skilli, w tym obrazy paragonów i 90-dniowe dreaming); wynik w `results/skills/` (rozdz. „Test umiejętności”) |
 
 ## Test umiejętności
 
@@ -29,18 +29,22 @@ python3 bench/llm/skills_test.py --dry-run | less   # same zapytania, bez serwer
 python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https://172.23.0.7:8443), szac. 5–10 min
 ```
 
-**Wynik (22.12, Bocian Q4_K_M w Dockerze):** pierwszy przebieg 149/154 kontroli (24 przypadki, 4,4 min); po kolejnych rundach poprawek promptów, z trzema przebiegami każdego przypadku: 539/540 kontroli, 77 z 78 przebiegów bez błędów (26 przypadków; jedyny błąd — stan rozmowy L2, raz „stolik dla 18 osób”). Po rozszerzeniu do 40 przypadków: 843/861 kontroli, 108 ze 120 przebiegów bez błędów (15 min) — nowe przypadki pokazały błędy w sejfie dla niespodzianki, w trybie gości i w briefingu na spokojny dzień (DESIGN.md v2.92); po poprawkach 855/861 kontroli i 114 ze 120 przebiegów (DESIGN.md v2.93), a po przebiegu briefingu 874/876 i 118 ze 120 (ok. 13 min) — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md). Pojedynczy przebieg jest zaszumiony: zmiana jednej zasady zmieniła odpowiedź w innym przypadku, więc stan `tested` dopiero po trzech przebiegach bez błędów (`--repeat 3`, [prompts/README.md](../../prompts/README.md), zasada 6).
+**Wynik (24.12, re-weryfikacja ×3 na docelowych modelach, 110 przypadków / 18 skilli):**
+- **Bocian S 1.01 `Q4_K_M` (`:8443`, 8 skilli):** **1140/1140 kontroli (100%, 177/177 przebiegów czystych)** — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md);
+- **Gemma-4-12B `Q4_K_M` + `mmproj-F16` (`:8445`, 6 skilli: L2, L3, konsolidacja, `query-routing` 120/120, `receipt-reading` 93/93):** **830/831 kontroli (99,9%, 104/105 czystych)**;
+- **Qwen3.8-Flash-Next `UD-IQ4_XS` (`:8447`, `weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe):** **227/228 kontroli (99,6%, 23/24 czystych)** — na 4 trudnych przypadkach 90-dniowych 134/135 (99%) wobec 121/135 (90%) Gemmy;
+- **3 nowe skille Gemini** (`gemini-voice-answer`, `mediator-fact-check`, `web-research-brief`): **33/33 smoke-test** (status `draft` do czasu testu ×3 na żywym Gemini API).
 
-- Domyślnie umiejętności modelu ciągłego (40 przypadków). Jedna umiejętność: `--skill message-digest` (można powtarzać), jeden przypadek: `--case house_light`. Taki przebieg zastępuje w zapisanych wynikach tylko swoje przypadki.
+- Domyślnie umiejętności modelu ciągłego (`--model continuous`). Jedna umiejętność: `--skill message-digest` (można powtarzać), jeden przypadek: `--case house_light`. Taki przebieg zastępuje w zapisanych wynikach tylko swoje przypadki.
 - Wynik: `results/skills/<plik modelu>.json` i raport `.md` (po angielsku), zapisywane po każdym przypadku. Raport oznacza jako *stale* przypadki, których zapytanie zmieniło się od przebiegu (zmieniony prompt, metadane umiejętności albo dane testowe); `--report` odświeża raporty bez serwera.
 - Pamięć podręczna promptu jest włączona, jak w działaniu Alfreda, więc czasy zależą od tego, co serwer już miał; przy każdym przypadku są tokeny przetworzone i wzięte z pamięci.
 - `--no-grammar` — JSON tylko z polecenia, wynik osobno (`-no-grammar`); pokazuje, ile daje gramatyka.
-- `--repeat 3` — każdy przypadek trzy razy, z ziarnami 42, 43 i 44; raport pokazuje, ile przebiegów przeszło bez błędów. Z `--resume` powtarza tylko przypadki, które mają mniej zapisanych przebiegów albo zmienione zapytanie. Całość trzy razy to szac. 20 min.
+- `--repeat 3` — każdy przypadek trzy razy, z ziarnami 42, 43 i 44; raport pokazuje, ile przebiegów przeszło bez błędów. Z `--resume` powtarza tylko przypadki, które mają mniej zapisanych przebiegów albo zmienione zapytanie.
 - Kontrole nie są częścią zapytania: po ich zmianie w `skill_tests.json` `--recheck` ocenia zapisane odpowiedzi od nowa, bez serwera (`--resume` robi to samo z przypadkami, które pomija).
 - Zapytanie bez odpowiedzi przez `LLM_TIMEOUT` s (domyślnie 600) przerywa przebieg. Po restarcie serwera `--resume` (z tymi samymi opcjami) powtarza tylko przypadki z błędem albo ze zmienionym zapytaniem.
 - Certyfikat Caddy (własny urząd certyfikacji) skrypt przyjmuje bez sprawdzania, chyba że `LLM_CA` wskazuje jego certyfikat główny. Inny serwer: `LLM_URL`.
-- Model nocny (Qwen działa zamiast Bociana): `cd deploy/alfred-vm && docker compose stop bocian && docker compose --profile night up -d qwen`, po starcie `LLM_URL=https://172.23.0.7:8444 LLM_TIMEOUT=1800 python3 ../../bench/llm/skills_test.py --model night`, na koniec `docker compose stop qwen && docker compose start bocian`. Qwen w Dockerze domyślnie myśli przed odpowiedzią, więc jedyny przypadek (`knowledge-consolidation`) trwa szac. kilkanaście minut.
-- `receipt-reading` nie ma przypadków: potrzebne są zdjęcia paragonów i model z `mmproj`.
+- **Gemma-4-12B (działa 24/7 obok Bociana, w tym `receipt-reading` z syntetycznymi PNG paragonów):** `LLM_URL=https://172.23.0.7:8445 python3 bench/llm/skills_test.py --skill l2-update --skill l2-topic-change --skill l3-facts --skill knowledge-consolidation --skill query-routing --skill receipt-reading --repeat 3`.
+- **Qwen3.8-Flash-Next (profil `night`, zamiast Bociana):** `cd deploy/alfred-vm && docker compose stop bocian && docker compose --profile night up -d qwen-flash`, po starcie `LLM_URL=https://172.23.0.7:8447 python3 ../../bench/llm/skills_test.py --skill weekly-dreaming --repeat 3`, na koniec `docker compose --profile night stop qwen-flash && docker compose start bocian`.
 
 ## Seria jednym poleceniem (zalecane)
 

@@ -10,8 +10,8 @@ metadata:
   max_tokens: 100
   temperature: 0
   status: tested
-  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M, 23.12) — 8 przypadków × 3 przebiegi bez błędów (96/96 kontroli, 24/24 przebiegów): HA, zakupy, zdrowie, finanse, sejf, kalendarz, MIX i wiedza ogólna
-  design: DESIGN.md pkt 1.7 (router modeli), 3.3.A, v2.95 (nocne douczanie klasyfikatora)
+  tested: bench/llm/skills_test.py (Gemma-4-12B Q4_K_M, 24.12) — 10 przypadków × 3 przebiegi bez błędów (120/120 kontroli, 30/30 przebiegów): HA, zakupy, zdrowie, finanse, sejf/tajemnica, kalendarz, MIX z publicznymi imionami/prezentami dla rodziny i wiedza ogólna
+  design: DESIGN.md pkt 1.7 (router modeli), 3.3.A, v2.95–v2.96 (nocne douczanie klasyfikatora)
 ---
 
 # Klasyfikacja trasy zapytania
