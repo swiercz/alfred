@@ -33,3 +33,11 @@ https://{$UI_HOST}:8445 {
 https://{$UI_HOST}:8446 {
 	import chat nemochonk
 }
+
+https://{$UI_HOST}:8447 {
+	import chat qwen-flash
+}
+
+https://{$UI_HOST}:8448 {
+	import chat glimmer
+}

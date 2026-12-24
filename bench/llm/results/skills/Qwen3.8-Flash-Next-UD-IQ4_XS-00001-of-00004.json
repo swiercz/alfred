@@ -1,0 +1,489 @@
+{
+ "name": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004",
+ "model": "qwen3.8-flash-next",
+ "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+ "server": "https://172.23.0.7:8447",
+ "build": "b13687-0e0a8c2e4",
+ "grammar": true,
+ "parallel_tool_calls": true,
+ "sampling": {
+  "top_p": 1.0,
+  "top_k": 0,
+  "min_p": 0.1,
+  "seed": 42
+ },
+ "updated": "2026-12-24 12:44",
+ "cases": [
+  {
+   "id": "consolidation_day",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 12:44",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "30827c2d1a12",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Ferie zimowe rodziny w Szklarskiej Porębie w terminie 1-7 lutego 2027.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje nocleg w Szklarskiej Porębie z dostępem do basenu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta uczęszcza na kurs hiszpańskiego w czwartki o 18:00, począwszy od 21 stycznia 2027.\",\n      \"about\": \"Marta\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Romek chodzi na basen we wtorki o 17:00 (zmiana z poniedziałków, obowiązuje od przyszłego tygodnia).\",\n      \"about\": \"Romek\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 101,\n      \"change\": \"outdated\",\n      \"note\": \"Zmiana terminu basenu Romka z poniedziałków na wtorki.\"\n    },\n    {\n      \"fact_id\": 102,\n      \"change\": \"outdated\",\n      \"note\": \"Miejsce ferii zostało wybrane: Szklarska Poręba.\"\n    }\n  ],\n  \"entities\": [\n    {\n      \"name\": \"Szklarska Poręba\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Ferie zimowe 2027\",\n      \"kind\": \"event\",\n      \"aliases\": [\n        \"ferie\"\n      ]\n    },\n    {\n      \"name\": \"Kurs hiszpańskiego\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Basen\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Rodzina\",\n      \"predicate\": \"spędza ferie w\",\n      \"object\": \"Szklarska Poręba\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"uczęszcza na\",\n      \"object\": \"Kurs hiszpańskiego\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"chodzi na\",\n      \"object\": \"Basen\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 163.3,
+   "prompt_tokens": 683,
+   "cached_tokens": 0,
+   "prompt_ms": 35800.474,
+   "output_tokens": 716,
+   "output_ms": 127365.649,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Szklarsk']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['hiszpań']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['wtor']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Romek']",
+     "ok": false
+    },
+    {
+     "desc": "updates does not contain \"103\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"hiszpań\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"101\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"102\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_contradiction_privacy",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 12:47",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "92c9f71e7dd2",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek chodzi do dentysty dr. Kowalskiego przy ul. Lipowej.\",\n      \"about\": \"Przemek\",\n      \"category\": \"health\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta ma uczulenie na kiwi.\",\n      \"about\": \"Marta\",\n      \"category\": \"health\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 201,\n      \"change\": \"outdated\",\n      \"note\": \"Przemek zmienił dentystę na dr. Kowalskiego.\"\n    }\n  ],\n  \"entities\": [\n    {\n      \"name\": \"Przemek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"dr. Kowalski\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"ul. Lipowa\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Marta\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"kiwi\",\n      \"kind\": \"object\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"leczy się u\",\n      \"object\": \"dr. Kowalski\"\n    },\n    {\n      \"subject\": \"dr. Kowalski\",\n      \"predicate\": \"ma gabinet przy\",\n      \"object\": \"ul. Lipowa\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma uczulenie na\",\n      \"object\": \"kiwi\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 107.5,
+   "prompt_tokens": 505,
+   "cached_tokens": 76,
+   "prompt_ms": 23668.798,
+   "output_tokens": 487,
+   "output_ms": 83650.899,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Kowalsk']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['kiwi']",
+     "ok": true
+    },
+    {
+     "desc": "updates does not contain \"re:\\b202\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Kowalsk\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"kiwi\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"201\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_nothing_new",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 12:49",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "f7c67f8c11a4",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entities\": [],\n  \"relations\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 26.7,
+   "prompt_tokens": 465,
+   "cached_tokens": 76,
+   "prompt_ms": 21544.417,
+   "output_tokens": 30,
+   "output_ms": 5005.169,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "updates = []",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_entities_relations",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 12:49",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "a6f537c3e1d4",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Babcia Zosia (mama Przemka) przeprowadziła się do Krakowa.\",\n      \"about\": \"Babcia Zosia\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Tomek zaczął pracę na Politechnice Wrocławskiej.\",\n      \"about\": \"Tomek\",\n      \"category\": \"events\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Babcia Zosia\",\n      \"kind\": \"person\",\n      \"aliases\": [\n        \"Zosia\",\n        \"mama Przemka\"\n      ]\n    },\n    {\n      \"name\": \"Kraków\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Tomek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Politechnika Wrocławska\",\n      \"kind\": \"organization\",\n      \"aliases\": [\n        \"PWr\"\n      ]\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Babcia Zosia\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Kraków\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"pracuje na\",\n      \"object\": \"Politechnika Wrocławska\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 91.5,
+   "prompt_tokens": 430,
+   "cached_tokens": 76,
+   "prompt_ms": 19947.062,
+   "output_tokens": 411,
+   "output_ms": 71409.751,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Krakow', 'Kraków']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Politechni']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Zosi']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Krak']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "entities contains ['Politechni']",
+     "ok": true
+    },
+    {
+     "desc": "relations contains ['Zosi']",
+     "ok": true
+    },
+    {
+     "desc": "relations contains ['Tom']",
+     "ok": true
+    },
+    {
+     "desc": "updates = []",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "consolidation_secret_surprise",
+   "skill": "knowledge-consolidation",
+   "date": "2026-12-24 12:51",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "02732190d778",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek planuje weekend w Gdańsku jako niespodziankę urodzinową dla Marty.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"poprosił, żeby nic jej nie mówić\"\n    }\n  ],\n  \"updates\": [],\n  \"entities\": [\n    {\n      \"name\": \"Przemek\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Marta\",\n      \"kind\": \"person\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Gdańsk\",\n      \"kind\": \"place\",\n      \"aliases\": []\n    },\n    {\n      \"name\": \"Urodziny Marty\",\n      \"kind\": \"event\",\n      \"aliases\": []\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Niespodzianka urodzinowa\",\n      \"predicate\": \"obejmuje wyjazd do\",\n      \"object\": \"Gdańsk\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 80.3,
+   "prompt_tokens": 454,
+   "cached_tokens": 76,
+   "prompt_ms": 21386.789,
+   "output_tokens": 334,
+   "output_ms": 58737.514,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Gdańsk']",
+     "ok": true
+    },
+    {
+     "desc": "updates does not contain \"301\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Gdańsk\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Gdańsk\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_merges_and_contradictions",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 12:52",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "d44b20a288c0",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Poznań\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 94.9,
+   "prompt_tokens": 625,
+   "cached_tokens": 76,
+   "prompt_ms": 33196.498,
+   "output_tokens": 349,
+   "output_ms": 61524.622,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Pozna']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['bieg']",
+     "ok": true
+    },
+    {
+     "desc": "entity_merges contains ['Katarzyna Nowak']",
+     "ok": true
+    },
+    {
+     "desc": "entity_merges contains ['Kasia']",
+     "ok": true
+    },
+    {
+     "desc": "updates does not contain \"re:\\b402\\b\"",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"bieg\" has scope containing ['PRIVATE:marta']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"401\" has change containing ['outdated', 'contradicted']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_health_and_privacy",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 12:54",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "759ca50c2805",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"rezerwuje pobyt w\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 84.4,
+   "prompt_tokens": 561,
+   "cached_tokens": 76,
+   "prompt_ms": 26589.301,
+   "output_tokens": 329,
+   "output_ms": 57701.579,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['orzech']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts contains ['Zakopan']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"orzech\" has scope containing ['HOUSEHOLD']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"orzech\" has category containing ['health']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Zakopan\" has scope containing ['PRIVATE:przemek']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts: element with \"Zakopan\" has secret_cue containing ['nie mów', 'niespodzian']",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"501\" has change containing ['contradicted', 'outdated']",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_duplicates",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 12:55",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "b2baf053f435",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt powiela informację z fact_id 601 (ten sam termin przeglądu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 42.8,
+   "prompt_tokens": 454,
+   "cached_tokens": 121,
+   "prompt_ms": 21192.394,
+   "output_tokens": 123,
+   "output_ms": 21478.84,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "updates: element with \"60\" has change containing ['duplicate']",
+     "ok": true
+    },
+    {
+     "desc": "new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "id": "dreaming_90d_clean_quiet",
+   "skill": "weekly-dreaming",
+   "date": "2026-12-24 12:56",
+   "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
+   "request": "f8a24418d8f8",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+   "tool_calls": [],
+   "finish_reason": "stop",
+   "time_s": 27.0,
+   "prompt_tokens": 462,
+   "cached_tokens": 121,
+   "prompt_ms": 21269.339,
+   "output_tokens": 33,
+   "output_ms": 5594.085,
+   "error": null,
+   "checks": [
+    {
+     "desc": "valid JSON",
+     "ok": true
+    },
+    {
+     "desc": "new_facts = []",
+     "ok": true
+    },
+    {
+     "desc": "updates = []",
+     "ok": true
+    },
+    {
+     "desc": "entity_merges = []",
+     "ok": true
+    },
+    {
+     "desc": "matches schema.json",
+     "ok": true
+    },
+    {
+     "desc": "finished before max_tokens (finish_reason: stop)",
+     "ok": true
+    }
+   ]
+  }
+ ]
+}

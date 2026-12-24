@@ -96,6 +96,39 @@ services:
       --host 0.0.0.0 --port 8080
     restart: "no"
 
+  qwen-flash:
+    <<: *llama
+    profiles: [night]                 # 125B-A6B (~93.7 GB UD-IQ4_XS -> spans both NUMA nodes; stops Bocian)
+    environment:
+      NUMA_NODE: ""                   # 93.7 GB exceeds single 78.7 GiB NUMA node -> let --numa distribute handle it
+    build:
+      context: ./llama
+      args:
+        LLAMA_REF: ${LLAMA_REF_LATEST:-0e0a8c2e4f41}
+    command: >-
+      -m /models/${QWEN_FLASH_MODEL:-qwen-flash/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf}
+      --alias qwen3.8-flash-next
+      -t 14 -fa on -c 32768 -np 1 --load-mode none --numa distribute
+      -ctk q8_0 -ctv q8_0
+      --jinja --reasoning ${QWEN_FLASH_REASONING:-off}
+      --host 0.0.0.0 --port 8080
+    restart: "no"
+
+  glimmer:
+    <<: *llama
+    profiles: [night]                 # 30B dense (~15.7 GB UD-Q4_K_XL -> fits comfortably on node 1)
+    build:
+      context: ./llama
+      args:
+        LLAMA_REF: ${LLAMA_REF_LATEST:-0e0a8c2e4f41}
+    command: >-
+      -m /models/${GLIMMER_MODEL:-glimmer/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf}
+      --alias muse-glimmer-1.5-30b
+      -t 14 -fa on -c 32768 -np 1 --load-mode none
+      --jinja --reasoning on --reasoning-budget ${GLIMMER_REASONING_BUDGET:-0}
+      --host 0.0.0.0 --port 8080
+    restart: "no"
+
   webui:
     image: caddy:2
     cpuset: "10-23"
@@ -104,6 +137,8 @@ services:
       - "8444:8444"                   # chat with Qwen (when it is running)
       - "8445:8445"                   # chat with Gemma-4-12B (vision + local tasks on node 0)
       - "8446:8446"                   # chat with NemoChonk-Nano-95B-A7B (when night profile is running)
+      - "8447:8447"                   # chat with Qwen3.8-Flash-Next (when night profile is running)
+      - "8448:8448"                   # chat with Muse-Glimmer-1.5-30B (when night profile is running)
     environment:
       UI_HOST: ${UI_HOST:-172.23.0.7}
     volumes:
