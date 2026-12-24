@@ -64,43 +64,11 @@ services:
       --host 0.0.0.0 --port 8080
     restart: unless-stopped
 
-  nemochonk:
-    <<: *llama
-    profiles: [night]                 # runs on node 1 instead of Bocian (needs ~55-60 GB RAM)
-    build:
-      context: ./llama
-      args:
-        LLAMA_REF: ${LLAMA_REF_NEMOCHONK:-4aec11771dac}
-    command: >-
-      -m /models/${NEMOCHONK_MODEL:-nemochonk/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf}
-      --alias nemochonk-nano-95b
-      -t 14 -fa on -c 32768 -np 1 --load-mode none
-      --jinja --reasoning on
-      --reasoning-effort ${NEMOCHONK_REASONING_EFFORT:-low}
-      --reasoning-budget ${NEMOCHONK_REASONING_BUDGET:-512}
-      --host 0.0.0.0 --port 8080
-    restart: "no"
-
-  qwen:
-    <<: *llama
-    profiles: [night]                 # not started by plain "docker compose up"; runs instead of Bocian
-    build:
-      context: ./llama
-      args:
-        LLAMA_REF: ${LLAMA_REF_QWEN:-ddf699022}
-    command: >-
-      -m /models/${QWEN_MODEL:-qwen/Qwen3.8-27B-Q8_0.gguf}
-      --alias qwen3.8-27b
-      -t 14 -fa on -c 32768 -np 1 --load-mode none
-      --jinja
-      --host 0.0.0.0 --port 8080
-    restart: "no"
-
   qwen-flash:
     <<: *llama
-    profiles: [night]                 # 125B-A6B (~93.7 GB UD-IQ4_XS -> spans both NUMA nodes; stops Bocian)
+    profiles: [night]                 # 125B-A6B (~88 GiB UD-IQ4_XS, Sunday 03:30 weekly 90-day dreaming)
     environment:
-      NUMA_NODE: ""                   # 93.7 GB exceeds single 78.7 GiB NUMA node -> let --numa distribute handle it
+      NUMA_NODE: ""                   # 88 GiB exceeds single 78.7 GiB NUMA node -> let --numa distribute handle it
     build:
       context: ./llama
       args:
@@ -114,31 +82,13 @@ services:
       --host 0.0.0.0 --port 8080
     restart: "no"
 
-  glimmer:
-    <<: *llama
-    profiles: [night]                 # 30B dense (~15.7 GB UD-Q4_K_XL -> fits comfortably on node 1)
-    build:
-      context: ./llama
-      args:
-        LLAMA_REF: ${LLAMA_REF_LATEST:-0e0a8c2e4f41}
-    command: >-
-      -m /models/${GLIMMER_MODEL:-glimmer/Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf}
-      --alias muse-glimmer-1.5-30b
-      -t 14 -fa on -c 32768 -np 1 --load-mode none
-      --jinja --reasoning on --reasoning-budget ${GLIMMER_REASONING_BUDGET:-0}
-      --host 0.0.0.0 --port 8080
-    restart: "no"
-
   webui:
     image: caddy:2
     cpuset: "10-23"
     ports:
-      - "8443:8443"                   # chat with Bocian
-      - "8444:8444"                   # chat with Qwen (when it is running)
-      - "8445:8445"                   # chat with Gemma-4-12B (vision + local tasks on node 0)
-      - "8446:8446"                   # chat with NemoChonk-Nano-95B-A7B (when night profile is running)
-      - "8447:8447"                   # chat with Qwen3.8-Flash-Next (when night profile is running)
-      - "8448:8448"                   # chat with Muse-Glimmer-1.5-30B (when night profile is running)
+      - "8443:8443"                   # chat with Bocian (24/7 voice)
+      - "8445:8445"                   # chat with Gemma-4-12B (24/7 vision + L1/L2/L3 + nightly dreaming)
+      - "8447:8447"                   # chat with Qwen3.8-Flash-Next (Sunday 03:30 weekly 90-day dreaming)
     environment:
       UI_HOST: ${UI_HOST:-172.23.0.7}
     volumes:

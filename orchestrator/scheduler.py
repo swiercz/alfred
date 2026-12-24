@@ -11,6 +11,7 @@ import datetime as dt
 import logging
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -157,8 +158,16 @@ def run_daemon(
                         log.info("Running scheduled nightly dreaming...")
                         log.info("Nightly dreaming done: %s", dreaming.run_nightly())
                     elif job == "weekly":
-                        log.info("Running scheduled weekly 90-day dreaming...")
-                        log.info("Weekly dreaming done: %s", dreaming.run_weekly_deep())
+                        swap_cmd = os.environ.get("ALFRED_WEEKLY_SWAP_CMD", "").strip()
+                        if swap_cmd:
+                            log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
+                            res = subprocess.run(swap_cmd, shell=True, check=False)
+                            if res.returncode != 0:
+                                log.warning("Weekly swap hook exited %d -> falling back to Gemma", res.returncode)
+                                log.info("Weekly fallback dreaming done: %s", dreaming.run_weekly_deep())
+                        else:
+                            log.info("Running scheduled weekly 90-day dreaming...")
+                            log.info("Weekly dreaming done: %s", dreaming.run_weekly_deep())
                 except Exception as exc:
                     log.error("Scheduled job %s failed: %s", job, exc)
             stop.wait(15.0)

@@ -96,6 +96,30 @@ class TestDreamingJob(unittest.TestCase):
         self.assertEqual(pg.jobs[-1]["kind"], "weekly")
         self.assertEqual(pg.jobs[-1]["lookback_days"], 90)
 
+    def test_weekly_url_falls_back_to_gemma_when_qwen_flash_unavailable(self) -> None:
+        from orchestrator.llm_client import LocalLLMClient  # noqa: PLC0415
+
+        called_urls: list[str] = []
+        client = LocalLLMClient(
+            continuous_url="http://bocian:8080",
+            vision_url="http://gemma:8080",
+            weekly_url="http://qwen-flash:8080",
+        )
+
+        def fake_post(url: str, body, *, lock_key: str):
+            called_urls.append(url)
+            if url == "http://qwen-flash:8080":
+                raise ConnectionRefusedError("qwen-flash offline")
+            return {"choices": [{"message": {"content": "{}"}}]}
+
+        client._post_chat = fake_post  # type: ignore[method-assign]
+        res = client.run_skill(
+            "weekly-dreaming",
+            {"window": "90d", "l2_history": "brak", "existing_facts": "brak", "existing_entities": "brak"},
+        )
+        self.assertEqual(called_urls, ["http://qwen-flash:8080", "http://gemma:8080"])
+        self.assertIn("choices", res)
+
 
 if __name__ == "__main__":
     unittest.main()

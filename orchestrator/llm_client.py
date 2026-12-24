@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import os
 import re
 import ssl
 import sys
@@ -35,7 +37,11 @@ GEMMA_SKILLS = frozenset({
     "l3-facts",
     "knowledge-consolidation",
     "receipt-reading",
+    "query-routing",
+    "weekly-dreaming",
 })
+
+log = logging.getLogger("alfred.llm_client")
 
 _SPEAKER_RE = re.compile(r"^\s*\[([^\]]+)\]\s*(.*)$", re.S)
 
@@ -137,13 +143,16 @@ class LocalLLMClient:
         *,
         continuous_url: str = "https://172.23.0.7:8443",
         vision_url: str = "https://172.23.0.7:8445",
+        weekly_url: str | None = None,
         ca_file: str | None = None,
         timeout: int = 300,
     ) -> None:
         self.urls = {"continuous": continuous_url.rstrip("/"), "night": vision_url.rstrip("/")}
+        w_url = weekly_url if weekly_url is not None else os.environ.get("ALFRED_WEEKLY_LLM_URL", "")
+        self.weekly_url = w_url.rstrip("/") if w_url else None
         self.ca_file = ca_file
         self.timeout = timeout
-        self._locks = {"continuous": threading.Lock(), "night": threading.Lock()}
+        self._locks = {"continuous": threading.Lock(), "night": threading.Lock(), "weekly": threading.Lock()}
 
     def _ssl_context(self, url: str) -> ssl.SSLContext | None:
         if not url.startswith("https://"):
@@ -207,6 +216,16 @@ class LocalLLMClient:
         slot = "night" if (skill_name in GEMMA_SKILLS or meta.get("model") == "night") else "continuous"
         return slot, body
 
+    def _post_chat(self, url: str, body: Mapping[str, Any], *, lock_key: str) -> dict[str, Any]:
+        req = urllib.request.Request(
+            f"{url}/v1/chat/completions",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        with self._locks[lock_key]:
+            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl_context(url)) as resp:
+                return json.load(resp)
+
     def run_skill(
         self,
         skill_name: str,
@@ -215,14 +234,15 @@ class LocalLLMClient:
         image_path: Path | None = None,
         tools: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        """Send a skill request to the appropriate local llama-server endpoint."""
+        """Send a skill request to the appropriate local llama-server endpoint.
+
+        For `weekly-dreaming`, tries `weekly_url` (Qwen3.8-Flash-Next) first when configured
+        and automatically falls back to `night` (Gemma-4-12B) if unavailable.
+        """
         slot, body = self.build_skill_request(skill_name, inputs, image_path=image_path, tools=tools)
-        url = self.urls[slot]
-        req = urllib.request.Request(
-            f"{url}/v1/chat/completions",
-            data=json.dumps(body).encode("utf-8"),
-            headers={"Content-Type": "application/json"},
-        )
-        with self._locks[slot]:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl_context(url)) as resp:
-                return json.load(resp)
+        if skill_name == "weekly-dreaming" and self.weekly_url:
+            try:
+                return self._post_chat(self.weekly_url, body, lock_key="weekly")
+            except Exception as exc:
+                log.warning("Weekly model (%s) unavailable (%s); falling back to Gemma (%s)", self.weekly_url, exc, self.urls["night"])
+        return self._post_chat(self.urls[slot], body, lock_key=slot)

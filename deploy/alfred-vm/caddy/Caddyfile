@@ -22,22 +22,10 @@ https://{$UI_HOST}:8443 {
 	import chat bocian
 }
 
-https://{$UI_HOST}:8444 {
-	import chat qwen
-}
-
 https://{$UI_HOST}:8445 {
 	import chat gemma
 }
 
-https://{$UI_HOST}:8446 {
-	import chat nemochonk
-}
-
 https://{$UI_HOST}:8447 {
 	import chat qwen-flash
-}
-
-https://{$UI_HOST}:8448 {
-	import chat glimmer
 }
