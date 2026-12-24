@@ -27,7 +27,8 @@ _ADDRESS_PL_RE = re.compile(
     r"\b(?:ul\.|ulica|al\.|aleja|os\.|osiedle|pl\.|plac)\s+[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż\-]+(?:\s+[A-ZĄĆĘŁŃÓŚŹŻ][a-ząćęłńóśźż\-]+)?\s+\d+[A-Za-z]?(?:/\d+)?(?:\s*,?\s*\d{2}-\d{3})?",
     re.UNICODE,
 )
-_PLACEHOLDER_RE = re.compile(r"<[A-Z]+_\d+>")
+_PLACEHOLDER_RE = re.compile(r"<[A-Z][A-Z_]*_\d+>")
+_PLACEHOLDER_PREFIX_RE = re.compile(r"<(?:[A-Z]+(?:_[A-Z0-9]+)*_?)?")
 
 
 def is_valid_pesel(digits: str) -> bool:
@@ -90,26 +91,33 @@ class PiiMapping:
         buf = ""
         for tok in token_iter:
             buf += tok
-            while True:
+            while buf:
                 lt = buf.find("<")
                 if lt == -1:
-                    if buf:
-                        yield buf
-                        buf = ""
+                    yield buf
+                    buf = ""
                     break
                 if lt > 0:
                     yield buf[:lt]
                     buf = buf[lt:]
-                gt = buf.find(">")
-                if gt == -1:
-                    # Wait for closing '>' unless buffer is clearly not a placeholder tag
-                    if len(buf) > 24 or " " in buf or "\n" in buf:
-                        yield buf
-                        buf = ""
+                # buf now starts with '<'
+                m = _PLACEHOLDER_RE.match(buf)
+                if m is not None:
+                    tag = m.group(0)
+                    yield self.placeholder_to_original.get(tag, tag)
+                    buf = buf[m.end() :]
+                    continue
+                # Wait for closing '>' only while buf can still become a valid placeholder
+                if len(buf) <= 24 and _PLACEHOLDER_PREFIX_RE.fullmatch(buf):
                     break
-                candidate = buf[: gt + 1]
-                buf = buf[gt + 1 :]
-                yield self.placeholder_to_original.get(candidate, candidate)
+                # This leading '<' is not a placeholder; flush up to the next '<' (if any)
+                next_lt = buf.find("<", 1)
+                if next_lt == -1:
+                    yield buf
+                    buf = ""
+                    break
+                yield buf[:next_lt]
+                buf = buf[next_lt:]
         if buf:
             yield self.deanonymize(buf)
 

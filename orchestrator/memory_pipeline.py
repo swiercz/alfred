@@ -98,6 +98,34 @@ class MemoryPipeline:
         if not privacy.allow_recording or not utterances:
             return {"recorded": False, "topic_changed": False, "l2_state": None, "l3_candidates": []}
 
+        transcript = format_l1_lines(utterances)
+        topic_changed = False
+        l3_candidates: list[dict[str, Any]] = []
+
+        # 1. If zone already has prior conversation context, check for topic switch BEFORE ingesting
+        #    so L3 extraction only sees the closed thread and new L1 rows get the new session_id.
+        existing = self.sessions.get(zone)
+        if existing is not None and self._has_context(existing):
+            summary = self._summarize_l2(existing.l2_state, existing.recent_lines)
+            tc_resp = self.llm.run_skill(
+                "l2-topic-change", {"summary": summary, "transcript": transcript}
+            )
+            tc = json.loads(tc_resp["choices"][0]["message"]["content"])
+            if tc.get("topic_changed"):
+                topic_changed = True
+                # Close previous thread -> extract L3 candidates cleanly without new-topic utterances
+                l3_candidates = self.extract_l3_candidates(existing)
+                # Start fresh L2 session for the new topic before ingesting new utterances
+                new_participants = list(dict.fromkeys(u["speaker"] for u in utterances))
+                fresh = empty_l2_state(zone, new_participants)
+                fresh["topic"] = tc.get("new_topic") or ""
+                self.sessions[zone] = ZoneSession(
+                    session_id=f"l2:{zone}:{uuid.uuid4().hex[:8]}",
+                    zone=zone,
+                    l2_state=fresh,
+                )
+
+        # 2. Persist new L1 utterances into Redis cache + Postgres under the active session_id
         for u in utterances:
             self.ingest_utterance(
                 zone=zone,
@@ -108,34 +136,8 @@ class MemoryPipeline:
             )
 
         sess = self._ensure_session(zone, [u["speaker"] for u in utterances])
-        transcript = format_l1_lines(utterances)
-        topic_changed = False
-        l3_candidates: list[dict[str, Any]] = []
 
-        # 1. If session already has a topic, check whether conversation switched topic (Gemma)
-        if sess.l2_state.get("topic"):
-            summary = self._summarize_l2(sess.l2_state)
-            tc_resp = self.llm.run_skill(
-                "l2-topic-change", {"summary": summary, "transcript": transcript}
-            )
-            tc = json.loads(tc_resp["choices"][0]["message"]["content"])
-            if tc.get("topic_changed"):
-                topic_changed = True
-                # Close previous thread -> extract L3 candidates
-                l3_candidates = self.extract_l3_candidates(sess)
-                # Start fresh L2 session for new topic
-                new_participants = list(dict.fromkeys(u["speaker"] for u in utterances))
-                fresh = empty_l2_state(zone, new_participants)
-                fresh["topic"] = tc.get("new_topic") or ""
-                sess = ZoneSession(
-                    session_id=f"l2:{zone}:{uuid.uuid4().hex[:8]}",
-                    zone=zone,
-                    l2_state=fresh,
-                    recent_lines=[f"[{u['speaker']}] {u['text']}" for u in utterances],
-                )
-                self.sessions[zone] = sess
-
-        # 2. Update L2 state (Gemma)
+        # 3. Update L2 state (Gemma)
         upd_resp = self.llm.run_skill(
             "l2-update",
             {
@@ -197,8 +199,33 @@ class MemoryPipeline:
         return sess
 
     @staticmethod
-    def _summarize_l2(state: Mapping[str, Any]) -> str:
-        parts = [f"Temat: {state.get('topic', '')}"]
+    def _has_context(session: ZoneSession) -> bool:
+        st = session.l2_state
+        return bool(
+            st.get("topic")
+            or st.get("decisions")
+            or st.get("tasks")
+            or st.get("open_questions")
+            or session.recent_lines
+        )
+
+    @staticmethod
+    def _summarize_l2(state: Mapping[str, Any], recent_lines: Sequence[str] = ()) -> str:
+        parts: list[str] = []
+        if state.get("topic"):
+            parts.append(f"Temat: {state['topic']}")
         if state.get("decisions"):
             parts.append("Ustalenia: " + "; ".join(str(d) for d in state["decisions"]))
+        if state.get("tasks"):
+            tasks_txt = "; ".join(
+                f"{t.get('who', '')}: {t.get('what', '')}".strip(": ")
+                for t in state["tasks"]
+                if isinstance(t, Mapping)
+            )
+            if tasks_txt:
+                parts.append("Zadania: " + tasks_txt)
+        if state.get("open_questions"):
+            parts.append("Otwarte kwestie: " + "; ".join(str(q) for q in state["open_questions"]))
+        if not parts and recent_lines:
+            parts.append("Wcześniejsza rozmowa: " + " | ".join(recent_lines[-4:]))
         return ". ".join(parts)

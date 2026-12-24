@@ -224,22 +224,44 @@ class AdaptiveQueryClassifier:
         # 1. Hard non-learned safety rules (never delegated to ML)
         if _HARD_LOCAL_HA_RE.search(q):
             return RouteDecision(RouteTarget.LOCAL_HA, "hard HA safety rule", needs_house_context=False, allow_cloud=False)
-        if private_mode or not cloud_available or _HARD_LOCAL_PRIVATE_RE.search(q):
+        if _HARD_LOCAL_PRIVATE_RE.search(q):
             return RouteDecision(
                 RouteTarget.LOCAL_PRIVATE,
-                "private_mode / offline / hard privacy keyword",
+                "hard privacy keyword",
                 needs_house_context=True,
                 allow_cloud=False,
             )
 
-        # 2. Fast ML scoring
+        # 2. Fast ML scoring (always runs so LOCAL_HA stays local-with-tools even offline or in private_mode)
         probs = self.predict_proba(q)
         best_cls = max(probs, key=probs.get)
         best_prob = probs[best_cls]
         private_prob = probs[RouteTarget.LOCAL_PRIVATE.value]
         uncertain = best_prob < self.uncertain_threshold
 
-        # 3. Fail-Safe Local gate: never send to cloud if private probability is non-trivial or confidence is low
+        # 3. Offline / private_mode gate: keep LOCAL_HA (100% local), force all other routes to LOCAL_PRIVATE
+        if private_mode or not cloud_available:
+            if best_cls == RouteTarget.LOCAL_HA.value:
+                return RouteDecision(
+                    target=RouteTarget.LOCAL_HA,
+                    reason=f"local HA in offline/private mode ({best_cls}={best_prob:.2f})",
+                    needs_house_context=False,
+                    allow_cloud=False,
+                    confidence=best_prob,
+                    probabilities=probs,
+                    needs_background_label=uncertain,
+                )
+            return RouteDecision(
+                target=RouteTarget.LOCAL_PRIVATE,
+                reason="private_mode / offline -> local",
+                needs_house_context=True,
+                allow_cloud=False,
+                confidence=best_prob,
+                probabilities=probs,
+                needs_background_label=False,
+            )
+
+        # 4. Fail-Safe Local gate: never send to cloud if private probability is non-trivial or confidence is low
         if best_cls in (RouteTarget.GEMINI_GENERAL.value, RouteTarget.GEMINI_WITH_CONTEXT.value):
             if private_prob >= self.max_private_prob_for_cloud or best_prob < self.cloud_threshold:
                 return RouteDecision(
