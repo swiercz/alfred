@@ -1,5 +1,5 @@
 diff --git a/src/llama-build-context.cpp b/src/llama-build-context.cpp
-index 1af1723..2d6c34f 100644
+index 1af1723..911f75e 100644
 --- a/src/llama-build-context.cpp
 +++ b/src/llama-build-context.cpp
 @@ -114,6 +114,7 @@ void llm_build_context::init() {
@@ -10,7 +10,7 @@ index 1af1723..2d6c34f 100644
  
      struct ggml_init_params params = {
          /*.mem_size   =*/ buf_compute_meta.size(),
-@@ -1174,12 +1175,42 @@ ggml_tensor * llm_build_context::llm_build_mm(const llama_model & model, ggml_co
+@@ -1174,12 +1175,67 @@ ggml_tensor * llm_build_context::llm_build_mm(const llama_model & model, ggml_co
      return res;
  }
  
@@ -43,6 +43,31 @@ index 1af1723..2d6c34f 100644
 +    return res;
 +}
 +
++static ggml_tensor * build_weight_scale(
++        struct llama_context & lctx,
++         struct ggml_context * ctx0,
++          struct ggml_tensor * w,
++          struct ggml_tensor * res,
++          struct ggml_tensor * ids) {
++    if (!res || res->type != GGML_TYPE_F32) {
++        return res;
++    }
++    const auto * ws = lctx.model.nvfp4_weight_scale_for(w);
++    if (!ws) {
++        return res;
++    }
++    if (ws->per_expert != nullptr && ids != nullptr && res->ne[1] == ids->ne[0] && res->ne[2] == ids->ne[1]) {
++        ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_is_contiguous(ids) ? ids : ggml_cont(ctx0, ids), ggml_nelements(ids));
++        ggml_tensor * s = ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, ws->per_expert, 1, ggml_nelements(ws->per_expert)), ids_flat);
++        s = ggml_reshape_3d(ctx0, s, 1, ids->ne[0], ids->ne[1]);
++        return ggml_mul(ctx0, res, s);
++    }
++    if (ws->scale != 1.0f) {
++        return ggml_scale(ctx0, res, ws->scale);
++    }
++    return res;
++}
++
  ggml_tensor * llm_build_context::llm_build_lora_mm(
          struct llama_context & lctx,
           struct ggml_context * ctx0,
@@ -53,44 +78,110 @@ index 1af1723..2d6c34f 100644
      struct ggml_tensor * cur_mm = cur;
      if (auto rot = lctx.model.hadamard_rotation(w); rot != nullptr) {
          // several folded weights consume the same input activation; rotate it once per graph.
-@@ -1355,6 +1386,7 @@ ggml_tensor * llm_build_context::build_mla_output_gate(
+@@ -1201,6 +1257,7 @@ ggml_tensor * llm_build_context::llm_build_lora_mm(
+     if (auto ex = llm_nt_exact_cols(ctx0, lctx.model, w); ex.cols) {
+         res = ggml_add_exact_cols(ctx0, res, cur_mm, ex.cols, ex.vals, nullptr);
+     }
++    res = build_weight_scale(lctx, ctx0, w, res, nullptr);
+     for (auto & it : lctx.lora_adapters) {
+         struct llama_lora_weight * lora = it.first->get_weight(w);
+         struct ggml_tensor * lora_b = lora ? lora->b : nullptr;
+@@ -1355,6 +1412,7 @@ ggml_tensor * llm_build_context::build_mla_output_gate(
  static ggml_tensor * build_mm_id(llama_context & lctx, ggml_context * ctx0, ggml_tensor * w,
          ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * cache_w, ggml_tensor * cache_ids,
          ggml_tensor * rotation_src, bool fuse_signs) {
-+    cur = build_act_limit(lctx, ctx0, w, cur, cache_ids ? cache_ids : ids);
++    cur = build_act_limit(lctx, ctx0, w, cur, ids);
      struct ggml_tensor * cur_mm = cur;
      if (auto rot = lctx.model.hadamard_rotation(rotation_src); rot != nullptr) {
          // several folded weights consume the same input activation; rotate it once per graph.
-@@ -1775,6 +1807,7 @@ ggml_tensor * llm_build_context::llm_build_ffn(
+@@ -1379,6 +1437,7 @@ static ggml_tensor * build_mm_id(llama_context & lctx, ggml_context * ctx0, ggml
+         }
+         res = ggml_add_exact_cols(ctx0, res, cur_mm, ex.cols, ex.vals, cache_ids ? cache_ids : ids);
+     }
++    res = build_weight_scale(lctx, ctx0, w, res, ids);
+     return res;
+ }
+ 
+@@ -1774,7 +1833,14 @@ ggml_tensor * llm_build_context::llm_build_ffn(
+         if (hadamard_u && hadamard_g && hadamard_u != hadamard_g) {
              printf("Oops: hadamard_u != hadamard_g?\n");
          }
-         if ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g)) {
+-        if ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g)) {
++        const auto * ws_u = lctx.model.nvfp4_weight_scale_for(up);
++        const auto * ws_g = lctx.model.nvfp4_weight_scale_for(gate);
++        const bool ws_compat = (!ws_u && !ws_g) || (ws_u && ws_g && !ws_u->per_expert && !ws_g->per_expert && ws_u->scale == ws_g->scale);
++        if (ws_compat && ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g))) {
 +            cur = build_act_limit(lctx, ctx, up, cur, nullptr);
++            if (ws_u && ws_u->scale != 1.0f) {
++                cur = ggml_scale(ctx, cur, ws_u->scale);
++            }
              if (hadamard_u) {
                  cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
              }
-@@ -2494,11 +2527,12 @@ llm_expert_gating_func_type   gating_op,
+@@ -2489,24 +2555,29 @@ llm_expert_gating_func_type   gating_op,
+     }
+ 
+     ggml_tensor * par;
+-    if (can_use_fmoe && up_gate_exps && (!cache_ids || !up_gate_exps_b)) {
++    const auto * ws_up_gate = up_gate_exps ? lctx.model.nvfp4_weight_scale_for(up_exps ? up_exps : up_gate_exps) : nullptr;
++    if (can_use_fmoe && up_gate_exps && (!cache_ids || !up_gate_exps_b) && !(ws_up_gate && ws_up_gate->per_expert)) {
+         auto hadamard_u = lctx.model.hadamard_rotation(up_exps);
          auto hadamard_g = lctx.model.hadamard_rotation(gate_exps);
          GGML_ASSERT((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) ||
                  (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g));
-+        ggml_tensor * expert_ids = cache_ids ? cache_ids : selected_experts;
-+        cur = build_act_limit(lctx, ctx, up_exps ? up_exps : up_gate_exps, cur, expert_ids);
++        ggml_tensor * cur_ug = build_act_limit(lctx, ctx, up_exps ? up_exps : up_gate_exps, cur, selected_experts);
++        if (ws_up_gate && ws_up_gate->scale != 1.0f) {
++            cur_ug = ggml_scale(ctx, cur_ug, ws_up_gate->scale);
++        }
          if (hadamard_u) {
-             cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
+-            cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
++            cur_ug = llm_build_hadamard_rotate(ctx, cur_ug, *hadamard_u, false, true);
          }
          ggml_tensor * weight = cached_up_gate ? cached_up_gate : up_gate_exps;
--        ggml_tensor * expert_ids = cache_ids ? cache_ids : selected_experts;
+         ggml_tensor * expert_ids = cache_ids ? cache_ids : selected_experts;
          if (up_gate_exps_b || type_op == LLM_FFN_SWIGLU_OAI || type_op == LLM_FFN_SITU) {
-             par = ggml_moe_up_gate_ext(ctx, weight, nullptr, cur, expert_ids, up_gate_exps_b, nullptr,
+-            par = ggml_moe_up_gate_ext(ctx, weight, nullptr, cur, expert_ids, up_gate_exps_b, nullptr,
++            par = ggml_moe_up_gate_ext(ctx, weight, nullptr, cur_ug, expert_ids, up_gate_exps_b, nullptr,
                      type_op == LLM_FFN_SILU ? GGML_UNARY_OP_SILU :
-@@ -2605,6 +2639,7 @@ llm_expert_gating_func_type   gating_op,
+                     type_op == LLM_FFN_GELU ? GGML_UNARY_OP_GELU :
+                     type_op == LLM_FFN_SITU ? GGML_UNARY_OP_SITU_GLU : GGML_UNARY_OP_SWIGLU_OAI);
+         } else {
+             GGML_ASSERT(type_op != LLM_FFN_SWIGLU_OAI);
+-            par = ggml_moe_up_gate(ctx, weight, nullptr, cur, expert_ids,
++            par = ggml_moe_up_gate(ctx, weight, nullptr, cur_ug, expert_ids,
+                     type_op == LLM_FFN_SILU ? GGML_UNARY_OP_SILU : GGML_UNARY_OP_GELU);
+         }
+         *((float *)(par->op_params + 1)) = lctx.model.swiglu_limit(il, false);
+@@ -2604,18 +2675,25 @@ llm_expert_gating_func_type   gating_op,
+         ggml_tensor * expert_ids = cache_ids ? cache_ids : selected_experts;
          auto hadamard_u = lctx.model.hadamard_rotation(up_weight);
          auto hadamard_g = lctx.model.hadamard_rotation(gate_weight);
-         if ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g)) {
-+            cur = build_act_limit(lctx, ctx, up_exps, cur, expert_ids);
+-        if ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g)) {
++        const auto * ws_u = lctx.model.nvfp4_weight_scale_for(up_exps);
++        const auto * ws_g = lctx.model.nvfp4_weight_scale_for(gate_exps);
++        const bool ws_compat = (!ws_u && !ws_g) || (ws_u && ws_g && !ws_u->per_expert && !ws_g->per_expert && ws_u->scale == ws_g->scale);
++        if (ws_compat && ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g))) {
++            ggml_tensor * cur_ug = build_act_limit(lctx, ctx, up_exps, cur, selected_experts);
++            if (ws_u && ws_u->scale != 1.0f) {
++                cur_ug = ggml_scale(ctx, cur_ug, ws_u->scale);
++            }
              if (hadamard_u) {
-                 cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
+-                cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
++                cur_ug = llm_build_hadamard_rotate(ctx, cur_ug, *hadamard_u, false, true);
              }
+             if (up_exps_b || gate_exps_b || type_op == LLM_FFN_SWIGLU_OAI || type_op == LLM_FFN_SITU) {
+-                par = ggml_moe_up_gate_ext(ctx, up_weight, gate_weight, cur, expert_ids, up_exps_b, gate_exps_b,
++                par = ggml_moe_up_gate_ext(ctx, up_weight, gate_weight, cur_ug, expert_ids, up_exps_b, gate_exps_b,
+                         type_op == LLM_FFN_SILU ? GGML_UNARY_OP_SILU :
+                         type_op == LLM_FFN_GELU ? GGML_UNARY_OP_GELU :
+                         type_op == LLM_FFN_SITU ? GGML_UNARY_OP_SITU_GLU : GGML_UNARY_OP_SWIGLU_OAI);
+             } else {
+                 GGML_ASSERT(type_op != LLM_FFN_SWIGLU_OAI);
+-                par = ggml_moe_up_gate(ctx, up_weight, gate_weight, cur, expert_ids,
++                par = ggml_moe_up_gate(ctx, up_weight, gate_weight, cur_ug, expert_ids,
+                         type_op == LLM_FFN_SILU ? GGML_UNARY_OP_SILU : GGML_UNARY_OP_GELU);
+             }
+             *(float *)(par->op_params + 1) = lctx.model.swiglu_limit(il, false);
 diff --git a/src/llama-context.h b/src/llama-context.h
 index 148542d..63498db 100644
 --- a/src/llama-context.h
@@ -104,30 +195,107 @@ index 148542d..63498db 100644
      struct swa_window_view_state {
          bool active       = false;
 diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
-index 1152e91..55139c5 100644
+index 1152e91..5ccc87c 100644
 --- a/src/llama-model-loader.cpp
 +++ b/src/llama-model-loader.cpp
-@@ -553,6 +553,7 @@ llama_model_loader::llama_model_loader(const std::string & fname, int ncmoe, boo
+@@ -553,6 +553,10 @@ llama_model_loader::llama_model_loader(const std::string & fname, int ncmoe, boo
                      by_scale ? " (each FP8 tensor of the file has an input scale)" : " (the file declares no 8-bit activations)");
          }
      }
++    if (import_nvfp4_weight_scales()) {
++        use_mmap = false;
++    }
 +    import_nvfp4_act_limits();
  
      n_kv      = gguf_get_n_kv(meta);
      n_tensors = weights.size();
-@@ -1411,7 +1412,7 @@ bool llama_model_loader::import_f8_e4m3() {
- 
- bool llama_model_loader::import_expert_scales() {
-     const std::string arch = get_arch_name();
--    if (arch != "inkling2" && arch != "inkling2_loop" && arch != "minimax-m3") {
-+    if (arch != "inkling2" && arch != "inkling2_loop" && arch != "minimax-m3" && arch != "qwen4exp") {
-         return false;
-     }
- 
-@@ -1459,6 +1460,65 @@ bool llama_model_loader::import_expert_scales() {
+@@ -1459,6 +1463,147 @@ bool llama_model_loader::import_expert_scales() {
      return n_fold > 0;
  }
  
++bool llama_model_loader::import_nvfp4_weight_scales() {
++    nvfp4_weight_scales.clear();
++    if (get_arch_name() != "qwen4exp") {
++        return false;
++    }
++
++    std::set<const ggml_tensor *> consumed;
++    size_t n_scalar = 0;
++    size_t n_per_expert = 0;
++    size_t n_norm_fused = 0;
++    bool need_no_mmap = false;
++
++    for (auto & w : weights) {
++        const std::string name(w.tensor->name);
++        if (name.size() < 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
++            continue;
++        }
++        const auto * s = get_weight((name.substr(0, name.size() - 7) + ".scale").c_str());
++        if (!s || !valid_scale_shape(s->tensor, w.tensor)) {
++            continue;
++        }
++        if (w.tensor->type == GGML_TYPE_F8_E4M3 || w.tensor->type == GGML_TYPE_F8_E4M3_KS || w.tensor->type == GGML_TYPE_F8_E4M3_B128) {
++            continue;
++        }
++        const int n_scales = (int) ggml_nelements(s->tensor);
++        std::vector<float> v(n_scales);
++        read_scale(*s, v.data());
++        float hi = 0.0f;
++        bool valid = true;
++        for (float x : v) {
++            if (!(x > 0.0f) || !std::isfinite(x)) {
++                valid = false;
++                break;
++            }
++            hi = std::max(hi, x);
++        }
++        if (!valid || !(hi > 0.0f)) {
++            LLAMA_LOG_WARN("%s: ignoring invalid scale for '%s'\n", __func__, name.c_str());
++            continue;
++        }
++        consumed.insert(s->tensor);
++
++        nvfp4_weight_scale_data data;
++        if (n_scales == 1) {
++            // Apply scalar scale in FP32 post-matmul (or pre-matmul for fused up/gate) to avoid FP16 block subnormal underflow.
++            data.scale = v[0];
++            ++n_scalar;
++        } else if (ggml_type_can_scale_row(w.tensor->type) &&
++                   (name.find("ffn_up_exps.weight") != std::string::npos || name.find("ffn_gate_exps.weight") != std::string::npos)) {
++            // Factor out hi into FP32 and fold only the O(1) ratio r[e] = v[e] / hi into Q4_K blocks (0 FP16 subnormals),
++            // preserving fused ggml_moe_up_gate execution.
++            std::vector<float> ratio(n_scales);
++            for (int i = 0; i < n_scales; ++i) {
++                ratio[i] = v[i] / hi;
++            }
++            w.expert_scale = std::move(ratio);
++            data.scale = hi;
++            need_no_mmap = true;
++            ++n_norm_fused;
++        } else {
++            // Apply full per-expert scale in FP32 post-matmul (e.g. Q6_K/Q4_K ffn_down_exps) for exact precision.
++            data.scale = hi;
++            data.per_expert_scales = std::move(v);
++            ++n_per_expert;
++        }
++        nvfp4_weight_scales.emplace(name, std::move(data));
++    }
++
++    if (!consumed.empty()) {
++        auto it = std::stable_partition(weights.begin(), weights.end(), [&consumed](const llama_tensor_weight & w) {
++            return consumed.count(w.tensor) == 0;
++        });
++        scale_weights.insert(scale_weights.end(), it, weights.end());
++        weights.erase(it, weights.end());
++    }
++    const size_t n_total = n_scalar + n_per_expert + n_norm_fused;
++    if (n_total > 0) {
++        LLAMA_LOG_INFO("%s: FP32 weight scales for %zu tensors (%zu scalar, %zu per-expert post-mm, %zu normalized-ratio fused)\n",
++                __func__, n_total, n_scalar, n_per_expert, n_norm_fused);
++    }
++    return need_no_mmap;
++}
++
 +bool llama_model_loader::import_nvfp4_act_limits() {
 +    nvfp4_act_limits.clear();
 +
@@ -141,11 +309,10 @@ index 1152e91..55139c5 100644
 +    size_t n_limits = 0;
 +    for (const auto & w : weights) {
 +        const std::string name(w.tensor->name);
-+        const size_t dot = name.rfind('.');
-+        if (dot == std::string::npos) {
++        if (name.size() < 7 || name.compare(name.size() - 7, 7, ".weight") != 0) {
 +            continue;
 +        }
-+        const auto * is = get_weight((name.substr(0, dot) + ".input_scale").c_str());
++        const auto * is = get_weight((name.substr(0, name.size() - 7) + ".input_scale").c_str());
 +        if (!is || !valid_scale_shape(is->tensor, w.tensor)) {
 +            continue;
 +        }
@@ -191,10 +358,10 @@ index 1152e91..55139c5 100644
      auto is_mxfp4 = [](const ggml_tensor * t) {
  #ifdef GGML_USE_METAL
 diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
-index ba2a40b..540c3e2 100644
+index ba2a40b..4e439c8 100644
 --- a/src/llama-model-loader.h
 +++ b/src/llama-model-loader.h
-@@ -107,6 +107,12 @@ struct llama_model_loader {
+@@ -107,6 +107,18 @@ struct llama_model_loader {
      std::vector<llama_tensor_weight> weights;
      std::vector<llama_tensor_weight> scale_weights; // the .scale and .input_scale tensors consumed at load
  
@@ -204,22 +371,29 @@ index ba2a40b..540c3e2 100644
 +    };
 +    std::unordered_map<std::string, nvfp4_act_limit_data> nvfp4_act_limits;
 +
++    struct nvfp4_weight_scale_data {
++        float scale = 1.0f;
++        std::vector<float> per_expert_scales; // non-empty when applied per-expert in FP32 post-matmul
++    };
++    std::unordered_map<std::string, nvfp4_weight_scale_data> nvfp4_weight_scales;
++
      std::unordered_map<std::string, struct llama_model_kv_override> kv_overrides;
      const llama_model_tensor_buft_override * tensor_buft_overrides;
  
-@@ -134,6 +140,7 @@ struct llama_model_loader {
+@@ -134,6 +146,8 @@ struct llama_model_loader {
      bool import_nvfp4(llama_nvfp4_precision precision);
      bool import_f8_e4m3();
      bool import_expert_scales();
++    bool import_nvfp4_weight_scales();
 +    bool import_nvfp4_act_limits();
  
      template<typename T>
      typename std::enable_if<std::is_integral<T>::value, bool>::type
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 238fb5d..782cbec 100644
+index 238fb5d..09080e5 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -3596,3 +3596,14 @@ const llama_hadamard_transform * llama_model::hadamard_rotation(const struct ggm
+@@ -3596,3 +3596,25 @@ const llama_hadamard_transform * llama_model::hadamard_rotation(const struct ggm
      const auto it = hadamard_map.find(t->name);
      return it != hadamard_map.end() && it->second.block_size > 0 ? &it->second : nullptr;
  }
@@ -234,15 +408,26 @@ index 238fb5d..782cbec 100644
 +    }
 +    return it != act_limit_map.end() && it->second.limit > 0.0f ? &it->second : nullptr;
 +}
++
++const llama_model::nvfp4_weight_scale * llama_model::nvfp4_weight_scale_for(const struct ggml_tensor * t) const {
++    if (!t || weight_scale_map.empty()) {
++        return nullptr;
++    }
++    auto it = weight_scale_map.find(t->name);
++    if (it == weight_scale_map.end() && t->view_src != nullptr) {
++        it = weight_scale_map.find(t->view_src->name);
++    }
++    return it != weight_scale_map.end() ? &it->second : nullptr;
++}
 diff --git a/src/llama-model.h b/src/llama-model.h
-index 6a9a114..aa2d725 100644
+index 6a9a114..62cb3d8 100644
 --- a/src/llama-model.h
 +++ b/src/llama-model.h
-@@ -625,6 +625,14 @@ struct llama_model {
+@@ -625,6 +625,21 @@ struct llama_model {
      std::unordered_map<std::string, llama_hadamard_transform> hadamard_map;
      const llama_hadamard_transform * hadamard_rotation(const struct ggml_tensor * t) const;
  
-+    // NVFP4 W4A4 activation saturation limits (requantized QAT models, e.g. Bocian S 1.01)
++    // NVFP4 W4A4 activation saturation limits and FP32 weight scales (requantized QAT models, e.g. Bocian S 1.01)
 +    struct nvfp4_act_limit {
 +        float limit = 0.0f;
 +        struct ggml_tensor * per_expert = nullptr;
@@ -250,53 +435,76 @@ index 6a9a114..aa2d725 100644
 +    std::unordered_map<std::string, nvfp4_act_limit> act_limit_map;
 +    const nvfp4_act_limit * nvfp4_act_limit_for(const struct ggml_tensor * t) const;
 +
++    struct nvfp4_weight_scale {
++        float scale = 1.0f;
++        struct ggml_tensor * per_expert = nullptr;
++    };
++    std::unordered_map<std::string, nvfp4_weight_scale> weight_scale_map;
++    const nvfp4_weight_scale * nvfp4_weight_scale_for(const struct ggml_tensor * t) const;
++
      struct ggml_tensor * tok_embd = nullptr;
      struct ggml_tensor * type_embd;
      struct ggml_tensor * pos_embd;
 diff --git a/src/llama.cpp b/src/llama.cpp
-index fefe293..baedb8c 100644
+index fefe293..ca12acc 100644
 --- a/src/llama.cpp
 +++ b/src/llama.cpp
-@@ -6180,6 +6180,58 @@ static bool llm_load_tensors(
+@@ -6180,6 +6180,82 @@ static bool llm_load_tensors(
          llm_process_nt_dim0_tensors(model, nt_dim0_tensors);
      }
  
-+    if (!dry_run && !ml.nvfp4_act_limits.empty()) {
++    if (!dry_run && (!ml.nvfp4_act_limits.empty() || !ml.nvfp4_weight_scales.empty())) {
 +        size_t n_per_expert = 0;
 +        for (const auto & kv : ml.nvfp4_act_limits) {
 +            if (!kv.second.per_expert_scales.empty()) {
 +                ++n_per_expert;
 +            }
 +        }
-+        ggml_context * ctx_al = nullptr;
++        for (const auto & kv : ml.nvfp4_weight_scales) {
++            if (!kv.second.per_expert_scales.empty()) {
++                ++n_per_expert;
++            }
++        }
++        ggml_context * ctx_nv = nullptr;
 +        if (n_per_expert > 0) {
 +            struct ggml_init_params params = {
 +                /*.mem_size   =*/ ggml_tensor_overhead() * n_per_expert,
 +                /*.mem_buffer =*/ NULL,
 +                /*.no_alloc   =*/ true,
 +            };
-+            ctx_al = ggml_init(params);
-+            model.ctxs.push_back(ctx_al);
++            ctx_nv = ggml_init(params);
++            model.ctxs.push_back(ctx_nv);
 +        }
 +        std::vector<std::pair<ggml_tensor *, const std::vector<float> *>> to_fill;
 +        for (const auto & kv : ml.nvfp4_act_limits) {
 +            llama_model::nvfp4_act_limit entry;
 +            entry.limit = kv.second.limit;
 +            if (!kv.second.per_expert_scales.empty()) {
-+                ggml_tensor * t = ggml_new_tensor_1d(ctx_al, GGML_TYPE_F32, (int64_t) kv.second.per_expert_scales.size());
++                ggml_tensor * t = ggml_new_tensor_1d(ctx_nv, GGML_TYPE_F32, (int64_t) kv.second.per_expert_scales.size());
 +                ggml_format_name(t, "%s.act_limit", kv.first.c_str());
 +                entry.per_expert = t;
 +                to_fill.emplace_back(t, &kv.second.per_expert_scales);
 +            }
 +            model.act_limit_map.emplace(kv.first, entry);
 +        }
-+        if (ctx_al != nullptr) {
-+            ggml_backend_buffer_t buf_al = ggml_backend_alloc_ctx_tensors_from_buft(ctx_al, ggml_backend_cpu_buffer_type());
-+            if (!buf_al) {
-+                throw std::runtime_error("failed to allocate buffer for NVFP4 act limits");
++        for (const auto & kv : ml.nvfp4_weight_scales) {
++            llama_model::nvfp4_weight_scale entry;
++            entry.scale = kv.second.scale;
++            if (!kv.second.per_expert_scales.empty()) {
++                ggml_tensor * t = ggml_new_tensor_1d(ctx_nv, GGML_TYPE_F32, (int64_t) kv.second.per_expert_scales.size());
++                ggml_format_name(t, "%s.w_scale", kv.first.c_str());
++                entry.per_expert = t;
++                to_fill.emplace_back(t, &kv.second.per_expert_scales);
 +            }
-+            ggml_backend_buffer_set_usage(buf_al, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
-+            model.bufs.push_back(buf_al);
++            model.weight_scale_map.emplace(kv.first, entry);
++        }
++        if (ctx_nv != nullptr) {
++            ggml_backend_buffer_t buf_nv = ggml_backend_alloc_ctx_tensors_from_buft(ctx_nv, ggml_backend_cpu_buffer_type());
++            if (!buf_nv) {
++                throw std::runtime_error("failed to allocate buffer for NVFP4 scales");
++            }
++            ggml_backend_buffer_set_usage(buf_nv, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++            model.bufs.push_back(buf_nv);
 +            for (const auto & kv : to_fill) {
 +                ggml_backend_tensor_set(kv.first, kv.second->data(), 0, kv.second->size() * sizeof(float));
 +            }
@@ -309,6 +517,14 @@ index fefe293..baedb8c 100644
 +            auto it_q = model.act_limit_map.find(format("blk.%d.attn_q.weight", il));
 +            if (it_q != model.act_limit_map.end()) {
 +                model.act_limit_map.emplace(format("blk.%d.attn_qkv.weight", il), it_q->second);
++            }
++            auto ws_u = model.weight_scale_map.find(format("blk.%d.ffn_up_exps.weight", il));
++            if (ws_u != model.weight_scale_map.end()) {
++                model.weight_scale_map.emplace(format("blk.%d.ffn_gate_up_exps.weight", il), ws_u->second);
++            }
++            auto ws_q = model.weight_scale_map.find(format("blk.%d.attn_q.weight", il));
++            if (ws_q != model.weight_scale_map.end()) {
++                model.weight_scale_map.emplace(format("blk.%d.attn_qkv.weight", il), ws_q->second);
 +            }
 +        }
 +    }

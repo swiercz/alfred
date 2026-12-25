@@ -6,8 +6,8 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 
 | Usługa | Profil | Rola | vCPU gościa | Pamięć / NUMA | Sieć | Port |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `bocian` | domyślny (24/7) | **Bocian S 1.01 Q4_K_M** + `ple-Q4_0` (`llama.cpp` `c873d177` + `nvfp4_act_sat.patch`, `-c 65536 -np 2`, `--reasoning off`) — odpowiedzi głosowe i sterowanie domem | `24–37` (14 rdzeni) | węzeł 1 (`numactl --membind=1`), ~32,8 GiB, `--load-mode none --lazy-mode off` | `models` (internal) | — |
-| `gemma` | domyślny (24/7) | **Gemma-4-12B Q4_K_M** + `mmproj-F16` (`llama.cpp` `4aec11771dac`, `-c 16384 -np 1`, `--reasoning off`) — L1→L2, godzinowe `hourly_l3`, nocna konsolidacja + douczanie routera, OCR paragonów | `0–4,10–16` (po starcie HPS: `10–16`) | węzeł 0 (`numactl --membind=0`), ~8,3 GiB | `models` (internal) | — |
+| `bocian` | domyślny (24/7) | **Bocian S 1.01 Q4_K_M** + `ple-Q4_0` (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`**, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — odpowiedzi głosowe i sterowanie domem (88–93 / 17,1–17,8 tok/s) | `24–37` (14 rdzeni) | węzeł 1 (`numactl --membind=1`), ~32,5 GiB | `models` (internal) | — |
+| `gemma` | domyślny (24/7) | **Gemma-4-12B Q4_K_M** + `mmproj-F16` (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — L1→L2, godzinowe `hourly_l3`, nocna konsolidacja + douczanie routera, OCR paragonów (29,2–29,9 / 7,1–7,3 tok/s) | `0–4,10–16` (po starcie HPS: `10–16`) | węzeł 0 (`numactl --membind=0`), ~9,9 GiB | `models` (internal) | — |
 | `qwen-flash` | `night` (ndz 03:30) | **Qwen3.8-Flash-Next UD-IQ4_XS** (125B-A6B, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `shared-Q8_0` `n_max=3`**, `-c 32768 -np 1 -ctk q8_0 -ctv q8_0`, `--reasoning off`) — 90-dniowe `weekly-dreaming` zamiast Bociana (2,69× szybciej) | `24–37` (14 rdzeni) | `--numa distribute` (oba węzły, ~91 GiB z MTP) | `models` (internal) | — |
 | `webui` | domyślny | Caddy: HTTPS z własnym urzędem certyfikacji przed czatem i API `/v1` modeli (bez logowania — dostęp tylko przez VPN) | `10–23` | — | `models`, `front` | `8443` (Bocian), `8445` (Gemma), `8447` (Qwen-Flash) |
 | `postgres` | domyślny | PostgreSQL 17 + `pgvector` (migracje `001`–`006`: trwałe `memory_l1`/`l2`/`l3`, HNSW `vector(1024)`, graf wiedzy, `router_training_*`, dzienniki audytowe) | `17–23` | węzeł 0 | `data` | `127.0.0.1:5432` |
@@ -39,11 +39,10 @@ Skrypt konfiguruje limity brudnych stron (`vm.dirty_bytes`), sieci Dockera w `10
 
 ```bash
 cd ~/git/alfred/deploy/alfred-vm
-cp /srv/models/bocian/nvfp4_act_sat.patch llama/patches/bocian/
 cp .env.example .env
 ```
 
-Skrót poprawki Bociana jest przypięty w `llama/patches/bocian/SHA256SUMS` ([llama/patches/bocian/README.md](llama/patches/bocian/README.md)).
+Poprawka Bociana dla `ik_llama.cpp` ([llama/patches/bocian-ik/nvfp4_act_sat_ik.patch](llama/patches/bocian-ik/nvfp4_act_sat_ik.patch)) jest w repozytorium git z przypiętym skrótem SHA-256 w `SHA256SUMS` ([llama/patches/bocian-ik/README.md](llama/patches/bocian-ik/README.md)). Archiwalna konfiguracja dla mainline `llama.cpp` zostaje w [llama/patches/bocian/README.md](llama/patches/bocian/README.md).
 
 ### 3. Budowa i start usług podstawowych (24/7)
 
@@ -74,7 +73,7 @@ docker compose --profile audio up -d
 p=$(pgrep -f 'alias bocian-s-1.01')
 taskset -cp $p                         # oczekiwane: 24-37
 sudo numastat -p $p | tail -1          # prawie cała pamięć w Node 1 (~32-35 GiB)
-sh tools/speed-test.sh                 # Bocian Q4_K_M: ~52 t/s prefill, ~12,4 t/s decode
+sh tools/speed-test.sh                 # Bocian Q4_K_M (ik_llama.cpp): ~88-93 t/s prefill, ~17,1-17,8 t/s decode
 sh tools/cache-test.sh                 # test pamięci podręcznej KV (2,1k tok: 41 s -> 0,8 s)
 ```
 
