@@ -12,6 +12,7 @@ Usage for testing with a WAV file:
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import queue
 import socket
@@ -19,6 +20,7 @@ import subprocess
 import threading
 import time
 import wave
+from collections import deque
 from pathlib import Path
 from typing import Callable, Iterator
 
@@ -26,10 +28,15 @@ from .protocol import (
     FRAME_TTS_PLAY,
     FRAME_TTS_STOP,
     decode_tts_play_payload,
+    encode_heartbeat_frame,
     encode_meta_frame,
     encode_pcm_frame,
+    encode_speech_end_frame,
     read_frame,
 )
+from .vad import AdaptiveEnergyVAD, FrameVAD, SileroOnnxVAD
+
+log = logging.getLogger("alfred.audio.edge_streamer")
 
 SAMPLE_RATE = 16000
 CHANNELS = 1
@@ -94,7 +101,14 @@ def iter_alsa_pcm(device: str = "default") -> Iterator[bytes]:
 
 
 class EdgeAudioServer:
-    """TCP pull-server running on Wyse / RPi / Brix. Newton connects here to pull PCM frames."""
+    """TCP pull-server running in Docker on Wyse / RPi / Brix with local Edge VAD silence gating.
+
+    When `vad_enabled=True` (default):
+    - Silence is NOT transmitted over VPN to Newton (only tiny 20-byte FRAME_HEARTBEAT keepalives).
+    - Speech onset flushes a `pre_roll_ms` ring buffer so word starts ("Alfred...") are never clipped.
+    - Speech offset transmits `post_roll_ms` trailing frames followed by `FRAME_SPEECH_END` for 0 ms STT flush.
+    - Downlink TTS playback (`FRAME_TTS_PLAY` / `FRAME_TTS_STOP`) stays open 24/7 even during silence.
+    """
 
     def __init__(
         self,
@@ -108,6 +122,11 @@ class EdgeAudioServer:
         alsa_playback_device: str = "default",
         on_tts_play: Callable[[int, bytes], None] | None = None,
         on_tts_stop: Callable[[], None] | None = None,
+        vad_enabled: bool = True,
+        vad_factory: Callable[[], FrameVAD] | None = None,
+        pre_roll_ms: int = 300,
+        post_roll_ms: int = 360,
+        heartbeat_interval_s: float = 5.0,
     ) -> None:
         self.host = host
         self.port = port
@@ -118,6 +137,11 @@ class EdgeAudioServer:
         self.alsa_playback_device = alsa_playback_device
         self.on_tts_play = on_tts_play
         self.on_tts_stop = on_tts_stop
+        self.vad_enabled = bool(vad_enabled)
+        self.vad_factory = vad_factory or AdaptiveEnergyVAD
+        self.pre_roll_frames = max(1, int(pre_roll_ms) // FRAME_MS)
+        self.post_roll_frames = max(1, int(post_roll_ms) // FRAME_MS)
+        self.heartbeat_interval_s = max(0.05, float(heartbeat_interval_s))
         self._stop = threading.Event()
         self._sock: socket.socket | None = None
         self._thread: threading.Thread | None = None
@@ -126,6 +150,13 @@ class EdgeAudioServer:
         self._play_q: queue.Queue[tuple[int, bytes] | None] = queue.Queue(maxsize=64)
         self._play_thread: threading.Thread | None = None
         self.bound_port: int = port
+        self.stats: dict[str, int] = {
+            "frames_captured": 0,
+            "frames_sent": 0,
+            "frames_suppressed_silence": 0,
+            "heartbeats_sent": 0,
+            "speech_bursts": 0,
+        }
 
     def start(self) -> None:
         srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -260,23 +291,83 @@ class EdgeAudioServer:
             "sample_rate": SAMPLE_RATE,
             "channels": CHANNELS,
             "muted": bool(self.is_muted_fn()),
+            "edge_vad": self.vad_enabled,
         }
+        vad = self.vad_factory() if self.vad_enabled else None
+        pre_roll: deque[tuple[bytes, int]] = deque(maxlen=self.pre_roll_frames)
+        in_speech = False
+        silence_run = 0
+        last_tx_mono = time.monotonic()
+
         try:
             conn.sendall(encode_meta_frame(meta))
             last_ts_ms = int(time.time() * 1000) - FRAME_MS
             for chunk in self.source_factory():
                 if self._stop.is_set():
                     break
+                self.stats["frames_captured"] += 1
                 now_ms = int(time.time() * 1000)
                 ts_ms = now_ms if now_ms >= last_ts_ms + FRAME_MS else last_ts_ms + FRAME_MS
                 last_ts_ms = ts_ms
                 muted = bool(self.is_muted_fn())
                 if muted:
-                    # Physical/software mute: do not transmit audio content (DESIGN.md 3.2)
+                    # Physical/software mute: flush any active speech and transmit no audio content (DESIGN.md 3.2)
+                    if in_speech:
+                        conn.sendall(encode_speech_end_frame(ts_ms=ts_ms))
+                        in_speech = False
+                        silence_run = 0
+                    pre_roll.clear()
                     conn.sendall(encode_pcm_frame(b"", muted=True, ts_ms=ts_ms))
+                    last_tx_mono = time.monotonic()
                     time.sleep(FRAME_MS / 1000.0)
                     continue
-                conn.sendall(encode_pcm_frame(chunk, muted=False, ts_ms=ts_ms))
+
+                if vad is None:
+                    conn.sendall(encode_pcm_frame(chunk, muted=False, ts_ms=ts_ms))
+                    self.stats["frames_sent"] += 1
+                    last_tx_mono = time.monotonic()
+                    continue
+
+                is_speech = vad.is_speech(chunk)
+                if is_speech:
+                    if not in_speech:
+                        in_speech = True
+                        silence_run = 0
+                        self.stats["speech_bursts"] += 1
+                        # Flush pre-roll ring buffer so word onset ("Alfred...") is never clipped
+                        self.stats["frames_suppressed_silence"] = max(
+                            0, self.stats["frames_suppressed_silence"] - len(pre_roll)
+                        )
+                        for pre_chunk, pre_ts in pre_roll:
+                            conn.sendall(encode_pcm_frame(pre_chunk, muted=False, ts_ms=pre_ts))
+                            self.stats["frames_sent"] += 1
+                        pre_roll.clear()
+                    else:
+                        silence_run = 0
+                    conn.sendall(encode_pcm_frame(chunk, muted=False, ts_ms=ts_ms))
+                    self.stats["frames_sent"] += 1
+                    last_tx_mono = time.monotonic()
+                elif in_speech:
+                    # Trailing silence post-roll while utterance closes cleanly
+                    conn.sendall(encode_pcm_frame(chunk, muted=False, ts_ms=ts_ms))
+                    self.stats["frames_sent"] += 1
+                    last_tx_mono = time.monotonic()
+                    silence_run += 1
+                    if silence_run >= self.post_roll_frames:
+                        conn.sendall(encode_speech_end_frame(ts_ms=ts_ms))
+                        in_speech = False
+                        silence_run = 0
+                else:
+                    # Pure silence: buffer locally for pre-roll and suppress VPN audio transmission!
+                    pre_roll.append((chunk, ts_ms))
+                    self.stats["frames_suppressed_silence"] += 1
+                    now_mono = time.monotonic()
+                    if now_mono - last_tx_mono >= self.heartbeat_interval_s:
+                        conn.sendall(encode_heartbeat_frame(ts_ms=ts_ms))
+                        self.stats["heartbeats_sent"] += 1
+                        last_tx_mono = now_mono
+            if in_speech:
+                conn.sendall(encode_speech_end_frame(ts_ms=last_ts_ms))
         except (BrokenPipeError, ConnectionResetError, OSError):
             return
         finally:
@@ -284,13 +375,38 @@ class EdgeAudioServer:
             rx_thread.join(timeout=1.0)
 
 
+def _build_edge_vad_factory(silero_onnx: str) -> Callable[[], FrameVAD]:
+    if silero_onnx and os.path.isfile(silero_onnx):
+        try:
+            # Verify onnxruntime is available before selecting Silero VAD v5
+            SileroOnnxVAD(silero_onnx)
+            log.info("Edge VAD: using Silero VAD v5 ONNX from %s", silero_onnx)
+            return lambda: SileroOnnxVAD(silero_onnx)
+        except Exception as exc:
+            log.warning("Could not initialize SileroOnnxVAD (%s); falling back to AdaptiveEnergyVAD", exc)
+    log.info("Edge VAD: using AdaptiveEnergyVAD (silence gating active)")
+    return AdaptiveEnergyVAD
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Alfred Edge Audio Pull-Server (Wyse/RPi/Brix)")
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Alfred Edge Audio Pull-Server (Wyse/RPi/Brix in Docker)")
     parser.add_argument("--host", default=os.environ.get("ALFRED_EDGE_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("ALFRED_EDGE_PORT", "8765")))
     parser.add_argument("--node-id", default=os.environ.get("ALFRED_NODE_ID", "wyse-office"))
     parser.add_argument("--zone", default=os.environ.get("ALFRED_ZONE", "biuro"))
-    parser.add_argument("--alsa-device", default="default")
+    parser.add_argument("--alsa-device", default=os.environ.get("ALFRED_ALSA_DEVICE", "default"))
+    parser.add_argument("--alsa-playback-device", default=os.environ.get("ALFRED_ALSA_PLAYBACK_DEVICE", "default"))
+    parser.add_argument("--silero-onnx", default=os.environ.get("ALFRED_SILERO_ONNX", "/models/silero_vad.onnx"))
+    parser.add_argument(
+        "--no-vad",
+        action="store_true",
+        default=os.environ.get("ALFRED_EDGE_VAD", "1").strip().lower() in ("0", "false", "no"),
+        help="Disable local silence gating and stream continuous PCM",
+    )
+    parser.add_argument("--pre-roll-ms", type=int, default=int(os.environ.get("ALFRED_EDGE_PRE_ROLL_MS", "300")))
+    parser.add_argument("--post-roll-ms", type=int, default=int(os.environ.get("ALFRED_EDGE_POST_ROLL_MS", "360")))
+    parser.add_argument("--heartbeat-s", type=float, default=float(os.environ.get("ALFRED_EDGE_HEARTBEAT_S", "5.0")))
     parser.add_argument("--wav", default="", help="Optional 16kHz mono WAV file instead of ALSA")
     parser.add_argument("--loop", action="store_true", help="Loop WAV file continuously")
     args = parser.parse_args()
@@ -300,15 +416,27 @@ def main() -> None:
     else:
         factory = lambda: iter_alsa_pcm(args.alsa_device)
 
+    vad_enabled = not args.no_vad
+    vad_factory = _build_edge_vad_factory(args.silero_onnx) if vad_enabled else AdaptiveEnergyVAD
+
     server = EdgeAudioServer(
         host=args.host,
         port=args.port,
         node_id=args.node_id,
         zone=args.zone,
         source_factory=factory,
+        alsa_playback_device=args.alsa_playback_device,
+        vad_enabled=vad_enabled,
+        vad_factory=vad_factory,
+        pre_roll_ms=args.pre_roll_ms,
+        post_roll_ms=args.post_roll_ms,
+        heartbeat_interval_s=args.heartbeat_s,
     )
     server.start()
-    print(f"EdgeAudioServer listening on {args.host}:{server.bound_port} (node={args.node_id}, zone={args.zone})")
+    log.info(
+        "EdgeAudioServer listening on %s:%d (node=%s, zone=%s, edge_vad=%s)",
+        args.host, server.bound_port, args.node_id, args.zone, vad_enabled,
+    )
     try:
         while True:
             time.sleep(1.0)

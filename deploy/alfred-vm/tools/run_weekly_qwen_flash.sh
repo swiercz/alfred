@@ -1,23 +1,26 @@
-#!/usr/bin/env bash
-# Sunday 03:30 deep 90-day dreaming runner:
-# Safely swaps Bocian -> Qwen3.8-Flash-Next (profile: night), runs --weekly,
-# and ALWAYS restores Bocian on exit (falls back to Gemma-4-12B if Qwen fails to load).
-set -euo pipefail
+#!/usr/bin/env sh
+# Sunday 03:30 deep 90-day dreaming runner (100% Docker — works from host or inside weekly-scheduler container):
+# Safely swaps Bocian -> Qwen3.8-Flash-Next (profile: night), runs --weekly inside alfred-orchestrator,
+# and ALWAYS restores Bocian + warms its KV cache on exit (falls back to Gemma-4-12B if Qwen fails to load).
+set -eu
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+REPO_ROOT="${HOST_REPO_ROOT:-$(cd "$(dirname "$0")/../../.." && pwd)}"
 COMPOSE_FILE="$REPO_ROOT/deploy/alfred-vm/compose.yaml"
-QWEN_URL="${ALFRED_WEEKLY_LLM_URL:-https://172.23.0.7:8447}"
-BOCIAN_URL="${BOCIAN_URL:-https://172.23.0.7:8443}"
+
+check_container_healthy() {
+    local name="$1"
+    [ "$(docker inspect -f '{{.State.Health.Status}}' "$name" 2>/dev/null || echo starting)" = "healthy" ]
+}
 
 cleanup() {
     echo "[weekly-dreaming] Restoring Bocian and stopping qwen-flash..." >&2
     docker compose -f "$COMPOSE_FILE" --profile night stop qwen-flash || true
     docker compose -f "$COMPOSE_FILE" up -d bocian || true
     for _ in $(seq 1 30); do
-        if curl -kfsS "${BOCIAN_URL}/health" >/dev/null 2>&1; then
-            echo "[weekly-dreaming] Bocian healthy -> warming KV cache (house-control + local-voice)..." >&2
-            (cd "$REPO_ROOT" && BOCIAN_URL="$BOCIAN_URL" PYTHONDONTWRITEBYTECODE=1 \
-                python3 -m orchestrator.worker --warmup-bocian) || true
+        if check_container_healthy "alfred-bocian-1"; then
+            echo "[weekly-dreaming] Bocian healthy -> warming KV cache inside alfred-orchestrator..." >&2
+            docker compose -f "$COMPOSE_FILE" --profile audio run --rm --no-deps \
+                orchestrator python3 -m orchestrator.worker --warmup-bocian || true
             break
         fi
         sleep 2
@@ -33,7 +36,7 @@ docker compose -f "$COMPOSE_FILE" --profile night up -d qwen-flash
 
 ready=0
 for _ in $(seq 1 200); do
-    if curl -kfsS "${QWEN_URL}/health" >/dev/null 2>&1; then
+    if check_container_healthy "alfred-qwen-flash-1"; then
         ready=1
         break
     fi
@@ -41,22 +44,15 @@ for _ in $(seq 1 200); do
 done
 
 run_weekly_worker() {
-    local weekly_url="$1"
-    if docker image inspect alfred-orchestrator >/dev/null 2>&1; then
-        local internal_url=""
-        [ -n "$weekly_url" ] && internal_url="http://qwen-flash:8080"
-        docker compose -f "$COMPOSE_FILE" --profile audio run --rm --no-deps \
-            -e "ALFRED_WEEKLY_LLM_URL=${internal_url}" \
-            orchestrator python3 -m orchestrator.worker --weekly
-    else
-        (cd "$REPO_ROOT" && ALFRED_WEEKLY_LLM_URL="$weekly_url" PYTHONDONTWRITEBYTECODE=1 \
-            python3 -m orchestrator.worker --weekly)
-    fi
+    local internal_url="$1"
+    docker compose -f "$COMPOSE_FILE" --profile audio run --rm --no-deps \
+        -e "ALFRED_WEEKLY_LLM_URL=${internal_url}" \
+        orchestrator python3 -m orchestrator.worker --weekly
 }
 
 if [ "$ready" -eq 1 ]; then
     echo "[weekly-dreaming] Qwen3.8-Flash-Next ready -> running 90-day weekly dreaming..." >&2
-    run_weekly_worker "$QWEN_URL"
+    run_weekly_worker "http://qwen-flash:8080"
 else
     echo "[weekly-dreaming] Qwen3.8-Flash-Next did not become ready in time -> falling back to Gemma-4-12B..." >&2
     run_weekly_worker ""

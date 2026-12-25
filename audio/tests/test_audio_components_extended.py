@@ -21,13 +21,16 @@ from audio.protocol import (
     FRAME_HEARTBEAT,
     FRAME_META,
     FRAME_PCM16,
+    FRAME_SPEECH_END,
     FRAME_TTS_PLAY,
     FRAME_TTS_STOP,
     MAX_PAYLOAD_BYTES,
     decode_tts_play_payload,
     encode_frame,
+    encode_heartbeat_frame,
     encode_meta_frame,
     encode_pcm_frame,
+    encode_speech_end_frame,
     encode_tts_play_frame,
     encode_tts_stop_frame,
     read_frame,
@@ -348,6 +351,132 @@ class TestGatewayResilienceAndArchiverEdgeCases(unittest.TestCase):
         self.assertEqual(arch.stats["errors"], 1)
         self.assertEqual(pg.rows["uid-1"]["refined"], "Poprawiony tekst.")
         self.assertEqual(pg.rows["uid-2"]["text"], "Normalny wpis.")
+
+    def test_edge_vad_suppresses_silence_sends_heartbeats_and_delivers_speech_burst(self) -> None:
+        """Wyse Edge VAD suppresses silence frames over TCP, sends heartbeats, and flushes speech with FRAME_SPEECH_END."""
+        def _src():
+            # 25 frames of pure silence (~0.25s wall time) -> suppressed + triggers heartbeat
+            for _ in range(25):
+                yield _silence(30)
+                time.sleep(0.01)
+            # 15 frames of speech (450ms)
+            for _ in range(15):
+                yield _tone(30)
+                time.sleep(0.005)
+            # 25 frames of trailing silence -> first 5 frames post-roll, then FRAME_SPEECH_END, remaining 20 suppressed!
+            for _ in range(25):
+                yield _silence(30)
+                time.sleep(0.01)
+
+        edge = EdgeAudioServer(
+            host="127.0.0.1",
+            port=0,
+            node_id="wyse-vad-test",
+            zone="biuro",
+            source_factory=_src,
+            vad_enabled=True,
+            pre_roll_ms=150,   # 5 frames
+            post_roll_ms=150,  # 5 frames
+            heartbeat_interval_s=0.1,
+        )
+        edge.start()
+        frames = []
+        try:
+            sock = socket.create_connection(("127.0.0.1", edge.bound_port), timeout=3.0)
+            sock.settimeout(2.0)
+            try:
+                while True:
+                    frames.append(read_frame(sock))
+            except (EOFError, socket.timeout):
+                pass
+            finally:
+                sock.close()
+        finally:
+            edge.stop()
+
+        types = [f.frame_type for f in frames]
+        self.assertEqual(types[0], FRAME_META)
+        self.assertTrue(frames[0].decode_meta()["edge_vad"])
+        self.assertIn(FRAME_HEARTBEAT, types)
+        self.assertIn(FRAME_SPEECH_END, types)
+        pcm_frames = [f for f in frames if f.frame_type == FRAME_PCM16]
+        # 5 pre-roll + 15 speech + 5 post-roll = 25 sent out of 65 captured (40 silence frames suppressed!)
+        self.assertEqual(len(pcm_frames), 25)
+        self.assertEqual(edge.stats["frames_captured"], 65)
+        self.assertEqual(edge.stats["frames_sent"], 25)
+        self.assertEqual(edge.stats["frames_suppressed_silence"], 40)
+        self.assertEqual(edge.stats["speech_bursts"], 1)
+        self.assertGreaterEqual(edge.stats["heartbeats_sent"], 1)
+
+    def test_edge_vad_allows_tts_downlink_during_silence_and_triggers_gateway_stt(self) -> None:
+        """Even while Wyse suppresses 100% silence, TTS downlink plays immediately and subsequent speech triggers STT."""
+        played_tts = threading.Event()
+        allow_speech = threading.Event()
+
+        def _src():
+            # Stay completely silent until test verifies TTS downlink works during silence
+            while not allow_speech.is_set():
+                yield _silence(30)
+                time.sleep(0.01)
+            for _ in range(25):
+                yield _tone(30)
+                time.sleep(0.005)
+            for _ in range(20):
+                yield _silence(30)
+                time.sleep(0.01)
+
+        edge = EdgeAudioServer(
+            host="127.0.0.1",
+            port=0,
+            node_id="wyse-silent-tts",
+            zone="biuro",
+            source_factory=_src,
+            vad_enabled=True,
+            heartbeat_interval_s=0.15,
+            on_tts_play=lambda _sr, _pcm: played_tts.set(),
+        )
+        edge.start()
+
+        class _MemStream:
+            def __init__(self) -> None:
+                self.items: list[dict] = []
+
+            def publish(self, **kw) -> str:
+                self.items.append(kw)
+                return f"{len(self.items)}-0"
+
+            def publish_refined(self, **kw) -> str:
+                self.items.append(kw)
+                return f"{len(self.items)}-0"
+
+        l1_s, wake_s = _MemStream(), _MemStream()
+        gw = AudioGateway(
+            sources=[NodeSource(url=f"tcp://127.0.0.1:{edge.bound_port}", node_id="wyse-silent-tts", zone="biuro")],
+            transcriber=DualPassTranscriber(fast=MockSTTBackend("m", lambda _p: ("Alfred, która godzina?", 0.96))),
+            l1_stream=l1_s,
+            wake_stream=wake_s,
+        )
+        gw.start()
+        try:
+            # Wait for TCP pull connection to establish & drop silence frames past 10-frame pre-roll
+            deadline = time.time() + 3.0
+            while time.time() < deadline and edge.stats["frames_suppressed_silence"] < 15:
+                time.sleep(0.02)
+            self.assertEqual(edge.stats["frames_sent"], 0)
+            # Downlink TTS MUST work during complete silence!
+            self.assertTrue(gw.play_tts("biuro", b"\x01\x02" * 200, sample_rate=22050))
+            self.assertTrue(played_tts.wait(timeout=2.0))
+            # Now speak -> Edge VAD sends burst + FRAME_SPEECH_END -> Gateway publishes wake immediately!
+            allow_speech.set()
+            deadline = time.time() + 3.0
+            while time.time() < deadline and not wake_s.items:
+                time.sleep(0.02)
+            self.assertEqual(len(wake_s.items), 1)
+            self.assertGreater(edge.stats["frames_suppressed_silence"], 0)
+        finally:
+            allow_speech.set()
+            gw.stop()
+            edge.stop()
 
 
 if __name__ == "__main__":

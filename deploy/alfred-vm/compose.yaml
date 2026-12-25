@@ -219,6 +219,7 @@ services:
       ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-gosia-medium}
       ALFRED_EMBEDDER_DIR: ${ALFRED_EMBEDDER_DIR:-/models/embeddings/multilingual-e5-large}
       ALFRED_WEEKLY_EXTERNAL: ${ALFRED_WEEKLY_EXTERNAL:-1}
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
       BOCIAN_URL: http://bocian:8080
       GEMMA_URL: http://gemma:8080
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
@@ -247,6 +248,36 @@ services:
     networks: [data, models, front]
     restart: unless-stopped
 
+  signal-api:
+    profiles: [bridges]
+    image: bbernhard/signal-cli-rest-api:latest
+    cpuset: "17-23"                   # runs directly on Newton VM 107 (no Galileo server)
+    environment:
+      MODE: json-rpc
+    volumes:
+      - signal_cli_config:/home/.local/share/signal-cli
+    networks: [data, front]           # internal :8080 for orchestrator (SIGNAL_API_URL=http://signal-api:8080)
+    restart: unless-stopped
+
+  weekly-scheduler:
+    image: docker:27-cli
+    cpuset: "17-23"
+    # Runs Sunday 03:30 (Europe/Warsaw) weekly 90-day Qwen-Flash dreaming 100% in Docker
+    command:
+      - sh
+      - -c
+      - |
+        echo "30 3 * * 0 sh ${HOST_REPO_ROOT:-/home/swiercz/git/alfred}/deploy/alfred-vm/tools/run_weekly_qwen_flash.sh >> /proc/1/fd/1 2>&1" > /etc/crontabs/root
+        exec crond -f -l 6
+    environment:
+      HOST_REPO_ROOT: ${HOST_REPO_ROOT:-/home/swiercz/git/alfred}
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${HOST_REPO_ROOT:-/home/swiercz/git/alfred}:${HOST_REPO_ROOT:-/home/swiercz/git/alfred}:ro
+    networks: [front]
+    restart: unless-stopped
+
 networks:
   models:
     internal: true                    # no internet access and no ports exposed outside
@@ -258,3 +289,4 @@ volumes:
   caddy_config: {}
   postgres_data: {}
   redis_data: {}
+  signal_cli_config: {}

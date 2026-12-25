@@ -84,7 +84,7 @@ class TestThreeModelRoutingAndSchedule(unittest.TestCase):
         # Monday 03:30 -> not Sunday
         self.assertEqual(sched.due_jobs(dt.datetime(2027, 4, 12, 3, 30)), [])
 
-        # External host systemd timer mode (ALFRED_WEEKLY_EXTERNAL=1): skip in-container weekly
+        # External Docker weekly-scheduler mode (ALFRED_WEEKLY_EXTERNAL=1): skip in-container weekly
         sched_ext = CronSchedule(weekly_enabled=False)
         self.assertEqual(sched_ext.due_jobs(dt.datetime(2027, 4, 11, 3, 0)), ["nightly"])
         self.assertEqual(sched_ext.due_jobs(dt.datetime(2027, 4, 11, 3, 30)), [])

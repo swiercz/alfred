@@ -37,7 +37,7 @@ Na później (nie w pierwszej wersji): import wyciągu z banku z pliku CSV — b
 **Zalecane: osobna skrzynka Alfreda.** Reguły w skrzynkach Przemka i Marty (np. filtr Gmaila z akcją „Przekaż do”) przekazują Alfredowi tylko wiadomości od wybranych nadawców, z wybranymi tematami: Tauron, myORLEN, dostawca internetu, zarządca wspólnoty, Allegro, Amazon. Alfred nie ma dostępu do Waszych skrzynek, a Wy decydujecie, co dostaje.
 
 * **Właściciel wiadomości** wynika z adresu z plusem: reguły Przemka przekazują na `alfred+przemek@…`, reguły Marty — na `alfred+marta@…`. Zamówienie z Allegro ze skrzynki Marty należy więc do niej i podlega zasadom prezentów (rozdz. 4.1).
-* **Konektor:** kontener LXC na Galileo pobiera pocztę przez IMAP (TLS), tylko ze skrzynki Alfreda. Po imporcie wiadomości są z niej usuwane (np. po 7 dniach). Alfred nie wysyła e-maili.
+* **Konektor:** izolowany kontener Docker na Newtonie (VM 107, profil `bridges`) pobiera pocztę przez IMAP (TLS), tylko ze skrzynki Alfreda. Po imporcie wiadomości są z niej usuwane (np. po 7 dniach). Alfred nie wysyła e-maili.
 * **Weryfikacja nadawcy:** przetwarzane są tylko wiadomości od nadawców z listy, z poprawnym podpisem domeny (DKIM, a po przekazaniu w razie potrzeby ARC). Nadawcę bez podpisu (np. małego zarządcę) można dopisać ręcznie, z dokładnym adresem. Pozostałe wiadomości Alfred pomija.
 * **Odczyt:** faktury i rozliczenia w PDF trafiają do przetwarzania dokumentów (rozdz. 3); potwierdzenia zamówień i zwroty z Allegro i Amazona Alfred odczytuje z treści wiadomości (parsery szablonów, zapasowo model w tle). Załączniki są otwierane w izolowanym kontenerze bez dostępu do sieci. Jeśli dostawca przysyła tylko link do serwisu klienta, Alfred prosi o plik — nie loguje się do serwisów.
 * **Terminy płatności i przelewy:** z faktury Alfred bierze kwotę, termin, odbiorcę, numer konta i tytuł. Rachunki wspólne płaci Przemek, zwykle kilkoma przelewami naraz, więc przypomnienia dostaje tylko on. Przed jego zwykłym dniem płatności Alfred wysyła na Signalu **zestawienie przelewów**: odbiorca, numer konta (sprawdzony z poprzednimi fakturami), kwota, tytuł i termin, a do każdej pozycji kod QR w standardzie ZBP (w aplikacji banku „Skanuj i płać”, np. z ekranu komputera). Odpowiedź *„zapłacone”* zamyka całe zestawienie albo wybrane pozycje; niezapłacony rachunek wraca 2 dni przed terminem. Prąd jest rozliczany dwa razy w roku, więc Alfred z wyprzedzeniem zapowiada kwotę następnej faktury; gaz — co miesiąc. Zestawienie powstaje lokalnie, bez Gemini.
@@ -244,7 +244,7 @@ Ostrzeżenia o wydatkach wspólnych dostaje tylko Przemek, o prywatnych — tylk
   * wydatki prywatne — na kanale publicznym tylko w trybie `SOLO_<właściciel>`;
   * lista zakupów — pozycje wspólne w trybach `SOLO_*`, `FAMILY` i `RELATIVES`, bez kategorii „zdrowie”; w pozostałych trybach nie jest czytana na głos.
 * **E-mail:** Alfred ma dostęp tylko do własnej skrzynki, do której Wasze reguły przekazują wybrane wiadomości (rozdz. 2.1). Ich treść jest traktowana jak surowe wiadomości (`STRICT_LOCAL`); do rejestru trafiają tylko faktury, rozliczenia i zamówienia.
-* **Konta Lidl Plus** (Przemka i Marty) obsługuje kontener na Galileo z dostępem do internetu tylko do serwerów Lidla. Tokeny odświeżania i dostęp do skrzynki Alfreda są sekretami poza repozytorium.
+* **Konta Lidl Plus** (Przemka i Marty) obsługuje izolowany kontener Docker na Newtonie (VM 107, profil `bridges`) z dostępem do internetu tylko do serwerów Lidla. Tokeny odświeżania i dostęp do skrzynki Alfreda są sekretami poza repozytorium.
 * **Przechowywanie:** oryginały paragonów i faktur — propozycja: 5 lat (gwarancje, reklamacje, rozliczenia); rejestr wydatków — do usunięcia przez właściciela; kopia zapasowa razem z bazami Alfreda (DESIGN.md, pkt 3.3.G).
 
 ## 11. Dane i narzędzia
@@ -258,7 +258,7 @@ Narzędzia dla Gemini (DESIGN.md, pkt 4.3): `query_expenses`, `log_expense`, `ge
 * **Odczyt zdjęć paragonów:** CPU Newtona, gniazdo 2.
   * Najlepiej ten sam model w tle w wariancie z obsługą obrazu — dochodzi tylko plik `mmproj` (ok. 1 GB). Osobny mniejszy model zająłby ok. 6–10 GB RAM (z 512 GB).
   * Kolejka z niższym priorytetem niż L2 i Wingman; ok. 2–5 min na paragon (do zmierzenia). Przy dużym obciążeniu paragony czekają do nocy.
-* **Konektory Lidl Plus i poczty:** kontenery LXC na Galileo (zwykły Python, działa na starym procesorze).
+* **Konektory Lidl Plus i poczty:** izolowane kontenery Docker w VM 107 na Newtonie (profil `bridges`, bez serwera Galileo).
 * **Statystyka zapasów, koszty mediów, raporty:** zwykłe zapytania SQL i kod, bez modeli. GPU nie jest potrzebne.
 
 ## 13. Kolejność wdrożenia

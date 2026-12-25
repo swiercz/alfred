@@ -18,10 +18,11 @@ HEADER_STRUCT = struct.Struct("!4sBBHQ I")  # magic(4), frame_type(1), flags(1),
 HEADER_SIZE = HEADER_STRUCT.size
 
 FRAME_PCM16 = 0x01      # Edge -> Newton: 16 kHz, mono, signed 16-bit little-endian PCM
-FRAME_META = 0x02       # Edge -> Newton: UTF-8 JSON metadata (node_id, zone, muted, doa_deg)
-FRAME_HEARTBEAT = 0x03  # Bidirectional keepalive with empty payload
+FRAME_META = 0x02       # Edge -> Newton: UTF-8 JSON metadata (node_id, zone, muted, edge_vad, doa_deg)
+FRAME_HEARTBEAT = 0x03  # Bidirectional keepalive with empty payload (sent during silence by Edge VAD)
 FRAME_TTS_PLAY = 0x04   # Newton -> Edge: 4-byte uint32 sample_rate + raw s16le mono PCM16
 FRAME_TTS_STOP = 0x05   # Newton -> Edge: immediately stop speaker playback (barge-in)
+FRAME_SPEECH_END = 0x06 # Edge -> Newton: Edge VAD detected end of utterance (triggers immediate STT flush)
 
 FLAG_MUTED = 0x01
 FLAG_WAKE_LOCAL = 0x02  # Edge node (e.g. Wyse in remote call mode) detected local wake word
@@ -90,6 +91,16 @@ def decode_tts_play_payload(payload: bytes) -> tuple[int, bytes]:
 def encode_tts_stop_frame(*, ts_ms: int | None = None) -> bytes:
     """Encode a Newton -> Edge barge-in stop frame."""
     return encode_frame(FRAME_TTS_STOP, b"", ts_ms=ts_ms)
+
+
+def encode_heartbeat_frame(*, ts_ms: int | None = None) -> bytes:
+    """Encode a tiny 20-byte keepalive frame (sent during silence when Edge VAD is active)."""
+    return encode_frame(FRAME_HEARTBEAT, b"", ts_ms=ts_ms)
+
+
+def encode_speech_end_frame(*, ts_ms: int | None = None) -> bytes:
+    """Encode an Edge -> Newton utterance boundary frame so AudioGateway flushes STT immediately."""
+    return encode_frame(FRAME_SPEECH_END, b"", ts_ms=ts_ms)
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:

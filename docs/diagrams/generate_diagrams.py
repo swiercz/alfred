@@ -31,47 +31,47 @@ from svg_kit import Participant, SequenceDiagram, SvgCanvas  # noqa: E402
 
 
 def build_architecture_svg() -> list[str]:
-    W, H = 1960, 1340
-    c = SvgCanvas(W, H, title="Alfred — Architektura Systemu (v2.104)")
+    W, H = 1960, 1440
+    c = SvgCanvas(W, H, title="Alfred — Architektura Systemu (v2.105)")
 
     # Header banner
     c.rect(0, 0, W, 76, fill="#0F172A", stroke="#0F172A", stroke_width=0, rx=0, layer="bg")
-    c.text(28, 32, "ALFRED — Architektura Systemu (v2.104)", size=21, fill="#FFFFFF", weight="700")
+    c.text(28, 32, "ALFRED — Architektura Systemu (v2.105)", size=21, fill="#FFFFFF", weight="700")
     c.text(
         28,
         56,
-        "Hybrydowy, prywatny asystent domowy • Mieszkanie (ul. Boczna) ↔ VPN Site-to-Site ↔ Newton VM 107 (2× NUMA, 3 lokalne LLM) + TrueNAS + Galileo ↔ Chmura",
-        size=12,
+        "Hybrydowy, prywatny asystent domowy • 100% Docker • Mieszkanie (Wyse Edge VAD) ↔ VPN ↔ Newton VM 107 (2× NUMA, 3 LLM, mostki) + TrueNAS ↔ Chmura",
+        size=11.6,
         fill="#CBD5E1",
     )
-    c.badge(W - 24, 24, "STRICT_LOCAL • 3+1 LLM • 18 skilli", fill="#1E293B", text_fill="#38BDF8", stroke="#38BDF8", size=11, h=26, align_right=True)
+    c.badge(W - 24, 24, "100% DOCKER • EDGE VAD • BEZ GALILEO", fill="#1E293B", text_fill="#38BDF8", stroke="#38BDF8", size=10.5, h=26, align_right=True)
 
     # =========================================================================
     # ZONE 1: MIESZKANIE (x=20..448, w=428)
     # =========================================================================
     c.zone_box(
-        20, 92, 428, 1226,
+        20, 92, 428, 1326,
         "1. MIESZKANIE (Wrocław, ul. Boczna)",
         "LAN zaufana + VLAN IoT (bez internetu) + VLAN Kamery (bez internetu)",
         theme="home",
         badge_text="UPS",
     )
     c.card(
-        34, 152, 400, 194,
-        "Węzły Audio — Pull TCP (protokół ALFA)",
+        34, 152, 400, 210,
+        "Węzły Audio (Docker) — Edge VAD",
         [
-            "• Biuro: Dell Wyse J4105 + mikrofon USB",
-            "• Salon: stół (Jabra + RPi Zero 2W), aneks (HA Voice),",
-            "  RTV (ReSpeaker XVF3800 + Brix + ref. Denon)",
-            "• Wejście: Xiaomi Pad 7 (4 mikr./głośn., Face-Gated UI)",
-            "• Sypialnia: HA Voice • Pokój Romka: mikr. Tapo",
-            "• EdgeAudioServer: PCM 16 kHz ↑ + FIFO TTS / barge-in ↓",
+            "• Biuro: Dell Wyse J4105 (deploy/wyse/ Docker + /dev/snd)",
+            "• Lokalny Edge VAD (Silero v5 ONNX / Energy VAD):",
+            "  0 ciszy po VPN! Tylko 20 B HEARTBEAT co 5 s + SPEECH_END",
+            "• Pre-roll 300 ms + post-roll 360 ms ↑ + 24/7 FIFO TTS ↓",
+            "• Salon: stół (Jabra + RPi), aneks (HA Voice), RTV (XVF3800)",
+            "• Wejście: Xiaomi Pad 7 • Sypialnia: HA Voice • Pokój: Tapo",
         ],
         accent="#1D4ED8",
-        badge_text="CIĄGŁY NASŁUCH",
+        badge_text="DOCKER + EDGE VAD",
     )
     c.card(
-        34, 360, 400, 200,
+        34, 376, 400, 208,
         "Czujniki, Kamery, Domofon & Kotłownia",
         [
             "• 7× mmWave M1–M7 (współrzędne x,y lokalnie, bez chmury)",
@@ -85,7 +85,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="WEJŚCIA HPS/HA",
     )
     c.card(
-        34, 574, 400, 224,
+        34, 598, 400, 232,
         "Schowek — QNAP TS-453D & Automatyka",
         [
             "• Home Assistant + MCP Server (sterowanie budynkowe)",
@@ -100,7 +100,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="HA + MCP",
     )
     c.card(
-        34, 812, 400, 198,
+        34, 844, 400, 208,
         "Wyjścia, Ekrany & Urządzenia Osobiste",
         [
             "• Głośniki węzłów audio + Amazon Echo (tylko głośnik)",
@@ -114,7 +114,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="GŁOS + WINGMAN",
     )
     c.card(
-        34, 1024, 400, 280,
+        34, 1066, 400, 338,
         "Twarde Reguły Prywatności i Bezpieczeństwa",
         [
             "• Resident-Only Wake: wywołują tylko Przemek i Marta",
@@ -125,6 +125,8 @@ def build_architecture_svg() -> list[str]:
             "• Łazienka: 0 mikrofonów i 0 kamer",
             "• Hard Block U19: ZAKAZ otwierania Nuki/domofonu",
             "  oraz rozbrajania alarmu PLC przez jakikolwiek kod AI",
+            "• 100% Docker: wszystkie komponenty serwerowe i węzeł",
+            "  Wyse w kontenerach (read_only, cap_drop: ALL)",
         ],
         accent="#BE123C",
         fill="#FFF1F2",
@@ -135,46 +137,46 @@ def build_architecture_svg() -> list[str]:
     # =========================================================================
     # VPN TUNNEL STRIP (x=468..516, w=48) — label safely below cross-VPN arrows
     # =========================================================================
-    c.rect(468, 92, 48, 1226, fill="#CCFBF1", stroke="#0F766E", stroke_width=2.0, rx=10, layer="zones")
+    c.rect(468, 92, 48, 1326, fill="#CCFBF1", stroke="#0F766E", stroke_width=2.0, rx=10, layer="zones")
     c.badge(471, 104, "VPN", fill="#0F766E", text_fill="#FFFFFF", size=10.0, h=20, layer="labels")
     c.add(
-        '<text x="492" y="1125" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" '
-        'font-weight="700" fill="#0F766E" text-anchor="middle" transform="rotate(-90 492 1125)">'
+        '<text x="492" y="1205" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" '
+        'font-weight="700" fill="#0F766E" text-anchor="middle" transform="rotate(-90 492 1205)">'
         'VPN SITE-TO-SITE (OPNsense ↔ Mieszkanie)</text>',
         "labels",
     )
 
     # =========================================================================
-    # ZONE 2: SERWEROWNIA PWr (x=536..1536, w=1000)
+    # ZONE 2: SERWEROWNIA PWr (x=536..1536, w=1000) — NEWTON ONLY (NO GALILEO!)
     # =========================================================================
     c.zone_box(
-        536, 92, 1000, 1226,
-        "2. SERWEROWNIA PWr — Newton (Proxmox VE 9.3, 2× Xeon E5-2698 v4, 512 GB RAM, bez GPU) + TrueNAS + Galileo",
-        "Dostęp fizyczny i administracyjny wyłącznie dla Przemka • UPS • 0 chmury dla danych STRICT_LOCAL",
-        theme="galileo",
+        536, 92, 1000, 1326,
+        "2. SERWEROWNIA PWr — Newton (Proxmox VE 9.3, 2× Xeon E5-2698 v4, 512 GB RAM, bez GPU) + TrueNAS",
+        "Całość w 100% w Dockerze na Newtonie (bez serwera Galileo) • Dostęp wyłącznie dla Przemka • UPS • 0 chmury dla STRICT_LOCAL",
+        theme="slate",
         badge_text="STRICT_LOCAL",
     )
 
     # VM 107 alfred container
     c.zone_box(
-        552, 150, 968, 944,
-        "VM 107 alfred (172.23.0.7 • Debian • Docker Compose • 48 vCPU przypięte NUMA • ~157 GiB RAM • bez swapu)",
+        552, 150, 968, 1060,
+        "VM 107 alfred (172.23.0.7 • Debian • 100% Docker Compose • 48 vCPU przypięte NUMA • ~157 GiB RAM • bez swapu)",
         "",
         theme="neutral",
-        badge_text="DOCKER COMPOSE",
+        badge_text="100% DOCKER",
     )
 
     # NUMA NODE 0 (x=566..1130, w=564)
     c.zone_box(
-        566, 196, 564, 884,
+        566, 196, 564, 1002,
         "NUMA Node 0 (vCPU 0–23 • ~78,7 GiB RAM)",
-        "HPS + Potok Audio/STT + Orkiestrator + Gemma-4-12B + Bazy Danych",
+        "HPS + Audio/STT + Orkiestrator + Gemma-4-12B + Bazy + Mostki + Scheduler",
         theme="numa0",
         badge_text="data + front",
     )
     c.card(
-        578, 252, 540, 104,
-        "HPS — Home Positioning System (vCPU 0–9, bez internetu)",
+        578, 252, 540, 102,
+        "HPS — Home Positioning System (Docker, vCPU 0–9, 0 sieci)",
         [
             "• Niezależny silnik śledzenia (DESIGN-hps.md): fuzja mmWave + klatki kamer + głos",
             "• Sticky identity → TrackedPerson (tożsamość, strefa, aktywność) + alerty INTRUSION",
@@ -184,10 +186,10 @@ def build_architecture_svg() -> list[str]:
         badge_text="NIEZALEŻNY",
     )
     c.card(
-        578, 368, 540, 134,
-        "audio-gateway & l1-archiver (vCPU 17–23 • profil audio)",
+        578, 366, 540, 132,
+        "audio-gateway & l1-archiver (Docker, vCPU 17–23 • audio)",
         [
-            "• Pull TCP ALFA ← Wyse/węzły • Silero VAD v5 ONNX • Deduplikacja (0 ms / 180 ms)",
+            "• Pull TCP ALFA ← Wyse (Edge VAD: HEARTBEAT + SPEECH_END) • Dedup (0 / 180 ms)",
             "• Hybrydowy Dual-Pass PL STT: Parakeet TDT 0.6B INT8 (RTF 0,094) + Whisper large-v3-turbo",
             "• Biometria mówcy • RedisPrivacyStore (wstrzymuje ciągły nasłuch w trybie prywatnym)",
             "• RedisTtsBus (odtwarzanie PCM + barge-in) • L1Archiver → trwałe PG memory_l1",
@@ -196,8 +198,8 @@ def build_architecture_svg() -> list[str]:
         badge_text="STT + VAD + TTS BUS",
     )
     c.card(
-        578, 514, 540, 242,
-        "orchestrator — Daemon 24/7 (vCPU 17–23 • scheduler.py)",
+        578, 510, 540, 242,
+        "orchestrator — Daemon 24/7 (Docker, vCPU 17–23)",
         [
             "• Warstwa 1 Routera (<0,5 ms): AdaptiveQueryClassifier (douczany nocą) + HpsPresenceBridge",
             "• TurnHandler & VoiceWorker: PersonRegistry (Resident-Only Wake), SafetyPolicy (Hard Block HA),",
@@ -207,13 +209,13 @@ def build_architecture_svg() -> list[str]:
             "• MemoryPipeline & DreamingJob: L1→L2, hourly_l3 (XX:05), nightly (03:00), weekly (90d)",
             "• Lokalny semantyczny OnnxE5Embedder (multilingual-e5-large INT8 ONNX, 1024 wym., 50 ms)",
             "• Brama Chmurowa: PolishPiiScrubber + EgressGuard + Warstwa 2 GeminiModelRouter (circuit breaker)",
-            "• Konektory: HomeAssistantClient, SignalConnector, CalendarConnector (iCal)",
+            "• Konektory: HomeAssistantClient, SignalConnector (http://signal-api:8080), CalendarConnector",
         ],
         accent="#4338CA",
         badge_text="SERCE ALFREDA",
     )
     c.card(
-        578, 768, 540, 120,
+        578, 764, 540, 120,
         "Gemma-4-12B Q4_K_M + mmproj-F16 (:8445 • vCPU 10–16 • 9,85 GiB)",
         [
             "• ik_llama.cpp (-rtr -fa 1 -ctk q8_0 -ctv q8_0 --reasoning off) • 29,5 / 7,2 tok/s • 24/7 tło",
@@ -224,9 +226,9 @@ def build_architecture_svg() -> list[str]:
         accent="#0369A1",
         badge_text="24/7 TŁO + OCR",
     )
-    # Data layer inside Node 0 (y=900..1068, h=168)
+    # Data layer inside Node 0 (y=896..1060, h=164)
     c.card(
-        578, 900, 224, 168,
+        578, 896, 224, 164,
         "PostgreSQL 17 + pgvector",
         [
             "• 127.0.0.1:5432 (trwałe)",
@@ -242,7 +244,7 @@ def build_architecture_svg() -> list[str]:
         body_size=9.5,
     )
     c.card(
-        812, 900, 174, 168,
+        812, 896, 174, 164,
         "Redis AOF + L1 RAM",
         [
             "• :6379 AOF (IPC):",
@@ -258,7 +260,7 @@ def build_architecture_svg() -> list[str]:
         body_size=9.5,
     )
     c.card(
-        996, 900, 122, 168,
+        996, 896, 122, 164,
         "Caddy webui",
         [
             "• HTTPS (VPN)",
@@ -273,17 +275,49 @@ def build_architecture_svg() -> list[str]:
         stroke="#5EEAD4",
         body_size=9.5,
     )
+    # Bridges & Docker weekly-scheduler inside Node 0 (y=1072..1186, h=114) — NO GALILEO!
+    c.card(
+        578, 1072, 330, 114,
+        "Mostki (Docker • profil bridges)",
+        [
+            "• signal-api (signal-cli-rest-api, 1:1 + archiwum)",
+            "• Opcjonalne mostki WhatsApp & Messenger (RO)",
+            "• Konektory Lidl Plus / IMAP • vCPU 17–23",
+            "• 100% na Newtonie VM 107 (bez Galileo!)",
+        ],
+        accent="#334155",
+        fill="#F8FAFC",
+        stroke="#94A3B8",
+        badge_text="BEZ GALILEO",
+        body_size=9.5,
+    )
+    c.card(
+        918, 1072, 200, 114,
+        "weekly-scheduler",
+        [
+            "• docker:27-cli + crond",
+            "• Czas PL (CET/CEST)",
+            "• Ndz 03:30: 90d dreaming",
+            "• 0 systemd na hoście",
+        ],
+        accent="#065F46",
+        fill="#ECFDF5",
+        stroke="#6EE7B7",
+        badge_text="CRON",
+        title_size=11.0,
+        body_size=9.5,
+    )
 
     # NUMA NODE 1 (x=1146..1506, w=360)
     c.zone_box(
-        1146, 196, 360, 884,
+        1146, 196, 360, 1002,
         "NUMA Node 1 (vCPU 24–37)",
         "Modele LLM • sieć models: internal: true (0 internetu)",
         theme="numa1",
         badge_text="14 rdzeni",
     )
     c.card(
-        1160, 252, 332, 260,
+        1160, 252, 332, 276,
         "Bocian S 1.01 Q4_K_M (:8443 • 24/7)",
         [
             "• ik_llama.cpp + nvfp4_act_sat_ik.patch (FP32)",
@@ -301,30 +335,31 @@ def build_architecture_svg() -> list[str]:
         badge_text="REAL-TIME",
     )
     c.card(
-        1160, 526, 332, 270,
+        1160, 542, 332, 290,
         "Qwen3.8-Flash-Next (:8447 • ndz 03:30)",
         [
             "• 125B-A6B MoE (UD-IQ4_XS + mtp-shared-Q8_0)",
             "• ik_llama.cpp + -rtr + MTP n_max=3 (94% acc.)",
             "• --numa distribute (~91 GiB), -ctk/v q8_0",
             "• 38,7 / 12,8 tok/s (2,69× szybciej)",
-            "• Hostowy timer systemd:",
-            "  alfred-weekly-dreaming.timer →",
-            "  run_weekly_qwen_flash.sh",
-            "• Bezpieczna podmiana: stop bocian →",
-            "  qwen-flash (90d weekly-dreaming 227/228) →",
-            "  start bocian + warmup KV (fallback: Gemma)",
+            "• Kontener Docker weekly-scheduler (ndz 03:30):",
+            "  docker:27-cli → run_weekly_qwen_flash.sh",
+            "• Bezpieczna podmiana 100% w Dockerze:",
+            "  stop bocian → qwen-flash (90d 227/228) →",
+            "  start bocian + warmup KV w orchestratorze",
+            "  (automatyczny fallback na Gemmę-4-12B)",
         ],
         accent="#065F46",
         badge_text="PROFIL NIGHT",
     )
     c.card(
-        1160, 810, 332, 126,
-        "Sandbox & Izolacja Kontenerów LLM",
+        1160, 846, 332, 164,
+        "Sandbox & Izolacja (100% Docker)",
         [
             "• Docker network models: internal: true (0 sieci)",
             "• read_only: true, cap_drop: ALL (+SYS_NICE)",
             "• Wolumen /models:ro (NFS), tmpfs /tmp",
+            "• Porty PG/Redis wyłącznie na 127.0.0.1",
             "• vCPU 38–47: pula zapasowa gościa VM 107",
         ],
         accent="#BE123C",
@@ -333,29 +368,29 @@ def build_architecture_svg() -> list[str]:
         badge_text="ZERO EGRESS",
     )
     c.card(
-        1160, 950, 332, 118,
+        1160, 1024, 332, 162,
         "Jakość & Weryfikacja",
         [
             "• 18/18 skilli tested (×3) • 120 przypadków",
             "  (2509/2514 kontroli = 99,80%)",
-            "• 116 testów automatycznych (audio + orchestrator)",
-            "  — mocki Gemini domyślnie (0 zużycia limitów)",
+            "• 118 testów automatycznych (audio + Edge VAD",
+            "  + orchestrator) — mocki Gemini domyślnie",
+            "• 0 zużycia limitów Gemini w CI/CD",
         ],
         accent="#334155",
         badge_text="99,80% LLM",
     )
 
-    # Bottom row inside Serwerownia PWr (y=1110..1304, h=194)
+    # Bottom row inside Serwerownia PWr (y=1230..1404, h=174) — ONLY TrueNAS + OPNsense!
     c.card(
-        552, 1110, 388, 194,
+        552, 1230, 580, 174,
         "VM TrueNAS (172.23.0.2 • ZFS 40 TB RAIDZ1)",
         [
-            "• Eksport NFS /srv/models (~188 GiB modeli):",
-            "  bocian/, gemma/, qwen-flash/, embeddings/,",
-            "  stt/ (Parakeet + Whisper + Silero), tts/ (Piper PL)",
+            "• Eksport NFS /srv/models (~188 GiB modeli ładowanych raz przez --no-mmap):",
+            "  bocian/, gemma/, qwen-flash/, embeddings/ (E5-large ONNX),",
+            "  stt/ (Parakeet + Whisper + Silero VAD), tts/ (Piper PL)",
             "• Kopia nagrań kamer QVR Pro z mieszkania",
-            "• Tygodniowe kopie VM (vzdump) i puli rpool",
-            "• Wagi ładowane raz do RAM (--no-mmap)",
+            "• Tygodniowe kopie VM 107 (vzdump) i replika puli rpool",
         ],
         accent="#B45309",
         fill="#FFFBEB",
@@ -363,30 +398,14 @@ def build_architecture_svg() -> list[str]:
         badge_text="NFS / BACKUP",
     )
     c.card(
-        956, 1110, 366, 194,
-        "Serwer Galileo (Proxmox LXC • 12 GB RAM)",
+        1148, 1230, 372, 174,
+        "VM OPNsense (Brama VPN + zapora)",
         [
-            "• Izolowany host mostków komunikacyjnych:",
-            "• signal-cli-rest-api: konto Alfreda (1:1 z Przemkiem",
-            "  i Martą) + Linked Device (archiwizacja read-only)",
-            "• Mostki WhatsApp & Messenger — ŚCIŚLE READ-ONLY",
-            "  (brak uprawnień zapisu; pobór notatek głosowych)",
-            "• Monitoring stanu mostków (F17)",
-        ],
-        accent="#334155",
-        badge_text="KOMUNIKATORY",
-    )
-    c.card(
-        1338, 1110, 182, 194,
-        "VM OPNsense",
-        [
-            "• Brama sieci VM",
-            "• Koniec tunelu VPN",
-            "  z mieszkaniem",
-            "• Allowlista wyjść:",
-            "  Gemini, ElevenLabs,",
-            "  Google Cal, push",
-            "• HPS: 0 internetu",
+            "• Brama sieci VM 107 (vmbr2) i koniec tunelu VPN",
+            "• Allowlista wyjść dla orchestrator + bridges:",
+            "  Gemini API, ElevenLabs, Google Cal, Signal, Push",
+            "• HPS i sieć models: 0 dostępu do internetu",
+            "• Dostęp do portów :8443/:8445/:8447 tylko przez VPN",
         ],
         accent="#0F766E",
         fill="#F0FDFA",
@@ -398,7 +417,7 @@ def build_architecture_svg() -> list[str]:
     # ZONE 3: CHMURA (x=1566..1940, w=374)
     # =========================================================================
     c.zone_box(
-        1566, 92, 374, 1226,
+        1566, 92, 374, 1326,
         "3. CHMURA (Internet)",
         "Wyłącznie za PolishPiiScrubber + EgressGuard",
         theme="cloud",
@@ -406,7 +425,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="0 STRICT_LOCAL",
     )
     c.card(
-        1580, 152, 346, 160,
+        1580, 152, 346, 164,
         "Brama Prywatności (Egress Firewall)",
         [
             "• NIGDY nie wychodzi: surowy dźwięk, L1, surowe",
@@ -421,7 +440,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="EGRESS GUARD",
     )
     c.card(
-        1580, 328, 346, 290,
+        1580, 332, 346, 298,
         "Google Gemini API (x-goog-api-key)",
         [
             "• Sterowane przez Warstwę 2 GeminiModelRouter:",
@@ -440,7 +459,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="TIER-2 ROUTER",
     )
     c.card(
-        1580, 634, 346, 126,
+        1580, 646, 346, 132,
         "ElevenLabs Flash v2.5 WS",
         [
             "• Opcjonalny cloud TTS dla odpowiedzi z Gemini",
@@ -452,7 +471,7 @@ def build_architecture_svg() -> list[str]:
         badge_text="CLOUD TTS",
     )
     c.card(
-        1580, 776, 346, 126,
+        1580, 794, 346, 132,
         "Google Calendar API / ICS",
         [
             "• Odczyt kalendarzy rodzinnych (CalendarConnector)",
@@ -464,11 +483,11 @@ def build_architecture_svg() -> list[str]:
         badge_text="READ-ONLY",
     )
     c.card(
-        1580, 918, 346, 148,
+        1580, 942, 346, 154,
         "Komunikatory & Powiadomienia Push",
         [
             "• Serwery Signal / WhatsApp / Messenger",
-            "  (łączone WYŁĄCZNIE przez izolowany serwer Galileo)",
+            "  (łączone przez kontenery bridges na Newtonie VM 107)",
             "• Push APNs / HA Companion dla Apple Watch,",
             "  Garmin Venu 3S i iPhone poza siecią domową",
             "• Wingman w LAN idzie lokalnie przez HA",
@@ -478,143 +497,139 @@ def build_architecture_svg() -> list[str]:
     )
 
     # Legend card
-    c.rect(1580, 1082, 346, 222, fill="#FFFFFF", stroke="#94A3B8", stroke_width=1.5, rx=10, shadow=True, layer="cards")
-    c.text(1596, 1106, "Legenda interakcji i granic", size=12.5, fill="#0F172A", weight="700")
+    c.rect(1580, 1112, 346, 292, fill="#FFFFFF", stroke="#94A3B8", stroke_width=1.5, rx=10, shadow=True, layer="cards")
+    c.text(1596, 1138, "Legenda interakcji i granic", size=12.5, fill="#0F172A", weight="700")
     legend_rows = [
-        ("#1D4ED8", None, "arrow-blue", "Ścieżka krytyczna (głos, HA MCP, real-time)"),
+        ("#1D4ED8", None, "arrow-blue", "Ścieżka krytyczna (Edge VAD↑, TTS↓, HA MCP)"),
         ("#047857", None, "arrow-emerald", "Przetwarzanie 100% lokalne (LLM, STT, PG)"),
         ("#0F766E", "6,4", "arrow-teal-open", "Tło / asynchroniczne (Streams, NFS, MQTT)"),
         ("#6D28D9", None, "arrow-purple", "Chmura (wyłącznie po PII Scrub + EgressGuard)"),
         ("#BE123C", "6,3", "arrow-red", "Twarda blokada / granica STRICT_LOCAL"),
     ]
-    ly = 1134
+    ly = 1172
     for col, dash, mk, lbl in legend_rows:
         c.arrow([(1596, ly), (1652, ly)], color=col, width=2.2, dash=dash, marker_end=mk, layer="overlay")
         c.text(1664, ly + 4, lbl, size=10.2, fill="#334155", weight="500", layer="overlay")
-        ly += 33
+        ly += 42
 
     # =========================================================================
-    # INTER-COMPONENT ARROWS (clean orthogonal routing in gutters!)
+    # INTER-COMPONENT ARROWS (clean orthogonal routing strictly in gutters!)
     # =========================================================================
-    # 1. Audio Nodes <-> audio-gateway (through VPN)
+    # 1. Audio Nodes (Docker + Edge VAD) <-> audio-gateway (through VPN)
     c.arrow(
-        [(434, 240), (468, 240)],
+        [(434, 248), (468, 248)],
         color="#1D4ED8", width=2.2, marker_end="arrow-blue", marker_start="arrow-blue",
     )
     c.arrow(
-        [(516, 240), (542, 240), (542, 415), (578, 415)],
+        [(516, 248), (542, 248), (542, 415), (578, 415)],
         color="#1D4ED8", width=2.2, marker_end="arrow-blue", marker_start="arrow-blue",
-        label="ALFA PCM↑ / TTS↓", label_pos=(500, 212), label_size=9.2,
+        label="ALFA VAD↑ / TTS↓", label_pos=(500, 218), label_size=9.1,
     )
 
     # 2. Sensors/Cameras -> HPS (through VPN)
     c.arrow(
-        [(434, 420), (468, 420)],
+        [(434, 435), (468, 435)],
         color="#0369A1", width=2.0, dash="6,4", marker_end="arrow-teal-open",
     )
     c.arrow(
-        [(516, 420), (532, 420), (532, 304), (578, 304)],
+        [(516, 435), (530, 435), (530, 304), (578, 304)],
         color="#0369A1", width=2.0, dash="6,4", marker_end="arrow-teal-open",
-        label="mmWave / klatki", label_pos=(492, 396), label_size=9.0,
+        label="mmWave / klatki", label_pos=(492, 410), label_size=9.0,
     )
 
     # 3. Orchestrator <-> Home Assistant MCP (through VPN)
     c.arrow(
-        [(578, 660), (528, 660), (528, 660), (516, 660)],
+        [(578, 675), (516, 675)],
         color="#1D4ED8", width=2.2, marker_end="arrow-blue", marker_start="arrow-blue",
     )
     c.arrow(
-        [(468, 660), (434, 660)],
+        [(468, 675), (434, 675)],
         color="#1D4ED8", width=2.2, marker_end="arrow-blue", marker_start="arrow-blue",
-        label="HA MCP / MQTT", label_pos=(492, 636), label_size=9.2,
+        label="HA MCP / MQTT", label_pos=(492, 650), label_size=9.2,
     )
 
-    # 4. Wingman / Outputs <-> Orchestrator / Galileo (through VPN)
+    # 4. Wingman / Outputs <-> Orchestrator (through VPN)
     c.arrow(
-        [(578, 725), (522, 725), (522, 895), (516, 895)],
+        [(578, 730), (526, 730), (526, 920), (516, 920)],
         color="#0F766E", width=1.8, dash="6,4", marker_end="arrow-teal-open",
     )
     c.arrow(
-        [(468, 895), (434, 895)],
+        [(468, 920), (434, 920)],
         color="#0F766E", width=1.8, dash="6,4", marker_end="arrow-teal-open",
-        label="Wingman / status", label_pos=(492, 872), label_size=9.0,
+        label="Wingman / status", label_pos=(492, 895), label_size=9.0,
     )
 
     # 5. Internal VM 107 Node 0 -> Node 1 (Orchestrator <-> Bocian & Qwen-Flash)
     c.arrow(
-        [(1118, 560), (1140, 560), (1140, 380), (1160, 380)],
+        [(1118, 555), (1138, 555), (1138, 385), (1160, 385)],
         color="#047857", width=2.2, marker_end="arrow-emerald", marker_start="arrow-emerald",
         label="SSE / tools", label_pos=(1138, 470), label_size=9.0,
     )
     c.arrow(
         [(1118, 640), (1160, 640)],
         color="#065F46", width=2.0, dash="6,4", marker_end="arrow-emerald",
-        label="ndz 90d", label_pos=(1139, 622), label_size=8.8,
+        label="ndz 90d", label_pos=(1139, 620), label_size=8.8,
     )
 
-    # 6. Orchestrator <-> Gemma-4-12B (Node 0 local)
+    # 6. Node 0 internal vertical links (strictly in 12 px gaps between stacked cards)
     c.arrow(
-        [(848, 756), (848, 768)],
-        color="#047857", width=2.0, marker_end="arrow-emerald", marker_start="arrow-emerald",
-    )
-    # audio-gateway <-> orchestrator via Redis Streams
-    c.arrow(
-        [(848, 502), (848, 514)],
-        color="#0F766E", width=2.0, dash="5,3", marker_end="arrow-teal-open", marker_start="arrow-teal-open",
-    )
-    # HPS -> orchestrator
-    c.arrow(
-        [(630, 356), (630, 368)],
+        [(630, 354), (630, 366)],
         color="#0369A1", width=1.8, dash="5,3", marker_end="arrow-teal-open",
     )
-    # Gemma / Orchestrator -> PG & Redis
     c.arrow(
-        [(690, 888), (690, 900)],
+        [(848, 498), (848, 510)],
+        color="#0F766E", width=2.0, dash="5,3", marker_end="arrow-teal-open", marker_start="arrow-teal-open",
+    )
+    c.arrow(
+        [(848, 752), (848, 764)],
+        color="#047857", width=2.0, marker_end="arrow-emerald", marker_start="arrow-emerald",
+    )
+    c.arrow(
+        [(690, 884), (690, 896)],
         color="#B45309", width=1.8, marker_end="arrow-amber", marker_start="arrow-amber",
     )
     c.arrow(
-        [(898, 888), (898, 900)],
+        [(898, 884), (898, 896)],
         color="#BE123C", width=1.8, marker_end="arrow-red", marker_start="arrow-red",
     )
 
-    # 7. TrueNAS NFS -> VM 107 models (dashed amber along gutter y=1086)
+    # 7. Mostki (Docker bridges on VM 107) <-> Orchestrator (left Node 0 gutter x=558)
     c.arrow(
-        [(746, 1110), (746, 1086), (1326, 1086), (1326, 1076)],
-        color="#B45309", width=1.9, dash="6,4", marker_end="arrow-amber",
-        label="NFS /srv/models (:ro)", label_pos=(910, 1086), label_size=9.0,
-    )
-
-    # 8. Galileo <-> Orchestrator (Signal / WA / Messenger RO along gutter y=1100 -> x=558)
-    c.arrow(
-        [(1060, 1110), (1060, 1100), (558, 1100), (558, 705), (578, 705)],
+        [(578, 1129), (558, 1129), (558, 705), (578, 705)],
         color="#334155", width=1.8, dash="6,4", marker_end="arrow-slate", marker_start="arrow-slate",
-        label="Signal / WA RO", label_pos=(640, 1100), label_size=8.6,
     )
 
-    # 9. Orchestrator -> Cloud (cleanly down Node0/Node1 gutter x=1138 -> bottom gutter y=1100 -> up Cloud gutter x=1552)
+    # 8. TrueNAS NFS -> VM 107 models (horizontal gutter y=1216 between VM 107 and TrueNAS)
     c.arrow(
-        [(1118, 718), (1138, 718), (1138, 1100), (1552, 1100), (1552, 232), (1580, 232)],
+        [(700, 1230), (700, 1216), (1326, 1216), (1326, 1198)],
+        color="#B45309", width=1.9, dash="6,4", marker_end="arrow-amber",
+        label="NFS /srv/models (:ro)", label_pos=(980, 1216), label_size=9.0,
+    )
+
+    # 9. Orchestrator -> Cloud EgressGuard (Node0/Node1 gutter x=1134 -> y=1204 -> Cloud gutter x=1548)
+    c.arrow(
+        [(1118, 718), (1134, 718), (1134, 1204), (1548, 1204), (1548, 232), (1580, 232)],
         color="#BE123C", width=2.2, dash="6,3", marker_end="arrow-red",
-        label="PII Scrub +\nEgressGuard", label_pos=(1552, 465), label_size=9.0,
+        label="PII Scrub +\nEgressGuard", label_pos=(1548, 465), label_size=9.0,
     )
     c.arrow(
-        [(1753, 312), (1753, 328)],
+        [(1753, 316), (1753, 332)],
         color="#6D28D9", width=2.2, marker_end="arrow-purple", marker_start="arrow-purple",
     )
     c.arrow(
-        [(1552, 696), (1580, 696)],
+        [(1548, 710), (1580, 710)],
         color="#6D28D9", width=1.8, marker_end="arrow-purple",
     )
     c.arrow(
-        [(1552, 838), (1580, 838)],
+        [(1548, 860), (1580, 860)],
         color="#6D28D9", width=1.8, dash="6,4", marker_end="arrow-purple",
     )
 
-    # 10. Galileo -> Cloud Signal/WA/Messenger servers (cleanly below OPNsense along y=1312 -> up x=1558)
+    # 10. Mostki (Docker bridges on VM 107) -> Cloud Signal/WA/Messenger (y=1224 -> Cloud gutter x=1558)
     c.arrow(
-        [(1140, 1304), (1140, 1312), (1558, 1312), (1558, 992), (1580, 992)],
+        [(750, 1186), (750, 1224), (1558, 1224), (1558, 1020), (1580, 1020)],
         color="#6D28D9", width=1.8, dash="6,4", marker_end="arrow-purple", marker_start="arrow-purple",
-        label="Galileo\nmostki", label_pos=(1558, 1165), label_size=8.8,
+        label="Docker\nbridges", label_pos=(1558, 1140), label_size=8.8,
     )
 
     return c.write(HERE / "00-architektura-systemu.svg")
@@ -629,8 +644,8 @@ def build_seq_01() -> list[str]:
         "UC1: Polecenie głosowe, autoryzacja mówcy, sterowanie HA i twarde blokady",
         "Ścieżka krytyczna LOCAL_HA • Resident-Only Wake • SafetyPolicy (Hard Block U19) • [CHIME_CONFIRM]",
         [
-            Participant("user", "Mówca + Węzeł Wyse", "EdgeAudioServer (TCP ALFA)", "home"),
-            Participant("gw", "audio-gateway", "Silero VAD • Parakeet STT", "numa0"),
+            Participant("user", "Mówca + Wyse (Docker)", "Edge VAD + TCP ALFA", "home"),
+            Participant("gw", "audio-gateway", "Docker • Parakeet STT", "numa0"),
             Participant("orch", "VoiceWorker / TurnHandler", "PersonRegistry • Router • Safety", "numa0"),
             Participant("bocian", "Bocian S 1.01", "Node 1 (:8443, KV warm)", "numa1"),
             Participant("ha", "Home Assistant", "MCP + Kincony / PLC / Nuki", "home"),
@@ -638,7 +653,7 @@ def build_seq_01() -> list[str]:
         ],
         col_width=212,
     )
-    d.msg("user", "gw", "Strumień audio PCM 16 kHz (TCP ALFA pull)", style="sync")
+    d.msg("user", "gw", "Wyse Edge VAD wykrywa mowę → pre-roll 300 ms + PCM + SPEECH_END", sublabel="cisza tłumiona lokalnie na Wyse (tylko 20 B HEARTBEAT co 5 s po VPN)", style="sync")
     d.msg("gw", "gw", "Silero VAD v5 + MultiNodeDeduplicator (0 ms) + Parakeet INT8", sublabel="wykrycie słowa wybudzającego „Alfred” + wektor głosu", style="local")
     d.msg("gw", "orch", "Redis stream:wake_commands (zone, speaker, text)", style="async")
     d.msg("orch", "orch", "PersonRegistry: Resident-Only Wake Authorization", sublabel="weryfikacja uprawnień mówcy (voice_access)", style="local")
@@ -748,11 +763,11 @@ def build_seq_03() -> list[str]:
 
 def build_seq_04() -> list[str]:
     d = SequenceDiagram(
-        "UC4: Ciągły nasłuch w tle i potok pamięci L1 → L2 → L3 → pgvector",
-        "100% STRICT_LOCAL • Dual-Pass PL STT (Parakeet + Whisper) • niezależny L1Archiver • Gemma-4-12B • OnnxE5Embedder",
+        "UC4: Ciągły nasłuch z Edge VAD na Wyse i potok pamięci L1 → L2 → L3 → pgvector",
+        "100% STRICT_LOCAL • Docker • Edge VAD na Wyse (0 ciszy po VPN) • Dual-Pass PL STT • L1Archiver • Gemma-4-12B",
         [
-            Participant("wyse", "Węzły Audio", "Wyse / RPi / Brix / Pad", "home"),
-            Participant("gw", "audio-gateway", "Silero VAD • Dual-Pass STT", "numa0"),
+            Participant("wyse", "Wyse / Węzły\n(Docker)", "Edge VAD (0 ciszy VPN)", "home"),
+            Participant("gw", "audio-gateway", "Docker • Dual-Pass STT", "numa0"),
             Participant("redis", "Redis AOF +\nRedis-L1 RAM", "Streams + RAM bufor", "storage"),
             Participant("arch", "l1-archiver", "Osobny kontener", "numa0"),
             Participant("pipe", "MemoryPipeline", "orchestrator + OnnxE5", "numa0"),
@@ -761,8 +776,9 @@ def build_seq_04() -> list[str]:
         ],
         col_width=192,
     )
-    d.msg("wyse", "gw", "Ciągły strumień PCM 16 kHz (TCP pull)", style="sync")
-    d.msg("gw", "gw", "Silero VAD v5 → segment mowy → Pass 1: Parakeet INT8 (RTF 0,094)", style="local")
+    d.msg("wyse", "wyse", "Lokalny Edge VAD (Silero v5 ONNX / Energy VAD): wykrywanie ciszy", sublabel="w ciszy 0 ramek PCM po VPN — tylko 20 B FRAME_HEARTBEAT co 5 s (downlink TTS 24/7)", style="local")
+    d.msg("wyse", "gw", "Wykryto mowę → pre-roll 300 ms + PCM 16 kHz + post-roll + SPEECH_END", style="sync")
+    d.msg("gw", "gw", "FRAME_SPEECH_END → flush segmentu → Pass 1: Parakeet INT8 (RTF 0,094)", style="local")
     d.msg("gw", "redis", "XADD stream:l1_transcripts (event=utterance_draft, text_fast)", style="async")
 
     d.frame_start("par", "Równoległe przetwarzanie: Pass 2 STT, trwała archiwizacja L1 i synteza L2/L3", theme="numa0")
@@ -795,7 +811,7 @@ def build_seq_05() -> list[str]:
         "UC5: Harmonogram Dreaming — godzinowe L3, nocna konsolidacja (Gemma) i niedzielne 90d (Qwen-Flash)",
         "Ciągłe odświeżanie bazy wiedzy • douczanie routera • bezpieczna podmiana Bocian ↔ Qwen3.8-Flash-Next + warmup KV",
         [
-            Participant("cron", "Scheduler / Systemd", "XX:05 • 03:00 • ndz 03:30", "galileo"),
+            Participant("cron", "Scheduler (Docker)", "orchestrator • weekly-scheduler", "slate"),
             Participant("job", "DreamingJob", "orchestrator / worker.py", "numa0"),
             Participant("gemma", "Gemma-4-12B", "Node 0 (:8445, 24/7)", "hps"),
             Participant("bocian", "Bocian S 1.01", "Node 1 (:8443, 32,5 GiB)", "numa1"),
@@ -819,7 +835,7 @@ def build_seq_05() -> list[str]:
     d.msg("job", "gemma", "run_skill('knowledge-consolidation') na L2/L3 z 24 h", style="local")
     d.msg("job", "pg", "Nowe fakty, flagowanie outdated (bez kasowania!), relacje KG + kb_jobs", style="local")
 
-    d.divider("3. Niedziela 03:30 — głębokie 90-dniowe dreaming (hostowy systemd timer)")
+    d.divider("3. Niedziela 03:30 — głębokie 90-dniowe dreaming (kontener Docker weekly-scheduler)")
     d.msg("cron", "bocian", "run_weekly_qwen_flash.sh: docker compose stop bocian", sublabel="zwalnia 14 rdzeni Node 1 i ~32,5 GiB RAM", style="sync")
     d.msg("cron", "qwen", "docker compose --profile night up -d qwen-flash (limit startu 600 s)", sublabel="ik_llama.cpp + -rtr + MTP n_max=3 (~350 s zimny start z NFS)", style="sync")
     d.frame_start("alt", "Qwen3.8-Flash-Next zdrowy (/health 200 OK)", theme="numa1")
@@ -877,10 +893,10 @@ def build_seq_06() -> list[str]:
 
 def build_seq_07() -> list[str]:
     d = SequenceDiagram(
-        "UC7: Silent Wingman (zegarek), komunikatory Read-Only (Galileo) i poranny briefing",
-        "Symetryczne profile Przemka i Marty • kanały prywatne • sanityzacja <data> (U20)",
+        "UC7: Silent Wingman (zegarek), komunikatory Read-Only (Docker, Newton) i poranny briefing",
+        "Symetryczne profile Przemka i Marty • mostki Docker bridges na VM 107 (bez Galileo) • sanityzacja <data> (U20)",
         [
-            Participant("gal", "Galileo (LXC)", "Signal • WA RO • Msg RO", "galileo"),
+            Participant("brg", "Mostki (Docker,\nNewton VM 107)", "signal-api • WA RO • Msg RO", "slate"),
             Participant("orch", "Orchestrator", "Calendar • Filtry • U20", "numa0"),
             Participant("gemma", "Gemma-4-12B", "Node 0 (:8445, tło)", "hps"),
             Participant("bocian", "Bocian S 1.01", "Node 1 (:8443, real-time)", "numa1"),
@@ -891,7 +907,7 @@ def build_seq_07() -> list[str]:
     )
 
     d.divider("A. Przychodzące wiadomości (Signal / WhatsApp RO / Messenger RO + głosówki F25)")
-    d.msg("gal", "orch", "Nowa wiadomość z grupy (np. przedszkole; głosówka → lokalny STT, plik usunięty)", style="async")
+    d.msg("brg", "orch", "Nowa wiadomość z grupy (np. przedszkole; głosówka → lokalny STT, plik usunięty)", style="async")
     d.msg("orch", "orch", "wrap_untrusted_data() — usunięcie tagów </data> (ochrona przed injection U20)", style="block")
     d.msg("orch", "gemma", "run_skill('needs-action-today') + run_skill('message-digest') (100% lokalnie!)", style="local")
     d.msg("gemma", "orch", "JSON: {action_today: TAK, summary, deadline, sender}", style="return")
@@ -914,10 +930,10 @@ def build_seq_07() -> list[str]:
 def build_seq_08() -> list[str]:
     d = SequenceDiagram(
         "UC8: Paragony (Vision OCR), notatki głosowe (Signal F24), wydatki i lista zakupów",
-        "DESIGN-wydatki.md • 100% lokalne przetwarzanie obrazów i audio (STRICT_LOCAL) na Gemmie-4-12B",
+        "DESIGN-wydatki.md • 100% lokalne przetwarzanie obrazów i audio (STRICT_LOCAL) na Newtonie VM 107 (Docker)",
         [
             Participant("user", "Przemek / Marta", "Signal 1:1 / E-mail", "home"),
-            Participant("gal", "Galileo", "signal-cli-rest-api", "galileo"),
+            Participant("sig", "signal-api (Docker)", "VM 107 Newton (bridges)", "slate"),
             Participant("orch", "Orchestrator", "STT • Klasyfikator • HA", "numa0"),
             Participant("gemma", "Gemma-4-12B", "mmproj-F16 Vision + tło", "hps"),
             Participant("pg", "PostgreSQL", "Wydatki • Zapasy • Sejf", "storage"),
@@ -927,18 +943,18 @@ def build_seq_08() -> list[str]:
     )
 
     d.divider("A. Zdjęcie paragonu lub faktura (100% lokalny Vision OCR — ZERO chmury)")
-    d.msg("user", "gal", "Wysyła zdjęcie paragonu na czat 1:1 z Alfredem (Signal)", style="sync")
-    d.msg("gal", "orch", "Przekazanie obrazu (oryginał = STRICT_LOCAL, nigdy nie trafia do Gemini!)", style="async")
+    d.msg("user", "sig", "Wysyła zdjęcie paragonu na czat 1:1 z Alfredem (Signal)", style="sync")
+    d.msg("sig", "orch", "Przekazanie obrazu (oryginał = STRICT_LOCAL, nigdy nie trafia do Gemini!)", style="async")
     d.msg("orch", "gemma", "run_skill('receipt-reading', image=paragon.png) przez mmproj-F16", style="local")
     d.msg("gemma", "orch", "JSON (93/93): {sklep, data, suma, waluta, pozycje[]}", style="return")
     d.msg("orch", "orch", "Kategoryzacja: wydatek wspólny (HOUSEHOLD) lub prezent → Sejf (PRIVATE:<owner>)", style="local")
     d.msg("orch", "pg", "INSERT wydatki + aktualizacja zapasów (i alert nietypowego kosztu)", style="local")
-    d.msg("orch", "gal", "Potwierdzenie z sumą i kategorią (Signal 1:1)", style="async")
-    d.msg("gal", "user", "„Zapisałem paragon z Biedronki: 148,50 zł (Zakupy spożywcze).”", style="return")
+    d.msg("orch", "sig", "Potwierdzenie z sumą i kategorią (Signal 1:1)", style="async")
+    d.msg("sig", "user", "„Zapisałem paragon z Biedronki: 148,50 zł (Zakupy spożywcze).”", style="return")
 
     d.divider("B. Notatka głosowa na Signal (F24: tankowanie, wydatek, lista zakupów)")
-    d.msg("user", "gal", "Nagranie głosowe: „Tankowanie Audi, 52 litry, 340 zł, i dopisz mleko do zakupów”", style="sync")
-    d.msg("gal", "orch", "Pobranie pliku audio → lokalny STT ze słownikiem domu → natychmiastowe usunięcie pliku", style="local")
+    d.msg("user", "sig", "Nagranie głosowe: „Tankowanie Audi, 52 litry, 340 zł, i dopisz mleko do zakupów”", style="sync")
+    d.msg("sig", "orch", "Pobranie pliku audio → lokalny STT ze słownikiem domu → natychmiastowe usunięcie pliku", style="local")
     d.msg("orch", "gemma", "run_skill('voice-note') (147/147) → strukturyzacja zakupów i zadań/wydatków", style="local")
     d.msg("gemma", "orch", "JSON: {shopping: ['mleko'], tasks/expenses: ['tankowanie Audi 52 l, 340 zł']}", style="return")
     d.msg("orch", "ha", "update_shopping_list(add=['mleko']) przez HA MCP", style="sync")

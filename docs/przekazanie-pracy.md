@@ -1,6 +1,6 @@
 # Przekazanie pracy — stan na 25.12.2026
 
-> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.104); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
+> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.105); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
 
 ## 1. Jak pracujemy
 
@@ -28,8 +28,8 @@
 | Modele (`/srv/models`) | Zamontowane na stałe po **NFS z TrueNAS** (`172.23.0.2:/mnt/dual-six-mirror/alfred-models`, wpis w `/etc/fstab`). Aktywne katalogi: `bocian`, `gemma`, `qwen-flash` (w tym `mtp-shared-Q8_0` 2,6 GiB; zbędny `mtp-Q8_0` 3,9 GiB usunięty 25.12), `embeddings` (`multilingual-e5-large` INT8 ONNX, 536 MiB + `tokenizer.json`, 1024 wym.), `stt`, `tts`, `bielik` |
 | **1. Bocian S 1.01 `Q4_K_M`** | `:8443`, węzeł NUMA 1 (`24–37`, 14 rdzeni, **32,45 GiB** z `ple-Q4_0`), **24/7**, **88–93 / 17,1–17,8 tok/s**, start 13 s, ciepła tura 4,8 s (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`** ze skalami FP32, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — wyłącznie real-time: głos, `house-control`, `wingman-hint`, `by-the-way`, mówiony `morning-briefing`, `relative-date` (dwuprefiksowy warmup KV przy starcie i po powrocie z `qwen-flash`) |
 | **2. Gemma-4-12B `Q4_K_M` + `mmproj-F16`** | `:8445`, węzeł NUMA 0 (`0–4,10–16`, **9,85 GiB RAM**, -6,18 GiB), **24/7**, **29,2–29,9 / 7,1–7,3 tok/s** (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — całe przetwarzanie w tle: L1→L2, **godzinowe L2→L3 (`hourly_l3`) + `pgvector`**, nocna konsolidacja + douczanie routera (`query-routing`), OCR paragonów (`receipt-reading`) oraz `message-digest`, `needs-action-today`, `voice-note` |
-| **3. Qwen3.8-Flash-Next `UD-IQ4_XS`** | `:8447`, 125B-A6B (~91 GiB z `mtp-shared-Q8_0`, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `n_max=3`**, `-ctk q8_0 -ctv q8_0 --numa distribute --reasoning off`, **38,74 / 12,76 tok/s**, 94% akceptacji MTP, **2,69× szybciej**), profil `night` — **niedziela 03:30** przez hostowy timer systemd `alfred-weekly-dreaming.timer` → [run_weekly_qwen_flash.sh](../deploy/alfred-vm/tools/run_weekly_qwen_flash.sh) (`ALFRED_WEEKLY_EXTERNAL=1` w kontenerze, limit startu 600 s, bezpieczna podmiana `bocian → qwen-flash → bocian` + warmup KV i fallback na Gemmę) |
-| Bazy i usługi Docker | `webui` (Caddy HTTPS `:8443/:8445/:8447`), `postgres` (`pgvector/pgvector:pg17`, `127.0.0.1:5432`, migracje `001`–`006` wdrożone), `redis` (`127.0.0.1:6379`, AOF + Streams/PubSub), `redis-l1` (`127.0.0.1:6380`, RAM-only), profil `audio`: `audio-gateway`, `l1-archiver`, `orchestrator` |
+| **3. Qwen3.8-Flash-Next `UD-IQ4_XS`** | `:8447`, 125B-A6B (~91 GiB z `mtp-shared-Q8_0`, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `n_max=3`**, `-ctk q8_0 -ctv q8_0 --numa distribute --reasoning off`, **38,74 / 12,76 tok/s**, 94% akceptacji MTP, **2,69× szybciej**), profil `night` — **niedziela 03:30** przez kontener Docker `weekly-scheduler` → [run_weekly_qwen_flash.sh](../deploy/alfred-vm/tools/run_weekly_qwen_flash.sh) (`ALFRED_WEEKLY_EXTERNAL=1` w kontenerze, limit startu 600 s, bezpieczna podmiana `bocian → qwen-flash → bocian` + warmup KV w `alfred-orchestrator` i fallback na Gemmę) |
+| Bazy, mostki i usługi Docker (100% Docker, bez Galileo) | `webui` (Caddy HTTPS `:8443/:8445/:8447`), `postgres` (`pgvector/pgvector:pg17`, `127.0.0.1:5432`, migracje `001`–`006`), `redis` (`127.0.0.1:6379`, AOF + Streams/PubSub), `redis-l1` (`127.0.0.1:6380`, RAM-only), `weekly-scheduler` (`docker:27-cli` + `crond`, ndz 03:30), profil `audio`: `audio-gateway`, `l1-archiver`, `orchestrator`, profil `bridges`: `signal-api` (`signal-cli-rest-api`, bezpośrednio na Newtonie — **Galileo całkowicie pominięte!**); węzły brzegowe (Dell Wyse): Docker [deploy/wyse/](../deploy/wyse/README.md) z lokalnym **Edge VAD** |
 | Dysk systemowy NVMe | Netac 1 TB (wspólny na hoście) ma 49% zużycia i brak PLP — przeniesienie modeli na NFS odciążyło VM 107 do 3%, ale wymiana NVMe hosta przed produkcją pozostaje zalecana (DESIGN.md, sekcja 6 pkt 25) |
 
 ## 3. Zaimplementowane oprogramowanie i wyniki weryfikacji
@@ -43,7 +43,7 @@
   - **Gemini API** (`gemini-3.1-flash-lite` + fallback `gemini-3.5-flash-lite`, `thinkingLevel=MINIMAL`, `responseJsonSchema`, 3 skille, 16 przypadków × 3): **291/291 (100%, 48/48 czystych w 2,9 min)** — `gemini-voice-answer` 93/93, `mediator-fact-check` 90/90, `web-research-brief` 108/108 (promowane do `tested`). Live TTFA (Gemini SSE + Piper PL w kontenerze `alfred-orchestrator`): **1,43 s** (`first_sent=1,14 s`).
 
 ### Potok audio (`audio/`) i responsywność
-- Model pull Newton ← Wyse ([protocol.py](../audio/protocol.py), [edge_streamer.py](../audio/edge_streamer.py)): dwukierunkowy TCP `ALFA`, bezprzerwowa kolejka FIFO odtwarzania TTS, barge-in `FRAME_TTS_STOP`.
+- Model pull Newton ← Wyse w Dockerze ([deploy/wyse/](../deploy/wyse/README.md), [protocol.py](../audio/protocol.py), [edge_streamer.py](../audio/edge_streamer.py)): dwukierunkowy TCP `ALFA`, **lokalny Edge VAD na Wyse** (Silero VAD v5 ONNX / `AdaptiveEnergyVAD`, `pre-roll` 300 ms, `post-roll` 360 ms, `FRAME_SPEECH_END` — cisza NIE leci po VPN, tylko 20 B `FRAME_HEARTBEAT` co 5 s), bezprzerwowa kolejka FIFO odtwarzania TTS (działa 24/7 także w ciszy), barge-in `FRAME_TTS_STOP`.
 - VAD & deduplikacja ([vad.py](../audio/vad.py), [dedup.py](../audio/dedup.py)): Silero VAD v5 ONNX (okno 512+64 próbek kontekstu) + `AdaptiveEnergyVAD`, 0 ms passthrough dla pojedynczych stref / 180 ms dla stref wielowęzłowych.
 - Hybrydowy podwójny polski STT ([stt.py](../audio/stt.py), [gateway.py](../audio/gateway.py), [run_gateway.py](../audio/run_gateway.py)): domyślnie `--backend hybrid` = `sherpa-onnx:parakeet-tdt-0.6b-v3` INT8 (zmierzony **RTF 0,094**) + `faster-whisper:large-v3-turbo` INT8 w tle (**RTF 0,684**). Zapis wyłącznie do Redis Streams; osobny proces [archiver.py](../audio/archiver.py) archiwizuje trwale `memory_l1` (`text_fast`/`text_refined`) w PostgreSQL.
 - Lokalny polski TTS ([tts.py](../audio/tts.py)) + dżingle/fillery ([chimes.py](../audio/chimes.py)) + biometria ([speaker_id.py](../audio/speaker_id.py)): **Piper PL** (`pl_PL-gosia-medium` / `pl_PL-darkman-medium`, ORT 4 wątki, **RTF 0,049**, ~334 ms pierwsze zdanie), `ElevenLabsTTSBackend` z `EgressGuard` i fallbackiem na Pipera, pre-buforowane `FillerBank` w RAM.
@@ -51,22 +51,22 @@
 ### Orkiestrator (`orchestrator/`)
 - Router < 0,5 ms ([classifier.py](../orchestrator/classifier.py), [router.py](../orchestrator/router.py)): `AdaptiveQueryClassifier` (char 3–5-gramy + unigramy/bigramy), twarde bramki bezpieczeństwa, zachowanie `LOCAL_HA` w trybie offline/prywatnym, nocne douczanie przez Gemmę.
 - Tura głosowa i responsywność ([turn_handler.py](../orchestrator/turn_handler.py), [voice_worker.py](../orchestrator/voice_worker.py), [streaming.py](../orchestrator/streaming.py)): równoległa kolejka TTS (nie blokuje SSE), anty-ciszowy timer `FillerBank` (750 ms), autoryzacja `PersonRegistry` (Resident-Only Wake), `[CHIME_CONFIRM]`, podział `---SIGNAL---`, deterministyczne F16 (*„zapomnij”* czyści Redis L1 i Postgres `memory_l1`, *„tryb prywatny”*), Warstwa 2 `GeminiModelRouter` (łańcuchy `GEMINI_VOICE_MODELS` / `GEMINI_RESEARCH_MODELS` / `GEMINI_DEEP_MODELS` + circuit breaker `429 PerDay`/RPM/`503`/timeout z zapisem w Redisie i automatycznym `thinkingLevel`).
-- Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim z lokalnym **`OnnxE5Embedder`** `multilingual-e5-large` INT8 ONNX i fallbackiem na `HashingPolishEmbedder`), daemon 24/7 (`hourly_l3`, `nightly`, dwuprefiksowy warmup KV Bociana; niedzielny `weekly` przez hostowy timer systemd `alfred-weekly-dreaming.timer`).
+- Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim z lokalnym **`OnnxE5Embedder`** `multilingual-e5-large` INT8 ONNX i fallbackiem na `HashingPolishEmbedder`), daemon 24/7 (`hourly_l3`, `nightly`, dwuprefiksowy warmup KV Bociana; niedzielny `weekly` przez domyślny kontener Docker `weekly-scheduler` — zero jednostek `systemd` na hoście).
 
-### Testy automatyczne — **116 testów** (stan na 25.12, w tym 100 unit/mock + 16 live lokalnych; 0 zużycia limitu Gemini domyślnie)
+### Testy automatyczne — **118 testów** (stan na 25.12, w tym 102 unit/mock + 16 live lokalnych; 0 zużycia limitu Gemini domyślnie)
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 prompts/validate.py
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s audio/tests -v
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s orchestrator/tests -v
 ```
-- `audio/tests`: **14/14 OK** (w tym live gateway → Redis → L1Archiver → Postgres).
+- `audio/tests`: **16/16 OK** (w tym testy Edge VAD na Wyse: tłumienie ciszy, heartbeaty, `FRAME_SPEECH_END`, TTS downlink w ciszy oraz live gateway → Redis → L1Archiver → Postgres).
 - `orchestrator/tests`: **102 testy** (86 unit/mock w `1,6 s`, w tym 13 mockowanych testów `GeminiModelRouter` + circuit breaker + wszystkie 3 skille Gemini + 15 lokalnych live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis). Żywy test Gemini uruchamia się **wyłącznie** z jawnym `ALFRED_LIVE_GEMINI_TESTS=1` (zwykłe `ALFRED_LIVE_TESTS=1` nie zużywa limitu Gemini API).
 
 ## 4. Co dalej
 
-1. **Podpięcie rzeczywistego sprzętu i usług mieszkania:**
-   - pierwszy fizyczny węzeł audio (Dell Wyse w biurze z `audio/edge_streamer.py` + `ALFRED_AUDIO_SOURCES` w `.env`) oraz profil `docker compose --profile audio up -d`;
-   - token Home Assistant (`HA_URL`, `HA_TOKEN`), `signal-cli-rest-api` na Galileo (`SIGNAL_API_URL`, `SIGNAL_SENDER_NUMBER`) oraz kalendarze (`ALFRED_CALENDAR_ICS_URLS`);
+1. **Podpięcie rzeczywistego sprzętu i usług mieszkania (100% Docker):**
+   - pierwszy fizyczny węzeł audio — Dell Wyse w biurze z kontenerem [deploy/wyse/](../deploy/wyse/README.md) (lokalny Edge VAD + `ALFRED_AUDIO_SOURCES` w `.env`) oraz `docker compose --profile audio --profile bridges up -d` na Newtonie;
+   - token Home Assistant (`HA_URL`, `HA_TOKEN`), parowanie `signal-api` na Newtonie (`SIGNAL_API_URL=http://signal-api:8080`, `SIGNAL_SENDER_NUMBER`) oraz kalendarze (`ALFRED_CALENDAR_ICS_URLS`);
    - opcjonalnie: po włączeniu billing/PAYG w Google AI Studio można przełączyć `GEMINI_MODEL=gemini-3-flash-preview` oraz `GEMINI_ENABLE_SEARCH=1` (obecny Free Tier ma limit 20 RPD dla `gemini-3-flash-preview` i 0 dla Google Search Grounding; domyślny `gemini-3.1-flash-lite` + fallback `gemini-3.5-flash-lite` działa bez przeszkód na Free Tier);
    - weryfikacja STT na rzeczywistych nagraniach z mieszkania (DESIGN.md, sekcja 6 pkt 19).
 2. **Etap 1 — HPS (*Home Positioning System*, [DESIGN-hps.md](../DESIGN-hps.md)):** czujniki mmWave, kamery, biometria i strumień obecności do `HpsPresenceBridge` (po starcie HPS zawęzić `gemma` `cpuset` z `0-4,10-16` do `10-16`).
@@ -76,9 +76,9 @@ ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s or
 
 | Temat | Plik |
 | :--- | :--- |
-| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.104) |
+| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.105) |
 | Schemat architektury i 10 diagramów sekwencji (SVG) | [architektura-diagramy.md](architektura-diagramy.md), [diagrams/](diagrams/) |
-| Wdrożenie w VM 107 (Docker Compose, NFS, 3 modele, profil `audio`) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md) |
+| Wdrożenie w VM 107 i Dell Wyse (100% Docker) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md), [deploy/wyse/README.md](../deploy/wyse/README.md) |
 | Prompty i 18 umiejętności | [prompts/README.md](../prompts/README.md) |
 | Testy modeli i 120 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |
 | Przygotowanie Newtona, NUMA, GPU | [newton-przygotowanie.md](newton-przygotowanie.md), [cpu-numa.md](cpu-numa.md), [gpu.md](gpu.md) |

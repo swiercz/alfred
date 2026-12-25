@@ -18,8 +18,8 @@
 <text x="36.0" y="1287.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#064E3B" text-anchor="start">[Awaria startu Qwena → automatyczny fallback na Gemmę-4-12B]</text>
 <rect x="59.0" y="96.0" width="190.0" height="54.0" rx="9.0" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.8" filter="url(#shadow)"/>
 <path d="M 68.0 96.0 H 240.0 Q 249.0 96.0 249.0 105.0 V 123.0 H 59.0 V 105.0 Q 59.0 96.0 68.0 96.0 Z" fill="#334155"/>
-<text x="154.0" y="114.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Scheduler / Systemd</text>
-<text x="154.0" y="140.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F172A" text-anchor="middle">XX:05 • 03:00 • ndz 03:30</text>
+<text x="154.0" y="114.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Scheduler (Docker)</text>
+<text x="154.0" y="140.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F172A" text-anchor="middle">orchestrator • weekly-scheduler</text>
 <rect x="271.0" y="96.0" width="190.0" height="54.0" rx="9.0" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.8" filter="url(#shadow)"/>
 <path d="M 280.0 96.0 H 452.0 Q 461.0 96.0 461.0 105.0 V 123.0 H 271.0 V 105.0 Q 271.0 96.0 280.0 96.0 Z" fill="#312E81"/>
 <text x="366.0" y="114.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">DreamingJob</text>
@@ -42,8 +42,8 @@
 <text x="1214.0" y="140.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#451A03" text-anchor="middle">L2/L3/KG • router • kb_jobs</text>
 <rect x="59.0" y="1558.0" width="190.0" height="54.0" rx="9.0" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.8" filter="url(#shadow)"/>
 <path d="M 68.0 1558.0 H 240.0 Q 249.0 1558.0 249.0 1567.0 V 1585.0 H 59.0 V 1567.0 Q 59.0 1558.0 68.0 1558.0 Z" fill="#334155"/>
-<text x="154.0" y="1576.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Scheduler / Systemd</text>
-<text x="154.0" y="1602.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F172A" text-anchor="middle">XX:05 • 03:00 • ndz 03:30</text>
+<text x="154.0" y="1576.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Scheduler (Docker)</text>
+<text x="154.0" y="1602.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F172A" text-anchor="middle">orchestrator • weekly-scheduler</text>
 <rect x="271.0" y="1558.0" width="190.0" height="54.0" rx="9.0" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.8" filter="url(#shadow)"/>
 <path d="M 280.0 1558.0 H 452.0 Q 461.0 1558.0 461.0 1567.0 V 1585.0 H 271.0 V 1567.0 Q 271.0 1558.0 280.0 1558.0 Z" fill="#312E81"/>
 <text x="366.0" y="1576.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">DreamingJob</text>
@@ -119,8 +119,8 @@
 <text x="472.0" y="751.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">na L2/L3 z 24 h</text>
 <rect x="577.6" y="788.0" width="424.9" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#047857" stroke-width="1.0"/>
 <text x="790.0" y="801.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">10. Nowe fakty, flagowanie outdated (bez kasowania!), relacje KG + kb_jobs</text>
-<rect x="466.2" y="842.0" width="435.6" height="24.0" rx="12.0" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.0"/>
-<text x="684.0" y="858.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#1E293B" text-anchor="middle">3. Niedziela 03:30 — głębokie 90-dniowe dreaming (hostowy systemd timer)</text>
+<rect x="434.1" y="842.0" width="499.9" height="24.0" rx="12.0" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.0"/>
+<text x="684.0" y="858.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#1E293B" text-anchor="middle">3. Niedziela 03:30 — głębokie 90-dniowe dreaming (kontener Docker weekly-scheduler)</text>
 <rect x="304.7" y="878.0" width="334.7" height="35.0" rx="5.0" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.0"/>
 <text x="472.0" y="891.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E3A5F" text-anchor="middle">11. run_weekly_qwen_flash.sh: docker compose stop bocian</text>
 <text x="472.0" y="905.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#475569" text-anchor="middle">zwalnia 14 rdzeni Node 1 i ~32,5 GiB RAM</text>
@@ -148,5 +148,5 @@
 <text x="472.0" y="1497.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">20. docker compose up -d bocian → worker.py --warmup-bocian</text>
 <text x="472.0" y="1511.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#475569" text-anchor="middle">rozgrzewa oba prefiksy KV (house-control + local-voice)</text>
 <rect x="1261.8" y="24.0" width="82.2" height="24.0" rx="12.0" fill="#1E293B" stroke="#38BDF8" stroke-width="1.0"/>
-<text x="1302.9" y="39.7" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#38BDF8" text-anchor="middle">Alfred v2.104</text>
+<text x="1302.9" y="39.7" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#38BDF8" text-anchor="middle">Alfred v2.105</text>
 </svg>

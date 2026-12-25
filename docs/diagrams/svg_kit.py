@@ -26,7 +26,7 @@ THEMES: dict[str, tuple[str, str, str, str, str]] = {
     "numa0": ("#312E81", "#EEF2FF", "#A5B4FC", "#FFFFFF", "#1E1B4B"),
     "numa1": ("#065F46", "#ECFDF5", "#6EE7B7", "#FFFFFF", "#064E3B"),
     "storage": ("#92400E", "#FFFBEB", "#FCD34D", "#FFFFFF", "#451A03"),
-    "galileo": ("#334155", "#F1F5F9", "#94A3B8", "#FFFFFF", "#0F172A"),
+    "slate": ("#334155", "#F1F5F9", "#94A3B8", "#FFFFFF", "#0F172A"),
     "security": ("#BE123C", "#FFF1F2", "#FDA4AF", "#FFFFFF", "#881337"),
     "cloud": ("#5B21B6", "#F5F3FF", "#C4B5FD", "#FFFFFF", "#2E1065"),
     "hps": ("#0369A1", "#F0F9FF", "#7DD3FC", "#FFFFFF", "#0C4A6E"),
@@ -411,7 +411,7 @@ class SequenceDiagram:
         *,
         col_width: float = 215.0,
         margin_x: float = 48.0,
-        badge: str = "Alfred v2.104",
+        badge: str = "Alfred v2.105",
     ) -> None:
         self.title = title
         self.subtitle = subtitle

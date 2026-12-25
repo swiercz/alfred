@@ -22,8 +22,10 @@ from urllib.parse import urlparse
 from .dedup import MultiNodeDeduplicator
 from .edge_streamer import CHUNK_BYTES, FRAME_MS, SAMPLE_RATE
 from .protocol import (
+    FRAME_HEARTBEAT,
     FRAME_META,
     FRAME_PCM16,
+    FRAME_SPEECH_END,
     encode_tts_play_frame,
     encode_tts_stop_frame,
     read_frame,
@@ -245,6 +247,15 @@ class AudioGateway:
                             self._zone_sockets.pop(segmenter.zone, None)
                             self._zone_sockets[new_zone] = sock
                         segmenter.zone = new_zone
+                    if meta.get("edge_vad"):
+                        log.info("Connected to edge-VAD node %s (zone=%s): silence suppressed on edge", src.node_id, segmenter.zone)
+                    continue
+                if frame.frame_type == FRAME_HEARTBEAT:
+                    continue
+                if frame.frame_type == FRAME_SPEECH_END:
+                    flushed = segmenter.flush(end_ts_ms=frame.ts_ms)
+                    if flushed is not None:
+                        self._submit_segment(flushed)
                     continue
                 if frame.frame_type != FRAME_PCM16:
                     continue

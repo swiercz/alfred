@@ -13,11 +13,13 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 | `postgres` | domyślny | PostgreSQL 17 + `pgvector` (migracje `001`–`006`: trwałe `memory_l1`/`l2`/`l3`, HNSW `vector(1024)`, graf wiedzy, `router_training_*`, dzienniki audytowe) | `17–23` | węzeł 0 | `data` | `127.0.0.1:5432` |
 | `redis` | domyślny | Redis 7 (AOF) — kolejki IPC (`stream:l1_transcripts`, `stream:wake_commands`), Pub/Sub `tts:playback`, stan | `17–23` | węzeł 0 | `data` | `127.0.0.1:6379` |
 | `redis-l1` | domyślny | Redis 7 **RAM-only** (`--save "" --appendonly no`, tmpfs) — szybki bufor podręczny L1 (`STRICT_LOCAL`) | `17–23` | węzeł 0 (256 MB limit) | `data` | `127.0.0.1:6380` |
-| `audio-gateway` | `audio` | Pull TCP z węzłów Wyse + Silero VAD v5 + hybrydowy polski STT (Parakeet INT8 + Whisper `large-v3-turbo`) + odbiór `RedisTtsBus` | `17–23` | węzeł 0 | `data`, `front` | — |
-| `l1-archiver` | `audio` | Osobny proces czytający `stream:l1_transcripts` i archiwizujący `utterance_draft`/`utterance_refined` do PostgreSQL `memory_l1` | `17–23` | węzeł 0 | `data` | — |
-| `orchestrator` | `audio` | Daemon 24/7 (`python3 -m orchestrator.scheduler`): `VoiceWorker` + Piper PL TTS + harmonogram `hourly_l3` (`XX:05`), `nightly` (`03:00`), `weekly` (ndz `03:30`) | `17–23` | węzeł 0 | `data`, `models`, `front` | — |
+| `audio-gateway` | `audio` | Pull TCP z węzłów Wyse w Dockerze (z Edge VAD!) + Silero VAD v5 + hybrydowy polski STT (Parakeet INT8 + Whisper `large-v3-turbo`) + odbiór `RedisTtsBus` | `17–23` | węzeł 0 | `data`, `front` | — |
+| `l1-archiver` | `audio` | Osobny kontener czytający `stream:l1_transcripts` i archiwizujący `utterance_draft`/`utterance_refined` do PostgreSQL `memory_l1` | `17–23` | węzeł 0 | `data` | — |
+| `orchestrator` | `audio` | Daemon 24/7 (`python3 -m orchestrator.scheduler`): `VoiceWorker` + Piper PL TTS + Warstwa 2 `GeminiModelRouter` + harmonogram `hourly_l3` (`XX:05`) i `nightly` (`03:00`) | `17–23` | węzeł 0 | `data`, `models`, `front` | — |
+| `weekly-scheduler` | domyślny (24/7) | Kontener Docker (`docker:27-cli` + `crond`, czas lokalny PL) uruchamiający niedzielne 90-dniowe *dreaming* (`03:30` → `run_weekly_qwen_flash.sh`, 100% w Dockerze) | `17–23` | węzeł 0 | `front` | — |
+| `signal-api` | `bridges` | `bbernhard/signal-cli-rest-api` — mostek Signal 1:1 (wewnętrznie `http://signal-api:8080`, bezpośrednio na Newtonie zamiast Galileo) | `17–23` | węzeł 0 | `data`, `front` | — |
 
-Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`006`), [systemd/](systemd/) (`alfred-weekly-dreaming.service`, `.timer`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh).
+Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`006`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh).
 
 ## Modele po NFS (`/srv/models`)
 
@@ -52,19 +54,19 @@ docker compose up -d
 docker compose ps
 ```
 
-Uruchamia `bocian` (`:8443`), `gemma` (`:8445`), `webui`, `postgres`, `redis` i `redis-l1`. Migracje SQL z `postgres/init/` (`001`–`006`) wykonują się automatycznie przy pierwszej inicjalizacji wolumenu; na istniejącej bazie nową migrację nakłada się przez:
+Uruchamia `bocian` (`:8443`), `gemma` (`:8445`), `webui`, `postgres`, `redis`, `redis-l1` oraz `weekly-scheduler`. Migracje SQL z `postgres/init/` (`001`–`006`) wykonują się automatycznie przy pierwszej inicjalizacji wolumenu; na istniejącej bazie nową migrację nakłada się przez:
 
 ```bash
 docker compose exec -T postgres psql -U alfred -d alfred < postgres/init/<plik>.sql
 ```
 
-### 4. Potok audio i daemon orkiestratora (profil `audio`)
+### 4. Potok audio, daemon orkiestratora i mostki (profile `audio` i `bridges`)
 
-Po skonfigurowaniu `ALFRED_AUDIO_SOURCES` (np. `wyse-office=biuro=tcp://172.23.0.15:8765`) oraz opcjonalnych kluczy (`GEMINI_API_KEY`, `HA_URL`/`HA_TOKEN`, `SIGNAL_*`) w `.env`:
+Całość działa w 100% w Dockerze — zarówno na Newtonie (bez Galileo), jak i na węzłach audio w mieszkaniu (Dell Wyse z lokalnym Edge VAD: [deploy/wyse/README.md](../wyse/README.md)). Po skonfigurowaniu `ALFRED_AUDIO_SOURCES` (np. `wyse-office=biuro=tcp://172.23.0.15:8765`) oraz opcjonalnych kluczy (`GEMINI_API_KEY`, `HA_URL`/`HA_TOKEN`, `SIGNAL_API_URL=http://signal-api:8080`) w `.env`:
 
 ```bash
-docker compose --profile audio build
-docker compose --profile audio up -d
+docker compose --profile audio --profile bridges build
+docker compose --profile audio --profile bridges up -d
 ```
 
 ### 5. Sprawdzenie przypięcia NUMA, pamięci podręcznej i szybkości
@@ -85,13 +87,13 @@ sh tools/cache-test.sh                 # test pamięci podręcznej KV (2,1k tok:
 
 W OPNsense porty `8443`, `8445`, `8447` powinny być dostępne wyłącznie z zaufanych sieci przez VPN. Certyfikat główny Caddy można pobrać przez `docker compose cp webui:/data/caddy/pki/authorities/local/root.crt ~/caddy-root.crt`.
 
-### 7. Cotygodniowe głębokie *dreaming* (Qwen3.8-Flash-Next, niedziela 03:30)
+### 7. Cotygodniowe głębokie *dreaming* (Qwen3.8-Flash-Next, niedziela 03:30 — 100% w Dockerze)
 
-Obsługuje hostowy timer systemd (`alfred-weekly-dreaming.timer` zainstalowany w `/etc/systemd/system/` z [systemd/](systemd/), przy `ALFRED_WEEKLY_EXTERNAL=1` w kontenerze `orchestrator`) wywołujący [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh), który bezpiecznie:
+Obsługuje domyślny kontener Docker **`weekly-scheduler`** (`docker:27-cli` + `crond`, czas `CET/CEST`, przy `ALFRED_WEEKLY_EXTERNAL=1` w kontenerze `orchestrator` — bez żadnych jednostek `systemd` na hoście) wywołujący [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh), który bezpiecznie:
 1. zatrzymuje `bocian` (zwalniając rdzenie `24–37` i ~33 GiB RAM);
-2. uruchamia `qwen-flash` (`--profile night`, `ik_llama.cpp` + `-rtr` + MTP `shared-Q8_0`, ~91 GiB z `--numa distribute`) i czeka do 600 s na `/health` (zimny start z NFS + repacking ~350 s);
-3. wywołuje 90-dniowy `DreamingJob` przez obraz `alfred-orchestrator` (z `OnnxE5Embedder` 1024-dim i automatycznym fallbackiem na Gemmę w razie awarii);
-4. przez `trap EXIT` **zawsze** zatrzymuje `qwen-flash`, przywraca `bocian` i rozgrzewa oba jego prefiksy KV (`house-control` z narzędziami HA + `local-voice` przez `orchestrator.worker --warmup-bocian`).
+2. uruchamia `qwen-flash` (`--profile night`, `ik_llama.cpp` + `-rtr` + MTP `shared-Q8_0`, ~91 GiB z `--numa distribute`) i czeka do 600 s na `healthy` w Dockerze (zimny start z NFS + repacking ~350 s);
+3. wywołuje 90-dniowy `DreamingJob` w kontenerze `alfred-orchestrator` (z `OnnxE5Embedder` 1024-dim i automatycznym fallbackiem na Gemmę w razie awarii);
+4. przez `trap EXIT` **zawsze** zatrzymuje `qwen-flash`, przywraca `bocian` i rozgrzewa oba jego prefiksy KV (`house-control` + `local-voice`) wewnątrz `alfred-orchestrator` (`--warmup-bocian`).
 
 Ręczne wywołanie (np. testowo):
 
@@ -106,7 +108,7 @@ bash tools/run_weekly_qwen_flash.sh
 | `docker compose ps` | stan wszystkich kontenerów |
 | `docker compose logs -f --tail 50 bocian` | dziennik Bociana (analogicznie `gemma`, `orchestrator`, `audio-gateway`) |
 | `docker stats --no-stream` | użycie CPU i RAM kontenerów |
-| `docker compose --profile night --profile audio down` | zatrzymanie i usunięcie kontenerów (wolumeny i modele na NFS zostają) |
+| `docker compose --profile night --profile audio --profile bridges down` | zatrzymanie i usunięcie kontenerów (wolumeny i modele na NFS zostają) |
 
 ## Uwagi bezpieczeństwa
 
