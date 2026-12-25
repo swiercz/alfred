@@ -15,6 +15,7 @@ import argparse
 import logging
 import signal
 import sys
+import time
 from typing import Any
 
 from orchestrator.storage import PostgresStore, RedisL1Stream
@@ -147,7 +148,12 @@ def main() -> None:
 
     log.info("L1Archiver started (stream=%s, group=%s, consumer=%s)", args.stream_key, args.group, args.consumer)
     while running:
-        archiver.process_batch(count=50, block_ms=1000)
+        try:
+            archiver.process_batch(count=50, block_ms=1000)
+        except Exception as exc:
+            archiver.stats["errors"] += 1
+            log.warning("L1Archiver transient stream error (%s); retrying in 1.0s", exc)
+            time.sleep(1.0)
     log.info("L1Archiver stopped. stats=%s", archiver.stats)
     sys.exit(0)
 

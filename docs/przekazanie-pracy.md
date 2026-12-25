@@ -1,6 +1,6 @@
 # Przekazanie pracy — stan na 25.12.2026
 
-> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.100); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
+> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.101); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
 
 ## 1. Jak pracujemy
 
@@ -53,14 +53,14 @@
 - Tura głosowa i responsywność ([turn_handler.py](../orchestrator/turn_handler.py), [voice_worker.py](../orchestrator/voice_worker.py), [streaming.py](../orchestrator/streaming.py)): równoległa kolejka TTS (nie blokuje SSE), anty-ciszowy timer `FillerBank` (750 ms), autoryzacja `PersonRegistry` (Resident-Only Wake), `[CHIME_CONFIRM]`, podział `---SIGNAL---`, deterministyczne F16 (*„zapomnij”* czyści Redis L1 i Postgres `memory_l1`, *„tryb prywatny”*).
 - Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim z lokalnym **`OnnxE5Embedder`** `multilingual-e5-large` INT8 ONNX i fallbackiem na `HashingPolishEmbedder`), daemon 24/7 (`hourly_l3`, `nightly`, dwuprefiksowy warmup KV Bociana; niedzielny `weekly` przez hostowy timer systemd `alfred-weekly-dreaming.timer`).
 
-### Testy automatyczne — **95/95 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp`)
+### Testy automatyczne — **102/102 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp`)
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 prompts/validate.py
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s audio/tests -v
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s orchestrator/tests -v
 ```
 - `audio/tests`: **14/14 OK** (`4,1 s`, w tym live gateway → Redis → L1Archiver → Postgres).
-- `orchestrator/tests`: **81/81 OK** (w tym 14 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis; łącznie **15 testów live E2E** + testy `warmup_bocian_kv_cache`, `ALFRED_WEEKLY_EXTERNAL` i `OnnxE5Embedder`).
+- `orchestrator/tests`: **88/88 OK** (`208,6 s`, w tym 15 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis; łącznie **16 testów live E2E** + testy regresyjne wszystkich 8 poprawek v2.101).
 
 ## 4. Co dalej
 
@@ -76,7 +76,7 @@ ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s or
 
 | Temat | Plik |
 | :--- | :--- |
-| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.100) |
+| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.101) |
 | Wdrożenie w VM 107 (Docker Compose, NFS, 3 modele, profil `audio`) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md) |
 | Prompty i 18 umiejętności | [prompts/README.md](../prompts/README.md) |
 | Testy modeli i 110 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |

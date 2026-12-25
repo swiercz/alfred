@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
 import re
 import urllib.request
@@ -18,6 +19,8 @@ from typing import Any
 
 from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
+
+log = logging.getLogger("alfred.connectors")
 
 
 @dataclass
@@ -166,8 +169,12 @@ class CalendarConnector:
         end = ref + dt.timedelta(days=days)
         all_events: list[CalendarEvent] = []
         for url in self.ics_urls:
-            with urllib.request.urlopen(url, timeout=self.timeout) as resp:
-                text = resp.read().decode("utf-8", errors="replace")
+            try:
+                with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+                    text = resp.read().decode("utf-8", errors="replace")
+            except Exception as exc:
+                log.warning("Failed to fetch iCal feed %s: %s", url, exc)
+                continue
             for ev in parse_ics_events(text):
                 if ref - dt.timedelta(hours=1) <= ev.start <= end:
                     all_events.append(ev)

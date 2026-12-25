@@ -122,6 +122,7 @@ class AudioGateway:
         self._threads: list[threading.Thread] = []
         self._refine_q: queue.Queue[_RefineTask | None] = queue.Queue(maxsize=refine_queue_size)
         self._sockets_lock = threading.Lock()
+        self._send_lock = threading.Lock()
         self._zone_sockets: dict[str, socket.socket] = {}
         self._stats_lock = threading.Lock()
         self.stats = {
@@ -196,8 +197,10 @@ class AudioGateway:
             sock = self._zone_sockets.get(zone)
         if sock is None:
             return False
+        frame = encode_tts_play_frame(pcm16, sample_rate=sample_rate)
         try:
-            sock.sendall(encode_tts_play_frame(pcm16, sample_rate=sample_rate))
+            with self._send_lock:
+                sock.sendall(frame)
             return True
         except OSError:
             return False
@@ -208,8 +211,10 @@ class AudioGateway:
             sock = self._zone_sockets.get(zone)
         if sock is None:
             return False
+        frame = encode_tts_stop_frame()
         try:
-            sock.sendall(encode_tts_stop_frame())
+            with self._send_lock:
+                sock.sendall(frame)
             return True
         except OSError:
             return False
@@ -301,7 +306,11 @@ class AudioGateway:
                     self._submit_segment(seg)
         finally:
             proc.terminate()
-            proc.wait(timeout=3)
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=2)
             flushed = segmenter.flush(end_ts_ms=int(time.time() * 1000))
             if flushed is not None:
                 self._submit_segment(flushed)

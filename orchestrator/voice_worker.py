@@ -12,10 +12,18 @@ Designed for minimal time-to-first-audio (TTFA) and zero awkward silence:
 
 from __future__ import annotations
 
+import datetime as dt
 import logging
 import queue
 import threading
 from typing import Any, Callable
+
+_PL_WEEKDAYS = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
+
+
+def _format_pl_now(now: dt.datetime | None = None) -> str:
+    cur = now or dt.datetime.now()
+    return f"{_PL_WEEKDAYS[cur.weekday()]} {cur.strftime('%d.%m.%Y %H:%M')}"
 
 from audio.chimes import FillerBank, make_chime_confirm
 from audio.tts import StreamingTTSSynthesizer, SynthesisResult
@@ -104,6 +112,15 @@ class VoiceWorker:
             return "none", speaker, None
         return prof.voice_access, prof.display_name, prof.notify_service
 
+    def _format_presence(self, privacy: PrivacyState, zone: str, fallback_speaker: str) -> str:
+        names: list[str] = []
+        for pid in sorted(privacy.present_ids):
+            prof = self.person_registry.get(pid) if self.person_registry is not None else None
+            names.append(prof.display_name if prof is not None else pid)
+        if not names:
+            return f"{fallback_speaker} ({zone})"
+        return f"{', '.join(names)} ({zone})"
+
     def handle_wake_event(self, fields: dict[str, Any]) -> TurnResult | None:
         question = str(fields.get("text") or "").strip()
         if not question:
@@ -185,6 +202,8 @@ class VoiceWorker:
                 channel="public",
                 privacy=privacy,
                 voice_access=voice_access,
+                now_label=_format_pl_now(),
+                presence_label=self._format_presence(privacy, zone, display_name),
                 l3_candidates=l3_candidates,
                 l2_summary=l2_summary,
                 on_sentence=_on_sentence,

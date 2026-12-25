@@ -25,7 +25,12 @@ import loader as prompt_loader  # noqa: E402
 from .egress import EgressGuard
 from .pii import PiiMapping, PolishPiiScrubber
 
-_SENTENCE_END_RE = re.compile(r"(.*?[.!?…])(?:\s+|$)", re.S)
+_SENTENCE_PUNCT_RE = re.compile(r"[.!?…](?:\s+|$)")
+_PL_ABBREV_RE = re.compile(
+    r"(?:^|[\s(])(?:dr|prof|mgr|inż|hab|ul|al|os|pl|godz|nr|ok|np|tj|tzw|itd|itp|tel|m\.in|r|zł|tys|mln|mld|pkt|ust|art|poz|str|św|gen|ks|bp|abp)\.$",
+    re.IGNORECASE,
+)
+_ORDINAL_OR_DATE_RE = re.compile(r"(?:^|[\s(])\d{1,2}\.$")
 _CONTROL_MARKER_RE = re.compile(r"\[[A-Z_]+\]")
 _SIGNAL_SEP = "---SIGNAL---"
 
@@ -76,14 +81,46 @@ class SentenceChunker:
 
         return self._drain_sentences(flush_tail=False)
 
+    def _find_sentence_end(self, text: str) -> tuple[int, int] | None:
+        """Return `(punct_end_idx, slice_next_idx)` for the first real sentence boundary,
+        skipping Polish abbreviations (dr., ul., godz., np., ...) and ordinal/date numbers (7., 25.).
+        """
+        pos = 0
+        while pos < len(text):
+            m = _SENTENCE_PUNCT_RE.search(text, pos)
+            if not m:
+                return None
+            punct_end = m.start() + 1
+            after_idx = m.end()
+            punct_char = text[m.start()]
+            if punct_char == ".":
+                prefix = text[:punct_end]
+                # Require lookahead after dot when there is trailing whitespace (avoid splitting mid-token)
+                if _PL_ABBREV_RE.search(prefix):
+                    pos = after_idx
+                    continue
+                if _ORDINAL_OR_DATE_RE.search(prefix):
+                    # Date or list ordinal like "7. stycznia" or "25. grudnia": skip if followed by lowercase/digit
+                    rest = text[after_idx:]
+                    if rest and (rest[0].islower() or rest[0].isdigit()):
+                        pos = after_idx
+                        continue
+            return punct_end, after_idx
+        return None
+
     def _drain_sentences(self, *, flush_tail: bool) -> list[str]:
         out: list[str] = []
         while self.emitted_count < self.max_sentences:
-            m = _SENTENCE_END_RE.match(self._buf)
-            if not m:
+            found = self._find_sentence_end(self._buf)
+            if found is None:
                 break
-            sent = _CONTROL_MARKER_RE.sub("", m.group(1)).strip()
-            self._buf = self._buf[m.end():]
+            punct_end, after_idx = found
+            # Wait for at least one char after a trailing abbreviation/ordinal dot if not flushing
+            if not flush_tail and after_idx == len(self._buf) and self._buf.endswith("."):
+                if _PL_ABBREV_RE.search(self._buf) or _ORDINAL_OR_DATE_RE.search(self._buf):
+                    break
+            sent = _CONTROL_MARKER_RE.sub("", self._buf[:punct_end]).strip()
+            self._buf = self._buf[after_idx:]
             if sent:
                 out.append(sent)
                 self.emitted_count += 1

@@ -32,7 +32,7 @@ from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
 from .router import RouteTarget, get_default_classifier
-from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisTtsBus
+from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient
 from .turn_handler import TurnHandler
 from .voice_worker import VoiceWorker
@@ -105,7 +105,10 @@ def run_daemon(
     llm = LocalLLMClient()
     safety = build_default_safety_policy()
     ha = HomeAssistantClient(safety=safety)
-    hps = HpsPresenceBridge()
+    privacy_store = RedisPrivacyStore(host=redis_host, port=redis_port)
+    hps = HpsPresenceBridge(on_private_change=privacy_store.set_private)
+    for z in privacy_store.list_private_zones():
+        hps.set_private_mode(z, True)
     redis_l1 = RedisL1Buffer(host=redis_l1_host, port=redis_l1_port)
     tts_bus = RedisTtsBus(host=redis_host, port=redis_port)
     gemini = GeminiClient(egress=egress)
@@ -144,17 +147,13 @@ def run_daemon(
     except Exception as exc:
         log.warning("Could not preload TTS fillers: %s", exc)
 
-    def _zone_l2_summary(zone: str) -> str:
-        sess = pipeline.sessions.get(zone)
-        return pipeline._summarize_l2(sess.l2_state) if sess and sess.l2_state.get("topic") else ""
-
     voice_worker = VoiceWorker(
         wake_stream=wake_stream,
         turn_handler=turn_handler,
         tts=tts,
         pg=pg,
         embedder=embedder,
-        l2_provider=_zone_l2_summary,
+        l2_provider=pipeline.get_l2_summary,
         privacy_provider=hps.privacy_state_for,
         person_registry=hps.registry,
         signal_connector=signal_conn,

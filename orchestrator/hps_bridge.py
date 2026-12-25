@@ -7,12 +7,15 @@ and resolves `PrivacyState` without ever storing raw (x, y) coordinates.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from dataclasses import dataclass, field
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from .persons import PersonRegistry, default_household_registry
 from .privacy import CallSignals, PresentPerson, PrivacyState, resolve_privacy_state
+
+log = logging.getLogger("alfred.hps_bridge")
 
 _ACOUSTIC_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"salon", "kuchnia", "aneks", "przedpokoj"}),
@@ -50,6 +53,7 @@ class HpsPresenceBridge:
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _private_zones: set[str] = field(default_factory=set, repr=False)
     _remote_audience_zones: set[str] = field(default_factory=set, repr=False)
+    on_private_change: Callable[[str, bool], None] | None = field(default=None, repr=False)
 
     def apply_presence_event(self, payload: Mapping[str, Any]) -> None:
         """Apply a zone presence snapshot: `{"zones": {"salon": ["przemek", "marta"], "biuro": ["przemek"]}}`."""
@@ -68,6 +72,8 @@ class HpsPresenceBridge:
                 self._private_zones.add(zone)
             else:
                 self._private_zones.discard(zone)
+        if self.on_private_change is not None:
+            self.on_private_change(zone, enabled)
 
     def set_remote_audience(self, zone: str, active: bool) -> None:
         with self._lock:
@@ -117,20 +123,34 @@ class HpsPresenceBridge:
         channel: str = "hps:presence",
         stop_event: threading.Event,
     ) -> None:
-        """Subscribe to Redis Pub/Sub channel `hps:presence` until `stop_event` is set."""
+        """Subscribe to Redis Pub/Sub channel `hps:presence` with automatic reconnect until `stop_event`."""
         import redis  # noqa: PLC0415
 
-        r = redis.Redis(host=host, port=port, decode_responses=True)
-        pubsub = r.pubsub(ignore_subscribe_messages=True)
-        pubsub.subscribe(channel)
-        try:
-            while not stop_event.is_set():
-                msg = pubsub.get_message(timeout=0.5)
-                if msg and msg.get("type") == "message":
+        backoff = 0.5
+        while not stop_event.is_set():
+            pubsub = None
+            try:
+                r = redis.Redis(host=host, port=port, decode_responses=True, socket_connect_timeout=3)
+                pubsub = r.pubsub(ignore_subscribe_messages=True)
+                pubsub.subscribe(channel)
+                backoff = 0.5
+                while not stop_event.is_set():
+                    msg = pubsub.get_message(timeout=0.5)
+                    if msg and msg.get("type") == "message":
+                        try:
+                            data = json.loads(str(msg["data"]))
+                            self.apply_presence_event(data)
+                        except ValueError:
+                            continue
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                log.warning("HPS Redis Pub/Sub disconnected (%s); reconnecting in %.1fs", exc, backoff)
+                stop_event.wait(backoff)
+                backoff = min(10.0, backoff * 2.0)
+            finally:
+                if pubsub is not None:
                     try:
-                        data = json.loads(str(msg["data"]))
-                        self.apply_presence_event(data)
-                    except ValueError:
-                        continue
-        finally:
-            pubsub.close()
+                        pubsub.close()
+                    except Exception:
+                        pass

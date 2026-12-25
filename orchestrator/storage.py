@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import logging
 import os
 import time
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from .egress import EgressRecord
 from .embeddings import format_pgvector
 from .persons import PersonProfile, PersonRegistry
 from .privacy import L3Fact
+
+log = logging.getLogger("alfred.storage")
 
 
 def default_pg_dsn() -> str:
@@ -29,12 +33,23 @@ class PostgresStore:
     def _connect(self):
         import psycopg2  # noqa: PLC0415
 
-        return psycopg2.connect(self.dsn)
+        return psycopg2.connect(self.dsn, connect_timeout=5)
+
+    @contextlib.contextmanager
+    def _tx(self) -> Iterator[Any]:
+        """Open a PostgreSQL connection, commit/rollback transaction, and ALWAYS close the connection."""
+        conn = self._connect()
+        try:
+            with conn:
+                with conn.cursor() as cur:
+                    yield cur
+        finally:
+            conn.close()
 
     def load_persons(self) -> PersonRegistry:
         """Load all person profiles from PostgreSQL into a PersonRegistry."""
         reg = PersonRegistry()
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 SELECT person_id, display_name, voice_access, relation, grammatical_gender,
@@ -60,7 +75,7 @@ class PostgresStore:
         return reg
 
     def upsert_person(self, profile: PersonProfile) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO persons (
@@ -92,7 +107,7 @@ class PostgresStore:
 
     def log_egress(self, rec: EgressRecord) -> None:
         """EgressGuard log_sink: persists metadata-only egress records (no payload content)."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO egress_log (
@@ -121,7 +136,7 @@ class PostgresStore:
         result: str,
         blocked: bool = False,
     ) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO actions_log (
@@ -148,7 +163,7 @@ class PostgresStore:
         purpose: str,
         channel: str,
     ) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO vault_access_log (
@@ -174,7 +189,7 @@ class PostgresStore:
         node_id: str | None = None,
         audio_duration_ms: int | None = None,
     ) -> int:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             if external_utterance_id:
                 cur.execute(
                     """
@@ -223,7 +238,7 @@ class PostgresStore:
         confidence: float | None = None,
     ) -> bool:
         """Apply accurate 2nd-pass STT text to an archived L1 utterance (also updates search_tsv)."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 UPDATE memory_l1
@@ -239,7 +254,7 @@ class PostgresStore:
 
     def delete_recent_l1(self, *, zone: str, seconds: int = 60) -> int:
         """Delete recent L1 rows from PostgreSQL (used by F16 'zapomnij' and REMOTE_AUDIENCE ~60s scrub)."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 DELETE FROM memory_l1
@@ -278,7 +293,7 @@ class PostgresStore:
                 hidden_from=frozenset(r[7] or ()),
             )
 
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             # 1. Full-text search (GIN search_tsv + fallback stem ILIKE)
             fts_rows: list[tuple[Any, ...]] = []
             if q:
@@ -339,7 +354,7 @@ class PostgresStore:
         return [facts_by_id[fid] for fid in ranked_ids]
 
     def set_l3_embedding(self, fact_id: int, embedding: list[float]) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 "UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s",
                 (format_pgvector(embedding), int(fact_id)),
@@ -354,15 +369,19 @@ class PostgresStore:
         hours: int | None = None,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             if hours is not None:
                 cur.execute(
                     """
                     SELECT session_id, zone, active_topic, rolling_summary, updated_at
-                    FROM memory_l2
-                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
+                    FROM (
+                        SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                        FROM memory_l2
+                        WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
+                        ORDER BY updated_at DESC
+                        LIMIT %s
+                    ) sub
                     ORDER BY updated_at ASC
-                    LIMIT %s
                     """,
                     (int(hours), int(limit)),
                 )
@@ -370,10 +389,14 @@ class PostgresStore:
                 cur.execute(
                     """
                     SELECT session_id, zone, active_topic, rolling_summary, updated_at
-                    FROM memory_l2
-                    WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
+                    FROM (
+                        SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                        FROM memory_l2
+                        WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
+                        ORDER BY updated_at DESC
+                        LIMIT %s
+                    ) sub
                     ORDER BY updated_at ASC
-                    LIMIT %s
                     """,
                     (int(days), int(limit)),
                 )
@@ -412,7 +435,7 @@ class PostgresStore:
             ]
 
     def recent_l3_facts(self, *, days: int = 90, limit: int = 200) -> list[L3Fact]:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
@@ -438,7 +461,7 @@ class PostgresStore:
             ]
 
     def list_kg_entities(self, *, limit: int = 200) -> list[dict[str, Any]]:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 "SELECT kind, name, aliases FROM kg_entities ORDER BY entity_id ASC LIMIT %s",
                 (int(limit),),
@@ -447,7 +470,7 @@ class PostgresStore:
 
     def flag_l3_fact(self, fact_id: int, flag: str) -> bool:
         """Mark an existing L3 fact with a lifecycle flag (outdated/contradicted/duplicate) without deleting."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 UPDATE memory_l3
@@ -462,7 +485,7 @@ class PostgresStore:
             return cur.rowcount > 0
 
     def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO kg_entities (kind, name, aliases, scope)
@@ -475,7 +498,7 @@ class PostgresStore:
             )
 
     def upsert_kg_relation(self, *, subject: str, predicate: str, obj: str, scope: str = "HOUSEHOLD") -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO kg_relations (subject_name, predicate, object_name, scope)
@@ -486,7 +509,7 @@ class PostgresStore:
             )
 
     def record_kb_job(self, *, kind: str, lookback_days: int, stats: Mapping[str, Any], status: str = "done") -> int:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO kb_jobs (kind, lookback_days, stats, status, finished_at)
@@ -499,7 +522,7 @@ class PostgresStore:
 
     def enqueue_router_sample(self, query_text: str, predicted_label: str, confidence: float) -> None:
         """Queue an uncertain daytime query for nightly Gemma labeling (zero daytime LLM cost)."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO router_training_queue (query_text, predicted_label, confidence)
@@ -509,7 +532,7 @@ class PostgresStore:
             )
 
     def pop_pending_router_samples(self, *, limit: int = 50) -> list[tuple[int, str]]:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 SELECT id, query_text FROM router_training_queue
@@ -522,24 +545,24 @@ class PostgresStore:
             return [(int(r[0]), str(r[1])) for r in cur.fetchall()]
 
     def mark_router_sample_processed(self, sample_id: int) -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute("UPDATE router_training_queue SET processed = TRUE WHERE id = %s", (int(sample_id),))
 
     def save_router_example(self, query_text: str, label: str, *, source: str = "gemma") -> None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 "INSERT INTO router_training_examples (query_text, label, source) VALUES (%s, %s, %s)",
                 (query_text, label, source),
             )
 
     def load_router_examples(self) -> list[tuple[str, str, str]]:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute("SELECT query_text, label, source FROM router_training_examples ORDER BY id ASC")
             return [(str(r[0]), str(r[1]), str(r[2])) for r in cur.fetchall()]
 
     def delete_l1_recent(self, zone: str, *, seconds: int = 60) -> int:
         """Delete recent L1 utterances in a zone (F16 'zapomnij' / REMOTE_AUDIENCE ~60s scrub)."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 DELETE FROM memory_l1
@@ -559,7 +582,7 @@ class PostgresStore:
         state: Mapping[str, Any],
     ) -> None:
         """Persist L2 state permanently in PostgreSQL (expires_at = NULL)."""
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l2 (
@@ -595,7 +618,7 @@ class PostgresStore:
             )
 
     def get_l2_state(self, session_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 SELECT zone, participants, active_topic, positions, rolling_summary
@@ -632,7 +655,7 @@ class PostgresStore:
         hidden_from: list[str] | None = None,
         confirmed: bool = False,
     ) -> int:
-        with self._connect() as conn, conn.cursor() as cur:
+        with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l3 (
@@ -821,17 +844,63 @@ class RedisTtsBus:
     def listen(self, on_play, *, stop_event) -> None:
         import base64  # noqa: PLC0415
 
-        pubsub = self._r.pubsub(ignore_subscribe_messages=True)
-        pubsub.subscribe(self.channel)
-        try:
-            while not stop_event.is_set():
-                msg = pubsub.get_message(timeout=0.5)
-                if msg and msg.get("type") == "message":
+        backoff = 0.5
+        while not stop_event.is_set():
+            pubsub = None
+            try:
+                pubsub = self._r.pubsub(ignore_subscribe_messages=True)
+                pubsub.subscribe(self.channel)
+                backoff = 0.5
+                while not stop_event.is_set():
+                    msg = pubsub.get_message(timeout=0.5)
+                    if msg and msg.get("type") == "message":
+                        try:
+                            data = json.loads(str(msg["data"]))
+                            pcm = base64.b64decode(data["pcm_b64"])
+                            on_play(str(data["zone"]), pcm, int(data.get("sample_rate", 22050)))
+                        except Exception:
+                            continue
+            except Exception as exc:
+                if stop_event.is_set():
+                    break
+                log.warning("RedisTtsBus disconnected (%s); reconnecting in %.1fs", exc, backoff)
+                stop_event.wait(backoff)
+                backoff = min(10.0, backoff * 2.0)
+            finally:
+                if pubsub is not None:
                     try:
-                        data = json.loads(str(msg["data"]))
-                        pcm = base64.b64decode(data["pcm_b64"])
-                        on_play(str(data["zone"]), pcm, int(data.get("sample_rate", 22050)))
+                        pubsub.close()
                     except Exception:
-                        continue
-        finally:
-            pubsub.close()
+                        pass
+
+
+class RedisPrivacyStore:
+    """Shared cross-process private-mode zone state in Redis (syncs orchestrator -> audio-gateway)."""
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 6379, key: str = "alfred:private_zones") -> None:
+        import redis  # noqa: PLC0415
+
+        self._r = redis.Redis(host=host, port=port, decode_responses=True, socket_connect_timeout=2, socket_timeout=2)
+        self.key = key
+
+    def set_private(self, zone: str, enabled: bool) -> None:
+        try:
+            if enabled:
+                self._r.sadd(self.key, zone)
+            else:
+                self._r.srem(self.key, zone)
+        except Exception as exc:
+            log.warning("RedisPrivacyStore.set_private(%s, %s) failed: %s", zone, enabled, exc)
+
+    def is_private(self, zone: str) -> bool:
+        try:
+            return bool(self._r.sismember(self.key, zone))
+        except Exception:
+            # Fail-safe: if Redis is transiently unreachable, do not crash audio ingestion
+            return False
+
+    def list_private_zones(self) -> set[str]:
+        try:
+            return {str(z) for z in self._r.smembers(self.key)}
+        except Exception:
+            return set()

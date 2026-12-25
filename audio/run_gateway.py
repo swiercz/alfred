@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 
-from orchestrator.storage import RedisL1Stream, RedisTtsBus
+from orchestrator.storage import RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 
 from .gateway import AudioGateway, NodeSource
 from .stt import (
@@ -142,12 +142,15 @@ def main() -> None:
     transcriber = build_transcriber(args)
     l1_stream = RedisL1Stream(host=args.redis_host, port=args.redis_port, stream_key="stream:l1_transcripts")
     wake_stream = RedisL1Stream(host=args.redis_host, port=args.redis_port, stream_key="stream:wake_commands")
+    privacy_store = RedisPrivacyStore(host=args.redis_host, port=args.redis_port)
 
-    vad_factory = (
-        (lambda: SileroOnnxVAD(args.silero_onnx))
-        if args.silero_onnx and os.path.isfile(args.silero_onnx)
-        else (lambda: AdaptiveEnergyVAD())
-    )
+    silero_path = args.silero_onnx or os.path.join(args.models_dir, "silero_vad.onnx")
+    if silero_path and os.path.isfile(silero_path):
+        log.info("Using Silero VAD v5 ONNX from %s", silero_path)
+        vad_factory = lambda: SileroOnnxVAD(silero_path)  # noqa: E731
+    else:
+        log.warning("Silero VAD ONNX not found at %s; falling back to AdaptiveEnergyVAD", silero_path)
+        vad_factory = lambda: AdaptiveEnergyVAD()  # noqa: E731
 
     gw = AudioGateway(
         sources=sources,
@@ -155,6 +158,7 @@ def main() -> None:
         l1_stream=l1_stream,
         wake_stream=wake_stream,
         vad_factory=vad_factory,
+        privacy_check=privacy_store.is_private,
     )
     gw.start()
     tts_bus = RedisTtsBus(host=args.redis_host, port=args.redis_port)

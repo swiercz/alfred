@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 from typing import Any
 
@@ -20,6 +21,31 @@ from .classifier import AdaptiveQueryClassifier
 from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient
 from .storage import PostgresStore
+
+_VAULT_OWNERS = frozenset({"przemek", "marta"})
+
+
+def _norm_fact_key(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower()).rstrip(".!?")
+
+
+def _enforce_dreaming_scope(nf: dict[str, Any]) -> tuple[str, str]:
+    """Resolve `(scope, owner_id)` with Fail-Safe Private whenever `secret_cue` is present."""
+    scope = str(nf.get("scope") or "HOUSEHOLD")
+    about = str(nf.get("about") or "").strip().lower()
+    if ":" in scope:
+        owner = scope.split(":", 1)[1].strip().lower() or "przemek"
+    elif about in _VAULT_OWNERS:
+        owner = about
+    else:
+        owner = "przemek"
+
+    if nf.get("secret_cue") is not None and not scope.startswith("PRIVATE:"):
+        # Fail-Safe Private (DESIGN.md 3.3.B): any secret fact MUST land in a private vault
+        vault_owner = owner if owner in _VAULT_OWNERS else "przemek"
+        scope = f"PRIVATE:{vault_owner}"
+        owner = vault_owner
+    return scope, owner
 
 
 class DreamingJob:
@@ -90,16 +116,26 @@ class DreamingJob:
             else "brak"
         )
         today = date_label or time.strftime("%Y-%m-%d")
-        resp = self.llm.run_skill(
-            "knowledge-consolidation",
-            {"date": today, "l2_summaries": l2_text, "existing_facts": l3_text},
-        )
-        parsed = json.loads(resp["choices"][0]["message"]["content"])
+        existing_keys = {_norm_fact_key(f.content) for f in l3_rows}
+        try:
+            resp = self.llm.run_skill(
+                "knowledge-consolidation",
+                {"date": today, "l2_summaries": l2_text, "existing_facts": l3_text},
+            )
+            parsed = json.loads(resp["choices"][0]["message"]["content"])
+        except Exception as exc:
+            stats["error"] = str(exc)
+            self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="error")
+            raise
 
         for nf in parsed.get("new_facts", []):
-            owner = nf["scope"].split(":", 1)[1] if ":" in nf["scope"] else "przemek"
+            key = _norm_fact_key(nf.get("content", ""))
+            if not key or key in existing_keys:
+                continue
+            existing_keys.add(key)
+            scope, owner = _enforce_dreaming_scope(nf)
             fid = self.pg.save_l3_fact_candidate(
-                scope=nf["scope"],
+                scope=scope,
                 owner_id=owner,
                 category=nf.get("category", "other"),
                 content=nf["content"],
@@ -144,13 +180,14 @@ class DreamingJob:
         cons = self.run_consolidation(kind="nightly", lookback_days=1)
         return {"router_labeled": labeled, **cons}
 
-    def run_weekly_deep(self, *, lookback_days: int = 90) -> dict[str, Any]:
-        """Weekly deep dreaming: 90-day lookback using the `weekly-dreaming` skill on Gemma-4-12B."""
-        l2_rows = self.pg.recent_l2_summaries(days=lookback_days)
-        l3_rows = self.pg.recent_l3_facts(days=lookback_days)
+    def run_weekly_deep(self, *, lookback_days: int = 90, batch_size: int = 40) -> dict[str, Any]:
+        """Weekly deep dreaming: 90-day lookback in batches using `weekly-dreaming` (Qwen3.8-Flash-Next / Gemma fallback)."""
+        l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=400)
+        l3_rows = self.pg.recent_l3_facts(days=lookback_days, limit=300)
         stats: dict[str, Any] = {
             "l2_count": len(l2_rows),
             "existing_l3_count": len(l3_rows),
+            "batches": 0,
             "new_facts": 0,
             "updates": 0,
             "entity_merges": 0,
@@ -160,11 +197,6 @@ class DreamingJob:
             self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="skipped_empty")
             return stats
 
-        l2_text = (
-            "\n".join(f"[{r['updated_at'][:10]}, {r['zone']}] {r['topic']}: {r['summary']}" for r in l2_rows)
-            if l2_rows
-            else "brak nowych rozmów"
-        )
         l3_text = (
             "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
             if l3_rows
@@ -176,43 +208,62 @@ class DreamingJob:
             if existing_ent_rows
             else "brak"
         )
+        existing_keys = {_norm_fact_key(f.content) for f in l3_rows}
         window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
-        resp = self.llm.run_skill(
-            "weekly-dreaming",
-            {
-                "window": window,
-                "l2_history": l2_text,
-                "existing_facts": l3_text,
-                "existing_entities": existing_ent_text,
-            },
-        )
-        parsed = json.loads(resp["choices"][0]["message"]["content"])
+        batches = [l2_rows[i : i + max(1, batch_size)] for i in range(0, len(l2_rows), max(1, batch_size))] or [[]]
 
-        for nf in parsed.get("new_facts", []):
-            owner = nf["scope"].split(":", 1)[1] if ":" in nf["scope"] else "przemek"
-            fid = self.pg.save_l3_fact_candidate(
-                scope=nf["scope"],
-                owner_id=owner,
-                category=nf.get("category", "other"),
-                content=nf["content"],
-                source=f"[dreaming:weekly] {nf.get('about', '')}",
-                confirmed=False,
-            )
-            self._index_fact_embedding(fid, nf["content"])
-            stats["new_facts"] += 1
+        try:
+            for batch in batches:
+                l2_text = (
+                    "\n".join(f"[{r['updated_at'][:10]}, {r['zone']}] {r['topic']}: {r['summary']}" for r in batch)
+                    if batch
+                    else "brak nowych rozmów"
+                )
+                resp = self.llm.run_skill(
+                    "weekly-dreaming",
+                    {
+                        "window": window,
+                        "l2_history": l2_text,
+                        "existing_facts": l3_text,
+                        "existing_entities": existing_ent_text,
+                    },
+                )
+                parsed = json.loads(resp["choices"][0]["message"]["content"])
+                stats["batches"] += 1
 
-        for upd in parsed.get("updates", []):
-            if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
-                self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
-            stats["updates"] += 1
-        for m in parsed.get("entity_merges", []):
-            self.pg.upsert_kg_entity(kind=m["kind"], name=m["canonical"], aliases=[m["alias"]])
-            stats["entity_merges"] += 1
-        for rel in parsed.get("relations", []):
-            self.pg.upsert_kg_relation(
-                subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"]
-            )
-            stats["relations"] += 1
+                for nf in parsed.get("new_facts", []):
+                    key = _norm_fact_key(nf.get("content", ""))
+                    if not key or key in existing_keys:
+                        continue
+                    existing_keys.add(key)
+                    scope, owner = _enforce_dreaming_scope(nf)
+                    fid = self.pg.save_l3_fact_candidate(
+                        scope=scope,
+                        owner_id=owner,
+                        category=nf.get("category", "other"),
+                        content=nf["content"],
+                        source=f"[dreaming:weekly] {nf.get('about', '')}",
+                        confirmed=False,
+                    )
+                    self._index_fact_embedding(fid, nf["content"])
+                    stats["new_facts"] += 1
+
+                for upd in parsed.get("updates", []):
+                    if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
+                        self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
+                    stats["updates"] += 1
+                for m in parsed.get("entity_merges", []):
+                    self.pg.upsert_kg_entity(kind=m["kind"], name=m["canonical"], aliases=[m["alias"]])
+                    stats["entity_merges"] += 1
+                for rel in parsed.get("relations", []):
+                    self.pg.upsert_kg_relation(
+                        subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"]
+                    )
+                    stats["relations"] += 1
+        except Exception as exc:
+            stats["error"] = str(exc)
+            self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="error")
+            raise
 
         self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="done")
         return stats

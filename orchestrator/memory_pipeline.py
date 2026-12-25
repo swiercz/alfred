@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
@@ -11,6 +12,8 @@ from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient, extract_source_speaker, resolve_l3_fact_candidate
 from .privacy import PrivacyState
 from .storage import PostgresStore, RedisL1Buffer
+
+MAX_SESSION_RECENT_LINES = 120
 
 
 def empty_l2_state(zone: str, participants: Sequence[str] = ()) -> dict[str, Any]:
@@ -53,6 +56,21 @@ class MemoryPipeline:
         self.l1_cache = l1_cache
         self.embedder: Embedder = embedder or HashingPolishEmbedder()
         self.sessions: dict[str, ZoneSession] = {}
+        self._sessions_lock = threading.RLock()
+
+    def get_l2_summary(self, zone: str) -> str:
+        """Thread-safe snapshot of the active L2 summary for `zone` (used by VoiceWorker)."""
+        with self._sessions_lock:
+            sess = self.sessions.get(zone)
+            if sess is None or not self._has_context(sess):
+                return ""
+            return self._summarize_l2(sess.l2_state, sess.recent_lines)
+
+    def _scrub_recent_l1(self, zone: str, *, seconds: int = 60) -> None:
+        if self.l1_cache is not None:
+            self.l1_cache.forget_last(zone, seconds=seconds)
+        if self.pg is not None:
+            self.pg.delete_l1_recent(zone, seconds=seconds)
 
     def ingest_utterance(
         self,
@@ -67,22 +85,23 @@ class MemoryPipeline:
         """Persist a single L1 utterance or scrub recent L1 if recording is disallowed."""
         if not privacy.allow_recording:
             # REMOTE_AUDIENCE or PRIVATE_MODE: drop utterance and scrub last 60s from cache + Postgres
-            if self.l1_cache is not None:
-                self.l1_cache.forget_last(zone, seconds=60)
-            if self.pg is not None:
-                self.pg.delete_l1_recent(zone, seconds=60)
+            self._scrub_recent_l1(zone, seconds=60)
             return None
 
-        sess = self._ensure_session(zone, [speaker])
-        if speaker not in sess.l2_state["participants"]:
-            sess.l2_state["participants"].append(speaker)
-        sess.recent_lines.append(f"[{speaker}] {text}")
+        with self._sessions_lock:
+            sess = self._ensure_session(zone, [speaker])
+            if speaker not in sess.l2_state["participants"]:
+                sess.l2_state["participants"].append(speaker)
+            sess.recent_lines.append(f"[{speaker}] {text}")
+            if len(sess.recent_lines) > MAX_SESSION_RECENT_LINES:
+                del sess.recent_lines[: len(sess.recent_lines) - MAX_SESSION_RECENT_LINES]
+            session_id = sess.session_id
 
         if self.l1_cache is not None:
             self.l1_cache.append_utterance(zone, speaker, text, ts=ts)
         if persist_l1 and self.pg is not None:
             return self.pg.save_l1_utterance(
-                zone=zone, speaker=speaker, text=text, session_id=sess.session_id
+                zone=zone, speaker=speaker, text=text, session_id=session_id
             )
         return None
 
@@ -95,7 +114,11 @@ class MemoryPipeline:
         persist_l1: bool = True,
     ) -> dict[str, Any]:
         """Run L1 -> L2 (topic-change + l2-update) and L2 -> L3 on topic switch via Gemma-4-12B."""
-        if not privacy.allow_recording or not utterances:
+        if not privacy.allow_recording:
+            # REMOTE_AUDIENCE or PRIVATE_MODE: scrub last ~60s from Redis + Postgres (DESIGN.md 1.2)
+            self._scrub_recent_l1(zone, seconds=60)
+            return {"recorded": False, "topic_changed": False, "l2_state": None, "l3_candidates": []}
+        if not utterances:
             return {"recorded": False, "topic_changed": False, "l2_state": None, "l3_candidates": []}
 
         transcript = format_l1_lines(utterances)
@@ -104,9 +127,11 @@ class MemoryPipeline:
 
         # 1. If zone already has prior conversation context, check for topic switch BEFORE ingesting
         #    so L3 extraction only sees the closed thread and new L1 rows get the new session_id.
-        existing = self.sessions.get(zone)
-        if existing is not None and self._has_context(existing):
-            summary = self._summarize_l2(existing.l2_state, existing.recent_lines)
+        with self._sessions_lock:
+            existing = self.sessions.get(zone)
+            existing_has_ctx = existing is not None and self._has_context(existing)
+            summary = self._summarize_l2(existing.l2_state, existing.recent_lines) if existing_has_ctx and existing is not None else ""
+        if existing_has_ctx and existing is not None:
             tc_resp = self.llm.run_skill(
                 "l2-topic-change", {"summary": summary, "transcript": transcript}
             )
@@ -119,11 +144,12 @@ class MemoryPipeline:
                 new_participants = list(dict.fromkeys(u["speaker"] for u in utterances))
                 fresh = empty_l2_state(zone, new_participants)
                 fresh["topic"] = tc.get("new_topic") or ""
-                self.sessions[zone] = ZoneSession(
-                    session_id=f"l2:{zone}:{uuid.uuid4().hex[:8]}",
-                    zone=zone,
-                    l2_state=fresh,
-                )
+                with self._sessions_lock:
+                    self.sessions[zone] = ZoneSession(
+                        session_id=f"l2:{zone}:{uuid.uuid4().hex[:8]}",
+                        zone=zone,
+                        l2_state=fresh,
+                    )
 
         # 2. Persist new L1 utterances into Redis cache + Postgres under the active session_id
         for u in utterances:
@@ -135,24 +161,28 @@ class MemoryPipeline:
                 persist_l1=persist_l1,
             )
 
-        sess = self._ensure_session(zone, [u["speaker"] for u in utterances])
+        with self._sessions_lock:
+            sess = self._ensure_session(zone, [u["speaker"] for u in utterances])
+            l2_snapshot = json.dumps(sess.l2_state, ensure_ascii=False)
+            session_id = sess.session_id
 
         # 3. Update L2 state (Gemma)
         upd_resp = self.llm.run_skill(
             "l2-update",
             {
-                "l2_state": json.dumps(sess.l2_state, ensure_ascii=False),
+                "l2_state": l2_snapshot,
                 "transcript": transcript,
             },
         )
         new_l2 = json.loads(upd_resp["choices"][0]["message"]["content"])
-        sess.l2_state = new_l2
+        with self._sessions_lock:
+            sess.l2_state = new_l2
         if self.pg is not None:
-            self.pg.upsert_l2_state(session_id=sess.session_id, zone=zone, state=new_l2)
+            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2)
 
         return {
             "recorded": True,
-            "session_id": sess.session_id,
+            "session_id": session_id,
             "topic_changed": topic_changed,
             "l2_state": new_l2,
             "l3_candidates": l3_candidates,
