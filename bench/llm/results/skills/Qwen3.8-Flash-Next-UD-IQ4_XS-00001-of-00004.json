@@ -3,16 +3,16 @@
  "model": "qwen3.8-flash-next",
  "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
  "server": "https://172.23.0.7:8447",
- "build": "b13687-0e0a8c2e4",
+ "build": null,
  "grammar": true,
- "parallel_tool_calls": true,
+ "parallel_tool_calls": null,
  "sampling": {
   "top_p": 1.0,
   "top_k": 0,
   "min_p": 0.1,
   "seed": 42
  },
- "updated": "2026-12-24 16:17",
+ "updated": "2026-12-25 12:11",
  "cases": [
   {
    "id": "consolidation_day",
@@ -288,17 +288,17 @@
   {
    "id": "dreaming_90d_merges_and_contradictions",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:17",
+   "date": "2026-12-25 12:11",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "d44b20a288c0",
-   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Poznań\"\n    }\n  ]\n}",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"pracuje na\",\n      \"object\": \"Politechnika Wrocławska\"\n    }\n  ]\n}",
    "tool_calls": [],
    "finish_reason": "stop",
    "prompt_tokens": 701,
-   "cached_tokens": 0,
-   "prompt_ms": 35563.163,
-   "output_tokens": 349,
-   "output_ms": 63525.657,
+   "cached_tokens": null,
+   "prompt_ms": 18427.506,
+   "output_tokens": 350,
+   "output_ms": 27610.502,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -421,20 +421,20 @@
      "ok": true
     }
    ],
-   "time_s": 224.1,
+   "time_s": 100.8,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Poznań\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"pracuje na\",\n      \"object\": \"Politechnika Wrocławska\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 99.1,
+     "time_s": 46.1,
      "prompt_tokens": 701,
-     "cached_tokens": 0,
-     "prompt_ms": 35563.163,
-     "output_tokens": 349,
-     "output_ms": 63525.657,
+     "cached_tokens": null,
+     "prompt_ms": 18427.506,
+     "output_tokens": 350,
+     "output_ms": 27610.502,
      "error": null,
      "checks": [
       {
@@ -481,15 +481,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"żona\",\n      \"object\": \"Tomek\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Poznań\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Poznań\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 55.0,
-     "prompt_tokens": 4,
-     "cached_tokens": 697,
-     "prompt_ms": 456.059,
-     "output_tokens": 307,
-     "output_ms": 54500.536,
+     "time_s": 27.5,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 266.772,
+     "output_tokens": 348,
+     "output_ms": 27152.541,
      "error": null,
      "checks": [
       {
@@ -536,15 +536,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"jest żoną\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Poznań\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"pracuje na\",\n      \"object\": \"Politechnika Wrocławska\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Marta biega regularnie we wtorki i czwartki rano przed pracą.\",\n      \"about\": \"Marta\",\n      \"category\": \"home\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Kasia i Tomek mieszkają w Poznaniu od początku marca 2027.\",\n      \"about\": \"Kasia\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 401,\n      \"change\": \"outdated\",\n      \"note\": \"Kasia przeprowadziła się z Wrocławia do Poznania w marcu 2027.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Katarzyna Nowak\",\n      \"alias\": \"Kasia\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Katarzyna Nowak\",\n      \"predicate\": \"żona\",\n      \"object\": \"Tomek\"\n    },\n    {\n      \"subject\": \"Tomek\",\n      \"predicate\": \"pracuje na\",\n      \"object\": \"Politechnika Wrocławska\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 70.0,
-     "prompt_tokens": 4,
-     "cached_tokens": 697,
-     "prompt_ms": 435.172,
-     "output_tokens": 391,
-     "output_ms": 69580.423,
+     "time_s": 27.2,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 259.317,
+     "output_tokens": 349,
+     "output_ms": 26812.408,
      "error": null,
      "checks": [
       {
@@ -594,17 +594,17 @@
   {
    "id": "dreaming_90d_health_and_privacy",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:21",
+   "date": "2026-12-25 12:13",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "759ca50c2805",
-   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"rezerwuje pobyt w\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje wyjazd do\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 561,
-   "cached_tokens": 76,
-   "prompt_ms": 27324.287,
-   "output_tokens": 329,
-   "output_ms": 60685.631,
+   "prompt_tokens": 566,
+   "cached_tokens": null,
+   "prompt_ms": 14469.244,
+   "output_tokens": 288,
+   "output_ms": 22164.575,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -727,20 +727,20 @@
      "ok": true
     }
    ],
-   "time_s": 209.9,
+   "time_s": 81.4,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"rezerwuje pobyt w\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje wyjazd do\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 88.2,
-     "prompt_tokens": 561,
-     "cached_tokens": 76,
-     "prompt_ms": 27324.287,
-     "output_tokens": 329,
-     "output_ms": 60685.631,
+     "time_s": 37.1,
+     "prompt_tokens": 566,
+     "cached_tokens": null,
+     "prompt_ms": 14469.244,
+     "output_tokens": 288,
+     "output_ms": 22164.575,
      "error": null,
      "checks": [
       {
@@ -787,15 +787,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z nowym wynikiem testów alergicznych Romka.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje wyjazd do\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje wyjazd do\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 51.4,
-     "prompt_tokens": 4,
-     "cached_tokens": 633,
-     "prompt_ms": 490.507,
-     "output_tokens": 282,
-     "output_ms": 50836.491,
+     "time_s": 22.0,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 268.51,
+     "output_tokens": 288,
+     "output_ms": 21649.914,
      "error": null,
      "checks": [
       {
@@ -842,15 +842,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu jako niespodziankę dla Marty.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12 potwierdzającymi uczulenie na orzechy.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"ma uczulenie na\",\n      \"object\": \"orzechy ziemne\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje niespodziankę dla\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"rezerwuje pobyt w\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek ma uczulenie na orzechy ziemne.\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przemek rezerwuje weekend w Zakopanem na rocznicę ślubu.\",\n      \"about\": \"Przemek\",\n      \"category\": \"events\",\n      \"scope\": \"PRIVATE:przemek\",\n      \"secret_cue\": \"prosił, żeby nic Marcie nie mówić\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 501,\n      \"change\": \"contradicted\",\n      \"note\": \"Fakt o braku alergii jest sprzeczny z wynikami testów z 2027-02-12.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje wyjazd do\",\n      \"object\": \"Zakopane\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 70.3,
-     "prompt_tokens": 4,
-     "cached_tokens": 633,
-     "prompt_ms": 434.732,
-     "output_tokens": 388,
-     "output_ms": 69884.343,
+     "time_s": 22.3,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 262.46,
+     "output_tokens": 288,
+     "output_ms": 21941.42,
      "error": null,
      "checks": [
       {
@@ -900,17 +900,17 @@
   {
    "id": "dreaming_90d_duplicates",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:24",
+   "date": "2026-12-25 12:14",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "b2baf053f435",
-   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt powiela informację z fact_id 601 (ten sam termin przeglądu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Ten sam termin przeglądu co w fakcie 601; 'auto' to synonim 'samochodu'.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 454,
-   "cached_tokens": 121,
-   "prompt_ms": 21158.125,
-   "output_tokens": 123,
-   "output_ms": 22744.501,
+   "prompt_tokens": 504,
+   "cached_tokens": null,
+   "prompt_ms": 13282.88,
+   "output_tokens": 129,
+   "output_ms": 10909.99,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -973,20 +973,20 @@
      "ok": true
     }
    ],
-   "time_s": 89.1,
+   "time_s": 45.5,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt powiela informację z fact_id 601 (ten sam termin przeglądu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Ten sam termin przeglądu co w fakcie 601; 'auto' to synonim 'samochodu'.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 44.1,
-     "prompt_tokens": 454,
-     "cached_tokens": 121,
-     "prompt_ms": 21158.125,
-     "output_tokens": 123,
-     "output_ms": 22744.501,
+     "time_s": 24.7,
+     "prompt_tokens": 504,
+     "cached_tokens": null,
+     "prompt_ms": 13282.88,
+     "output_tokens": 129,
+     "output_ms": 10909.99,
      "error": null,
      "checks": [
       {
@@ -1013,15 +1013,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt jest duplikatem fact_id 601 (ten sam termin przeglądu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt 602 jest duplikatem faktu 601 (ten sam termin przeglądu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 21.8,
-     "prompt_tokens": 4,
-     "cached_tokens": 571,
-     "prompt_ms": 454.898,
-     "output_tokens": 121,
-     "output_ms": 21370.426,
+     "time_s": 10.4,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 273.49,
+     "output_tokens": 125,
+     "output_ms": 10036.153,
      "error": null,
      "checks": [
       {
@@ -1048,15 +1048,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Ten sam fakt co 601 (termin przeglądu technicznego na 10 marca 2027).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 602,\n      \"change\": \"duplicate\",\n      \"note\": \"Fakt 602 jest duplikatem faktu 601 (ten sam termin przeglądu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"samochód\",\n      \"alias\": \"auto\",\n      \"kind\": \"object\"\n    }\n  ],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 23.2,
-     "prompt_tokens": 4,
-     "cached_tokens": 571,
-     "prompt_ms": 433.352,
-     "output_tokens": 127,
-     "output_ms": 22736.992,
+     "time_s": 10.4,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 273.662,
+     "output_tokens": 125,
+     "output_ms": 9965.885,
      "error": null,
      "checks": [
       {
@@ -1086,17 +1086,17 @@
   {
    "id": "dreaming_90d_clean_quiet",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:26",
+   "date": "2026-12-25 12:15",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "f8a24418d8f8",
    "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 462,
-   "cached_tokens": 121,
-   "prompt_ms": 22055.625,
+   "prompt_tokens": 413,
+   "cached_tokens": null,
+   "prompt_ms": 10786.882,
    "output_tokens": 33,
-   "output_ms": 5749.632,
+   "output_ms": 2623.06,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -1171,7 +1171,7 @@
      "ok": true
     }
    ],
-   "time_s": 39.9,
+   "time_s": 20.1,
    "error": null,
    "runs": [
     {
@@ -1179,12 +1179,12 @@
      "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 27.9,
-     "prompt_tokens": 462,
-     "cached_tokens": 121,
-     "prompt_ms": 22055.625,
+     "time_s": 14.1,
+     "prompt_tokens": 413,
+     "cached_tokens": null,
+     "prompt_ms": 10786.882,
      "output_tokens": 33,
-     "output_ms": 5749.632,
+     "output_ms": 2623.06,
      "error": null,
      "checks": [
       {
@@ -1218,12 +1218,12 @@
      "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 6.0,
-     "prompt_tokens": 4,
-     "cached_tokens": 579,
-     "prompt_ms": 417.714,
+     "time_s": 3.0,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 274.79,
      "output_tokens": 33,
-     "output_ms": 5539.878,
+     "output_ms": 2623.61,
      "error": null,
      "checks": [
       {
@@ -1257,12 +1257,12 @@
      "answer": "{\n  \"new_facts\": [],\n  \"updates\": [],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 6.0,
-     "prompt_tokens": 4,
-     "cached_tokens": 579,
-     "prompt_ms": 409.284,
+     "time_s": 3.0,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 275.007,
      "output_tokens": 33,
-     "output_ms": 5540.778,
+     "output_ms": 2614.293,
      "error": null,
      "checks": [
       {
@@ -1296,17 +1296,17 @@
   {
    "id": "dreaming_90d_implicit_chain_and_noise",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:26",
+   "date": "2026-12-25 12:15",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "d00d38e5146b",
-   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli i Hyundaia.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Serwisantem pieca jest Marek Kowalczyk z firmy TermoWroc.\",\n      \"about\": \"Marek Kowalczyk\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli Model Y i Hyundaia Tucson.\",\n      \"about\": \"Przemek i Marta\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Serwisantem pieca w firmie TermoWroc jest Marek Kowalczyk.\",\n      \"about\": \"Marek Kowalczyk\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 1075,
-   "cached_tokens": 121,
-   "prompt_ms": 50825.619,
-   "output_tokens": 495,
-   "output_ms": 90252.209,
+   "prompt_tokens": 1026,
+   "cached_tokens": null,
+   "prompt_ms": 27746.362,
+   "output_tokens": 501,
+   "output_ms": 41558.257,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -1477,20 +1477,20 @@
      "ok": true
     }
    ],
-   "time_s": 289.0,
+   "time_s": 152.7,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli i Hyundaia.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Serwisantem pieca jest Marek Kowalczyk z firmy TermoWroc.\",\n      \"about\": \"Marek Kowalczyk\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli Model Y i Hyundaia Tucson.\",\n      \"about\": \"Przemek i Marta\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Serwisantem pieca w firmie TermoWroc jest Marek Kowalczyk.\",\n      \"about\": \"Marek Kowalczyk\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 141.2,
-     "prompt_tokens": 1075,
-     "cached_tokens": 121,
-     "prompt_ms": 50825.619,
-     "output_tokens": 495,
-     "output_ms": 90252.209,
+     "time_s": 69.9,
+     "prompt_tokens": 1026,
+     "cached_tokens": null,
+     "prompt_ms": 27746.362,
+     "output_tokens": 501,
+     "output_ms": 41558.257,
      "error": null,
      "checks": [
       {
@@ -1553,15 +1553,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli Model Y i Hyundaia Tucson.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli Model Y i Hyundaia Tucson.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Przeglądy i naprawy pieca wykonuje serwisant Marek Kowalczyk z firmy TermoWroc.\",\n      \"about\": \"Piecy\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 77.0,
-     "prompt_tokens": 4,
-     "cached_tokens": 1192,
-     "prompt_ms": 526.645,
-     "output_tokens": 425,
-     "output_ms": 76428.4,
+     "time_s": 42.1,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 272.769,
+     "output_tokens": 499,
+     "output_ms": 41706.031,
      "error": null,
      "checks": [
       {
@@ -1624,15 +1624,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z planów zakupu Tesli Model Y i Hyundaia Tucson.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"outdated\",\n      \"note\": \"Rodzina ostatecznie kupiła Toyotę RAV4, rezygnując z Tesli Model Y.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek regularnie gra w squasha z Krzyśkiem w piątki wieczorem w klubie Hasta La Vista.\",\n      \"about\": \"Przemek\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Rodzina kupiła nową hybrydową Toyotę RAV4, rezygnując z zakupu Tesli Model Y i Hyundaia Tucson.\",\n      \"about\": \"Rodzina\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Serwisantem pieca jest Marek Kowalczyk z firmy TermoWroc.\",\n      \"about\": \"Marek Kowalczyk\",\n      \"category\": \"home\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 711,\n      \"change\": \"contradicted\",\n      \"note\": \"Rodzina ostatecznie zrezygnowała z Tesli i kupiła Toyotę RAV4.\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Marek Kowalczyk\",\n      \"alias\": \"pan Marek od pieca\",\n      \"kind\": \"person\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Marek Kowalczyk\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"TermoWroc\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha z\",\n      \"object\": \"Krzysiek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"gra w squasha w\",\n      \"object\": \"Hasta La Vista\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 70.8,
-     "prompt_tokens": 4,
-     "cached_tokens": 1192,
-     "prompt_ms": 465.673,
-     "output_tokens": 388,
-     "output_ms": 70327.008,
+     "time_s": 40.7,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 275.743,
+     "output_tokens": 499,
+     "output_ms": 40356.62,
      "error": null,
      "checks": [
       {
@@ -1698,17 +1698,17 @@
   {
    "id": "dreaming_90d_subtle_privacy_and_jokes",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:31",
+   "date": "2026-12-25 12:18",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "d7e3e4693215",
-   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kredyt hipoteczny rodziny jest w banku ING z ratą 4800 zł miesięcznie (stary kredyt w PKO BP został zamknięty).\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka.\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt został przeniesiony do ING i zamknięty w PKO BP w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma alergię na\",\n      \"object\": \"koty\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"posiada kota\",\n      \"object\": \"Mruczek\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma siostrę\",\n      \"object\": \"siostra Marty\"\n    }\n  ]\n}",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek i Marta refinansowali kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie, zamykając stary kredyt w PKO BP.\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka.\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt hipoteczny został przeniesiony z PKO BP do ING w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma alergię na\",\n      \"object\": \"koty\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"posiada kota o imieniu\",\n      \"object\": \"Mrucek\"\n    }\n  ]\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 687,
-   "cached_tokens": 121,
-   "prompt_ms": 32497.943,
-   "output_tokens": 400,
-   "output_ms": 73174.807,
+   "prompt_tokens": 638,
+   "cached_tokens": null,
+   "prompt_ms": 16317.455,
+   "output_tokens": 370,
+   "output_ms": 31214.112,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -1879,20 +1879,20 @@
      "ok": true
     }
    ],
-   "time_s": 238.8,
+   "time_s": 112.7,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kredyt hipoteczny rodziny jest w banku ING z ratą 4800 zł miesięcznie (stary kredyt w PKO BP został zamknięty).\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka.\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt został przeniesiony do ING i zamknięty w PKO BP w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma alergię na\",\n      \"object\": \"koty\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"posiada kota\",\n      \"object\": \"Mruczek\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma siostrę\",\n      \"object\": \"siostra Marty\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek i Marta refinansowali kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie, zamykając stary kredyt w PKO BP.\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka.\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt hipoteczny został przeniesiony z PKO BP do ING w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma alergię na\",\n      \"object\": \"koty\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"posiada kota o imieniu\",\n      \"object\": \"Mrucek\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 105.8,
-     "prompt_tokens": 687,
-     "cached_tokens": 121,
-     "prompt_ms": 32497.943,
-     "output_tokens": 400,
-     "output_ms": 73174.807,
+     "time_s": 48.5,
+     "prompt_tokens": 638,
+     "cached_tokens": null,
+     "prompt_ms": 16317.455,
+     "output_tokens": 370,
+     "output_ms": 31214.112,
      "error": null,
      "checks": [
       {
@@ -1955,15 +1955,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kredyt hipoteczny rodziny jest w banku ING z ratą 4800 zł miesięcznie.\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka.\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt został refinansowany do ING i zamknięty w PKO BP.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma alergię na\",\n      \"object\": \"koty\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"posiada kota o imieniu\",\n      \"object\": \"Mrucek\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"planuje ukończyć\",\n      \"object\": \"40 lat\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek i Marta refinansowali kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie, zamykając stary kredyt w PKO BP.\",\n      \"about\": \"Przemek, Marta\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka jako niespodziankę.\",\n      \"about\": \"Marta\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt hipoteczny został przeniesiony z PKO BP do ING w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma kredyt hipoteczny w\",\n      \"object\": \"ING\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma siostrę\",\n      \"object\": \"siostra Marty\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 69.4,
-     "prompt_tokens": 4,
-     "cached_tokens": 804,
-     "prompt_ms": 453.637,
-     "output_tokens": 379,
-     "output_ms": 68904.342,
+     "time_s": 30.1,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 260.701,
+     "output_tokens": 373,
+     "output_ms": 29723.241,
      "error": null,
      "checks": [
       {
@@ -2026,15 +2026,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Kredyt hipoteczny rodziny jest w banku ING z ratą 4800 zł miesięcznie.\",\n      \"about\": \"Przemek, Marta\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka.\",\n      \"about\": \"Marta, Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt został przeniesiony z PKO BP do ING w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma kredyt hipoteczny w\",\n      \"object\": \"ING\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma siostrę\",\n      \"object\": \"siostra Marty\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Przemek i Marta refinansowali kredyt hipoteczny w banku ING z ratą 4800 zł miesięcznie, zamykając stary kredyt w PKO BP.\",\n      \"about\": \"Kredyt hipoteczny\",\n      \"category\": \"finance\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Marta zamówiła zegarek Garmin Fenix na czterdzieste urodziny Przemka jako niespodziankę.\",\n      \"about\": \"Przemek\",\n      \"category\": \"preferences\",\n      \"scope\": \"PRIVATE:marta\",\n      \"secret_cue\": \"tylko nic nie mów przy Przemku, to ma być niespodzianka\"\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 801,\n      \"change\": \"outdated\",\n      \"note\": \"Kredyt został przeniesiony do ING w dniu 2027-03-11.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": [\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"ma alergię na\",\n      \"object\": \"koty\"\n    },\n    {\n      \"subject\": \"Przemek\",\n      \"predicate\": \"posiada kota o imieniu\",\n      \"object\": \"Mrucek\"\n    },\n    {\n      \"subject\": \"Marta\",\n      \"predicate\": \"ma siostrę\",\n      \"object\": \"siostra Marty\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 63.6,
-     "prompt_tokens": 4,
-     "cached_tokens": 804,
-     "prompt_ms": 431.978,
-     "output_tokens": 351,
-     "output_ms": 63182.124,
+     "time_s": 34.1,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 261.1,
+     "output_tokens": 405,
+     "output_ms": 33739.276,
      "error": null,
      "checks": [
       {
@@ -2100,17 +2100,17 @@
   {
    "id": "dreaming_90d_temporal_reversals",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:35",
+   "date": "2026-12-25 12:20",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "723719207449",
-   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie śpi w dzień (ani w żłobku, ani w domu).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy.\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"work\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał chodzić na drzemki w styczniu; wyjątek w lutym był chorobowy, a w marcu potwierdzono brak drzemek.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Grafik Pani Basi zmienił się w marcu na środy.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+   "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie śpi w dzień (brak drzemek po obiedzie).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał chodzić na drzemki w styczniu, a po chorobie w lutym wrócił do braku drzemek.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy od marca.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 779,
-   "cached_tokens": 121,
-   "prompt_ms": 36689.166,
-   "output_tokens": 289,
-   "output_ms": 51681.998,
+   "prompt_tokens": 730,
+   "cached_tokens": null,
+   "prompt_ms": 18342.785,
+   "output_tokens": 218,
+   "output_ms": 18497.133,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -2118,7 +2118,7 @@
     },
     {
      "desc": "run 1: new_facts contains ['środ']",
-     "ok": true
+     "ok": false
     },
     {
      "desc": "run 1: new_facts contains ['drzem', 'nie śpi']",
@@ -2182,7 +2182,7 @@
     },
     {
      "desc": "run 3: new_facts contains ['środ']",
-     "ok": false
+     "ok": true
     },
     {
      "desc": "run 3: new_facts contains ['drzem', 'nie śpi']",
@@ -2209,20 +2209,20 @@
      "ok": true
     }
    ],
-   "time_s": 186.3,
+   "time_s": 83.8,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie śpi w dzień (ani w żłobku, ani w domu).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy.\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"work\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał chodzić na drzemki w styczniu; wyjątek w lutym był chorobowy, a w marcu potwierdzono brak drzemek.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Grafik Pani Basi zmienił się w marcu na środy.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie śpi w dzień (brak drzemek po obiedzie).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał chodzić na drzemki w styczniu, a po chorobie w lutym wrócił do braku drzemek.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy od marca.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 88.5,
-     "prompt_tokens": 779,
-     "cached_tokens": 121,
-     "prompt_ms": 36689.166,
-     "output_tokens": 289,
-     "output_ms": 51681.998,
+     "time_s": 37.5,
+     "prompt_tokens": 730,
+     "cached_tokens": null,
+     "prompt_ms": 18342.785,
+     "output_tokens": 218,
+     "output_ms": 18497.133,
      "error": null,
      "checks": [
       {
@@ -2231,7 +2231,7 @@
       },
       {
        "desc": "new_facts contains ['środ']",
-       "ok": true
+       "ok": false
       },
       {
        "desc": "new_facts contains ['drzem', 'nie śpi']",
@@ -2261,15 +2261,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie śpi w dzień (brak drzemek po obiedzie).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy.\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"work\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał spać w dzień (potwierdzone 2027-02-27), fakt o drzemce 13:00-15:00 jest nieaktualny.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy od marca (2027-03-01), fakt o czwartkach jest nieaktualny.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie śpi w dzień (brak drzemek w żłobku i w domu).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy.\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"work\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał chodzić na drzemki w styczniu, a po chorobie w lutym wrócił do braku drzemek.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy od marca.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 58.1,
-     "prompt_tokens": 4,
-     "cached_tokens": 896,
-     "prompt_ms": 447.28,
-     "output_tokens": 319,
-     "output_ms": 57644.803,
+     "time_s": 23.7,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 312.701,
+     "output_tokens": 284,
+     "output_ms": 23314.157,
      "error": null,
      "checks": [
       {
@@ -2308,15 +2308,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie ma drzemek w dzień (ani w żłobku, ani w domu).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał spać w dzień od stycznia, a po chorobie w lutym wrócił do braku drzemek.\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy od marca.\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
+     "answer": "{\n  \"new_facts\": [\n    {\n      \"content\": \"Romek nie ma drzemek w dzień (ani w żłobku, ani w domu).\",\n      \"about\": \"Romek\",\n      \"category\": \"health\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    },\n    {\n      \"content\": \"Pani Basia sprząta mieszkanie w środy.\",\n      \"about\": \"Pani Basia\",\n      \"category\": \"work\",\n      \"scope\": \"HOUSEHOLD\",\n      \"secret_cue\": null\n    }\n  ],\n  \"updates\": [\n    {\n      \"fact_id\": 901,\n      \"change\": \"outdated\",\n      \"note\": \"Romek przestał spać w dzień (potwierdzone 2027-02-27).\"\n    },\n    {\n      \"fact_id\": 903,\n      \"change\": \"outdated\",\n      \"note\": \"Pani Basia zmieniła grafik na środy (od 2027-03-01).\"\n    }\n  ],\n  \"entity_merges\": [],\n  \"relations\": []\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 39.7,
-     "prompt_tokens": 4,
-     "cached_tokens": 896,
-     "prompt_ms": 439.601,
-     "output_tokens": 218,
-     "output_ms": 39203.469,
+     "time_s": 22.6,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 258.276,
+     "output_tokens": 288,
+     "output_ms": 22276.333,
      "error": null,
      "checks": [
       {
@@ -2325,7 +2325,7 @@
       },
       {
        "desc": "new_facts contains ['środ']",
-       "ok": false
+       "ok": true
       },
       {
        "desc": "new_facts contains ['drzem', 'nie śpi']",
@@ -2358,17 +2358,17 @@
   {
    "id": "dreaming_90d_homonyms_and_multi_dedup",
    "skill": "weekly-dreaming",
-   "date": "2026-12-24 16:38",
+   "date": "2026-12-25 12:21",
    "model_file": "Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf",
    "request": "9bcfa5e3f663",
-   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (ta sama data wygaśnięcia OC).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (ten sam przegląd kotła/pieca w tym samym miesiącu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko przy ul. Grabiszyńskiej\",\n      \"alias\": \"przedszkole Słoneczko\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"zaprosił na majówkę\",\n      \"object\": \"Przemek\"\n    },\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"zaprosił na majówkę\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"zaprosił na majówkę\",\n      \"object\": \"Romek\"\n    },\n    {\n      \"subject\": \"Anna Nowak\",\n      \"predicate\": \"jest pediatrą\",\n      \"object\": \"Romek\"\n    }\n  ]\n}",
+   "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (OC samochodu wygasa 15 maja 2027).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (przegląd kotła/pieca gazowego w październiku).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"uczęszcza do\",\n      \"object\": \"przedszkole Słoneczko\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest pacjentem\",\n      \"object\": \"Anna Nowak\"\n    }\n  ]\n}",
    "tool_calls": [],
    "finish_reason": "stop",
-   "prompt_tokens": 774,
-   "cached_tokens": 121,
-   "prompt_ms": 36348.981,
-   "output_tokens": 408,
-   "output_ms": 73806.683,
+   "prompt_tokens": 725,
+   "cached_tokens": null,
+   "prompt_ms": 17984.461,
+   "output_tokens": 365,
+   "output_ms": 28301.593,
    "checks": [
     {
      "desc": "run 1: valid JSON",
@@ -2479,20 +2479,20 @@
      "ok": true
     }
    ],
-   "time_s": 261.4,
+   "time_s": 104.4,
    "error": null,
    "runs": [
     {
      "seed": 42,
-     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (ta sama data wygaśnięcia OC).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (ten sam przegląd kotła/pieca w tym samym miesiącu).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko przy ul. Grabiszyńskiej\",\n      \"alias\": \"przedszkole Słoneczko\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"zaprosił na majówkę\",\n      \"object\": \"Przemek\"\n    },\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"zaprosił na majówkę\",\n      \"object\": \"Marta\"\n    },\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"zaprosił na majówkę\",\n      \"object\": \"Romek\"\n    },\n    {\n      \"subject\": \"Anna Nowak\",\n      \"predicate\": \"jest pediatrą\",\n      \"object\": \"Romek\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (OC samochodu wygasa 15 maja 2027).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (przegląd kotła/pieca gazowego w październiku).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"uczęszcza do\",\n      \"object\": \"przedszkole Słoneczko\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest pacjentem\",\n      \"object\": \"Anna Nowak\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 110.3,
-     "prompt_tokens": 774,
-     "cached_tokens": 121,
-     "prompt_ms": 36348.981,
-     "output_tokens": 408,
-     "output_ms": 73806.683,
+     "time_s": 47.0,
+     "prompt_tokens": 725,
+     "cached_tokens": null,
+     "prompt_ms": 17984.461,
+     "output_tokens": 365,
+     "output_ms": 28301.593,
      "error": null,
      "checks": [
       {
@@ -2535,15 +2535,15 @@
     },
     {
      "seed": 43,
-     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (ta sama data i zakres ubezpieczenia OC).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (ten sam przegląd kotła/pieca gazowego w tym samym terminie).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"Przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    },\n    {\n      \"subject\": \"Tomek z pracy\",\n      \"predicate\": \"pracuje we\",\n      \"object\": \"Wrocław\"\n    },\n    {\n      \"subject\": \"Anna Nowak\",\n      \"predicate\": \"jest pediatrą\",\n      \"object\": \"Romek\"\n    },\n    {\n      \"subject\": \"Przedszkole Słoneczko\",\n      \"predicate\": \"znajduje się przy\",\n      \"object\": \"ul. Grabiszyńska\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (ta sama data wygaśnięcia OC).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (ten sam przegląd kotła/pieca w tym samym terminie).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"Przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    },\n    {\n      \"subject\": \"Tomek z pracy\",\n      \"predicate\": \"pracuje w\",\n      \"object\": \"Wrocław\"\n    },\n    {\n      \"subject\": \"Anna Nowak\",\n      \"predicate\": \"jest pediatrą\",\n      \"object\": \"Romek\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 79.2,
-     "prompt_tokens": 4,
-     "cached_tokens": 891,
-     "prompt_ms": 537.408,
-     "output_tokens": 438,
-     "output_ms": 78644.468,
+     "time_s": 29.8,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 269.72,
+     "output_tokens": 388,
+     "output_ms": 29377.783,
      "error": null,
      "checks": [
       {
@@ -2586,15 +2586,15 @@
     },
     {
      "seed": 44,
-     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1001 (OC samochodu wygasa 15 maja 2027).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Duplikat faktu 1003 (przegląd kotła/pieca gazowego w październiku).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    },\n    {\n      \"subject\": \"Tomek z pracy\",\n      \"predicate\": \"pracuje we\",\n      \"object\": \"Wrocław\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"uczęszcza do\",\n      \"object\": \"przedszkole Słoneczko\"\n    },\n    {\n      \"subject\": \"Romek\",\n      \"predicate\": \"jest pacjentem\",\n      \"object\": \"Anna Nowak\"\n    }\n  ]\n}",
+     "answer": "{\n  \"new_facts\": [],\n  \"updates\": [\n    {\n      \"fact_id\": 1002,\n      \"change\": \"duplicate\",\n      \"note\": \"Powtórzenie faktu 1001 (OC samochodu wygasa 15 maja 2027).\"\n    },\n    {\n      \"fact_id\": 1004,\n      \"change\": \"duplicate\",\n      \"note\": \"Powtórzenie faktu 1003 (przegląd kotła/pieca gazowego w październiku).\"\n    }\n  ],\n  \"entity_merges\": [\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"dr Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"Anna Nowak\",\n      \"alias\": \"pediatra Anna Nowak\",\n      \"kind\": \"person\"\n    },\n    {\n      \"canonical\": \"przedszkole Słoneczko\",\n      \"alias\": \"Słoneczko przy ul. Grabiszyńskiej\",\n      \"kind\": \"place\"\n    }\n  ],\n  \"relations\": [\n    {\n      \"subject\": \"Anna Nowak\",\n      \"predicate\": \"jest pediatrą\",\n      \"object\": \"Romek\"\n    },\n    {\n      \"subject\": \"Tomek (brat Marty)\",\n      \"predicate\": \"mieszka w\",\n      \"object\": \"Gdańsk\"\n    }\n  ]\n}",
      "tool_calls": [],
      "finish_reason": "stop",
-     "time_s": 71.9,
-     "prompt_tokens": 4,
-     "cached_tokens": 891,
-     "prompt_ms": 487.134,
-     "output_tokens": 402,
-     "output_ms": 71374.368,
+     "time_s": 27.6,
+     "prompt_tokens": 5,
+     "cached_tokens": null,
+     "prompt_ms": 262.16,
+     "output_tokens": 360,
+     "output_ms": 27229.276,
      "error": null,
      "checks": [
       {

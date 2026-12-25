@@ -4,13 +4,14 @@
 # network (LLAMA_CURL and LLAMA_OPENSSL disabled) — the models are local.
 
 FROM debian:trixie-slim AS build
+ARG LLAMA_REPO=https://github.com/ggml-org/llama.cpp
 ARG LLAMA_REF
 ARG PATCH_SET=""
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git build-essential cmake \
  && rm -rf /var/lib/apt/lists/*
 RUN test -n "${LLAMA_REF}" \
- && git clone --filter=blob:none https://github.com/ggml-org/llama.cpp /src \
+ && git clone --filter=blob:none "${LLAMA_REPO}" /src \
  && git -C /src checkout --detach "${LLAMA_REF}"
 COPY patches/ /patches/
 # Patches: prints their SHA-256 hashes, checks them against SHA256SUMS (if the directory

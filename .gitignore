@@ -3,3 +3,4 @@ __pycache__/
 # deployment on VM 107: passwords and patches from the model repositories (copied locally)
 deploy/alfred-vm/.env
 deploy/alfred-vm/llama/patches/*/*.patch
+!deploy/alfred-vm/llama/patches/bocian-ik/nvfp4_act_sat_ik.patch

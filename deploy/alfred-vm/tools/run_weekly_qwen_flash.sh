@@ -22,7 +22,7 @@ echo "[weekly-dreaming] Starting Qwen3.8-Flash-Next..." >&2
 docker compose -f "$COMPOSE_FILE" --profile night up -d qwen-flash
 
 ready=0
-for _ in $(seq 1 100); do
+for _ in $(seq 1 200); do
     if curl -kfsS "${QWEN_URL}/health" >/dev/null 2>&1; then
         ready=1
         break

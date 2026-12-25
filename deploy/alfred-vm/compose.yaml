@@ -66,17 +66,20 @@ services:
 
   qwen-flash:
     <<: *llama
-    profiles: [night]                 # 125B-A6B (~88 GiB UD-IQ4_XS, Sunday 03:30 weekly 90-day dreaming)
+    profiles: [night]                 # 125B-A6B (~88 GiB UD-IQ4_XS + 2.6 GiB shared MTP, Sunday 03:30 weekly 90-day dreaming)
     environment:
       NUMA_NODE: ""                   # 88 GiB exceeds single 78.7 GiB NUMA node -> let --numa distribute handle it
     build:
       context: ./llama
       args:
-        LLAMA_REF: ${LLAMA_REF_LATEST:-0e0a8c2e4f41}
+        LLAMA_REPO: ${LLAMA_REPO_IK:-https://github.com/ikawrakow/ik_llama.cpp}
+        LLAMA_REF: ${LLAMA_REF_IK:-0a394f92f9a8c0d73fad6e900faef6ead4791131}
     command: >-
       -m /models/${QWEN_FLASH_MODEL:-qwen-flash/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.gguf}
+      -md /models/${QWEN_FLASH_MTP:-qwen-flash/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf}
+      --spec-type mtp:n_max=${QWEN_FLASH_MTP_NMAX:-3}
       --alias qwen3.8-flash-next
-      -t 14 -fa on -c 32768 -np 1 --load-mode none --numa distribute
+      -t 14 -fa 1 -rtr -c 32768 -np 1 --no-mmap --numa distribute
       -ctk q8_0 -ctv q8_0
       --jinja --reasoning ${QWEN_FLASH_REASONING:-off}
       --host 0.0.0.0 --port 8080

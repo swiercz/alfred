@@ -13,6 +13,7 @@ set -eu
 load_mode="${LLAMA_ARG_LOAD_MODE:-auto}"
 prev=""
 for a in "$@"; do
+  case "$a" in -nmm|--no-mmap) load_mode="none" ;; esac
   case "$prev" in -lm|--load-mode) load_mode="$a" ;; esac
   prev="$a"
 done

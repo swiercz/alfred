@@ -1,0 +1,318 @@
+diff --git a/src/llama-build-context.cpp b/src/llama-build-context.cpp
+index 1af1723..2d6c34f 100644
+--- a/src/llama-build-context.cpp
++++ b/src/llama-build-context.cpp
+@@ -114,6 +114,7 @@ void llm_build_context::init() {
+     // a new graph is being built: drop the previous graph's rotated-activation memo
+     // (the cached tensors live in the previous graph's context)
+     lctx.hadamard_memo.clear();
++    lctx.act_limit_memo.clear();
+ 
+     struct ggml_init_params params = {
+         /*.mem_size   =*/ buf_compute_meta.size(),
+@@ -1174,12 +1175,42 @@ ggml_tensor * llm_build_context::llm_build_mm(const llama_model & model, ggml_co
+     return res;
+ }
+ 
++static ggml_tensor * build_act_limit(
++        struct llama_context & lctx,
++         struct ggml_context * ctx0,
++          struct ggml_tensor * w,
++          struct ggml_tensor * cur,
++          struct ggml_tensor * ids) {
++    if (!cur || cur->type != GGML_TYPE_F32) {
++        return cur;
++    }
++    const auto * al = lctx.model.nvfp4_act_limit_for(w);
++    if (!al) {
++        return cur;
++    }
++    if (al->per_expert != nullptr && ids != nullptr && cur->ne[1] == ids->ne[0] && cur->ne[2] == ids->ne[1]) {
++        ggml_tensor * ids_flat = ggml_reshape_1d(ctx0, ggml_is_contiguous(ids) ? ids : ggml_cont(ctx0, ids), ggml_nelements(ids));
++        ggml_tensor * c = ggml_get_rows(ctx0, ggml_reshape_2d(ctx0, al->per_expert, 1, ggml_nelements(al->per_expert)), ids_flat);
++        c = ggml_scale(ctx0, ggml_reshape_3d(ctx0, c, 1, ids->ne[0], ids->ne[1]), 6.0f * 448.0f);
++        return ggml_mul(ctx0, ggml_clamp(ctx0, ggml_div(ctx0, cur, c), -1.0f, 1.0f), c);
++    }
++    auto key = std::make_pair((const struct ggml_tensor *) cur, al->limit);
++    auto it = lctx.act_limit_memo.find(key);
++    if (it != lctx.act_limit_memo.end()) {
++        return it->second;
++    }
++    ggml_tensor * res = ggml_clamp(ctx0, cur, -al->limit, al->limit);
++    lctx.act_limit_memo[key] = res;
++    return res;
++}
++
+ ggml_tensor * llm_build_context::llm_build_lora_mm(
+         struct llama_context & lctx,
+          struct ggml_context * ctx0,
+           struct ggml_tensor * w,
+           struct ggml_tensor * cur,
+                 ggml_prec prec) {
++    cur = build_act_limit(lctx, ctx0, w, cur, nullptr);
+     struct ggml_tensor * cur_mm = cur;
+     if (auto rot = lctx.model.hadamard_rotation(w); rot != nullptr) {
+         // several folded weights consume the same input activation; rotate it once per graph.
+@@ -1355,6 +1386,7 @@ ggml_tensor * llm_build_context::build_mla_output_gate(
+ static ggml_tensor * build_mm_id(llama_context & lctx, ggml_context * ctx0, ggml_tensor * w,
+         ggml_tensor * cur, ggml_tensor * ids, ggml_tensor * cache_w, ggml_tensor * cache_ids,
+         ggml_tensor * rotation_src, bool fuse_signs) {
++    cur = build_act_limit(lctx, ctx0, w, cur, cache_ids ? cache_ids : ids);
+     struct ggml_tensor * cur_mm = cur;
+     if (auto rot = lctx.model.hadamard_rotation(rotation_src); rot != nullptr) {
+         // several folded weights consume the same input activation; rotate it once per graph.
+@@ -1775,6 +1807,7 @@ ggml_tensor * llm_build_context::llm_build_ffn(
+             printf("Oops: hadamard_u != hadamard_g?\n");
+         }
+         if ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g)) {
++            cur = build_act_limit(lctx, ctx, up, cur, nullptr);
+             if (hadamard_u) {
+                 cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
+             }
+@@ -2494,11 +2527,12 @@ llm_expert_gating_func_type   gating_op,
+         auto hadamard_g = lctx.model.hadamard_rotation(gate_exps);
+         GGML_ASSERT((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) ||
+                 (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g));
++        ggml_tensor * expert_ids = cache_ids ? cache_ids : selected_experts;
++        cur = build_act_limit(lctx, ctx, up_exps ? up_exps : up_gate_exps, cur, expert_ids);
+         if (hadamard_u) {
+             cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
+         }
+         ggml_tensor * weight = cached_up_gate ? cached_up_gate : up_gate_exps;
+-        ggml_tensor * expert_ids = cache_ids ? cache_ids : selected_experts;
+         if (up_gate_exps_b || type_op == LLM_FFN_SWIGLU_OAI || type_op == LLM_FFN_SITU) {
+             par = ggml_moe_up_gate_ext(ctx, weight, nullptr, cur, expert_ids, up_gate_exps_b, nullptr,
+                     type_op == LLM_FFN_SILU ? GGML_UNARY_OP_SILU :
+@@ -2605,6 +2639,7 @@ llm_expert_gating_func_type   gating_op,
+         auto hadamard_u = lctx.model.hadamard_rotation(up_weight);
+         auto hadamard_g = lctx.model.hadamard_rotation(gate_weight);
+         if ((!hadamard_u && !hadamard_g) || (hadamard_u == hadamard_g) || (hadamard_u && hadamard_g && *hadamard_u == *hadamard_g)) {
++            cur = build_act_limit(lctx, ctx, up_exps, cur, expert_ids);
+             if (hadamard_u) {
+                 cur = llm_build_hadamard_rotate(ctx, cur, *hadamard_u, false, true);
+             }
+diff --git a/src/llama-context.h b/src/llama-context.h
+index 148542d..63498db 100644
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -853,6 +853,7 @@ struct llama_context {
+     // Keyed by content (signs tensor + transform params), not by the per-weight transform
+     // pointer, so weights sharing one rotation reuse a single rotated tensor.
+     std::map<std::tuple<const struct ggml_tensor *, const struct ggml_tensor *, int64_t, int64_t, int64_t, int64_t>, struct ggml_tensor *> hadamard_memo;
++    std::map<std::pair<const struct ggml_tensor *, float>, struct ggml_tensor *> act_limit_memo;
+ 
+     struct swa_window_view_state {
+         bool active       = false;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 1152e91..55139c5 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -553,6 +553,7 @@ llama_model_loader::llama_model_loader(const std::string & fname, int ncmoe, boo
+                     by_scale ? " (each FP8 tensor of the file has an input scale)" : " (the file declares no 8-bit activations)");
+         }
+     }
++    import_nvfp4_act_limits();
+ 
+     n_kv      = gguf_get_n_kv(meta);
+     n_tensors = weights.size();
+@@ -1411,7 +1412,7 @@ bool llama_model_loader::import_f8_e4m3() {
+ 
+ bool llama_model_loader::import_expert_scales() {
+     const std::string arch = get_arch_name();
+-    if (arch != "inkling2" && arch != "inkling2_loop" && arch != "minimax-m3") {
++    if (arch != "inkling2" && arch != "inkling2_loop" && arch != "minimax-m3" && arch != "qwen4exp") {
+         return false;
+     }
+ 
+@@ -1459,6 +1460,65 @@ bool llama_model_loader::import_expert_scales() {
+     return n_fold > 0;
+ }
+ 
++bool llama_model_loader::import_nvfp4_act_limits() {
++    nvfp4_act_limits.clear();
++
++    const char * env = getenv("LLAMA_NVFP4_ACT_SAT");
++    const bool disabled = env != nullptr && atoi(env) == 0;
++    if (disabled) {
++        LLAMA_LOG_INFO("%s: NVFP4 activation saturation disabled by LLAMA_NVFP4_ACT_SAT=0\n", __func__);
++    }
++
++    std::set<const ggml_tensor *> consumed;
++    size_t n_limits = 0;
++    for (const auto & w : weights) {
++        const std::string name(w.tensor->name);
++        const size_t dot = name.rfind('.');
++        if (dot == std::string::npos) {
++            continue;
++        }
++        const auto * is = get_weight((name.substr(0, dot) + ".input_scale").c_str());
++        if (!is || !valid_scale_shape(is->tensor, w.tensor)) {
++            continue;
++        }
++        consumed.insert(is->tensor);
++        if (disabled || w.tensor->type == GGML_TYPE_F8_E4M3 || w.tensor->type == GGML_TYPE_F8_E4M3_KS || w.tensor->type == GGML_TYPE_F8_E4M3_B128) {
++            continue;
++        }
++        const int n_scales = (int) ggml_nelements(is->tensor);
++        std::vector<float> v(n_scales);
++        read_scale(*is, v.data());
++        float lo = INFINITY;
++        float hi = 0.0f;
++        for (float x : v) {
++            lo = std::min(lo, x);
++            hi = std::max(hi, x);
++        }
++        if (!(hi > 0.0f) || !std::isfinite(hi)) {
++            continue;
++        }
++        nvfp4_act_limit_data data;
++        data.limit = 6.0f * 448.0f * hi;
++        if (lo != hi) {
++            data.per_expert_scales = std::move(v);
++        }
++        nvfp4_act_limits.emplace(name, std::move(data));
++        ++n_limits;
++    }
++
++    if (!consumed.empty()) {
++        auto it = std::stable_partition(weights.begin(), weights.end(), [&consumed](const llama_tensor_weight & w) {
++            return consumed.count(w.tensor) == 0;
++        });
++        scale_weights.insert(scale_weights.end(), it, weights.end());
++        weights.erase(it, weights.end());
++    }
++    if (n_limits > 0) {
++        LLAMA_LOG_INFO("%s: NVFP4 activation saturation for %zu weights (W4A4 range, LLAMA_NVFP4_ACT_SAT=0 to disable)\n", __func__, n_limits);
++    }
++    return n_limits > 0;
++}
++
+ bool llama_model_loader::import_nvfp4(llama_nvfp4_precision precision) {
+     auto is_mxfp4 = [](const ggml_tensor * t) {
+ #ifdef GGML_USE_METAL
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index ba2a40b..540c3e2 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -107,6 +107,12 @@ struct llama_model_loader {
+     std::vector<llama_tensor_weight> weights;
+     std::vector<llama_tensor_weight> scale_weights; // the .scale and .input_scale tensors consumed at load
+ 
++    struct nvfp4_act_limit_data {
++        float limit = 0.0f;
++        std::vector<float> per_expert_scales; // non-empty when per-expert input_scales vary
++    };
++    std::unordered_map<std::string, nvfp4_act_limit_data> nvfp4_act_limits;
++
+     std::unordered_map<std::string, struct llama_model_kv_override> kv_overrides;
+     const llama_model_tensor_buft_override * tensor_buft_overrides;
+ 
+@@ -134,6 +140,7 @@ struct llama_model_loader {
+     bool import_nvfp4(llama_nvfp4_precision precision);
+     bool import_f8_e4m3();
+     bool import_expert_scales();
++    bool import_nvfp4_act_limits();
+ 
+     template<typename T>
+     typename std::enable_if<std::is_integral<T>::value, bool>::type
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index 238fb5d..782cbec 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3596,3 +3596,14 @@ const llama_hadamard_transform * llama_model::hadamard_rotation(const struct ggm
+     const auto it = hadamard_map.find(t->name);
+     return it != hadamard_map.end() && it->second.block_size > 0 ? &it->second : nullptr;
+ }
++
++const llama_model::nvfp4_act_limit * llama_model::nvfp4_act_limit_for(const struct ggml_tensor * t) const {
++    if (!t || act_limit_map.empty()) {
++        return nullptr;
++    }
++    auto it = act_limit_map.find(t->name);
++    if (it == act_limit_map.end() && t->view_src != nullptr) {
++        it = act_limit_map.find(t->view_src->name);
++    }
++    return it != act_limit_map.end() && it->second.limit > 0.0f ? &it->second : nullptr;
++}
+diff --git a/src/llama-model.h b/src/llama-model.h
+index 6a9a114..aa2d725 100644
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -625,6 +625,14 @@ struct llama_model {
+     std::unordered_map<std::string, llama_hadamard_transform> hadamard_map;
+     const llama_hadamard_transform * hadamard_rotation(const struct ggml_tensor * t) const;
+ 
++    // NVFP4 W4A4 activation saturation limits (requantized QAT models, e.g. Bocian S 1.01)
++    struct nvfp4_act_limit {
++        float limit = 0.0f;
++        struct ggml_tensor * per_expert = nullptr;
++    };
++    std::unordered_map<std::string, nvfp4_act_limit> act_limit_map;
++    const nvfp4_act_limit * nvfp4_act_limit_for(const struct ggml_tensor * t) const;
++
+     struct ggml_tensor * tok_embd = nullptr;
+     struct ggml_tensor * type_embd;
+     struct ggml_tensor * pos_embd;
+diff --git a/src/llama.cpp b/src/llama.cpp
+index fefe293..baedb8c 100644
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -6180,6 +6180,58 @@ static bool llm_load_tensors(
+         llm_process_nt_dim0_tensors(model, nt_dim0_tensors);
+     }
+ 
++    if (!dry_run && !ml.nvfp4_act_limits.empty()) {
++        size_t n_per_expert = 0;
++        for (const auto & kv : ml.nvfp4_act_limits) {
++            if (!kv.second.per_expert_scales.empty()) {
++                ++n_per_expert;
++            }
++        }
++        ggml_context * ctx_al = nullptr;
++        if (n_per_expert > 0) {
++            struct ggml_init_params params = {
++                /*.mem_size   =*/ ggml_tensor_overhead() * n_per_expert,
++                /*.mem_buffer =*/ NULL,
++                /*.no_alloc   =*/ true,
++            };
++            ctx_al = ggml_init(params);
++            model.ctxs.push_back(ctx_al);
++        }
++        std::vector<std::pair<ggml_tensor *, const std::vector<float> *>> to_fill;
++        for (const auto & kv : ml.nvfp4_act_limits) {
++            llama_model::nvfp4_act_limit entry;
++            entry.limit = kv.second.limit;
++            if (!kv.second.per_expert_scales.empty()) {
++                ggml_tensor * t = ggml_new_tensor_1d(ctx_al, GGML_TYPE_F32, (int64_t) kv.second.per_expert_scales.size());
++                ggml_format_name(t, "%s.act_limit", kv.first.c_str());
++                entry.per_expert = t;
++                to_fill.emplace_back(t, &kv.second.per_expert_scales);
++            }
++            model.act_limit_map.emplace(kv.first, entry);
++        }
++        if (ctx_al != nullptr) {
++            ggml_backend_buffer_t buf_al = ggml_backend_alloc_ctx_tensors_from_buft(ctx_al, ggml_backend_cpu_buffer_type());
++            if (!buf_al) {
++                throw std::runtime_error("failed to allocate buffer for NVFP4 act limits");
++            }
++            ggml_backend_buffer_set_usage(buf_al, GGML_BACKEND_BUFFER_USAGE_WEIGHTS);
++            model.bufs.push_back(buf_al);
++            for (const auto & kv : to_fill) {
++                ggml_backend_tensor_set(kv.first, kv.second->data(), 0, kv.second->size() * sizeof(float));
++            }
++        }
++        for (int il = 0; il < (int) model.layers.size(); ++il) {
++            auto it_u = model.act_limit_map.find(format("blk.%d.ffn_up_exps.weight", il));
++            if (it_u != model.act_limit_map.end()) {
++                model.act_limit_map.emplace(format("blk.%d.ffn_gate_up_exps.weight", il), it_u->second);
++            }
++            auto it_q = model.act_limit_map.find(format("blk.%d.attn_q.weight", il));
++            if (it_q != model.act_limit_map.end()) {
++                model.act_limit_map.emplace(format("blk.%d.attn_qkv.weight", il), it_q->second);
++            }
++        }
++    }
++
+     if (use_mmap_buffer || keep_ple_mapping) {
+         for (auto & mapping : ml.mappings) {
+             model.mappings.emplace_back(std::move(mapping));

@@ -10,15 +10,15 @@ metadata:
   max_tokens: 2000
   temperature: 0.2
   status: tested
-  tested: bench/llm/skills_test.py (Qwen3.8-Flash-Next UD-IQ4_XS, 24.12) — 8 przypadków (4 podstawowe + 4 trudne 90-dniowe) × 3 przebiegi: 227/228 kontroli (99,6%, 23/24 czystych); na 4 trudnych przypadkach 134/135 (99%) wobec 121/135 (90%) Gemmy-4-12B; fallback na Gemmę 93/93 na przypadkach podstawowych
-  design: DESIGN.md pkt 3.3.A–B, v2.96 (niedzielne weekly-dreaming 90 dni na Qwen3.8-Flash-Next)
+  tested: bench/llm/skills_test.py (Qwen3.8-Flash-Next UD-IQ4_XS na ik_llama.cpp + -rtr + MTP shared-Q8_0 n_max=3, 25.12) — 8 przypadków (4 podstawowe + 4 trudne 90-dniowe) × 3 przebiegi: 227/228 kontroli (99,6%, 23/24 czystych) w 11,7 min przy 94,0% akceptacji MTP; na 4 trudnych 134/135 (99%) wobec 121/135 (90%) Gemmy-4-12B; fallback na Gemmę 93/93 na przypadkach podstawowych
+  design: DESIGN.md pkt 3.3.A–B, v2.98 (niedzielne weekly-dreaming 90 dni na Qwen3.8-Flash-Next / ik_llama.cpp + MTP)
 ---
 
 # Cotygodniowe głębokie porządkowanie wiedzy (90 dni)
 
 ## Kiedy
 
-Raz w tygodniu (zadanie `kb_jobs` z `kind = 'weekly'`, `lookback_days = 90`), na Gemmie-4-12B. Łączy fakty i encje z ostatnich 90 dni, których nie widać z perspektywy jednego dnia.
+Raz w tygodniu (zadanie `kb_jobs` z `kind = 'weekly'`, `lookback_days = 90`), w niedzielę o 03:30 na Qwen3.8-Flash-Next (z automatycznym fallbackiem na Gemmę-4-12B). Łączy fakty i encje z ostatnich 90 dni, których nie widać z perspektywy jednego dnia.
 
 ## Wejście
 
@@ -55,4 +55,4 @@ JSON według [schema.json](schema.json). Nowe fakty i proponowane scalenia encji
 
 ## Uwagi
 
-- Uruchamiana w partiach na Gemmie-4-12B (węzeł 0) w nocy, gdy system nie jest obciążony.
+- Uruchamiana w partiach w niedzielę o 03:30 przez `run_weekly_qwen_flash.sh` na Qwen3.8-Flash-Next (`ik_llama.cpp` + MTP, profil `night`, z bezpieczną podmianą z Bocianem i fallbackiem na Gemmę-4-12B).
