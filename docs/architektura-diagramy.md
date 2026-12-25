@@ -1,6 +1,6 @@
 # Architektura systemu i diagramy sekwencji (SVG)
 
-Komplet wektorowych schematów SVG opisujących pełną architekturę Alfreda (v2.105 — 100% Docker na Newtonie bez Galileo + lokalny Edge VAD na Dell Wyse) oraz przebiegi sekwencji UML dla wszystkich przypadków użycia (*use cases*) ze specyfikacji [DESIGN.md](../DESIGN.md), [DESIGN-hps.md](../DESIGN-hps.md), [DESIGN-domofon.md](../DESIGN-domofon.md) oraz [DESIGN-wydatki.md](../DESIGN-wydatki.md).
+Komplet wektorowych schematów SVG opisujących pełną architekturę Alfreda (v2.106 — 100% Docker na Newtonie bez Galileo, mostki Signal + WhatsApp/Messenger Hard Read-Only przez Matrix/Mautrix + lokalny Edge VAD na Dell Wyse) oraz przebiegi sekwencji UML dla wszystkich przypadków użycia (*use cases*) ze specyfikacji [DESIGN.md](../DESIGN.md), [DESIGN-hps.md](../DESIGN-hps.md), [DESIGN-domofon.md](../DESIGN-domofon.md) oraz [DESIGN-wydatki.md](../DESIGN-wydatki.md).
 
 Wszystkie pliki SVG są generowane deterministycznie przez [docs/diagrams/generate_diagrams.py](diagrams/generate_diagrams.py) (z automatyczną walidacją XML, kolizji kart/strzałek i przepełnień tekstu):
 

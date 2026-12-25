@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime as dt
 import json
 import logging
 import os
@@ -639,6 +640,251 @@ class PostgresStore:
                 "open_questions": list(summary.get("open_questions", [])),
                 "positions": list(row[3] or []),
             }
+
+    # --- Unified STRICT_LOCAL Message Archive & Bridge Health (Signal / WhatsApp RO / Messenger RO) ---
+
+    def save_archived_message(
+        self,
+        *,
+        platform: str,
+        external_event_id: str,
+        chat_id: str,
+        chat_name: str,
+        is_group: bool,
+        sender_name: str,
+        owner_user_id: str,
+        content: str,
+        kind: str = "text",
+        scope: str = "HOUSEHOLD",
+        asr_confidence: float | None = None,
+        sent_at: dt.datetime | None = None,
+    ) -> int | None:
+        """Persist an incoming message idempotently (returns msg_id or None if already archived)."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO messages_archive (
+                    platform, external_event_id, chat_id, chat_name, is_group,
+                    sender_name, owner_user_id, scope, kind, content, asr_confidence, sent_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
+                ON CONFLICT (external_event_id) DO NOTHING
+                RETURNING msg_id
+                """,
+                (
+                    platform,
+                    external_event_id,
+                    chat_id,
+                    chat_name,
+                    bool(is_group),
+                    sender_name,
+                    owner_user_id,
+                    scope,
+                    kind,
+                    content,
+                    asr_confidence,
+                    sent_at,
+                ),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None
+
+    def search_archived_messages(
+        self,
+        query: str,
+        *,
+        platform: str | None = None,
+        owner_user_id: str | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Full-text search over STRICT_LOCAL messages_archive (never forwarded raw to Gemini)."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        clauses = ["search_tsv @@ plainto_tsquery('simple', %s)"]
+        params: list[Any] = [q]
+        if platform:
+            clauses.append("platform = %s")
+            params.append(platform)
+        if owner_user_id:
+            clauses.append("owner_user_id = %s")
+            params.append(owner_user_id)
+        where = " AND ".join(clauses)
+        params.extend([q, int(limit)])
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT msg_id, platform, chat_id, chat_name, is_group, sender_name,
+                       owner_user_id, kind, content, asr_confidence, sent_at
+                FROM messages_archive
+                WHERE {where}
+                ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, sent_at DESC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                # Polish inflection fallback (e.g. wycieczkę -> wyciecz% matches wycieczce)
+                words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
+                if words:
+                    stem = words[0][: max(4, len(words[0]) - 2)]
+                    fb_clauses = ["(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s)"]
+                    fb_params: list[Any] = [f"%{stem}%", f"%{stem}%", f"%{stem}%"]
+                    if platform:
+                        fb_clauses.append("platform = %s")
+                        fb_params.append(platform)
+                    if owner_user_id:
+                        fb_clauses.append("owner_user_id = %s")
+                        fb_params.append(owner_user_id)
+                    fb_params.append(int(limit))
+                    cur.execute(
+                        f"""
+                        SELECT msg_id, platform, chat_id, chat_name, is_group, sender_name,
+                               owner_user_id, kind, content, asr_confidence, sent_at
+                        FROM messages_archive
+                        WHERE {' AND '.join(fb_clauses)}
+                        ORDER BY sent_at DESC
+                        LIMIT %s
+                        """,
+                        tuple(fb_params),
+                    )
+                    rows = cur.fetchall()
+            return [
+                {
+                    "msg_id": int(r[0]),
+                    "platform": r[1],
+                    "chat_id": r[2],
+                    "chat_name": r[3],
+                    "is_group": bool(r[4]),
+                    "sender_name": r[5],
+                    "owner_user_id": r[6],
+                    "kind": r[7],
+                    "content": r[8],
+                    "asr_confidence": float(r[9]) if r[9] is not None else None,
+                    "sent_at": r[10].isoformat() if r[10] else "",
+                }
+                for r in rows
+            ]
+
+    def save_message_digest(
+        self,
+        *,
+        platform: str,
+        chat_id: str,
+        chat_name: str,
+        owner_user_id: str,
+        summary: str,
+        action_today: bool = False,
+        urgency: str = "low",
+        deadline: str | None = None,
+        source_msg_ids: list[int] | None = None,
+        scope: str = "HOUSEHOLD",
+    ) -> int:
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO message_digests (
+                    platform, chat_id, chat_name, owner_user_id, scope,
+                    action_today, urgency, summary, deadline, source_msg_ids
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING digest_id
+                """,
+                (
+                    platform,
+                    chat_id,
+                    chat_name,
+                    owner_user_id,
+                    scope,
+                    bool(action_today),
+                    urgency,
+                    summary,
+                    deadline,
+                    [int(x) for x in (source_msg_ids or [])],
+                ),
+            )
+            return int(cur.fetchone()[0])
+
+    def recent_message_digests(
+        self,
+        *,
+        owner_user_id: str | None = None,
+        action_today_only: bool = False,
+        hours: int = 24,
+        limit: int = 20,
+    ) -> list[dict[str, Any]]:
+        clauses = ["created_at >= NOW() - (%s * INTERVAL '1 hour')"]
+        params: list[Any] = [int(hours)]
+        if owner_user_id:
+            clauses.append("owner_user_id = %s")
+            params.append(owner_user_id)
+        if action_today_only:
+            clauses.append("action_today = TRUE")
+        params.append(int(limit))
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT digest_id, platform, chat_id, chat_name, owner_user_id,
+                       action_today, urgency, summary, deadline, created_at
+                FROM message_digests
+                WHERE {' AND '.join(clauses)}
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            return [
+                {
+                    "digest_id": int(r[0]),
+                    "platform": r[1],
+                    "chat_id": r[2],
+                    "chat_name": r[3],
+                    "owner_user_id": r[4],
+                    "action_today": bool(r[5]),
+                    "urgency": r[6],
+                    "summary": r[7],
+                    "deadline": r[8],
+                    "created_at": r[9].isoformat() if r[9] else "",
+                }
+                for r in cur.fetchall()
+            ]
+
+    def upsert_bridge_health(
+        self,
+        *,
+        bridge_name: str,
+        status: str,
+        details: Mapping[str, Any] | None = None,
+        last_event_at: dt.datetime | None = None,
+    ) -> None:
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO bridge_health (bridge_name, status, last_event_at, last_check_at, details)
+                VALUES (%s, %s, %s, NOW(), %s::jsonb)
+                ON CONFLICT (bridge_name) DO UPDATE SET
+                    status = EXCLUDED.status,
+                    last_event_at = COALESCE(EXCLUDED.last_event_at, bridge_health.last_event_at),
+                    last_check_at = NOW(),
+                    details = EXCLUDED.details
+                """,
+                (bridge_name, status, last_event_at, json.dumps(dict(details or {}), ensure_ascii=False)),
+            )
+
+    def get_bridge_health(self) -> list[dict[str, Any]]:
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT bridge_name, status, last_event_at, last_check_at, details FROM bridge_health ORDER BY bridge_name"
+            )
+            return [
+                {
+                    "bridge_name": r[0],
+                    "status": r[1],
+                    "last_event_at": r[2].isoformat() if r[2] else None,
+                    "last_check_at": r[3].isoformat() if r[3] else None,
+                    "details": r[4] or {},
+                }
+                for r in cur.fetchall()
+            ]
 
     # --- L3 long-term fact candidates ---
 

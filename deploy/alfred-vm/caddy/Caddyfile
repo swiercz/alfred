@@ -29,3 +29,41 @@ https://{$UI_HOST}:8445 {
 https://{$UI_HOST}:8447 {
 	import chat qwen-flash
 }
+
+# Local Matrix homeserver (Synapse) for VPN-only pairing of WhatsApp & Messenger bridges
+https://{$UI_HOST}:8448 {
+	tls internal
+	reverse_proxy matrix-synapse:8008
+}
+
+# Internal network-enforced HARD READ-ONLY Matrix gateway for `orchestrator` (NOT published to host).
+# Blocks EVERY non-GET/HEAD request with 403 Forbidden so Alfred can NEVER send messages or read
+# receipts to WhatsApp or Facebook Messenger (DESIGN.md 1.5).
+http://:8009 {
+	@write not method GET HEAD
+	handle @write {
+		respond "Read-Only Matrix Gateway: write operations are blocked by hard policy (DESIGN.md 1.5)" 403
+	}
+
+	handle /_matrix/client/* {
+		reverse_proxy matrix-synapse:8008
+	}
+	handle /_matrix/media/* {
+		reverse_proxy matrix-synapse:8008
+	}
+	handle /health/synapse {
+		rewrite * /health
+		reverse_proxy matrix-synapse:8008
+	}
+	handle /health/mautrix-whatsapp {
+		rewrite * /_matrix/mau/live
+		reverse_proxy mautrix-whatsapp:29318
+	}
+	handle /health/mautrix-meta {
+		rewrite * /_matrix/mau/live
+		reverse_proxy mautrix-meta:29319
+	}
+	handle {
+		respond "Forbidden path on Read-Only Matrix Gateway" 403
+	}
+}

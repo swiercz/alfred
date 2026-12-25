@@ -411,7 +411,7 @@ class SequenceDiagram:
         *,
         col_width: float = 215.0,
         margin_x: float = 48.0,
-        badge: str = "Alfred v2.105",
+        badge: str = "Alfred v2.106",
     ) -> None:
         self.title = title
         self.subtitle = subtitle

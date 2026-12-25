@@ -31,6 +31,13 @@ from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
+from .message_bridges import (
+    BridgeHealthMonitor,
+    MatrixReadOnlyClient,
+    MatrixReadOnlyIngestor,
+    build_local_voice_note_stt,
+    parse_matrix_sync_accounts,
+)
 from .router import RouteTarget, get_default_classifier
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
@@ -125,6 +132,26 @@ def run_daemon(
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
     signal_conn = SignalConnector()
     _calendar_conn = CalendarConnector()
+
+    matrix_ro_url = os.environ.get("MATRIX_RO_URL", "").strip()
+    matrix_client = MatrixReadOnlyClient(matrix_ro_url) if matrix_ro_url else None
+    matrix_accounts = parse_matrix_sync_accounts(os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
+    matrix_ingestor: MatrixReadOnlyIngestor | None = None
+    if matrix_client is not None and matrix_accounts:
+        matrix_ingestor = MatrixReadOnlyIngestor(
+            client=matrix_client,
+            accounts=matrix_accounts,
+            store=pg,
+            llm=llm,
+            stt_factory=build_local_voice_note_stt,
+            sync_token_get=lambda owner: tts_bus._r.get(f"alfred:matrix:sync_token:{owner}"),
+            sync_token_set=lambda owner, tok: tts_bus._r.set(f"alfred:matrix:sync_token:{owner}", tok),
+        )
+    bridge_monitor = BridgeHealthMonitor(
+        matrix_client=matrix_client,
+        signal_api_url=signal_conn.base_url,
+        store=pg,
+    )
 
     turn_handler = TurnHandler(
         local_llm=llm,
@@ -237,15 +264,41 @@ def run_daemon(
                     log.error("Scheduled job %s failed: %s", job, exc)
             stop.wait(15.0)
 
+    def _bridges_loop() -> None:
+        next_health_at = 0.0
+        while not stop.is_set():
+            now_mono = time.monotonic()
+            if now_mono >= next_health_at:
+                try:
+                    status = bridge_monitor.check_all()
+                    log.debug("Bridge health: %s", {k: v["status"] for k, v in status.items()})
+                except Exception as exc:
+                    log.warning("Bridge health check error: %s", exc)
+                next_health_at = now_mono + 300.0
+            if matrix_ingestor is not None:
+                try:
+                    n_new = matrix_ingestor.poll_once(timeout_ms=5000)
+                    if n_new:
+                        log.info("Archived %d new WhatsApp/Messenger message(s) (read-only)", n_new)
+                except Exception as exc:
+                    log.warning("Matrix read-only sync error: %s", exc)
+                    stop.wait(5.0)
+            else:
+                stop.wait(5.0)
+
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
         threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
         threading.Thread(target=_voice_loop, name="voice-worker", daemon=True),
         threading.Thread(target=_cron_loop, name="cron-scheduler", daemon=True),
+        threading.Thread(target=_bridges_loop, name="bridges-ro-worker", daemon=True),
     ]
     for t in threads:
         t.start()
-    log.info("Alfred 24/7 Orchestrator daemon started (L1, Voice, HPS, Cron)")
+    log.info(
+        "Alfred 24/7 Orchestrator daemon started (L1, Voice, HPS, Cron, Bridges RO=%d accounts)",
+        len(matrix_accounts),
+    )
 
     while not stop.is_set():
         stop.wait(0.5)

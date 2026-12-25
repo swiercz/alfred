@@ -9,8 +9,8 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 | `bocian` | domyślny (24/7) | **Bocian S 1.01 Q4_K_M** + `ple-Q4_0` (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`**, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — wyłącznie ścieżka czasu rzeczywistego: głos, `house-control`, Wingman, `by-the-way`, `morning-briefing`, `relative-date` (88–93 / 17,1–17,8 tok/s) | `24–37` (14 rdzeni) | węzeł 1 (`numactl --membind=1`), ~32,5 GiB | `models` (internal) | — |
 | `gemma` | domyślny (24/7) | **Gemma-4-12B Q4_K_M** + `mmproj-F16` (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — całe tło: L1→L2, godzinowe `hourly_l3`, nocna konsolidacja + douczanie routera, OCR paragonów, `message-digest`, `needs-action-today`, `voice-note` (29,2–29,9 / 7,1–7,3 tok/s) | `0–4,10–16` (po starcie HPS: `10–16`) | węzeł 0 (`numactl --membind=0`), ~9,9 GiB | `models` (internal) | — |
 | `qwen-flash` | `night` (ndz 03:30) | **Qwen3.8-Flash-Next UD-IQ4_XS** (125B-A6B, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `shared-Q8_0` `n_max=3`**, `-c 32768 -np 1 -ctk q8_0 -ctv q8_0`, `--reasoning off`) — 90-dniowe `weekly-dreaming` zamiast Bociana (2,69× szybciej) | `24–37` (14 rdzeni) | `--numa distribute` (oba węzły, ~91 GiB z MTP) | `models` (internal) | — |
-| `webui` | domyślny | Caddy: HTTPS z własnym urzędem certyfikacji przed czatem i API `/v1` modeli (bez logowania — dostęp tylko przez VPN) | `10–23` | — | `models`, `front` | `8443` (Bocian), `8445` (Gemma), `8447` (Qwen-Flash) |
-| `postgres` | domyślny | PostgreSQL 17 + `pgvector` (migracje `001`–`006`: trwałe `memory_l1`/`l2`/`l3`, HNSW `vector(1024)`, graf wiedzy, `router_training_*`, dzienniki audytowe) | `17–23` | węzeł 0 | `data` | `127.0.0.1:5432` |
+| `webui` | domyślny | Caddy: HTTPS z własnym urzędem certyfikacji przed czatem/API modeli (`:8443` Bocian, `:8445` Gemma, `:8447` Qwen), Matrixem VPN (`:8448`) oraz wewnętrzną bramką **Hard Read-Only** (`:8009`, blokującą wszystko poza `GET`/`HEAD` z HTTP 403) | `10–23` | — | `models`, `bridges`, `front` | `8443`, `8445`, `8447`, `8448` |
+| `postgres` | domyślny | PostgreSQL 17 + `pgvector` (migracje `001`–`007`: trwałe `memory_l1`/`l2`/`l3`, HNSW `vector(1024)`, graf wiedzy, `messages_archive`/`message_digests`/`bridge_health`, bazy `synapse`/`mautrix_*`) | `17–23` | węzeł 0 | `data`, `bridges` | `127.0.0.1:5432` |
 | `redis` | domyślny | Redis 7 (AOF) — kolejki IPC (`stream:l1_transcripts`, `stream:wake_commands`), Pub/Sub `tts:playback`, stan | `17–23` | węzeł 0 | `data` | `127.0.0.1:6379` |
 | `redis-l1` | domyślny | Redis 7 **RAM-only** (`--save "" --appendonly no`, tmpfs) — szybki bufor podręczny L1 (`STRICT_LOCAL`) | `17–23` | węzeł 0 (256 MB limit) | `data` | `127.0.0.1:6380` |
 | `audio-gateway` | domyślny (24/7) | Pull TCP z węzłów Wyse w Dockerze (z Edge VAD!) + Silero VAD v5 + hybrydowy polski STT (Parakeet INT8 + Whisper `large-v3-turbo`) + odbiór `RedisTtsBus` (stan gotowości bez skonfigurowanych źródeł) | `17–23` | węzeł 0 | `data`, `front` | — |
@@ -18,8 +18,11 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 | `orchestrator` | domyślny (24/7) | Daemon 24/7 (`python3 -m orchestrator.scheduler`): `VoiceWorker` + Piper PL TTS + Warstwa 2 `GeminiModelRouter` + harmonogram `hourly_l3` (`XX:05`) i `nightly` (`03:00`) | `17–23` | węzeł 0 | `data`, `models`, `front` | — |
 | `weekly-scheduler` | domyślny (24/7) | Kontener Docker (`docker:27-cli` + `crond`, czas lokalny PL) uruchamiający niedzielne 90-dniowe *dreaming* (`03:30` → `run_weekly_qwen_flash.sh`, 100% w Dockerze) | `17–23` | węzeł 0 | `front` | — |
 | `signal-api` | domyślny (24/7) | `bbernhard/signal-cli-rest-api` — mostek Signal 1:1 (wewnętrznie `http://signal-api:8080`, bezpośrednio na Newtonie zamiast Galileo) | `17–23` | węzeł 0 | `data`, `front` | — |
+| `matrix-synapse` | domyślny (24/7) | Zamknięty lokalny serwer Matrix (`alfred.local`, **0 federacji, 0 internetu**) spinający mostki WhatsApp i Messenger z bazą PostgreSQL | `17–23` | węzeł 0 | `bridges` (internal) | — |
+| `mautrix-whatsapp` | domyślny (24/7) | Oficjalny mostek Go `bridgev2` dla **WhatsApp Multi-Device E2EE** (QR, grupy + głosówki F25, bez potwierdzeń odczytu) — odczytywany przez Alfreda wyłącznie *Read-Only* przez Caddy `:8009` | `17–23` | węzeł 0 | `bridges`, `front` | — |
+| `mautrix-meta` | domyślny (24/7) | Oficjalny mostek Go `bridgev2` dla **Facebook Messenger E2EE** (sesja przeglądarki, grupy + głosówki F25, bez potwierdzeń odczytu) — odczytywany przez Alfreda wyłącznie *Read-Only* przez Caddy `:8009` | `17–23` | węzeł 0 | `bridges`, `front` | — |
 
-Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`006`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh).
+Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`007`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh), [tools/bootstrap_matrix_bridges.sh](tools/bootstrap_matrix_bridges.sh), [tools/pair_bridges.sh](tools/pair_bridges.sh).
 
 ## Modele po NFS (`/srv/models`)
 
@@ -54,15 +57,22 @@ docker compose up -d
 docker compose ps
 ```
 
-Uruchamia od razu wszystkie 11 kontenerów 24/7: `bocian` (`:8443`), `gemma` (`:8445`), `webui`, `postgres`, `redis`, `redis-l1`, `audio-gateway`, `l1-archiver`, `orchestrator`, `signal-api` oraz `weekly-scheduler` (tylko niedzielny `qwen-flash` zostaje pod `--profile night`). Migracje SQL z `postgres/init/` (`001`–`006`) wykonują się automatycznie przy pierwszej inicjalizacji wolumenu; na istniejącej bazie nową migrację nakłada się przez:
+Uruchamia od razu wszystkie **14 kontenerów 24/7**: `bocian` (`:8443`), `gemma` (`:8445`), `webui`, `postgres`, `redis`, `redis-l1`, `audio-gateway`, `l1-archiver`, `orchestrator`, `signal-api`, `matrix-synapse`, `mautrix-whatsapp`, `mautrix-meta` oraz `weekly-scheduler` (tylko niedzielny `qwen-flash` zostaje pod `--profile night`). Migracje SQL z `postgres/init/` (`001`–`007`) wykonują się automatycznie przy pierwszej inicjalizacji wolumenu; dla mostków WhatsApp/Messenger uruchom jednorazowo bootstrap:
 
 ```bash
-docker compose exec -T postgres psql -U alfred -d alfred < postgres/init/<plik>.sql
+bash tools/bootstrap_matrix_bridges.sh
+bash tools/pair_bridges.sh status
 ```
 
-### 4. Podpięcie węzłów audio (Dell Wyse) i integracji
+### 4. Parowanie WhatsApp / Messenger (*Read-Only*) oraz podpięcie Dell Wyse
 
-Całość działa w 100% w Dockerze — zarówno na Newtonie (bez Galileo), jak i na węzłach audio w mieszkaniu (Dell Wyse z lokalnym Edge VAD: [deploy/wyse/README.md](../wyse/README.md)). Po wpisaniu `ALFRED_AUDIO_SOURCES` (np. `wyse-office=biuro=tcp://172.23.0.15:8765`) oraz kluczy (`HA_URL`/`HA_TOKEN`, `SIGNAL_SENDER_NUMBER`) w `.env`, wystarczy zrestartować usługi:
+- **WhatsApp (QR) i Messenger (E2EE):** `orchestrator` jest całkowicie odcięty od `matrix-synapse` (osobna sieć `bridges: internal: true`) i czyta wiadomości **wyłącznie przez bramkę Caddy `:8009`**, która na poziomie sieci blokuje każdą metodę inną niż `GET`/`HEAD` (HTTP 403). Parowanie kont Przemka i Marty:
+  ```bash
+  bash tools/pair_bridges.sh credentials przemek   # dane logowania do https://172.23.0.7:8448 (przez VPN)
+  bash tools/pair_bridges.sh whatsapp przemek      # start logowania @whatsappbot
+  bash tools/pair_bridges.sh messenger przemek     # instrukcja parowania @facebookbot (E2EE)
+  ```
+- **Węzeł audio Dell Wyse:** w 100% w Dockerze z lokalnym Edge VAD ([deploy/wyse/README.md](../wyse/README.md)). Po wpisaniu `ALFRED_AUDIO_SOURCES` (np. `wyse-office=biuro=tcp://172.23.0.15:8765`) oraz kluczy (`HA_URL`/`HA_TOKEN`, `SIGNAL_SENDER_NUMBER`) w `.env`, wystarczy zrestartować usługi:
 
 ```bash
 docker compose up -d
@@ -82,7 +92,8 @@ sh tools/cache-test.sh                 # test pamięci podręcznej KV (2,1k tok:
 
 - **https://172.23.0.7:8443** — Bocian S 1.01 (24/7, API `/v1`);
 - **https://172.23.0.7:8445** — Gemma-4-12B (24/7, wizja + zadania L1/L2/L3);
-- **https://172.23.0.7:8447** — Qwen3.8-Flash-Next (tylko podczas niedzielnego przebiegu `--profile night`).
+- **https://172.23.0.7:8447** — Qwen3.8-Flash-Next (tylko podczas niedzielnego przebiegu `--profile night`);
+- **https://172.23.0.7:8448** — lokalny Matrix Synapse (wyłącznie przez VPN, do parowania WhatsApp i Messengera przez Element / klienta Matrix; 0 federacji).
 
 W OPNsense porty `8443`, `8445`, `8447` powinny być dostępne wyłącznie z zaufanych sieci przez VPN. Certyfikat główny Caddy można pobrać przez `docker compose cp webui:/data/caddy/pki/authorities/local/root.crt ~/caddy-root.crt`.
 

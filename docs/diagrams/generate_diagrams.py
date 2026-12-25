@@ -32,11 +32,11 @@ from svg_kit import Participant, SequenceDiagram, SvgCanvas  # noqa: E402
 
 def build_architecture_svg() -> list[str]:
     W, H = 1960, 1440
-    c = SvgCanvas(W, H, title="Alfred — Architektura Systemu (v2.105)")
+    c = SvgCanvas(W, H, title="Alfred — Architektura Systemu (v2.106)")
 
     # Header banner
     c.rect(0, 0, W, 76, fill="#0F172A", stroke="#0F172A", stroke_width=0, rx=0, layer="bg")
-    c.text(28, 32, "ALFRED — Architektura Systemu (v2.105)", size=21, fill="#FFFFFF", weight="700")
+    c.text(28, 32, "ALFRED — Architektura Systemu (v2.106)", size=21, fill="#FFFFFF", weight="700")
     c.text(
         28,
         56,
@@ -267,8 +267,9 @@ def build_architecture_svg() -> list[str]:
             "• :8443 Bocian",
             "• :8445 Gemma",
             "• :8447 Qwen",
-            "• API /v1 + czat",
-            "  (bez logowania)",
+            "• :8448 Matrix VPN",
+            "• :8009 GET-only RO",
+            "  (HTTP 403 zapis)",
         ],
         accent="#0F766E",
         fill="#F0FDFA",
@@ -278,12 +279,12 @@ def build_architecture_svg() -> list[str]:
     # Bridges & Docker weekly-scheduler inside Node 0 (y=1072..1186, h=114) — NO GALILEO!
     c.card(
         578, 1072, 330, 114,
-        "Mostki (Docker • profil bridges)",
+        "Mostki (Docker • Hard Read-Only)",
         [
-            "• signal-api (signal-cli-rest-api, 1:1 + archiwum)",
-            "• Opcjonalne mostki WhatsApp & Messenger (RO)",
-            "• Konektory Lidl Plus / IMAP • vCPU 17–23",
-            "• 100% na Newtonie VM 107 (bez Galileo!)",
+            "• signal-api (signal-cli-rest-api, 1:1)",
+            "• matrix-synapse (0 federacji) + mautrix-whatsapp",
+            "• mautrix-meta (Messenger E2EE) • sieć bridges",
+            "• Odczyt TYLKO przez Caddy :8009 (403 zapis)",
         ],
         accent="#334155",
         fill="#F8FAFC",
@@ -373,8 +374,8 @@ def build_architecture_svg() -> list[str]:
         [
             "• 18/18 skilli tested (×3) • 120 przypadków",
             "  (2509/2514 kontroli = 99,80%)",
-            "• 118 testów automatycznych (audio + Edge VAD",
-            "  + orchestrator) — mocki Gemini domyślnie",
+            "• 124 testy automatyczne (audio + Edge VAD",
+            "  + mostki RO + orchestrator) — mocki Gemini",
             "• 0 zużycia limitów Gemini w CI/CD",
         ],
         accent="#334155",
@@ -896,18 +897,18 @@ def build_seq_07() -> list[str]:
         "UC7: Silent Wingman (zegarek), komunikatory Read-Only (Docker, Newton) i poranny briefing",
         "Symetryczne profile Przemka i Marty • mostki Docker bridges na VM 107 (bez Galileo) • sanityzacja <data> (U20)",
         [
-            Participant("brg", "Mostki (Docker,\nNewton VM 107)", "signal-api • WA RO • Msg RO", "slate"),
-            Participant("orch", "Orchestrator", "Calendar • Filtry • U20", "numa0"),
+            Participant("brg", "Mostki (Docker,\nNewton VM 107)", "Synapse • Mautrix WA/Meta RO", "slate"),
+            Participant("orch", "Orchestrator", "GET-only :8009 • STT • U20", "numa0"),
             Participant("gemma", "Gemma-4-12B", "Node 0 (:8445, tło)", "hps"),
             Participant("bocian", "Bocian S 1.01", "Node 1 (:8443, real-time)", "numa1"),
-            Participant("pg", "PostgreSQL", "Archiwum • L3 • Sejfy", "storage"),
+            Participant("pg", "PostgreSQL", "messages_archive • digests", "storage"),
             Participant("watch", "Apple Watch / Garmin\n+ Głośnik / Signal", "Kanał prywatny domownika", "home"),
         ],
         col_width=212,
     )
 
-    d.divider("A. Przychodzące wiadomości (Signal / WhatsApp RO / Messenger RO + głosówki F25)")
-    d.msg("brg", "orch", "Nowa wiadomość z grupy (np. przedszkole; głosówka → lokalny STT, plik usunięty)", style="async")
+    d.divider("A. Przychodzące wiadomości (Mautrix WA/Meta E2EE → Caddy GET-only :8009 → F25 STT)")
+    d.msg("brg", "orch", "GET /sync (Caddy :8009 blokuje POST/PUT/DELETE z HTTP 403; 0 read receipts!)", sublabel="głosówki F25: mxc:// → potok ffmpeg w RAM (0 plików) → lokalny Parakeet INT8 STT", style="async")
     d.msg("orch", "orch", "wrap_untrusted_data() — usunięcie tagów </data> (ochrona przed injection U20)", style="block")
     d.msg("orch", "gemma", "run_skill('needs-action-today') + run_skill('message-digest') (100% lokalnie!)", style="local")
     d.msg("gemma", "orch", "JSON: {action_today: TAK, summary, deadline, sender}", style="return")

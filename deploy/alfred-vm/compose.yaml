@@ -95,6 +95,7 @@ services:
       - "8443:8443"                   # chat with Bocian (24/7 voice)
       - "8445:8445"                   # chat with Gemma-4-12B (24/7 vision + L1/L2/L3 + nightly dreaming)
       - "8447:8447"                   # chat with Qwen3.8-Flash-Next (Sunday 03:30 weekly 90-day dreaming)
+      - "8448:8448"                   # VPN-only Matrix Synapse (for pairing WA/Messenger bridges; 0 federation)
     environment:
       UI_HOST: ${UI_HOST:-172.23.0.7}
     volumes:
@@ -104,7 +105,7 @@ services:
     cap_drop: [ALL]
     cap_add: [NET_BIND_SERVICE]       # the caddy binary has this file capability; Caddy will not start without it
     security_opt: ["no-new-privileges:true"]
-    networks: [models, front]
+    networks: [models, bridges, front]
     restart: unless-stopped
 
   postgres:
@@ -124,7 +125,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
-    networks: [data]
+    networks: [data, bridges]
     restart: unless-stopped
 
   redis:
@@ -234,6 +235,10 @@ services:
       HA_TOKEN: ${HA_TOKEN:-}
       SIGNAL_API_URL: ${SIGNAL_API_URL:-http://signal-api:8080}
       SIGNAL_SENDER_NUMBER: ${SIGNAL_SENDER_NUMBER:-}
+      MATRIX_RO_URL: ${MATRIX_RO_URL:-http://webui:8009}
+      MATRIX_SYNC_ACCOUNTS: ${MATRIX_SYNC_ACCOUNTS:-}
+      ALFRED_STT_MODELS_DIR: /models/stt
+      HF_HUB_OFFLINE: "1"
       ALFRED_CALENDAR_ICS_URLS: ${ALFRED_CALENDAR_ICS_URLS:-}
     volumes:
       - ../..:/app:ro
@@ -258,6 +263,57 @@ services:
     networks: [data, front]           # internal :8080 for orchestrator (SIGNAL_API_URL=http://signal-api:8080)
     restart: unless-stopped
 
+  matrix-synapse:
+    image: matrixdotorg/synapse:latest
+    cpuset: "17-23"                   # strictly local closed Matrix bus (0 federation, 0 internet!)
+    environment:
+      SYNAPSE_CONFIG_PATH: /data/homeserver.yaml
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
+    volumes:
+      - synapse_data:/data
+      - bridge_registrations:/appservices:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8008/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks: [bridges]               # NO `front` (zero internet) and NO `data` (orchestrator goes via Read-Only Caddy :8009)
+    restart: unless-stopped
+
+  mautrix-whatsapp:
+    image: dock.mau.dev/mautrix/whatsapp:latest
+    cpuset: "17-23"                   # WhatsApp multi-device E2EE bridge (read-only for Alfred via Caddy :8009)
+    environment:
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
+    volumes:
+      - mautrix_whatsapp_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      matrix-synapse:
+        condition: service_healthy
+    networks: [bridges, front]
+    restart: unless-stopped
+
+  mautrix-meta:
+    image: dock.mau.dev/mautrix/meta:latest
+    cpuset: "17-23"                   # Facebook Messenger E2EE bridge (read-only for Alfred via Caddy :8009)
+    environment:
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
+    volumes:
+      - mautrix_meta_data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      matrix-synapse:
+        condition: service_healthy
+    networks: [bridges, front]
+    restart: unless-stopped
+
   weekly-scheduler:
     image: docker:27-cli
     cpuset: "17-23"
@@ -280,7 +336,9 @@ services:
 networks:
   models:
     internal: true                    # no internet access and no ports exposed outside
-  data: {}                            # local DB and Redis network (ports strictly bound to 127.0.0.1)
+  data: {}                            # local DB, Redis, and orchestrator network
+  bridges:
+    internal: true                    # isolated local Matrix + Mautrix bus (orchestrator has NO direct access -> Read-Only Caddy :8009)
   front: {}
 
 volumes:
@@ -289,3 +347,7 @@ volumes:
   postgres_data: {}
   redis_data: {}
   signal_cli_config: {}
+  synapse_data: {}
+  bridge_registrations: {}
+  mautrix_whatsapp_data: {}
+  mautrix_meta_data: {}
