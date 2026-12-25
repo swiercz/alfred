@@ -1,0 +1,14 @@
+[Unit]
+Description=Alfred weekly 90-day deep dreaming (Bocian -> Qwen3.8-Flash-Next -> Bocian + KV warmup)
+After=docker.service network-online.target
+Wants=docker.service
+
+[Service]
+Type=oneshot
+User=swiercz
+WorkingDirectory=/home/swiercz/git/alfred
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/env bash /home/swiercz/git/alfred/deploy/alfred-vm/tools/run_weekly_qwen_flash.sh
+TimeoutStartSec=3600
+StandardOutput=journal
+StandardError=journal

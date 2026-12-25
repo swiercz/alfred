@@ -6,8 +6,8 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 
 | Usługa | Profil | Rola | vCPU gościa | Pamięć / NUMA | Sieć | Port |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `bocian` | domyślny (24/7) | **Bocian S 1.01 Q4_K_M** + `ple-Q4_0` (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`**, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — odpowiedzi głosowe i sterowanie domem (88–93 / 17,1–17,8 tok/s) | `24–37` (14 rdzeni) | węzeł 1 (`numactl --membind=1`), ~32,5 GiB | `models` (internal) | — |
-| `gemma` | domyślny (24/7) | **Gemma-4-12B Q4_K_M** + `mmproj-F16` (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — L1→L2, godzinowe `hourly_l3`, nocna konsolidacja + douczanie routera, OCR paragonów (29,2–29,9 / 7,1–7,3 tok/s) | `0–4,10–16` (po starcie HPS: `10–16`) | węzeł 0 (`numactl --membind=0`), ~9,9 GiB | `models` (internal) | — |
+| `bocian` | domyślny (24/7) | **Bocian S 1.01 Q4_K_M** + `ple-Q4_0` (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`**, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — wyłącznie ścieżka czasu rzeczywistego: głos, `house-control`, Wingman, `by-the-way`, `morning-briefing`, `relative-date` (88–93 / 17,1–17,8 tok/s) | `24–37` (14 rdzeni) | węzeł 1 (`numactl --membind=1`), ~32,5 GiB | `models` (internal) | — |
+| `gemma` | domyślny (24/7) | **Gemma-4-12B Q4_K_M** + `mmproj-F16` (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — całe tło: L1→L2, godzinowe `hourly_l3`, nocna konsolidacja + douczanie routera, OCR paragonów, `message-digest`, `needs-action-today`, `voice-note` (29,2–29,9 / 7,1–7,3 tok/s) | `0–4,10–16` (po starcie HPS: `10–16`) | węzeł 0 (`numactl --membind=0`), ~9,9 GiB | `models` (internal) | — |
 | `qwen-flash` | `night` (ndz 03:30) | **Qwen3.8-Flash-Next UD-IQ4_XS** (125B-A6B, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `shared-Q8_0` `n_max=3`**, `-c 32768 -np 1 -ctk q8_0 -ctv q8_0`, `--reasoning off`) — 90-dniowe `weekly-dreaming` zamiast Bociana (2,69× szybciej) | `24–37` (14 rdzeni) | `--numa distribute` (oba węzły, ~91 GiB z MTP) | `models` (internal) | — |
 | `webui` | domyślny | Caddy: HTTPS z własnym urzędem certyfikacji przed czatem i API `/v1` modeli (bez logowania — dostęp tylko przez VPN) | `10–23` | — | `models`, `front` | `8443` (Bocian), `8445` (Gemma), `8447` (Qwen-Flash) |
 | `postgres` | domyślny | PostgreSQL 17 + `pgvector` (migracje `001`–`006`: trwałe `memory_l1`/`l2`/`l3`, HNSW `vector(1024)`, graf wiedzy, `router_training_*`, dzienniki audytowe) | `17–23` | węzeł 0 | `data` | `127.0.0.1:5432` |
@@ -17,11 +17,11 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 | `l1-archiver` | `audio` | Osobny proces czytający `stream:l1_transcripts` i archiwizujący `utterance_draft`/`utterance_refined` do PostgreSQL `memory_l1` | `17–23` | węzeł 0 | `data` | — |
 | `orchestrator` | `audio` | Daemon 24/7 (`python3 -m orchestrator.scheduler`): `VoiceWorker` + Piper PL TTS + harmonogram `hourly_l3` (`XX:05`), `nightly` (`03:00`), `weekly` (ndz `03:30`) | `17–23` | węzeł 0 | `data`, `models`, `front` | — |
 
-Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`006`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh).
+Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`006`), [systemd/](systemd/) (`alfred-weekly-dreaming.service`, `.timer`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh).
 
 ## Modele po NFS (`/srv/models`)
 
-Katalog `/srv/models` jest zamontowany na stałe w `/etc/fstab` po **NFS z TrueNAS** (`172.23.0.2:/mnt/dual-six-mirror/alfred-models`), co odciążyło lokalny dysk NVMe VM 107 o ok. 188 GiB (zajętość ~3%). Aktywne katalogi na NFS: `bocian/`, `gemma/`, `qwen-flash/`, `stt/`, `tts/`, `bielik/`. Ponieważ kontenery wczytują wagi raz do RAM (`--load-mode none`), opóźnienie NFS nie wpływa na szybkość generowania.
+Katalog `/srv/models` jest zamontowany na stałe w `/etc/fstab` po **NFS z TrueNAS** (`172.23.0.2:/mnt/dual-six-mirror/alfred-models`), co odciążyło lokalny dysk NVMe VM 107 o ok. 188 GiB (zajętość ~3%). Aktywne katalogi na NFS: `bocian/`, `gemma/`, `qwen-flash/`, `embeddings/` (`multilingual-e5-large` INT8 ONNX, 1024-dim), `stt/`, `tts/`, `bielik/`. Ponieważ kontenery wczytują wagi raz do RAM (`--no-mmap`), opóźnienie NFS nie wpływa na szybkość generowania.
 
 ## Uruchomienie (VM 107, użytkownik `swiercz`)
 
@@ -87,11 +87,11 @@ W OPNsense porty `8443`, `8445`, `8447` powinny być dostępne wyłącznie z zau
 
 ### 7. Cotygodniowe głębokie *dreaming* (Qwen3.8-Flash-Next, niedziela 03:30)
 
-Obsługuje skrypt [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh), który bezpiecznie:
+Obsługuje hostowy timer systemd (`alfred-weekly-dreaming.timer` zainstalowany w `/etc/systemd/system/` z [systemd/](systemd/), przy `ALFRED_WEEKLY_EXTERNAL=1` w kontenerze `orchestrator`) wywołujący [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh), który bezpiecznie:
 1. zatrzymuje `bocian` (zwalniając rdzenie `24–37` i ~33 GiB RAM);
 2. uruchamia `qwen-flash` (`--profile night`, `ik_llama.cpp` + `-rtr` + MTP `shared-Q8_0`, ~91 GiB z `--numa distribute`) i czeka do 600 s na `/health` (zimny start z NFS + repacking ~350 s);
-3. wywołuje 90-dniowy `DreamingJob` (`--weekly-url https://172.23.0.7:8447`, z automatycznym fallbackiem na Gemmę w razie awarii);
-4. przez `trap EXIT` **zawsze** zatrzymuje `qwen-flash`, przywraca `bocian` i rozgrzewa jego pamięć podręczną KV.
+3. wywołuje 90-dniowy `DreamingJob` przez obraz `alfred-orchestrator` (z `OnnxE5Embedder` 1024-dim i automatycznym fallbackiem na Gemmę w razie awarii);
+4. przez `trap EXIT` **zawsze** zatrzymuje `qwen-flash`, przywraca `bocian` i rozgrzewa oba jego prefiksy KV (`house-control` z narzędziami HA + `local-voice` przez `orchestrator.worker --warmup-bocian`).
 
 Ręczne wywołanie (np. testowo):
 

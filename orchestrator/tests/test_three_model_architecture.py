@@ -13,7 +13,8 @@ import unittest
 import uuid
 
 from orchestrator.dreaming import DreamingJob
-from orchestrator.embeddings import HashingPolishEmbedder
+from orchestrator.embeddings import HashingPolishEmbedder, create_default_embedder, default_embedder_paths
+from orchestrator.ha_client import DEFAULT_HA_TOOLS_SCHEMA
 from orchestrator.llm_client import LocalLLMClient
 from orchestrator.privacy import HouseMode, PrivacyState
 from orchestrator.safety import SafetyPolicy
@@ -33,11 +34,8 @@ class TestThreeModelRoutingAndSchedule(unittest.TestCase):
         bocian_skills = {
             "by-the-way",
             "house-control",
-            "message-digest",
             "morning-briefing",
-            "needs-action-today",
             "relative-date",
-            "voice-note",
             "wingman-hint",
         }
         gemma_and_night_skills = {
@@ -45,8 +43,11 @@ class TestThreeModelRoutingAndSchedule(unittest.TestCase):
             "l2-update",
             "l3-facts",
             "knowledge-consolidation",
+            "message-digest",
+            "needs-action-today",
             "query-routing",
             "receipt-reading",
+            "voice-note",
             "weekly-dreaming",
         }
 
@@ -82,6 +83,50 @@ class TestThreeModelRoutingAndSchedule(unittest.TestCase):
         self.assertEqual(sched.due_jobs(dt.datetime(2027, 4, 11, 3, 30)), ["weekly"])
         # Monday 03:30 -> not Sunday
         self.assertEqual(sched.due_jobs(dt.datetime(2027, 4, 12, 3, 30)), [])
+
+        # External host systemd timer mode (ALFRED_WEEKLY_EXTERNAL=1): skip in-container weekly
+        sched_ext = CronSchedule(weekly_enabled=False)
+        self.assertEqual(sched_ext.due_jobs(dt.datetime(2027, 4, 11, 3, 0)), ["nightly"])
+        self.assertEqual(sched_ext.due_jobs(dt.datetime(2027, 4, 11, 3, 30)), [])
+
+    def test_warmup_bocian_kv_cache_warms_both_ha_tools_and_plain_voice(self) -> None:
+        client = LocalLLMClient(continuous_url="http://bocian:8080", vision_url="http://gemma:8080")
+        sent: list[tuple[str, dict]] = []
+
+        def _fake_post(url: str, body, *, lock_key: str):
+            sent.append((url, dict(body)))
+            return {"timings": {"prompt_n": 100, "cache_n": 0}}
+
+        client._post_chat = _fake_post  # type: ignore[method-assign]
+        res = client.warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA)
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(sent[0][0], "http://bocian:8080")
+        self.assertEqual(sent[0][1].get("tools"), DEFAULT_HA_TOOLS_SCHEMA)
+        self.assertTrue(sent[0][1].get("cache_prompt"))
+        self.assertEqual(sent[0][1].get("max_tokens"), 1)
+        self.assertNotIn("tools", sent[1][1])
+        self.assertTrue(sent[1][1].get("cache_prompt"))
+        self.assertIn("house_control", res)
+        self.assertIn("local_voice", res)
+
+    def test_default_embedder_discovery_and_hashing_override(self) -> None:
+        prev = os.environ.get("ALFRED_EMBEDDER")
+        try:
+            os.environ["ALFRED_EMBEDDER"] = "hashing"
+            emb = create_default_embedder()
+            self.assertIsInstance(emb, HashingPolishEmbedder)
+            self.assertEqual(emb.dim, 1024)
+        finally:
+            if prev is None:
+                os.environ.pop("ALFRED_EMBEDDER", None)
+            else:
+                os.environ["ALFRED_EMBEDDER"] = prev
+
+        # Discovery helper returns valid file pair or None cleanly
+        found = default_embedder_paths()
+        if found is not None:
+            self.assertTrue(found[0].is_file())
+            self.assertTrue(found[1].is_file())
 
     def test_hourly_l3_indexes_pgvector_embeddings_immediately(self) -> None:
         class _FakeLLM:

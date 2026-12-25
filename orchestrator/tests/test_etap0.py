@@ -221,8 +221,15 @@ class TestLLMClientGuardrails(unittest.TestCase):
         slot_g, body_g = client.build_skill_request(
             "needs-action-today", {"today": "wtorek", "source": "mail", "message": "hej"}
         )
-        self.assertEqual(slot_g, "continuous")
+        # Async message triage routes to Gemma-4-12B ('night' slot, NUMA node 0)
+        self.assertEqual(slot_g, "night")
         self.assertIn("grammar", body_g)
+
+        slot_rt, body_rt = client.build_skill_request(
+            "relative-date", {"today": "wtorek 2027-04-06", "speaker": "Przemek", "utterance": "pojutrze o 15"}
+        )
+        self.assertEqual(slot_rt, "continuous")
+        self.assertEqual(body_rt["response_format"]["type"], "json_schema")
 
         receipt = REPO_ROOT / "bench/llm/fixtures/receipts/pharmacy_cash.png"
         slot_v, body_v = client.build_skill_request("receipt-reading", {}, image_path=receipt)

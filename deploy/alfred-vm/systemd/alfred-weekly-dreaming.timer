@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Alfred weekly 90-day deep dreaming every Sunday at 03:30
+
+[Timer]
+OnCalendar=Sun *-*-* 03:30:00
+Persistent=true
+Unit=alfred-weekly-dreaming.service
+
+[Install]
+WantedBy=timers.target

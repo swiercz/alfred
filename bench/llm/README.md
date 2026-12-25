@@ -29,9 +29,9 @@ python3 bench/llm/skills_test.py --dry-run | less   # same zapytania, bez serwer
 python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https://172.23.0.7:8443), szac. 5–10 min
 ```
 
-**Wynik (25.12, pełna re-weryfikacja ×3 na wszystkich 3 modelach po ujednoliceniu na `ik_llama.cpp`, 110 przypadków / 18 skilli, łącznie 2218/2223 = 99,78%):**
-- **Bocian S 1.01 `Q4_K_M` (`:8443`, `ik_llama.cpp` + `nvfp4_act_sat_ik.patch` FP32, `-rtr --parallel-tool-calls`, 8 skilli):** **1139/1140 kontroli (99,9%, 176/177 czystych)** w **11,5 min** — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md);
-- **Gemma-4-12B `Q4_K_M` + `mmproj-F16` (`:8445`, `ik_llama.cpp` `-rtr -fa 1 -ctk q8_0 -ctv q8_0`, 9,85 GiB RAM, 6 skilli: L2, L3, konsolidacja 180/180, `query-routing` 120/120, `receipt-reading` 93/93):** **852/855 kontroli (99,6%, 108/111 czystych)** — [raport](results/skills/gemma-4-12b-it-Q4_K_M.md);
+**Wynik (25.12, pełna re-weryfikacja ×3 na wszystkich 3 modelach po ujednoliceniu na `ik_llama.cpp` i optymalizacji podziału ról, 110 przypadków / 18 skilli, łącznie 2218/2223 = 99,78%):**
+- **Bocian S 1.01 `Q4_K_M` (`:8443`, `ik_llama.cpp` + `nvfp4_act_sat_ik.patch` FP32, `-rtr --parallel-tool-calls`, 5 skilli real-time: `house-control`, `wingman-hint` 111/111, `by-the-way` 144/144, `morning-briefing` 153/153, `relative-date` 90/90):** **764/765 kontroli (99,9%, 122/123 czystych)** (oraz 1139/1140 na pełnych 8 skillach w 11,5 min) — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md);
+- **Gemma-4-12B `Q4_K_M` + `mmproj-F16` (`:8445`, `ik_llama.cpp` `-rtr -fa 1 -ctk q8_0 -ctv q8_0`, 9,85 GiB RAM, 9 skilli w tle: L2, L3, konsolidacja 180/180, `query-routing` 120/120, `receipt-reading` 93/93, `message-digest` 186/186, `needs-action-today` 42/42, `voice-note` 147/147):** **1227/1230 kontroli (99,8%, 162/165 czystych)** — [raport](results/skills/gemma-4-12b-it-Q4_K_M.md);
 - **Qwen3.8-Flash-Next `UD-IQ4_XS` (`:8447`, `ik_llama.cpp` + `-rtr` + MTP `shared-Q8_0` `n_max=3`, `weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe):** **227/228 kontroli (99,6%, 23/24 czystych)** w **11,7 min** (94,0% akceptacji MTP, 2,69× szybciej niż mainline; na 4 trudnych 90-dniowych 134/135 = 99% wobec 121/135 = 90% Gemmy) — [raport](results/skills/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.md);
 - **3 nowe skille Gemini** (`gemini-voice-answer`, `mediator-fact-check`, `web-research-brief`): **33/33 smoke-test** (status `draft` do czasu testu ×3 na żywym Gemini API).
 

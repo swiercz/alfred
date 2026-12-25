@@ -1,22 +1,34 @@
-"""Local Polish text embeddings (384-dim) for hybrid pgvector + FTS search in memory_l3/l2.
+"""Local Polish text embeddings (1024-dim) for hybrid pgvector + FTS search in memory_l3/l2.
 
 Supports:
-- `OnnxE5Embedder`: `intfloat/multilingual-e5-small` ONNX on CPU (when onnxruntime + tokenizers + model available).
-- `HashingPolishEmbedder`: zero-dependency 384-dim char/word n-gram projection with Polish diacritic folding
-  and prefix stemming (handles Polish inflections like dentysta/dentysty/dentyście cleanly in < 0.2 ms).
+- `OnnxE5Embedder`: `intfloat/multilingual-e5-large` INT8 ONNX on CPU (native 1024-dim, strong Polish
+  semantic synonym matching, e.g. samochód <-> auto, lekarz <-> doktor, przegląd <-> serwis).
+- `HashingPolishEmbedder`: zero-dependency 1024-dim char/word n-gram projection with Polish diacritic
+  folding and prefix stemming (handles Polish inflections like dentysta/dentysty/dentyście in < 0.2 ms;
+  automatic fallback when ONNX runtime or model files are unavailable).
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
+import os
 import re
+from pathlib import Path
 from typing import Protocol, Sequence
 
 EMBEDDING_DIM = 1024
 
+log = logging.getLogger("alfred.embeddings")
+
 _PL_TRANS = str.maketrans("ąćęłńóśźżĄĆĘŁŃÓŚŹŻ", "acelnoszzacelnoszz")
 _WORD_RE = re.compile(r"[a-z0-9]{2,}")
+
+DEFAULT_EMBEDDER_DIRS = (
+    "/models/embeddings/multilingual-e5-large",
+    "/srv/models/embeddings/multilingual-e5-large",
+)
 
 
 def format_pgvector(vec: Sequence[float]) -> str:
@@ -33,7 +45,7 @@ class Embedder(Protocol):
 
 
 class HashingPolishEmbedder:
-    """Fast, deterministic 384-dim L2-normalized Polish embedder (char n-grams + word stems)."""
+    """Fast, deterministic 1024-dim L2-normalized Polish embedder (char n-grams + word stems)."""
 
     dim = EMBEDDING_DIM
 
@@ -73,31 +85,47 @@ class HashingPolishEmbedder:
 
 
 class OnnxE5Embedder:
-    """Optional `multilingual-e5-small` ONNX embedder on CPU (384-dim, high Polish semantic accuracy)."""
+    """Local `multilingual-e5-large` INT8 ONNX embedder on CPU (native 1024-dim, high Polish accuracy)."""
 
     dim = EMBEDDING_DIM
 
-    def __init__(self, model_path: str, tokenizer_path: str, *, num_threads: int = 2) -> None:
+    def __init__(
+        self,
+        model_path: str | Path,
+        tokenizer_path: str | Path,
+        *,
+        num_threads: int = 2,
+        max_length: int = 256,
+    ) -> None:
         import numpy as np  # noqa: PLC0415
         import onnxruntime as ort  # noqa: PLC0415
         from tokenizers import Tokenizer  # noqa: PLC0415
 
         self._np = np
+        self.model_path = str(model_path)
+        self.tokenizer_path = str(tokenizer_path)
+        self.max_length = max_length
+
         opts = ort.SessionOptions()
         opts.intra_op_num_threads = num_threads
         opts.inter_op_num_threads = 1
-        self._sess = ort.InferenceSession(model_path, sess_options=opts, providers=["CPUExecutionProvider"])
-        self._tok = Tokenizer.from_file(tokenizer_path)
+        self._sess = ort.InferenceSession(self.model_path, sess_options=opts, providers=["CPUExecutionProvider"])
+        self._tok = Tokenizer.from_file(self.tokenizer_path)
+        self._has_token_type_ids = any(i.name == "token_type_ids" for i in self._sess.get_inputs())
 
     def _encode(self, prefixed: str) -> list[float]:
         np = self._np
         enc = self._tok.encode(prefixed)
-        ids = np.array([enc.ids[:256]], dtype=np.int64)
-        mask = np.array([enc.attention_mask[:256]], dtype=np.int64)
+        ids_list = enc.ids[: self.max_length] or [0]
+        mask_list = enc.attention_mask[: self.max_length] or [1]
+        ids = np.array([ids_list], dtype=np.int64)
+        mask = np.array([mask_list], dtype=np.int64)
         feeds = {"input_ids": ids, "attention_mask": mask}
-        if any(i.name == "token_type_ids" for i in self._sess.get_inputs()):
+        if self._has_token_type_ids:
             feeds["token_type_ids"] = np.zeros_like(ids)
-        hidden = self._sess.run(None, feeds)[0]  # (1, seq, 384)
+        hidden = self._sess.run(None, feeds)[0]  # (1, seq, 1024)
+        if hidden.shape[-1] != self.dim:
+            raise ValueError(f"Expected {self.dim}-dim ONNX embedding, got {hidden.shape[-1]}")
         mask_f = mask[:, :, np.newaxis].astype(np.float32)
         pooled = (hidden * mask_f).sum(axis=1) / np.clip(mask_f.sum(axis=1), 1e-9, None)
         vec = pooled[0]
@@ -111,3 +139,41 @@ class OnnxE5Embedder:
 
     def embed_passage(self, text: str) -> list[float]:
         return self._encode(f"passage: {text}")
+
+
+def default_embedder_paths(search_dirs: Sequence[str | Path] | None = None) -> tuple[Path, Path] | None:
+    """Return `(model_onnx, tokenizer_json)` if a local 1024-dim ONNX embedder exists."""
+    env_dir = os.environ.get("ALFRED_EMBEDDER_DIR", "").strip()
+    candidates: list[Path] = []
+    if env_dir:
+        candidates.append(Path(env_dir))
+    for d in search_dirs or DEFAULT_EMBEDDER_DIRS:
+        p = Path(d)
+        if p not in candidates:
+            candidates.append(p)
+    for directory in candidates:
+        tok = directory / "tokenizer.json"
+        if not tok.is_file():
+            continue
+        for fname in ("model_quantized.onnx", "model.onnx"):
+            mdl = directory / fname
+            if mdl.is_file():
+                return mdl, tok
+    return None
+
+
+def create_default_embedder(*, num_threads: int = 4) -> Embedder:
+    """Create `OnnxE5Embedder` when available, otherwise fall back to `HashingPolishEmbedder`."""
+    mode = os.environ.get("ALFRED_EMBEDDER", "auto").strip().lower()
+    if mode == "hashing":
+        return HashingPolishEmbedder()
+    paths = default_embedder_paths()
+    if paths is not None:
+        model_path, tok_path = paths
+        try:
+            emb = OnnxE5Embedder(model_path, tok_path, num_threads=num_threads)
+            log.info("Loaded OnnxE5Embedder (%d-dim) from %s", emb.dim, model_path)
+            return emb
+        except Exception as exc:
+            log.warning("Could not load OnnxE5Embedder from %s (%s); falling back to HashingPolishEmbedder", model_path, exc)
+    return HashingPolishEmbedder()

@@ -26,6 +26,7 @@ from .classifier import AdaptiveQueryClassifier
 from .connectors import CalendarConnector, SignalConnector
 from .dreaming import DreamingJob
 from .egress import EgressGuard
+from .embeddings import create_default_embedder
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
@@ -49,6 +50,7 @@ class CronSchedule:
     weekly_weekday: int = 6   # Sunday (Monday=0 .. Sunday=6)
     weekly_hour: int = 3
     weekly_minute: int = 30
+    weekly_enabled: bool = True
     _last_run: dict[str, str] = field(default_factory=dict)
 
     def due_jobs(self, now: dt.datetime) -> list[str]:
@@ -64,7 +66,8 @@ class CronSchedule:
                 self._last_run["nightly"] = day_key
                 due.append("nightly")
         if (
-            now.weekday() == self.weekly_weekday
+            self.weekly_enabled
+            and now.weekday() == self.weekly_weekday
             and now.hour == self.weekly_hour
             and now.minute == self.weekly_minute
         ):
@@ -88,7 +91,8 @@ def run_daemon(
     schedule: CronSchedule | None = None,
 ) -> None:
     stop = stop_event or threading.Event()
-    sched = schedule or CronSchedule()
+    weekly_external = os.environ.get("ALFRED_WEEKLY_EXTERNAL", "").strip().lower() in ("1", "true", "yes")
+    sched = schedule or CronSchedule(weekly_enabled=not weekly_external)
 
     redis_host = os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
     redis_port = int(os.environ.get("ALFRED_REDIS_PORT", "6379"))
@@ -96,6 +100,7 @@ def run_daemon(
     redis_l1_port = int(os.environ.get("ALFRED_REDIS_L1_PORT", "6380"))
 
     pg = PostgresStore()
+    embedder = create_default_embedder()
     egress = EgressGuard(log_sink=pg.log_egress)
     llm = LocalLLMClient()
     safety = build_default_safety_policy()
@@ -113,7 +118,7 @@ def run_daemon(
                 continue
     except Exception as exc:
         log.warning("Could not load persisted router examples on startup: %s", exc)
-    dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier)
+    dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
     signal_conn = SignalConnector()
     _calendar_conn = CalendarConnector()
 
@@ -130,7 +135,7 @@ def run_daemon(
 
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
     wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
-    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1)
+    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1, embedder=embedder)
     tts = build_default_tts()
     filler_bank = FillerBank()
     try:
@@ -148,6 +153,7 @@ def run_daemon(
         turn_handler=turn_handler,
         tts=tts,
         pg=pg,
+        embedder=embedder,
         l2_provider=_zone_l2_summary,
         privacy_provider=hps.privacy_state_for,
         person_registry=hps.registry,
@@ -156,20 +162,11 @@ def run_daemon(
         on_audio=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
     )
 
-    # Warm Bocian's system prompt KV cache in the background so the very first voice turn is fast
+    # Warm Bocian's KV cache for both HA tools + plain voice prefixes so the first turn is fast
     def _warmup_bocian_cache() -> None:
         try:
-            from .streaming import stream_openai_sse  # noqa: PLC0415
-            from .llm_client import prompt_loader  # noqa: PLC0415
-
-            sys_prompt = prompt_loader.load_text("system", "local-voice")[1]
-            body = {
-                "messages": [{"role": "system", "content": sys_prompt}, {"role": "user", "content": "Cześć."}],
-                "max_tokens": 1,
-                "temperature": 0.0,
-            }
-            list(stream_openai_sse(llm.urls["continuous"], body, timeout=30, ca_file=llm.ca_file))
-            log.info("Bocian system prompt KV cache warmed up")
+            stats = llm.warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA)
+            log.info("Bocian KV cache warmed up (house-control + local-voice): %s", stats)
         except Exception as exc:
             log.debug("Bocian warmup skipped: %s", exc)
 

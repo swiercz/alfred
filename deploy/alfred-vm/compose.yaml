@@ -215,6 +215,8 @@ services:
       ALFRED_REDIS_L1_PORT: "6379"
       ALFRED_TTS_MODELS_DIR: /models/tts
       ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-gosia-medium}
+      ALFRED_EMBEDDER_DIR: ${ALFRED_EMBEDDER_DIR:-/models/embeddings/multilingual-e5-large}
+      ALFRED_WEEKLY_EXTERNAL: ${ALFRED_WEEKLY_EXTERNAL:-1}
       BOCIAN_URL: http://bocian:8080
       GEMMA_URL: http://gemma:8080
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}

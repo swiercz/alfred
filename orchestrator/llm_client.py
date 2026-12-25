@@ -29,8 +29,10 @@ if str(REPO_ROOT / "prompts") not in sys.path:
 
 import loader as prompt_loader  # noqa: E402
 
-# Skills routed to Gemma-4-12B (NUMA node 0, 24/7): L1->L2, L2->L3, consolidation, vision OCR.
-# Bocian (NUMA node 1, 24/7) stays dedicated to Alfred's voice responses and fast interactive tasks.
+# Skills routed to Gemma-4-12B (NUMA node 0, 24/7): L1->L2, L2->L3, consolidation, vision OCR,
+# and async background message/voice-note processing (all verified 100% x3 on Gemma).
+# Bocian (NUMA node 1, 24/7) stays dedicated strictly to real-time voice, HA control, Wingman,
+# by-the-way, spoken morning-briefing, and relative-date.
 GEMMA_SKILLS = frozenset({
     "l2-update",
     "l2-topic-change",
@@ -39,6 +41,9 @@ GEMMA_SKILLS = frozenset({
     "receipt-reading",
     "query-routing",
     "weekly-dreaming",
+    "message-digest",
+    "needs-action-today",
+    "voice-note",
 })
 
 log = logging.getLogger("alfred.llm_client")
@@ -257,3 +262,46 @@ class LocalLLMClient:
             except Exception as exc:
                 log.warning("Weekly model (%s) unavailable (%s); falling back to Gemma (%s)", self.weekly_url, exc, self.urls["night"])
         return self._post_chat(self.urls[slot], body, lock_key=slot)
+
+    def warmup_bocian_kv_cache(self, *, tools_schema: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        """Warm Bocian's KV cache for BOTH interactive prefixes used by TurnHandler:
+        1. `house-control` (local-voice + house-control rules + HA tools schema)
+        2. `local-voice` (plain voice stream without tools)
+        Sending exact prefixes avoids a cold ~1068-token prefill on the first live voice turn.
+        """
+        results: dict[str, Any] = {}
+        if tools_schema:
+            _, ha_body = self.build_skill_request(
+                "house-control",
+                {
+                    "facts": "brak",
+                    "speaker": "Przemek",
+                    "now": "2027-01-01 08:00",
+                    "presence": "Przemek",
+                    "house_mode": "SOLO_PRZEMEK",
+                    "mode_rules": "",
+                    "question": "Cześć.",
+                },
+                tools=tools_schema,
+            )
+            ha_body["max_tokens"] = 1
+            ha_body["temperature"] = 0.0
+            ha_body["cache_prompt"] = True
+            resp = self._post_chat(self.urls["continuous"], ha_body, lock_key="continuous")
+            tm = resp.get("timings") or {}
+            results["house_control"] = {"prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n")}
+
+        sys_voice = prompt_loader.load_text("system", "local-voice")[1]
+        voice_body = {
+            "messages": [
+                {"role": "system", "content": sys_voice},
+                {"role": "user", "content": "Cześć."},
+            ],
+            "max_tokens": 1,
+            "temperature": 0.0,
+            "cache_prompt": True,
+        }
+        resp_v = self._post_chat(self.urls["continuous"], voice_body, lock_key="continuous")
+        tm_v = resp_v.get("timings") or {}
+        results["local_voice"] = {"prompt_n": tm_v.get("prompt_n"), "cache_n": tm_v.get("cache_n")}
+        return results

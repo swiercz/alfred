@@ -14,6 +14,8 @@ import time
 from .apartment import build_default_safety_policy
 from .dreaming import DreamingJob
 from .egress import EgressGuard
+from .embeddings import create_default_embedder
+from .ha_client import DEFAULT_HA_TOOLS_SCHEMA
 from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
 from .privacy import PresentPerson, resolve_privacy_state
@@ -26,7 +28,7 @@ def run_l1_worker() -> int:
     pg = PostgresStore()
     cache = RedisL1Buffer()
     stream = RedisL1Stream()
-    pipe = MemoryPipeline(llm=LocalLLMClient(), pg=pg, l1_cache=cache)
+    pipe = MemoryPipeline(llm=LocalLLMClient(), pg=pg, l1_cache=cache, embedder=create_default_embedder())
     default_privacy = resolve_privacy_state([PresentPerson("przemek", "owner"), PresentPerson("marta", "owner")])
     print("Alfred L1->L2->L3 worker listening on Redis Stream `stream:l1_transcripts`...", flush=True)
     while True:
@@ -52,6 +54,7 @@ def run_l1_worker() -> int:
 
 def run_interactive_chat(speaker: str = "przemek") -> int:
     pg = PostgresStore()
+    emb = create_default_embedder()
     llm = LocalLLMClient()
     egress = EgressGuard(log_sink=pg.log_egress)
     gemini = GeminiClient(egress=egress)
@@ -71,7 +74,7 @@ def run_interactive_chat(speaker: str = "przemek") -> int:
             return 0
         if not q:
             return 0
-        facts = pg.search_memory_l3(q, limit=5, include_unconfirmed=True)
+        facts = pg.search_memory_l3(q, limit=5, include_unconfirmed=True, query_embedding=emb.embed_query(q))
         print("Alfred> ", end="", flush=True)
         res = handler.handle_turn(
             question=q,
@@ -93,20 +96,24 @@ def main() -> int:
     ap.add_argument("--hourly", action="store_true", help="run hourly daytime Gemma L2->L3 consolidation + pgvector indexing")
     ap.add_argument("--nightly", action="store_true", help="run nightly Gemma dreaming + classifier training")
     ap.add_argument("--weekly", action="store_true", help="run weekly 90-day deep dreaming (Qwen3.8-Flash-Next / Gemma fallback)")
+    ap.add_argument("--warmup-bocian", action="store_true", help="warm Bocian KV cache for house-control (with HA tools) + local-voice")
     ap.add_argument("--speaker", default="przemek", help="speaker_id for --chat (default: przemek)")
     args = ap.parse_args()
     if args.l1_worker:
         return run_l1_worker()
     if args.chat:
         return run_interactive_chat(speaker=args.speaker)
+    if args.warmup_bocian:
+        print(LocalLLMClient().warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA))
+        return 0
     if args.hourly:
-        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore()).run_hourly_l3(lookback_hours=1))
+        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder()).run_hourly_l3(lookback_hours=1))
         return 0
     if args.nightly:
-        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore()).run_nightly())
+        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder()).run_nightly())
         return 0
     if args.weekly:
-        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore()).run_weekly_deep(lookback_days=90))
+        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder()).run_weekly_deep(lookback_days=90))
         return 0
     ap.print_help()
     return 0

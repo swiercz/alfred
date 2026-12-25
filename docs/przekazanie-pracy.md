@@ -1,6 +1,6 @@
 # Przekazanie pracy — stan na 25.12.2026
 
-> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.99); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
+> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.100); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
 
 ## 1. Jak pracujemy
 
@@ -25,10 +25,10 @@
 | :--- | :--- |
 | Newton | Proxmox VE 9.3, Supermicro X10DRi-T4+, 2 × Xeon E5-2698 v4 (2 × 20 rdzeni, AVX2), 512 GB RAM, bez GPU; ARC ZFS 32 GiB |
 | VM 107 `alfred` | Debian, 48 vCPU na 2 węzłach NUMA (`alfred-pin`), ~157 GiB RAM (2 × 78,7 GiB), dysk 256 GB NVMe (3% zajętości), bez swapu; IP `172.23.0.7/16`. Pule: `0–9` HPS (tymczasowo `0–4` współdzielone z Gemmą do startu HPS), `10–16` Gemma, `17–23` usługi/bazy/audio, `24–37` Bocian/Qwen-Flash, `38–47` zapas |
-| Modele (`/srv/models`) | Zamontowane na stałe po **NFS z TrueNAS** (`172.23.0.2:/mnt/dual-six-mirror/alfred-models`, wpis w `/etc/fstab`). Aktywne katalogi: `bocian`, `gemma`, `qwen-flash` (w tym `mtp-shared-Q8_0` 2,6 GiB; zbędny `mtp-Q8_0` 3,9 GiB usunięty 25.12), `stt`, `tts`, `bielik` |
-| **1. Bocian S 1.01 `Q4_K_M`** | `:8443`, węzeł NUMA 1 (`24–37`, 14 rdzeni, **32,45 GiB** z `ple-Q4_0`), **24/7**, **88–93 / 17,1–17,8 tok/s**, start 13 s, ciepła tura 4,8 s (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`** ze skalami FP32, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — wyłącznie szybkie odpowiedzi głosowe i sterowanie domem |
-| **2. Gemma-4-12B `Q4_K_M` + `mmproj-F16`** | `:8445`, węzeł NUMA 0 (`0–4,10–16`, **9,85 GiB RAM**, -6,18 GiB), **24/7**, **29,2–29,9 / 7,1–7,3 tok/s** (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — całodzienne L1→L2, **godzinowe L2→L3 (`hourly_l3`) + `pgvector`**, nocna konsolidacja + douczanie routera (`query-routing`) i OCR paragonów (`receipt-reading`) |
-| **3. Qwen3.8-Flash-Next `UD-IQ4_XS`** | `:8447`, 125B-A6B (~91 GiB z `mtp-shared-Q8_0`, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `n_max=3`**, `-ctk q8_0 -ctv q8_0 --numa distribute --reasoning off`, **38,74 / 12,76 tok/s**, 94% akceptacji MTP, **2,69× szybciej**), profil `night` — **niedziela 03:30**, 90-dniowe głębokie `weekly-dreaming` przez [run_weekly_qwen_flash.sh](../deploy/alfred-vm/tools/run_weekly_qwen_flash.sh) (limit startu 600 s, bezpieczna podmiana `bocian → qwen-flash → bocian` z `trap EXIT` i fallbackiem na Gemmę) |
+| Modele (`/srv/models`) | Zamontowane na stałe po **NFS z TrueNAS** (`172.23.0.2:/mnt/dual-six-mirror/alfred-models`, wpis w `/etc/fstab`). Aktywne katalogi: `bocian`, `gemma`, `qwen-flash` (w tym `mtp-shared-Q8_0` 2,6 GiB; zbędny `mtp-Q8_0` 3,9 GiB usunięty 25.12), `embeddings` (`multilingual-e5-large` INT8 ONNX, 536 MiB + `tokenizer.json`, 1024 wym.), `stt`, `tts`, `bielik` |
+| **1. Bocian S 1.01 `Q4_K_M`** | `:8443`, węzeł NUMA 1 (`24–37`, 14 rdzeni, **32,45 GiB** z `ple-Q4_0`), **24/7**, **88–93 / 17,1–17,8 tok/s**, start 13 s, ciepła tura 4,8 s (**`ik_llama.cpp` `0a394f92` + `nvfp4_act_sat_ik.patch`** ze skalami FP32, `-rtr -fa 1 -c 65536 -np 2 --no-mmap --ple-file --parallel-tool-calls --reasoning off`) — wyłącznie real-time: głos, `house-control`, `wingman-hint`, `by-the-way`, mówiony `morning-briefing`, `relative-date` (dwuprefiksowy warmup KV przy starcie i po powrocie z `qwen-flash`) |
+| **2. Gemma-4-12B `Q4_K_M` + `mmproj-F16`** | `:8445`, węzeł NUMA 0 (`0–4,10–16`, **9,85 GiB RAM**, -6,18 GiB), **24/7**, **29,2–29,9 / 7,1–7,3 tok/s** (**`ik_llama.cpp` `0a394f92`**, `-rtr -fa 1 -c 16384 -np 1 --no-mmap -ctk q8_0 -ctv q8_0 --reasoning off`) — całe przetwarzanie w tle: L1→L2, **godzinowe L2→L3 (`hourly_l3`) + `pgvector`**, nocna konsolidacja + douczanie routera (`query-routing`), OCR paragonów (`receipt-reading`) oraz `message-digest`, `needs-action-today`, `voice-note` |
+| **3. Qwen3.8-Flash-Next `UD-IQ4_XS`** | `:8447`, 125B-A6B (~91 GiB z `mtp-shared-Q8_0`, **`ik_llama.cpp` `0a394f92` + `-rtr` + MTP `n_max=3`**, `-ctk q8_0 -ctv q8_0 --numa distribute --reasoning off`, **38,74 / 12,76 tok/s**, 94% akceptacji MTP, **2,69× szybciej**), profil `night` — **niedziela 03:30** przez hostowy timer systemd `alfred-weekly-dreaming.timer` → [run_weekly_qwen_flash.sh](../deploy/alfred-vm/tools/run_weekly_qwen_flash.sh) (`ALFRED_WEEKLY_EXTERNAL=1` w kontenerze, limit startu 600 s, bezpieczna podmiana `bocian → qwen-flash → bocian` + warmup KV i fallback na Gemmę) |
 | Bazy i usługi Docker | `webui` (Caddy HTTPS `:8443/:8445/:8447`), `postgres` (`pgvector/pgvector:pg17`, `127.0.0.1:5432`, migracje `001`–`006` wdrożone), `redis` (`127.0.0.1:6379`, AOF + Streams/PubSub), `redis-l1` (`127.0.0.1:6380`, RAM-only), profil `audio`: `audio-gateway`, `l1-archiver`, `orchestrator` |
 | Dysk systemowy NVMe | Netac 1 TB (wspólny na hoście) ma 49% zużycia i brak PLP — przeniesienie modeli na NFS odciążyło VM 107 do 3%, ale wymiana NVMe hosta przed produkcją pozostaje zalecana (DESIGN.md, sekcja 6 pkt 25) |
 
@@ -36,9 +36,9 @@
 
 ### Prompty i umiejętności — 18 skilli, 110 przypadków ([prompts/](../prompts/README.md))
 - `prompts/validate.py`: **OK** (5 promptów/fragmentów, 18 skilli).
-- Pełna re-weryfikacja ×3 na wszystkich 3 modelach po ujednoliceniu na `ik_llama.cpp` (25.12, łącznie **2218/2223 = 99,78%**):
-  - **Bocian S 1.01** (8 skilli: `house-control`, `by-the-way`, `wingman-hint` 111/111, `morning-briefing`, `message-digest`, `needs-action-today`, `voice-note`, `relative-date`): **1139/1140 (99,9%, 176/177 czystych)** w **11,5 min**;
-  - **Gemma-4-12B** (6 skilli: `l2-update` 225/225, `l2-topic-change` 75/75, `l3-facts` 159/162, `knowledge-consolidation` 180/180, `query-routing` 120/120, `receipt-reading` 93/93): **852/855 (99,6%, 108/111 czystych)**;
+- Pełna re-weryfikacja ×3 na wszystkich 3 modelach po ujednoliceniu na `ik_llama.cpp` i optymalizacji podziału ról (25.12, łącznie **2218/2223 = 99,78%**):
+  - **Bocian S 1.01** (5 skilli real-time: `house-control` 266/267, `wingman-hint` 111/111, `by-the-way` 144/144, `morning-briefing` 153/153, `relative-date` 90/90): **764/765 (99,9%, 122/123 czystych)**;
+  - **Gemma-4-12B** (9 skilli w tle: `l2-update` 225/225, `l2-topic-change` 75/75, `l3-facts` 159/162, `knowledge-consolidation` 180/180, `query-routing` 120/120, `receipt-reading` 93/93, `message-digest` 186/186, `needs-action-today` 42/42, `voice-note` 147/147): **1227/1230 (99,8%, 162/165 czystych)**;
   - **Qwen3.8-Flash-Next** (`ik_llama.cpp` + MTP `n_max=3`, `weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe): **227/228 (99,6%, 23/24 czystych)** w **11,7 min** przy 94% akceptacji MTP (na 4 trudnych 90-dniowych: 134/135 = 99% vs Gemma 121/135 = 90%);
   - **Gemini** (3 nowe skille: `gemini-voice-answer`, `mediator-fact-check`, `web-research-brief`): **33/33 smoke-test**, status `draft` do czasu testu ×3 na żywym Gemini API.
 
@@ -51,16 +51,16 @@
 ### Orkiestrator (`orchestrator/`)
 - Router < 0,5 ms ([classifier.py](../orchestrator/classifier.py), [router.py](../orchestrator/router.py)): `AdaptiveQueryClassifier` (char 3–5-gramy + unigramy/bigramy), twarde bramki bezpieczeństwa, zachowanie `LOCAL_HA` w trybie offline/prywatnym, nocne douczanie przez Gemmę.
 - Tura głosowa i responsywność ([turn_handler.py](../orchestrator/turn_handler.py), [voice_worker.py](../orchestrator/voice_worker.py), [streaming.py](../orchestrator/streaming.py)): równoległa kolejka TTS (nie blokuje SSE), anty-ciszowy timer `FillerBank` (750 ms), autoryzacja `PersonRegistry` (Resident-Only Wake), `[CHIME_CONFIRM]`, podział `---SIGNAL---`, deterministyczne F16 (*„zapomnij”* czyści Redis L1 i Postgres `memory_l1`, *„tryb prywatny”*).
-- Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim), daemon 24/7 (`hourly_l3`, `nightly`, niedzielny `weekly` + warmup KV Bociana).
+- Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim z lokalnym **`OnnxE5Embedder`** `multilingual-e5-large` INT8 ONNX i fallbackiem na `HashingPolishEmbedder`), daemon 24/7 (`hourly_l3`, `nightly`, dwuprefiksowy warmup KV Bociana; niedzielny `weekly` przez hostowy timer systemd `alfred-weekly-dreaming.timer`).
 
-### Testy automatyczne — **93/93 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp`)
+### Testy automatyczne — **95/95 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp`)
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 prompts/validate.py
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s audio/tests -v
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s orchestrator/tests -v
 ```
 - `audio/tests`: **14/14 OK** (`4,1 s`, w tym live gateway → Redis → L1Archiver → Postgres).
-- `orchestrator/tests`: **79/79 OK** (`270,1 s`, w tym 14 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis; łącznie **15 testów live E2E**).
+- `orchestrator/tests`: **81/81 OK** (w tym 14 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis; łącznie **15 testów live E2E** + testy `warmup_bocian_kv_cache`, `ALFRED_WEEKLY_EXTERNAL` i `OnnxE5Embedder`).
 
 ## 4. Co dalej
 
@@ -76,7 +76,7 @@ ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s or
 
 | Temat | Plik |
 | :--- | :--- |
-| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.99) |
+| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.100) |
 | Wdrożenie w VM 107 (Docker Compose, NFS, 3 modele, profil `audio`) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md) |
 | Prompty i 18 umiejętności | [prompts/README.md](../prompts/README.md) |
 | Testy modeli i 110 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |
