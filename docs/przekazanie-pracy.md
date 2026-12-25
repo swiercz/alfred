@@ -1,6 +1,6 @@
 # Przekazanie pracy — stan na 25.12.2026
 
-> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.103); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
+> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.104); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
 
 ## 1. Jak pracujemy
 
@@ -76,7 +76,8 @@ ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s or
 
 | Temat | Plik |
 | :--- | :--- |
-| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.103) |
+| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.104) |
+| Schemat architektury i 10 diagramów sekwencji (SVG) | [architektura-diagramy.md](architektura-diagramy.md), [diagrams/](diagrams/) |
 | Wdrożenie w VM 107 (Docker Compose, NFS, 3 modele, profil `audio`) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md) |
 | Prompty i 18 umiejętności | [prompts/README.md](../prompts/README.md) |
 | Testy modeli i 120 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |

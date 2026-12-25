@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1386 1441" width="1386" height="1441" role="img" aria-label="UC3: Prywatność, sejfy EYES_ONLY, tryb gości, F16 „zapomnij” i tryb prywatny / rozmowa zdalna">
+<title>UC3: Prywatność, sejfy EYES_ONLY, tryb gości, F16 „zapomnij” i tryb prywatny / rozmowa zdalna</title>
+<defs><filter id="shadow" x="-4%" y="-4%" width="108%" height="110%"><feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#0F172A" flood-opacity="0.08"/></filter><marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#334155"/></marker><marker id="arrow-slate-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#334155" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#1D4ED8"/></marker><marker id="arrow-blue-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#1D4ED8" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#0F766E"/></marker><marker id="arrow-teal-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#0F766E" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#047857"/></marker><marker id="arrow-emerald-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#047857" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-indigo" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#4338CA"/></marker><marker id="arrow-indigo-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#4338CA" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#6D28D9"/></marker><marker id="arrow-purple-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#6D28D9" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#BE123C"/></marker><marker id="arrow-red-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#BE123C" stroke-width="1.8" stroke-linecap="round"/></marker><marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="#B45309"/></marker><marker id="arrow-amber-open" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 1 1.5 L 8.5 5 L 1 8.5" fill="none" stroke="#B45309" stroke-width="1.8" stroke-linecap="round"/></marker></defs>
+<rect x="0" y="0" width="1386" height="1441" fill="#F8FAFC"/>
+<rect x="0.0" y="0.0" width="1386.0" height="78.0" rx="0.0" fill="#0F172A" stroke="#0F172A" stroke-width="0"/>
+<line x1="155.5" y1="160.0" x2="155.5" y2="1341.0" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,5"/>
+<line x1="370.5" y1="160.0" x2="370.5" y2="1341.0" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,5"/>
+<line x1="585.5" y1="160.0" x2="585.5" y2="1341.0" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,5"/>
+<line x1="800.5" y1="160.0" x2="800.5" y2="1341.0" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,5"/>
+<line x1="1015.5" y1="160.0" x2="1015.5" y2="1341.0" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,5"/>
+<line x1="1230.5" y1="160.0" x2="1230.5" y2="1341.0" stroke="#94A3B8" stroke-width="1.6" stroke-dasharray="6,5"/>
+<rect x="59.0" y="96.0" width="193.0" height="64.0" rx="9.0" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 68.0 96.0 H 243.0 Q 252.0 96.0 252.0 105.0 V 134.0 H 59.0 V 105.0 Q 59.0 96.0 68.0 96.0 Z" fill="#1E3A5F"/>
+<text x="155.5" y="119.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Przemek / Marta</text>
+<text x="155.5" y="151.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F172A" text-anchor="middle">Salon / Biuro / Signal</text>
+<rect x="274.0" y="96.0" width="193.0" height="64.0" rx="9.0" fill="#F0F9FF" stroke="#7DD3FC" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 283.0 96.0 H 458.0 Q 467.0 96.0 467.0 105.0 V 134.0 H 274.0 V 105.0 Q 274.0 96.0 283.0 96.0 Z" fill="#0369A1"/>
+<text x="370.5" y="119.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">HpsPresenceBridge</text>
+<text x="370.5" y="151.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0C4A6E" text-anchor="middle">Tryb domu + sprzężenie</text>
+<rect x="489.0" y="96.0" width="193.0" height="64.0" rx="9.0" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 498.0 96.0 H 673.0 Q 682.0 96.0 682.0 105.0 V 134.0 H 489.0 V 105.0 Q 489.0 96.0 498.0 96.0 Z" fill="#312E81"/>
+<text x="585.5" y="119.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">audio-gateway</text>
+<text x="585.5" y="151.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E1B4B" text-anchor="middle">Nasłuch ciągły + VAD</text>
+<rect x="704.0" y="96.0" width="193.0" height="64.0" rx="9.0" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 713.0 96.0 H 888.0 Q 897.0 96.0 897.0 105.0 V 134.0 H 704.0 V 105.0 Q 704.0 96.0 713.0 96.0 Z" fill="#312E81"/>
+<text x="800.5" y="111.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">TurnHandler /</text>
+<text x="800.5" y="126.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">MemoryPipeline</text>
+<text x="800.5" y="151.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E1B4B" text-anchor="middle">Fail-Safe Local • Filtry L3</text>
+<rect x="919.0" y="96.0" width="193.0" height="64.0" rx="9.0" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 928.0 96.0 H 1103.0 Q 1112.0 96.0 1112.0 105.0 V 134.0 H 919.0 V 105.0 Q 919.0 96.0 928.0 96.0 Z" fill="#065F46"/>
+<text x="1015.5" y="119.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Bocian S 1.01</text>
+<text x="1015.5" y="151.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#064E3B" text-anchor="middle">Lokalny LLM (:8443)</text>
+<rect x="1134.0" y="96.0" width="193.0" height="64.0" rx="9.0" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 1143.0 96.0 H 1318.0 Q 1327.0 96.0 1327.0 105.0 V 134.0 H 1134.0 V 105.0 Q 1134.0 96.0 1143.0 96.0 Z" fill="#92400E"/>
+<text x="1230.5" y="111.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">Redis + Redis-L1</text>
+<text x="1230.5" y="126.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">+ PostgreSQL</text>
+<text x="1230.5" y="151.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#451A03" text-anchor="middle">private_zones • L1 • audit</text>
+<rect x="59.0" y="1341.0" width="193.0" height="64.0" rx="9.0" fill="#EFF6FF" stroke="#93C5FD" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 68.0 1341.0 H 243.0 Q 252.0 1341.0 252.0 1350.0 V 1379.0 H 59.0 V 1350.0 Q 59.0 1341.0 68.0 1341.0 Z" fill="#1E3A5F"/>
+<text x="155.5" y="1364.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Przemek / Marta</text>
+<text x="155.5" y="1396.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0F172A" text-anchor="middle">Salon / Biuro / Signal</text>
+<rect x="274.0" y="1341.0" width="193.0" height="64.0" rx="9.0" fill="#F0F9FF" stroke="#7DD3FC" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 283.0 1341.0 H 458.0 Q 467.0 1341.0 467.0 1350.0 V 1379.0 H 274.0 V 1350.0 Q 274.0 1341.0 283.0 1341.0 Z" fill="#0369A1"/>
+<text x="370.5" y="1364.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">HpsPresenceBridge</text>
+<text x="370.5" y="1396.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#0C4A6E" text-anchor="middle">Tryb domu + sprzężenie</text>
+<rect x="489.0" y="1341.0" width="193.0" height="64.0" rx="9.0" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 498.0 1341.0 H 673.0 Q 682.0 1341.0 682.0 1350.0 V 1379.0 H 489.0 V 1350.0 Q 489.0 1341.0 498.0 1341.0 Z" fill="#312E81"/>
+<text x="585.5" y="1364.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">audio-gateway</text>
+<text x="585.5" y="1396.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E1B4B" text-anchor="middle">Nasłuch ciągły + VAD</text>
+<rect x="704.0" y="1341.0" width="193.0" height="64.0" rx="9.0" fill="#EEF2FF" stroke="#A5B4FC" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 713.0 1341.0 H 888.0 Q 897.0 1341.0 897.0 1350.0 V 1379.0 H 704.0 V 1350.0 Q 704.0 1341.0 713.0 1341.0 Z" fill="#312E81"/>
+<text x="800.5" y="1356.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">TurnHandler /</text>
+<text x="800.5" y="1371.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">MemoryPipeline</text>
+<text x="800.5" y="1396.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#1E1B4B" text-anchor="middle">Fail-Safe Local • Filtry L3</text>
+<rect x="919.0" y="1341.0" width="193.0" height="64.0" rx="9.0" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 928.0 1341.0 H 1103.0 Q 1112.0 1341.0 1112.0 1350.0 V 1379.0 H 919.0 V 1350.0 Q 919.0 1341.0 928.0 1341.0 Z" fill="#065F46"/>
+<text x="1015.5" y="1364.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.3" font-weight="700" fill="#FFFFFF" text-anchor="middle">Bocian S 1.01</text>
+<text x="1015.5" y="1396.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#064E3B" text-anchor="middle">Lokalny LLM (:8443)</text>
+<rect x="1134.0" y="1341.0" width="193.0" height="64.0" rx="9.0" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1.8" filter="url(#shadow)"/>
+<path d="M 1143.0 1341.0 H 1318.0 Q 1327.0 1341.0 1327.0 1350.0 V 1379.0 H 1134.0 V 1350.0 Q 1134.0 1341.0 1143.0 1341.0 Z" fill="#92400E"/>
+<text x="1230.5" y="1356.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">Redis + Redis-L1</text>
+<text x="1230.5" y="1371.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="700" fill="#FFFFFF" text-anchor="middle">+ PostgreSQL</text>
+<text x="1230.5" y="1396.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="500" fill="#451A03" text-anchor="middle">private_zones • L1 • audit</text>
+<line x1="28" y1="208.0" x2="1358" y2="208.0" stroke="#CBD5E1" stroke-width="1.5"/>
+<polyline points="370.5,286.0 798.5,286.0" fill="none" stroke="#0F766E" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,4" marker-end="url(#arrow-teal-open)"/>
+<polyline points="155.5,336.0 798.5,336.0" fill="none" stroke="#1E3A5F" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-blue)"/>
+<polyline points="800.5,364.0 842.5,364.0 842.5,426.0 802.5,426.0" fill="none" stroke="#BE123C" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,3" marker-end="url(#arrow-red)"/>
+<polyline points="800.5,488.0 1013.5,488.0" fill="none" stroke="#047857" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-emerald)"/>
+<polyline points="1015.5,538.0 157.5,538.0" fill="none" stroke="#475569" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5,4" marker-end="url(#arrow-slate-open)"/>
+<polyline points="155.5,588.0 798.5,588.0" fill="none" stroke="#1E3A5F" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-blue)"/>
+<polyline points="800.5,648.0 1228.5,648.0" fill="none" stroke="#0F766E" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,4" marker-end="url(#arrow-teal-open)"/>
+<polyline points="800.5,708.0 1013.5,708.0" fill="none" stroke="#047857" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-emerald)"/>
+<polyline points="1015.5,758.0 157.5,758.0" fill="none" stroke="#475569" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5,4" marker-end="url(#arrow-slate-open)"/>
+<line x1="28" y1="798.0" x2="1358" y2="798.0" stroke="#CBD5E1" stroke-width="1.5"/>
+<polyline points="155.5,852.0 798.5,852.0" fill="none" stroke="#1E3A5F" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-blue)"/>
+<polyline points="800.5,902.0 1228.5,902.0" fill="none" stroke="#BE123C" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,3" marker-end="url(#arrow-red)"/>
+<polyline points="800.5,952.0 157.5,952.0" fill="none" stroke="#475569" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="5,4" marker-end="url(#arrow-slate-open)"/>
+<line x1="28" y1="992.0" x2="1358" y2="992.0" stroke="#CBD5E1" stroke-width="1.5"/>
+<polyline points="155.5,1046.0 798.5,1046.0" fill="none" stroke="#1E3A5F" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-blue)"/>
+<polyline points="800.5,1096.0 372.5,1096.0" fill="none" stroke="#1E3A5F" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" marker-end="url(#arrow-blue)"/>
+<polyline points="370.5,1146.0 1228.5,1146.0" fill="none" stroke="#BE123C" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,3" marker-end="url(#arrow-red)"/>
+<polyline points="800.5,1196.0 1228.5,1196.0" fill="none" stroke="#BE123C" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,3" marker-end="url(#arrow-red)"/>
+<polyline points="585.5,1246.0 1228.5,1246.0" fill="none" stroke="#0F766E" stroke-width="2.0" stroke-linejoin="round" stroke-linecap="round" stroke-dasharray="6,4" marker-end="url(#arrow-teal-open)"/>
+<text x="28.0" y="32.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="18" font-weight="700" fill="#FFFFFF" text-anchor="start">UC3: Prywatność, sejfy EYES_ONLY, tryb gości, F16 „zapomnij” i tryb prywatny / rozmowa zdalna</text>
+<text x="28.0" y="56.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.5" font-weight="400" fill="#CBD5E1" text-anchor="start">Zero wycieków do chmury • sprzężenie akustyczne • międzyprocesowa synchronizacja RedisPrivacyStore</text>
+<rect x="467.9" y="196.0" width="450.2" height="24.0" rx="12.0" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.0"/>
+<text x="693.0" y="212.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#1E293B" text-anchor="middle">Scenariusz A — Sejf osobisty przy gościach i dane wrażliwe (health/finance)</text>
+<rect x="402.5" y="232.0" width="365.9" height="49.0" rx="5.0" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.0"/>
+<text x="585.5" y="245.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#0F766E" text-anchor="middle">1. Obecność: Przemek w salonie, gość Tomek w kuchni (sprzężenie</text>
+<text x="585.5" y="259.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#0F766E" text-anchor="middle">akustyczne!)</text>
+<text x="585.5" y="273.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#475569" text-anchor="middle">Tryb efektywny w salonie: GUESTS</text>
+<rect x="291.7" y="310.0" width="372.6" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.0"/>
+<text x="478.0" y="323.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E3A5F" text-anchor="middle">2. Salon (kanał publiczny): „Co zapisałem o prezencie dla Marty?”</text>
+<rect x="850.5" y="362.0" width="246.8" height="66.0" rx="5.0" fill="#FFFFFF" stroke="#BE123C" stroke-width="1.0"/>
+<text x="858.5" y="376.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#BE123C" text-anchor="start">3. filter_l3_facts(): fakt PRIVATE:przemek</text>
+<text x="858.5" y="390.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#BE123C" text-anchor="start">UKRYTY w trybie GUESTS</text>
+<text x="858.5" y="405.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#475569" text-anchor="start">has_sensitive_context() → LOCAL_PRIVATE • ZERO</text>
+<text x="858.5" y="419.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.6" font-weight="400" fill="#475569" text-anchor="start">wywołania Gemini!</text>
+<rect x="820.4" y="448.0" width="175.1" height="35.0" rx="5.0" fill="#FFFFFF" stroke="#047857" stroke-width="1.0"/>
+<text x="908.0" y="461.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">4. Pytanie bez treści sejfu +</text>
+<text x="908.0" y="475.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">nota o kanale prywatnym</text>
+<rect x="407.7" y="512.0" width="355.6" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.0"/>
+<text x="585.5" y="525.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#475569" text-anchor="middle">5. „Sprawdź proszę wiadomość na Signalu.” (0 odczytów sejfu)</text>
+<rect x="295.2" y="562.0" width="365.7" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.0"/>
+<text x="478.0" y="575.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E3A5F" text-anchor="middle">6. Signal 1:1 / zamknięte biuro (kanał prywatny): to samo pytanie</text>
+<rect x="814.2" y="608.0" width="402.7" height="35.0" rx="5.0" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.0"/>
+<text x="1015.5" y="621.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#0F766E" text-anchor="middle">7. INSERT vault_access_log (owner=przemek, channel=private) + odczyt</text>
+<text x="1015.5" y="635.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#0F766E" text-anchor="middle">L3</text>
+<rect x="821.0" y="668.0" width="174.1" height="35.0" rx="5.0" fill="#FFFFFF" stroke="#047857" stroke-width="1.0"/>
+<text x="908.0" y="681.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">8. Odpowiedź lokalna z</text>
+<text x="908.0" y="695.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#047857" text-anchor="middle">kontekstem sejfu (0 chmury)</text>
+<rect x="399.3" y="732.0" width="372.5" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.0"/>
+<text x="585.5" y="745.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#475569" text-anchor="middle">9. Odpowiedź z detalami prezentu wyłącznie na kanale prywatnym</text>
+<rect x="468.6" y="786.0" width="448.8" height="24.0" rx="12.0" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.0"/>
+<text x="693.0" y="802.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#1E293B" text-anchor="middle">Scenariusz B — Polecenie F16 „Alfred, zapomnij” (deterministyczne, bez LLM)</text>
+<rect x="365.0" y="826.0" width="226.0" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.0"/>
+<text x="478.0" y="839.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E3A5F" text-anchor="middle">10. „Alfred, zapomnij ostatnią minutę”</text>
+<rect x="815.6" y="876.0" width="399.8" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#BE123C" stroke-width="1.0"/>
+<text x="1015.5" y="889.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#BE123C" text-anchor="middle">11. RedisL1Buffer.forget_last(zone, 60s) + DELETE FROM memory_l1 (60s)</text>
+<rect x="250.2" y="926.0" width="455.6" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#475569" stroke-width="1.0"/>
+<text x="478.0" y="939.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#475569" text-anchor="middle">12. Natychmiastowe: „Zapomniałem ostatnią minutę.” (backend=system_command)</text>
+<rect x="432.3" y="980.0" width="521.5" height="24.0" rx="12.0" fill="#E2E8F0" stroke="#94A3B8" stroke-width="1.0"/>
+<text x="693.0" y="996.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="11.0" font-weight="700" fill="#1E293B" text-anchor="middle">Scenariusz C — „Alfred, tryb prywatny” lub wykrycie rozmowy zdalnej (REMOTE_AUDIENCE)</text>
+<rect x="255.8" y="1020.0" width="444.3" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.0"/>
+<text x="478.0" y="1033.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E3A5F" text-anchor="middle">13. „Alfred, tryb prywatny” (lub HPS wykrywa wideorozmowę / 1-stronną mowę)</text>
+<rect x="487.8" y="1070.0" width="195.4" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#1E3A5F" stroke-width="1.0"/>
+<text x="585.5" y="1083.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#1E3A5F" text-anchor="middle">14. set_private_mode(zone, True)</text>
+<rect x="637.2" y="1120.0" width="326.7" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#BE123C" stroke-width="1.0"/>
+<text x="800.5" y="1133.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#BE123C" text-anchor="middle">15. RedisPrivacyStore: SADD alfred:private_zones &lt;zone&gt;</text>
+<rect x="845.5" y="1170.0" width="340.0" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#BE123C" stroke-width="1.0"/>
+<text x="1015.5" y="1183.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#BE123C" text-anchor="middle">16. MemoryPipeline: scrub ostatnich 60 s L1 (bufor RAM + PG)</text>
+<rect x="817.3" y="1220.0" width="181.4" height="21.0" rx="5.0" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.0"/>
+<text x="908.0" y="1233.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.8" font-weight="600" fill="#0F766E" text-anchor="middle">17. privacy_check(zone) → True</text>
+<rect x="500.6" y="1264.0" width="384.8" height="47.0" rx="6.0" fill="#FFF1F2" stroke="#FDA4AF" stroke-width="1.4" filter="url(#shadow)"/>
+<rect x="501.6" y="1265.0" width="4.0" height="45.0" rx="2.0" fill="#BE123C" stroke="#BE123C" stroke-width="0"/>
+<text x="513.6" y="1281.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#881337" text-anchor="start">audio-gateway wstrzymuje publikację L1 (zostaje tylko lokalne</text>
+<text x="513.6" y="1296.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.5" font-weight="500" fill="#881337" text-anchor="start">wykrywanie słowa wybudzającego)!</text>
+<rect x="1279.8" y="24.0" width="82.2" height="24.0" rx="12.0" fill="#1E293B" stroke="#38BDF8" stroke-width="1.0"/>
+<text x="1320.9" y="39.7" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.5" font-weight="700" fill="#38BDF8" text-anchor="middle">Alfred v2.104</text>
+</svg>

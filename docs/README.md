@@ -4,10 +4,17 @@ Główny dokument projektowy: [DESIGN.md](../DESIGN.md). Osobne dokumenty projek
 
 ![Plan mieszkania z umeblowaniem](img/plan_mieszkania.png)
 
+## Schematy architektury i sekwencji (SVG)
+
+Pełny wektorowy schemat architektoniczny systemu oraz 10 diagramów sekwencji UML dla wszystkich przypadków użycia (UC1–UC10): **[architektura-diagramy.md](architektura-diagramy.md)** (pliki SVG w [diagrams/](diagrams/), generator [diagrams/generate_diagrams.py](diagrams/generate_diagrams.py)).
+
+![Architektura systemu Alfred](diagrams/00-architektura-systemu.svg)
+
 ## Analizy
 
 | Plik | Zawartość |
 | :--- | :--- |
+| [architektura-diagramy.md](architektura-diagramy.md) | Wektorowy schemat architektury całego systemu (`00-architektura-systemu.svg`) oraz 10 diagramów sekwencji UML (`seq-01`..`seq-10`) dla wszystkich przypadków użycia Alfreda. |
 | [analiza-sekcji-1.md](analiza-sekcji-1.md) | Analiza wymagań z sekcji 1 (DESIGN.md v2.8): budżet obliczeniowy Newtona, co może trafić do chmury, uwagi U1–U22, propozycje funkcji F1–F17, wymagania niefunkcjonalne. Na początku status decyzji. |
 | [plan-mieszkania-analiza.md](plan-mieszkania-analiza.md) | Plan mieszkania pod kątem Alfreda: co widzi kamera, gdzie brakuje mikrofonów, strefy, wnioski. |
 | [czujniki-mmwave.md](czujniki-mmwave.md) | Propozycja rozmieszczenia czujników mmWave (M1–M7, całe mieszkanie), wpływ ścian, konkretne modele (Everything Presence Pro) i koszty. |
