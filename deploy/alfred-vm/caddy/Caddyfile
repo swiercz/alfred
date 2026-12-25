@@ -22,6 +22,14 @@ https://{$UI_HOST}:8443 {
 	import chat bocian
 }
 
+# Alfred Web Administration Console & Full-Flow Chat (VPN-only, ZERO vault access)
+https://{$UI_HOST}:8444 {
+	tls internal
+	reverse_proxy admin-ui:8090 {
+		flush_interval -1
+	}
+}
+
 https://{$UI_HOST}:8445 {
 	import chat gemma
 }

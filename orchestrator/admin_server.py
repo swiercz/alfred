@@ -1,0 +1,1194 @@
+"""Alfred Web Administration Console & Full-Flow Chat Server (100% Docker, VPN-only, ZERO vault access).
+
+Serves:
+- Modern offline Polish Admin Dashboard & Full-Flow Chat SPA (`orchestrator/admin_static/`)
+- Vault-free L1/L2/L3/KG/Messages statistics, browsing, and safe date-range purge
+- Chat bridge management (WhatsApp QR/Phone, Messenger E2EE, Signal QR/status)
+- Masked `.env` tokens/config editor, Home Assistant connectivity test, Docker container status & logs
+- Full-Flow Web Chat executing the exact production `TurnHandler` pipeline (F16, Router L1, Bocian/HA
+  with Hard Block U19, Gemini Tier-2 Router + PII scrubbing + SSE streaming, Mediator, Research)
+  with strict vault exclusion (`PRIVATE:*` / `SECRET` facts are never accessible from Admin UI).
+
+Usage:
+  PYTHONDONTWRITEBYTECODE=1 python3 -m orchestrator.admin_server --host 0.0.0.0 --port 8090
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import datetime as dt
+import http.client
+import json
+import logging
+import mimetypes
+import os
+import re
+import signal
+import socket
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from .apartment import build_default_safety_policy
+from .connectors import SignalConnector
+from .egress import EgressGuard
+from .embeddings import create_default_embedder
+from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
+from .hps_bridge import HpsPresenceBridge
+from .llm_client import LocalLLMClient
+from .message_bridges import BridgeHealthMonitor, MatrixReadOnlyClient, parse_matrix_sync_accounts
+from .pii import PolishPiiScrubber
+from .privacy import HouseMode, PrivacyState
+from .router import RouteTarget, classify_query, get_default_classifier
+from .storage import PostgresStore, RedisL1Buffer, RedisPrivacyStore
+from .streaming import GeminiClient, GeminiModelRouter
+from .turn_handler import TurnHandler, has_sensitive_context
+
+log = logging.getLogger("alfred.admin")
+
+STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
+
+RESTARTABLE_SERVICES = frozenset(
+    {
+        "orchestrator",
+        "audio-gateway",
+        "l1-archiver",
+        "signal-api",
+        "mautrix-whatsapp",
+        "mautrix-meta",
+        "matrix-synapse",
+        "weekly-scheduler",
+    }
+)
+
+LOGGABLE_SERVICES = RESTARTABLE_SERVICES | frozenset({"bocian", "gemma", "qwen-flash", "webui", "postgres", "redis", "redis-l1"})
+
+# Whitelisted config keys displayed/managed in the Admin UI
+CONFIG_SCHEMA: list[dict[str, Any]] = [
+    {"key": "GEMINI_API_KEY", "group": "gemini", "label": "Gemini API Key", "secret": True, "editable": True},
+    {"key": "GEMINI_MODEL", "group": "gemini", "label": "Domyślny model Gemini", "secret": False, "editable": True},
+    {"key": "GEMINI_FALLBACK_MODEL", "group": "gemini", "label": "Model zapasowy Gemini", "secret": False, "editable": True},
+    {"key": "GEMINI_VOICE_MODELS", "group": "gemini", "label": "Łańcuch voice_fast (przecinki)", "secret": False, "editable": True},
+    {"key": "GEMINI_RESEARCH_MODELS", "group": "gemini", "label": "Łańcuch research/mediator", "secret": False, "editable": True},
+    {"key": "GEMINI_DEEP_MODELS", "group": "gemini", "label": "Łańcuch deep_async (Signal)", "secret": False, "editable": True},
+    {"key": "GEMINI_THINKING_LEVEL", "group": "gemini", "label": "Poziom myślenia (MINIMAL/LOW)", "secret": False, "editable": True},
+    {"key": "GEMINI_ENABLE_SEARCH", "group": "gemini", "label": "Google Search Grounding (0/1)", "secret": False, "editable": True},
+    {"key": "HA_URL", "group": "home_assistant", "label": "Home Assistant URL", "secret": False, "editable": True},
+    {"key": "HA_TOKEN", "group": "home_assistant", "label": "Home Assistant Long-Lived Token", "secret": True, "editable": True},
+    {"key": "SIGNAL_API_URL", "group": "signal", "label": "Signal API URL (wewn.)", "secret": False, "editable": True},
+    {"key": "SIGNAL_SENDER_NUMBER", "group": "signal", "label": "Numer telefonu Alfreda (Signal)", "secret": False, "editable": True},
+    {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Węzły audio Wyse (node=zone=tcp://...)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
+    {"key": "ALFRED_PIPER_VOICE", "group": "audio", "label": "Głos lokalnego Piper PL TTS", "secret": False, "editable": True},
+    {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki)", "secret": False, "editable": True},
+    {"key": "MATRIX_RO_URL", "group": "bridges", "label": "Bramka Matrix Hard Read-Only", "secret": False, "editable": False},
+    {"key": "MATRIX_SYNC_ACCOUNTS", "group": "bridges", "label": "Tokeny sync Matrix (przemek/marta)", "secret": True, "editable": False},
+]
+
+
+def mask_secret(value: str) -> str:
+    """Return a non-reversible masked representation of a secret token."""
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if len(v) <= 8:
+        return "••••••••"
+    return f"{v[:4]}••••••{v[-3:]}"
+
+
+def parse_iso_datetime(raw: str) -> dt.datetime:
+    """Parse ISO-8601 / HTML datetime-local string into timezone-aware UTC/local datetime."""
+    s = (raw or "").strip()
+    if not s:
+        raise ValueError("Empty datetime")
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    parsed = dt.datetime.fromisoformat(s)
+    if parsed.tzinfo is None:
+        local_tz = dt.datetime.now().astimezone().tzinfo
+        parsed = parsed.replace(tzinfo=local_tz)
+    return parsed
+
+
+# ---------------------------------------------------------------------------
+# Minimal Docker Engine Unix Socket Client (zero external dependencies)
+# ---------------------------------------------------------------------------
+
+
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, socket_path: str, timeout: float = 10.0) -> None:
+        super().__init__("localhost", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+class DockerUnixClient:
+    """Read-only status/log inspection + strictly whitelisted service restarts via Docker socket."""
+
+    def __init__(self, socket_path: str = "/var/run/docker.sock") -> None:
+        self.socket_path = socket_path
+
+    def available(self) -> bool:
+        return os.path.exists(self.socket_path)
+
+    def _request(self, method: str, path: str, *, timeout: float = 10.0) -> tuple[int, bytes]:
+        conn = _UnixHTTPConnection(self.socket_path, timeout=timeout)
+        try:
+            conn.request(method, path)
+            resp = conn.getresponse()
+            return resp.status, resp.read()
+        finally:
+            conn.close()
+
+    def list_alfred_containers(self) -> list[dict[str, Any]]:
+        if not self.available():
+            return []
+        try:
+            status, body = self._request("GET", "/containers/json?all=1")
+            if status != 200:
+                return []
+            items = json.loads(body.decode("utf-8"))
+        except Exception as exc:
+            log.warning("Docker container list failed: %s", exc)
+            return []
+
+        out: list[dict[str, Any]] = []
+        for c in items:
+            names = [n.lstrip("/") for n in (c.get("Names") or [])]
+            name = names[0] if names else str(c.get("Id", ""))[:12]
+            labels = c.get("Labels") or {}
+            project = labels.get("com.docker.compose.project", "")
+            service = labels.get("com.docker.compose.service", name)
+            if project != "alfred" and not name.startswith("alfred-"):
+                continue
+            status_str = str(c.get("Status") or "")
+            health = "none"
+            if "(healthy)" in status_str:
+                health = "healthy"
+            elif "(unhealthy)" in status_str:
+                health = "unhealthy"
+            elif "(health: starting)" in status_str:
+                health = "starting"
+            out.append(
+                {
+                    "name": name,
+                    "service": service,
+                    "image": c.get("Image", ""),
+                    "state": c.get("State", ""),
+                    "status": status_str,
+                    "health": health,
+                    "restartable": service in RESTARTABLE_SERVICES,
+                    "loggable": service in LOGGABLE_SERVICES,
+                }
+            )
+        out.sort(key=lambda x: x["service"])
+        return out
+
+    def restart_service(self, service: str) -> dict[str, Any]:
+        if service not in RESTARTABLE_SERVICES:
+            raise PermissionError(f"Service {service!r} is not restartable from Admin UI")
+        if not self.available():
+            raise RuntimeError("Docker socket unavailable")
+        cname = f"alfred-{service}-1"
+        status, body = self._request("POST", f"/containers/{urllib.parse.quote(cname)}/restart?t=10", timeout=25.0)
+        if status not in (200, 204):
+            raise RuntimeError(f"Docker restart {cname} failed (HTTP {status}): {body.decode('utf-8', 'replace')}")
+        return {"service": service, "container": cname, "restarted": True}
+
+    def tail_logs(self, service: str, *, tail: int = 80) -> str:
+        if service not in LOGGABLE_SERVICES:
+            raise PermissionError(f"Logs for service {service!r} are not permitted")
+        if not self.available():
+            return "(Docker socket niedostępny)"
+        cname = f"alfred-{service}-1"
+        n = max(10, min(int(tail), 400))
+        status, raw = self._request(
+            "GET",
+            f"/containers/{urllib.parse.quote(cname)}/logs?stdout=1&stderr=1&timestamps=1&tail={n}",
+            timeout=10.0,
+        )
+        if status != 200:
+            raise RuntimeError(f"Docker logs {cname} failed (HTTP {status})")
+        # Strip Docker multiplexed 8-byte stream framing headers when present
+        return self._demux_docker_logs(raw)
+
+    @staticmethod
+    def _demux_docker_logs(raw: bytes) -> str:
+        if len(raw) >= 8 and raw[0] in (1, 2) and raw[1:4] == b"\x00\x00\x00":
+            chunks: list[bytes] = []
+            pos = 0
+            n = len(raw)
+            while pos + 8 <= n:
+                if raw[pos] not in (1, 2) or raw[pos + 1 : pos + 4] != b"\x00\x00\x00":
+                    chunks.append(raw[pos:])
+                    break
+                size = int.from_bytes(raw[pos + 4 : pos + 8], "big")
+                pos += 8
+                chunks.append(raw[pos : pos + size])
+                pos += size
+            return b"".join(chunks).decode("utf-8", "replace")
+        return raw.decode("utf-8", "replace")
+
+
+# ---------------------------------------------------------------------------
+# Safe Masked .env Config Manager
+# ---------------------------------------------------------------------------
+
+
+class EnvConfigManager:
+    """Reads and safely updates whitelisted keys in deploy/alfred-vm/.env without exposing secrets."""
+
+    def __init__(self, env_path: Path) -> None:
+        self.env_path = env_path
+        self._lock = threading.Lock()
+        self._by_key = {item["key"]: item for item in CONFIG_SCHEMA}
+
+    def _read_raw_map(self) -> dict[str, str]:
+        data: dict[str, str] = {}
+        if not self.env_path.is_file():
+            return data
+        for line in self.env_path.read_text(encoding="utf-8").splitlines():
+            s = line.strip()
+            if not s or s.startswith("#") or "=" not in s:
+                continue
+            k, v = s.split("=", 1)
+            data[k.strip()] = v.strip()
+        return data
+
+    def get_public_view(self) -> list[dict[str, Any]]:
+        raw = self._read_raw_map()
+        items: list[dict[str, Any]] = []
+        for meta in CONFIG_SCHEMA:
+            key = meta["key"]
+            val = raw.get(key, os.environ.get(key, ""))
+            is_secret = bool(meta["secret"])
+            items.append(
+                {
+                    "key": key,
+                    "group": meta["group"],
+                    "label": meta["label"],
+                    "secret": is_secret,
+                    "editable": bool(meta["editable"]),
+                    "is_set": bool(val),
+                    "value": mask_secret(val) if is_secret else val,
+                }
+            )
+        return items
+
+    def update(self, updates: dict[str, Any]) -> list[str]:
+        """Update whitelisted editable keys in-place (preserving inode, comments, and chmod 0600)."""
+        clean: dict[str, str] = {}
+        for key, val in updates.items():
+            meta = self._by_key.get(key)
+            if not meta or not meta["editable"]:
+                continue
+            if val is None:
+                continue
+            sval = str(val).strip()
+            if "\n" in sval or "\r" in sval or "\x00" in sval:
+                raise ValueError(f"Invalid control character in {key}")
+            # Never overwrite an existing secret with a masked placeholder or blank unless explicitly cleared
+            if meta["secret"] and (not sval or "••" in sval):
+                continue
+            clean[key] = sval
+
+        if not clean:
+            return []
+
+        with self._lock:
+            existing_lines = (
+                self.env_path.read_text(encoding="utf-8").splitlines() if self.env_path.is_file() else []
+            )
+            seen: set[str] = set()
+            out_lines: list[str] = []
+            for line in existing_lines:
+                m = re.match(r"^([A-Z0-9_]+)=(.*)$", line)
+                if m and m.group(1) in clean:
+                    k = m.group(1)
+                    out_lines.append(f"{k}={clean[k]}")
+                    seen.add(k)
+                else:
+                    out_lines.append(line)
+            for k, v in clean.items():
+                if k not in seen:
+                    out_lines.append(f"{k}={v}")
+
+            # In-place write keeps bind-mounted single-file inode intact inside Docker
+            self.env_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.env_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(out_lines) + "\n")
+            try:
+                os.chmod(self.env_path, 0o600)
+            except OSError:
+                pass
+            # Also reflect updated env vars into current admin-ui process for immediate chat testing
+            for k, v in clean.items():
+                os.environ[k] = v
+        return sorted(clean.keys())
+
+
+# ---------------------------------------------------------------------------
+# Bridge Pairing Controller (WhatsApp QR/Phone, Messenger E2EE, Signal)
+# ---------------------------------------------------------------------------
+
+
+class BridgePairingController:
+    """Drives local Matrix Mautrix bot pairing & Signal QR linking exclusively from Admin UI."""
+
+    def __init__(
+        self,
+        *,
+        synapse_url: str,
+        signal_api_url: str,
+        matrix_domain: str = "alfred.local",
+        accounts_provider: Any = None,
+    ) -> None:
+        self.synapse_url = synapse_url.rstrip("/")
+        self.signal_api_url = signal_api_url.rstrip("/")
+        self.matrix_domain = matrix_domain
+        self._accounts_provider = accounts_provider
+        self._txn = int(time.time() * 1000)
+        self._txn_lock = threading.Lock()
+
+    def _tokens(self) -> dict[str, str]:
+        raw = self._accounts_provider() if callable(self._accounts_provider) else os.environ.get("MATRIX_SYNC_ACCOUNTS", "")
+        return dict(parse_matrix_sync_accounts(raw))
+
+    def _token_for(self, user: str) -> str:
+        u = user.strip().lower()
+        if u not in ("przemek", "marta"):
+            raise ValueError("Allowed users: przemek, marta")
+        tok = self._tokens().get(u)
+        if not tok:
+            raise RuntimeError(f"Brak tokenu Matrix dla użytkownika {u!r} (uruchom bootstrap_matrix_bridges.sh)")
+        return tok
+
+    def _synapse_json(self, path: str, *, token: str, method: str = "GET", body: dict[str, Any] | None = None) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        req = urllib.request.Request(
+            f"{self.synapse_url}{path}",
+            data=json.dumps(body).encode("utf-8") if body is not None else None,
+            headers=headers,
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _download_mxc_data_url(self, mxc_url: str, *, token: str) -> str:
+        srv, mid = mxc_url[len("mxc://") :].split("/", 1)
+        req = urllib.request.Request(
+            f"{self.synapse_url}/_matrix/client/v1/media/download/{urllib.parse.quote(srv)}/{urllib.parse.quote(mid)}",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            mime = resp.headers.get("Content-Type", "image/png").split(";")[0]
+            b64 = base64.b64encode(resp.read(2 * 1024 * 1024)).decode("ascii")
+            return f"data:{mime};base64,{b64}"
+
+    def _bot_meta(self, bridge: str) -> tuple[str, str]:
+        b = bridge.strip().lower()
+        if b == "whatsapp":
+            return f"@whatsappbot:{self.matrix_domain}", "!wa"
+        if b == "messenger":
+            return f"@facebookbot:{self.matrix_domain}", "!fb"
+        raise ValueError(f"Unsupported Matrix bridge: {bridge!r}")
+
+    def _get_or_create_mgmt_room(self, token: str, bot_mxid: str) -> str:
+        joined = self._synapse_json("/_matrix/client/v3/joined_rooms", token=token).get("joined_rooms", [])
+        for rid in joined:
+            members = self._synapse_json(
+                f"/_matrix/client/v3/rooms/{urllib.parse.quote(rid)}/joined_members", token=token
+            ).get("joined", {})
+            if bot_mxid in members and len(members) <= 2:
+                return rid
+        rid = self._synapse_json(
+            "/_matrix/client/v3/createRoom",
+            token=token,
+            method="POST",
+            body={"is_direct": True, "invite": [bot_mxid], "preset": "trusted_private_chat"},
+        )["room_id"]
+        time.sleep(1.2)
+        return rid
+
+    def _send_text(self, token: str, rid: str, body: str) -> None:
+        with self._txn_lock:
+            self._txn += 1
+            txn = self._txn
+        self._synapse_json(
+            f"/_matrix/client/v3/rooms/{urllib.parse.quote(rid)}/send/m.room.message/{txn}",
+            token=token,
+            method="PUT",
+            body={"msgtype": "m.text", "body": body},
+        )
+
+    def poll_management_room(self, *, bridge: str, user: str, limit: int = 12) -> dict[str, Any]:
+        bot_mxid, _ = self._bot_meta(bridge)
+        token = self._token_for(user)
+        joined = self._synapse_json("/_matrix/client/v3/joined_rooms", token=token).get("joined_rooms", [])
+        rid: str | None = None
+        for cand in joined:
+            members = self._synapse_json(
+                f"/_matrix/client/v3/rooms/{urllib.parse.quote(cand)}/joined_members", token=token
+            ).get("joined", {})
+            if bot_mxid in members and len(members) <= 2:
+                rid = cand
+                break
+        if not rid:
+            return {"room_id": None, "bot": bot_mxid, "messages": [], "qr_data_url": None}
+        data = self._synapse_json(
+            f"/_matrix/client/v3/rooms/{urllib.parse.quote(rid)}/messages?dir=b&limit={int(limit)}",
+            token=token,
+        )
+        msgs: list[dict[str, Any]] = []
+        latest_qr: str | None = None
+        for ev in reversed(data.get("chunk", [])):
+            if ev.get("type") != "m.room.message":
+                continue
+            sender = str(ev.get("sender") or "")
+            c = ev.get("content") or {}
+            msgtype = str(c.get("msgtype") or "m.text")
+            body = str(c.get("body") or "")
+            # Redact raw user cookie payloads if previously sent
+            if sender != bot_mxid and ("c_user" in body or "curl " in body.lower() or "cookie" in body.lower()):
+                body = "[przekazano dane sesji / cookies — ukryte]"
+            item: dict[str, Any] = {
+                "event_id": ev.get("event_id"),
+                "sender": sender,
+                "is_bot": sender == bot_mxid,
+                "msgtype": msgtype,
+                "body": body,
+                "ts": ev.get("origin_server_ts"),
+            }
+            if msgtype == "m.image" and sender == bot_mxid and str(c.get("url") or "").startswith("mxc://"):
+                try:
+                    qr_url = self._download_mxc_data_url(str(c["url"]), token=token)
+                    item["image_data_url"] = qr_url
+                    latest_qr = qr_url
+                except Exception as exc:
+                    item["image_error"] = str(exc)
+            msgs.append(item)
+        # Clear QR once login finishes or cancels
+        if msgs:
+            last_bot = next((m for m in reversed(msgs) if m["is_bot"]), None)
+            if last_bot and any(
+                k in last_bot["body"].lower() for k in ("successfully logged in", "logged in as", "cancelled", "timed out")
+            ):
+                latest_qr = None
+        return {"room_id": rid, "bot": bot_mxid, "messages": msgs, "qr_data_url": latest_qr}
+
+    def matrix_action(self, *, bridge: str, user: str, action: str, payload: str = "") -> dict[str, Any]:
+        bot_mxid, prefix = self._bot_meta(bridge)
+        token = self._token_for(user)
+        rid = self._get_or_create_mgmt_room(token, bot_mxid)
+
+        act = action.strip().lower()
+        if act == "list":
+            self._send_text(token, rid, f"{prefix} list-logins")
+        elif act == "cancel":
+            self._send_text(token, rid, f"{prefix} cancel")
+        elif act == "logout":
+            cmd = f"{prefix} logout {payload.strip()}".strip() if payload.strip() else f"{prefix} logout all"
+            self._send_text(token, rid, cmd)
+        elif act in ("login_qr", "login_phone", "login_facebook", "login_messenger", "login_messenger_lite"):
+            self._send_text(token, rid, f"{prefix} cancel")
+            time.sleep(0.5)
+            flow_map = {
+                "login_qr": "qr",
+                "login_phone": "phone",
+                "login_facebook": "facebook",
+                "login_messenger": "messenger",
+                "login_messenger_lite": "messenger-lite",
+            }
+            self._send_text(token, rid, f"{prefix} login {flow_map[act]}")
+        elif act == "reply":
+            text = payload.strip()
+            if not text:
+                raise ValueError("Empty reply payload")
+            self._send_text(token, rid, text)
+        else:
+            raise ValueError(f"Unsupported action: {action!r}")
+
+        time.sleep(1.8)
+        return self.poll_management_room(bridge=bridge, user=user)
+
+    def signal_status(self) -> dict[str, Any]:
+        if not self.signal_api_url:
+            return {"ok": False, "error": "SIGNAL_API_URL not set"}
+        out: dict[str, Any] = {"ok": False, "url": self.signal_api_url, "accounts": [], "about": {}}
+        try:
+            with urllib.request.urlopen(f"{self.signal_api_url}/v1/about", timeout=5) as r:
+                out["about"] = json.loads(r.read().decode("utf-8"))
+                out["ok"] = True
+        except Exception as exc:
+            out["error"] = str(exc)
+            return out
+        try:
+            with urllib.request.urlopen(f"{self.signal_api_url}/v1/accounts", timeout=5) as r:
+                out["accounts"] = json.loads(r.read().decode("utf-8"))
+        except Exception as exc:
+            out["accounts_error"] = str(exc)
+        return out
+
+    def signal_qr_data_url(self, device_name: str = "alfred") -> dict[str, Any]:
+        url = f"{self.signal_api_url}/v1/qrcodelink?device_name={urllib.parse.quote(device_name)}"
+        with urllib.request.urlopen(url, timeout=15) as r:
+            b64 = base64.b64encode(r.read(2 * 1024 * 1024)).decode("ascii")
+            return {"qr_data_url": f"data:image/png;base64,{b64}", "device_name": device_name}
+
+
+# ---------------------------------------------------------------------------
+# Central Admin Context (Wires Postgres, Redis, TurnHandler, Router, Docker, Bridges)
+# ---------------------------------------------------------------------------
+
+
+class AlfredAdminContext:
+    """Holds shared backend dependencies for Admin API & Full-Flow Web Chat (ZERO vault access!)."""
+
+    def __init__(
+        self,
+        *,
+        pg: PostgresStore | None = None,
+        redis_host: str | None = None,
+        redis_port: int | None = None,
+        redis_l1_host: str | None = None,
+        redis_l1_port: int | None = None,
+        env_path: Path | None = None,
+        docker: DockerUnixClient | None = None,
+        llm: LocalLLMClient | None = None,
+        gemini: GeminiClient | None = None,
+        bridges: BridgePairingController | None = None,
+        enable_embedder: bool = True,
+    ) -> None:
+        self.pg = pg or PostgresStore()
+        self.redis_host = redis_host or os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
+        self.redis_port = int(redis_port or os.environ.get("ALFRED_REDIS_PORT", "6379"))
+        self.redis_l1_host = redis_l1_host or os.environ.get("ALFRED_REDIS_L1_HOST", self.redis_host)
+        self.redis_l1_port = int(redis_l1_port or os.environ.get("ALFRED_REDIS_L1_PORT", "6380"))
+
+        self.privacy_store = RedisPrivacyStore(host=self.redis_host, port=self.redis_port)
+        self.redis_l1 = RedisL1Buffer(host=self.redis_l1_host, port=self.redis_l1_port)
+        self.env_mgr = EnvConfigManager(
+            env_path or Path(os.environ.get("ALFRED_ENV_FILE", "/config/.env"))
+        )
+        self.docker = docker or DockerUnixClient()
+
+        self.llm = llm or LocalLLMClient()
+        self.safety = build_default_safety_policy()
+        self.egress = EgressGuard(log_sink=self.pg.log_egress)
+        self.gemini_router = GeminiModelRouter(redis_client=self.privacy_store._r)
+        self.gemini = gemini or GeminiClient(egress=self.egress, router=self.gemini_router)
+        self.scrubber = PolishPiiScrubber(use_presidio=False)
+        self.hps = HpsPresenceBridge(on_private_change=self.privacy_store.set_private)
+        self.embedder = create_default_embedder() if enable_embedder else None
+
+        matrix_ro_url = os.environ.get("MATRIX_RO_URL", "http://webui:8009").strip()
+        self.matrix_ro_client = MatrixReadOnlyClient(matrix_ro_url) if matrix_ro_url else None
+        self.bridge_monitor = BridgeHealthMonitor(
+            matrix_client=self.matrix_ro_client,
+            signal_api_url=os.environ.get("SIGNAL_API_URL", "http://signal-api:8080"),
+            store=self.pg,
+        )
+        self.bridges = bridges or BridgePairingController(
+            synapse_url=os.environ.get("MATRIX_ADMIN_SYNAPSE_URL", "http://matrix-synapse:8008"),
+            signal_api_url=os.environ.get("SIGNAL_API_URL", "http://signal-api:8080"),
+            accounts_provider=lambda: self.env_mgr._read_raw_map().get(
+                "MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", "")
+            ),
+        )
+
+        # Load persisted classifier examples once on startup
+        self.classifier = get_default_classifier()
+        try:
+            for q_text, lbl, _src in self.pg.load_router_examples():
+                try:
+                    self.classifier.add_example(q_text, RouteTarget(lbl))
+                except ValueError:
+                    continue
+        except Exception as exc:
+            log.debug("Admin startup: could not load router examples: %s", exc)
+
+    def _build_turn_handler(self) -> TurnHandler:
+        ha = HomeAssistantClient(safety=self.safety)
+        return TurnHandler(
+            local_llm=self.llm,
+            safety=self.safety,
+            gemini=self.gemini,
+            pg=self.pg,
+            ha_tools_schema=DEFAULT_HA_TOOLS_SCHEMA,
+            tool_executor=ha.as_tool_executor(device_state_provider=ha.fetch_device_state),
+            on_forget=lambda zone, secs: self.redis_l1.forget_last(zone, seconds=secs),
+            on_private_mode=self.privacy_store.set_private,
+        )
+
+    def probe_llms(self) -> dict[str, dict[str, Any]]:
+        targets = {
+            "bocian": self.llm.urls["continuous"],
+            "gemma": self.llm.urls["night"],
+            "qwen-flash": os.environ.get("QWEN_HEALTH_URL", "http://qwen-flash:8080"),
+        }
+        res: dict[str, dict[str, Any]] = {}
+        for name, base in targets.items():
+            t0 = time.monotonic()
+            try:
+                req = urllib.request.Request(f"{base.rstrip('/')}/health", method="GET")
+                with urllib.request.urlopen(req, timeout=2.5, context=self.llm._ssl_context(base)) as r:
+                    body = json.loads(r.read().decode("utf-8"))
+                    res[name] = {
+                        "ok": r.status == 200 and body.get("status") == "ok",
+                        "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+                        **body,
+                    }
+            except Exception as exc:
+                res[name] = {"ok": False, "error": str(exc)[:120]}
+        return res
+
+    def redis_stats(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "private_zones": sorted(self.privacy_store.list_private_zones()),
+            "streams": {},
+            "l1_ram_keys": 0,
+            "l1_ram_memory_human": "?",
+            "gemini_cooldowns": {},
+        }
+        try:
+            r = self.privacy_store._r
+            for skey in ("stream:l1_transcripts", "stream:wake_commands"):
+                try:
+                    out["streams"][skey] = int(r.xlen(skey))
+                except Exception:
+                    out["streams"][skey] = 0
+            for ckey in r.keys("alfred:gemini:cooldown:*"):
+                ttl = r.ttl(ckey)
+                if ttl and ttl > 0:
+                    model = ckey.split("alfred:gemini:cooldown:", 1)[1]
+                    out["gemini_cooldowns"][model] = {"ttl_s": int(ttl), "reason": r.get(ckey) or ""}
+        except Exception as exc:
+            out["redis_error"] = str(exc)
+
+        try:
+            rl1 = self.redis_l1._r
+            info = rl1.info("memory")
+            out["l1_ram_memory_human"] = info.get("used_memory_human", "?")
+            out["l1_ram_keys"] = int(rl1.dbsize())
+        except Exception as exc:
+            out["redis_l1_error"] = str(exc)
+        return out
+
+    def reset_gemini_cooldowns(self) -> int:
+        cleared = 0
+        try:
+            r = self.privacy_store._r
+            keys = list(r.keys("alfred:gemini:cooldown:*"))
+            if keys:
+                cleared = int(r.delete(*keys))
+        except Exception as exc:
+            log.warning("Redis cooldown clear failed: %s", exc)
+        with self.gemini_router._lock:
+            self.gemini_router._blocked_until.clear()
+        return cleared
+
+    def overview(self) -> dict[str, Any]:
+        return {
+            "timestamp": dt.datetime.now().astimezone().isoformat(),
+            "vaults_accessible": False,
+            "containers": self.docker.list_alfred_containers(),
+            "llms": self.probe_llms(),
+            "redis": self.redis_stats(),
+            "gemini_router": {
+                "api_key_set": bool(self.gemini.api_key),
+                "voice_models": list(self.gemini_router.profiles.get("voice_fast", ())),
+                "research_models": list(self.gemini_router.profiles.get("research", ())),
+                "deep_models": list(self.gemini_router.profiles.get("deep_async", ())),
+                "thinking_level": self.gemini.thinking_level,
+                "search_enabled": bool(self.gemini.use_google_search),
+            },
+            "bridges": self.bridge_monitor.check_all(),
+        }
+
+    def run_full_flow_chat(
+        self,
+        *,
+        question: str,
+        speaker: str = "przemek",
+        zone: str = "biuro",
+        house_mode: str = "SOLO_PRZEMEK",
+        children_present: bool = False,
+        remote_audience: bool = False,
+        private_mode: bool = False,
+        chat_mode: str = "auto",  # 'auto' | 'mediator' | 'research'
+        on_sentence: Any = None,
+    ) -> dict[str, Any]:
+        """Execute the COMPLETE Alfred production pipeline (strictly excluding PRIVATE:* vaults!)."""
+        t0 = time.monotonic()
+        first_sent_ms: float | None = None
+
+        def _wrapped_sentence(sent: str) -> None:
+            nonlocal first_sent_ms
+            if first_sent_ms is None:
+                first_sent_ms = round((time.monotonic() - t0) * 1000, 1)
+            if on_sentence is not None:
+                on_sentence(sent)
+
+        q = (question or "").strip()
+        if not q:
+            raise ValueError("Pytanie nie może być puste")
+
+        # 1. Resident-Only Wake authorization check (exact production PersonRegistry rules)
+        sp_key = speaker.strip().lower()
+        profile = self.hps.registry.get(sp_key)
+        if profile is None:
+            voice_access = "none"
+            speaker_name = speaker.strip() or "Gość"
+            requester_id = sp_key or "guest"
+        else:
+            voice_access = profile.voice_access
+            speaker_name = profile.display_name
+            requester_id = profile.person_id
+
+        if voice_access == "none":
+            return {
+                "text": "",
+                "sentences": [],
+                "denied": True,
+                "deny_reason": f"Resident-Only Wake: mówca {speaker_name!r} ma voice_access={voice_access!r} (ignorowany — 0 reakcji głosowej, DESIGN.md 1.6).",
+                "route": "WAKE_DENIED",
+                "backend": "policy_block",
+                "ttft_ms": round((time.monotonic() - t0) * 1000, 1),
+                "total_ms": round((time.monotonic() - t0) * 1000, 1),
+                "pii_masked": [],
+                "l3_used": 0,
+                "vaults_excluded": True,
+                "tool_results": [],
+                "blocked_tools": [],
+                "signal_details": None,
+                "chime_confirm": False,
+                "has_more": False,
+            }
+
+        # 2. Construct PrivacyState (also respects live Redis private_mode for the zone)
+        try:
+            mode_enum = HouseMode(house_mode)
+        except ValueError:
+            mode_enum = HouseMode.SOLO_PRZEMEK
+        zone_priv = private_mode or self.privacy_store.is_private(zone)
+        present = {requester_id}
+        if mode_enum == HouseMode.SOLO_PRZEMEK:
+            present = {"przemek"}
+        elif mode_enum == HouseMode.SOLO_MARTA:
+            present = {"marta"}
+        elif mode_enum == HouseMode.FAMILY:
+            present = {"przemek", "marta"}
+        elif mode_enum in (HouseMode.GUESTS, HouseMode.RELATIVES, HouseMode.STRANGERS):
+            present = {requester_id, "guest"}
+        if children_present:
+            present.add("romek")
+        privacy = PrivacyState(
+            mode=mode_enum,
+            present_ids=frozenset(present),
+            children_present=bool(children_present),
+            remote_audience=bool(remote_audience),
+            private_mode=bool(zone_priv),
+        )
+
+        # 3. Retrieve NON-VAULT L3 candidates & recent L2 summary (HARD VAULT EXCLUSION!)
+        q_emb = None
+        if self.embedder is not None:
+            try:
+                q_emb = self.embedder.embed_query(q)
+            except Exception as exc:
+                log.debug("Admin chat embed failed: %s", exc)
+        raw_l3 = []
+        try:
+            raw_l3 = self.pg.search_memory_l3(q, limit=6, query_embedding=q_emb)
+        except Exception as exc:
+            log.debug("Admin chat L3 search failed: %s", exc)
+        # HARD VAULT ISOLATION: Admin Web Chat NEVER loads PRIVATE:* or SECRET facts!
+        public_l3 = [f for f in raw_l3 if not f.scope.startswith("PRIVATE:") and "SECRET" not in f.flags]
+
+        l2_summary = ""
+        try:
+            recent_l2 = [s for s in self.pg.recent_l2_summaries(hours=6, limit=8) if s.get("zone") == zone]
+            if recent_l2:
+                l2_summary = str(recent_l2[-1].get("summary") or "")
+        except Exception as exc:
+            log.debug("Admin chat L2 fetch failed: %s", exc)
+
+        # 4. Pre-compute diagnostic router + PII scrub preview (mirrors exact TurnHandler decisions)
+        cloud_ok = bool(self.gemini.api_key)
+        pre_decision = classify_query(q, private_mode=privacy.private_mode, cloud_available=cloud_ok)
+        _, pii_map = self.scrubber.anonymize(q)
+        pii_tags = list(pii_map.placeholder_to_original.keys())
+
+        now = dt.datetime.now().astimezone()
+        now_label = now.strftime("%Y-%m-%d %H:%M")
+        presence_label = f"{speaker_name} ({mode_enum.value})"
+        handler = self._build_turn_handler()
+
+        if chat_mode == "mediator":
+            res = handler.handle_mediator_turn(
+                topic=q,
+                positions=l2_summary or f"{speaker_name}: {q}",
+                requester_id=requester_id,
+                speaker_name=speaker_name,
+                channel="public",
+                privacy=privacy,
+                now_label=now_label,
+                presence_label=presence_label,
+                on_sentence=_wrapped_sentence,
+            )
+        elif chat_mode == "research":
+            res = handler.handle_research_turn(
+                question=q,
+                requester_id=requester_id,
+                speaker_name=speaker_name,
+                channel="public",
+                privacy=privacy,
+                now_label=now_label,
+                presence_label=presence_label,
+                l3_candidates=public_l3,
+                l2_summary=l2_summary,
+                on_sentence=_wrapped_sentence,
+            )
+        else:
+            res = handler.handle_turn(
+                question=q,
+                requester_id=requester_id,
+                speaker_name=speaker_name,
+                zone=zone,
+                channel="public",
+                privacy=privacy,
+                voice_access=voice_access,
+                now_label=now_label,
+                presence_label=presence_label,
+                l3_candidates=public_l3,
+                l2_summary=l2_summary,
+                on_sentence=_wrapped_sentence,
+            )
+
+        total_ms = round((time.monotonic() - t0) * 1000, 1)
+        return {
+            "text": res.text,
+            "sentences": res.sentences,
+            "denied": False,
+            "route": res.route.value,
+            "pre_router_confidence": round(pre_decision.confidence, 3),
+            "pre_router_reason": pre_decision.reason,
+            "sensitive_context_downgrade": has_sensitive_context(public_l3),
+            "backend": res.backend,
+            "model_used": (
+                self.gemini.last_used_model
+                if res.backend == "gemini"
+                else ("bocian-s-1.01" if res.backend == "bocian" else res.backend)
+            ),
+            "ttft_ms": first_sent_ms if first_sent_ms is not None else total_ms,
+            "total_ms": total_ms,
+            "pii_masked": pii_tags,
+            "l3_used": len(public_l3),
+            "vaults_excluded": True,
+            "tool_results": res.tool_results,
+            "blocked_tools": res.blocked_tools,
+            "signal_details": res.signal_details,
+            "private_channel_note": res.private_channel_note,
+            "chime_confirm": res.chime_confirm,
+            "has_more": res.has_more,
+        }
+
+
+# ---------------------------------------------------------------------------
+# HTTP Server & Router (JSON API + SSE Streaming + Static SPA)
+# ---------------------------------------------------------------------------
+
+
+def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
+    class AdminHTTPHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, fmt: str, *args: Any) -> None:
+            log.info("%s - %s", self.address_string(), fmt % args)
+
+        def _send_json(self, payload: Any, status: int = 200) -> None:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _read_json(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            if length <= 0:
+                return {}
+            if length > 2 * 1024 * 1024:
+                raise ValueError("Payload too large")
+            raw = self.rfile.read(length)
+            data = json.loads(raw.decode("utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON body must be an object")
+            return data
+
+        def _serve_static(self, rel_path: str) -> None:
+            clean = rel_path.lstrip("/") or "index.html"
+            if ".." in clean or clean.startswith("/"):
+                self._send_json({"error": "Invalid path"}, 400)
+                return
+            target = (STATIC_DIR / clean).resolve()
+            if not str(target).startswith(str(STATIC_DIR.resolve())) or not target.is_file():
+                self._send_json({"error": "Not found"}, 404)
+                return
+            ctype, _ = mimetypes.guess_type(str(target))
+            data = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            try:
+                if path == "/health":
+                    self._send_json({"status": "ok", "vaults_accessible": False})
+                elif path in ("/", "/index.html"):
+                    self._serve_static("index.html")
+                elif path.startswith("/static/"):
+                    self._serve_static(path[len("/static/") :])
+                elif path == "/api/overview":
+                    self._send_json(ctx.overview())
+                elif path == "/api/memory/stats":
+                    stats = ctx.pg.admin_memory_stats()
+                    stats["redis"] = ctx.redis_stats()
+                    self._send_json(stats)
+                elif path == "/api/memory/browse":
+                    layer = (qs.get("layer") or ["l1"])[0]
+                    limit = int((qs.get("limit") or ["50"])[0])
+                    zone = (qs.get("zone") or [""])[0]
+                    q = (qs.get("q") or [""])[0]
+                    rows = ctx.pg.admin_browse_memory(layer, limit=limit, zone=zone or None, query=q)
+                    self._send_json({"layer": layer, "vaults_excluded": True, "rows": rows})
+                elif path == "/api/audit":
+                    limit = int((qs.get("limit") or ["40"])[0])
+                    self._send_json(ctx.pg.admin_recent_audit(limit=limit))
+                elif path == "/api/config":
+                    self._send_json({"items": ctx.env_mgr.get_public_view()})
+                elif path == "/api/docker/logs":
+                    svc = (qs.get("service") or ["orchestrator"])[0]
+                    tail = int((qs.get("tail") or ["80"])[0])
+                    self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
+                elif path == "/api/bridges/signal/status":
+                    self._send_json(ctx.bridges.signal_status())
+                elif path == "/api/bridges/signal/qr":
+                    dev = (qs.get("device_name") or ["alfred"])[0]
+                    self._send_json(ctx.bridges.signal_qr_data_url(device_name=dev))
+                elif path == "/api/bridges/matrix/poll":
+                    bridge = (qs.get("bridge") or ["whatsapp"])[0]
+                    user = (qs.get("user") or ["przemek"])[0]
+                    self._send_json(ctx.bridges.poll_management_room(bridge=bridge, user=user))
+                else:
+                    self._send_json({"error": f"Unknown endpoint: {path}"}, 404)
+            except PermissionError as exc:
+                self._send_json({"error": str(exc)}, 403)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+            except Exception as exc:
+                log.exception("GET %s failed", path)
+                self._send_json({"error": str(exc)}, 500)
+
+        def do_POST(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            try:
+                body = self._read_json()
+
+                if path == "/api/memory/purge/preview":
+                    start_ts = parse_iso_datetime(body.get("start", ""))
+                    end_ts = parse_iso_datetime(body.get("end", ""))
+                    layers = list(body.get("layers") or ["l1", "l2"])
+                    zone = body.get("zone") or None
+                    counts = ctx.pg.admin_purge_time_range(
+                        start_ts=start_ts, end_ts=end_ts, layers=layers, zone=zone, dry_run=True
+                    )
+                    self._send_json({"dry_run": True, "vaults_untouched": True, "counts": counts})
+                elif path == "/api/memory/purge":
+                    if not body.get("confirm"):
+                        raise ValueError("Wymagane jawne potwierdzenie (confirm=true)")
+                    start_ts = parse_iso_datetime(body.get("start", ""))
+                    end_ts = parse_iso_datetime(body.get("end", ""))
+                    layers = list(body.get("layers") or [])
+                    zone = body.get("zone") or None
+                    deleted = ctx.pg.admin_purge_time_range(
+                        start_ts=start_ts, end_ts=end_ts, layers=layers, zone=zone, dry_run=False
+                    )
+                    # Also flush matching Redis L1 RAM cache when L1 is purged
+                    redis_flushed = False
+                    if "l1" in layers:
+                        try:
+                            if zone:
+                                ctx.redis_l1._r.delete(f"l1:{zone}")
+                            else:
+                                ctx.redis_l1._r.flushdb()
+                            redis_flushed = True
+                        except Exception as exc:
+                            log.warning("Could not flush Redis L1 after purge: %s", exc)
+                    self._send_json(
+                        {
+                            "dry_run": False,
+                            "vaults_untouched": True,
+                            "deleted": deleted,
+                            "redis_l1_flushed": redis_flushed,
+                        }
+                    )
+                elif path == "/api/config":
+                    updated = ctx.env_mgr.update(body.get("updates") or {})
+                    # Reload Gemini client if API key / router models changed
+                    ctx.gemini_router = GeminiModelRouter(redis_client=ctx.privacy_store._r)
+                    ctx.gemini = GeminiClient(egress=ctx.egress, router=ctx.gemini_router)
+                    self._send_json({"updated": updated, "items": ctx.env_mgr.get_public_view()})
+                elif path == "/api/config/test-ha":
+                    ha_url = str(body.get("ha_url") or os.environ.get("HA_URL", "")).rstrip("/")
+                    ha_tok = str(body.get("ha_token") or os.environ.get("HA_TOKEN", ""))
+                    if "••" in ha_tok:
+                        ha_tok = os.environ.get("HA_TOKEN", "")
+                    if not ha_url or not ha_tok:
+                        self._send_json({"ok": False, "error": "Brak HA_URL lub HA_TOKEN"}, 200)
+                        return
+                    req = urllib.request.Request(
+                        f"{ha_url}/api/",
+                        headers={"Authorization": f"Bearer {ha_tok}"},
+                        method="GET",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as r:
+                            self._send_json({"ok": r.status == 200, "http": r.status, "response": r.read(200).decode("utf-8", "replace")})
+                    except Exception as exc:
+                        self._send_json({"ok": False, "error": str(exc)})
+                elif path == "/api/gemini/reset-cooldowns":
+                    cleared = ctx.reset_gemini_cooldowns()
+                    self._send_json({"cleared": cleared})
+                elif path == "/api/privacy/zone":
+                    zone = str(body.get("zone") or "").strip()
+                    if not zone:
+                        raise ValueError("Missing zone")
+                    enabled = bool(body.get("private"))
+                    ctx.privacy_store.set_private(zone, enabled)
+                    self._send_json({"zone": zone, "private": enabled, "private_zones": sorted(ctx.privacy_store.list_private_zones())})
+                elif path == "/api/docker/restart":
+                    svc = str(body.get("service") or "").strip()
+                    self._send_json(ctx.docker.restart_service(svc))
+                elif path == "/api/bridges/matrix/action":
+                    res = ctx.bridges.matrix_action(
+                        bridge=str(body.get("bridge") or "whatsapp"),
+                        user=str(body.get("user") or "przemek"),
+                        action=str(body.get("action") or "list"),
+                        payload=str(body.get("payload") or ""),
+                    )
+                    self._send_json(res)
+                elif path == "/api/bridges/signal/test":
+                    recipient = str(body.get("recipient") or "").strip()
+                    message = str(body.get("message") or "Test połączenia Alfred Signal 1:1.").strip()
+                    if not recipient:
+                        raise ValueError("Podaj numer odbiorcy (np. +48...)")
+                    conn = SignalConnector()
+                    self._send_json(conn.send_message(recipient, message))
+                elif path == "/api/chat":
+                    res = ctx.run_full_flow_chat(
+                        question=str(body.get("question") or ""),
+                        speaker=str(body.get("speaker") or "przemek"),
+                        zone=str(body.get("zone") or "biuro"),
+                        house_mode=str(body.get("house_mode") or "SOLO_PRZEMEK"),
+                        children_present=bool(body.get("children_present", False)),
+                        remote_audience=bool(body.get("remote_audience", False)),
+                        private_mode=bool(body.get("private_mode", False)),
+                        chat_mode=str(body.get("chat_mode") or "auto"),
+                    )
+                    self._send_json(res)
+                elif path == "/api/chat/stream":
+                    self._handle_chat_sse(body)
+                else:
+                    self._send_json({"error": f"Unknown endpoint: {path}"}, 404)
+            except PermissionError as exc:
+                self._send_json({"error": str(exc)}, 403)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, 400)
+            except Exception as exc:
+                log.exception("POST %s failed", path)
+                self._send_json({"error": str(exc)}, 500)
+
+        def _handle_chat_sse(self, body: dict[str, Any]) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.close_connection = True
+
+            def _emit(event: str, payload: dict[str, Any]) -> None:
+                chunk = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+            try:
+                res = ctx.run_full_flow_chat(
+                    question=str(body.get("question") or ""),
+                    speaker=str(body.get("speaker") or "przemek"),
+                    zone=str(body.get("zone") or "biuro"),
+                    house_mode=str(body.get("house_mode") or "SOLO_PRZEMEK"),
+                    children_present=bool(body.get("children_present", False)),
+                    remote_audience=bool(body.get("remote_audience", False)),
+                    private_mode=bool(body.get("private_mode", False)),
+                    chat_mode=str(body.get("chat_mode") or "auto"),
+                    on_sentence=lambda s: _emit("sentence", {"sentence": s}),
+                )
+                _emit("done", res)
+            except Exception as exc:
+                _emit("error", {"error": str(exc)})
+
+    return AdminHTTPHandler
+
+
+def create_server(ctx: AlfredAdminContext, *, host: str = "0.0.0.0", port: int = 8090) -> ThreadingHTTPServer:
+    ThreadingHTTPServer.allow_reuse_address = True
+    return ThreadingHTTPServer((host, port), make_admin_handler(ctx))
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    parser = argparse.ArgumentParser(description="Alfred Web Administration Console & Full-Flow Chat")
+    parser.add_argument("--host", default=os.environ.get("ALFRED_ADMIN_HOST", "0.0.0.0"))
+    parser.add_argument("--port", type=int, default=int(os.environ.get("ALFRED_ADMIN_PORT", "8090")))
+    args = parser.parse_args()
+
+    ctx = AlfredAdminContext()
+    srv = create_server(ctx, host=args.host, port=args.port)
+    log.info("Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (vaults=DISABLED)", args.host, args.port)
+
+    def _shutdown(_sig: int, _frame: Any) -> None:
+        threading.Thread(target=srv.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+    try:
+        srv.serve_forever()
+    finally:
+        srv.server_close()
+        log.info("Alfred Admin Console stopped.")
+
+
+if __name__ == "__main__":
+    main()

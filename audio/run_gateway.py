@@ -107,8 +107,31 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
     raise ValueError(f"Unknown backend: {args.backend}")
 
 
+def _load_env_file_overrides() -> None:
+    env_file = os.environ.get("ALFRED_ENV_FILE", "").strip()
+    if not env_file or not os.path.isfile(env_file):
+        return
+    mutable = {
+        "ALFRED_AUDIO_SOURCES", "ALFRED_STT_BACKEND", "ALFRED_STT_FAST_MODEL",
+        "ALFRED_STT_ACCURATE_MODEL", "ALFRED_STT_FAST_THREADS", "ALFRED_STT_ACCURATE_THREADS",
+    }
+    try:
+        with open(env_file, encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k in mutable:
+                    os.environ[k] = v
+    except Exception as exc:
+        log.warning("Could not load env overrides from %s: %s", env_file, exc)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    _load_env_file_overrides()
     parser = argparse.ArgumentParser(description="Alfred AudioGateway runner")
     parser.add_argument(
         "--backend",

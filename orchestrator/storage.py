@@ -886,6 +886,429 @@ class PostgresStore:
                 for r in cur.fetchall()
             ]
 
+    # --- Vault-Free Admin Statistics, Browsing, Audit & Date-Range Purge (NO VAULT ACCESS!) ---
+    # Every admin query strictly excludes `PRIVATE:*` scopes and `SECRET`-flagged rows, and
+    # NEVER reads `vault_access_log`.
+
+    def admin_memory_stats(self) -> dict[str, Any]:
+        """Return L1/L2/L3/KG/Messages statistics strictly excluding personal vaults (`PRIVATE:*`)."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(*),
+                       MIN(ts),
+                       MAX(ts),
+                       COUNT(*) FILTER (WHERE ts >= NOW() - INTERVAL '24 hours'),
+                       COUNT(*) FILTER (WHERE text_refined IS NOT NULL)
+                FROM memory_l1
+                """
+            )
+            l1_tot, l1_min, l1_max, l1_24h, l1_ref = cur.fetchone()
+            cur.execute("SELECT zone, COUNT(*) FROM memory_l1 GROUP BY zone ORDER BY COUNT(*) DESC")
+            l1_zones = [{"zone": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
+
+            cur.execute("SELECT COUNT(*), MIN(started_at), MAX(updated_at) FROM memory_l2")
+            l2_tot, l2_min, l2_max = cur.fetchone()
+            cur.execute("SELECT zone, COUNT(*) FROM memory_l2 GROUP BY zone ORDER BY COUNT(*) DESC")
+            l2_zones = [{"zone": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
+
+            cur.execute(
+                """
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE confirmed = TRUE),
+                       COUNT(*) FILTER (WHERE embedding IS NOT NULL),
+                       MIN(created_at),
+                       MAX(created_at)
+                FROM memory_l3
+                WHERE scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))
+                """
+            )
+            l3_tot, l3_conf, l3_emb, l3_min, l3_max = cur.fetchone()
+            cur.execute(
+                """
+                SELECT category, COUNT(*)
+                FROM memory_l3
+                WHERE scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))
+                GROUP BY category ORDER BY COUNT(*) DESC
+                """
+            )
+            l3_cats = [{"category": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
+
+            cur.execute("SELECT COUNT(*) FROM kg_entities WHERE scope NOT LIKE 'PRIVATE:%%'")
+            kg_ent = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM kg_relations WHERE scope NOT LIKE 'PRIVATE:%%'")
+            kg_rel = int(cur.fetchone()[0])
+
+            cur.execute(
+                """
+                SELECT platform, kind, COUNT(*)
+                FROM messages_archive
+                WHERE scope NOT LIKE 'PRIVATE:%%'
+                GROUP BY platform, kind ORDER BY platform, kind
+                """
+            )
+            msg_by_pk = [{"platform": str(r[0]), "kind": str(r[1]), "count": int(r[2])} for r in cur.fetchall()]
+            cur.execute(
+                """
+                SELECT COUNT(*), COUNT(*) FILTER (WHERE action_today = TRUE)
+                FROM message_digests
+                WHERE scope NOT LIKE 'PRIVATE:%%'
+                """
+            )
+            dig_tot, dig_act = cur.fetchone()
+
+            cur.execute("SELECT COUNT(*) FROM router_training_queue WHERE processed = FALSE")
+            rt_pending = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM router_training_examples")
+            rt_examples = int(cur.fetchone()[0])
+
+        return {
+            "vaults_accessible": False,
+            "vault_notice": "Sejfy osobiste (PRIVATE:*) są odizolowane na poziomie SQL i niedostępne z panelu administracyjnego.",
+            "l1": {
+                "total": int(l1_tot or 0),
+                "last_24h": int(l1_24h or 0),
+                "refined": int(l1_ref or 0),
+                "earliest": l1_min.isoformat() if l1_min else None,
+                "latest": l1_max.isoformat() if l1_max else None,
+                "by_zone": l1_zones,
+            },
+            "l2": {
+                "total": int(l2_tot or 0),
+                "earliest": l2_min.isoformat() if l2_min else None,
+                "latest": l2_max.isoformat() if l2_max else None,
+                "by_zone": l2_zones,
+            },
+            "l3": {
+                "total_public": int(l3_tot or 0),
+                "confirmed": int(l3_conf or 0),
+                "with_embeddings": int(l3_emb or 0),
+                "earliest": l3_min.isoformat() if l3_min else None,
+                "latest": l3_max.isoformat() if l3_max else None,
+                "by_category": l3_cats,
+            },
+            "kg": {"entities": kg_ent, "relations": kg_rel},
+            "messages": {
+                "total_public": sum(x["count"] for x in msg_by_pk),
+                "by_platform_kind": msg_by_pk,
+                "digests_total": int(dig_tot or 0),
+                "digests_action_today": int(dig_act or 0),
+            },
+            "router_training": {"pending_queue": rt_pending, "examples": rt_examples},
+        }
+
+    def admin_browse_memory(
+        self,
+        layer: str,
+        *,
+        limit: int = 50,
+        zone: str | None = None,
+        query: str = "",
+    ) -> list[dict[str, Any]]:
+        """Browse recent non-vault memory records for administration."""
+        lim = max(1, min(int(limit), 200))
+        q = (query or "").strip()
+        z = (zone or "").strip()
+        with self._tx() as cur:
+            if layer == "l1":
+                clauses = ["TRUE"]
+                params: list[Any] = []
+                if z:
+                    clauses.append("zone = %s")
+                    params.append(z)
+                if q:
+                    clauses.append("(text ILIKE %s OR speaker ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT utterance_id, zone, speaker, text, text_refined, stt_model_fast, stt_model_refined, ts
+                    FROM memory_l1
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY ts DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": int(r[0]),
+                        "zone": r[1],
+                        "speaker": r[2],
+                        "text": r[3],
+                        "text_refined": r[4],
+                        "stt_fast": r[5],
+                        "stt_refined": r[6],
+                        "ts": r[7].isoformat() if r[7] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            if layer == "l2":
+                clauses = ["TRUE"]
+                params = []
+                if z:
+                    clauses.append("zone = %s")
+                    params.append(z)
+                if q:
+                    clauses.append("(active_topic ILIKE %s OR rolling_summary ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT session_id, zone, active_topic, participants, rolling_summary, started_at, updated_at
+                    FROM memory_l2
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY updated_at DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": r[0],
+                        "zone": r[1],
+                        "topic": r[2],
+                        "participants": r[3] or [],
+                        "summary": r[4],
+                        "started_at": r[5].isoformat() if r[5] else None,
+                        "updated_at": r[6].isoformat() if r[6] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            if layer == "l3":
+                # HARD VAULT ISOLATION: never return PRIVATE:* or SECRET rows
+                clauses = ["scope NOT LIKE 'PRIVATE:%%'", "NOT ('SECRET' = ANY(flags))"]
+                params = []
+                if q:
+                    clauses.append("(content ILIKE %s OR category ILIKE %s OR source ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT fact_id, scope, category, owner_id, content, source, confirmed,
+                           (embedding IS NOT NULL) AS has_embedding, created_at
+                    FROM memory_l3
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY created_at DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": int(r[0]),
+                        "scope": r[1],
+                        "category": r[2],
+                        "owner_id": r[3],
+                        "content": r[4],
+                        "source": r[5],
+                        "confirmed": bool(r[6]),
+                        "has_embedding": bool(r[7]),
+                        "ts": r[8].isoformat() if r[8] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            if layer == "messages":
+                clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+                params = []
+                if q:
+                    clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                    FROM messages_archive
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY sent_at DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": int(r[0]),
+                        "platform": r[1],
+                        "chat_name": r[2],
+                        "is_group": bool(r[3]),
+                        "sender_name": r[4],
+                        "owner_user_id": r[5],
+                        "kind": r[6],
+                        "content": r[7],
+                        "ts": r[8].isoformat() if r[8] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            if layer == "digests":
+                clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+                params = []
+                if q:
+                    clauses.append("(summary ILIKE %s OR chat_name ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT digest_id, platform, chat_name, owner_user_id, action_today, urgency, summary, deadline, created_at
+                    FROM message_digests
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY created_at DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": int(r[0]),
+                        "platform": r[1],
+                        "chat_name": r[2],
+                        "owner_user_id": r[3],
+                        "action_today": bool(r[4]),
+                        "urgency": r[5],
+                        "summary": r[6],
+                        "deadline": r[7],
+                        "ts": r[8].isoformat() if r[8] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+        raise ValueError(f"Unsupported browse layer: {layer!r}")
+
+    def admin_purge_time_range(
+        self,
+        *,
+        start_ts: dt.datetime,
+        end_ts: dt.datetime,
+        layers: list[str],
+        zone: str | None = None,
+        dry_run: bool = True,
+    ) -> dict[str, int]:
+        """Preview (`dry_run=True`) or delete (`dry_run=False`) conversations/memory in `[start_ts, end_ts]`.
+
+        Personal vaults (`PRIVATE:*` and `SECRET`-flagged L3 facts) are NEVER touched or counted.
+        """
+        if start_ts >= end_ts:
+            raise ValueError("start_ts must be strictly earlier than end_ts")
+        allowed = {"l1", "l2", "l3", "messages", "digests"}
+        selected = [l for l in layers if l in allowed]
+        if not selected:
+            raise ValueError("Select at least one layer from: l1, l2, l3, messages, digests")
+        z = (zone or "").strip() or None
+        counts: dict[str, int] = {}
+
+        def _exec(cur: Any, table: str, ts_col: str, extra_where: str, params: list[Any]) -> int:
+            where = f"{ts_col} >= %s AND {ts_col} <= %s"
+            full_params: list[Any] = [start_ts, end_ts]
+            if extra_where:
+                where += f" AND {extra_where}"
+                full_params.extend(params)
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {where}", tuple(full_params))
+                return int(cur.fetchone()[0])
+            cur.execute(f"DELETE FROM {table} WHERE {where}", tuple(full_params))
+            return int(cur.rowcount)
+
+        with self._tx() as cur:
+            if "l1" in selected:
+                counts["l1"] = _exec(cur, "memory_l1", "ts", "zone = %s" if z else "", [z] if z else [])
+            if "l2" in selected:
+                counts["l2"] = _exec(cur, "memory_l2", "updated_at", "zone = %s" if z else "", [z] if z else [])
+            if "l3" in selected:
+                counts["l3"] = _exec(
+                    cur,
+                    "memory_l3",
+                    "created_at",
+                    "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))",
+                    [],
+                )
+            if "messages" in selected:
+                counts["messages"] = _exec(
+                    cur,
+                    "messages_archive",
+                    "sent_at",
+                    "scope NOT LIKE 'PRIVATE:%%'",
+                    [],
+                )
+            if "digests" in selected:
+                counts["digests"] = _exec(
+                    cur,
+                    "message_digests",
+                    "created_at",
+                    "scope NOT LIKE 'PRIVATE:%%'",
+                    [],
+                )
+        counts["total"] = sum(counts.values())
+        return counts
+
+    def admin_recent_audit(self, *, limit: int = 40) -> dict[str, list[dict[str, Any]]]:
+        """Return recent cloud egress, HA actions, dreaming jobs, and bridge health (NO vault_access_log!)."""
+        lim = max(1, min(int(limit), 200))
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT id, ts, destination, model, purpose, bytes, tokens_in, tokens_out, blocked, block_reason
+                FROM egress_log ORDER BY ts DESC LIMIT %s
+                """,
+                (lim,),
+            )
+            egress = [
+                {
+                    "id": int(r[0]),
+                    "ts": r[1].isoformat() if r[1] else None,
+                    "destination": r[2],
+                    "model": r[3],
+                    "purpose": r[4],
+                    "bytes": int(r[5] or 0),
+                    "tokens_in": int(r[6] or 0),
+                    "tokens_out": int(r[7] or 0),
+                    "blocked": bool(r[8]),
+                    "block_reason": r[9],
+                }
+                for r in cur.fetchall()
+            ]
+            cur.execute(
+                """
+                SELECT id, ts, requester_person_id, channel, tool, params_redacted, result, blocked
+                FROM actions_log ORDER BY ts DESC LIMIT %s
+                """,
+                (lim,),
+            )
+            actions = [
+                {
+                    "id": int(r[0]),
+                    "ts": r[1].isoformat() if r[1] else None,
+                    "requester": r[2],
+                    "channel": r[3],
+                    "tool": r[4],
+                    "params": r[5] or {},
+                    "result": r[6],
+                    "blocked": bool(r[7]),
+                }
+                for r in cur.fetchall()
+            ]
+            cur.execute(
+                """
+                SELECT job_id, kind, started_at, finished_at, lookback_days, status, stats
+                FROM kb_jobs ORDER BY started_at DESC LIMIT %s
+                """,
+                (lim,),
+            )
+            jobs = [
+                {
+                    "job_id": int(r[0]),
+                    "kind": r[1],
+                    "started_at": r[2].isoformat() if r[2] else None,
+                    "finished_at": r[3].isoformat() if r[3] else None,
+                    "lookback_days": int(r[4] or 0),
+                    "status": r[5],
+                    "stats": r[6] or {},
+                }
+                for r in cur.fetchall()
+            ]
+        return {
+            "egress_log": egress,
+            "actions_log": actions,
+            "kb_jobs": jobs,
+            "bridge_health": self.get_bridge_health(),
+        }
+
     # --- L3 long-term fact candidates ---
 
     def save_l3_fact_candidate(

@@ -92,11 +92,39 @@ def build_default_tts() -> StreamingTTSSynthesizer:
     return StreamingTTSSynthesizer(MockTTSBackend())
 
 
+def _load_env_file_overrides() -> None:
+    """Reload mutable integration vars from mounted .env file so Admin UI restarts apply changes."""
+    env_file = os.environ.get("ALFRED_ENV_FILE", "").strip()
+    if not env_file or not os.path.isfile(env_file):
+        return
+    mutable = {
+        "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_FALLBACK_MODEL",
+        "GEMINI_VOICE_MODELS", "GEMINI_RESEARCH_MODELS", "GEMINI_DEEP_MODELS",
+        "GEMINI_THINKING_LEVEL", "GEMINI_ENABLE_SEARCH",
+        "HA_URL", "HA_TOKEN", "SIGNAL_API_URL", "SIGNAL_SENDER_NUMBER",
+        "ALFRED_CALENDAR_ICS_URLS", "MATRIX_RO_URL", "MATRIX_SYNC_ACCOUNTS",
+        "ALFRED_PIPER_VOICE",
+    }
+    try:
+        with open(env_file, encoding="utf-8") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s or s.startswith("#") or "=" not in s:
+                    continue
+                k, v = s.split("=", 1)
+                k, v = k.strip(), v.strip()
+                if k in mutable:
+                    os.environ[k] = v
+    except Exception as exc:
+        log.warning("Could not load env overrides from %s: %s", env_file, exc)
+
+
 def run_daemon(
     *,
     stop_event: threading.Event | None = None,
     schedule: CronSchedule | None = None,
 ) -> None:
+    _load_env_file_overrides()
     stop = stop_event or threading.Event()
     weekly_external = os.environ.get("ALFRED_WEEKLY_EXTERNAL", "").strip().lower() in ("1", "true", "yes")
     sched = schedule or CronSchedule(weekly_enabled=not weekly_external)

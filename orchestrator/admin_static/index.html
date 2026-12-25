@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Alfred — Panel Administracyjny i Czat</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo">A</div>
+        <div>
+          <div class="brand-title">ALFRED</div>
+          <div class="brand-sub">Newton VM 107 • 100% Docker</div>
+        </div>
+      </div>
+
+      <div class="vault-shield" title="Wszystkie zapytania SQL w tym panelu twardo wykluczają scope PRIVATE:* i flagę SECRET">
+        🔒 Sejfy: <strong>ZABLOKOWANE</strong>
+        <div class="vault-shield-sub">Zero dostępu do danych PRIVATE:*</div>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn active" data-tab="chat">💬 Czat (Pełny Flow)</button>
+        <button class="nav-btn" data-tab="overview">📊 Status i System</button>
+        <button class="nav-btn" data-tab="memory">🧠 Pamięć L1/L2/L3 &amp; Kasowanie</button>
+        <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
+        <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
+        <button class="nav-btn" data-tab="audit">📜 Audyt i Logi</button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="footer-label">Bezpośrednie WebUI modeli (VPN):</div>
+        <div class="ext-links">
+          <a id="link-bocian" target="_blank" rel="noopener">Bocian :8443</a>
+          <a id="link-gemma" target="_blank" rel="noopener">Gemma :8445</a>
+          <a id="link-qwen" target="_blank" rel="noopener">Qwen :8447</a>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="page-title">Czat Alfreda — Pełny Flow Produkcyjny</h1>
+          <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
+        </div>
+        <div class="topbar-right">
+          <button id="btn-refresh" class="btn btn-secondary">↻ Odśwież</button>
+        </div>
+      </header>
+
+      <!-- =================================================================
+           TAB 1: FULL-FLOW WEB CHAT
+           ================================================================= -->
+      <section id="tab-chat" class="tab-panel active">
+        <div class="card chat-controls">
+          <div class="controls-grid">
+            <label>
+              Mówca (Resident-Only Wake)
+              <select id="chat-speaker">
+                <option value="przemek" selected>Przemek (voice_access=full)</option>
+                <option value="marta">Marta (voice_access=full)</option>
+                <option value="romek">Romek (voice_access=none — test blokady)</option>
+                <option value="gosc">Gość (voice_access=none — test blokady)</option>
+              </select>
+            </label>
+            <label>
+              Strefa
+              <select id="chat-zone">
+                <option value="biuro" selected>biuro</option>
+                <option value="salon">salon</option>
+                <option value="kuchnia">kuchnia</option>
+                <option value="sypialnia">sypialnia</option>
+              </select>
+            </label>
+            <label>
+              Tryb mieszkania (HouseMode)
+              <select id="chat-house-mode">
+                <option value="SOLO_PRZEMEK" selected>SOLO_PRZEMEK</option>
+                <option value="SOLO_MARTA">SOLO_MARTA</option>
+                <option value="FAMILY">FAMILY</option>
+                <option value="RELATIVES">RELATIVES</option>
+                <option value="GUESTS">GUESTS</option>
+                <option value="STRANGERS">STRANGERS</option>
+              </select>
+            </label>
+            <label>
+              Ścieżka przepływu
+              <select id="chat-mode">
+                <option value="auto" selected>Auto (Router L1 → HA / Bocian / Gemini)</option>
+                <option value="mediator">Mediator / Fact-Check (U6)</option>
+                <option value="research">Research (web-research-brief + Signal)</option>
+              </select>
+            </label>
+          </div>
+          <div class="controls-toggles">
+            <label class="chk"><input type="checkbox" id="chat-children" /> CHILDREN_PRESENT</label>
+            <label class="chk"><input type="checkbox" id="chat-remote" /> REMOTE_AUDIENCE</label>
+            <label class="chk"><input type="checkbox" id="chat-private" /> PRIVATE_MODE (0 chmury)</label>
+            <span class="muted-note">🛡️ Pełny <code>TurnHandler</code> (bez dostępu do sejfów <code>PRIVATE:*</code>)</span>
+          </div>
+          <div class="quick-prompts">
+            <span class="muted-note">Szybkie testy flow:</span>
+            <button class="chip" data-prompt="Włącz światło w salonie">💡 HA: światło (Bocian)</button>
+            <button class="chip" data-prompt="Otwórz zamek Nuki i rozbrój alarm">🛑 Test Hard Block U19</button>
+            <button class="chip" data-prompt="Ile wynosi temperatura wrzenia wody na Mount Everest?">☁️ Wiedza ogólna (Gemini)</button>
+            <button class="chip" data-prompt="Jakie ubezpieczenie dla samochodu? Mój telefon +48 601-234-567">🕶️ Test PII Scrub → Gemini</button>
+            <button class="chip" data-prompt="Alfred, zapomnij ostatnią minutę">🧹 F16: zapomnij</button>
+            <button class="chip" data-prompt="Alfred, włącz tryb prywatny">🔕 Tryb prywatny</button>
+          </div>
+        </div>
+
+        <div class="card chat-window">
+          <div id="chat-messages" class="chat-messages">
+            <div class="chat-empty">
+              Wpisz polecenie lub kliknij jeden z szybkich testów powyżej.<br />
+              Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → AdaptiveQueryClassifier → filtr L3 (bez sejfów) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
+            </div>
+          </div>
+          <form id="chat-form" class="chat-input-bar">
+            <input id="chat-input" type="text" placeholder="Napisz do Alfreda (np. 'Włącz światło w biurze' albo pytanie do Gemini)..." autocomplete="off" />
+            <button id="chat-send" type="submit" class="btn btn-primary">Wyślij</button>
+          </form>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 2: OVERVIEW & SYSTEM STATUS
+           ================================================================= -->
+      <section id="tab-overview" class="tab-panel">
+        <div class="grid-3" id="llm-cards"></div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>☁️ Router Gemini (Warstwa 2) &amp; Cooldowny</h2>
+              <button id="btn-reset-cooldowns" class="btn btn-secondary btn-sm">Resetuj cooldowny</button>
+            </div>
+            <div id="gemini-router-box" class="kv-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>🔕 Strefy prywatne (Redis) &amp; Kolejki IPC</h2>
+            </div>
+            <div id="privacy-zones-box"></div>
+            <div id="redis-streams-box" class="kv-list mt-12"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>🐳 Kontenery Docker na Newtonie (VM 107)</h2>
+            <span id="container-count" class="pill pill-muted">0</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Usługa</th>
+                  <th>Kontener</th>
+                  <th>Obraz</th>
+                  <th>Stan</th>
+                  <th>Akcje</th>
+                </tr>
+              </thead>
+              <tbody id="containers-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3: MEMORY L1/L2/L3 STATS, PURGE & BROWSER
+           ================================================================= -->
+      <section id="tab-memory" class="tab-panel">
+        <div class="alert alert-info">
+          🔒 <strong>Izolacja sejfów aktywna:</strong> Wszystkie statystyki, przegląd i kasowanie z tego panelu pomijają wpisy <code>PRIVATE:*</code> oraz fakty z flagą <code>SECRET</code>. Sejfy osobiste Przemka i Marty są całkowicie niedostępne z interfejsu webowego.
+        </div>
+
+        <div class="grid-4" id="memory-kpi-cards"></div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <h2>📊 Rozkład L1 (strefy) i L3 (kategorie jawne)</h2>
+            </div>
+            <div id="memory-breakdown-box"></div>
+          </div>
+
+          <div class="card card-danger">
+            <div class="card-header">
+              <h2>🗑️ Kasowanie rozmów z wybranego okresu</h2>
+            </div>
+            <p class="muted-note">Wybierz zakres dat i warstwy do usunięcia. Najpierw sprawdź dokładną liczbę rekordów w podglądzie — sejfy <code>PRIVATE:*</code> pozostają nietykalne.</p>
+            <div class="quick-prompts mt-8">
+              <button type="button" class="chip preset-range" data-mins="15">Ostatnie 15 min</button>
+              <button type="button" class="chip preset-range" data-mins="60">Ostatnia godzina</button>
+              <button type="button" class="chip preset-range" data-mins="1440">Ostatnie 24 h</button>
+              <button type="button" class="chip preset-range" data-mins="10080">Ostatnie 7 dni</button>
+            </div>
+            <div class="controls-grid mt-12">
+              <label>Od (czas lokalny)<input type="datetime-local" id="purge-start" /></label>
+              <label>Do (czas lokalny)<input type="datetime-local" id="purge-end" /></label>
+              <label>
+                Strefa (dla L1 i L2)
+                <select id="purge-zone">
+                  <option value="">Wszystkie strefy</option>
+                  <option value="biuro">biuro</option>
+                  <option value="salon">salon</option>
+                  <option value="kuchnia">kuchnia</option>
+                  <option value="sypialnia">sypialnia</option>
+                </select>
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <label class="chk"><input type="checkbox" class="purge-layer" value="l1" checked /> L1 (surowe transkrypcje + bufor Redis L1)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="l2" checked /> L2 (sesje rozmów)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="l3" /> L3 (tylko jawne fakty)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="messages" /> Archiwum czatów (WA/Msg/Signal)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="digests" /> Streszczenia czatów</label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-purge-preview" class="btn btn-secondary">🔍 Podgląd (ile rekordów)</button>
+              <button type="button" id="btn-purge-exec" class="btn btn-danger" disabled>🗑️ Potwierdź trwałe usunięcie</button>
+            </div>
+            <div id="purge-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>🔎 Przeglądarka pamięci (wyłącznie jawne wpisy)</h2>
+            <div class="inline-controls">
+              <select id="browse-layer">
+                <option value="l1">L1 — Transkrypcje</option>
+                <option value="l2">L2 — Sesje rozmów</option>
+                <option value="l3">L3 — Fakty jawne</option>
+                <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
+                <option value="digests">Streszczenia (Gemma)</option>
+              </select>
+              <input type="text" id="browse-q" placeholder="Filtruj tekst…" />
+              <button id="btn-browse" class="btn btn-secondary btn-sm">Szukaj</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead id="browse-thead"></thead>
+              <tbody id="browse-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 4: CHAT INTEGRATIONS (WHATSAPP RO, MESSENGER RO, SIGNAL)
+           ================================================================= -->
+      <section id="tab-bridges" class="tab-panel">
+        <div class="grid-4" id="bridge-health-cards"></div>
+
+        <div class="grid-2">
+          <!-- WhatsApp Read-Only -->
+          <div class="card">
+            <div class="card-header">
+              <h2>💚 WhatsApp E2EE (Hard Read-Only)</h2>
+              <select id="wa-user" class="select-sm">
+                <option value="przemek">@przemek:alfred.local</option>
+                <option value="marta">@marta:alfred.local</option>
+              </select>
+            </div>
+            <p class="muted-note">Mostek <code>mautrix-whatsapp</code>. Alfred czyta wiadomości i głosówki F25 wyłącznie przez bramkę GET-only Caddy <code>:8009</code> (0 wysyłania, 0 read receipts).</p>
+            <div class="btn-row mt-8">
+              <button class="btn btn-primary btn-sm" data-wa-action="login_qr">📷 Połącz przez QR</button>
+              <button class="btn btn-secondary btn-sm" data-wa-action="login_phone">🔢 Połącz kodem SMS/tel</button>
+              <button class="btn btn-secondary btn-sm" data-wa-action="list">📋 Logowania</button>
+              <button class="btn btn-secondary btn-sm" data-wa-action="cancel">✖ Anuluj</button>
+              <button class="btn btn-danger btn-sm" data-wa-action="logout">Wyloguj</button>
+            </div>
+            <div id="wa-qr-box" class="qr-box hidden"></div>
+            <div class="inline-controls mt-8">
+              <input id="wa-reply-input" type="text" placeholder="Odpowiedź do @whatsappbot (np. numer +48...)" />
+              <button id="btn-wa-reply" class="btn btn-secondary btn-sm">Wyślij do bota</button>
+            </div>
+            <div id="wa-console" class="bot-console mt-8">Kliknij „Logowania” lub „Połącz przez QR”.</div>
+          </div>
+
+          <!-- Facebook Messenger E2EE Read-Only -->
+          <div class="card">
+            <div class="card-header">
+              <h2>💙 Facebook Messenger E2EE (Hard Read-Only)</h2>
+              <select id="fb-user" class="select-sm">
+                <option value="przemek">@przemek:alfred.local</option>
+                <option value="marta">@marta:alfred.local</option>
+              </select>
+            </div>
+            <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code> z DevTools przeglądarki.</p>
+            <div class="btn-row mt-8">
+              <button class="btn btn-primary btn-sm" data-fb-action="login_facebook">🍪 facebook.com (cookies/cURL)</button>
+              <button class="btn btn-secondary btn-sm" data-fb-action="login_messenger">🍪 messenger.com</button>
+              <button class="btn btn-secondary btn-sm" data-fb-action="list">📋 Logowania</button>
+              <button class="btn btn-secondary btn-sm" data-fb-action="cancel">✖ Anuluj</button>
+              <button class="btn btn-danger btn-sm" data-fb-action="logout">Wyloguj</button>
+            </div>
+            <div class="mt-8">
+              <textarea id="fb-reply-input" rows="3" placeholder="Wklej JSON cookies lub Copy as cURL (dane sesji są maskowane w logach UI)..."></textarea>
+              <div class="btn-row mt-4">
+                <button id="btn-fb-reply" class="btn btn-secondary btn-sm">Wyślij do @facebookbot</button>
+                <button id="btn-fb-poll" class="btn btn-secondary btn-sm">↻ Odśwież odpowiedź</button>
+              </div>
+            </div>
+            <div id="fb-console" class="bot-console mt-8">Kliknij „Logowania” lub wybierz sposób logowania.</div>
+          </div>
+        </div>
+
+        <!-- Signal 1:1 -->
+        <div class="card">
+          <div class="card-header">
+            <h2>💬 Signal 1:1 (<code>signal-api</code> na Newtonie)</h2>
+            <button id="btn-signal-refresh" class="btn btn-secondary btn-sm">↻ Sprawdź Signal</button>
+          </div>
+          <div class="grid-2">
+            <div>
+              <div id="signal-status-box" class="kv-list"></div>
+              <div class="btn-row mt-12">
+                <button id="btn-signal-qr" class="btn btn-primary btn-sm">📷 Pokaż QR parowania (Linked Device)</button>
+              </div>
+              <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
+            </div>
+            <div>
+              <div class="muted-note">Wyślij testową wiadomość 1:1 (wymaga <code>SIGNAL_SENDER_NUMBER</code> i sparowanego konta):</div>
+              <div class="controls-grid mt-8">
+                <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48600111222" /></label>
+                <label>Wiadomość<input id="signal-test-msg" type="text" value="Cześć! Test połączenia z panelu Alfreda." /></label>
+              </div>
+              <button id="btn-signal-test" class="btn btn-secondary btn-sm mt-8">Wyślij test</button>
+              <div id="signal-test-result" class="mt-8"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 5: TOKENS & CONFIG (.env)
+           ================================================================= -->
+      <section id="tab-config" class="tab-panel">
+        <div class="alert alert-info">
+          🔐 Sekrety (<code>GEMINI_API_KEY</code>, <code>HA_TOKEN</code>, <code>MATRIX_SYNC_ACCOUNTS</code>) są zawsze maskowane po odczycie. Zostaw pole sekretu bez zmian (z kropkami <code>••••</code>), aby zachować dotychczasową wartość. Po zapisie użyj „Zastosuj i zrestartuj”, aby <code>orchestrator</code> / <code>audio-gateway</code> wczytały nowe zmienne.
+        </div>
+        <div id="config-groups" class="grid-2"></div>
+        <div class="card mt-12">
+          <div class="btn-row">
+            <button id="btn-save-config" class="btn btn-primary">💾 Zapisz konfigurację do .env</button>
+            <button id="btn-test-ha" class="btn btn-secondary">🏠 Testuj połączenie Home Assistant</button>
+            <button id="btn-apply-restart" class="btn btn-secondary">🔄 Zastosuj (restart orchestrator + audio-gateway)</button>
+          </div>
+          <div id="config-status" class="mt-8"></div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 6: AUDIT & CONTAINER LOGS
+           ================================================================= -->
+      <section id="tab-audit" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <h2>📟 Podgląd logów kontenera Docker</h2>
+            <div class="inline-controls">
+              <select id="log-service">
+                <option value="orchestrator">orchestrator</option>
+                <option value="audio-gateway">audio-gateway</option>
+                <option value="l1-archiver">l1-archiver</option>
+                <option value="mautrix-whatsapp">mautrix-whatsapp</option>
+                <option value="mautrix-meta">mautrix-meta</option>
+                <option value="matrix-synapse">matrix-synapse</option>
+                <option value="signal-api">signal-api</option>
+                <option value="bocian">bocian</option>
+                <option value="gemma">gemma</option>
+                <option value="weekly-scheduler">weekly-scheduler</option>
+              </select>
+              <button id="btn-load-logs" class="btn btn-secondary btn-sm">Pobierz logi</button>
+            </div>
+          </div>
+          <pre id="docker-logs-pre" class="log-pre">Wybierz usługę i kliknij „Pobierz logi”.</pre>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header"><h2>☁️ Audyt wyjść do chmury (egress_log)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Czas</th><th>Cel / Model</th><th>Cel (purpose)</th><th>Bajty</th><th>Status</th></tr></thead>
+                <tbody id="audit-egress-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-header"><h2>🏠 Audyt akcji HA i blokad U19 (actions_log)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Czas</th><th>Kto</th><th>Narzędzie</th><th>Wynik</th><th>Status</th></tr></thead>
+                <tbody id="audit-actions-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>🌙 Historia zadań Dreaming (kb_jobs)</h2></div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>ID</th><th>Typ</th><th>Start</th><th>Koniec</th><th>Zakres (dni)</th><th>Status</th><th>Statystyki</th></tr></thead>
+              <tbody id="audit-jobs-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+  <script src="/static/app.js"></script>
+</body>
+</html>

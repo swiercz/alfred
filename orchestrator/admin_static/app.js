@@ -1,0 +1,750 @@
+/* Alfred Admin Console & Full-Flow Chat SPA (100% offline, zero external CDNs) */
+"use strict";
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+const TAB_TITLES = {
+  chat: "Czat Alfreda — Pełny Flow Produkcyjny",
+  overview: "Status Systemu, Kontenery Docker i Router Gemini",
+  memory: "Pamięć L1 / L2 / L3 & Kasowanie z Okresu (Bez Sejfów)",
+  bridges: "Integracje z Aplikacjami Czatowymi (WhatsApp RO, Messenger RO, Signal)",
+  config: "Tokeny, Klucze API i Konfiguracja (.env)",
+  audit: "Dzienniki Audytu i Logi Kontenerów",
+};
+
+let activeTab = "chat";
+let waPollTimer = null;
+let fbPollTimer = null;
+
+function esc(s) {
+  return String(s ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtTime(iso) {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString("pl-PL", { dateStyle: "short", timeStyle: "medium" });
+  } catch {
+    return String(iso);
+  }
+}
+
+function showToast(msg, isErr = false) {
+  const el = $("#toast");
+  el.textContent = msg;
+  el.style.borderColor = isErr ? "#f43f5e" : "#38bdf8";
+  el.classList.remove("hidden");
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.add("hidden"), 3500);
+}
+
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+// ---------------------------------------------------------------------------
+// Navigation & Header Links
+// ---------------------------------------------------------------------------
+
+function initHeaderLinks() {
+  const host = window.location.hostname || "172.23.0.7";
+  $("#link-bocian").href = `https://${host}:8443`;
+  $("#link-gemma").href = `https://${host}:8445`;
+  $("#link-qwen").href = `https://${host}:8447`;
+}
+
+function switchTab(tab) {
+  activeTab = tab;
+  $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+  $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
+  $("#page-title").textContent = TAB_TITLES[tab] || tab;
+  stopBridgePolling();
+  refreshActiveTab();
+}
+
+function stopBridgePolling() {
+  if (waPollTimer) { clearInterval(waPollTimer); waPollTimer = null; }
+  if (fbPollTimer) { clearInterval(fbPollTimer); fbPollTimer = null; }
+}
+
+async function refreshActiveTab() {
+  try {
+    if (activeTab === "overview") await loadOverview();
+    else if (activeTab === "memory") await loadMemory();
+    else if (activeTab === "bridges") await loadBridgesTab();
+    else if (activeTab === "config") await loadConfig();
+    else if (activeTab === "audit") await loadAudit();
+    else await pingHeaderStatus();
+  } catch (err) {
+    showToast(`Błąd ładowania: ${err.message}`, true);
+  }
+}
+
+async function pingHeaderStatus() {
+  try {
+    const ov = await apiJson("/api/overview");
+    const up = (ov.containers || []).filter((c) => c.state === "running").length;
+    const tot = (ov.containers || []).length;
+    const pill = $("#live-status-pill");
+    pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}`;
+    pill.className = "pill " + (ov.llms?.bocian?.ok && ov.llms?.gemma?.ok ? "pill-ok" : "pill-warn");
+  } catch {
+    const pill = $("#live-status-pill");
+    pill.textContent = "Błąd połączenia z API";
+    pill.className = "pill pill-err";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB 1: FULL-FLOW WEB CHAT (SSE)
+// ---------------------------------------------------------------------------
+
+function appendUserBubble(text, ctxLabel) {
+  const wrap = $("#chat-messages");
+  const empty = wrap.querySelector(".chat-empty");
+  if (empty) empty.remove();
+  const row = document.createElement("div");
+  row.className = "msg-row user";
+  row.innerHTML = `<div class="msg-bubble">${esc(text)}</div><div class="msg-meta"><span class="pill pill-muted">${esc(ctxLabel)}</span></div>`;
+  wrap.appendChild(row);
+  wrap.scrollTop = wrap.scrollHeight;
+}
+
+function createAlfredBubble() {
+  const wrap = $("#chat-messages");
+  const row = document.createElement("div");
+  row.className = "msg-row alfred";
+  row.innerHTML = `
+    <div class="msg-bubble"><span class="muted-note">Przetwarzanie przez pełny flow Alfreda…</span></div>
+    <div class="msg-meta"></div>
+    <div class="msg-extra"></div>
+  `;
+  wrap.appendChild(row);
+  wrap.scrollTop = wrap.scrollHeight;
+  return row;
+}
+
+function renderAlfredDone(row, res) {
+  const bubble = row.querySelector(".msg-bubble");
+  const meta = row.querySelector(".msg-meta");
+  const extra = row.querySelector(".msg-extra");
+
+  if (res.denied) {
+    row.classList.add("denied");
+    bubble.textContent = `🚫 ${res.deny_reason}`;
+  } else {
+    bubble.textContent = res.text || (res.chime_confirm ? "🔔 [CHIME_CONFIRM — wykonano bez zbędnego gadania]" : "(brak tekstu odpowiedzi)");
+  }
+
+  const pills = [];
+  const backendClass = res.backend === "gemini" ? "pill-purple" : (res.backend === "policy_block" ? "pill-err" : "pill-ok");
+  pills.push(`<span class="pill pill-blue">Route: ${esc(res.route)}</span>`);
+  const modelTag = res.model_used && res.model_used !== res.backend ? ` (${res.model_used})` : "";
+  pills.push(`<span class="pill ${backendClass}">Backend: ${esc(res.backend + modelTag)}</span>`);
+  pills.push(`<span class="pill pill-muted">TTFT: ${esc(res.ttft_ms)} ms • Razem: ${esc(res.total_ms)} ms</span>`);
+  if (res.l3_used) pills.push(`<span class="pill pill-muted">L3 jawne: ${esc(res.l3_used)}</span>`);
+  if (res.sensitive_context_downgrade) pills.push(`<span class="pill pill-warn">Fail-Safe Local</span>`);
+  if (res.pii_masked && res.pii_masked.length) {
+    pills.push(`<span class="pill pill-warn">PII zamaskowane: ${esc(res.pii_masked.join(", "))}</span>`);
+  }
+  if (res.chime_confirm) pills.push(`<span class="pill pill-ok">🔔 CHIME_CONFIRM</span>`);
+  if (res.has_more) pills.push(`<span class="pill pill-muted">[MORE]</span>`);
+  if (res.blocked_tools && res.blocked_tools.length) {
+    pills.push(`<span class="pill pill-err">🛑 HARD BLOCK U19: ${esc(res.blocked_tools.join(", "))}</span>`);
+  }
+  meta.innerHTML = pills.join("");
+
+  const extras = [];
+  if (res.tool_results && res.tool_results.length) {
+    extras.push(`<div class="tools-card">HA tool_calls:\n${esc(JSON.stringify(res.tool_results, null, 2))}</div>`);
+  }
+  if (res.signal_details) {
+    extras.push(`<div class="signal-card"><strong>📱 Szczegóły na Signal (---SIGNAL---):</strong>\n${esc(res.signal_details)}</div>`);
+  }
+  if (res.private_channel_note) {
+    extras.push(`<div class="muted-note">Nota trybu prywatności: ${esc(res.private_channel_note)}</div>`);
+  }
+  extra.innerHTML = extras.join("");
+  $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+}
+
+async function sendChatMessage(question) {
+  const q = question.trim();
+  if (!q) return;
+  const payload = {
+    question: q,
+    speaker: $("#chat-speaker").value,
+    zone: $("#chat-zone").value,
+    house_mode: $("#chat-house-mode").value,
+    chat_mode: $("#chat-mode").value,
+    children_present: $("#chat-children").checked,
+    remote_audience: $("#chat-remote").checked,
+    private_mode: $("#chat-private").checked,
+  };
+  appendUserBubble(q, `${payload.speaker} @ ${payload.zone} • ${payload.house_mode} • ${payload.chat_mode}`);
+  const row = createAlfredBubble();
+  const bubble = row.querySelector(".msg-bubble");
+  const sendBtn = $("#chat-send");
+  sendBtn.disabled = true;
+
+  try {
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let streamed = [];
+    let currentEvent = "message";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split("\n\n");
+      buf = parts.pop() || "";
+      for (const block of parts) {
+        let evName = "message";
+        let dataStr = "";
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) evName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataStr += line.slice(5).trim();
+        }
+        if (!dataStr) continue;
+        const parsed = JSON.parse(dataStr);
+        if (evName === "sentence") {
+          streamed.push(parsed.sentence);
+          bubble.textContent = streamed.join(" ");
+          $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+        } else if (evName === "done") {
+          renderAlfredDone(row, parsed);
+        } else if (evName === "error") {
+          row.classList.add("denied");
+          bubble.textContent = `Błąd: ${parsed.error}`;
+        }
+      }
+    }
+  } catch (err) {
+    row.classList.add("denied");
+    bubble.textContent = `Błąd połączenia: ${err.message}`;
+  } finally {
+    sendBtn.disabled = false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB 2: OVERVIEW & SYSTEM STATUS
+// ---------------------------------------------------------------------------
+
+async function loadOverview() {
+  const ov = await apiJson("/api/overview");
+  const up = (ov.containers || []).filter((c) => c.state === "running").length;
+  const pill = $("#live-status-pill");
+  pill.textContent = `● ${up}/${ov.containers.length} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}`;
+  pill.className = "pill " + (ov.llms?.bocian?.ok && ov.llms?.gemma?.ok ? "pill-ok" : "pill-warn");
+
+  // LLM cards
+  const llmMeta = [
+    ["bocian", "Bocian S 1.01 (24/7 real-time)", "Node 1 • :8443"],
+    ["gemma", "Gemma-4-12B (24/7 tło + OCR)", "Node 0 • :8445"],
+    ["qwen-flash", "Qwen3.8-Flash-Next (ndz 03:30)", "Profil night • :8447"],
+  ];
+  $("#llm-cards").innerHTML = llmMeta.map(([k, title, sub]) => {
+    const info = ov.llms?.[k] || {};
+    const ok = !!info.ok;
+    const badge = ok
+      ? `<span class="pill pill-ok">ONLINE (${info.latency_ms} ms)</span>`
+      : (k === "qwen-flash" ? `<span class="pill pill-muted">UŚPIONY (niedziela 03:30)</span>` : `<span class="pill pill-err">OFFLINE</span>`);
+    const slots = ok ? `Sloty wolne: ${info.slots_idle ?? "?"}, zajęte: ${info.slots_processing ?? 0}` : (info.error || "Zatrzymany");
+    return `<div class="kpi-card">
+      <div class="card-header"><div class="kpi-title">${esc(title)}</div>${badge}</div>
+      <div class="kpi-sub">${esc(sub)}</div>
+      <div class="kpi-sub mt-4">${esc(slots)}</div>
+    </div>`;
+  }).join("");
+
+  // Gemini Router
+  const gr = ov.gemini_router || {};
+  const cds = ov.redis?.gemini_cooldowns || {};
+  const cdText = Object.keys(cds).length
+    ? Object.entries(cds).map(([m, v]) => `${m}: ${v.ttl_s}s (${v.reason})`).join("; ")
+    : "Brak aktywnych cooldownów";
+  $("#gemini-router-box").innerHTML = [
+    ["GEMINI_API_KEY", gr.api_key_set ? '<span class="pill pill-ok">Ustawiony</span>' : '<span class="pill pill-warn">Brak</span>'],
+    ["voice_fast", esc((gr.voice_models || []).join(" → "))],
+    ["research / mediator", esc((gr.research_models || []).join(" → "))],
+    ["deep_async", esc((gr.deep_models || []).join(" → "))],
+    ["thinkingLevel / Search", `${esc(gr.thinking_level)} / ${gr.search_enabled ? "ON" : "OFF"}`],
+    ["Circuit breaker", esc(cdText)],
+  ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
+
+  // Privacy zones toggle + Redis streams
+  const pzones = new Set(ov.redis?.private_zones || []);
+  const allZones = ["biuro", "salon", "kuchnia", "sypialnia"];
+  $("#privacy-zones-box").innerHTML = `<div class="btn-row">` + allZones.map((z) => {
+    const active = pzones.has(z);
+    return `<button class="btn btn-sm ${active ? "btn-danger" : "btn-secondary"}" data-toggle-zone="${z}" data-next="${!active}">
+      ${active ? "🔕" : "🎙️"} ${z}: ${active ? "TRYB PRYWATNY" : "nasłuch aktywny"}
+    </button>`;
+  }).join("") + `</div>`;
+
+  const streams = ov.redis?.streams || {};
+  $("#redis-streams-box").innerHTML = [
+    ["Bufor RAM redis-l1", `${esc(ov.redis?.l1_ram_memory_human)} (${ov.redis?.l1_ram_keys ?? 0} kluczy)`],
+    ["stream:l1_transcripts", `${streams["stream:l1_transcripts"] ?? 0} zdarzeń`],
+    ["stream:wake_commands", `${streams["stream:wake_commands"] ?? 0} zdarzeń`],
+  ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
+
+  // Containers table
+  $("#container-count").textContent = `${up}/${ov.containers.length} działa`;
+  $("#containers-tbody").innerHTML = (ov.containers || []).map((c) => {
+    const stClass = c.state === "running"
+      ? (c.health === "unhealthy" ? "pill-err" : "pill-ok")
+      : "pill-muted";
+    const btns = [];
+    if (c.loggable) btns.push(`<button class="btn btn-secondary btn-sm" data-view-log="${esc(c.service)}">Logi</button>`);
+    if (c.restartable) btns.push(`<button class="btn btn-secondary btn-sm" data-restart-svc="${esc(c.service)}">Restart</button>`);
+    return `<tr>
+      <td><strong>${esc(c.service)}</strong></td>
+      <td><code>${esc(c.name)}</code></td>
+      <td class="muted-note">${esc(c.image)}</td>
+      <td><span class="pill ${stClass}">${esc(c.status || c.state)}</span></td>
+      <td><div class="btn-row">${btns.join("")}</div></td>
+    </tr>`;
+  }).join("");
+}
+
+// ---------------------------------------------------------------------------
+// TAB 3: MEMORY STATS, DATE-RANGE PURGE & BROWSER
+// ---------------------------------------------------------------------------
+
+function toLocalDatetimeInput(d) {
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function setPresetRange(mins) {
+  const end = new Date();
+  const start = new Date(end.getTime() - mins * 60 * 1000);
+  $("#purge-start").value = toLocalDatetimeInput(start);
+  $("#purge-end").value = toLocalDatetimeInput(end);
+  $("#btn-purge-exec").disabled = true;
+  $("#purge-result").innerHTML = "";
+}
+
+async function loadMemory() {
+  const st = await apiJson("/api/memory/stats");
+  $("#memory-kpi-cards").innerHTML = [
+    ["L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
+    ["L2 — Sesje rozmów", st.l2.total, `Ostatnia: ${fmtTime(st.l2.latest)}`],
+    ["L3 — Fakty jawne (0 sejfów)", st.l3.total_public, `Potwierdzone: ${st.l3.confirmed} • pgvector 1024-dim: ${st.l3.with_embeddings}`],
+    ["Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples} przykł.`],
+  ].map(([t, v, s]) => `<div class="kpi-card"><div class="kpi-title">${esc(t)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join("");
+
+  const l1z = (st.l1.by_zone || []).map((x) => `<span class="pill pill-blue">${esc(x.zone)}: ${x.count}</span>`).join(" ") || '<span class="muted-note">brak</span>';
+  const l3c = (st.l3.by_category || []).map((x) => `<span class="pill pill-ok">${esc(x.category)}: ${x.count}</span>`).join(" ") || '<span class="muted-note">brak</span>';
+  const msgs = (st.messages.by_platform_kind || []).map((x) => `<span class="pill pill-purple">${esc(x.platform)}/${esc(x.kind)}: ${x.count}</span>`).join(" ") || '<span class="muted-note">brak</span>';
+  $("#memory-breakdown-box").innerHTML = `
+    <div class="kv-list">
+      <div><div class="kv-key">L1 wg stref:</div><div class="mt-4">${l1z}</div></div>
+      <div class="mt-8"><div class="kv-key">L3 jawne wg kategorii:</div><div class="mt-4">${l3c}</div></div>
+      <div class="mt-8"><div class="kv-key">Archiwum wiadomości (WA/Messenger/Signal):</div><div class="mt-4">${msgs}</div></div>
+      <div class="mt-8 kv-row"><span class="kv-key">Najstarszy wpis L1</span><span class="kv-val">${fmtTime(st.l1.earliest)}</span></div>
+      <div class="kv-row"><span class="kv-key">Kolejka douczania routera (Gemma)</span><span class="kv-val">${st.router_training.pending_queue} oczekujących</span></div>
+    </div>
+  `;
+
+  if (!$("#purge-start").value) setPresetRange(60);
+  await loadMemoryBrowse();
+}
+
+function selectedPurgeLayers() {
+  return $$(".purge-layer:checked").map((el) => el.value);
+}
+
+async function runPurge(dryRun) {
+  const start = $("#purge-start").value;
+  const end = $("#purge-end").value;
+  const layers = selectedPurgeLayers();
+  const zone = $("#purge-zone").value;
+  if (!start || !end) { showToast("Wybierz zakres dat Od i Do", true); return; }
+  if (!layers.length) { showToast("Zaznacz przynajmniej jedną warstwę pamięci", true); return; }
+
+  const endpoint = dryRun ? "/api/memory/purge/preview" : "/api/memory/purge";
+  const res = await apiJson(endpoint, {
+    method: "POST",
+    body: JSON.stringify({ start, end, layers, zone, confirm: !dryRun }),
+  });
+  const counts = dryRun ? res.counts : res.deleted;
+  const details = Object.entries(counts)
+    .filter(([k]) => k !== "total")
+    .map(([k, v]) => `${k}: ${v}`)
+    .join(", ");
+
+  if (dryRun) {
+    $("#purge-result").innerHTML = `<div class="alert alert-info">Podgląd: znaleziono <strong>${counts.total}</strong> rekordów do usunięcia (${esc(details)}). Sejfy <code>PRIVATE:*</code>: 0 (nietykalne).</div>`;
+    $("#btn-purge-exec").disabled = counts.total === 0;
+  } else {
+    $("#purge-result").innerHTML = `<div class="alert alert-ok">Usunięto <strong>${counts.total}</strong> rekordów (${esc(details)}). Bufor Redis L1 wyczyszczony: ${res.redis_l1_flushed ? "TAK" : "NIE"}.</div>`;
+    $("#btn-purge-exec").disabled = true;
+    showToast(`Usunięto ${counts.total} rekordów z wybranego okresu`);
+    await loadMemory();
+  }
+}
+
+async function loadMemoryBrowse() {
+  const layer = $("#browse-layer").value;
+  const q = $("#browse-q").value.trim();
+  const data = await apiJson(`/api/memory/browse?layer=${encodeURIComponent(layer)}&limit=50&q=${encodeURIComponent(q)}`);
+  const rows = data.rows || [];
+  const head = $("#browse-thead");
+  const body = $("#browse-tbody");
+
+  if (layer === "l1") {
+    head.innerHTML = "<tr><th>Czas</th><th>Strefa</th><th>Mówca</th><th>Tekst (fast / refined)</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td><td><code>${esc(r.zone)}</code></td><td>${esc(r.speaker)}</td>
+      <td>${esc(r.text_refined || r.text)}</td>
+    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak wpisów L1</td></tr>';
+  } else if (layer === "l2") {
+    head.innerHTML = "<tr><th>Aktualizacja</th><th>Strefa</th><th>Temat</th><th>Streszczenie L2</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.updated_at)}</td><td><code>${esc(r.zone)}</code></td><td><strong>${esc(r.topic)}</strong></td>
+      <td>${esc(r.summary)}</td>
+    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak sesji L2</td></tr>';
+  } else if (layer === "l3") {
+    head.innerHTML = "<tr><th>Data</th><th>Kategoria</th><th>Zakres</th><th>Treść faktu (wyłącznie jawne)</th><th>Wektor</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td><td><span class="pill pill-blue">${esc(r.category)}</span></td>
+      <td><code>${esc(r.scope)}</code></td><td>${esc(r.content)}</td>
+      <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}</td>
+    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak jawnych faktów L3</td></tr>';
+  } else if (layer === "messages") {
+    head.innerHTML = "<tr><th>Czas</th><th>Platforma</th><th>Czat / Nadawca</th><th>Typ</th><th>Treść</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td><td><span class="pill pill-purple">${esc(r.platform)}</span></td>
+      <td><strong>${esc(r.chat_name)}</strong><div class="muted-note">${esc(r.sender_name)}</div></td>
+      <td><code>${esc(r.kind)}</code></td><td>${esc(r.content)}</td>
+    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
+  } else {
+    head.innerHTML = "<tr><th>Czas</th><th>Platforma / Czat</th><th>Pilne dziś</th><th>Streszczenie (Gemma)</th><th>Termin</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td><td><strong>${esc(r.platform)}</strong>: ${esc(r.chat_name)}</td>
+      <td>${r.action_today ? '<span class="pill pill-warn">TAK</span>' : '<span class="pill pill-muted">NIE</span>'}</td>
+      <td>${esc(r.summary)}</td><td><code>${esc(r.deadline || "—")}</code></td>
+    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak streszczeń</td></tr>';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB 4: CHAT INTEGRATIONS (WHATSAPP, MESSENGER, SIGNAL)
+// ---------------------------------------------------------------------------
+
+async function loadBridgesTab() {
+  const [ov, sig] = await Promise.all([
+    apiJson("/api/overview"),
+    apiJson("/api/bridges/signal/status"),
+  ]);
+  const br = ov.bridges || {};
+  $("#bridge-health-cards").innerHTML = Object.entries(br).map(([name, info]) => {
+    const ok = info.status === "ok";
+    return `<div class="kpi-card">
+      <div class="card-header"><div class="kpi-title">${esc(name)}</div><span class="pill ${ok ? "pill-ok" : "pill-err"}">${ok ? "OK" : "DOWN"}</span></div>
+      <div class="kpi-sub">HTTP ${esc(info.http)} • ${esc((info.detail || "").slice(0, 48))}</div>
+    </div>`;
+  }).join("");
+
+  $("#signal-status-box").innerHTML = [
+    ["Status daemon", sig.ok ? '<span class="pill pill-ok">ONLINE</span>' : `<span class="pill pill-err">${esc(sig.error || "OFFLINE")}</span>`],
+    ["Wersja / Tryb", `${esc(sig.about?.version || "?")} / ${esc(sig.about?.mode || "?")}`],
+    ["Sparowane konta", (sig.accounts && sig.accounts.length) ? esc(sig.accounts.join(", ")) : '<span class="muted-note">brak — kliknij QR poniżej</span>'],
+  ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
+
+  await Promise.all([pollMatrixBridge("whatsapp"), pollMatrixBridge("messenger")]);
+}
+
+function renderMatrixConsole(bridge, data) {
+  const consoleEl = bridge === "whatsapp" ? $("#wa-console") : $("#fb-console");
+  const lines = (data.messages || []).map((m) => `[${m.is_bot ? data.bot : "Ty"}]: ${m.body}`);
+  consoleEl.textContent = lines.length ? lines.join("\n\n") : "Brak jeszcze wiadomości z botem. Kliknij akcję powyżej.";
+  consoleEl.scrollTop = consoleEl.scrollHeight;
+
+  if (bridge === "whatsapp") {
+    const qrBox = $("#wa-qr-box");
+    if (data.qr_data_url) {
+      qrBox.innerHTML = `<img src="${data.qr_data_url}" alt="WhatsApp QR" /><span>Zeskanuj w WhatsApp → Urządzenia powiązane</span>`;
+      qrBox.classList.remove("hidden");
+    } else {
+      qrBox.classList.add("hidden");
+      qrBox.innerHTML = "";
+    }
+  }
+}
+
+async function pollMatrixBridge(bridge) {
+  const user = bridge === "whatsapp" ? $("#wa-user").value : $("#fb-user").value;
+  try {
+    const data = await apiJson(`/api/bridges/matrix/poll?bridge=${encodeURIComponent(bridge)}&user=${encodeURIComponent(user)}`);
+    renderMatrixConsole(bridge, data);
+  } catch (err) {
+    const el = bridge === "whatsapp" ? $("#wa-console") : $("#fb-console");
+    el.textContent = `Błąd odczytu: ${err.message}`;
+  }
+}
+
+async function triggerMatrixAction(bridge, action, payload = "") {
+  const user = bridge === "whatsapp" ? $("#wa-user").value : $("#fb-user").value;
+  const el = bridge === "whatsapp" ? $("#wa-console") : $("#fb-console");
+  el.textContent = `Wysyłam '${action}' do bota ${bridge} (${user})…`;
+  try {
+    const data = await apiJson("/api/bridges/matrix/action", {
+      method: "POST",
+      body: JSON.stringify({ bridge, user, action, payload }),
+    });
+    renderMatrixConsole(bridge, data);
+    if (bridge === "whatsapp" && (action === "login_qr" || action === "login_phone")) {
+      if (waPollTimer) clearInterval(waPollTimer);
+      waPollTimer = setInterval(() => pollMatrixBridge("whatsapp"), 3000);
+    }
+    if (bridge === "messenger" && action.startsWith("login_")) {
+      if (fbPollTimer) clearInterval(fbPollTimer);
+      fbPollTimer = setInterval(() => pollMatrixBridge("messenger"), 4000);
+    }
+    if (action === "cancel" || action === "logout") stopBridgePolling();
+  } catch (err) {
+    el.textContent = `Błąd: ${err.message}`;
+    showToast(err.message, true);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB 5: TOKENS & CONFIG (.env)
+// ---------------------------------------------------------------------------
+
+const GROUP_TITLES = {
+  gemini: "☁️ Google Gemini API & Router Warstwy 2",
+  home_assistant: "🏠 Home Assistant",
+  signal: "💬 Signal 1:1",
+  audio: "🎙️ Audio Wyse, STT i Piper PL TTS",
+  calendar: "📅 Kalendarze iCal / ICS",
+  bridges: "🔒 Mostki Matrix Hard Read-Only (tylko podgląd)",
+};
+
+async function loadConfig() {
+  const data = await apiJson("/api/config");
+  const groups = {};
+  for (const item of data.items || []) {
+    (groups[item.group] ||= []).push(item);
+  }
+  $("#config-groups").innerHTML = Object.entries(groups).map(([grp, items]) => {
+    const fields = items.map((it) => {
+      const badge = it.is_set ? '<span class="pill pill-ok">ustawione</span>' : '<span class="pill pill-muted">puste</span>';
+      const dis = it.editable ? "" : "disabled";
+      return `<label class="mt-8" style="display:block">
+        <div class="kv-row" style="border:none;padding:0;margin-bottom:3px">
+          <span class="kv-key">${esc(it.label)} <code>${esc(it.key)}</code></span>${badge}
+        </div>
+        <input type="text" class="cfg-input" data-key="${esc(it.key)}" value="${esc(it.value)}" placeholder="${it.secret ? "Wklej nowy token aby zmienić…" : ""}" ${dis} />
+      </label>`;
+    }).join("");
+    return `<div class="card"><div class="card-header"><h2>${GROUP_TITLES[grp] || grp}</h2></div>${fields}</div>`;
+  }).join("");
+}
+
+async function saveConfig() {
+  const updates = {};
+  $$(".cfg-input:not(:disabled)").forEach((inp) => {
+    updates[inp.dataset.key] = inp.value;
+  });
+  const res = await apiJson("/api/config", { method: "POST", body: JSON.stringify({ updates }) });
+  const msg = res.updated.length
+    ? `Zapisano klucze w .env: ${res.updated.join(", ")}`
+    : "Brak zmienionych wartości.";
+  $("#config-status").innerHTML = `<div class="alert alert-ok">${esc(msg)}</div>`;
+  showToast(msg);
+  await loadConfig();
+}
+
+// ---------------------------------------------------------------------------
+// TAB 6: AUDIT & DOCKER LOGS
+// ---------------------------------------------------------------------------
+
+async function loadAudit() {
+  const a = await apiJson("/api/audit?limit=40");
+  $("#audit-egress-tbody").innerHTML = (a.egress_log || []).map((r) => `<tr>
+    <td>${fmtTime(r.ts)}</td>
+    <td><strong>${esc(r.destination)}</strong><div class="muted-note">${esc(r.model)}</div></td>
+    <td><code>${esc(r.purpose)}</code></td>
+    <td>${esc(r.bytes)} B</td>
+    <td>${r.blocked ? `<span class="pill pill-err">BLOK (${esc(r.block_reason)})</span>` : '<span class="pill pill-ok">OK</span>'}</td>
+  </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak wyjść do chmury</td></tr>';
+
+  $("#audit-actions-tbody").innerHTML = (a.actions_log || []).map((r) => `<tr>
+    <td>${fmtTime(r.ts)}</td><td>${esc(r.requester || "?")}</td>
+    <td><code>${esc(r.tool)}</code></td><td>${esc(r.result)}</td>
+    <td>${r.blocked ? '<span class="pill pill-err">HARD BLOCK</span>' : '<span class="pill pill-ok">OK</span>'}</td>
+  </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak akcji HA</td></tr>';
+
+  $("#audit-jobs-tbody").innerHTML = (a.kb_jobs || []).map((r) => `<tr>
+    <td>#${r.job_id}</td><td><code>${esc(r.kind)}</code></td>
+    <td>${fmtTime(r.started_at)}</td><td>${fmtTime(r.finished_at)}</td>
+    <td>${r.lookback_days}</td>
+    <td><span class="pill ${r.status === "ok" || r.status === "done" ? "pill-ok" : "pill-warn"}">${esc(r.status)}</span></td>
+    <td><code>${esc(JSON.stringify(r.stats))}</code></td>
+  </tr>`).join("") || '<tr><td colspan="7" class="muted-note">Brak wpisów dreaming</td></tr>';
+}
+
+async function loadDockerLogs(svc) {
+  const service = svc || $("#log-service").value;
+  $("#log-service").value = service;
+  $("#docker-logs-pre").textContent = `Pobieram logi kontenera ${service}…`;
+  const data = await apiJson(`/api/docker/logs?service=${encodeURIComponent(service)}&tail=100`);
+  $("#docker-logs-pre").textContent = data.logs || "(puste logi)";
+  $("#docker-logs-pre").scrollTop = $("#docker-logs-pre").scrollHeight;
+}
+
+// ---------------------------------------------------------------------------
+// Event Wiring
+// ---------------------------------------------------------------------------
+
+document.addEventListener("DOMContentLoaded", () => {
+  initHeaderLinks();
+  pingHeaderStatus();
+
+  $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+  $("#btn-refresh").addEventListener("click", refreshActiveTab);
+
+  // Chat
+  $("#chat-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = $("#chat-input").value;
+    $("#chat-input").value = "";
+    sendChatMessage(val);
+  });
+  $$(".chip[data-prompt]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      $("#chat-input").value = btn.dataset.prompt;
+      $("#chat-form").dispatchEvent(new Event("submit"));
+    })
+  );
+
+  // Overview actions
+  $("#btn-reset-cooldowns").addEventListener("click", async () => {
+    const r = await apiJson("/api/gemini/reset-cooldowns", { method: "POST", body: "{}" });
+    showToast(`Wyczyszczono ${r.cleared} cooldownów Gemini`);
+    await loadOverview();
+  });
+  document.body.addEventListener("click", async (e) => {
+    const t = e.target;
+    if (t.dataset.toggleZone) {
+      await apiJson("/api/privacy/zone", {
+        method: "POST",
+        body: JSON.stringify({ zone: t.dataset.toggleZone, private: t.dataset.next === "true" }),
+      });
+      showToast(`Zaktualizowano tryb prywatny dla strefy ${t.dataset.toggleZone}`);
+      await loadOverview();
+    } else if (t.dataset.restartSvc) {
+      if (!confirm(`Zrestartować kontener ${t.dataset.restartSvc}?`)) return;
+      showToast(`Restartuję ${t.dataset.restartSvc}…`);
+      await apiJson("/api/docker/restart", { method: "POST", body: JSON.stringify({ service: t.dataset.restartSvc }) });
+      showToast(`Zrestartowano ${t.dataset.restartSvc}`);
+      await loadOverview();
+    } else if (t.dataset.viewLog) {
+      switchTab("audit");
+      await loadDockerLogs(t.dataset.viewLog);
+    } else if (t.dataset.waAction) {
+      await triggerMatrixAction("whatsapp", t.dataset.waAction);
+    } else if (t.dataset.fbAction) {
+      await triggerMatrixAction("messenger", t.dataset.fbAction);
+    }
+  });
+
+  // Memory
+  $$(".preset-range").forEach((b) => b.addEventListener("click", () => setPresetRange(Number(b.dataset.mins))));
+  $("#btn-purge-preview").addEventListener("click", () => runPurge(true).catch((e) => showToast(e.message, true)));
+  $("#btn-purge-exec").addEventListener("click", () => {
+    if (!confirm("Czy na pewno trwale usunąć wybrane rozmowy z podanego zakresu dat? (Sejfy PRIVATE:* pozostaną nietknięte.)")) return;
+    runPurge(false).catch((e) => showToast(e.message, true));
+  });
+  $("#btn-browse").addEventListener("click", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+  $("#browse-layer").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+
+  // Bridges
+  $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));
+  $("#fb-user").addEventListener("change", () => pollMatrixBridge("messenger"));
+  $("#btn-wa-reply").addEventListener("click", async () => {
+    const val = $("#wa-reply-input").value.trim();
+    if (!val) return;
+    $("#wa-reply-input").value = "";
+    await triggerMatrixAction("whatsapp", "reply", val);
+  });
+  $("#btn-fb-reply").addEventListener("click", async () => {
+    const val = $("#fb-reply-input").value.trim();
+    if (!val) return;
+    $("#fb-reply-input").value = "";
+    await triggerMatrixAction("messenger", "reply", val);
+  });
+  $("#btn-fb-poll").addEventListener("click", () => pollMatrixBridge("messenger"));
+  $("#btn-signal-refresh").addEventListener("click", () => loadBridgesTab().catch((e) => showToast(e.message, true)));
+  $("#btn-signal-qr").addEventListener("click", async () => {
+    try {
+      const data = await apiJson("/api/bridges/signal/qr?device_name=alfred");
+      const box = $("#signal-qr-box");
+      box.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Zeskanuj w Signal → Urządzenia powiązane</span>`;
+      box.classList.remove("hidden");
+    } catch (e) {
+      showToast(`Błąd QR Signal: ${e.message}`, true);
+    }
+  });
+  $("#btn-signal-test").addEventListener("click", async () => {
+    try {
+      const r = await apiJson("/api/bridges/signal/test", {
+        method: "POST",
+        body: JSON.stringify({ recipient: $("#signal-test-to").value, message: $("#signal-test-msg").value }),
+      });
+      $("#signal-test-result").innerHTML = `<div class="alert alert-ok"><code>${esc(JSON.stringify(r))}</code></div>`;
+    } catch (e) {
+      $("#signal-test-result").innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`;
+    }
+  });
+
+  // Config
+  $("#btn-save-config").addEventListener("click", () => saveConfig().catch((e) => showToast(e.message, true)));
+  $("#btn-test-ha").addEventListener("click", async () => {
+    const haUrl = $('.cfg-input[data-key="HA_URL"]')?.value || "";
+    const haTok = $('.cfg-input[data-key="HA_TOKEN"]')?.value || "";
+    const r = await apiJson("/api/config/test-ha", { method: "POST", body: JSON.stringify({ ha_url: haUrl, ha_token: haTok }) });
+    $("#config-status").innerHTML = r.ok
+      ? `<div class="alert alert-ok">Połączenie z Home Assistant OK (HTTP ${r.http}): <code>${esc(r.response)}</code></div>`
+      : `<div class="alert alert-err">Błąd Home Assistant: ${esc(r.error)}</div>`;
+  });
+  $("#btn-apply-restart").addEventListener("click", async () => {
+    if (!confirm("Zrestartować orchestrator i audio-gateway aby zastosować nowy .env?")) return;
+    showToast("Restartuję orchestrator i audio-gateway…");
+    await apiJson("/api/docker/restart", { method: "POST", body: JSON.stringify({ service: "orchestrator" }) });
+    await apiJson("/api/docker/restart", { method: "POST", body: JSON.stringify({ service: "audio-gateway" }) });
+    showToast("Zrestartowano orchestrator i audio-gateway");
+  });
+
+  // Logs
+  $("#btn-load-logs").addEventListener("click", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
+});

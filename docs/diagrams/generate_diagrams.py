@@ -32,11 +32,11 @@ from svg_kit import Participant, SequenceDiagram, SvgCanvas  # noqa: E402
 
 def build_architecture_svg() -> list[str]:
     W, H = 1960, 1440
-    c = SvgCanvas(W, H, title="Alfred — Architektura Systemu (v2.106)")
+    c = SvgCanvas(W, H, title="Alfred — Architektura Systemu (v2.107)")
 
     # Header banner
     c.rect(0, 0, W, 76, fill="#0F172A", stroke="#0F172A", stroke_width=0, rx=0, layer="bg")
-    c.text(28, 32, "ALFRED — Architektura Systemu (v2.106)", size=21, fill="#FFFFFF", weight="700")
+    c.text(28, 32, "ALFRED — Architektura Systemu (v2.107)", size=21, fill="#FFFFFF", weight="700")
     c.text(
         28,
         56,
@@ -261,12 +261,11 @@ def build_architecture_svg() -> list[str]:
     )
     c.card(
         996, 896, 122, 164,
-        "Caddy webui",
+        "Caddy + Admin",
         [
-            "• HTTPS (VPN)",
-            "• :8443 Bocian",
-            "• :8445 Gemma",
-            "• :8447 Qwen",
+            "• :8444 Admin UI",
+            "  + Czat (0 sejfów)",
+            "• :8443/:8445/:8447",
             "• :8448 Matrix VPN",
             "• :8009 GET-only RO",
             "  (HTTP 403 zapis)",
@@ -374,8 +373,8 @@ def build_architecture_svg() -> list[str]:
         [
             "• 18/18 skilli tested (×3) • 120 przypadków",
             "  (2509/2514 kontroli = 99,80%)",
-            "• 124 testy automatyczne (audio + Edge VAD",
-            "  + mostki RO + orchestrator) — mocki Gemini",
+            "• 128 testów automatycznych (audio + Edge VAD",
+            "  + mostki RO + Admin UI + orchestrator)",
             "• 0 zużycia limitów Gemini w CI/CD",
         ],
         accent="#334155",
