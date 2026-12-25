@@ -224,6 +224,9 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
       GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_VOICE_MODELS: ${GEMINI_VOICE_MODELS:-gemini-3.1-flash-lite,gemini-3.5-flash-lite}
+      GEMINI_RESEARCH_MODELS: ${GEMINI_RESEARCH_MODELS:-gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-3.1-flash-lite}
+      GEMINI_DEEP_MODELS: ${GEMINI_DEEP_MODELS:-gemini-3.8-flash,gemini-4-hydrogen,gemini-3.5-flash-lite,gemini-3.1-flash-lite}
       GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-MINIMAL}
       GEMINI_ENABLE_SEARCH: ${GEMINI_ENABLE_SEARCH:-0}
       HA_URL: ${HA_URL:-}

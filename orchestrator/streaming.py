@@ -6,16 +6,23 @@ enforcing the 3-sentence voice limit and [MORE] marker on the fly.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
+import logging
 import os
 import re
 import ssl
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Mapping
+from typing import Any, Callable, Iterator, Mapping, Sequence
+from zoneinfo import ZoneInfo
+
+log = logging.getLogger("alfred.streaming")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "prompts") not in sys.path:
@@ -211,10 +218,222 @@ def stream_sentences(token_iter: Iterator[str], *, max_sentences: int = 3) -> It
 DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
 DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
 
+DEFAULT_GEMINI_VOICE_CHAIN: tuple[str, ...] = ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite")
+DEFAULT_GEMINI_RESEARCH_CHAIN: tuple[str, ...] = (
+    "gemini-3-flash-preview",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+DEFAULT_GEMINI_DEEP_CHAIN: tuple[str, ...] = (
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+)
+
+_PURPOSE_TO_PROFILE: dict[str, str] = {
+    "voice_answer": "voice_fast",
+    "voice_fast": "voice_fast",
+    "skill:gemini-voice-answer": "voice_fast",
+    "research": "research",
+    "skill:web-research-brief": "research",
+    "mediator": "mediator",
+    "skill:mediator-fact-check": "mediator",
+    "deep_async": "deep_async",
+    "signal_deep": "deep_async",
+}
+
+_RETRY_DELAY_RE = re.compile(r'retry in (\d+(?:\.\d+)?)s|"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', re.IGNORECASE)
+_THINKING_MIN_LOW_PREFIXES = ("gemini-3.8-", "gemini-4-", "gemini-helium")
+
+
+def _parse_model_list(raw: str | None, default: Sequence[str]) -> tuple[str, ...]:
+    if not raw or not raw.strip():
+        return tuple(default)
+    items: list[str] = []
+    for part in raw.split(","):
+        m = part.strip()
+        if m and m not in items:
+            items.append(m)
+    return tuple(items) if items else tuple(default)
+
+
+def thinking_level_for_model(model: str, requested: str | None) -> str | None:
+    """Resolve a compatible Gemini `thinkingLevel` for `model`.
+
+    Models like `gemini-3.8-flash` and `gemini-4-hydrogen` reject `MINIMAL` (HTTP 400)
+    and require at least `LOW`; `gemma-*` models do not accept `thinkingConfig`.
+    """
+    if not requested:
+        return None
+    m = model.strip().lower()
+    if m.startswith("gemma-"):
+        return None
+    lvl = requested.strip().upper()
+    if lvl == "MINIMAL" and m.startswith(_THINKING_MIN_LOW_PREFIXES):
+        return "LOW"
+    return lvl
+
+
+def _seconds_until_next_pt_midnight(now_ts: float) -> float:
+    """Google AI Studio daily Free Tier quotas reset at midnight Pacific Time."""
+    try:
+        pt = ZoneInfo("America/Los_Angeles")
+        now_dt = dt.datetime.fromtimestamp(now_ts, tz=pt)
+        next_mid = (now_dt + dt.timedelta(days=1)).replace(hour=0, minute=1, second=0, microsecond=0)
+        return max(300.0, min(90000.0, (next_mid - now_dt).total_seconds()))
+    except Exception:
+        return 43200.0
+
+
+class GeminiModelRouter:
+    """Tier-2 zero-latency, quota-aware Gemini model router (operates ONLY after local privacy gates).
+
+    Selects ordered model chains by purpose (`voice_fast`, `research`, `mediator`, `deep_async`)
+    and maintains a thread-safe circuit breaker so models hitting `429 PerDay`, `429 RPM`, `503`,
+    `404`, or socket timeouts are skipped immediately without adding turn latency.
+    """
+
+    def __init__(
+        self,
+        *,
+        profiles: Mapping[str, Sequence[str]] | None = None,
+        clock: Callable[[], float] = time.time,
+        transient_cooldown_s: float = 60.0,
+        timeout_cooldown_s: float = 45.0,
+        redis_client: Any = None,
+        redis_prefix: str = "alfred:gemini:cooldown:",
+    ) -> None:
+        if profiles is None:
+            voice_env = os.environ.get("GEMINI_VOICE_MODELS")
+            if not voice_env:
+                # Backward-compatible fallback to single GEMINI_MODEL / GEMINI_FALLBACK_MODEL env vars
+                m1 = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+                m2 = os.environ.get("GEMINI_FALLBACK_MODEL", DEFAULT_GEMINI_FALLBACK_MODEL).strip()
+                voice_chain = tuple(dict.fromkeys(m for m in (m1, m2) if m))
+            else:
+                voice_chain = _parse_model_list(voice_env, DEFAULT_GEMINI_VOICE_CHAIN)
+            research_chain = _parse_model_list(os.environ.get("GEMINI_RESEARCH_MODELS"), DEFAULT_GEMINI_RESEARCH_CHAIN)
+            deep_chain = _parse_model_list(os.environ.get("GEMINI_DEEP_MODELS"), DEFAULT_GEMINI_DEEP_CHAIN)
+            self.profiles: dict[str, tuple[str, ...]] = {
+                "voice_fast": voice_chain,
+                "research": research_chain,
+                "mediator": research_chain,
+                "deep_async": deep_chain,
+            }
+        else:
+            self.profiles = {k: tuple(dict.fromkeys(m.strip() for m in v if m.strip())) for k, v in profiles.items()}
+
+        self._clock = clock
+        self.transient_cooldown_s = float(transient_cooldown_s)
+        self.timeout_cooldown_s = float(timeout_cooldown_s)
+        self._redis = redis_client
+        self._redis_prefix = redis_prefix
+        self._lock = threading.Lock()
+        self._blocked_until: dict[str, tuple[float, str]] = {}
+        self._success_counts: dict[str, int] = {}
+        self._failure_counts: dict[str, int] = {}
+
+    def profile_for_purpose(self, purpose: str) -> str:
+        key = (purpose or "").strip()
+        if key in _PURPOSE_TO_PROFILE:
+            return _PURPOSE_TO_PROFILE[key]
+        if key in self.profiles:
+            return key
+        return "voice_fast"
+
+    def is_blocked(self, model: str) -> bool:
+        now = self._clock()
+        with self._lock:
+            entry = self._blocked_until.get(model)
+            if entry is not None:
+                if now < entry[0]:
+                    return True
+                del self._blocked_until[model]
+        if self._redis is not None:
+            try:
+                raw = self._redis.get(f"{self._redis_prefix}{model}")
+                if raw:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def candidates(self, purpose: str = "voice_answer") -> list[str]:
+        """Return currently healthy models for `purpose` in priority order."""
+        profile = self.profile_for_purpose(purpose)
+        chain = self.profiles.get(profile) or self.profiles.get("voice_fast") or DEFAULT_GEMINI_VOICE_CHAIN
+        return [m for m in chain if not self.is_blocked(m)]
+
+    def record_success(self, model: str) -> None:
+        with self._lock:
+            self._blocked_until.pop(model, None)
+            self._success_counts[model] = self._success_counts.get(model, 0) + 1
+
+    def record_failure(
+        self,
+        model: str,
+        *,
+        status_code: int | None = None,
+        detail: str = "",
+        is_timeout: bool = False,
+    ) -> tuple[float, str]:
+        """Put `model` into cooldown according to error type; returns `(cooldown_s, reason)`."""
+        now = self._clock()
+        cooldown_s = 0.0
+        reason = "error"
+
+        if is_timeout:
+            cooldown_s = self.timeout_cooldown_s
+            reason = "timeout"
+        elif status_code == 404:
+            cooldown_s = 86400.0
+            reason = "not_found"
+        elif status_code == 429:
+            m = _RETRY_DELAY_RE.search(detail or "")
+            parsed_delay = float(m.group(1) or m.group(2)) if m else 0.0
+            if "PerDay" in (detail or "") or parsed_delay > 300.0:
+                cooldown_s = parsed_delay if parsed_delay > 300.0 else _seconds_until_next_pt_midnight(now)
+                reason = "daily_quota"
+            else:
+                cooldown_s = min(300.0, max(15.0, parsed_delay + 2.0) if parsed_delay > 0 else self.transient_cooldown_s)
+                reason = "rpm_limit"
+        elif status_code in (500, 502, 503, 504):
+            cooldown_s = self.transient_cooldown_s
+            reason = f"http_{status_code}"
+
+        with self._lock:
+            self._failure_counts[model] = self._failure_counts.get(model, 0) + 1
+            if cooldown_s > 0:
+                self._blocked_until[model] = (now + cooldown_s, reason)
+
+        if cooldown_s > 0 and self._redis is not None:
+            try:
+                self._redis.setex(f"{self._redis_prefix}{model}", max(1, int(cooldown_s)), reason)
+            except Exception:
+                pass
+        return cooldown_s, reason
+
+    def snapshot(self) -> dict[str, Any]:
+        """Return current router state for diagnostics and monitoring."""
+        now = self._clock()
+        with self._lock:
+            active_blocks = {
+                m: {"remaining_s": round(until - now, 1), "reason": reason}
+                for m, (until, reason) in self._blocked_until.items()
+                if until > now
+            }
+            return {
+                "profiles": {k: list(v) for k, v in self.profiles.items()},
+                "blocked": active_blocks,
+                "success_counts": dict(self._success_counts),
+                "failure_counts": dict(self._failure_counts),
+            }
+
 
 @dataclass
 class GeminiClient:
-    """Streaming Gemini API client gated by EgressGuard + reversible Polish PII scrubbing."""
+    """Streaming Gemini API client gated by EgressGuard + PolishPiiScrubber + Tier-2 GeminiModelRouter."""
 
     egress: EgressGuard
     api_key: str | None = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY"))
@@ -232,6 +451,32 @@ class GeminiClient:
     )
     timeout: int = 10
     pii_scrubber: PolishPiiScrubber | None = field(default_factory=PolishPiiScrubber)
+    router: GeminiModelRouter | None = None
+    last_used_model: str | None = field(default=None, init=False)
+
+    def __post_init__(self) -> None:
+        if self.router is None:
+            # Build default Tier-2 router while honoring explicit default_model/fallback_model overrides
+            env_default = os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+            env_fallback = os.environ.get("GEMINI_FALLBACK_MODEL", DEFAULT_GEMINI_FALLBACK_MODEL).strip() or None
+            if self.default_model != env_default or self.fallback_model != env_fallback:
+                custom_chain = tuple(dict.fromkeys(m for m in (self.default_model, self.fallback_model) if m))
+                self.router = GeminiModelRouter(
+                    profiles={
+                        "voice_fast": custom_chain,
+                        "research": custom_chain,
+                        "mediator": custom_chain,
+                        "deep_async": custom_chain,
+                    }
+                )
+            else:
+                self.router = GeminiModelRouter()
+
+    def _resolve_candidates(self, *, purpose: str, explicit_model: str | None) -> list[str]:
+        if explicit_model:
+            return [explicit_model.strip()]
+        assert self.router is not None
+        return self.router.candidates(purpose)
 
     def stream_answer(
         self,
@@ -247,41 +492,50 @@ class GeminiClient:
         thinking_level: str | None = ...,  # type: ignore[assignment]
         use_google_search: bool | None = None,
     ) -> Iterator[str]:
-        """Scrub Polish PII, check EgressGuard, stream from Gemini SSE, and deanonymize on the fly."""
-        chosen_model = (model or self.default_model).strip()
+        """Scrub Polish PII, check EgressGuard, route via GeminiModelRouter, stream SSE & deanonymize."""
+        assert self.router is not None
+        candidates = self._resolve_candidates(purpose=purpose, explicit_model=model)
+        if not candidates:
+            raise RuntimeError(f"All Gemini models for purpose={purpose!r} are currently in cooldown/exhausted")
+
         mapping = PiiMapping()
         safe_user_prompt = user_prompt
         if self.pii_scrubber is not None:
             safe_user_prompt, mapping = self.pii_scrubber.anonymize(user_prompt, mapping)
 
-        gen_cfg: dict[str, Any] = {
-            "temperature": float(temperature),
-            "maxOutputTokens": int(max_output_tokens),
-        }
-        chosen_thinking = self.thinking_level if thinking_level is ... else thinking_level
-        if chosen_thinking:
-            gen_cfg["thinkingConfig"] = {"thinkingLevel": chosen_thinking}
-        if response_schema is not None:
-            gen_cfg["responseMimeType"] = "application/json"
-            gen_cfg["responseJsonSchema"] = dict(response_schema)
-
-        body: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": system_prompt}]},
-            "contents": [{"role": "user", "parts": [{"text": safe_user_prompt}]}],
-            "generationConfig": gen_cfg,
-        }
+        requested_thinking = self.thinking_level if thinking_level is ... else thinking_level
         enable_search = self.use_google_search if use_google_search is None else bool(use_google_search)
-        if enable_search:
-            body["tools"] = [{"googleSearch": {}}]
 
-        encoded = json.dumps(body).encode("utf-8")
+        def _build_encoded(target_model: str) -> bytes:
+            gen_cfg: dict[str, Any] = {
+                "temperature": float(temperature),
+                "maxOutputTokens": int(max_output_tokens),
+            }
+            eff_thinking = thinking_level_for_model(target_model, requested_thinking)
+            if eff_thinking:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": eff_thinking}
+            if response_schema is not None:
+                gen_cfg["responseMimeType"] = "application/json"
+                gen_cfg["responseJsonSchema"] = dict(response_schema)
+
+            body: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": safe_user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
+            if enable_search:
+                body["tools"] = [{"googleSearch": {}}]
+            return json.dumps(body).encode("utf-8")
+
+        primary_model = candidates[0]
+        primary_encoded = _build_encoded(primary_model)
 
         # Mandatory EgressGuard gate BEFORE checking key or opening any network socket
         self.egress.check_and_log(
             destination="gemini",
-            model=chosen_model,
+            model=primary_model,
             purpose=purpose,
-            payload_bytes=len(encoded),
+            payload_bytes=len(primary_encoded),
             data_classes=data_classes,
         )
 
@@ -289,14 +543,14 @@ class GeminiClient:
         if not key:
             raise RuntimeError("GEMINI_API_KEY is not configured")
 
-        def _stream_single_model(target_model: str) -> Iterator[str]:
+        def _stream_single_model(target_model: str, payload: bytes) -> Iterator[str]:
             endpoint = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
                 f"{target_model}:streamGenerateContent?alt=sse"
             )
             req = urllib.request.Request(
                 endpoint,
-                data=encoded,
+                data=payload,
                 headers={
                     "Content-Type": "application/json",
                     "Accept": "text/event-stream",
@@ -323,30 +577,49 @@ class GeminiClient:
                                 yield part["text"]
 
         def _raw_tokens() -> Iterator[str]:
-            emitted_any = False
-            try:
-                for tok in _stream_single_model(chosen_model):
-                    emitted_any = True
-                    yield tok
-                return
-            except TimeoutError:
-                fb = (self.fallback_model or "").strip()
-                if not emitted_any and fb and fb != chosen_model and model is None:
-                    yield from _stream_single_model(fb)
+            assert self.router is not None
+            last_err: str = "no Gemini models attempted"
+            for idx, target_model in enumerate(candidates):
+                payload = primary_encoded if idx == 0 else _build_encoded(target_model)
+                if idx > 0:
+                    # Audit failover outbound attempt too
+                    self.egress.check_and_log(
+                        destination="gemini",
+                        model=target_model,
+                        purpose=f"{purpose}:failover",
+                        payload_bytes=len(payload),
+                        data_classes=data_classes,
+                    )
+                emitted_any = False
+                try:
+                    for tok in _stream_single_model(target_model, payload):
+                        emitted_any = True
+                        yield tok
+                    self.last_used_model = target_model
+                    self.router.record_success(target_model)
                     return
-                raise RuntimeError(f"Gemini timeout after {self.timeout}s ({chosen_model})") from None
-            except urllib.error.HTTPError as exc:
-                detail = exc.read().decode("utf-8", errors="replace")[:400].replace(key, "***")
-                fb = (self.fallback_model or "").strip()
-                # On rate-limit/transient outage BEFORE any token was spoken, retry once on fallback Gemini model
-                if not emitted_any and exc.code in (429, 500, 503) and fb and fb != chosen_model and model is None:
-                    try:
-                        yield from _stream_single_model(fb)
-                        return
-                    except urllib.error.HTTPError as fb_exc:
-                        fb_detail = fb_exc.read().decode("utf-8", errors="replace")[:400].replace(key, "***")
-                        raise RuntimeError(f"Gemini HTTP {fb_exc.code} (fallback {fb}): {fb_detail}") from None
-                raise RuntimeError(f"Gemini HTTP {exc.code}: {detail}") from None
+                except TimeoutError:
+                    cooldown_s, reason = self.router.record_failure(target_model, is_timeout=True)
+                    last_err = f"Gemini timeout after {self.timeout}s ({target_model})"
+                    log.warning("%s -> cooldown %.0fs (%s)", last_err, cooldown_s, reason)
+                    if emitted_any:
+                        raise RuntimeError(last_err) from None
+                except urllib.error.HTTPError as exc:
+                    full_detail = exc.read().decode("utf-8", errors="replace").replace(key, "***")
+                    detail = full_detail[:400]
+                    last_err = f"Gemini HTTP {exc.code} ({target_model}): {detail}"
+                    if exc.code in (404, 429, 500, 502, 503, 504):
+                        cooldown_s, reason = self.router.record_failure(
+                            target_model, status_code=exc.code, detail=full_detail
+                        )
+                        log.warning(
+                            "Gemini %s failed HTTP %d (%s, cooldown %.0fs) -> trying next candidate",
+                            target_model, exc.code, reason, cooldown_s,
+                        )
+                        if not emitted_any:
+                            continue
+                    raise RuntimeError(last_err) from None
+            raise RuntimeError(last_err)
 
         yield from mapping.deanonymize_stream(_raw_tokens())
 

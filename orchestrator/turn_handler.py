@@ -349,6 +349,109 @@ class TurnHandler:
             chime_confirm=chime_confirm,
         )
 
+    def handle_mediator_turn(
+        self,
+        *,
+        topic: str,
+        positions: str,
+        question: str,
+        privacy: PrivacyState,
+        on_sentence: Callable[[str], None] | None = None,
+    ) -> TurnResult:
+        """Run `mediator-fact-check` (U6) via Tier-2 Gemini `mediator` model chain (L2-only, never L1)."""
+        if privacy.private_mode or self.gemini is None or not self.gemini.api_key:
+            sents, has_more = self._emit_text("Nie mogę teraz sprawdzić tego w sieci.", on_sentence)
+            return TurnResult(route=RouteTarget.LOCAL_PRIVATE, backend="bocian", sentences=sents, has_more=has_more)
+        try:
+            data = self.gemini.run_skill(
+                "mediator-fact-check",
+                {"topic": topic, "positions": positions, "question": question},
+                data_classes={"l2_summary"},
+            )
+        except Exception as exc:
+            log.warning("Gemini mediator failed (%s), falling back to local Bocian", exc)
+            return self._handle_local_voice_stream(
+                route=RouteTarget.LOCAL_PRIVATE,
+                question=question,
+                speaker_name="domownik",
+                privacy=privacy,
+                now_label="",
+                presence_label="",
+                facts_text=f"Temat: {topic}\n{positions}",
+                on_sentence=on_sentence,
+                private_note=None,
+            )
+        spoken = str(data.get("spoken") or "").strip()
+        sources = data.get("private_sources")
+        sents, has_more = self._emit_text(spoken, on_sentence)
+        return TurnResult(
+            route=RouteTarget.GEMINI_WITH_CONTEXT,
+            backend="gemini",
+            sentences=sents,
+            has_more=has_more,
+            signal_details=str(sources).strip() if sources else None,
+        )
+
+    def handle_research_turn(
+        self,
+        *,
+        requester_name: str,
+        query: str,
+        privacy: PrivacyState,
+        l3_candidates: Iterable[L3Fact] = (),
+        l2_summary: str = "",
+        requester_id: str = "przemek",
+        channel: str = "public",
+        on_sentence: Callable[[str], None] | None = None,
+    ) -> TurnResult:
+        """Run `web-research-brief` via Tier-2 Gemini `research` chain with Fail-Safe Local sensitivity gate."""
+        allowed_facts, private_note = filter_l3_facts(
+            l3_candidates, privacy, channel=channel, requester_id=requester_id
+        )
+        facts_text = self._format_facts(allowed_facts, l2_summary, private_note)
+        if privacy.private_mode or has_sensitive_context(allowed_facts) or self.gemini is None or not self.gemini.api_key:
+            return self._handle_local_voice_stream(
+                route=RouteTarget.LOCAL_PRIVATE,
+                question=query,
+                speaker_name=requester_name,
+                privacy=privacy,
+                now_label="",
+                presence_label="",
+                facts_text=facts_text,
+                on_sentence=on_sentence,
+                private_note=private_note,
+            )
+        try:
+            data = self.gemini.run_skill(
+                "web-research-brief",
+                {"requester": requester_name, "context": facts_text, "query": query},
+                data_classes={"synthesized_context"} if (allowed_facts or l2_summary) else set(),
+            )
+        except Exception as exc:
+            log.warning("Gemini research failed (%s), falling back to local Bocian", exc)
+            return self._handle_local_voice_stream(
+                route=RouteTarget.LOCAL_PRIVATE,
+                question=query,
+                speaker_name=requester_name,
+                privacy=privacy,
+                now_label="",
+                presence_label="",
+                facts_text=facts_text,
+                on_sentence=on_sentence,
+                private_note=private_note,
+            )
+        spoken = str(data.get("spoken") or "").strip()
+        details = str(data.get("signal_details") or "").strip() or None
+        sents, has_more = self._emit_text(spoken, on_sentence)
+        return TurnResult(
+            route=RouteTarget.GEMINI_WITH_CONTEXT,
+            backend="gemini",
+            sentences=sents,
+            has_more=has_more,
+            private_channel_note=private_note,
+            signal_details=details,
+        )
+
     def _handle_local_voice_stream(
         self,
         *,

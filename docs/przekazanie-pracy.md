@@ -1,6 +1,6 @@
 # Przekazanie pracy — stan na 25.12.2026
 
-> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.102); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
+> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.103); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
 
 ## 1. Jak pracujemy
 
@@ -50,18 +50,17 @@
 
 ### Orkiestrator (`orchestrator/`)
 - Router < 0,5 ms ([classifier.py](../orchestrator/classifier.py), [router.py](../orchestrator/router.py)): `AdaptiveQueryClassifier` (char 3–5-gramy + unigramy/bigramy), twarde bramki bezpieczeństwa, zachowanie `LOCAL_HA` w trybie offline/prywatnym, nocne douczanie przez Gemmę.
-- Tura głosowa i responsywność ([turn_handler.py](../orchestrator/turn_handler.py), [voice_worker.py](../orchestrator/voice_worker.py), [streaming.py](../orchestrator/streaming.py)): równoległa kolejka TTS (nie blokuje SSE), anty-ciszowy timer `FillerBank` (750 ms), autoryzacja `PersonRegistry` (Resident-Only Wake), `[CHIME_CONFIRM]`, podział `---SIGNAL---`, deterministyczne F16 (*„zapomnij”* czyści Redis L1 i Postgres `memory_l1`, *„tryb prywatny”*).
+- Tura głosowa i responsywność ([turn_handler.py](../orchestrator/turn_handler.py), [voice_worker.py](../orchestrator/voice_worker.py), [streaming.py](../orchestrator/streaming.py)): równoległa kolejka TTS (nie blokuje SSE), anty-ciszowy timer `FillerBank` (750 ms), autoryzacja `PersonRegistry` (Resident-Only Wake), `[CHIME_CONFIRM]`, podział `---SIGNAL---`, deterministyczne F16 (*„zapomnij”* czyści Redis L1 i Postgres `memory_l1`, *„tryb prywatny”*), Warstwa 2 `GeminiModelRouter` (łańcuchy `GEMINI_VOICE_MODELS` / `GEMINI_RESEARCH_MODELS` / `GEMINI_DEEP_MODELS` + circuit breaker `429 PerDay`/RPM/`503`/timeout z zapisem w Redisie i automatycznym `thinkingLevel`).
 - Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim z lokalnym **`OnnxE5Embedder`** `multilingual-e5-large` INT8 ONNX i fallbackiem na `HashingPolishEmbedder`), daemon 24/7 (`hourly_l3`, `nightly`, dwuprefiksowy warmup KV Bociana; niedzielny `weekly` przez hostowy timer systemd `alfred-weekly-dreaming.timer`).
 
-### Testy automatyczne — **110/110 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp` + żywe Gemini API)
+### Testy automatyczne — **116 testów** (stan na 25.12, w tym 100 unit/mock + 16 live lokalnych; 0 zużycia limitu Gemini domyślnie)
 ```bash
-set -a; source deploy/alfred-vm/.env; set +a
 PYTHONDONTWRITEBYTECODE=1 python3 prompts/validate.py
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s audio/tests -v
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s orchestrator/tests -v
 ```
 - `audio/tests`: **14/14 OK** (w tym live gateway → Redis → L1Archiver → Postgres).
-- `orchestrator/tests`: **96/96 OK** (w tym 18 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, żywemu Gemini API `gemini-3.1-flash-lite`, Postgres `pgvector` i Redis; łącznie **19 testów live E2E**).
+- `orchestrator/tests`: **102 testy** (86 unit/mock w `1,6 s`, w tym 13 mockowanych testów `GeminiModelRouter` + circuit breaker + wszystkie 3 skille Gemini + 15 lokalnych live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis). Żywy test Gemini uruchamia się **wyłącznie** z jawnym `ALFRED_LIVE_GEMINI_TESTS=1` (zwykłe `ALFRED_LIVE_TESTS=1` nie zużywa limitu Gemini API).
 
 ## 4. Co dalej
 
@@ -77,7 +76,7 @@ ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s or
 
 | Temat | Plik |
 | :--- | :--- |
-| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.102) |
+| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.103) |
 | Wdrożenie w VM 107 (Docker Compose, NFS, 3 modele, profil `audio`) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md) |
 | Prompty i 18 umiejętności | [prompts/README.md](../prompts/README.md) |
 | Testy modeli i 120 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |

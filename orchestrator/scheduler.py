@@ -33,7 +33,7 @@ from .llm_client import LocalLLMClient
 from .memory_pipeline import MemoryPipeline
 from .router import RouteTarget, get_default_classifier
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
-from .streaming import GeminiClient
+from .streaming import GeminiClient, GeminiModelRouter
 from .turn_handler import TurnHandler
 from .voice_worker import VoiceWorker
 
@@ -111,7 +111,8 @@ def run_daemon(
         hps.set_private_mode(z, True)
     redis_l1 = RedisL1Buffer(host=redis_l1_host, port=redis_l1_port)
     tts_bus = RedisTtsBus(host=redis_host, port=redis_port)
-    gemini = GeminiClient(egress=egress)
+    gemini_router = GeminiModelRouter(redis_client=tts_bus._r)
+    gemini = GeminiClient(egress=egress, router=gemini_router)
     classifier = get_default_classifier()
     try:
         for q_text, lbl, _src in pg.load_router_examples():
