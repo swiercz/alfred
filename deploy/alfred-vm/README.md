@@ -13,11 +13,11 @@ Wdrożenie 3-modelowej architektury Alfreda, baz danych oraz potoku audio i orki
 | `postgres` | domyślny | PostgreSQL 17 + `pgvector` (migracje `001`–`006`: trwałe `memory_l1`/`l2`/`l3`, HNSW `vector(1024)`, graf wiedzy, `router_training_*`, dzienniki audytowe) | `17–23` | węzeł 0 | `data` | `127.0.0.1:5432` |
 | `redis` | domyślny | Redis 7 (AOF) — kolejki IPC (`stream:l1_transcripts`, `stream:wake_commands`), Pub/Sub `tts:playback`, stan | `17–23` | węzeł 0 | `data` | `127.0.0.1:6379` |
 | `redis-l1` | domyślny | Redis 7 **RAM-only** (`--save "" --appendonly no`, tmpfs) — szybki bufor podręczny L1 (`STRICT_LOCAL`) | `17–23` | węzeł 0 (256 MB limit) | `data` | `127.0.0.1:6380` |
-| `audio-gateway` | `audio` | Pull TCP z węzłów Wyse w Dockerze (z Edge VAD!) + Silero VAD v5 + hybrydowy polski STT (Parakeet INT8 + Whisper `large-v3-turbo`) + odbiór `RedisTtsBus` | `17–23` | węzeł 0 | `data`, `front` | — |
-| `l1-archiver` | `audio` | Osobny kontener czytający `stream:l1_transcripts` i archiwizujący `utterance_draft`/`utterance_refined` do PostgreSQL `memory_l1` | `17–23` | węzeł 0 | `data` | — |
-| `orchestrator` | `audio` | Daemon 24/7 (`python3 -m orchestrator.scheduler`): `VoiceWorker` + Piper PL TTS + Warstwa 2 `GeminiModelRouter` + harmonogram `hourly_l3` (`XX:05`) i `nightly` (`03:00`) | `17–23` | węzeł 0 | `data`, `models`, `front` | — |
+| `audio-gateway` | domyślny (24/7) | Pull TCP z węzłów Wyse w Dockerze (z Edge VAD!) + Silero VAD v5 + hybrydowy polski STT (Parakeet INT8 + Whisper `large-v3-turbo`) + odbiór `RedisTtsBus` (stan gotowości bez skonfigurowanych źródeł) | `17–23` | węzeł 0 | `data`, `front` | — |
+| `l1-archiver` | domyślny (24/7) | Osobny kontener czytający `stream:l1_transcripts` i archiwizujący `utterance_draft`/`utterance_refined` do PostgreSQL `memory_l1` | `17–23` | węzeł 0 | `data` | — |
+| `orchestrator` | domyślny (24/7) | Daemon 24/7 (`python3 -m orchestrator.scheduler`): `VoiceWorker` + Piper PL TTS + Warstwa 2 `GeminiModelRouter` + harmonogram `hourly_l3` (`XX:05`) i `nightly` (`03:00`) | `17–23` | węzeł 0 | `data`, `models`, `front` | — |
 | `weekly-scheduler` | domyślny (24/7) | Kontener Docker (`docker:27-cli` + `crond`, czas lokalny PL) uruchamiający niedzielne 90-dniowe *dreaming* (`03:30` → `run_weekly_qwen_flash.sh`, 100% w Dockerze) | `17–23` | węzeł 0 | `front` | — |
-| `signal-api` | `bridges` | `bbernhard/signal-cli-rest-api` — mostek Signal 1:1 (wewnętrznie `http://signal-api:8080`, bezpośrednio na Newtonie zamiast Galileo) | `17–23` | węzeł 0 | `data`, `front` | — |
+| `signal-api` | domyślny (24/7) | `bbernhard/signal-cli-rest-api` — mostek Signal 1:1 (wewnętrznie `http://signal-api:8080`, bezpośrednio na Newtonie zamiast Galileo) | `17–23` | węzeł 0 | `data`, `front` | — |
 
 Pliki: [compose.yaml](compose.yaml), [llama/](llama/) (`Dockerfile`, `entrypoint.sh`, `patches/bocian/`, `patches/bocian-ik/`), [audio-stt/](audio-stt/) (`Dockerfile`), [postgres/init/](postgres/init/) (migracje `001`–`006`), [caddy/Caddyfile](caddy/Caddyfile), [.env.example](.env.example), [setup-host.sh](setup-host.sh), [tools/speed-test.sh](tools/speed-test.sh), [tools/cache-test.sh](tools/cache-test.sh), [tools/run_weekly_qwen_flash.sh](tools/run_weekly_qwen_flash.sh).
 
@@ -46,27 +46,26 @@ cp .env.example .env
 
 Poprawka Bociana dla `ik_llama.cpp` ([llama/patches/bocian-ik/nvfp4_act_sat_ik.patch](llama/patches/bocian-ik/nvfp4_act_sat_ik.patch)) jest w repozytorium git z przypiętym skrótem SHA-256 w `SHA256SUMS` ([llama/patches/bocian-ik/README.md](llama/patches/bocian-ik/README.md)). Archiwalna konfiguracja dla mainline `llama.cpp` zostaje w [llama/patches/bocian/README.md](llama/patches/bocian/README.md).
 
-### 3. Budowa i start usług podstawowych (24/7)
+### 3. Budowa i start całego stosu 24/7 (100% Docker)
 
 ```bash
-docker compose build bocian gemma
+docker compose build
 docker compose up -d
 docker compose ps
 ```
 
-Uruchamia `bocian` (`:8443`), `gemma` (`:8445`), `webui`, `postgres`, `redis`, `redis-l1` oraz `weekly-scheduler`. Migracje SQL z `postgres/init/` (`001`–`006`) wykonują się automatycznie przy pierwszej inicjalizacji wolumenu; na istniejącej bazie nową migrację nakłada się przez:
+Uruchamia od razu wszystkie 11 kontenerów 24/7: `bocian` (`:8443`), `gemma` (`:8445`), `webui`, `postgres`, `redis`, `redis-l1`, `audio-gateway`, `l1-archiver`, `orchestrator`, `signal-api` oraz `weekly-scheduler` (tylko niedzielny `qwen-flash` zostaje pod `--profile night`). Migracje SQL z `postgres/init/` (`001`–`006`) wykonują się automatycznie przy pierwszej inicjalizacji wolumenu; na istniejącej bazie nową migrację nakłada się przez:
 
 ```bash
 docker compose exec -T postgres psql -U alfred -d alfred < postgres/init/<plik>.sql
 ```
 
-### 4. Potok audio, daemon orkiestratora i mostki (profile `audio` i `bridges`)
+### 4. Podpięcie węzłów audio (Dell Wyse) i integracji
 
-Całość działa w 100% w Dockerze — zarówno na Newtonie (bez Galileo), jak i na węzłach audio w mieszkaniu (Dell Wyse z lokalnym Edge VAD: [deploy/wyse/README.md](../wyse/README.md)). Po skonfigurowaniu `ALFRED_AUDIO_SOURCES` (np. `wyse-office=biuro=tcp://172.23.0.15:8765`) oraz opcjonalnych kluczy (`GEMINI_API_KEY`, `HA_URL`/`HA_TOKEN`, `SIGNAL_API_URL=http://signal-api:8080`) w `.env`:
+Całość działa w 100% w Dockerze — zarówno na Newtonie (bez Galileo), jak i na węzłach audio w mieszkaniu (Dell Wyse z lokalnym Edge VAD: [deploy/wyse/README.md](../wyse/README.md)). Po wpisaniu `ALFRED_AUDIO_SOURCES` (np. `wyse-office=biuro=tcp://172.23.0.15:8765`) oraz kluczy (`HA_URL`/`HA_TOKEN`, `SIGNAL_SENDER_NUMBER`) w `.env`, wystarczy zrestartować usługi:
 
 ```bash
-docker compose --profile audio --profile bridges build
-docker compose --profile audio --profile bridges up -d
+docker compose up -d
 ```
 
 ### 5. Sprawdzenie przypięcia NUMA, pamięci podręcznej i szybkości
@@ -108,7 +107,7 @@ bash tools/run_weekly_qwen_flash.sh
 | `docker compose ps` | stan wszystkich kontenerów |
 | `docker compose logs -f --tail 50 bocian` | dziennik Bociana (analogicznie `gemma`, `orchestrator`, `audio-gateway`) |
 | `docker stats --no-stream` | użycie CPU i RAM kontenerów |
-| `docker compose --profile night --profile audio --profile bridges down` | zatrzymanie i usunięcie kontenerów (wolumeny i modele na NFS zostają) |
+| `docker compose --profile night down` | zatrzymanie i usunięcie wszystkich kontenerów (wolumeny i modele na NFS zostają) |
 
 ## Uwagi bezpieczeństwa
 

@@ -19,7 +19,7 @@ cleanup() {
     for _ in $(seq 1 30); do
         if check_container_healthy "alfred-bocian-1"; then
             echo "[weekly-dreaming] Bocian healthy -> warming KV cache inside alfred-orchestrator..." >&2
-            docker compose -f "$COMPOSE_FILE" --profile audio run --rm --no-deps \
+            docker compose -f "$COMPOSE_FILE" run --rm --no-deps \
                 orchestrator python3 -m orchestrator.worker --warmup-bocian || true
             break
         fi
@@ -45,7 +45,7 @@ done
 
 run_weekly_worker() {
     local internal_url="$1"
-    docker compose -f "$COMPOSE_FILE" --profile audio run --rm --no-deps \
+    docker compose -f "$COMPOSE_FILE" run --rm --no-deps \
         -e "ALFRED_WEEKLY_LLM_URL=${internal_url}" \
         orchestrator python3 -m orchestrator.worker --weekly
 }

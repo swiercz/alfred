@@ -161,7 +161,6 @@ services:
     restart: unless-stopped
 
   audio-gateway:
-    profiles: [audio]
     build:
       context: ./audio-stt
     cpuset: "17-23"                   # services pool on node 0 (isolated from Bocian on node 1)
@@ -176,9 +175,11 @@ services:
       ALFRED_STT_FAST_THREADS: ${ALFRED_STT_FAST_THREADS:-4}
       ALFRED_STT_ACCURATE_THREADS: ${ALFRED_STT_ACCURATE_THREADS:-4}
       ALFRED_AUDIO_SOURCES: ${ALFRED_AUDIO_SOURCES:-}
+      HF_HUB_OFFLINE: "1"
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
     volumes:
       - ../..:/app:ro
-      - ${MODELS_DIR:-/srv/models}:/models
+      - ${MODELS_DIR:-/srv/models}:/models:ro
     depends_on:
       redis:
         condition: service_healthy
@@ -186,13 +187,13 @@ services:
     restart: unless-stopped
 
   l1-archiver:
-    profiles: [audio]
     build:
       context: ./audio-stt
     cpuset: "17-23"
     command: ["python3", "-m", "audio.archiver", "--redis-host", "redis", "--redis-port", "6379"]
     environment:
       ALFRED_PG_DSN: postgresql://${POSTGRES_USER:-alfred}:${POSTGRES_PASSWORD:-alfred_local_dev}@postgres:5432/${POSTGRES_DB:-alfred}
+      TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
     volumes:
       - ../..:/app:ro
     depends_on:
@@ -204,7 +205,6 @@ services:
     restart: unless-stopped
 
   orchestrator:
-    profiles: [audio]
     build:
       context: ./audio-stt
     cpuset: "17-23"
@@ -232,7 +232,7 @@ services:
       GEMINI_ENABLE_SEARCH: ${GEMINI_ENABLE_SEARCH:-0}
       HA_URL: ${HA_URL:-}
       HA_TOKEN: ${HA_TOKEN:-}
-      SIGNAL_API_URL: ${SIGNAL_API_URL:-}
+      SIGNAL_API_URL: ${SIGNAL_API_URL:-http://signal-api:8080}
       SIGNAL_SENDER_NUMBER: ${SIGNAL_SENDER_NUMBER:-}
       ALFRED_CALENDAR_ICS_URLS: ${ALFRED_CALENDAR_ICS_URLS:-}
     volumes:
@@ -249,7 +249,6 @@ services:
     restart: unless-stopped
 
   signal-api:
-    profiles: [bridges]
     image: bbernhard/signal-cli-rest-api:latest
     cpuset: "17-23"                   # runs directly on Newton VM 107 (no Galileo server)
     environment:

@@ -137,7 +137,10 @@ def main() -> None:
     env_sources = [s.strip() for s in os.environ.get("ALFRED_AUDIO_SOURCES", "").split(",") if s.strip()]
     sources = parse_sources(args.source or env_sources)
     if not sources:
-        parser.error("Provide at least one --source or ALFRED_AUDIO_SOURCES")
+        log.warning(
+            "AudioGateway running in standby mode (0 audio sources configured). "
+            "Set ALFRED_AUDIO_SOURCES in .env (e.g. wyse-office=biuro=tcp://172.23.0.15:8765) and restart audio-gateway."
+        )
 
     transcriber = build_transcriber(args)
     l1_stream = RedisL1Stream(host=args.redis_host, port=args.redis_port, stream_key="stream:l1_transcripts")
