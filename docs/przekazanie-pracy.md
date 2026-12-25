@@ -1,6 +1,6 @@
 # Przekazanie pracy — stan na 25.12.2026
 
-> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.101); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
+> Dla agenta przejmującego pracę nad Alfredem. Źródłem prawdy pozostaje [DESIGN.md](../DESIGN.md) (wersja 2.102); przy sprzeczności pierwszeństwo mają DESIGN.md i rzeczywisty stan kodu oraz VM 107.
 
 ## 1. Jak pracujemy
 
@@ -34,13 +34,13 @@
 
 ## 3. Zaimplementowane oprogramowanie i wyniki weryfikacji
 
-### Prompty i umiejętności — 18 skilli, 110 przypadków ([prompts/](../prompts/README.md))
+### Prompty i umiejętności — 18 skilli, 120 przypadków — wszystkie `tested (×3)` ([prompts/](../prompts/README.md))
 - `prompts/validate.py`: **OK** (5 promptów/fragmentów, 18 skilli).
-- Pełna re-weryfikacja ×3 na wszystkich 3 modelach po ujednoliceniu na `ik_llama.cpp` i optymalizacji podziału ról (25.12, łącznie **2218/2223 = 99,78%**):
+- Pełna re-weryfikacja ×3 wszystkich 18 skilli na docelowych modelach (25.12, łącznie **2509/2514 = 99,80%**):
   - **Bocian S 1.01** (5 skilli real-time: `house-control` 266/267, `wingman-hint` 111/111, `by-the-way` 144/144, `morning-briefing` 153/153, `relative-date` 90/90): **764/765 (99,9%, 122/123 czystych)**;
   - **Gemma-4-12B** (9 skilli w tle: `l2-update` 225/225, `l2-topic-change` 75/75, `l3-facts` 159/162, `knowledge-consolidation` 180/180, `query-routing` 120/120, `receipt-reading` 93/93, `message-digest` 186/186, `needs-action-today` 42/42, `voice-note` 147/147): **1227/1230 (99,8%, 162/165 czystych)**;
   - **Qwen3.8-Flash-Next** (`ik_llama.cpp` + MTP `n_max=3`, `weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe): **227/228 (99,6%, 23/24 czystych)** w **11,7 min** przy 94% akceptacji MTP (na 4 trudnych 90-dniowych: 134/135 = 99% vs Gemma 121/135 = 90%);
-  - **Gemini** (3 nowe skille: `gemini-voice-answer`, `mediator-fact-check`, `web-research-brief`): **33/33 smoke-test**, status `draft` do czasu testu ×3 na żywym Gemini API.
+  - **Gemini API** (`gemini-3.1-flash-lite` + fallback `gemini-3.5-flash-lite`, `thinkingLevel=MINIMAL`, `responseJsonSchema`, 3 skille, 16 przypadków × 3): **291/291 (100%, 48/48 czystych w 2,9 min)** — `gemini-voice-answer` 93/93, `mediator-fact-check` 90/90, `web-research-brief` 108/108 (promowane do `tested`). Live TTFA (Gemini SSE + Piper PL w kontenerze `alfred-orchestrator`): **1,43 s** (`first_sent=1,14 s`).
 
 ### Potok audio (`audio/`) i responsywność
 - Model pull Newton ← Wyse ([protocol.py](../audio/protocol.py), [edge_streamer.py](../audio/edge_streamer.py)): dwukierunkowy TCP `ALFA`, bezprzerwowa kolejka FIFO odtwarzania TTS, barge-in `FRAME_TTS_STOP`.
@@ -53,32 +53,33 @@
 - Tura głosowa i responsywność ([turn_handler.py](../orchestrator/turn_handler.py), [voice_worker.py](../orchestrator/voice_worker.py), [streaming.py](../orchestrator/streaming.py)): równoległa kolejka TTS (nie blokuje SSE), anty-ciszowy timer `FillerBank` (750 ms), autoryzacja `PersonRegistry` (Resident-Only Wake), `[CHIME_CONFIRM]`, podział `---SIGNAL---`, deterministyczne F16 (*„zapomnij”* czyści Redis L1 i Postgres `memory_l1`, *„tryb prywatny”*).
 - Pamięć, dreaming i bezpieczeństwo ([memory_pipeline.py](../orchestrator/memory_pipeline.py), [dreaming.py](../orchestrator/dreaming.py), [storage.py](../orchestrator/storage.py), [embeddings.py](../orchestrator/embeddings.py), [pii.py](../orchestrator/pii.py), [egress.py](../orchestrator/egress.py), [safety.py](../orchestrator/safety.py), [ha_client.py](../orchestrator/ha_client.py), [hps_bridge.py](../orchestrator/hps_bridge.py), [connectors.py](../orchestrator/connectors.py), [scheduler.py](../orchestrator/scheduler.py)): trwałe L1/L2/L3/KG w PostgreSQL + hybrydowe wyszukiwanie RRF (`GIN` + `pgvector` HNSW 1024-dim z lokalnym **`OnnxE5Embedder`** `multilingual-e5-large` INT8 ONNX i fallbackiem na `HashingPolishEmbedder`), daemon 24/7 (`hourly_l3`, `nightly`, dwuprefiksowy warmup KV Bociana; niedzielny `weekly` przez hostowy timer systemd `alfred-weekly-dreaming.timer`).
 
-### Testy automatyczne — **102/102 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp`)
+### Testy automatyczne — **110/110 OK** (stan na 25.12, na ujednoliconym stosie `ik_llama.cpp` + żywe Gemini API)
 ```bash
+set -a; source deploy/alfred-vm/.env; set +a
 PYTHONDONTWRITEBYTECODE=1 python3 prompts/validate.py
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s audio/tests -v
 ALFRED_LIVE_TESTS=1 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s orchestrator/tests -v
 ```
-- `audio/tests`: **14/14 OK** (`4,1 s`, w tym live gateway → Redis → L1Archiver → Postgres).
-- `orchestrator/tests`: **88/88 OK** (`208,6 s`, w tym 15 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, Postgres `pgvector` i Redis; łącznie **16 testów live E2E** + testy regresyjne wszystkich 8 poprawek v2.101).
+- `audio/tests`: **14/14 OK** (w tym live gateway → Redis → L1Archiver → Postgres).
+- `orchestrator/tests`: **96/96 OK** (w tym 18 live E2E przeciwko Bocianowi `:8443`, Gemmie `:8445`, żywemu Gemini API `gemini-3.1-flash-lite`, Postgres `pgvector` i Redis; łącznie **19 testów live E2E**).
 
 ## 4. Co dalej
 
-1. **Klucz Gemini API i test 3 skilli Gemini:** po podaniu `GEMINI_API_KEY` w `deploy/alfred-vm/.env` uruchomić test ×3 dla `gemini-voice-answer`, `mediator-fact-check` i `web-research-brief` i przenieść je z `draft` na `tested`.
-2. **Podpięcie rzeczywistego sprzętu i usług mieszkania:**
+1. **Podpięcie rzeczywistego sprzętu i usług mieszkania:**
    - pierwszy fizyczny węzeł audio (Dell Wyse w biurze z `audio/edge_streamer.py` + `ALFRED_AUDIO_SOURCES` w `.env`) oraz profil `docker compose --profile audio up -d`;
    - token Home Assistant (`HA_URL`, `HA_TOKEN`), `signal-cli-rest-api` na Galileo (`SIGNAL_API_URL`, `SIGNAL_SENDER_NUMBER`) oraz kalendarze (`ALFRED_CALENDAR_ICS_URLS`);
+   - opcjonalnie: po włączeniu billing/PAYG w Google AI Studio można przełączyć `GEMINI_MODEL=gemini-3-flash-preview` oraz `GEMINI_ENABLE_SEARCH=1` (obecny Free Tier ma limit 20 RPD dla `gemini-3-flash-preview` i 0 dla Google Search Grounding; domyślny `gemini-3.1-flash-lite` + fallback `gemini-3.5-flash-lite` działa bez przeszkód na Free Tier);
    - weryfikacja STT na rzeczywistych nagraniach z mieszkania (DESIGN.md, sekcja 6 pkt 19).
-3. **Etap 1 — HPS (*Home Positioning System*, [DESIGN-hps.md](../DESIGN-hps.md)):** czujniki mmWave, kamery, biometria i strumień obecności do `HpsPresenceBridge` (po starcie HPS zawęzić `gemma` `cpuset` z `0-4,10-16` do `10-16`).
-4. **Infrastruktura:** wymiana dysku NVMe na hoście Newton (dwa NVMe z PLP w lustrze) i dodanie VM 107 do tygodniowych kopii `vzdump` + krzyżowy backup baz na QNAP.
+2. **Etap 1 — HPS (*Home Positioning System*, [DESIGN-hps.md](../DESIGN-hps.md)):** czujniki mmWave, kamery, biometria i strumień obecności do `HpsPresenceBridge` (po starcie HPS zawęzić `gemma` `cpuset` z `0-4,10-16` do `10-16`).
+3. **Infrastruktura:** wymiana dysku NVMe na hoście Newton (dwa NVMe z PLP w lustrze) i dodanie VM 107 do tygodniowych kopii `vzdump` + krzyżowy backup baz na QNAP.
 
 ## 5. Gdzie szukać
 
 | Temat | Plik |
 | :--- | :--- |
-| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.101) |
+| Pełna specyfikacja, decyzje, historia zmian | [DESIGN.md](../DESIGN.md) (v2.102) |
 | Wdrożenie w VM 107 (Docker Compose, NFS, 3 modele, profil `audio`) | [deploy/alfred-vm/README.md](../deploy/alfred-vm/README.md) |
 | Prompty i 18 umiejętności | [prompts/README.md](../prompts/README.md) |
-| Testy modeli i 110 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |
+| Testy modeli i 120 przypadków umiejętności | [bench/llm/README.md](../bench/llm/README.md) |
 | Przygotowanie Newtona, NUMA, GPU | [newton-przygotowanie.md](newton-przygotowanie.md), [cpu-numa.md](cpu-numa.md), [gpu.md](gpu.md) |
 | Dokumenty towarzyszące | [DESIGN-hps.md](../DESIGN-hps.md), [DESIGN-domofon.md](../DESIGN-domofon.md), [DESIGN-wydatki.md](../DESIGN-wydatki.md) |

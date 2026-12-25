@@ -12,11 +12,14 @@ Combines:
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
+
+log = logging.getLogger("alfred.turn_handler")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "prompts") not in sys.path:
@@ -195,13 +198,16 @@ class TurnHandler:
                 return self._handle_gemini_stream(
                     route=route,
                     question=question,
+                    speaker_name=speaker_name,
+                    now_label=now_label,
                     facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
                     has_context=bool(allowed_facts or l2_summary),
                     on_sentence=on_sentence,
                     private_note=private_note,
                 )
-            except Exception:
+            except Exception as exc:
                 # Seamless offline/API fallback to local Bocian
+                log.warning("Gemini request failed (%s), falling back to local Bocian", exc)
                 route = RouteTarget.LOCAL_PRIVATE
 
         return self._handle_local_voice_stream(
@@ -313,19 +319,23 @@ class TurnHandler:
         *,
         route: RouteTarget,
         question: str,
+        speaker_name: str,
+        now_label: str,
         facts_text: str,
         has_context: bool,
         on_sentence: Callable[[str], None] | None,
         private_note: str | None,
     ) -> TurnResult:
         assert self.gemini is not None
-        sys_prompt = prompt_loader.load_text("system", "gemini-voice")[1]
-        user_prompt = question if not has_context else f"Kontekst domu:\n{facts_text}\n\nPytanie: {question}"
         data_classes = {"synthesized_context"} if has_context else set()
-        tok_iter = self.gemini.stream_answer(
-            system_prompt=sys_prompt,
-            user_prompt=user_prompt,
-            purpose="voice_answer",
+        tok_iter = self.gemini.stream_skill(
+            "gemini-voice-answer",
+            {
+                "context": facts_text if has_context else "brak",
+                "speaker": speaker_name or "domownik",
+                "now": now_label or "brak",
+                "question": question,
+            },
             data_classes=data_classes,
         )
         sents, has_more, signal_tail, chime_confirm = self._consume_stream(tok_iter, on_sentence)

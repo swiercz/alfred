@@ -11,6 +11,7 @@ import os
 import re
 import ssl
 import sys
+import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -207,14 +208,29 @@ def stream_sentences(token_iter: Iterator[str], *, max_sentences: int = 3) -> It
         yield sent
 
 
+DEFAULT_GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+
+
 @dataclass
 class GeminiClient:
     """Streaming Gemini API client gated by EgressGuard + reversible Polish PII scrubbing."""
 
     egress: EgressGuard
     api_key: str | None = field(default_factory=lambda: os.environ.get("GEMINI_API_KEY"))
-    default_model: str = "gemini-2.5-flash"
-    timeout: int = 60
+    default_model: str = field(
+        default_factory=lambda: os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    )
+    fallback_model: str | None = field(
+        default_factory=lambda: os.environ.get("GEMINI_FALLBACK_MODEL", DEFAULT_GEMINI_FALLBACK_MODEL).strip() or None
+    )
+    thinking_level: str | None = field(
+        default_factory=lambda: os.environ.get("GEMINI_THINKING_LEVEL", "MINIMAL").strip() or None
+    )
+    use_google_search: bool = field(
+        default_factory=lambda: os.environ.get("GEMINI_ENABLE_SEARCH", "").strip().lower() in ("1", "true", "yes")
+    )
+    timeout: int = 10
     pii_scrubber: PolishPiiScrubber | None = field(default_factory=PolishPiiScrubber)
 
     def stream_answer(
@@ -225,19 +241,39 @@ class GeminiClient:
         purpose: str = "voice_answer",
         data_classes: set[str] | frozenset[str] = frozenset(),
         model: str | None = None,
+        temperature: float = 0.3,
+        max_output_tokens: int = 300,
+        response_schema: Mapping[str, Any] | None = None,
+        thinking_level: str | None = ...,  # type: ignore[assignment]
+        use_google_search: bool | None = None,
     ) -> Iterator[str]:
         """Scrub Polish PII, check EgressGuard, stream from Gemini SSE, and deanonymize on the fly."""
-        chosen_model = model or self.default_model
+        chosen_model = (model or self.default_model).strip()
         mapping = PiiMapping()
         safe_user_prompt = user_prompt
         if self.pii_scrubber is not None:
             safe_user_prompt, mapping = self.pii_scrubber.anonymize(user_prompt, mapping)
 
-        body = {
+        gen_cfg: dict[str, Any] = {
+            "temperature": float(temperature),
+            "maxOutputTokens": int(max_output_tokens),
+        }
+        chosen_thinking = self.thinking_level if thinking_level is ... else thinking_level
+        if chosen_thinking:
+            gen_cfg["thinkingConfig"] = {"thinkingLevel": chosen_thinking}
+        if response_schema is not None:
+            gen_cfg["responseMimeType"] = "application/json"
+            gen_cfg["responseJsonSchema"] = dict(response_schema)
+
+        body: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": [{"role": "user", "parts": [{"text": safe_user_prompt}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 300},
+            "generationConfig": gen_cfg,
         }
+        enable_search = self.use_google_search if use_google_search is None else bool(use_google_search)
+        if enable_search:
+            body["tools"] = [{"googleSearch": {}}]
+
         encoded = json.dumps(body).encode("utf-8")
 
         # Mandatory EgressGuard gate BEFORE checking key or opening any network socket
@@ -249,18 +285,23 @@ class GeminiClient:
             data_classes=data_classes,
         )
 
-        if not self.api_key:
+        key = (self.api_key or "").strip()
+        if not key:
             raise RuntimeError("GEMINI_API_KEY is not configured")
 
-        def _raw_tokens() -> Iterator[str]:
+        def _stream_single_model(target_model: str) -> Iterator[str]:
             endpoint = (
                 f"https://generativelanguage.googleapis.com/v1beta/models/"
-                f"{chosen_model}:streamGenerateContent?alt=sse&key={self.api_key}"
+                f"{target_model}:streamGenerateContent?alt=sse"
             )
             req = urllib.request.Request(
                 endpoint,
                 data=encoded,
-                headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "text/event-stream",
+                    "x-goog-api-key": key,
+                },
             )
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 for raw_line in resp:
@@ -276,12 +317,42 @@ class GeminiClient:
                         continue
                     for cand in chunk.get("candidates") or []:
                         for part in (cand.get("content") or {}).get("parts") or []:
+                            if part.get("thought"):
+                                continue
                             if part.get("text"):
                                 yield part["text"]
 
+        def _raw_tokens() -> Iterator[str]:
+            emitted_any = False
+            try:
+                for tok in _stream_single_model(chosen_model):
+                    emitted_any = True
+                    yield tok
+                return
+            except TimeoutError:
+                fb = (self.fallback_model or "").strip()
+                if not emitted_any and fb and fb != chosen_model and model is None:
+                    yield from _stream_single_model(fb)
+                    return
+                raise RuntimeError(f"Gemini timeout after {self.timeout}s ({chosen_model})") from None
+            except urllib.error.HTTPError as exc:
+                detail = exc.read().decode("utf-8", errors="replace")[:400].replace(key, "***")
+                fb = (self.fallback_model or "").strip()
+                # On rate-limit/transient outage BEFORE any token was spoken, retry once on fallback Gemini model
+                if not emitted_any and exc.code in (429, 500, 503) and fb and fb != chosen_model and model is None:
+                    try:
+                        yield from _stream_single_model(fb)
+                        return
+                    except urllib.error.HTTPError as fb_exc:
+                        fb_detail = fb_exc.read().decode("utf-8", errors="replace")[:400].replace(key, "***")
+                        raise RuntimeError(f"Gemini HTTP {fb_exc.code} (fallback {fb}): {fb_detail}") from None
+                raise RuntimeError(f"Gemini HTTP {exc.code}: {detail}") from None
+
         yield from mapping.deanonymize_stream(_raw_tokens())
 
-    def build_skill_prompts(self, skill_name: str, inputs: Mapping[str, Any]) -> tuple[str, str, dict[str, Any] | None]:
+    def build_skill_prompts(
+        self, skill_name: str, inputs: Mapping[str, Any]
+    ) -> tuple[str, str, dict[str, Any] | None]:
         """Load a `model: gemini` skill from prompts/skills/ and return `(system, user, schema)`."""
         skill = prompt_loader.load_skill(skill_name)
         system = prompt_loader.load_text("system", skill.meta.get("system", "gemini-voice"))[1]
@@ -295,13 +366,46 @@ class GeminiClient:
         *,
         data_classes: set[str] | frozenset[str] = frozenset(),
         model: str | None = None,
+        use_google_search: bool | None = None,
     ) -> Iterator[str]:
         """Run a Gemini skill through PolishPiiScrubber + EgressGuard and stream deanonymized tokens."""
-        system, user, _schema = self.build_skill_prompts(skill_name, inputs)
+        skill = prompt_loader.load_skill(skill_name)
+        system = prompt_loader.load_text("system", skill.meta.get("system", "gemini-voice"))[1]
+        user = prompt_loader.render(skill.prompt, inputs)
+        schema = skill.schema if skill.meta.get("output") == "json" else None
         yield from self.stream_answer(
             system_prompt=system,
             user_prompt=user,
             purpose=f"skill:{skill_name}",
             data_classes=data_classes,
             model=model,
+            temperature=float(skill.meta.get("temperature", 0.3)),
+            max_output_tokens=int(skill.meta.get("max_tokens", 300)),
+            response_schema=schema,
+            use_google_search=use_google_search,
         )
+
+    def run_skill(
+        self,
+        skill_name: str,
+        inputs: Mapping[str, Any],
+        *,
+        data_classes: set[str] | frozenset[str] = frozenset(),
+        model: str | None = None,
+        use_google_search: bool | None = None,
+    ) -> Any:
+        """Execute a Gemini skill synchronously and return parsed JSON (for `output: json`) or text."""
+        skill = prompt_loader.load_skill(skill_name)
+        raw = "".join(
+            self.stream_skill(
+                skill_name,
+                inputs,
+                data_classes=data_classes,
+                model=model,
+                use_google_search=use_google_search,
+            )
+        ).strip()
+        if skill.meta.get("output") == "json":
+            cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
+            return json.loads(cleaned)
+        return raw

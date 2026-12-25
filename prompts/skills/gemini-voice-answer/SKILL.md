@@ -6,9 +6,10 @@ metadata:
   system: gemini-voice
   output: text
   inputs: [context, speaker, now, question]
-  max_tokens: 300
+  max_tokens: 450
   temperature: 0.3
-  status: draft
+  status: tested
+  tested: bench/llm/skills_test.py --model gemini --repeat 3 (gemini-3.1-flash-lite, 25.12) — 6 przypadków × 3: 93/93 (100%, 18/18 czystych; wiedza ogólna, hybrydowy kontekst, podział ---SIGNAL---, brak halucynacji faktów domowych, odporność na injection <data>, odmiana imion)
   design: DESIGN.md pkt 1.7 (router modeli), 3.2 kroki 5–6, v2.96 (publiczne imiona/pokrewieństwo)
 ---
 
@@ -38,7 +39,8 @@ Odpowiedz po polsku tak, aby dało się to od razu przeczytać na głos (TTS):
 - najpierw krótkie zdanie z wnioskiem (6–10 słów), potem najwyżej dwa zdania rozwinięcia;
 - bez list punktowanych, nagłówków, gwiazdek ani emoji;
 - używaj naturalnie imion i relacji rodzinnych z pytania lub kontekstu;
-- jeśli jest więcej przydatnych szczegółów (np. lista rzeczy, linki, dłuższy przepis), dopisz je po osobnej linii ---SIGNAL---.
+- nie wymyślaj bieżących prognoz pogody, aktualnych godzin otwarcia ani faktów o domu spoza kontekstu (korzystaj z ogólnej wiedzy sezonowej lub powiedz wprost, czego nie masz);
+- jeśli jest więcej przydatnych szczegółów (np. lista rzeczy, dłuższy przepis), dopisz je po osobnej linii ---SIGNAL---.
 ```
 
 ## Wynik

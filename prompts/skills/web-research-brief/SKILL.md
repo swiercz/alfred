@@ -9,7 +9,8 @@ metadata:
   inputs: [requester, context, query]
   max_tokens: 700
   temperature: 0.3
-  status: draft
+  status: tested
+  tested: bench/llm/skills_test.py --model gemini --repeat 3 (gemini-3.1-flash-lite, responseJsonSchema, 25.12) — 5 przypadków × 3: 108/108 (100%, 15/15 czystych; wyjazd z dzieckiem, prezent dla babci Zosi, porównanie fotelików ISOFIX, deszczowy Wrocław, odporność na injection <data>)
   design: DESIGN.md pkt 1.7 (Gemini z wyszukiwaniem), 3.2 krok 6 (krótko na głos, szczegóły na Signal)
 ---
 

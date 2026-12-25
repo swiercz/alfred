@@ -12,18 +12,18 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [validate.py](validate.py) | sprawdza format wszystkich plików: `python3 prompts/validate.py` |
 | [loader.py](loader.py) | wczytuje prompty i umiejętności i wypełnia miejsca `{{nazwa}}`; korzystają z niego `validate.py`, test umiejętności, a później orkiestrator |
 
-## Umiejętności (18 skilli, 110 przypadków testowych)
+## Umiejętności (18 skilli, 120 przypadków testowych — wszystkie `tested (×3)`)
 
-| Umiejętność | Docelowy model (3-modelowy) | Wynik | Stan |
+| Umiejętność | Docelowy model (3+1-modelowy) | Wynik | Stan |
 | :--- | :--- | :--- | :--- |
 | [house-control](skills/house-control/SKILL.md) — zasady wywoływania narzędzi sterowania | Bocian S 1.01 (`:8443`, 24/7) | wywołania narzędzi | `tested` (×3) |
 | [by-the-way](skills/by-the-way/SKILL.md) — taktowna dygresja „A tak przy okazji…” po odpowiedzi | Bocian S 1.01 (`:8443`, 24/7) | JSON | `tested` (×3) |
 | [wingman-hint](skills/wingman-hint/SKILL.md) — cicha podpowiedź na zegarek | Bocian S 1.01 (`:8443`, 24/7) | JSON | `tested` (×3) |
 | [morning-briefing](skills/morning-briefing/SKILL.md) — poranny briefing | Bocian S 1.01 (`:8443`, 24/7) | tekst na głos | `tested` (×3) |
-| [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | Bocian S 1.01 (`:8443`, 24/7) | JSON | `tested` (×3) |
-| [needs-action-today](skills/needs-action-today/SKILL.md) — czy trzeba zareagować dziś | Bocian S 1.01 (`:8443`, 24/7) | TAK / NIE | `tested` (×3) |
-| [voice-note](skills/voice-note/SKILL.md) — notatka głosowa: zakupy i zadania | Bocian S 1.01 (`:8443`, 24/7) | JSON | `tested` (×3) |
 | [relative-date](skills/relative-date/SKILL.md) — data i godzina z wypowiedzi | Bocian S 1.01 (`:8443`, 24/7) | JSON | `tested` (×3) |
+| [message-digest](skills/message-digest/SKILL.md) — streszczenie wiadomości z czatu albo e-maila | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3, 186/186) |
+| [needs-action-today](skills/needs-action-today/SKILL.md) — czy trzeba zareagować dziś | Gemma-4-12B (`:8445`, 24/7) | TAK / NIE | `tested` (×3, 42/42) |
+| [voice-note](skills/voice-note/SKILL.md) — notatka głosowa: zakupy i zadania | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3, 147/147) |
 | [l2-update](skills/l2-update/SKILL.md) — aktualizacja stanu rozmowy (L2) | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3) |
 | [l2-topic-change](skills/l2-topic-change/SKILL.md) — czy rozmowa zmieniła temat | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3) |
 | [l3-facts](skills/l3-facts/SKILL.md) — kandydaci faktów do L3 po rozmowie | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3; sejf tajemnicy ustala kod) |
@@ -31,11 +31,11 @@ Jedno miejsce na teksty, które Alfred wysyła modelom: prompty systemowe, wspó
 | [query-routing](skills/query-routing/SKILL.md) — nocne etykietowanie zapytań do douczania klasyfikatora | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3, 120/120) |
 | [receipt-reading](skills/receipt-reading/SKILL.md) — odczyt zdjęcia paragonu (`mmproj`) | Gemma-4-12B (`:8445`, 24/7) | JSON | `tested` (×3, 93/93) |
 | [weekly-dreaming](skills/weekly-dreaming/SKILL.md) — cotygodniowe głębokie porządkowanie wiedzy (90 dni) | Qwen3.8-Flash-Next (`:8447`, ndz 03:30; fallback Gemma) | JSON | `tested` (×3, 227/228) |
-| [gemini-voice-answer](skills/gemini-voice-answer/SKILL.md) — zwięzła odpowiedź głosowa Gemini (ogólna / hybrydowa) | Gemini API | tekst na głos | `draft` (33/33 smoke; czeka na Gemini API) |
-| [mediator-fact-check](skills/mediator-fact-check/SKILL.md) — bezstronny mediator i fact-checker w sporach (U6) | Gemini API | JSON | `draft` (33/33 smoke; czeka na Gemini API) |
-| [web-research-brief](skills/web-research-brief/SKILL.md) — porównania, plany i rekomendacje (głos + Signal) | Gemini API | JSON | `draft` (33/33 smoke; czeka na Gemini API) |
+| [gemini-voice-answer](skills/gemini-voice-answer/SKILL.md) — zwięzła odpowiedź głosowa Gemini (ogólna / hybrydowa) | Gemini API (`gemini-3.1-flash-lite`) | tekst na głos | `tested` (×3, 93/93) |
+| [mediator-fact-check](skills/mediator-fact-check/SKILL.md) — bezstronny mediator i fact-checker w sporach (U6) | Gemini API (`gemini-3.1-flash-lite`) | JSON | `tested` (×3, 90/90) |
+| [web-research-brief](skills/web-research-brief/SKILL.md) — porównania, plany i rekomendacje (głos + Signal) | Gemini API (`gemini-3.1-flash-lite`) | JSON | `tested` (×3, 108/108) |
 
-`tested (×3)` znaczy: obecny prompt przeszedł test umiejętności w trzech przebiegach (`python3 bench/llm/skills_test.py --repeat 3`, przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md)). Re-weryfikacja na docelowych modelach (24.12): **Bocian S 1.01** (8 skilli) **1140/1140 (100%, 177/177 czystych)**, **Gemma-4-12B** (6 skilli) **830/831 (99,9%, 104/105 czystych)**, **Qwen3.8-Flash-Next** (`weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe) **227/228 (99,6%, 23/24 czystych)**. Uwaga techniczna: `l2-update`, `l2-topic-change` i `l3-facts` zachowują w nagłówku `metadata.model: continuous` (zgodność ze skryptem `skills_test.py`), ale w kodzie (`orchestrator/llm_client.py`, `GEMMA_SKILLS`) kierowane są do **Gemmy-4-12B** na węźle 0. Szczegóły są w polu `tested` każdej umiejętności.
+`tested (×3)` znaczy: obecny prompt przeszedł test umiejętności w trzech przebiegach (`python3 bench/llm/skills_test.py --repeat 3`, przypadki w [skill_tests.json](../bench/llm/skill_tests.json), opis w [bench/llm](../bench/llm/README.md)). Re-weryfikacja na docelowych modelach (25.12, łącznie **2509/2514 kontroli = 99,80%**): **Bocian S 1.01** (5 skilli real-time) **764/765 (99,9%, 122/123 czystych)**, **Gemma-4-12B** (9 skilli w tle) **1227/1230 (99,8%, 162/165 czystych)**, **Qwen3.8-Flash-Next** (`weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe) **227/228 (99,6%, 23/24 czystych)**, **Gemini API** (`gemini-3.1-flash-lite`, `thinkingLevel=MINIMAL`, 3 skille, 16 przypadków × 3) **291/291 (100%, 48/48 czystych w 2,9 min)**. Uwaga techniczna: `l2-update`, `l2-topic-change`, `l3-facts`, `message-digest`, `needs-action-today` i `voice-note` zachowują w nagłówku `metadata.model: continuous` (zgodność ze skryptem `skills_test.py`), ale w kodzie (`orchestrator/llm_client.py`, `GEMMA_SKILLS`) kierowane są do **Gemmy-4-12B** na węźle 0. Szczegóły są w polu `tested` każdej umiejętności.
 
 ## Format
 

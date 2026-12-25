@@ -17,7 +17,7 @@ Test do [DESIGN.md](../../DESIGN.md), sekcja 6 pkt 18: **Bocian S 1.01** wobec *
 | [speed.py](speed.py) | szybkość na serwerze tym samym promptem co testy Bociana z 20.12, w tokenach/s i słowach/s |
 | [evaluate.py](evaluate.py), [tasks.json](tasks.json) | 16 polskich zadań z 91 kontrolami automatycznymi; wynik w `results/<model>.json` |
 | [report.py](report.py) | podsumowanie i raporty: `results/report.md` oraz `results/report-blind.md` do oceny na ślepo |
-| [skills_test.py](skills_test.py), [skill_tests.json](skill_tests.json) | **test umiejętności** z [prompts/](../../prompts/README.md) z zapytaniami takimi jak w orkiestratorze (110 przypadków / 18 skilli, w tym obrazy paragonów i 90-dniowe dreaming); wynik w `results/skills/` (rozdz. „Test umiejętności”) |
+| [skills_test.py](skills_test.py), [skill_tests.json](skill_tests.json) | **test umiejętności** z [prompts/](../../prompts/README.md) z zapytaniami takimi jak w orkiestratorze (120 przypadków / 18 skilli, w tym obrazy paragonów, 90-dniowe dreaming i żywe Gemini API); wynik w `results/skills/` (rozdz. „Test umiejętności”) |
 
 ## Test umiejętności
 
@@ -29,11 +29,11 @@ python3 bench/llm/skills_test.py --dry-run | less   # same zapytania, bez serwer
 python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https://172.23.0.7:8443), szac. 5–10 min
 ```
 
-**Wynik (25.12, pełna re-weryfikacja ×3 na wszystkich 3 modelach po ujednoliceniu na `ik_llama.cpp` i optymalizacji podziału ról, 110 przypadków / 18 skilli, łącznie 2218/2223 = 99,78%):**
+**Wynik (25.12, pełna re-weryfikacja ×3 wszystkich 18 skilli / 120 przypadków na 3 modelach lokalnych `ik_llama.cpp` + żywym Gemini API, łącznie 2509/2514 = 99,80%):**
 - **Bocian S 1.01 `Q4_K_M` (`:8443`, `ik_llama.cpp` + `nvfp4_act_sat_ik.patch` FP32, `-rtr --parallel-tool-calls`, 5 skilli real-time: `house-control`, `wingman-hint` 111/111, `by-the-way` 144/144, `morning-briefing` 153/153, `relative-date` 90/90):** **764/765 kontroli (99,9%, 122/123 czystych)** (oraz 1139/1140 na pełnych 8 skillach w 11,5 min) — [raport](results/skills/Bocian-S-1.01-Q4_K_M.md);
 - **Gemma-4-12B `Q4_K_M` + `mmproj-F16` (`:8445`, `ik_llama.cpp` `-rtr -fa 1 -ctk q8_0 -ctv q8_0`, 9,85 GiB RAM, 9 skilli w tle: L2, L3, konsolidacja 180/180, `query-routing` 120/120, `receipt-reading` 93/93, `message-digest` 186/186, `needs-action-today` 42/42, `voice-note` 147/147):** **1227/1230 kontroli (99,8%, 162/165 czystych)** — [raport](results/skills/gemma-4-12b-it-Q4_K_M.md);
 - **Qwen3.8-Flash-Next `UD-IQ4_XS` (`:8447`, `ik_llama.cpp` + `-rtr` + MTP `shared-Q8_0` `n_max=3`, `weekly-dreaming`, 8 przypadków w tym 4 trudne 90-dniowe):** **227/228 kontroli (99,6%, 23/24 czystych)** w **11,7 min** (94,0% akceptacji MTP, 2,69× szybciej niż mainline; na 4 trudnych 90-dniowych 134/135 = 99% wobec 121/135 = 90% Gemmy) — [raport](results/skills/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00004.md);
-- **3 nowe skille Gemini** (`gemini-voice-answer`, `mediator-fact-check`, `web-research-brief`): **33/33 smoke-test** (status `draft` do czasu testu ×3 na żywym Gemini API).
+- **Gemini API (`gemini-3.1-flash-lite`, `thinkingLevel=MINIMAL`, `responseJsonSchema`, 3 skille, 16 przypadków × 3 = 48 przebiegów):** **291/291 kontroli (100%, 48/48 czystych)** w **2,9 min** (`gemini-voice-answer` 93/93, `mediator-fact-check` 90/90, `web-research-brief` 108/108; wszystkie 3 skille i `gemini-voice.md` promowane do `tested`) — [raport](results/skills/gemini-3.1-flash-lite.md).
 
 - Domyślnie umiejętności modelu ciągłego (`--model continuous`). Jedna umiejętność: `--skill message-digest` (można powtarzać), jeden przypadek: `--case house_light`. Taki przebieg zastępuje w zapisanych wynikach tylko swoje przypadki.
 - Wynik: `results/skills/<plik modelu>.json` i raport `.md` (po angielsku), zapisywane po każdym przypadku. Raport oznacza jako *stale* przypadki, których zapytanie zmieniło się od przebiegu (zmieniony prompt, metadane umiejętności albo dane testowe); `--report` odświeża raporty bez serwera.
@@ -45,6 +45,7 @@ python3 bench/llm/skills_test.py                    # Bocian w Dockerze (https:/
 - Certyfikat Caddy (własny urząd certyfikacji) skrypt przyjmuje bez sprawdzania, chyba że `LLM_CA` wskazuje jego certyfikat główny. Inny serwer: `LLM_URL`.
 - **Gemma-4-12B (działa 24/7 obok Bociana, w tym `receipt-reading` z syntetycznymi PNG paragonów):** `LLM_URL=https://172.23.0.7:8445 python3 bench/llm/skills_test.py --skill l2-update --skill l2-topic-change --skill l3-facts --skill knowledge-consolidation --skill query-routing --skill receipt-reading --repeat 3`.
 - **Qwen3.8-Flash-Next (profil `night`, zamiast Bociana):** `cd deploy/alfred-vm && docker compose stop bocian && docker compose --profile night up -d qwen-flash`, po starcie `LLM_URL=https://172.23.0.7:8447 python3 ../../bench/llm/skills_test.py --skill weekly-dreaming --repeat 3`, na koniec `docker compose --profile night stop qwen-flash && docker compose start bocian`.
+- **Gemini API (3 skille, 16 przypadków):** `set -a; source deploy/alfred-vm/.env; set +a; PYTHONDONTWRITEBYTECODE=1 python3 bench/llm/skills_test.py --model gemini --repeat 3` (domyślnie `GEMINI_MODEL=gemini-3.1-flash-lite`, `thinkingLevel=MINIMAL`, nagłówek `x-goog-api-key`, z automatycznym ponawianiem 429/503/timeout).
 
 ## Seria jednym poleceniem (zalecane)
 

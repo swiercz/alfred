@@ -222,6 +222,10 @@ services:
       BOCIAN_URL: http://bocian:8080
       GEMMA_URL: http://gemma:8080
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.1-flash-lite}
+      GEMINI_FALLBACK_MODEL: ${GEMINI_FALLBACK_MODEL:-gemini-3.5-flash-lite}
+      GEMINI_THINKING_LEVEL: ${GEMINI_THINKING_LEVEL:-MINIMAL}
+      GEMINI_ENABLE_SEARCH: ${GEMINI_ENABLE_SEARCH:-0}
       HA_URL: ${HA_URL:-}
       HA_TOKEN: ${HA_TOKEN:-}
       SIGNAL_API_URL: ${SIGNAL_API_URL:-}

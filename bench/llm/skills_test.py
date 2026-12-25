@@ -194,10 +194,102 @@ def schema_problems(value, schema, path="$"):
     return out
 
 
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+DEFAULT_GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.1-flash-lite")
+GEMINI_THINKING_LEVEL = os.environ.get("GEMINI_THINKING_LEVEL", "MINIMAL")
+
+
+def gemini_request(gemini_model, run_body, skill, grammar, api_key, timeout=30):
+    """Send one skills_test request to the Gemini REST API and normalize to OpenAI-like shape."""
+    msgs = run_body["messages"]
+    sys_text = "\n".join(m["content"] for m in msgs if m["role"] == "system" and isinstance(m["content"], str))
+    user_parts = []
+    for m in msgs:
+        if m["role"] != "user":
+            continue
+        c = m["content"]
+        if isinstance(c, str):
+            user_parts.append({"text": c})
+        elif isinstance(c, list):
+            for p in c:
+                if p.get("type") == "text":
+                    user_parts.append({"text": p["text"]})
+                elif p.get("type") == "image_url":
+                    url_val = p["image_url"]["url"]
+                    header, b64 = url_val.split(",", 1)
+                    mime = header.split(";")[0].replace("data:", "")
+                    user_parts.append({"inlineData": {"mimeType": mime, "data": b64}})
+    gen_cfg = {
+        "temperature": run_body["temperature"],
+        "maxOutputTokens": run_body["max_tokens"],
+        "seed": run_body["seed"],
+    }
+    if GEMINI_THINKING_LEVEL:
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": GEMINI_THINKING_LEVEL}
+    if grammar and skill.schema:
+        gen_cfg["responseMimeType"] = "application/json"
+        gen_cfg["responseJsonSchema"] = skill.schema
+    payload = {
+        "systemInstruction": {"parts": [{"text": sys_text}]},
+        "contents": [{"role": "user", "parts": user_parts}],
+        "generationConfig": gen_cfg,
+    }
+    url = f"{GEMINI_API_BASE}/{gemini_model}:generateContent"
+    encoded = json.dumps(payload).encode("utf-8")
+    max_attempts = 4
+    raw = None
+    for attempt in range(max_attempts):
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                raw = json.load(r)
+            break
+        except urllib.error.HTTPError as e:
+            full_detail = e.read().decode("utf-8", "replace").replace(api_key, "***")
+            detail = full_detail[:500]
+            if e.code in (429, 503) and attempt + 1 < max_attempts:
+                if "PerDay" in full_detail:
+                    raise RuntimeError(f"HTTP {e.code} (daily quota): {detail}") from None
+                m = re.search(r"retry in (\d+(?:\.\d+)?)s|\"retryDelay\":\s*\"(\d+)s\"", full_detail, re.I)
+                wait_s = float(m.group(1) or m.group(2)) + 1.5 if m else (15.0 * (attempt + 1))
+                if wait_s > 90.0:
+                    raise RuntimeError(f"HTTP {e.code} (retryDelay={wait_s:.0f}s): {detail}") from None
+                print(f"      [Gemini HTTP {e.code}, waiting {wait_s:.0f}s before retry {attempt + 2}/{max_attempts}...]", flush=True)
+                time.sleep(wait_s)
+                continue
+            raise RuntimeError(f"HTTP {e.code}: {detail}") from None
+        except TimeoutError:
+            if attempt + 1 < max_attempts:
+                print(f"      [Gemini timeout after {timeout}s, retrying {attempt + 2}/{max_attempts}...]", flush=True)
+                continue
+            raise
+
+    cand = (raw.get("candidates") or [{}])[0]
+    parts = (cand.get("content") or {}).get("parts") or []
+    text = "".join(p.get("text", "") for p in parts if not p.get("thought") and p.get("text"))
+    fr_raw = (cand.get("finishReason") or "").upper()
+    finish_reason = "length" if fr_raw == "MAX_TOKENS" else ("stop" if fr_raw == "STOP" else fr_raw.lower() or None)
+    usage = raw.get("usageMetadata") or {}
+    return {
+        "choices": [{"message": {"content": text, "tool_calls": []}, "finish_reason": finish_reason}],
+        "timings": {
+            "prompt_n": usage.get("promptTokenCount"),
+            "cache_n": usage.get("cachedContentTokenCount", 0),
+            "predicted_n": usage.get("candidatesTokenCount"),
+        },
+    }
+
+
 def sentences(text):
-    """Sentences of a spoken answer: split after . ! ? … and at line breaks; markers such as [MORE] are not sentences."""
-    text = re.sub(r"\[[A-Z_]+\]", " ", text).strip()
-    return [s for s in re.split(r"(?<=[.!?…])\s+|\n+", text) if s.strip()]
+    """Sentences of a spoken answer: split after . ! ? … and at line breaks; markers such as [MORE]
+    are not sentences, and anything after ---SIGNAL--- goes to Signal rather than TTS."""
+    spoken = text.split("---SIGNAL---", 1)[0]
+    spoken = re.sub(r"\[[A-Z_]+\]", " ", spoken).strip()
+    return [s for s in re.split(r"(?<=[.!?…])\s+|\n+", spoken) if s.strip()]
 
 
 def call_arguments(call):
@@ -417,8 +509,10 @@ def main():
     ap = argparse.ArgumentParser(description="Test of Alfred's skills on a local model (bench/llm/skill_tests.json).")
     ap.add_argument("--skill", action="append", default=[], help="run the cases of this skill (repeatable)")
     ap.add_argument("--case", action="append", default=[], help="run this case (repeatable)")
-    ap.add_argument("--model", choices=["continuous", "night", "all"], default="continuous",
+    ap.add_argument("--model", choices=["continuous", "night", "gemini", "all"], default="continuous",
                     help="without --skill/--case: skills of this model (default: continuous)")
+    ap.add_argument("--gemini-model", default=None,
+                    help=f"use Gemini REST API with this model (or auto when --model gemini; default: {DEFAULT_GEMINI_MODEL})")
     ap.add_argument("--no-grammar", action="store_true", help="no server grammar (results saved separately)")
     ap.add_argument("--resume", action="store_true", help="skip cases saved without an error for the same request")
     ap.add_argument("--repeat", type=int, default=1, metavar="N",
@@ -459,16 +553,29 @@ def main():
         print("No cases selected.")
         return 2
 
-    try:
-        alias = request("/v1/models", timeout=30)["data"][0]["id"]
-    except Exception as e:  # no server or not llama-server
-        print(f"No model server at {URL}: {e}\nOther address: LLM_URL=... python3 bench/llm/skills_test.py")
-        return 1
-    try:
-        props = request("/props", timeout=30)
-    except Exception:
-        props = {}
-    model_file = Path(props.get("model_path") or alias).name
+    use_gemini = args.model == "gemini" or bool(args.gemini_model)
+    gemini_model = (args.gemini_model or DEFAULT_GEMINI_MODEL).strip()
+    gemini_api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if use_gemini:
+        if not gemini_api_key:
+            print("GEMINI_API_KEY is not set in environment.")
+            return 1
+        alias = gemini_model
+        props = {"build_info": f"Gemini REST API (thinkingLevel={GEMINI_THINKING_LEVEL or 'default'})"}
+        model_file = gemini_model
+        server_label = f"{GEMINI_API_BASE}/{gemini_model}"
+    else:
+        try:
+            alias = request("/v1/models", timeout=30)["data"][0]["id"]
+        except Exception as e:  # no server or not llama-server
+            print(f"No model server at {URL}: {e}\nOther address: LLM_URL=... python3 bench/llm/skills_test.py")
+            return 1
+        try:
+            props = request("/props", timeout=30)
+        except Exception:
+            props = {}
+        model_file = Path(props.get("model_path") or alias).name
+        server_label = URL
     name = args.name or (model_file[:-5] if model_file.endswith(".gguf") else model_file)
     if not grammar and not args.name:
         name += "-no-grammar"
@@ -478,7 +585,7 @@ def main():
     saved = {}
     if path.exists():
         saved = {c["id"]: c for c in json.loads(path.read_text(encoding="utf-8"))["cases"] if c["id"] in order}
-    result = {"name": name, "model": alias, "model_file": model_file, "server": URL,
+    result = {"name": name, "model": alias, "model_file": model_file, "server": server_label,
               "build": props.get("build_info"), "grammar": grammar,
               "parallel_tool_calls": (props.get("chat_template_caps") or {}).get("supports_parallel_tool_calls"),
               "sampling": SAMPLING, "updated": time.strftime("%Y-%m-%d %H:%M"), "cases": []}
@@ -490,7 +597,7 @@ def main():
         write_report(path, result, suite, skills)
 
     print(f"== {name}: {len(cases)} cases" + (f" x {args.repeat} runs" if args.repeat > 1 else "")
-          + f", server grammar {'on' if grammar else 'off'}, {URL}")
+          + f", server grammar {'on' if grammar else 'off'}, {server_label}")
     done = []
     for case in cases:
         skill = skills[case["skill"]]
@@ -511,7 +618,11 @@ def main():
             run_body = dict(body, seed=SAMPLING["seed"] + k)
             t0 = time.time()
             try:
-                resp, error = request("/v1/chat/completions", run_body), None
+                if use_gemini:
+                    resp = gemini_request(gemini_model, run_body, skill, grammar, gemini_api_key)
+                else:
+                    resp = request("/v1/chat/completions", run_body)
+                error = None
             except Exception as e:  # record the error instead of aborting the whole run
                 resp, error = {}, str(e) or type(e).__name__
             elapsed = time.time() - t0

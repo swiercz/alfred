@@ -23,10 +23,10 @@ class _FakeGemini(GeminiClient):
         self._fail = fail
         self.calls: list[dict] = []
 
-    def stream_answer(self, *, system_prompt, user_prompt, purpose="voice_answer", data_classes=frozenset(), model=None):
+    def stream_answer(self, *, system_prompt, user_prompt, purpose="voice_answer", data_classes=frozenset(), model=None, **_extra):
         self.calls.append({"user_prompt": user_prompt, "data_classes": set(data_classes)})
         self.egress.check_and_log(
-            destination="gemini", model="gemini-2.5-flash", purpose=purpose,
+            destination="gemini", model=model or self.default_model, purpose=purpose,
             payload_bytes=len(user_prompt), data_classes=data_classes,
         )
         if self._fail:
