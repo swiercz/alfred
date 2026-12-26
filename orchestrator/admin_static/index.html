@@ -18,13 +18,12 @@
       </div>
 
       <div id="vault-shield" class="vault-shield" title="W trybie normalnym przeglądanie, statystyki, KG i kasowanie wykluczają sejfy PRIVATE:* i flagę SECRET. W trybie DEBUG podgląd sejfów jest odblokowany w panelu. Czat zawsze respektuje tryb SOLO / kanał 1:1 i kieruje sejfy wyłącznie do lokalnego Bociana.">
-        🔒 Sejfy osobiste: <strong>ZABLOKOWANE</strong>
-        <div class="vault-shield-sub">Tylko pamięć wspólna (HOUSEHOLD) • Czat używa sejfów w SOLO / 1:1</div>
+        🔒 Sejfy: <strong>ZABLOKOWANE</strong>
+        <div class="vault-shield-sub">Tylko HOUSEHOLD • Czat: SOLO / 1:1</div>
       </div>
 
-      <div id="debug-badge" class="debug-shield hidden" title="Uruchomiono z ALFRED_ADMIN_DEBUG=1 / --debug">
+      <div id="debug-badge" class="debug-shield hidden" title="Uruchomiono z ALFRED_ADMIN_DEBUG=1 / --debug (pełny podgląd L1/L2/L3, sejfów PRIVATE:* i inspektora czatu)">
         🐛 TRYB DEBUG: <strong>AKTYWNY</strong>
-        <div class="debug-shield-sub">Podgląd L1/L2/L3, sejfów PRIVATE:* i inspektora czatu</div>
       </div>
 
       <nav class="nav">
@@ -311,17 +310,17 @@
             </div>
           </div>
           <div id="dreaming-queues-bar" class="quick-prompts mt-4"></div>
-          <div class="grid-3 mt-12">
-            <div class="kpi-card">
+          <div class="dream-grid mt-12">
+            <div class="kpi-card dream-card">
               <div class="card-header">
                 <div class="kpi-title">⚡ 1. Kompresja L1 → L2</div>
                 <span class="pill pill-blue">Gemma-4-12B</span>
               </div>
-              <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Whisper <code>refined</code> i kompresuje czaty do L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
+              <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Pass 2 STT (Canary <code>refined</code>) i kompresuje czaty do L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
               <div class="controls-toggles mt-8">
                 <label class="chk"><input type="checkbox" id="dream-l1-chats" checked /> Z czatami WA/Msg/Signal</label>
               </div>
-              <div class="inline-controls mt-8">
+              <div class="dream-card-actions">
                 <select id="dream-l1-batches" class="select-sm" title="Maksymalna liczba paczek">
                   <option value="4" selected>Do 4 paczek</option>
                   <option value="8">Do 8 paczek</option>
@@ -331,7 +330,7 @@
               </div>
             </div>
 
-            <div class="kpi-card">
+            <div class="kpi-card dream-card">
               <div class="card-header">
                 <div class="kpi-title">🧠 2. Konsolidacja L2 → L3 + KG</div>
                 <span class="pill pill-blue">Gemma-4-12B</span>
@@ -340,7 +339,7 @@
               <div class="controls-toggles mt-8">
                 <label class="chk"><input type="checkbox" id="dream-l2-force" /> Wymuś ponownie (także skonsolidowane)</label>
               </div>
-              <div class="inline-controls mt-8">
+              <div class="dream-card-actions">
                 <select id="dream-l2-days" class="select-sm" title="Zakres dni wstecz">
                   <option value="1">Ostatnie 24 h</option>
                   <option value="7" selected>Ostatnie 7 dni</option>
@@ -351,7 +350,7 @@
               </div>
             </div>
 
-            <div class="kpi-card">
+            <div class="kpi-card dream-card">
               <div class="card-header">
                 <div class="kpi-title">🌙 3. Weekly Dreaming (90 dni)</div>
                 <span class="pill pill-purple">Głębokie łączenie</span>
@@ -360,10 +359,10 @@
               <div class="controls-toggles mt-8">
                 <label class="chk"><input type="checkbox" id="dream-weekly-only-pending" /> Tylko nowe/zmienione L2 (szybciej)</label>
               </div>
-              <div class="inline-controls mt-8">
+              <div class="dream-card-actions">
                 <select id="dream-weekly-engine" class="select-sm" title="Wybierz model wykonawczy">
                   <option value="gemma" selected>Gemma-4-12B (od razu, bez pauzy Bociana)</option>
-                  <option value="qwen-flash">Qwen3.8-Flash-Next (swap Bociana ~7–10 min)</option>
+                  <option value="qwen-flash">Qwen3.8-Flash (swap Bociana ~8 min)</option>
                 </select>
                 <button type="button" id="btn-dream-weekly" class="btn btn-primary btn-sm">🌙 Uruchom Weekly</button>
               </div>
@@ -393,42 +392,42 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 &amp; Sejfów (Debug)</h2>
               <span id="browse-count-pill" class="pill pill-blue">0 wyników</span>
             </div>
-            <div class="inline-controls browse-toolbar">
-              <select id="browse-layer">
-                <option value="l1">L1 — Transkrypcje (PostgreSQL)</option>
-                <option value="redis_l1">L1 — Bufor podręczny (Redis RAM)</option>
-                <option value="l2">L2 — Wątki rozmów (PG + pgvector)</option>
-                <option value="l3">L3 — Fakty wspólne i sejfy (PG + pgvector)</option>
-                <option value="kg">KG — Graf Wiedzy (relacje)</option>
-                <option value="router">Router — Przykłady douczania (Gemma)</option>
-                <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
-                <option value="digests">Streszczenia czatów (Gemma)</option>
-              </select>
-              <select id="browse-scope" title="Filtruj zakres lub flagę widoczności (HOUSEHOLD, sejfy, PUBLIC, RELATIVES, CARETAKER)">
-                <option value="">Wszystkie zakresy (HOUSEHOLD + Sejfy)</option>
-                <option value="HOUSEHOLD">🏠 Wspólne domowe (HOUSEHOLD)</option>
-                <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
-                <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
-                <option value="VAULTS">🔐 Tylko sejfy (PRIVATE:* + SECRET)</option>
-                <option value="FLAG:PUBLIC">🌍 Flaga: PUBLIC (goście+)</option>
-                <option value="FLAG:RELATIVES">👴 Flaga: RELATIVES (bliscy)</option>
-                <option value="FLAG:CARETAKER">🧸 Flaga: CARETAKER (opiekunka)</option>
-                <option value="FLAG:HIDE_FROM_CHILDREN">🔞 Flaga: HIDE_FROM_CHILDREN</option>
-                <option value="FLAG:SECRET">🗝️ Flaga: SECRET (tajne)</option>
-              </select>
-              <select id="browse-zone">
-                <option value="">Wszystkie strefy</option>
-                <option value="biuro">biuro</option>
-                <option value="salon">salon</option>
-                <option value="kuchnia">kuchnia</option>
-                <option value="sypialnia">sypialnia</option>
-                <option value="chat:whatsapp">chat:whatsapp</option>
-                <option value="chat:messenger">chat:messenger</option>
-                <option value="chat:signal">chat:signal</option>
-              </select>
-              <input type="text" id="browse-q" placeholder="Szukaj tekstu lub session_id…" />
-              <button id="btn-browse" class="btn btn-primary btn-sm">Szukaj</button>
-            </div>
+          </div>
+          <div class="filter-bar browse-toolbar">
+            <select id="browse-layer">
+              <option value="l1">L1 — Transkrypcje (PostgreSQL)</option>
+              <option value="redis_l1">L1 — Bufor podręczny (Redis RAM)</option>
+              <option value="l2">L2 — Wątki rozmów (PG + pgvector)</option>
+              <option value="l3">L3 — Fakty wspólne i sejfy (PG + pgvector)</option>
+              <option value="kg">KG — Graf Wiedzy (relacje)</option>
+              <option value="router">Router — Przykłady douczania (Gemma)</option>
+              <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
+              <option value="digests">Streszczenia czatów (Gemma)</option>
+            </select>
+            <select id="browse-scope" title="Filtruj zakres lub flagę widoczności (HOUSEHOLD, sejfy, PUBLIC, RELATIVES, CARETAKER)">
+              <option value="">Wszystkie zakresy (HOUSEHOLD + Sejfy)</option>
+              <option value="HOUSEHOLD">🏠 Wspólne domowe (HOUSEHOLD)</option>
+              <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
+              <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
+              <option value="VAULTS">🔐 Tylko sejfy (PRIVATE:* + SECRET)</option>
+              <option value="FLAG:PUBLIC">🌍 Flaga: PUBLIC (goście+)</option>
+              <option value="FLAG:RELATIVES">👴 Flaga: RELATIVES (bliscy)</option>
+              <option value="FLAG:CARETAKER">🧸 Flaga: CARETAKER (opiekunka)</option>
+              <option value="FLAG:HIDE_FROM_CHILDREN">🔞 Flaga: HIDE_FROM_CHILDREN</option>
+              <option value="FLAG:SECRET">🗝️ Flaga: SECRET (tajne)</option>
+            </select>
+            <select id="browse-zone">
+              <option value="">Wszystkie strefy</option>
+              <option value="biuro">biuro</option>
+              <option value="salon">salon</option>
+              <option value="kuchnia">kuchnia</option>
+              <option value="sypialnia">sypialnia</option>
+              <option value="chat:whatsapp">chat:whatsapp</option>
+              <option value="chat:messenger">chat:messenger</option>
+              <option value="chat:signal">chat:signal</option>
+            </select>
+            <input type="text" id="browse-q" placeholder="Szukaj tekstu, nadawcy lub session_id…" />
+            <button id="btn-browse" class="btn btn-primary btn-sm">🔍 Szukaj</button>
           </div>
           <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
           <div id="browse-media-chips" class="quick-prompts mt-8 hidden">
@@ -720,8 +719,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
           <div id="persons-summary-pills" class="dbg-pills mt-8"></div>
-          <div class="inline-controls browse-toolbar mt-8">
-            <input type="text" id="persons-search" placeholder="Filtruj katalog (imię, ID, telefon, Messenger, alias, notatka)…" style="max-width:340px" />
+          <div class="filter-bar mt-8">
+            <input type="text" id="persons-search" placeholder="Filtruj katalog (imię, ID, telefon, Messenger, alias, notatka)…" />
             <select id="persons-relation-filter" class="select-sm">
               <option value="">Wszystkie relacje</option>
               <option value="domownik">🏠 Domownicy</option>
@@ -773,14 +772,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <span id="contacts-count-pill" class="pill pill-blue">0 kontaktów</span>
           </div>
-          <div class="inline-controls browse-toolbar mt-8">
+          <div class="filter-bar mt-8">
             <select id="contacts-platform-filter" class="select-sm">
               <option value="">Wszystkie platformy</option>
               <option value="whatsapp">💚 WhatsApp</option>
               <option value="messenger">💙 Messenger</option>
               <option value="signal">💬 Signal</option>
             </select>
-            <input type="text" id="contacts-search" placeholder="Szukaj imienia, numeru tel. lub ID Facebook…" style="max-width:280px" />
+            <input type="text" id="contacts-search" placeholder="Szukaj imienia, numeru tel. lub ID Facebook…" />
             <label class="chk"><input type="checkbox" id="contacts-only-unmapped" /> Tylko niezmapowane</label>
             <button type="button" id="btn-contacts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież kontakty</button>
           </div>
@@ -826,15 +825,15 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
           <div id="bio-status-pills" class="dbg-pills mt-8"></div>
 
-          <div class="inline-controls mt-8" style="flex-wrap:wrap;gap:14px">
-            <label class="muted-note">Próg dopasowania: <strong id="bio-thresh-val">0.58</strong>
-              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:130px;vertical-align:middle" />
+          <div class="filter-bar mt-8" style="gap:10px 14px">
+            <label class="kg-slider-lbl">Próg dopasowania: <strong id="bio-thresh-val">0.58</strong>
+              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:120px" />
             </label>
-            <label class="muted-note">Min. przewaga (margin): <strong id="bio-margin-val">0.06</strong>
-              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:110px;vertical-align:middle" />
+            <label class="kg-slider-lbl">Min. przewaga (margin): <strong id="bio-margin-val">0.06</strong>
+              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:105px" />
             </label>
-            <label class="muted-note" title="Próg podobieństwa cosinusowego do łączenia wypowiedzi tego samego nieznanego mówcy w jeden profil Osoba#N">Grupowanie Osoba#: <strong id="bio-cluster-thresh-val">0.48</strong>
-              <input type="range" id="bio-cluster-thresh-range" min="0.30" max="0.90" step="0.01" value="0.48" style="width:120px;vertical-align:middle" />
+            <label class="kg-slider-lbl" title="Próg podobieństwa cosinusowego do łączenia wypowiedzi tego samego nieznanego mówcy w jeden profil Osoba#N">Grupowanie Osoba#: <strong id="bio-cluster-thresh-val">0.48</strong>
+              <input type="range" id="bio-cluster-thresh-range" min="0.30" max="0.90" step="0.01" value="0.48" style="width:110px" />
             </label>
             <button type="button" id="btn-bio-save-cfg" class="btn btn-secondary btn-sm">💾 Zapisz progi</button>
             <div style="margin-left:auto" class="inline-controls">
@@ -890,11 +889,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
               <span id="bio-samples-count-pill" class="pill pill-blue">0 próbek</span>
             </div>
-            <div class="inline-controls browse-toolbar mt-8">
+            <div class="filter-bar mt-8">
               <select id="bio-samples-person-filter" class="select-sm">
                 <option value="">Wszystkie osoby</option>
               </select>
-              <input type="text" id="bio-samples-search" placeholder="Filtruj etykietę, źródło lub ID próbki…" style="max-width:280px" />
+              <input type="text" id="bio-samples-search" placeholder="Filtruj etykietę, źródło lub ID próbki…" />
             </div>
             <div class="table-wrap mt-8" style="max-height:460px;overflow-y:auto">
               <table class="data-table">
@@ -943,12 +942,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
               <span id="bio-l1-count-pill" class="pill pill-muted">0 wypowiedzi</span>
             </div>
-            <div class="inline-controls browse-toolbar mt-8" style="flex-wrap:wrap">
+            <div class="filter-bar mt-8">
               <select id="bio-l1-speaker-filter" class="select-sm">
                 <option value="unknown" selected>❓ Tylko nierozpoznane (unknown / gość)</option>
                 <option value="all">🌐 Wszyscy mówcy</option>
               </select>
-              <input type="text" id="bio-l1-search" placeholder="Szukaj w treści wypowiedzi lub strefie…" style="max-width:260px" />
+              <input type="text" id="bio-l1-search" placeholder="Szukaj w treści wypowiedzi lub strefie…" />
               <button type="button" id="btn-bio-l1-refresh" class="btn btn-secondary btn-sm">🔍 Szukaj</button>
               <div style="margin-left:auto" class="inline-controls">
                 <select id="bio-l1-target-person" class="select-sm"></select>
@@ -1054,8 +1053,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-reclassify-scopes" class="btn btn-primary btn-sm">🔄 Przeklasyfikuj czaty wg numerów Przemka i Marty</button>
             </div>
           </div>
-          <div class="inline-controls mt-8 browse-toolbar" style="flex-wrap:wrap">
-            <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" style="max-width:240px" />
+          <div class="filter-bar mt-8">
+            <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" />
             <select id="chat-scopes-platform-filter" class="select-sm" title="Filtruj po źródle (komunikatorze)">
               <option value="">🌐 Wszystkie źródła</option>
               <option value="whatsapp">💚 WhatsApp</option>
@@ -1644,7 +1643,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <span id="proactive-upcoming-count" class="pill pill-blue">0</span>
             </div>
             <form id="proactive-rem-form" class="mt-8">
-              <div class="grid-2" style="gap:8px">
+              <div class="grid-2 field-grid" style="gap:10px">
                 <label>Tytuł spotkania / sprawy
                   <input type="text" id="pro-rem-title" required placeholder="np. Dentysta, Odbiór Romka, Kurier…" />
                 </label>
@@ -1652,7 +1651,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <input type="datetime-local" id="pro-rem-due" required />
                 </label>
               </div>
-              <div class="grid-2 mt-8" style="gap:8px">
+              <div class="grid-2 field-grid mt-8" style="gap:10px">
                 <label>Miejsce / adres (puste lub „online” = 0 min dojazdu)
                   <input type="text" id="pro-rem-loc" placeholder="np. Przedszkole Maple Bear / ul. Głogowska 12" />
                 </label>
@@ -1709,7 +1708,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <span class="pill pill-purple">Test na żywo</span>
             </div>
             <p class="muted-note">Sprawdź, jak Alfred zachowa się w dowolnym trybie mieszkania i przy różnym czasie dojazdu — z podglądem tekstu, audio TTS w przeglądarce lub realną wysyłką.</p>
-            <div class="grid-2 mt-8" style="gap:8px">
+            <div class="grid-2 field-grid mt-8" style="gap:10px">
               <label>Tytuł testowego zdarzenia
                 <input type="text" id="pro-sim-title" value="Wizyta u dentysty" />
               </label>
@@ -1717,7 +1716,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <input type="text" id="pro-sim-loc" value="ul. Głogowska 12" placeholder="puste lub online = bez dojazdu" />
               </label>
             </div>
-            <div class="grid-2 mt-8" style="gap:8px">
+            <div class="grid-2 field-grid mt-8" style="gap:10px">
               <label>Symulowany tryb obecności (HouseMode)
                 <select id="pro-sim-house-mode">
                   <option value="LIVE">🔴 LIVE (bieżący stan z HPS)</option>
@@ -1904,33 +1903,35 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <section id="tab-audit" class="tab-panel">
         <div class="card">
           <div class="card-header">
-            <h2>📟 Podgląd logów kontenera Docker</h2>
-            <div class="inline-controls browse-toolbar">
-              <select id="log-service" class="select-sm">
-                <option value="orchestrator">orchestrator</option>
-                <option value="audio-gateway">audio-gateway</option>
-                <option value="l1-archiver">l1-archiver</option>
-                <option value="mautrix-whatsapp">mautrix-whatsapp</option>
-                <option value="mautrix-meta">mautrix-meta</option>
-                <option value="matrix-synapse">matrix-synapse</option>
-                <option value="signal-api">signal-api</option>
-                <option value="bocian">bocian</option>
-                <option value="gemma">gemma</option>
-                <option value="weekly-scheduler">weekly-scheduler</option>
-                <option value="admin-ui">admin-ui</option>
-              </select>
-              <select id="log-tail" class="select-sm" title="Liczba ostatnich linii">
-                <option value="100" selected>100 linii</option>
-                <option value="300">300 linii</option>
-                <option value="500">500 linii</option>
-              </select>
-              <input type="text" id="log-filter" placeholder="Filtruj logi (np. ERROR, backfill)…" style="width:210px" />
-              <label class="chk" title="Automatycznie odświeżaj logi co 3 sekundy">
-                <input type="checkbox" id="log-autotail" /> 🔄 Auto-tail
-              </label>
+            <div class="btn-row">
+              <h2>📟 Podgląd logów kontenera Docker</h2>
               <span id="log-line-count" class="pill pill-muted">0 linii</span>
-              <button id="btn-load-logs" class="btn btn-secondary btn-sm">Pobierz logi</button>
             </div>
+          </div>
+          <div class="filter-bar">
+            <select id="log-service" class="select-sm">
+              <option value="orchestrator">orchestrator</option>
+              <option value="audio-gateway">audio-gateway</option>
+              <option value="l1-archiver">l1-archiver</option>
+              <option value="mautrix-whatsapp">mautrix-whatsapp</option>
+              <option value="mautrix-meta">mautrix-meta</option>
+              <option value="matrix-synapse">matrix-synapse</option>
+              <option value="signal-api">signal-api</option>
+              <option value="bocian">bocian</option>
+              <option value="gemma">gemma</option>
+              <option value="weekly-scheduler">weekly-scheduler</option>
+              <option value="admin-ui">admin-ui</option>
+            </select>
+            <select id="log-tail" class="select-sm" title="Liczba ostatnich linii">
+              <option value="100" selected>100 linii</option>
+              <option value="300">300 linii</option>
+              <option value="500">500 linii</option>
+            </select>
+            <input type="text" id="log-filter" placeholder="Filtruj logi (np. ERROR, backfill)…" />
+            <label class="chk" title="Automatycznie odświeżaj logi co 3 sekundy">
+              <input type="checkbox" id="log-autotail" /> 🔄 Auto-tail
+            </label>
+            <button id="btn-load-logs" class="btn btn-primary btn-sm">Pobierz logi</button>
           </div>
           <pre id="docker-logs-pre" class="log-pre">Wybierz usługę i kliknij „Pobierz logi”.</pre>
         </div>

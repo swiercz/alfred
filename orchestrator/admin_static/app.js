@@ -255,10 +255,10 @@ function setDebugModeUI(enabled) {
   if (shield) {
     shield.classList.toggle("vault-unlocked", debugModeEnabled);
     shield.innerHTML = debugModeEnabled
-      ? `🔓 Sejfy osobiste: <strong>WIDOCZNE (DEBUG)</strong>
-         <div class="vault-shield-sub">Przeglądarka pokazuje HOUSEHOLD + PRIVATE:przemek / PRIVATE:marta</div>`
-      : `🔒 Sejfy osobiste: <strong>ZABLOKOWANE</strong>
-         <div class="vault-shield-sub">Tylko pamięć wspólna (HOUSEHOLD) • Czat używa sejfów w SOLO / 1:1</div>`;
+      ? `🔓 Sejfy: <strong>WIDOCZNE (DEBUG)</strong>
+         <div class="vault-shield-sub">HOUSEHOLD + PRIVATE:przemek / marta</div>`
+      : `🔒 Sejfy: <strong>ZABLOKOWANE</strong>
+         <div class="vault-shield-sub">Tylko HOUSEHOLD • Czat: SOLO / 1:1</div>`;
   }
   const memAlert = $("#memory-vault-alert");
   if (memAlert) {
@@ -305,9 +305,9 @@ function updateChatContextSummary() {
       const thPct = biometricsCache ? Math.round(Number(biometricsCache.threshold || 0.58) * 100) : 58;
       vPill.style.cursor = "pointer";
       if (cnt === 0) {
-        vPill.textContent = "⚠️ Auto: brak wzorców głosu (nagraj w 👥 Osoby)";
+        vPill.textContent = "⚠️ Auto: brak wzorców głosu (nagraj w 🧬 Biometria)";
         vPill.className = "pill pill-warn";
-        vPill.title = "Kliknij, aby pobrać / nagrać próbki głosu domowników w zakładce 👥 Osoby";
+        vPill.title = "Kliknij, aby pobrać / nagrać próbki głosu domowników w zakładce 🧬 Biometria głosu";
       } else {
         const lastInfo = lastBiometricSpeaker ? ` • ost.: ${lastBiometricSpeaker}` : "";
         const cntLabel = cnt !== null ? `${cnt} wzorc.` : "ładowanie…";
@@ -2536,27 +2536,60 @@ function setPresetRange(mins) {
 }
 
 function buildMemoryKpiCardsHtml(st) {
-  const l2VaultNote = st.debug_mode && (st.l2.vault_total ?? 0) > 0
-    ? ` • 🔐 Sejfy: ${st.l2.vault_total}`
-    : "";
+  const metaList = (items) =>
+    `<div class="kpi-meta-list">${items.filter(Boolean).map((x) => `<span class="kpi-meta-item">${x}</span>`).join("")}</div>`;
   const l3Title = st.debug_mode
     ? "L3 — Fakty wspólne & Sejfy"
     : "L3 — Fakty wspólne (HOUSEHOLD)";
   const l3Val = st.debug_mode ? (st.l3.total ?? st.l3.total_household ?? st.l3.total_public) : (st.l3.total_household ?? st.l3.total_public);
-  const l3VaultNote = st.debug_mode
-    ? ` • 🏠 Wspólne: ${st.l3.total_household ?? st.l3.total_public} • 🔐 Sejfy: P:${st.l3.vault_przemek ?? 0} / M:${st.l3.vault_marta ?? 0}`
-    : "";
   const cards = [
-    ["l1", "L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
-    ["l2", "L2 — Wątki rozmów", st.l2.total, `pgvector 1024-dim: ${st.l2.with_embeddings ?? 0}${l2VaultNote} • Ost.: ${fmtTime(st.l2.latest)}`],
-    ["l3", l3Title, l3Val, `Potwierdzone: ${st.l3.confirmed} • pgvector: ${st.l3.with_embeddings}${l3VaultNote}`],
-    ["messages", "Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples}`],
+    [
+      "l1",
+      "L1 — Surowe transkrypcje",
+      esc(st.l1.total),
+      metaList([
+        `24 h: <strong>${esc(st.l1.last_24h)}</strong>`,
+        `Pass 2 refined: <strong>${esc(st.l1.refined)}</strong>`,
+        `RAM: <strong>${esc(st.redis?.l1_ram_memory_human || "?")}</strong>`,
+      ]),
+    ],
+    [
+      "l2",
+      "L2 — Wątki rozmów",
+      esc(st.l2.total),
+      metaList([
+        `pgvector 1024-dim: <strong>${esc(st.l2.with_embeddings ?? 0)}</strong>`,
+        st.debug_mode && (st.l2.vault_total ?? 0) > 0 ? `🔐 Sejfy: <strong>${esc(st.l2.vault_total)}</strong>` : "",
+        `Ost.: ${esc(fmtTime(st.l2.latest))}`,
+      ]),
+    ],
+    [
+      "l3",
+      l3Title,
+      esc(l3Val),
+      metaList([
+        `Potwierdzone: <strong>${esc(st.l3.confirmed)}</strong>`,
+        `pgvector: <strong>${esc(st.l3.with_embeddings)}</strong>`,
+        st.debug_mode ? `🏠 Wspólne: <strong>${esc(st.l3.total_household ?? st.l3.total_public)}</strong>` : "",
+        st.debug_mode ? `🔐 Sejfy: <strong>P:${esc(st.l3.vault_przemek ?? 0)} / M:${esc(st.l3.vault_marta ?? 0)}</strong>` : "",
+      ]),
+    ],
+    [
+      "messages",
+      "Graf Wiedzy & Archiwum",
+      `${esc(st.kg.entities)} <span class="kpi-unit">enc.</span> / ${esc(st.kg.relations)} <span class="kpi-unit">rel.</span>`,
+      metaList([
+        `Czaty: <strong>${esc(st.messages.total_public)}</strong>`,
+        `Streszczenia: <strong>${esc(st.messages.digests_total)}</strong>`,
+        `Router: <strong>${esc(st.router_training.examples)}</strong>`,
+      ]),
+    ],
   ];
-  return cards.map(([layer, t, v, s]) =>
+  return cards.map(([layer, t, vHtml, subHtml]) =>
     `<div class="kpi-card ${st.debug_mode ? "kpi-clickable" : ""}" ${st.debug_mode ? `data-jump-browse="${layer}" title="Kliknij, aby przeglądać warstwę ${layer.toUpperCase()}"` : ""}>
       <div class="kpi-title">${esc(t)}</div>
-      <div class="kpi-value">${esc(v)}</div>
-      <div class="kpi-sub">${esc(s)}</div>
+      <div class="kpi-value">${vHtml}</div>
+      <div class="kpi-sub">${subHtml}</div>
     </div>`
   ).join("");
 }
@@ -2620,7 +2653,7 @@ function renderDreamingStatus(data) {
     qBar.innerHTML = [
       `<span class="pill ${(q.l1_uncompressed_voice || 0) > 0 ? "pill-warn" : "pill-ok"}">L1 głos/czat czeka: ${q.l1_uncompressed_voice ?? 0} (powiązane: ${q.l1_linked_to_l2 ?? 0})</span>`,
       `<span class="pill ${(q.l1_uncompressed_chats || 0) > 0 ? "pill-purple" : "pill-ok"}">Czaty do L2: ${q.l1_uncompressed_chats ?? 0}</span>`,
-      `<span class="pill ${(q.l2_needs_recompress || 0) > 0 ? "pill-warn" : "pill-muted"}">Whisper refined do przeliczenia: ${q.l2_needs_recompress ?? 0}</span>`,
+      `<span class="pill ${(q.l2_needs_recompress || 0) > 0 ? "pill-warn" : "pill-muted"}">Pass 2 (Canary) do przeliczenia: ${q.l2_needs_recompress ?? 0}</span>`,
       `<span class="pill ${(q.l2_pending_l3 || 0) > 0 ? "pill-warn" : "pill-ok"}">L2 czeka na L3: ${q.l2_pending_l3 ?? 0}</span>`,
       `<span class="pill pill-blue">Weekly 90d czeka: ${q.l2_pending_weekly_90d ?? 0} / ${q.l2_total_90d ?? 0}</span>`,
       `<span class="pill pill-ok">Powiązania L2 ↔ L3: ${q.l3_linked_sources ?? 0}</span>`,
@@ -2711,7 +2744,7 @@ function renderChatAppsStatCards(containerSel, chatApps, bridgeHealth, withDelet
         : `<span class="pill pill-muted">${esc(c.chat_name)}: ${c.count}</span>`
     ).join(" ");
     const delBtn = withDeleteBtns
-      ? `<div class="btn-row mt-8"><button type="button" class="btn btn-danger btn-sm" data-quick-del-platform="${esc(key)}">🗑️ Wyczyść ${esc(key)}</button></div>`
+      ? `<div class="kpi-footer"><div class="btn-row"><button type="button" class="btn btn-danger btn-sm" data-quick-del-platform="${esc(key)}">🗑️ Wyczyść ${esc(key)}</button></div></div>`
       : "";
     const scopeSplit = debugModeEnabled && ((s.vault_count ?? 0) > 0 || (s.household_count ?? 0) > 0)
       ? `<div class="kpi-sub mt-4">🏠 Wspólne: <strong>${s.household_count ?? 0}</strong> • 🔐 Sejfy: <strong>${s.vault_count ?? 0}</strong></div>`
@@ -3421,7 +3454,7 @@ async function loadMemoryBrowse() {
         : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
         <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-        <td>${fmtTime(r.ts)}</td>
+        <td class="col-time">${fmtTime(r.ts)}</td>
         <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><code>${esc(r.zone)}</code></div><div class="muted-note">${esc(r.node_id || "—")}</div></td>
         <td>${personLinkPillHtml(r.speaker, { allowLink: true, platform: "voice" })}</td>
         <td>${esc(r.text)}${refLine}</td>
@@ -3466,7 +3499,7 @@ async function loadMemoryBrowse() {
         : `<span class="pill pill-muted">🧠 L3: 0</span>`;
       return `<tr>
         <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-        <td>${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
+        <td class="col-time">${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
         <td><code>${esc(r.zone)}</code><div class="dbg-pills mt-4">${badges}</div>
             <div class="source-bar">${l1Jump}${chatJump}${digJump}${l3Jump}</div>
             <div class="btn-row mt-8">
@@ -3501,7 +3534,7 @@ async function loadMemoryBrowse() {
       const ownerBadge = r.owner_id ? `<div class="mt-4">${personLinkPillHtml(r.owner_id)}</div>` : "";
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-      <td>${fmtTime(r.ts)}</td>
+      <td class="col-time">${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${ownerBadge}${flagsLine}${hiddenLine}</td>
       <td>
         <div>${renderTextWithKnownPersonsHtml(r.content)}</div>
@@ -3564,7 +3597,7 @@ async function loadMemoryBrowse() {
         : `<strong>${renderTextWithKnownPersonsHtml(r.chat_name)}</strong>`;
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-      <td>${fmtTime(r.ts)}</td>
+      <td class="col-time">${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span>${sharedPill}</div></td>
       <td>${chatTitleHtml}<div class="mt-4">${senderBadge}</div></td>
       <td>${kindBadge}${l2Link}</td>
@@ -6842,13 +6875,13 @@ function renderTtsEngineCards(selectedEngine) {
       : '<span class="pill pill-err">brak wag/pakietu</span>';
     const activePill = isActive ? ' <span class="pill pill-blue">✓ AKTYWNY GLOBALNIE</span>' : "";
     const srKhz = e.sample_rate ? `${(e.sample_rate / 1000).toFixed(1).replace(/\.0$/, "")} kHz` : "";
-    return `<div class="kpi-card" data-pick-tts-engine="${esc(e.id)}" style="cursor:pointer;border-color:${isSel ? "var(--accent)" : ""};box-shadow:${isSel ? "0 0 0 1px var(--accent)" : "none"}">
+    return `<div class="kpi-card tts-engine-card ${isSel ? "is-selected" : ""}" data-pick-tts-engine="${esc(e.id)}">
       <div class="card-header">
         <div class="kpi-title">${esc(e.name)}</div>
-        <div>${statusPill}${activePill}</div>
+        <div class="btn-row">${statusPill}${activePill}</div>
       </div>
       <div class="kpi-sub mt-4">${esc(e.description || "")}</div>
-      <div class="muted-note mt-4">Częstotliwość: <strong>${esc(srKhz)}</strong> • Dostępnych głosów: <strong>${(e.voices || []).length}</strong></div>
+      <div class="kpi-footer muted-note">Częstotliwość: <strong>${esc(srKhz)}</strong> • Dostępnych głosów: <strong>${(e.voices || []).length}</strong></div>
     </div>`;
   }).join("");
 }
