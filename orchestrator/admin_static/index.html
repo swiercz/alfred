@@ -17,20 +17,20 @@
         </div>
       </div>
 
-      <div class="vault-shield" title="Przeglądanie, statystyki, KG i kasowanie w panelu twardo wykluczają scope PRIVATE:* i flagę SECRET. Czat używa sejfów wyłącznie zgodnie z trybem (SOLO_* / kanał prywatny) i lokalnym Bocianem.">
-        🔒 Podgląd sejfów: <strong>ZABLOKOWANY</strong>
-        <div class="vault-shield-sub">Czat używa sejfów wg trybu SOLO / 1:1</div>
+      <div id="vault-shield" class="vault-shield" title="W trybie normalnym przeglądanie, statystyki, KG i kasowanie wykluczają sejfy PRIVATE:* i flagę SECRET. W trybie DEBUG podgląd sejfów jest odblokowany w panelu. Czat zawsze respektuje tryb SOLO / kanał 1:1 i kieruje sejfy wyłącznie do lokalnego Bociana.">
+        🔒 Sejfy osobiste: <strong>ZABLOKOWANE</strong>
+        <div class="vault-shield-sub">Tylko pamięć wspólna (HOUSEHOLD) • Czat używa sejfów w SOLO / 1:1</div>
       </div>
 
       <div id="debug-badge" class="debug-shield hidden" title="Uruchomiono z ALFRED_ADMIN_DEBUG=1 / --debug">
         🐛 TRYB DEBUG: <strong>AKTYWNY</strong>
-        <div class="debug-shield-sub">Podgląd pamięci L1 / L2 / L3 (jawne)</div>
+        <div class="debug-shield-sub">Podgląd L1/L2/L3, sejfów PRIVATE:* i inspektora czatu</div>
       </div>
 
       <nav class="nav">
         <button class="nav-btn active" data-tab="chat">💬 Czat (Pełny Flow)</button>
         <button class="nav-btn" data-tab="overview">📊 Status i System</button>
-        <button class="nav-btn" data-tab="memory">🧠 Pamięć L1/L2/L3 &amp; Kasowanie</button>
+        <button class="nav-btn" data-tab="memory">🧠 Pamięć &amp; Dreaming</button>
         <button class="nav-btn" data-tab="kg">🕸️ Graf Wiedzy (KG)</button>
         <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
         <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
@@ -54,7 +54,7 @@
           <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
         </div>
         <div class="topbar-right">
-          <button id="btn-refresh" class="btn btn-secondary">↻ Odśwież</button>
+          <button id="btn-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
         </div>
       </header>
 
@@ -62,96 +62,99 @@
            TAB 1: FULL-FLOW WEB CHAT
            ================================================================= -->
       <section id="tab-chat" class="tab-panel active">
-        <div class="card chat-controls">
-          <div class="controls-grid">
-            <label>
-              Mówca (Resident-Only Wake)
-              <select id="chat-speaker">
-                <option value="przemek" selected>Przemek (voice_access=full)</option>
-                <option value="marta">Marta (voice_access=full)</option>
-                <option value="romek">Romek (voice_access=none — test blokady)</option>
-                <option value="gosc">Gość (voice_access=none — test blokady)</option>
-              </select>
-            </label>
-            <label>
-              Strefa
-              <select id="chat-zone">
-                <option value="biuro" selected>biuro</option>
-                <option value="salon">salon</option>
-                <option value="kuchnia">kuchnia</option>
-                <option value="sypialnia">sypialnia</option>
-              </select>
-            </label>
-            <label>
-              Tryb mieszkania (HouseMode)
-              <select id="chat-house-mode">
-                <option value="SOLO_PRZEMEK" selected>SOLO_PRZEMEK</option>
-                <option value="SOLO_MARTA">SOLO_MARTA</option>
-                <option value="FAMILY">FAMILY</option>
-                <option value="RELATIVES">RELATIVES</option>
-                <option value="GUESTS">GUESTS</option>
-                <option value="STRANGERS">STRANGERS</option>
-              </select>
-            </label>
-            <label>
-              Kanał (Sejfy / Signal)
-              <select id="chat-channel">
-                <option value="public" selected>Publiczny (głos — sejf tylko w SOLO_*)</option>
-                <option value="private">Prywatny 1:1 (Signal — sejf mówcy)</option>
-              </select>
-            </label>
-            <label>
-              Ścieżka przepływu
-              <select id="chat-mode">
-                <option value="auto" selected>Auto (Router L1 → HA / Bocian / Gemini)</option>
-                <option value="mediator">Mediator / Fact-Check (U6)</option>
-                <option value="research">Research (web-research-brief + Signal)</option>
-              </select>
-            </label>
-          </div>
-          <div class="controls-toggles">
-            <label class="chk"><input type="checkbox" id="chat-children" /> CHILDREN_PRESENT</label>
-            <label class="chk"><input type="checkbox" id="chat-remote" /> REMOTE_AUDIENCE</label>
-            <label class="chk"><input type="checkbox" id="chat-private" /> PRIVATE_MODE (0 chmury)</label>
-            <label class="chk chk-memory" title="Gdy zaznaczone, wysłane wiadomości z czatu trafiają do pamięci L1 (PostgreSQL + stream:l1_transcripts) i przechodzą przez Gemmę do L2/L3 (z poszanowaniem trybu prywatnego i komend F16)">
-              <input type="checkbox" id="chat-save-memory" /> 💾 Dodawaj do pamięci (L1→L2→L3)
-            </label>
+        <div class="card chat-controls-compact">
+          <div class="chat-quickbar">
+            <select id="chat-speaker" class="select-sm" title="Mówca (Resident-Only Wake)">
+              <option value="przemek" selected>👤 Przemek</option>
+              <option value="marta">👤 Marta</option>
+              <option value="romek">🚫 Romek (blokada)</option>
+              <option value="gosc">🚫 Gość (blokada)</option>
+            </select>
+            <select id="chat-house-mode" class="select-sm" title="Tryb mieszkania (HouseMode)">
+              <option value="SOLO_PRZEMEK" selected>🏠 SOLO_PRZEMEK</option>
+              <option value="SOLO_MARTA">🏠 SOLO_MARTA</option>
+              <option value="FAMILY">👨‍👩‍👦 FAMILY</option>
+              <option value="RELATIVES">👴 RELATIVES</option>
+              <option value="GUESTS">🎉 GUESTS</option>
+              <option value="STRANGERS">🚪 STRANGERS</option>
+            </select>
             <label class="chk chk-voice" title="Alfred od razu mówi odpowiedź zdanie po zdaniu lokalnym syntezatorem Piper PL (oraz odtwarza dźwięk potwierdzenia dla komend HA)">
-              <input type="checkbox" id="chat-voice-reply" /> 🔊 Odpowiedź głosowa
+              <input type="checkbox" id="chat-voice-reply" /> 🔊 Głos
             </label>
             <select id="chat-voice-name" class="select-sm" title="Wybierz lokalny głos Piper PL">
               <option value="pl_PL-darkman-medium" selected>Alfred (męski)</option>
               <option value="pl_PL-gosia-medium">Gosia (żeński)</option>
             </select>
-            <label class="chk" title="Po zakończeniu nagrywania mikrofonem automatycznie rozpoznaj mowę (Parakeet PL) i wyślij do Alfreda">
-              <input type="checkbox" id="chat-voice-autosend" checked /> 🎙️ Auto-wyślij
+            <label class="chk chk-memory" title="Gdy zaznaczone, wysłane wiadomości z czatu trafiają do pamięci L1 (PostgreSQL + stream:l1_transcripts) i przechodzą przez Gemmę do L2/L3 (z poszanowaniem trybu prywatnego i komend F16)">
+              <input type="checkbox" id="chat-save-memory" /> 💾 Pamięć
             </label>
-            <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm" style="margin-left:auto">🗑️ Wyczyść czat</button>
+            <span id="chat-ctx-summary" class="pill pill-muted">biuro • public • auto</span>
+            <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm" style="margin-left:auto" title="Wyczyść historię czatu w tej przeglądarce">🗑️ Wyczyść</button>
           </div>
-          <div class="quick-prompts">
-            <span class="muted-note">Szybkie testy flow:</span>
-            <button class="chip" data-prompt="Włącz światło w salonie">💡 HA: światło (Bocian)</button>
-            <button class="chip" data-prompt="Otwórz zamek Nuki i rozbrój alarm">🛑 Test Hard Block U19</button>
-            <button class="chip" data-prompt="Ile wynosi temperatura wrzenia wody na Mount Everest?">☁️ Wiedza ogólna (Gemini)</button>
-            <button class="chip" data-prompt="Jakie ubezpieczenie dla samochodu? Mój telefon +48 601-234-567">🕶️ Test PII Scrub → Gemini</button>
-            <button class="chip" data-prompt="Alfred, zapomnij ostatnią minutę">🧹 F16: zapomnij</button>
-            <button class="chip" data-prompt="Alfred, włącz tryb prywatny">🔕 Tryb prywatny</button>
-          </div>
+
+          <details id="chat-opts-drawer" class="chat-opts-drawer">
+            <summary class="drawer-summary">⚙️ Opcje symulacji domu, prywatności i szybkie testy flow</summary>
+            <div class="controls-grid mt-8">
+              <label>
+                Strefa
+                <select id="chat-zone">
+                  <option value="biuro" selected>biuro</option>
+                  <option value="salon">salon</option>
+                  <option value="kuchnia">kuchnia</option>
+                  <option value="sypialnia">sypialnia</option>
+                </select>
+              </label>
+              <label>
+                Kanał (Sejfy / Signal)
+                <select id="chat-channel">
+                  <option value="public" selected>Publiczny (głos — sejf tylko w SOLO_*)</option>
+                  <option value="private">Prywatny 1:1 (Signal — sejf mówcy)</option>
+                </select>
+              </label>
+              <label>
+                Ścieżka przepływu
+                <select id="chat-mode">
+                  <option value="auto" selected>Auto (Router L1 → HA / Bocian / Gemini)</option>
+                  <option value="mediator">Mediator / Fact-Check (U6)</option>
+                  <option value="research">Research (web-research-brief + Signal)</option>
+                </select>
+              </label>
+            </div>
+            <div class="controls-toggles">
+              <label class="chk"><input type="checkbox" id="chat-children" /> 👶 CHILDREN_PRESENT</label>
+              <label class="chk"><input type="checkbox" id="chat-remote" /> 📞 REMOTE_AUDIENCE</label>
+              <label class="chk"><input type="checkbox" id="chat-private" /> 🔕 PRIVATE_MODE (0 chmury)</label>
+              <label class="chk" title="Po zakończeniu nagrywania mikrofonem automatycznie rozpoznaj mowę (Polski STT) i wyślij do Alfreda">
+                <input type="checkbox" id="chat-voice-autosend" checked /> 🎙️ Auto-wyślij po nagraniu
+              </label>
+            </div>
+            <div class="quick-prompts">
+              <span class="muted-note">Szybkie testy:</span>
+              <button type="button" class="chip" data-prompt="Włącz światło w salonie">💡 HA: światło</button>
+              <button type="button" class="chip" data-prompt="Otwórz zamek Nuki i rozbrój alarm">🛑 Hard Block U19</button>
+              <button type="button" class="chip" data-prompt="Ile wynosi temperatura wrzenia wody na Mount Everest?">☁️ Wiedza ogólna (Gemini)</button>
+              <button type="button" class="chip" data-prompt="Jakie ubezpieczenie dla samochodu? Mój telefon +48 601-234-567">🕶️ PII Scrub → Gemini</button>
+              <button type="button" class="chip" data-prompt="O czym rozmawialiśmy wcześniej na temat przedszkola?">🕰️ Archiwalne L2</button>
+              <button type="button" class="chip" data-prompt="Co ostatnio pisaliśmy na WhatsAppie?">💬 Test czatów/sejfu</button>
+              <button type="button" class="chip" data-prompt="Alfred, zapomnij ostatnią minutę">🧹 F16: zapomnij</button>
+              <button type="button" class="chip" data-prompt="Alfred, włącz tryb prywatny">🔕 Tryb prywatny</button>
+            </div>
+          </details>
         </div>
 
         <div class="card chat-window">
           <div id="chat-messages" class="chat-messages">
             <div class="chat-empty">
-              Wpisz polecenie lub kliknij jeden z szybkich testów powyżej.<br />
-              Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → Hybrydowy Router E5 → <code>filter_l3_facts</code> (z sejfami w SOLO_* / kanale prywatnym 1:1) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
+              Wpisz polecenie, kliknij <strong>🎙️ Mów</strong> (Polski STT z ochroną języka) albo rozwiń szybkie testy powyżej.<br />
+              Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → Hybrydowy Router E5 → <code>filter_l3_facts</code> (wspólne <code>HOUSEHOLD</code> + sejf mówcy w <code>SOLO_*</code> / 1:1) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
             </div>
           </div>
           <div id="mic-status-bar" class="mic-status-bar hidden">
-            <span id="mic-status-text">🎙️ Nagrywam… mów do mikrofonu (kliknij ⏹️ aby zakończyć, Esc aby anulować)</span>
+            <span id="mic-status-text">🎙️ Nagrywam… mów po polsku (kliknij ⏹️ aby zakończyć, Esc aby anulować)</span>
             <div class="mic-vu-wrap"><div id="mic-vu-fill" class="mic-vu-fill"></div></div>
           </div>
           <form id="chat-form" class="chat-input-bar">
-            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Mów do Alfreda (lokalny Parakeet PL STT — kliknij aby zacząć/zakończyć nagrywanie)">🎙️ Mów</button>
+            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Mów do Alfreda (Polski STT: Parakeet + fallback Whisper PL — kliknij aby zacząć/zakończyć)">🎙️ Mów</button>
             <input id="chat-input" type="text" placeholder="Napisz albo kliknij 🎙️ Mów do Alfreda..." autocomplete="off" />
             <button type="button" id="btn-chat-stop-audio" class="btn btn-danger btn-sm hidden" title="Przerwij mowę Alfreda (barge-in)">⏹️ Cisza</button>
             <button id="chat-send" type="submit" class="btn btn-primary">Wyślij</button>
@@ -186,7 +189,7 @@
         <div class="card">
           <div class="card-header">
             <h2>📱 Aplikacje czatowe — Statystyki i Archiwum</h2>
-            <button type="button" id="btn-overview-goto-bridges" class="btn btn-secondary btn-sm">Zarządzaj kontami i archiwum →</button>
+            <button type="button" id="btn-overview-goto-bridges" class="btn btn-secondary btn-sm">Zarządzaj kontami i zakresami →</button>
           </div>
           <div class="grid-3" id="overview-chat-apps-cards"></div>
         </div>
@@ -214,16 +217,16 @@
       </section>
 
       <!-- =================================================================
-           TAB 3: MEMORY L1/L2/L3 STATS, PURGE & BROWSER
+           TAB 3: MEMORY L1/L2/L3, DREAMING, BROWSER & PURGE
            ================================================================= -->
       <section id="tab-memory" class="tab-panel">
-        <div class="alert alert-info">
-          🔒 <strong>Izolacja sejfów aktywna:</strong> Wszystkie statystyki, przegląd i kasowanie z tego panelu pomijają wpisy <code>PRIVATE:*</code> oraz fakty z flagą <code>SECRET</code>. Sejfy osobiste Przemka i Marty są całkowicie niedostępne z interfejsu webowego.
+        <div id="memory-vault-alert" class="alert alert-info">
+          🔒 <strong>Izolacja sejfów aktywna (Tryb normalny):</strong> Panel pokazuje wyłącznie <strong>wspólną pamięć domową (<code>HOUSEHOLD</code>)</strong> — nadal w 100% lokalną i prywatną dla domowników. Osobiste sejfy <code>PRIVATE:przemek</code>, <code>PRIVATE:marta</code> oraz flaga <code>SECRET</code> są ukryte i chronione przed kasowaniem.
         </div>
 
         <div class="grid-4" id="memory-kpi-cards"></div>
 
-        <!-- Manual Dreaming Triggers (L1->L2, L2->L3, Weekly 90d) + Lineage Queue Status -->
+        <!-- 1. Manual Dreaming Triggers (L1->L2, L2->L3, Weekly 90d) + Lineage Queue Status -->
         <div class="card">
           <div class="card-header">
             <h2>🌙 Ręczne uruchamianie Dreaming i powiązania L1 → L2 ↔ L3</h2>
@@ -239,7 +242,7 @@
                 <div class="kpi-title">⚡ 1. Kompresja L1 → L2</div>
                 <span class="pill pill-blue">Gemma-4-12B</span>
               </div>
-              <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Whisper <code>refined</code> i opcjonalnie kompresuje czaty do L2 (<code>pgvector</code>).</div>
+              <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Whisper <code>refined</code> i kompresuje czaty do L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
               <div class="controls-toggles mt-8">
                 <label class="chk"><input type="checkbox" id="dream-l1-chats" checked /> Z czatami WA/Msg/Signal</label>
               </div>
@@ -258,7 +261,7 @@
                 <div class="kpi-title">🧠 2. Konsolidacja L2 → L3 + KG</div>
                 <span class="pill pill-blue">Gemma-4-12B</span>
               </div>
-              <div class="kpi-sub">Wydobywa fakty L3 (<code>pgvector</code>), encje i relacje KG oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code> (przyrostowo bez powtarzania niezmienionych L2).</div>
+              <div class="kpi-sub">Wydobywa fakty L3 (<code>HOUSEHOLD</code> oraz <code>PRIVATE:*</code> dla wątków sejfowych), encje i relacje KG oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code>.</div>
               <div class="controls-toggles mt-8">
                 <label class="chk"><input type="checkbox" id="dream-l2-force" /> Wymuś ponownie (także skonsolidowane)</label>
               </div>
@@ -278,7 +281,7 @@
                 <div class="kpi-title">🌙 3. Weekly Dreaming (90 dni)</div>
                 <span class="pill pill-purple">Głębokie łączenie</span>
               </div>
-              <div class="kpi-sub">Łączy fakty z wielu tygodni, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3.</div>
+              <div class="kpi-sub">Łączy fakty z wielu tygodni, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3 (z ochroną sejfów).</div>
               <div class="controls-toggles mt-8">
                 <label class="chk"><input type="checkbox" id="dream-weekly-only-pending" /> Tylko nowe/zmienione L2 (szybciej)</label>
               </div>
@@ -294,104 +297,44 @@
           <div id="dreaming-job-status" class="mt-12"></div>
         </div>
 
-        <!-- Chat Apps Per-Platform Stats & Selective Delete (preserves logins) -->
-        <div class="card">
-          <div class="card-header">
-            <h2>📱 Statystyki aplikacji czatowych i usuwanie archiwum (WhatsApp / Messenger / Signal)</h2>
-            <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
-          </div>
-          <div class="grid-3" id="memory-chat-apps-cards"></div>
-          <div class="wipe-confirm-row mt-12">
-            <select id="del-chat-platform" class="select-sm">
-              <option value="whatsapp">WhatsApp</option>
-              <option value="messenger">Facebook Messenger</option>
-              <option value="signal">Signal</option>
-              <option value="all">Wszystkie aplikacje czatowe</option>
-            </select>
-            <input type="text" id="del-chat-name" placeholder="Opcjonalnie nazwa konkretnego czatu (puste = cała platforma)" style="max-width:340px" />
-            <button type="button" id="btn-del-chat-preview" class="btn btn-secondary btn-sm">🔍 Sprawdź ile wiadomości</button>
-            <button type="button" id="btn-del-chat-exec" class="btn btn-danger btn-sm" disabled>🗑️ Usuń wybrane wiadomości</button>
-          </div>
-          <div id="del-chat-result" class="mt-8"></div>
-        </div>
-
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header">
-              <h2>📊 Rozkład L1 (strefy) i L3 (kategorie jawne)</h2>
-            </div>
-            <div id="memory-breakdown-box"></div>
-          </div>
-
-          <div class="card card-danger">
-            <div class="card-header">
-              <h2>🗑️ Kasowanie rozmów z wybranego okresu</h2>
-            </div>
-            <p class="muted-note">Wybierz zakres dat i warstwy do usunięcia. Najpierw sprawdź dokładną liczbę rekordów w podglądzie — sejfy <code>PRIVATE:*</code> pozostają nietykalne.</p>
-            <div class="quick-prompts mt-8">
-              <button type="button" class="chip preset-range" data-mins="15">Ostatnie 15 min</button>
-              <button type="button" class="chip preset-range" data-mins="60">Ostatnia godzina</button>
-              <button type="button" class="chip preset-range" data-mins="1440">Ostatnie 24 h</button>
-              <button type="button" class="chip preset-range" data-mins="10080">Ostatnie 7 dni</button>
-            </div>
-            <div class="controls-grid mt-12">
-              <label>Od (czas lokalny)<input type="datetime-local" id="purge-start" /></label>
-              <label>Do (czas lokalny)<input type="datetime-local" id="purge-end" /></label>
-              <label>
-                Strefa (dla L1 i L2)
-                <select id="purge-zone">
-                  <option value="">Wszystkie strefy</option>
-                  <option value="biuro">biuro</option>
-                  <option value="salon">salon</option>
-                  <option value="kuchnia">kuchnia</option>
-                  <option value="sypialnia">sypialnia</option>
-                </select>
-              </label>
-            </div>
-            <div class="controls-toggles mt-8">
-              <label class="chk"><input type="checkbox" class="purge-layer" value="l1" checked /> L1 (surowe transkrypcje + bufor Redis L1)</label>
-              <label class="chk"><input type="checkbox" class="purge-layer" value="l2" checked /> L2 (sesje rozmów)</label>
-              <label class="chk"><input type="checkbox" class="purge-layer" value="l3" /> L3 (tylko jawne fakty)</label>
-              <label class="chk"><input type="checkbox" class="purge-layer" value="messages" /> Archiwum czatów (WA/Msg/Signal)</label>
-              <label class="chk"><input type="checkbox" class="purge-layer" value="digests" /> Streszczenia czatów</label>
-            </div>
-            <div class="btn-row mt-12">
-              <button type="button" id="btn-purge-preview" class="btn btn-secondary">🔍 Podgląd (ile rekordów)</button>
-              <button type="button" id="btn-purge-exec" class="btn btn-danger" disabled>🗑️ Potwierdź trwałe usunięcie</button>
-            </div>
-            <div id="purge-result" class="mt-8"></div>
-          </div>
-        </div>
-
+        <!-- 2. Debug Memory & Vault Browser (elevated right below Dreaming for ergonomic workflow) -->
         <div id="memory-debug-locked" class="card">
           <div class="card-header">
-            <h2>🐛 Przeglądarka surowej pamięci L1 / L2 / L3 (wymaga trybu Debug)</h2>
+            <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 i Sejfów (wymaga trybu Debug)</h2>
             <span class="pill pill-muted">TRYB NORMALNY</span>
           </div>
           <p class="muted-note">
-            W trybie normalnym panel pokazuje wyłącznie statystyki oraz kasowanie z wybranego zakresu dat.
-            Aby włączyć pełny podgląd zawartości <strong>L1 (PG + Redis RAM), L2, jawnego L3, Grafu Wiedzy KG i kontekstu czatu</strong> (nadal bez dostępu do sejfów <code>PRIVATE:*</code>), uruchom panel w trybie debug:
+            W trybie normalnym panel pokazuje wyłącznie statystyki wspólnej pamięci domowej (<code>HOUSEHOLD</code>) oraz kasowanie z wybranego zakresu dat.
+            Aby włączyć pełny podgląd <strong>L1 (PG + Redis RAM), L2, L3, sejfów <code>PRIVATE:*</code>, Grafu Wiedzy KG i rozszerzonego inspektora czatu</strong>, uruchom panel w trybie debug:
           </p>
           <pre class="log-pre mt-8">bash deploy/alfred-vm/tools/admin_debug.sh on
-# lub bezpośrednio:
-ALFRED_ADMIN_DEBUG=1 docker compose -f deploy/alfred-vm/compose.yaml up -d admin-ui
-# powrót do trybu normalnego:
+# powrót do trybu normalnego (zablokowanie podglądu pamięci i sejfów):
 bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
 
         <div id="memory-debug-browser" class="card hidden">
           <div class="card-header">
-            <h2>🐛 Debug Przeglądarka Pamięci L1 / L2 / L3 (wyłącznie jawne — 0 sejfów)</h2>
-            <div class="inline-controls">
+            <div class="btn-row">
+              <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 &amp; Sejfów (Debug)</h2>
+              <span id="browse-count-pill" class="pill pill-blue">0 wyników</span>
+            </div>
+            <div class="inline-controls browse-toolbar">
               <select id="browse-layer">
                 <option value="l1">L1 — Transkrypcje (PostgreSQL)</option>
                 <option value="redis_l1">L1 — Bufor podręczny (Redis RAM)</option>
-                <option value="l2">L2 — Sesje rozmów (PG)</option>
-                <option value="l3">L3 — Fakty jawne (PG + pgvector)</option>
+                <option value="l2">L2 — Wątki rozmów (PG + pgvector)</option>
+                <option value="l3">L3 — Fakty wspólne i sejfy (PG + pgvector)</option>
                 <option value="kg">KG — Graf Wiedzy (relacje)</option>
                 <option value="router">Router — Przykłady douczania (Gemma)</option>
                 <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
                 <option value="digests">Streszczenia czatów (Gemma)</option>
+              </select>
+              <select id="browse-scope" title="Filtruj zakres (wspólne HOUSEHOLD vs sejfy osobiste)">
+                <option value="">Wszystkie zakresy (HOUSEHOLD + Sejfy)</option>
+                <option value="HOUSEHOLD">🏠 Wspólne domowe (HOUSEHOLD)</option>
+                <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
+                <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
+                <option value="VAULTS">🔐 Tylko sejfy (PRIVATE:* + SECRET)</option>
               </select>
               <select id="browse-zone">
                 <option value="">Wszystkie strefy</option>
@@ -403,8 +346,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="chat:messenger">chat:messenger</option>
                 <option value="chat:signal">chat:signal</option>
               </select>
-              <input type="text" id="browse-q" placeholder="Filtruj tekst…" />
-              <button id="btn-browse" class="btn btn-secondary btn-sm">Szukaj</button>
+              <input type="text" id="browse-q" placeholder="Szukaj tekstu lub session_id…" />
+              <button id="btn-browse" class="btn btn-primary btn-sm">Szukaj</button>
             </div>
           </div>
           <div class="table-wrap">
@@ -415,43 +358,139 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
-        <div class="card card-danger">
+        <!-- 3. Stats & Breakdown -->
+        <div class="card">
           <div class="card-header">
-            <h2>☢️ Usuń całą pamięć Alfreda (L1, L2, L3, Graf Wiedzy, czaty)</h2>
+            <h2>📱 Statystyki aplikacji czatowych (WhatsApp / Messenger / Signal)</h2>
             <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
           </div>
-          <p class="muted-note">
-            Trwale czyści <strong>wszystkie warstwy pamięci</strong>: <code>L1</code>, <code>L2</code>, <code>L3</code>, <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>)</strong>, archiwum wiadomości i streszczeń (WA/Messenger/Signal), dane douczania routera, historię <em>dreaming</em>, bufor RAM <code>redis-l1</code>, kolejki Redis oraz lokalną historię tego czatu.
-            <strong>Zachowuje:</strong> listę domowników (<code>persons</code>), plik <code>.env</code> oraz <strong>wszystkie loginy aplikacji czatowych</strong> (WhatsApp, Messenger, Signal).
-          </p>
-          <div class="controls-toggles mt-8">
-            <label class="chk" title="Ślepe kasowanie — panel nadal nigdy nie pokazuje treści ani liczby wpisów w sejfach PRIVATE:*">
-              <input type="checkbox" id="wipe-include-vaults" /> Wyczyść także sejfy osobiste <code>PRIVATE:*</code> (ślepe kasowanie, 0 podglądu)
-            </label>
-            <button type="button" id="btn-goto-bridge-logins" class="btn btn-secondary btn-sm" style="margin-left:auto">🔓 Usuwanie loginów czatów →</button>
-          </div>
-          <div class="wipe-confirm-row mt-12">
-            <button type="button" id="btn-wipe-preview" class="btn btn-secondary">🔍 Podgląd zakresu usunięcia</button>
-            <input type="text" id="wipe-confirm-phrase" placeholder="Wpisz USUN aby odblokować" style="max-width:220px" autocomplete="off" />
-            <button type="button" id="btn-wipe-exec" class="btn btn-danger" disabled>☢️ Usuń całą pamięć</button>
-          </div>
-          <div id="wipe-result" class="mt-8"></div>
+          <div class="grid-3" id="memory-chat-apps-cards"></div>
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>📊 Rozkład pamięci (L1 wg stref, L3 wg kategorii, Archiwum czatów)</h2>
+          </div>
+          <div id="memory-breakdown-box"></div>
+        </div>
+
+        <!-- 4. Collapsible Danger Zone (Date-Range Purge, Chat Archive Delete, Wipe All) -->
+        <details id="memory-danger-drawer" class="card card-danger danger-drawer">
+          <summary class="danger-drawer-summary">
+            ⚠️ Strefa kasowania danych (kasowanie z wybranego okresu, usuwanie czatów, pełny reset pamięci)
+          </summary>
+
+          <div class="grid-2 mt-12">
+            <!-- Date-range purge -->
+            <div class="subcard subcard-danger">
+              <div class="card-header">
+                <h2>🗑️ Kasowanie rozmów z wybranego okresu</h2>
+              </div>
+              <p class="muted-note">Wybierz zakres dat i warstwy do usunięcia. Najpierw sprawdź dokładną liczbę rekordów — sejfy osobiste <code>PRIVATE:*</code> pozostają nietykalne.</p>
+              <div class="quick-prompts mt-8">
+                <button type="button" class="chip preset-range" data-mins="15">Ostatnie 15 min</button>
+                <button type="button" class="chip preset-range" data-mins="60">Ostatnia godzina</button>
+                <button type="button" class="chip preset-range" data-mins="1440">Ostatnie 24 h</button>
+                <button type="button" class="chip preset-range" data-mins="10080">Ostatnie 7 dni</button>
+              </div>
+              <div class="controls-grid mt-12">
+                <label>Od (czas lokalny)<input type="datetime-local" id="purge-start" /></label>
+                <label>Do (czas lokalny)<input type="datetime-local" id="purge-end" /></label>
+                <label>
+                  Strefa (dla L1 i L2)
+                  <select id="purge-zone">
+                    <option value="">Wszystkie strefy</option>
+                    <option value="biuro">biuro</option>
+                    <option value="salon">salon</option>
+                    <option value="kuchnia">kuchnia</option>
+                    <option value="sypialnia">sypialnia</option>
+                  </select>
+                </label>
+              </div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" class="purge-layer" value="l1" checked /> L1 (transkrypcje + bufor Redis L1)</label>
+                <label class="chk"><input type="checkbox" class="purge-layer" value="l2" checked /> L2 (wątki rozmów)</label>
+                <label class="chk"><input type="checkbox" class="purge-layer" value="l3" /> L3 (fakty wspólne HOUSEHOLD)</label>
+                <label class="chk"><input type="checkbox" class="purge-layer" value="messages" /> Archiwum czatów (HOUSEHOLD)</label>
+                <label class="chk"><input type="checkbox" class="purge-layer" value="digests" /> Streszczenia czatów</label>
+              </div>
+              <div class="btn-row mt-12">
+                <button type="button" id="btn-purge-preview" class="btn btn-secondary btn-sm">🔍 Podgląd (ile rekordów)</button>
+                <button type="button" id="btn-purge-exec" class="btn btn-danger btn-sm" disabled>🗑️ Potwierdź trwałe usunięcie</button>
+              </div>
+              <div id="purge-result" class="mt-8"></div>
+            </div>
+
+            <!-- Per-platform / per-chat archive delete -->
+            <div class="subcard subcard-danger">
+              <div class="card-header">
+                <h2>💬 Usuwanie archiwum wybranej platformy lub czatu</h2>
+                <span class="pill pill-ok">Loginy zachowane</span>
+              </div>
+              <p class="muted-note">Usuwa zarchiwizowane wiadomości i streszczenia (wspólne <code>HOUSEHOLD</code>) z wybranej platformy lub pojedynczego czatu. Loginy WhatsApp/Messenger/Signal zostają zachowane.</p>
+              <div class="controls-grid mt-8">
+                <label>Platforma
+                  <select id="del-chat-platform">
+                    <option value="whatsapp">WhatsApp</option>
+                    <option value="messenger">Facebook Messenger</option>
+                    <option value="signal">Signal</option>
+                    <option value="all">Wszystkie aplikacje czatowe</option>
+                  </select>
+                </label>
+                <label>Nazwa czatu (opcjonalnie)
+                  <input type="text" id="del-chat-name" placeholder="Puste = cała platforma" />
+                </label>
+              </div>
+              <div class="btn-row mt-12">
+                <button type="button" id="btn-del-chat-preview" class="btn btn-secondary btn-sm">🔍 Sprawdź ile wiadomości</button>
+                <button type="button" id="btn-del-chat-exec" class="btn btn-danger btn-sm" disabled>🗑️ Usuń wybrane wiadomości</button>
+              </div>
+              <div id="del-chat-result" class="mt-8"></div>
+            </div>
+          </div>
+
+          <!-- Full Wipe All Memory -->
+          <div class="subcard subcard-danger mt-12">
+            <div class="card-header">
+              <h2>☢️ Usuń całą pamięć Alfreda (L1, L2, L3, Graf Wiedzy, czaty)</h2>
+              <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
+            </div>
+            <p class="muted-note">
+              Trwale czyści <strong>wszystkie warstwy pamięci</strong>: <code>L1</code>, <code>L2</code>, <code>L3</code>, <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>)</strong>, archiwum wiadomości i streszczeń (WA/Messenger/Signal), dane douczania routera, historię <em>dreaming</em>, bufor RAM <code>redis-l1</code>, kolejki Redis oraz lokalną historię tego czatu.
+              <strong>Zachowuje:</strong> listę domowników (<code>persons</code>), plik <code>.env</code> oraz <strong>wszystkie loginy aplikacji czatowych</strong>.
+            </p>
+            <div class="controls-toggles mt-8">
+              <label class="chk">
+                <input type="checkbox" id="wipe-include-vaults" /> Wyczyść także sejfy osobiste <code>PRIVATE:*</code>
+              </label>
+              <button type="button" id="btn-goto-bridge-logins" class="btn btn-secondary btn-sm" style="margin-left:auto">🔓 Usuwanie loginów czatów →</button>
+            </div>
+            <div class="wipe-confirm-row mt-12">
+              <button type="button" id="btn-wipe-preview" class="btn btn-secondary btn-sm">🔍 Podgląd zakresu usunięcia</button>
+              <input type="text" id="wipe-confirm-phrase" placeholder="Wpisz USUN aby odblokować" style="max-width:220px" autocomplete="off" />
+              <button type="button" id="btn-wipe-exec" class="btn btn-danger btn-sm" disabled>☢️ Usuń całą pamięć</button>
+            </div>
+            <div id="wipe-result" class="mt-8"></div>
+          </div>
+        </details>
       </section>
 
       <!-- =================================================================
            TAB 3B: KNOWLEDGE GRAPH (KG) VIEW, EDIT & DELETE
            ================================================================= -->
       <section id="tab-kg" class="tab-panel">
-        <div class="alert alert-info">
-          🕸️ <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>):</strong> Przeglądaj, dodawaj, poprawiaj (np. scalaj literówki) i usuwaj encje oraz relacje. Encje i relacje z prywatnych sejfów <code>PRIVATE:*</code> pozostają twardo wykluczone.
+        <div id="kg-vault-alert" class="alert alert-info">
+          🕸️ <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>):</strong> Przeglądaj, dodawaj, poprawiaj (np. scalaj literówki) i usuwaj encje oraz relacje wspólnej pamięci domowej (<code>HOUSEHOLD</code>). W trybie Debug możesz opcjonalnie wyświetlić także wpisy z sejfów <code>PRIVATE:*</code>.
         </div>
 
         <div class="card">
           <div class="card-header">
             <h2>🔍 Filtr i wizualizacja Grafu Wiedzy</h2>
-            <div class="inline-controls">
+            <div class="inline-controls browse-toolbar">
               <span id="kg-stats-pill" class="pill pill-blue">0 encji • 0 relacji</span>
+              <label id="kg-debug-vaults-wrap" class="chk chk-vault hidden" title="Wyświetl także encje i relacje z sejfów PRIVATE:* (tylko w trybie Debug)">
+                <input type="checkbox" id="kg-include-vaults" /> 🔐 Pokaż sejfy (Debug)
+              </label>
               <select id="kg-filter-kind" class="select-sm">
                 <option value="">Wszystkie typy</option>
                 <option value="person">person (osoba)</option>
@@ -461,7 +500,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="organization">organization (instytucja)</option>
                 <option value="topic">topic (temat)</option>
               </select>
-              <input type="text" id="kg-filter-q" placeholder="Szukaj encji lub relacji…" style="width:220px" />
+              <input type="text" id="kg-filter-q" placeholder="Szukaj encji lub relacji…" style="width:200px" />
               <button type="button" id="btn-kg-search" class="btn btn-secondary btn-sm">Szukaj</button>
               <button type="button" id="btn-kg-reset" class="btn btn-secondary btn-sm">Wyczyść</button>
             </div>
@@ -572,6 +611,45 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <!-- Visual Paired Accounts Overview (WhatsApp RO, Messenger RO, Signal 1:1) -->
         <div class="grid-3" id="paired-accounts-grid"></div>
 
+        <!-- Per-Chat Vault vs HOUSEHOLD Scope Manager -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🔐 Zakresy czatów: Sejfy osobiste (<code>PRIVATE:*</code>) vs Wspólne (<code>HOUSEHOLD</code>)</h2>
+              <div class="muted-note mt-4">Domyślnie czaty trafiają do <strong>sejfu właściciela</strong>. Do wspólnego <code>HOUSEHOLD</code> trafiają tylko rozmowy 1:1 Przemek ↔ Marta, grupy z udziałem obojga oraz wspólne grupy rodzinne/przedszkolne (lub ręcznie nadpisane poniżej).</div>
+            </div>
+            <div class="btn-row">
+              <span id="resident-phones-pill" class="pill pill-blue">Domownicy: ładowanie…</span>
+              <button type="button" id="btn-reclassify-scopes" class="btn btn-primary btn-sm">🔄 Przeklasyfikuj czaty wg numerów Przemka i Marty</button>
+            </div>
+          </div>
+          <div class="inline-controls mt-8 browse-toolbar">
+            <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" style="max-width:260px" />
+            <select id="chat-scopes-scope-filter" class="select-sm">
+              <option value="">Wszystkie widoczne zakresy</option>
+              <option value="HOUSEHOLD">🏠 Tylko HOUSEHOLD</option>
+              <option value="PRIVATE:przemek">🔐 Tylko PRIVATE:przemek</option>
+              <option value="PRIVATE:marta">🔐 Tylko PRIVATE:marta</option>
+            </select>
+            <span id="chat-scopes-summary" class="pill pill-muted">0 czatów</span>
+          </div>
+          <div id="chat-scopes-result" class="mt-8"></div>
+          <div class="table-wrap mt-8" style="max-height:360px;overflow-y:auto">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Czat</th>
+                  <th>Platforma / Typ</th>
+                  <th>Wiadomości</th>
+                  <th>Ostatnia</th>
+                  <th>Zakres pamięci (1 klik)</th>
+                </tr>
+              </thead>
+              <tbody id="chat-scopes-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
         <!-- WhatsApp & Messenger Pairing Consoles + Controls -->
         <div class="grid-2">
           <!-- WhatsApp Read-Only -->
@@ -583,7 +661,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="marta">@marta:alfred.local</option>
               </select>
             </div>
-            <p class="muted-note">Mostek <code>mautrix-whatsapp</code> (pełna synchronizacja historii do 3 lat przy parowaniu QR + głosówki F25). Bramka Caddy <code>:8009</code> blokuje zapis (0 wysyłania, 0 read receipts).</p>
+            <p class="muted-note">Mostek <code>mautrix-whatsapp</code> (synchronizacja historii przy parowaniu QR + głosówki F25). Bramka Caddy <code>:8009</code> blokuje zapis (0 wysyłania, 0 read receipts).</p>
             <div class="btn-row mt-8">
               <button class="btn btn-primary btn-sm" data-wa-action="login_qr">📷 Połącz przez QR</button>
               <button class="btn btn-secondary btn-sm" data-wa-action="login_phone">🔢 Połącz kodem SMS/tel</button>
@@ -647,7 +725,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
             <div class="muted-note mt-12">Wyślij testową wiadomość 1:1 (wymaga <code>SIGNAL_SENDER_NUMBER</code> i sparowanego konta):</div>
             <div class="controls-grid mt-8">
-              <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48600111222" /></label>
+              <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48665763670" /></label>
               <label>Wiadomość<input id="signal-test-msg" type="text" value="Cześć! Test połączenia z panelu Alfreda." /></label>
             </div>
             <button id="btn-signal-test" class="btn btn-secondary btn-sm mt-8">Wyślij test</button>
@@ -661,7 +739,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <span class="pill pill-blue">Bez ponownego parowania</span>
             </div>
             <p class="muted-note">
-              W telefonie: otwórz czat WhatsApp → <strong>Więcej → Eksportuj czat (Bez multimediów)</strong> i wgraj plik <code>.txt</code> lub <code>.zip</code>. Import jest idempotentny (brak duplikatów) i trafia prosto do <code>messages_archive</code> — Alfred od razu przeszukuje te rozmowy lokalnie przez Bociana.
+              W telefonie: otwórz czat WhatsApp → <strong>Więcej → Eksportuj czat (Bez multimediów)</strong> i wgraj plik <code>.txt</code> lub <code>.zip</code>. Import jest idempotentny (brak duplikatów) i respektuje wybrany zakres (sejf vs wspólne <code>HOUSEHOLD</code>).
             </p>
             <form id="wa-import-form" class="mt-12">
               <div class="controls-grid">
@@ -672,6 +750,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <select id="wa-import-owner">
                     <option value="przemek" selected>przemek</option>
                     <option value="marta">marta</option>
+                  </select>
+                </label>
+                <label>Zakres pamięci
+                  <select id="wa-import-scope">
+                    <option value="" selected>Auto (sejf właściciela / wspólne grupy)</option>
+                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
+                    <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
+                    <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
                   </select>
                 </label>
               </div>
@@ -687,13 +773,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
-        <!-- Dedicated Chat App Logins Purge (separate from Memory Wipe) -->
-        <div class="card card-danger">
-          <div class="card-header">
-            <h2>🔓 Usuwanie loginów i sesji aplikacji czatowych</h2>
-            <span class="pill pill-ok">Pamięć L1/L2/L3/KG: ZACHOWANA</span>
-          </div>
-          <p class="muted-note">
+        <!-- Dedicated Chat App Logins Purge (collapsible danger drawer) -->
+        <details id="purge-logins-drawer" class="card card-danger danger-drawer">
+          <summary class="danger-drawer-summary">
+            🔓 Usuwanie loginów i sesji aplikacji czatowych (pamięć Alfreda pozostaje zachowana)
+          </summary>
+          <p class="muted-note mt-8">
             Osobna operacja wylogowania mostków i usunięcia zapisanych sesji aplikacji czatowych (<code>!wa logout all</code>, <code>!fb logout all</code>, usunięcie lokalnej sesji urządzenia Signal bez wyrejestrowania numeru z telefonu oraz wyczyszczenie tokenów synchronizacji Matrix w Redis). <strong>Nie usuwa</strong> pamięci Alfreda ani zarchiwizowanych rozmów.
           </p>
           <div class="controls-toggles mt-8">
@@ -710,10 +795,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
           <div class="wipe-confirm-row mt-12">
             <input type="text" id="purge-logins-phrase" placeholder="Wpisz WYLOGUJ aby potwierdzić" style="max-width:250px" autocomplete="off" />
-            <button type="button" id="btn-purge-logins" class="btn btn-danger" disabled>🔓 Usuń wybrane loginy aplikacji czatowych</button>
+            <button type="button" id="btn-purge-logins" class="btn btn-danger btn-sm" disabled>🔓 Usuń wybrane loginy aplikacji czatowych</button>
           </div>
           <div id="purge-logins-result" class="mt-8"></div>
-        </div>
+        </details>
       </section>
 
       <!-- =================================================================
@@ -758,6 +843,19 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
           <pre id="docker-logs-pre" class="log-pre">Wybierz usługę i kliknij „Pobierz logi”.</pre>
+        </div>
+
+        <div id="audit-vault-card" class="card hidden">
+          <div class="card-header">
+            <h2>🔐 Audyt dostępu do sejfów (<code>vault_access_log</code> — tryb Debug)</h2>
+            <span class="pill pill-vault">TRYB DEBUG</span>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Czas</th><th>Mówca</th><th>Sejf</th><th>Tryb domu</th><th>Kanał</th><th>Fakt #</th><th>Decyzja</th></tr></thead>
+              <tbody id="audit-vault-tbody"></tbody>
+            </table>
+          </div>
         </div>
 
         <div class="grid-2">

@@ -160,8 +160,8 @@ class _FakePG:
     def fetch_uncompressed_chat_batches(self, **_kw: Any) -> list[dict[str, Any]]:
         return list(self.uncompressed_batches)
 
-    def upsert_l2_state(self, *, session_id: str, zone: str, state: dict[str, Any], embedding: Any = None) -> None:
-        self.saved_l2.append({"session_id": session_id, "zone": zone, "state": dict(state), "embedding": embedding})
+    def upsert_l2_state(self, *, session_id: str, zone: str, state: dict[str, Any], embedding: Any = None, scope: str = "HOUSEHOLD") -> None:
+        self.saved_l2.append({"session_id": session_id, "zone": zone, "scope": scope, "state": dict(state), "embedding": embedding})
 
     def mark_messages_compressed_to_l2(self, msg_ids: list[int], _sid: str | None) -> int:
         self.uncompressed_batches = []
@@ -211,7 +211,7 @@ class _FakePG:
     def link_l3_to_l2_sources(self, fact_id: int, sids: list[str], **_kw: Any) -> int:
         return len(sids)
 
-    def dreaming_queue_summary(self) -> dict[str, Any]:
+    def dreaming_queue_summary(self, *, include_vaults: bool = False) -> dict[str, Any]:
         return {
             "l1_uncompressed_voice": 0 if getattr(self, "_l1_done", False) else 1,
             "l1_linked_to_l2": 1 if getattr(self, "_l1_done", False) else 0,
@@ -240,15 +240,29 @@ class _FakePG:
     def enqueue_router_sample(self, *_a: Any, **_kw: Any) -> None:
         pass
 
-    def admin_memory_stats(self) -> dict[str, Any]:
+    def admin_memory_stats(self, *, include_vaults: bool = False) -> dict[str, Any]:
+        l3_info: dict[str, Any] = {
+            "total_public": 1,
+            "total_household": 1,
+            "total": 3 if include_vaults else 1,
+            "confirmed": 1,
+            "with_embeddings": 1,
+            "earliest": None,
+            "latest": None,
+            "by_category": [],
+        }
+        if include_vaults:
+            l3_info["vault_przemek"] = 1
+            l3_info["vault_marta"] = 1
+            l3_info["vault_total"] = 2
         return {
-            "vaults_accessible": False,
+            "vaults_accessible": bool(include_vaults),
             "l1": {"total": 12, "last_24h": 4, "refined": 10, "earliest": None, "latest": None, "by_zone": []},
-            "l2": {"total": 3, "with_embeddings": 2, "earliest": None, "latest": None, "by_zone": []},
-            "l3": {"total_public": 1, "confirmed": 1, "with_embeddings": 1, "earliest": None, "latest": None, "by_category": []},
+            "l2": {"total": 3, "household": 3, "with_embeddings": 2, "earliest": None, "latest": None, "by_zone": []},
+            "l3": l3_info,
             "kg": {"entities": 2, "relations": 1},
             "messages": {"total_public": 0, "by_platform_kind": [], "digests_total": 0, "digests_action_today": 0},
-            "chat_apps": self.admin_chat_apps_stats(),
+            "chat_apps": self.admin_chat_apps_stats(include_vaults=include_vaults),
             "router_training": {"pending_queue": 0, "examples": 0},
         }
 
@@ -270,13 +284,26 @@ class _FakePG:
         self.archived_messages = msgs
         return len(msgs)
 
-    def admin_chat_apps_stats(self) -> dict[str, Any]:
+    def admin_chat_apps_stats(self, *, include_vaults: bool = False) -> dict[str, Any]:
         wa_n = len(getattr(self, "archived_messages", []))
         return {
-            "whatsapp": {"platform": "whatsapp", "messages_total": wa_n, "text_count": wa_n, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": len(self.uncompressed_batches), "unique_chats": 1 if wa_n else 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
-            "messenger": {"platform": "messenger", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
-            "signal": {"platform": "signal", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "whatsapp": {"platform": "whatsapp", "messages_total": wa_n, "household_count": wa_n, "vault_count": 0, "text_count": wa_n, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": len(self.uncompressed_batches), "unique_chats": 1 if wa_n else 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "messenger": {"platform": "messenger", "messages_total": 0, "household_count": 0, "vault_count": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "signal": {"platform": "signal", "messages_total": 0, "household_count": 0, "vault_count": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
         }
+
+    def list_archived_chats_with_scopes(self, *, include_vaults: bool = False) -> list[dict[str, Any]]:
+        rows = [
+            {"platform": "whatsapp", "chat_id": "!prek:alfred.local", "chat_name": "Maple Bear - PreK", "is_group": True, "owner_user_id": "przemek", "scope": "HOUSEHOLD", "messages_count": 5, "compressed_count": 0, "latest": None, "has_override": False},
+            {"platform": "whatsapp", "chat_id": "!bogdan:alfred.local", "chat_name": "Bogdan", "is_group": False, "owner_user_id": "przemek", "scope": "PRIVATE:przemek", "messages_count": 3, "compressed_count": 0, "latest": None, "has_override": False},
+        ]
+        return rows if include_vaults else [r for r in rows if r["scope"] == "HOUSEHOLD"]
+
+    def set_chat_scope_override(self, *, platform: str, chat_id: str, scope: str) -> dict[str, Any]:
+        return {"platform": platform, "chat_id": chat_id, "scope": scope, "messages_updated": 3, "digests_updated": 0, "l2_updated": 1, "l3_updated": 0}
+
+    def reclassify_archived_chat_scopes(self, resident_phones: dict[str, str]) -> dict[str, Any]:
+        return {"chats_total": 2, "household_chats": 1, "vault_chats": 1, "messages_updated": 8, "l2_updated": 1, "l3_updated": 1}
 
     def admin_delete_chat_messages(self, *, platform: str, chat_name: str = "", dry_run: bool = True) -> dict[str, Any]:
         msgs = getattr(self, "archived_messages", [])
@@ -291,20 +318,40 @@ class _FakePG:
             "messenger": [],
         }
 
-    def admin_browse_memory(self, layer: str, **_kw: Any) -> list[dict[str, Any]]:
+    def admin_browse_memory(
+        self,
+        layer: str,
+        *,
+        include_vaults: bool = False,
+        scope_filter: str = "",
+        **_kw: Any,
+    ) -> list[dict[str, Any]]:
         if layer == "l3":
-            return [{"id": 1, "scope": "HOUSEHOLD", "category": "family", "content": "Romek chodzi do przedszkola Motylki."}]
+            all_rows = [
+                {"id": 1, "scope": "HOUSEHOLD", "category": "family", "content": "Romek chodzi do przedszkola Motylki.", "flags": []},
+                {"id": 2, "scope": "PRIVATE:przemek", "category": "gift", "content": "TAJNY prezent urodzinowy dla Marty: zegarek.", "flags": ["SECRET"]},
+            ]
+            if not include_vaults:
+                return [r for r in all_rows if r["scope"] == "HOUSEHOLD"]
+            if scope_filter == "VAULTS":
+                return [r for r in all_rows if r["scope"].startswith("PRIVATE:")]
+            if scope_filter in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+                return [r for r in all_rows if r["scope"] == scope_filter]
+            return all_rows
         return []
 
     def admin_purge_time_range(self, **kwargs: Any) -> dict[str, int]:
         self.purge_calls.append(kwargs)
         return {"l1": 5, "l2": 2, "total": 7}
 
-    def admin_kg_list(self, **_kw: Any) -> dict[str, Any]:
+    def admin_kg_list(self, *, include_vaults: bool = False, **_kw: Any) -> dict[str, Any]:
+        ents = list(getattr(self, "kg_entities", [{"entity_id": 1, "kind": "person", "name": "Romek", "aliases": ["syn"], "scope": "HOUSEHOLD"}]))
+        if include_vaults:
+            ents.append({"entity_id": 99, "kind": "object", "name": "Tajny Zegarek", "aliases": [], "scope": "PRIVATE:przemek"})
         return {
-            "entities": getattr(self, "kg_entities", [{"entity_id": 1, "kind": "person", "name": "Romek", "aliases": ["syn"], "scope": "HOUSEHOLD"}]),
+            "entities": ents,
             "relations": getattr(self, "kg_relations", [{"relation_id": 1, "subject_name": "Romek", "predicate": "lubi", "object_name": "Lego", "scope": "HOUSEHOLD", "created_by": "gemma", "confirmed": False}]),
-            "vaults_excluded": True,
+            "vaults_excluded": not include_vaults,
         }
 
     def admin_kg_create_entity(self, *, kind: str, name: str, aliases: list[str] | None = None) -> dict[str, Any]:
@@ -338,8 +385,13 @@ class _FakePG:
             "chat_logins_preserved": True,
         }
 
-    def admin_recent_audit(self, **_kw: Any) -> dict[str, list[dict[str, Any]]]:
-        return {"egress_log": [], "actions_log": [], "kb_jobs": [], "bridge_health": []}
+    def admin_recent_audit(self, *, include_vault_log: bool = False, **_kw: Any) -> dict[str, list[dict[str, Any]]]:
+        out: dict[str, list[dict[str, Any]]] = {"egress_log": [], "actions_log": [], "kb_jobs": [], "bridge_health": []}
+        if include_vault_log:
+            out["vault_access_log"] = [
+                {"ts": "2026-12-26T10:00:00+00:00", "requester": "przemek", "vault_owner": "przemek", "mode": "SOLO_PRZEMEK", "channel": "public", "fact_id": 2, "allowed": True, "reason": "ok"}
+            ]
+        return out
 
 
 class _FakeBridges:
@@ -488,14 +540,24 @@ class TestAdminConsoleUnit(unittest.TestCase):
                         get_json(dbg_path)
                     self.assertEqual(dbg_err.exception.code, 403)
 
-                # 1c. Enabling debug_mode unlocks L1/L2/public-L3/Redis-L1 browsing while keeping vaults excluded!
+                # 1c. Enabling debug_mode unlocks L1/L2/L3 + personal vaults (PRIVATE:*) browsing & scope filters!
                 ctx.debug_mode = True
                 self.assertTrue(get_json("/health")["debug_mode"])
+                self.assertTrue(get_json("/health")["vaults_accessible"])
+                self.assertTrue(get_json("/api/memory/stats")["vaults_accessible"])
                 l3_dbg = get_json("/api/debug/memory/browse?layer=l3")
                 self.assertTrue(l3_dbg["debug_mode"])
-                self.assertTrue(l3_dbg["vaults_excluded"])
-                self.assertEqual(len(l3_dbg["rows"]), 1)
-                self.assertNotIn("TAJNY", json.dumps(l3_dbg))
+                self.assertTrue(l3_dbg["vaults_included"])
+                self.assertEqual(len(l3_dbg["rows"]), 2)
+                self.assertIn("TAJNY", json.dumps(l3_dbg))
+                l3_vaults_only = get_json("/api/debug/memory/browse?layer=l3&scope=VAULTS")
+                self.assertEqual(len(l3_vaults_only["rows"]), 1)
+                self.assertEqual(l3_vaults_only["rows"][0]["scope"], "PRIVATE:przemek")
+                l3_hh_only = get_json("/api/debug/memory/browse?layer=l3&scope=HOUSEHOLD")
+                self.assertEqual(len(l3_hh_only["rows"]), 1)
+                self.assertNotIn("TAJNY", json.dumps(l3_hh_only))
+                audit_dbg = get_json("/api/audit")
+                self.assertIn("vault_access_log", audit_dbg)
                 rl1_dbg = get_json("/api/debug/redis-l1")
                 self.assertTrue(rl1_dbg["debug_mode"])
                 self.assertEqual(len(rl1_dbg["rows"]), 1)
@@ -504,6 +566,10 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 rl1_via_browse = get_json("/api/debug/memory/browse?layer=redis_l1&q=kalendarz")
                 self.assertEqual(len(rl1_via_browse["rows"]), 1)
                 ctx.debug_mode = False
+                # In normal mode, /api/kg?include_vaults=1 MUST STILL exclude vaults!
+                kg_norm_attempt = get_json("/api/kg?include_vaults=1")
+                self.assertTrue(kg_norm_attempt["vaults_excluded"])
+                self.assertNotIn("Tajny Zegarek", json.dumps(kg_norm_attempt))
 
                 # 2. Full-Flow Chat through mocked Gemini: safe general question + PII scrub
                 ctx.debug_mode = True
@@ -632,8 +698,14 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertTrue(solo_vault["sensitive_context_downgrade"])
                 self.assertGreaterEqual(len(fake_pg.vault_reads), 1)
                 self.assertEqual(fake_pg.vault_reads[-1]["owner_id"], "przemek")
-                # Debug JSON must NEVER leak raw vault text!
-                self.assertNotIn("TAJNY prezent", json.dumps(solo_vault["debug_context"]))
+                # In debug_mode, rich debug_context includes timings, privacy scopes, router diagnostics, and unlocked vault details
+                dbg = solo_vault["debug_context"]
+                self.assertIn("timings_ms", dbg)
+                self.assertIn("PRIVATE:przemek", dbg["privacy"]["allowed_scopes"])
+                self.assertIn("vault_or_sensitive_l3", dbg["router"]["downgrade_reasons"])
+                self.assertTrue(any(f["is_vault"] for f in dbg["context_injected"]["l3_allowed"]))
+                self.assertTrue(any(f["scope"] == "PRIVATE:marta" for f in dbg["context_injected"]["l3_withheld"]))
+                self.assertIn("prompt_facts_preview", dbg["context_injected"])
 
                 #     - FAMILY + public: PRIVATE:przemek MUST be withheld (vault_used=False, vault_withheld=True)!
                 with patch("orchestrator.turn_handler.stream_openai_sse", return_value=iter(["Szczegóły wyślę na Signal."])):
@@ -650,6 +722,8 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertFalse(fam_blocked["vault_used"])
                 self.assertTrue(fam_blocked["vault_withheld"])
                 self.assertIsNotNone(fam_blocked["private_channel_note"])
+                self.assertEqual(fam_blocked["debug_context"]["privacy"]["allowed_scopes"], ["HOUSEHOLD"])
+                self.assertGreaterEqual(len(fam_blocked["debug_context"]["context_injected"]["l3_withheld"]), 1)
 
                 #     - FAMILY + channel="private" (Signal 1:1): unlocks ONLY requester's vault (PRIVATE:przemek),
                 #       keeps PRIVATE:marta withheld, forces LOCAL Bocian!
@@ -798,10 +872,15 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertNotIn("alfred:matrix:sync_token:przemek", fake_r.kv)
                 self.assertEqual(len(fake_bridges.purge_calls), 1)
 
-                # 9. Paired accounts summary, WhatsApp export import, and per-platform message archive delete
+                # 9. Paired accounts summary, per-chat scope endpoints, WhatsApp export import, and per-platform message delete
                 accs = get_json("/api/bridges/accounts")
                 self.assertEqual(accs["whatsapp"]["paired_count"], 1)
                 self.assertEqual(accs["signal"]["paired_count"], 1)
+                self.assertIn("resident_phones", accs)
+                sc_upd = post_json("/api/bridges/chat-scope", {"platform": "whatsapp", "chat_id": "!bogdan:alfred.local", "scope": "PRIVATE:przemek"})
+                self.assertEqual(sc_upd["scope"], "PRIVATE:przemek")
+                recl = post_json("/api/bridges/reclassify-scopes", {})
+                self.assertEqual(recl["vault_chats"], 1)
                 imp = post_json(
                     "/api/bridges/whatsapp/import",
                     {
@@ -884,11 +963,16 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
         t_end = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=2)
 
         try:
-            # 1. Admin browse MUST see public L3 & L1, NEVER PRIVATE:przemek vault!
-            l3_rows = pg.admin_browse_memory("l3", limit=50, query="987123")
+            # 1. Normal browse (include_vaults=False) MUST see HOUSEHOLD L3, NEVER PRIVATE:przemek vault!
+            l3_rows = pg.admin_browse_memory("l3", limit=50, query="987123", include_vaults=False)
             contents = [r["content"] for r in l3_rows]
             self.assertTrue(any(tag in c for c in contents))
             self.assertFalse(any(vault_tag in c for c in contents))
+
+            # 1b. Debug browse (include_vaults=True) unlocks personal vaults & VAULTS scope filter!
+            l3_dbg_vaults = pg.admin_browse_memory("l3", limit=50, query="987123", include_vaults=True, scope_filter="VAULTS")
+            self.assertTrue(any(vault_tag in r["content"] for r in l3_dbg_vaults))
+            self.assertFalse(any(tag in r["content"] for r in l3_dbg_vaults))
 
             # 2. Date-range purge MUST delete L1 + public L3, leaving PRIVATE:przemek vault 100% intact!
             prev = pg.admin_purge_time_range(start_ts=t_start, end_ts=t_end, layers=["l1", "l3"], zone="biuro", dry_run=True)

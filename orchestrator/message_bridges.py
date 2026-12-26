@@ -91,6 +91,122 @@ _MANAGEMENT_BOT_PREFIXES = (
 
 MAX_VOICE_MEDIA_BYTES = 25 * 1024 * 1024  # 25 MiB cap for voice note download in RAM
 
+DEFAULT_RESIDENT_PHONES: dict[str, str] = {
+    "przemek": "+48665763670",
+    "marta": "+48517459221",
+}
+
+DEFAULT_HOUSEHOLD_CHAT_KEYWORDS: tuple[str, ...] = (
+    "przedszkol",
+    "prek",
+    "pre-k",
+    "maple bear",
+    "żłob",
+    "szkoł",
+    "romek",
+    "romka",
+    "rodzin",
+    "sąsied",
+    "wspólnot",
+)
+
+
+def normalize_phone_digits(phone: str) -> str:
+    return re.sub(r"\D+", "", phone or "")
+
+
+def parse_resident_phones(raw: str | None = None) -> dict[str, str]:
+    """Parse `ALFRED_RESIDENT_PHONES` formatted as `przemek:+48665763670,marta:+48517459221`."""
+    src = raw if raw is not None else os.environ.get("ALFRED_RESIDENT_PHONES", "")
+    out = dict(DEFAULT_RESIDENT_PHONES)
+    for item in (src or "").split(","):
+        item = item.strip()
+        if not item or ":" not in item:
+            continue
+        k, v = item.split(":", 1)
+        k, v = k.strip().lower(), v.strip()
+        if k in ("przemek", "marta") and normalize_phone_digits(v):
+            out[k] = v
+    return out
+
+
+def parse_household_chat_keywords(raw: str | None = None) -> tuple[str, ...]:
+    src = raw if raw is not None else os.environ.get("ALFRED_HOUSEHOLD_CHAT_KEYWORDS", "")
+    if not (src or "").strip():
+        return DEFAULT_HOUSEHOLD_CHAT_KEYWORDS
+    items = tuple(x.strip().lower() for x in src.split(",") if x.strip())
+    return items or DEFAULT_HOUSEHOLD_CHAT_KEYWORDS
+
+
+def _default_resident_identifiers(resident_phones: dict[str, str] | None = None) -> dict[str, set[str]]:
+    phones = resident_phones or parse_resident_phones()
+    out: dict[str, set[str]] = {"przemek": set(), "marta": set()}
+    for owner in ("przemek", "marta"):
+        out[owner].add(f"@{owner}:")
+        digits = normalize_phone_digits(phones.get(owner, ""))
+        if digits:
+            out[owner].add(digits)
+            if len(digits) > 9:
+                out[owner].add(digits[-9:])
+    return out
+
+
+def resolve_chat_scope(
+    *,
+    owner_user_id: str,
+    member_ids: list[str] | None = None,
+    chat_name: str = "",
+    is_group: bool = False,
+    resident_identifiers: dict[str, set[str]] | None = None,
+    override_scope: str | None = None,
+    household_keywords: tuple[str, ...] | None = None,
+) -> str:
+    """Classify a chat as `HOUSEHOLD` vs personal vault `PRIVATE:<owner>`.
+
+    Default is strictly personal vault (`PRIVATE:<owner>`). A chat is `HOUSEHOLD` only when:
+    1. Explicitly overridden to `HOUSEHOLD` in `chat_scope_overrides`, OR
+    2. Both Przemek and Marta are participants (their 1:1 chat OR any shared group chat,
+       matched via Matrix user IDs, configured resident phone numbers, or WhatsApp LID mappings), OR
+    3. It is a group chat matching shared family/child keywords (e.g. preschool / PreK / Romek).
+    """
+    owner = (owner_user_id or "przemek").strip().lower()
+    if owner not in ("przemek", "marta"):
+        owner = "przemek"
+    default_vault = f"PRIVATE:{owner}"
+
+    if override_scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+        return override_scope
+
+    ids_map = resident_identifiers or _default_resident_identifiers()
+    m_lows = [str(m or "").lower() for m in (member_ids or [])]
+    cname_low = (chat_name or "").lower()
+    cname_digits = normalize_phone_digits(chat_name)
+
+    def _has_resident(res_key: str) -> bool:
+        tokens = ids_map.get(res_key) or set()
+        for m in m_lows:
+            for tok in tokens:
+                if tok and tok.lower() in m:
+                    return True
+        # Also match 1:1 chat name containing the spouse's exact phone digits
+        if cname_digits:
+            for tok in tokens:
+                if tok.isdigit() and len(tok) >= 9 and tok in cname_digits:
+                    return True
+        return False
+
+    has_przemek = (owner == "przemek") or _has_resident("przemek")
+    has_marta = (owner == "marta") or _has_resident("marta")
+    if has_przemek and has_marta:
+        return "HOUSEHOLD"
+
+    if is_group and cname_low:
+        kws = household_keywords if household_keywords is not None else parse_household_chat_keywords()
+        if any(kw in cname_low for kw in kws):
+            return "HOUSEHOLD"
+
+    return default_vault
+
 
 def _extract_llm_text(resp: Any) -> str:
     """Extract assistant text from a LocalLLMClient OpenAI completion dict (or raw string)."""
@@ -199,6 +315,8 @@ def decode_audio_bytes_to_pcm16(audio_bytes: bytes, *, timeout_s: float = 20.0) 
             "error",
             "-i",
             "pipe:0",
+            "-af",
+            "highpass=f=80",
             "-f",
             "s16le",
             "-acodec",
@@ -358,6 +476,7 @@ class ArchivedChatMessage:
     owner_user_id: str
     kind: str
     content: str
+    scope: str = "HOUSEHOLD"
     asr_confidence: float | None = None
     sent_at: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
 
@@ -399,6 +518,8 @@ class MatrixReadOnlyIngestor:
         sync_token_set: Callable[[str, str], None] | None = None,
         on_urgent_digest: Callable[[dict[str, Any]], None] | None = None,
         house_dict: PolishHouseDictionary | None = None,
+        resident_identifiers: dict[str, set[str]] | None = None,
+        scope_override_lookup: Callable[[str, str], str | None] | None = None,
     ) -> None:
         self.client = client
         self.accounts = list(accounts)
@@ -412,6 +533,8 @@ class MatrixReadOnlyIngestor:
         self._sync_token_set = sync_token_set
         self.on_urgent_digest = on_urgent_digest
         self.house_dict = house_dict or PolishHouseDictionary()
+        self.resident_identifiers = resident_identifiers or _default_resident_identifiers()
+        self.scope_override_lookup = scope_override_lookup
 
         self._since: dict[str, str] = {}
         self._rooms: dict[str, _RoomMeta] = {}
@@ -557,11 +680,25 @@ class MatrixReadOnlyIngestor:
 
         safe_text = sanitize_untrusted(raw_text)
         sender_name = sanitize_untrusted(meta.members.get(sender) or sender.split(":", 1)[0].lstrip("@"))
+        human_members = {
+            uid: name
+            for uid, name in meta.members.items()
+            if not any(uid.lower().startswith(p) for p in _MANAGEMENT_BOT_PREFIXES)
+        }
         non_owner_members = [
-            name for uid, name in meta.members.items() if not uid.lower().startswith(f"@{owner.lower()}:")
+            name for uid, name in human_members.items() if not uid.lower().startswith(f"@{owner.lower()}:")
         ]
-        is_group = len(meta.members) > 2
+        is_group = len(human_members) > 2
         chat_name = sanitize_untrusted(meta.name or (non_owner_members[0] if non_owner_members else room_id))
+        override = self.scope_override_lookup(platform, room_id) if self.scope_override_lookup else None
+        scope = resolve_chat_scope(
+            owner_user_id=owner,
+            member_ids=list(human_members.keys()),
+            chat_name=chat_name,
+            is_group=is_group,
+            resident_identifiers=self.resident_identifiers,
+            override_scope=override,
+        )
 
         ts_ms = ev.get("origin_server_ts")
         sent_at = (
@@ -578,6 +715,7 @@ class MatrixReadOnlyIngestor:
             is_group=is_group,
             sender_name=sender_name,
             owner_user_id=owner,
+            scope=scope,
             kind=kind,
             content=safe_text,
             asr_confidence=asr_conf,
@@ -591,6 +729,7 @@ class MatrixReadOnlyIngestor:
             is_group=is_group,
             sender_name=sender_name,
             owner_user_id=owner,
+            scope=scope,
             kind=kind,
             content=safe_text,
             asr_confidence=asr_conf,
@@ -817,6 +956,7 @@ class MatrixReadOnlyIngestor:
             chat_id=first.chat_id,
             chat_name=first.chat_name,
             owner_user_id=owner,
+            scope=first.scope,
             summary=summary_text,
             action_today=action_today,
             urgency=urgency,
@@ -927,23 +1067,68 @@ class BridgeHealthMonitor:
 
 
 def build_local_voice_note_stt() -> STTBackend | None:
-    """Lazy-build local Polish STT backend (Parakeet INT8 offline) for F25 chat voice notes."""
+    """Lazy-build Polish-first local STT backend for Admin mic & F25 chat voice notes.
+
+    Modes (`ALFRED_STT_GUARD_MODE`):
+    - `guarded` (default): Parakeet TDT INT8 (~0.4 s) wrapped in `PolishGuardedSTTBackend` with
+      automatic `faster-whisper:small` (`language="pl"`) rescue whenever Parakeet drifts out of Polish
+      (keeps Polish + occasional English loanwords fast, eliminates wrong-language transcripts!).
+    - `whisper-small`: always `faster-whisper:small` locked to `language="pl"`.
+    - `whisper-turbo`: always `faster-whisper:large-v3-turbo` locked to `language="pl"` (max accuracy).
+    """
     models_dir = os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt")
+    mode = os.environ.get("ALFRED_STT_GUARD_MODE", "guarded").strip().lower()
     parakeet_dir = os.path.join(models_dir, "parakeet-tdt-0.6b-v3")
+
+    def _build_whisper(size_name: str, *, threads: int = 4, beam: int = 1) -> STTBackend | None:
+        try:
+            from audio.stt import FasterWhisperBackend
+
+            model_id = (
+                "mobiuslabsgmbh/faster-whisper-large-v3-turbo"
+                if size_name == "large-v3-turbo"
+                else size_name
+            )
+            log.info("Loading Polish-locked FasterWhisper (%s) from %s", model_id, models_dir)
+            return FasterWhisperBackend(
+                model_id,
+                compute_type="int8",
+                cpu_threads=threads,
+                beam_size=beam,
+                download_root=models_dir,
+            )
+        except Exception as exc:
+            log.warning("Could not load FasterWhisper (%s): %s", size_name, exc)
+            return None
+
+    if mode == "whisper-turbo":
+        wb = _build_whisper("large-v3-turbo", threads=4, beam=1)
+        if wb is not None:
+            return wb
+    if mode == "whisper-small":
+        wb = _build_whisper("small", threads=4, beam=1)
+        if wb is not None:
+            return wb
+
     if os.path.isdir(parakeet_dir):
         try:
-            from audio.stt import SherpaOnnxBackend
+            from audio.stt import PolishGuardedSTTBackend, SherpaOnnxBackend
 
-            log.info("Loaded Parakeet INT8 STT for F25 chat voice notes from %s", parakeet_dir)
-            return SherpaOnnxBackend(
+            primary = SherpaOnnxBackend(
                 model_name="parakeet-tdt-0.6b-v3",
                 model_dir=parakeet_dir,
                 model_type="transducer",
-                num_threads=2,
+                num_threads=4,
+            )
+            log.info("Loaded Polish-guarded Parakeet INT8 + lazy FasterWhisper-PL fallback from %s", parakeet_dir)
+            return PolishGuardedSTTBackend(
+                primary=primary,
+                fallback_factory=lambda: _build_whisper("small", threads=4, beam=1),
             )
         except Exception as exc:
-            log.warning("Could not load Parakeet STT for voice notes: %s", exc)
-    return None
+            log.warning("Could not load Parakeet STT: %s", exc)
+
+    return _build_whisper("small", threads=4, beam=1)
 
 
 # ---------------------------------------------------------------------------
@@ -1050,6 +1235,7 @@ def import_whatsapp_export(
     chat_name: str = "",
     owner_user_id: str = "przemek",
     is_group: bool | None = None,
+    scope: str | None = None,
     store: MessageArchiveStore,
 ) -> dict[str, Any]:
     """Import a WhatsApp `.txt` or `.zip` export cleanly into `messages_archive` (idempotent, RAM-only)."""
@@ -1083,6 +1269,13 @@ def import_whatsapp_export(
     for cname, txt in texts:
         msgs = parse_whatsapp_export_text(txt, chat_name=cname, owner_user_id=owner_user_id, is_group=is_group)
         total_parsed += len(msgs)
+        eff_group = msgs[0].is_group if msgs else bool(is_group)
+        eff_scope = resolve_chat_scope(
+            owner_user_id=owner_user_id,
+            chat_name=cname,
+            is_group=eff_group,
+            override_scope=scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None,
+        )
         saved_here = 0
         for m in msgs:
             mid = store.save_archived_message(
@@ -1093,6 +1286,7 @@ def import_whatsapp_export(
                 is_group=m.is_group,
                 sender_name=m.sender_name,
                 owner_user_id=m.owner_user_id,
+                scope=eff_scope,
                 kind=m.kind,
                 content=m.content,
                 sent_at=m.sent_at,

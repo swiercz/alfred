@@ -37,6 +37,7 @@ from .message_bridges import (
     MatrixReadOnlyIngestor,
     build_local_voice_note_stt,
     parse_matrix_sync_accounts,
+    parse_resident_phones,
 )
 from .router import RouteTarget, get_default_classifier, get_default_past_l2_detector
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
@@ -103,7 +104,8 @@ def _load_env_file_overrides() -> None:
         "GEMINI_THINKING_LEVEL", "GEMINI_ENABLE_SEARCH",
         "HA_URL", "HA_TOKEN", "SIGNAL_API_URL", "SIGNAL_SENDER_NUMBER",
         "ALFRED_CALENDAR_ICS_URLS", "MATRIX_RO_URL", "MATRIX_SYNC_ACCOUNTS",
-        "ALFRED_PIPER_VOICE",
+        "ALFRED_PIPER_VOICE", "ALFRED_RESIDENT_PHONES", "ALFRED_HOUSEHOLD_CHAT_KEYWORDS",
+        "ALFRED_STT_GUARD_MODE",
     }
     try:
         with open(env_file, encoding="utf-8") as fh:
@@ -176,6 +178,7 @@ def run_daemon(
     matrix_accounts = parse_matrix_sync_accounts(os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
     matrix_ingestor: MatrixReadOnlyIngestor | None = None
     if matrix_client is not None and matrix_accounts:
+        res_ids = pg.load_resident_bridge_identifiers(parse_resident_phones())
         matrix_ingestor = MatrixReadOnlyIngestor(
             client=matrix_client,
             accounts=matrix_accounts,
@@ -184,6 +187,8 @@ def run_daemon(
             stt_factory=build_local_voice_note_stt,
             sync_token_get=lambda owner: tts_bus._r.get(f"alfred:matrix:sync_token:{owner}"),
             sync_token_set=lambda owner, tok: tts_bus._r.set(f"alfred:matrix:sync_token:{owner}", tok),
+            resident_identifiers=res_ids,
+            scope_override_lookup=pg.get_chat_scope_override,
         )
     bridge_monitor = BridgeHealthMonitor(
         matrix_client=matrix_client,

@@ -19,7 +19,9 @@ from audio.stt import (
     DualPassPolicy,
     DualPassTranscriber,
     MockSTTBackend,
+    PolishGuardedSTTBackend,
     PolishHouseDictionary,
+    detect_non_polish_language,
     detect_wake_word,
     is_hallucination,
 )
@@ -270,6 +272,53 @@ class TestAudioComponents(unittest.TestCase):
         self.assertEqual(len(chunks), 2)
         self.assertEqual(backend.calls, ["Cześć Przemek.", "Światło w salonie włączone."])
         self.assertTrue(chunks[0].to_wav_bytes().startswith(b"RIFF"))
+
+    def test_polish_language_guard_allows_english_loanwords_and_rescues_wrong_language(self) -> None:
+        # Clean Polish & Polish with English loanwords/phrases MUST stay on fast path (False)
+        self.assertFalse(detect_non_polish_language("Włącz światło w salonie i sprawdź jutrzejszy kalendarz Romka.")[0])
+        self.assertFalse(detect_non_polish_language("Zrób deployment tego docker compose i sprawdź deadline na meeting.")[0])
+        self.assertFalse(detect_non_polish_language("Idziemy jutro do Maple Bear PreK na zebranie z rodzicami.")[0])
+        self.assertFalse(detect_non_polish_language("OK, super.")[0])
+
+        # Wrong language drift MUST be detected (True)
+        self.assertTrue(detect_non_polish_language("Привет, как дела сегодня в офисе?")[0])
+        self.assertTrue(detect_non_polish_language("Ich möchte heute Abend ein Buch lesen.")[0])
+        self.assertTrue(detect_non_polish_language("Dobrý den, jak se dnes máte?")[0])
+        self.assertTrue(
+            detect_non_polish_language(
+                "Please turn on the living room lights and check the weather forecast for tomorrow morning."
+            )[0]
+        )
+
+        # PolishGuardedSTTBackend: fast Polish stays fast (0 fallback calls)
+        fallback_calls = 0
+
+        def _make_fb() -> MockSTTBackend:
+            def _fn(_pcm: bytes) -> tuple[str, float]:
+                nonlocal fallback_calls
+                fallback_calls += 1
+                return ("Włącz światło w salonie proszę.", 0.93)
+
+            return MockSTTBackend("faster-whisper:small", _fn)
+
+        guarded_ok = PolishGuardedSTTBackend(
+            primary=MockSTTBackend("parakeet-tdt-0.6b-v3", lambda _p: ("Sprawdź nasz weekly meeting w kalendarzu.", 0.91)),
+            fallback_factory=_make_fb,
+        )
+        r_ok = guarded_ok.transcribe(_tone_pcm(800), language="pl")
+        self.assertIn("weekly meeting", r_ok.text)
+        self.assertEqual(fallback_calls, 0)
+
+        # Wrong language from Parakeet -> automatic Whisper PL rescue!
+        guarded_drift = PolishGuardedSTTBackend(
+            primary=MockSTTBackend("parakeet-tdt-0.6b-v3", lambda _p: ("Привет, включи свет в гостиной.", 0.88)),
+            fallback_factory=_make_fb,
+        )
+        r_rescued = guarded_drift.transcribe(_tone_pcm(800), language="pl")
+        self.assertEqual(fallback_calls, 1)
+        self.assertEqual(r_rescued.text, "Włącz światło w salonie proszę.")
+        self.assertIn("faster-whisper:small", r_rescued.model)
+        self.assertIn("pl-guard:non_latin_script", r_rescued.model)
 
 
 @unittest.skipUnless(os.environ.get("ALFRED_LIVE_TESTS") == "1", "Set ALFRED_LIVE_TESTS=1 for live Redis+Postgres E2E")

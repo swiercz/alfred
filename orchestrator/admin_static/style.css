@@ -77,7 +77,13 @@ html, body {
   font-size: 12px;
   color: #fda4af;
 }
+.vault-shield.vault-unlocked {
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
 .vault-shield-sub { font-size: 11px; color: #fecdd3; opacity: 0.85; margin-top: 2px; }
+.vault-shield.vault-unlocked .vault-shield-sub { color: #fef3c7; }
 
 .debug-shield {
   background: rgba(245, 158, 11, 0.14);
@@ -186,7 +192,10 @@ html, body {
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 14px 16px;
+  transition: border-color 0.14s ease, transform 0.14s ease;
 }
+.kpi-card.kpi-clickable { cursor: pointer; }
+.kpi-card.kpi-clickable:hover { border-color: var(--primary); transform: translateY(-1px); }
 .kpi-title { font-size: 12px; color: var(--text-muted); font-weight: 600; }
 .kpi-value { font-size: 26px; font-weight: 800; margin: 4px 0; color: #f8fafc; }
 .kpi-sub { font-size: 11.5px; color: var(--text-muted); }
@@ -207,6 +216,9 @@ html, body {
 .pill-purple { background: rgba(167, 139, 250, 0.16); color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 0.45); }
 .pill-blue { background: rgba(56, 189, 248, 0.16); color: #bae6fd; border: 1px solid rgba(56, 189, 248, 0.45); }
 .pill-muted { background: rgba(148, 163, 184, 0.14); color: var(--text-muted); border: 1px solid var(--border); }
+.pill-vault { background: rgba(244, 63, 94, 0.18); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.55); }
+.pill-link { cursor: pointer; }
+.pill-link:hover { filter: brightness(1.18); text-decoration: underline; }
 
 .btn {
   border: 1px solid transparent;
@@ -290,6 +302,18 @@ input:focus, select:focus, textarea:focus {
   background: rgba(167, 139, 250, 0.22);
   color: #f5f3ff;
 }
+.chk-vault {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.1);
+  color: #fda4af;
+}
+.chk-vault:has(input:checked) {
+  border-color: rgba(244, 63, 94, 0.78);
+  background: rgba(244, 63, 94, 0.24);
+  color: #ffe4e6;
+}
 
 .quick-prompts { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
 .chip {
@@ -319,11 +343,31 @@ code {
   font-size: 13px;
 }
 .alert-info { background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.35); color: #e0f2fe; }
+.alert-warn { background: rgba(245, 158, 11, 0.13); border: 1px solid rgba(245, 158, 11, 0.48); color: #fef3c7; }
 .alert-ok { background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.4); color: #d1fae5; }
 .alert-err { background: rgba(244, 63, 94, 0.14); border: 1px solid rgba(244, 63, 94, 0.45); color: #ffe4e6; }
 
-/* Full-Flow Chat */
-.chat-window { display: flex; flex-direction: column; height: 520px; padding: 0; overflow: hidden; }
+/* Full-Flow Chat — spacious viewport + compact quickbar */
+.chat-controls-compact { padding: 10px 14px; }
+.chat-quickbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.chat-opts-drawer {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(38, 51, 77, 0.85);
+}
+.chat-window {
+  display: flex;
+  flex-direction: column;
+  height: calc(100vh - 220px);
+  min-height: 460px;
+  padding: 0;
+  overflow: hidden;
+}
 .chat-messages {
   flex: 1;
   overflow-y: auto;
@@ -374,22 +418,100 @@ code {
   color: #a7f3d0;
 }
 .debug-card {
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.4);
-  border-radius: 8px;
-  padding: 6px 10px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  border-radius: 9px;
+  padding: 8px 11px;
   font-size: 12px;
   color: #fde68a;
   margin-top: 4px;
+  width: 100%;
+  max-width: 780px;
 }
-.debug-card summary { cursor: pointer; font-weight: 600; }
+.debug-card summary { cursor: pointer; font-weight: 600; user-select: none; }
 .debug-card pre {
   margin: 6px 0 0;
   font-family: var(--font-mono);
   font-size: 11px;
   white-space: pre-wrap;
-  color: #fef3c7;
+  color: #e2e8f0;
+  background: #060a14;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  max-height: 260px;
+  overflow: auto;
 }
+.dbg-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.dbg-section {
+  background: rgba(22, 31, 51, 0.85);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 8px 10px;
+  color: var(--text);
+}
+.dbg-sec-title {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #fcd34d;
+  margin-bottom: 5px;
+}
+.dbg-pills { display: flex; flex-wrap: wrap; gap: 4px; }
+.dbg-prob-row {
+  display: grid;
+  grid-template-columns: 112px 1fr 38px;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  margin-top: 3px;
+}
+.dbg-prob-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  overflow: hidden;
+}
+.dbg-prob-fill { height: 100%; background: var(--primary); border-radius: 999px; }
+.dbg-item-list { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.dbg-item {
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(38, 51, 77, 0.85);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.dbg-item.is-vault { border-color: rgba(244, 63, 94, 0.45); background: rgba(244, 63, 94, 0.07); }
+.dbg-item.is-withheld { border-color: rgba(148, 163, 184, 0.35); opacity: 0.85; }
+.dbg-nested { margin-top: 8px; }
+.dbg-nested summary { font-size: 11.5px; color: var(--primary); font-weight: 600; cursor: pointer; }
+
+.danger-drawer { padding: 14px 16px; }
+.danger-drawer-summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 13.5px;
+  color: #fda4af;
+  user-select: none;
+}
+.subcard {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 13px 14px;
+}
+.subcard-danger { border-color: rgba(244, 63, 94, 0.35); }
+.browse-toolbar { flex-wrap: wrap; }
+.scope-select { width: auto; min-width: 175px; padding: 4px 8px; font-size: 12px; }
+.scope-select.is-vault { border-color: rgba(244, 63, 94, 0.55); color: #fda4af; }
+.scope-select.is-household { border-color: rgba(16, 185, 129, 0.5); color: #6ee7b7; }
 
 .chat-input-bar {
   display: flex;

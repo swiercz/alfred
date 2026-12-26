@@ -75,8 +75,8 @@ class _FakePG:
     def fetch_uncompressed_chat_batches(self, *, max_batches: int = 12, max_msgs_per_batch: int = 30, platform=None, gap_days: int = 7):
         return list(self.uncompressed_batches[:max_batches])
 
-    def upsert_l2_state(self, *, session_id: str, zone: str, state, embedding=None):
-        self.saved_l2.append({"session_id": session_id, "zone": zone, "state": dict(state), "embedding": embedding})
+    def upsert_l2_state(self, *, session_id: str, zone: str, state, embedding=None, scope: str = "HOUSEHOLD"):
+        self.saved_l2.append({"session_id": session_id, "zone": zone, "scope": scope, "state": dict(state), "embedding": embedding})
 
     def mark_messages_compressed_to_l2(self, msg_ids, l2_session_id):
         ids = list(msg_ids)
@@ -279,6 +279,44 @@ class TestDreamingJob(unittest.TestCase):
         wk = job.run_weekly_deep(lookback_days=90)
         self.assertEqual(wk["new_facts"], 1)
         self.assertEqual(pg.consolidated_sids[-1], (["l2:salon:1"], True))
+
+    def test_private_chat_vault_scope_propagates_to_l2_and_l3_without_household_leak(self) -> None:
+        pg = _FakePG()
+        pg.uncompressed_batches = [
+            {
+                "platform": "whatsapp",
+                "chat_id": "!dm_bogdan:alfred.local",
+                "chat_name": "Bogdan",
+                "is_group": False,
+                "owner_user_id": "przemek",
+                "scope": "PRIVATE:przemek",
+                "messages": [
+                    {"msg_id": 91, "platform": "whatsapp", "chat_id": "!dm_bogdan:alfred.local", "chat_name": "Bogdan", "sender_name": "Bogdan", "content": "Potwierdzam wyjazd na delegację do Gdańska 12 marca.", "sent_at": "2026-12-20T10:00:00+00:00"},
+                ],
+            }
+        ]
+        llm = _FakeLLM()
+        job = DreamingJob(llm=llm, pg=pg)
+        chat_st = job.compress_chat_messages_to_l2()
+        self.assertEqual(chat_st["l2_sessions_created"], 1)
+        self.assertEqual(pg.saved_l2[0]["scope"], "PRIVATE:przemek")
+
+        # Now consolidate that PRIVATE:przemek L2 thread: even though _FakeLLM emits scope="HOUSEHOLD",
+        # Fail-Safe Private enforcement MUST force scope="PRIVATE:przemek" and owner_id="przemek"!
+        pg.recent_l2_summaries = lambda **_kw: [  # type: ignore[method-assign]
+            {
+                "session_id": pg.saved_l2[0]["session_id"],
+                "zone": "chat:whatsapp",
+                "scope": "PRIVATE:przemek",
+                "topic": "Delegacja Gdańsk",
+                "summary": "Wyjazd służbowy do Gdańska 12 marca.",
+                "updated_at": "2026-12-20",
+            }
+        ]
+        cons = job.run_consolidation(kind="manual", lookback_days=7, only_pending=True)
+        self.assertEqual(cons["new_facts"], 1)
+        self.assertEqual(pg.saved_l3[-1]["scope"], "PRIVATE:przemek")
+        self.assertEqual(pg.saved_l3[-1]["owner_id"], "przemek")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Toggle Alfred Admin Console Debug Mode (L1 / L2 / public L3 / Redis-L1 / KG memory browser).
-# Personal vaults (`PRIVATE:*` and `SECRET`) remain strictly blocked even in debug mode!
+# Toggle Alfred Admin Console Debug Mode (L1 / L2 / L3 including personal vaults PRIVATE:*, Redis-L1, KG, vault_access_log, rich chat debug).
+# In normal mode (ALFRED_ADMIN_DEBUG=0), personal vaults remain strictly locked!
 #
 # Usage:
 #   bash deploy/alfred-vm/tools/admin_debug.sh on       # enable debug memory browser & recreate admin-ui
@@ -50,7 +50,7 @@ case "$CMD" in
         set_env_val 1
         docker compose -f "$COMPOSE_FILE" up -d admin-ui
         wait_healthy
-        echo "Admin UI DEBUG mode ENABLED (https://172.23.0.7:8444 — podgląd L1/L2/L3 jawne/Redis-L1/KG aktywny; sejfy PRIVATE:* nadal zablokowane)."
+        echo "Admin UI DEBUG mode ENABLED (https://172.23.0.7:8444 — podgląd L1/L2/L3 włącznie z sejfami PRIVATE:*, Redis-L1, KG, audytem sejfów i rozbudowanym inspektorem czatu)."
         ;;
     off)
         set_env_val 0

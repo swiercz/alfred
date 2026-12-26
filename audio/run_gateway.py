@@ -23,6 +23,7 @@ from .stt import (
     DualPassPolicy,
     DualPassTranscriber,
     FasterWhisperBackend,
+    PolishGuardedSTTBackend,
     SherpaOnnxBackend,
 )
 from .vad import AdaptiveEnergyVAD, SileroOnnxVAD
@@ -47,12 +48,20 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
         confidence_threshold=args.confidence_threshold,
     )
     if args.backend == "hybrid":
-        fast = SherpaOnnxBackend(
+        parakeet = SherpaOnnxBackend(
             model_name="parakeet-tdt-0.6b-v3",
             model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
             model_type="transducer",
             num_threads=args.fast_threads,
         )
+        pl_guard_fb = FasterWhisperBackend(
+            args.fast_model or "small",
+            compute_type="int8",
+            cpu_threads=args.fast_threads,
+            beam_size=1,
+            download_root=args.models_dir,
+        )
+        fast = PolishGuardedSTTBackend(primary=parakeet, fallback=pl_guard_fb)
         accurate = (
             FasterWhisperBackend(
                 args.accurate_model,

@@ -1,13 +1,14 @@
-"""Alfred Web Administration Console & Full-Flow Chat Server (100% Docker, VPN-only, ZERO vault access).
+"""Alfred Web Administration Console & Full-Flow Chat Server (100% Docker, VPN-only).
 
 Serves:
 - Modern offline Polish Admin Dashboard & Full-Flow Chat SPA (`orchestrator/admin_static/`)
-- Vault-free L1/L2/L3/KG/Messages statistics, browsing, and safe date-range purge
+- L1/L2/L3/KG/Messages statistics, manual Dreaming triggers, per-chat scope manager, and safe date-range purge
+- Strict vault exclusion in normal mode (`ALFRED_ADMIN_DEBUG=0`); unlocked vault inspection & rich debug context in debug mode (`ALFRED_ADMIN_DEBUG=1` / `--debug`)
 - Chat bridge management (WhatsApp QR/Phone, Messenger E2EE, Signal QR/status)
 - Masked `.env` tokens/config editor, Home Assistant connectivity test, Docker container status & logs
 - Full-Flow Web Chat executing the exact production `TurnHandler` pipeline (F16, Router L1, Bocian/HA
   with Hard Block U19, Gemini Tier-2 Router + PII scrubbing + SSE streaming, Mediator, Research)
-  with strict vault exclusion (`PRIVATE:*` / `SECRET` facts are never accessible from Admin UI).
+  with mode/channel-based vault rules (`SOLO_*` / Signal 1:1 -> local Bocian only).
 
 Usage:
   PYTHONDONTWRITEBYTECODE=1 python3 -m orchestrator.admin_server --host 0.0.0.0 --port 8090
@@ -58,9 +59,10 @@ from .message_bridges import (
     decode_audio_bytes_to_pcm16,
     import_whatsapp_export,
     parse_matrix_sync_accounts,
+    parse_resident_phones,
 )
 from .pii import PolishPiiScrubber
-from .privacy import HouseMode, PrivacyState, filter_l3_facts
+from .privacy import HouseMode, PrivacyState, allowed_scopes_for_turn, filter_l3_facts
 from .router import RouteTarget, classify_query, get_default_classifier, get_default_past_l2_detector, needs_past_l2
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore
 from .streaming import GeminiClient, GeminiModelRouter
@@ -101,8 +103,11 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "SIGNAL_SENDER_NUMBER", "group": "signal", "label": "Numer telefonu Alfreda (Signal)", "secret": False, "editable": True},
     {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Węzły audio Wyse (node=zone=tcp://...)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_PIPER_VOICE", "group": "audio", "label": "Głos lokalnego Piper PL TTS", "secret": False, "editable": True},
     {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki)", "secret": False, "editable": True},
+    {"key": "ALFRED_RESIDENT_PHONES", "group": "bridges", "label": "Telefony domowników (Sejf vs HOUSEHOLD)", "secret": False, "editable": True},
+    {"key": "ALFRED_HOUSEHOLD_CHAT_KEYWORDS", "group": "bridges", "label": "Słowa-klucze wspólnych grup (HOUSEHOLD)", "secret": False, "editable": True},
     {"key": "MATRIX_RO_URL", "group": "bridges", "label": "Bramka Matrix Hard Read-Only", "secret": False, "editable": False},
     {"key": "MATRIX_SYNC_ACCOUNTS", "group": "bridges", "label": "Tokeny sync Matrix (przemek/marta)", "secret": True, "editable": False},
 ]
@@ -962,10 +967,14 @@ class AlfredAdminContext:
             self.gemini_router._blocked_until.clear()
         return cleared
 
+    def _resident_phones(self) -> dict[str, str]:
+        raw = self.env_mgr._read_raw_map().get("ALFRED_RESIDENT_PHONES", os.environ.get("ALFRED_RESIDENT_PHONES", ""))
+        return parse_resident_phones(raw)
+
     def overview(self) -> dict[str, Any]:
         return {
             "timestamp": dt.datetime.now().astimezone().isoformat(),
-            "vaults_accessible": False,
+            "vaults_accessible": bool(self.debug_mode),
             "debug_mode": self.debug_mode,
             "containers": self.docker.list_alfred_containers(),
             "llms": self.probe_llms(),
@@ -979,18 +988,23 @@ class AlfredAdminContext:
                 "search_enabled": bool(self.gemini.use_google_search),
             },
             "bridges": self.bridge_monitor.check_all(),
-            "chat_apps": self.pg.admin_chat_apps_stats(),
+            "chat_apps": self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode),
         }
 
     def bridges_accounts_summary(self) -> dict[str, Any]:
-        """Unified visual summary of paired WhatsApp, Messenger, and Signal accounts + archive stats."""
+        """Unified visual summary of paired WhatsApp, Messenger, and Signal accounts + archive stats & chat scopes."""
         health = self.bridge_monitor.check_all()
-        chat_stats = self.pg.admin_chat_apps_stats()
+        chat_stats = self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode)
         paired = self.pg.admin_bridge_paired_accounts()
         sig = self.bridges.signal_status()
         configured_mx = dict(parse_matrix_sync_accounts(
             self.env_mgr._read_raw_map().get("MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
         ))
+        chats_list = (
+            self.pg.list_archived_chats_with_scopes(include_vaults=self.debug_mode)
+            if hasattr(self.pg, "list_archived_chats_with_scopes")
+            else []
+        )
 
         def _build_matrix_platform(plat: str, health_key: str) -> dict[str, Any]:
             db_logins = paired.get(plat, [])
@@ -1024,6 +1038,10 @@ class AlfredAdminContext:
             sig_accounts.append({"number": str(num), "connected": True})
 
         return {
+            "debug_mode": self.debug_mode,
+            "vaults_accessible": bool(self.debug_mode),
+            "resident_phones": self._resident_phones(),
+            "chats": chats_list,
             "health": health,
             "whatsapp": _build_matrix_platform("whatsapp", "mautrix-whatsapp"),
             "messenger": _build_matrix_platform("messenger", "mautrix-meta"),
@@ -1049,11 +1067,19 @@ class AlfredAdminContext:
         accounts = parse_matrix_sync_accounts(raw_acc)
         if not accounts:
             raise RuntimeError("Brak skonfigurowanych kont MATRIX_SYNC_ACCOUNTS w .env")
+        res_ids = (
+            self.pg.load_resident_bridge_identifiers(self._resident_phones())
+            if hasattr(self.pg, "load_resident_bridge_identifiers")
+            else None
+        )
+        override_fn = getattr(self.pg, "get_chat_scope_override", None)
         ingestor = MatrixReadOnlyIngestor(
             client=self.matrix_ro_client,
             accounts=accounts,
             store=self.pg,
             llm=None,  # archive history cleanly without LLM triage flood
+            resident_identifiers=res_ids,
+            scope_override_lookup=override_fn,
         )
         res = ingestor.backfill_all_rooms(max_pages_per_room=max_pages_per_room)
         res["invites_accepted"] = invites_res
@@ -1086,7 +1112,7 @@ class AlfredAdminContext:
         }
         if run_l3 and chat_l2.get("l2_sessions_created", 0) > 0:
             l3_stats = job.run_consolidation(kind="manual", lookback_days=1, lookback_hours=1)
-        chat_stats = self.pg.admin_chat_apps_stats()
+        chat_stats = self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode)
         remaining = sum(int(v.get("uncompressed_count") or 0) for v in chat_stats.values())
         return {
             **chat_l2,
@@ -1105,7 +1131,11 @@ class AlfredAdminContext:
         return st
 
     def get_dreaming_status(self) -> dict[str, Any]:
-        queues = self.pg.dreaming_queue_summary() if hasattr(self.pg, "dreaming_queue_summary") else {}
+        queues = (
+            self.pg.dreaming_queue_summary(include_vaults=self.debug_mode)
+            if hasattr(self.pg, "dreaming_queue_summary")
+            else {}
+        )
         return {"job": self._dreaming_state_snapshot(), "queues": queues}
 
     def start_dreaming_job(
@@ -1331,9 +1361,13 @@ class AlfredAdminContext:
             if self._stt_backend is None:
                 stt = build_local_voice_note_stt()
                 if stt is None:
-                    raise RuntimeError("Lokalny model STT Parakeet INT8 jest niedostępny")
+                    raise RuntimeError("Lokalny model polskiego STT jest niedostępny")
                 self._stt_backend = stt
         return self._stt_backend
+
+    def reset_stt_backend(self) -> None:
+        with self._stt_lock:
+            self._stt_backend = None
 
     def transcribe_audio_bytes(self, raw_bytes: bytes) -> dict[str, Any]:
         if not raw_bytes:
@@ -1349,6 +1383,9 @@ class AlfredAdminContext:
                 "text": "",
                 "confidence": 0.0,
                 "model": "none",
+                "language": "pl",
+                "guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
+                "fallback_used": False,
                 "decode_ms": round((t_dec - t0) * 1000, 1),
                 "stt_ms": 0.0,
                 "audio_ms": int(len(pcm16) / 32),
@@ -1359,10 +1396,14 @@ class AlfredAdminContext:
         text = self._house_dict.normalize(res.text or "")
         if getattr(res, "is_hallucination", False):
             text = ""
+        res_model = getattr(res, "model", None) or getattr(stt, "model_name", "polish-guarded-stt")
         return {
             "text": text,
             "confidence": round(float(getattr(res, "confidence", 1.0)), 3),
-            "model": getattr(stt, "model_name", "parakeet-tdt-0.6b-v3"),
+            "model": str(res_model),
+            "language": str(getattr(res, "language", "pl") or "pl"),
+            "guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
+            "fallback_used": "whisper" in str(res_model).lower() and "guarded" in str(getattr(stt, "model_name", "")).lower(),
             "decode_ms": round((t_dec - t0) * 1000, 1),
             "stt_ms": round((t_stt - t_dec) * 1000, 1),
             "audio_ms": int(len(pcm16) / 32),  # 16000 Hz * 2 B = 32 B/ms
@@ -1370,14 +1411,15 @@ class AlfredAdminContext:
 
     def audio_status(self) -> dict[str, Any]:
         voices = self.list_tts_voices()
-        stt_dir = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt")) / "parakeet-tdt-0.6b-v3"
-        stt_ok = (self._stt_backend is not None) or stt_dir.is_dir()
+        stt_root = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"))
+        stt_ok = (self._stt_backend is not None) or (stt_root / "parakeet-tdt-0.6b-v3").is_dir() or (stt_root / "small").is_dir()
         return {
             "tts_available": len(voices) > 0,
             "tts_voices": voices,
             "default_voice": self.default_tts_voice_id(),
             "stt_available": stt_ok,
-            "stt_model": getattr(self._stt_backend, "model_name", "parakeet-tdt-0.6b-v3") if stt_ok else None,
+            "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
+            "stt_model": getattr(self._stt_backend, "model_name", "polish-guarded(parakeet+whisper-pl)") if stt_ok else None,
         }
 
     def debug_redis_l1_dump(
@@ -1612,12 +1654,17 @@ class AlfredAdminContext:
         )
 
         # 3. Retrieve L3 candidates (including vault candidates; TurnHandler's filter_l3_facts enforces mode/channel rules!)
+        allowed_scopes = allowed_scopes_for_turn(privacy, channel=ch, requester_id=requester_id)
+        t_emb0 = time.monotonic()
         q_emb = None
         if self.embedder is not None:
             try:
                 q_emb = self.embedder.embed_query(q)
             except Exception as exc:
                 log.debug("Admin chat embed failed: %s", exc)
+        embed_ms = round((time.monotonic() - t_emb0) * 1000, 1)
+
+        t_l30 = time.monotonic()
         raw_l3 = []
         max_dist = 0.23 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
         try:
@@ -1630,36 +1677,42 @@ class AlfredAdminContext:
             )
         except Exception as exc:
             log.debug("Admin chat L3 search failed: %s", exc)
+        l3_search_ms = round((time.monotonic() - t_l30) * 1000, 1)
 
         # Evaluate effective allowed facts (without double-logging vault audit; TurnHandler performs audit)
         eff_allowed, _ = filter_l3_facts(raw_l3, privacy, channel=ch, requester_id=requester_id, on_vault_read=None)
+        allowed_ids = {id(f) for f in eff_allowed}
         public_allowed = [f for f in eff_allowed if not f.scope.startswith("PRIVATE:") and "SECRET" not in f.flags]
         vault_candidates = [f for f in raw_l3 if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags]
         vault_allowed = [f for f in eff_allowed if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags]
         vault_used = len(vault_allowed) > 0
         vault_withheld = len(vault_candidates) > len(vault_allowed)
+        l3_withheld = [f for f in raw_l3 if id(f) not in allowed_ids]
 
+        t_gate0 = time.monotonic()
+        # Zero-extra-latency semantic past-recall gate: ONLY query historical memory_l2 when asking about past threads!
+        past_l2_dec = needs_past_l2(q, query_embedding=q_emb)
+        past_l2_gate_ms = round((time.monotonic() - t_gate0) * 1000, 1)
+
+        t_ctx0 = time.monotonic()
         l2_summary = ""
         active_l2_sid: str | None = None
         try:
-            recent_l2 = [s for s in self.pg.recent_l2_summaries(hours=6, limit=8) if s.get("zone") == zone]
+            recent_l2 = [
+                s
+                for s in self.pg.recent_l2_summaries(hours=6, limit=12)
+                if s.get("zone") == zone and str(s.get("scope") or "HOUSEHOLD") in allowed_scopes
+            ]
             if recent_l2:
                 l2_summary = str(recent_l2[-1].get("summary") or "")
                 active_l2_sid = str(recent_l2[-1].get("session_id") or "") or None
         except Exception as exc:
             log.debug("Admin chat L2 fetch failed: %s", exc)
 
-        # Zero-extra-latency semantic past-recall gate: ONLY query historical memory_l2 when asking about past threads!
-        past_l2_dec = needs_past_l2(q, query_embedding=q_emb)
         historical_l2: list[dict[str, Any]] = []
-
-        # Search archived WhatsApp/Messenger/Signal messages & Gemma digests when privacy allows household context
         chat_messages: list[dict[str, Any]] = []
         message_digests: list[dict[str, Any]] = []
-        household_ok = (ch == "private") or (
-            (not privacy.remote_audience) and mode_enum in (HouseMode.SOLO_PRZEMEK, HouseMode.SOLO_MARTA, HouseMode.FAMILY)
-        )
-        if household_ok:
+        if allowed_scopes:
             if past_l2_dec.triggered and hasattr(self.pg, "search_memory_l2"):
                 try:
                     max_l2_dist = 0.25 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
@@ -1670,20 +1723,23 @@ class AlfredAdminContext:
                         query_embedding=q_emb,
                         max_vector_distance=max_l2_dist,
                         exclude_session_ids=(active_l2_sid,) if active_l2_sid else (),
+                        allowed_scopes=allowed_scopes,
                     )
                 except Exception as exc:
                     log.debug("Admin chat historical L2 search failed: %s", exc)
             try:
-                chat_messages = self.pg.search_messages_archive(q, limit=6)
+                chat_messages = self.pg.search_messages_archive(q, limit=6, allowed_scopes=allowed_scopes)
             except Exception as exc:
                 log.debug("Admin chat messages_archive search failed: %s", exc)
             if any(k in q.lower() for k in ("wiadomoś", "whatsapp", "messenger", "signal", "pisał", "kurier", "grupy", "przedszkol")):
                 try:
-                    message_digests = self.pg.recent_message_digests(limit=5, days=14)
+                    message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
                 except Exception as exc:
                     log.debug("Admin chat digests fetch failed: %s", exc)
+        context_fetch_ms = round((time.monotonic() - t_ctx0) * 1000, 1)
 
         # 4. Pre-compute diagnostic router + PII scrub preview (mirrors exact TurnHandler decisions)
+        t_rt0 = time.monotonic()
         cloud_ok = bool(self.gemini.api_key)
         pre_decision = classify_query(
             q,
@@ -1691,13 +1747,41 @@ class AlfredAdminContext:
             cloud_available=cloud_ok,
             query_embedding=q_emb,
         )
-        _, pii_map = self.scrubber.anonymize(q)
+        router_ms = round((time.monotonic() - t_rt0) * 1000, 1)
+
+        t_pii0 = time.monotonic()
+        scrubbed_q, pii_map = self.scrubber.anonymize(q)
         pii_tags = list(pii_map.placeholder_to_original.keys())
+        pii_ms = round((time.monotonic() - t_pii0) * 1000, 1)
+
+        allow_cloud = (not privacy.private_mode) and cloud_ok
+        downgrade_reasons: list[str] = []
+        if privacy.private_mode:
+            downgrade_reasons.append("private_mode")
+        if has_sensitive_context(eff_allowed):
+            downgrade_reasons.append("vault_or_sensitive_l3")
+        if historical_l2:
+            downgrade_reasons.append(f"historical_l2({len(historical_l2)})")
+        if chat_messages:
+            downgrade_reasons.append(f"messages_archive({len(chat_messages)})")
+        if message_digests:
+            downgrade_reasons.append(f"message_digests({len(message_digests)})")
+        if not cloud_ok:
+            downgrade_reasons.append("gemini_api_key_missing")
 
         now = dt.datetime.now().astimezone()
         now_label = now.strftime("%Y-%m-%d %H:%M")
         presence_label = f"{speaker_name} ({mode_enum.value})"
         handler = self._build_turn_handler()
+
+        t_llm0 = time.monotonic()
+        llm_first_ms: float | None = None
+
+        def _tracked_sentence(sent: str) -> None:
+            nonlocal llm_first_ms
+            if llm_first_ms is None:
+                llm_first_ms = round((time.monotonic() - t_llm0) * 1000, 1)
+            _wrapped_sentence(sent)
 
         if chat_mode == "mediator":
             res = handler.handle_mediator_turn(
@@ -1709,7 +1793,7 @@ class AlfredAdminContext:
                 privacy=privacy,
                 now_label=now_label,
                 presence_label=presence_label,
-                on_sentence=_wrapped_sentence,
+                on_sentence=_tracked_sentence,
             )
         elif chat_mode == "research":
             res = handler.handle_research_turn(
@@ -1722,7 +1806,7 @@ class AlfredAdminContext:
                 presence_label=presence_label,
                 l3_candidates=raw_l3,
                 l2_summary=l2_summary,
-                on_sentence=_wrapped_sentence,
+                on_sentence=_tracked_sentence,
             )
         else:
             res = handler.handle_turn(
@@ -1741,10 +1825,12 @@ class AlfredAdminContext:
                 chat_messages=chat_messages,
                 message_digests=message_digests,
                 query_embedding=q_emb,
-                on_sentence=_wrapped_sentence,
+                on_sentence=_tracked_sentence,
             )
+        llm_total_ms = round((time.monotonic() - t_llm0) * 1000, 1)
 
         # 5. Optional L1 -> L2 -> L3 memory ingestion (strictly respects privacy & F16 guards!)
+        t_mem0 = time.monotonic()
         if not save_to_memory:
             memory_save: dict[str, Any] = {"requested": False, "saved": False, "reason": "disabled"}
         elif not privacy.allow_recording:
@@ -1753,8 +1839,26 @@ class AlfredAdminContext:
             memory_save = {"requested": True, "saved": False, "reason": "privacy_cmd_skipped"}
         else:
             memory_save = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=q)
+        memory_save_ms = round((time.monotonic() - t_mem0) * 1000, 1)
 
         total_ms = round((time.monotonic() - t0) * 1000, 1)
+        model_used = (
+            self.gemini.last_used_model
+            if res.backend == "gemini"
+            else ("bocian-s-1.01" if res.backend == "bocian" else res.backend)
+        )
+        timings_ms = {
+            "embed_ms": embed_ms,
+            "l3_search_ms": l3_search_ms,
+            "past_l2_gate_ms": past_l2_gate_ms,
+            "context_fetch_ms": context_fetch_ms,
+            "router_ms": router_ms,
+            "pii_ms": pii_ms,
+            "llm_ttft_ms": llm_first_ms if llm_first_ms is not None else llm_total_ms,
+            "llm_total_ms": llm_total_ms,
+            "memory_save_ms": memory_save_ms,
+            "total_ms": total_ms,
+        }
         out: dict[str, Any] = {
             "text": res.text,
             "sentences": res.sentences,
@@ -1764,13 +1868,11 @@ class AlfredAdminContext:
             "pre_router_reason": pre_decision.reason,
             "sensitive_context_downgrade": has_sensitive_context(eff_allowed) or bool(chat_messages) or bool(historical_l2),
             "backend": res.backend,
-            "model_used": (
-                self.gemini.last_used_model
-                if res.backend == "gemini"
-                else ("bocian-s-1.01" if res.backend == "bocian" else res.backend)
-            ),
+            "model_used": model_used,
             "ttft_ms": first_sent_ms if first_sent_ms is not None else total_ms,
             "total_ms": total_ms,
+            "timings_ms": timings_ms,
+            "allowed_scopes": allowed_scopes,
             "pii_masked": pii_tags,
             "l3_used": len(eff_allowed),
             "l3_public_used": len(public_allowed),
@@ -1791,7 +1893,36 @@ class AlfredAdminContext:
             "memory_save": memory_save,
         }
         if self.debug_mode:
+            def _withhold_reason(f: Any) -> str:
+                if f.scope.startswith("PRIVATE:"):
+                    owner = f.scope.split(":", 1)[1]
+                    if owner != requester_id:
+                        return f"vault_other_owner({owner})"
+                    if ch != "private" and privacy.mode not in (HouseMode.SOLO_PRZEMEK, HouseMode.SOLO_MARTA):
+                        return f"vault_requires_solo_or_1to1(mode={privacy.mode.value})"
+                    if privacy.remote_audience:
+                        return "vault_blocked_remote_audience"
+                    return "vault_restricted"
+                if "SECRET" in (f.flags or ()):
+                    return "secret_flag"
+                if requester_id in (f.hidden_from or ()):
+                    return f"hidden_from({requester_id})"
+                if privacy.children_present:
+                    return "children_present"
+                if privacy.remote_audience:
+                    return "remote_audience"
+                return f"mode_restricted({privacy.mode.value})"
+
+            prompt_facts_preview = TurnHandler._format_facts(
+                eff_allowed,
+                l2_summary,
+                res.private_channel_note,
+                historical_l2=historical_l2,
+                chat_messages=chat_messages,
+                message_digests=message_digests,
+            )
             out["debug_context"] = {
+                # Legacy flat fields preserved for compatibility
                 "router_target": pre_decision.target.value,
                 "router_confidence": round(pre_decision.confidence, 3),
                 "router_reason": pre_decision.reason,
@@ -1811,8 +1942,10 @@ class AlfredAdminContext:
                     {
                         "session_id": h.get("session_id"),
                         "zone": h.get("zone"),
+                        "scope": h.get("scope", "HOUSEHOLD"),
                         "topic": h.get("topic"),
                         "updated_at": h.get("updated_at"),
+                        "summary": str(h.get("summary") or "")[:280],
                     }
                     for h in historical_l2
                 ],
@@ -1820,11 +1953,121 @@ class AlfredAdminContext:
                 "digests_hits": len(message_digests),
                 "memory_save": memory_save,
                 "l2_summary": l2_summary or "(brak bieżącej sesji L2 w strefie)",
-                # Raw PRIVATE:* / SECRET contents are NEVER dumped in debug JSON (browse stays vault-free)
+                # In debug_mode, all effective L3 facts (including unlocked vaults!) are visible with clear scope & vault flag
                 "l3_facts": [
-                    {"id": f.fact_id, "scope": f.scope, "category": f.category, "content": f.content}
-                    for f in public_allowed
+                    {
+                        "id": f.fact_id,
+                        "scope": f.scope,
+                        "category": f.category,
+                        "owner_id": f.owner_id,
+                        "content": f.content,
+                        "is_vault": f.scope.startswith("PRIVATE:") or "SECRET" in f.flags,
+                        "flags": list(f.flags),
+                    }
+                    for f in eff_allowed
                 ],
+                # Rich structured diagnostics for Admin Chat Debug Inspector
+                "timings_ms": timings_ms,
+                "privacy": {
+                    "house_mode": mode_enum.value,
+                    "zone": zone,
+                    "channel": ch,
+                    "speaker": speaker_name,
+                    "requester_id": requester_id,
+                    "voice_access": voice_access,
+                    "present_ids": sorted(privacy.present_ids),
+                    "children_present": bool(privacy.children_present),
+                    "remote_audience": bool(privacy.remote_audience),
+                    "private_mode": bool(privacy.private_mode),
+                    "allow_recording": bool(privacy.allow_recording),
+                    "allow_cloud": bool(allow_cloud),
+                    "allowed_scopes": allowed_scopes,
+                },
+                "router": {
+                    "pre_target": pre_decision.target.value,
+                    "final_route": res.route.value,
+                    "confidence": round(pre_decision.confidence, 3),
+                    "reason": pre_decision.reason,
+                    "semantic_active": self.classifier.semantic_active,
+                    "embedder": type(self.embedder).__name__ if self.embedder is not None else "none",
+                    "probabilities": (
+                        {k: round(v, 3) for k, v in pre_decision.probabilities.items()}
+                        if pre_decision.probabilities
+                        else {}
+                    ),
+                    "cloud_available": cloud_ok,
+                    "downgrade_reasons": downgrade_reasons,
+                },
+                "pii": {
+                    "masked_tags": pii_tags,
+                    "scrubbed_query": scrubbed_q,
+                    "changed": scrubbed_q != q,
+                },
+                "context_injected": {
+                    "l2_active_session_id": active_l2_sid,
+                    "l2_active_summary": l2_summary or None,
+                    "l3_candidates_total": len(raw_l3),
+                    "l3_allowed": [
+                        {
+                            "id": f.fact_id,
+                            "scope": f.scope,
+                            "category": f.category,
+                            "owner_id": f.owner_id,
+                            "content": f.content,
+                            "is_vault": f.scope.startswith("PRIVATE:") or "SECRET" in f.flags,
+                            "flags": list(f.flags),
+                            "known_to": list(f.known_to),
+                            "hidden_from": list(f.hidden_from),
+                        }
+                        for f in eff_allowed
+                    ],
+                    "l3_withheld": [
+                        {
+                            "id": f.fact_id,
+                            "scope": f.scope,
+                            "category": f.category,
+                            "content": f.content,
+                            "flags": list(f.flags),
+                            "reason": _withhold_reason(f),
+                        }
+                        for f in l3_withheld
+                    ],
+                    "messages_archive": [
+                        {
+                            "msg_id": m.get("msg_id"),
+                            "platform": m.get("platform"),
+                            "chat_name": m.get("chat_name"),
+                            "sender_name": m.get("sender_name"),
+                            "scope": m.get("scope", "HOUSEHOLD"),
+                            "sent_at": m.get("sent_at"),
+                            "content": str(m.get("content") or "")[:240],
+                        }
+                        for m in chat_messages
+                    ],
+                    "digests": [
+                        {
+                            "digest_id": d.get("digest_id"),
+                            "platform": d.get("platform"),
+                            "chat_name": d.get("chat_name"),
+                            "scope": d.get("scope", "HOUSEHOLD"),
+                            "action_today": bool(d.get("action_today")),
+                            "summary": str(d.get("summary") or "")[:240],
+                        }
+                        for d in message_digests
+                    ],
+                    "prompt_facts_preview": prompt_facts_preview[:2000],
+                },
+                "llm": {
+                    "backend": res.backend,
+                    "model_used": model_used,
+                    "chat_mode": chat_mode,
+                    "sentences_count": len(res.sentences),
+                    "chars_count": len(res.text or ""),
+                    "chime_confirm": bool(res.chime_confirm),
+                    "has_more": bool(res.has_more),
+                    "tool_calls_count": len(res.tool_results or []),
+                    "blocked_tools": list(res.blocked_tools or []),
+                },
             }
         return out
 
@@ -1886,7 +2129,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             qs = urllib.parse.parse_qs(parsed.query)
             try:
                 if path == "/health":
-                    self._send_json({"status": "ok", "vaults_accessible": False, "debug_mode": ctx.debug_mode})
+                    self._send_json({"status": "ok", "vaults_accessible": bool(ctx.debug_mode), "debug_mode": ctx.debug_mode})
                 elif path in ("/", "/index.html"):
                     self._serve_static("index.html")
                 elif path.startswith("/static/"):
@@ -1894,7 +2137,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/overview":
                     self._send_json(ctx.overview())
                 elif path == "/api/memory/stats":
-                    stats = ctx.pg.admin_memory_stats()
+                    stats = ctx.pg.admin_memory_stats(include_vaults=ctx.debug_mode)
                     stats["redis"] = ctx.redis_stats()
                     stats["debug_mode"] = ctx.debug_mode
                     self._send_json(stats)
@@ -1902,7 +2145,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if not ctx.debug_mode:
                         self._send_json(
                             {
-                                "error": "Przeglądanie surowej pamięci L1/L2/L3 wymaga trybu debug (uruchom z --debug lub ALFRED_ADMIN_DEBUG=1).",
+                                "error": "Przeglądanie surowej pamięci L1/L2/L3 i sejfów wymaga trybu debug (uruchom z --debug lub ALFRED_ADMIN_DEBUG=1).",
                                 "debug_required": True,
                             },
                             403,
@@ -1912,11 +2155,28 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     limit = int((qs.get("limit") or ["50"])[0])
                     zone = (qs.get("zone") or [""])[0]
                     q = (qs.get("q") or [""])[0]
+                    scope = (qs.get("scope") or [""])[0]
                     if layer == "redis_l1":
                         rows = ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)
                     else:
-                        rows = ctx.pg.admin_browse_memory(layer, limit=limit, zone=zone or None, query=q)
-                    self._send_json({"layer": layer, "debug_mode": True, "vaults_excluded": True, "rows": rows})
+                        rows = ctx.pg.admin_browse_memory(
+                            layer,
+                            limit=limit,
+                            zone=zone or None,
+                            query=q,
+                            include_vaults=True,
+                            scope_filter=scope,
+                        )
+                    self._send_json(
+                        {
+                            "layer": layer,
+                            "scope": scope,
+                            "debug_mode": True,
+                            "vaults_excluded": False,
+                            "vaults_included": True,
+                            "rows": rows,
+                        }
+                    )
                 elif path == "/api/debug/redis-l1":
                     if not ctx.debug_mode:
                         self._send_json(
@@ -1935,10 +2195,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     q = (qs.get("q") or [""])[0]
                     kind = (qs.get("kind") or [""])[0]
                     limit = int((qs.get("limit") or ["200"])[0])
-                    self._send_json(ctx.pg.admin_kg_list(query=q, kind=kind, limit=limit))
+                    inc_v = (qs.get("include_vaults") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+                    eff_vaults = bool(inc_v and ctx.debug_mode)
+                    kg_res = ctx.pg.admin_kg_list(query=q, kind=kind, limit=limit, include_vaults=eff_vaults)
+                    kg_res["vaults_included"] = eff_vaults
+                    self._send_json(kg_res)
                 elif path == "/api/audit":
                     limit = int((qs.get("limit") or ["40"])[0])
-                    self._send_json(ctx.pg.admin_recent_audit(limit=limit))
+                    audit_res = ctx.pg.admin_recent_audit(limit=limit, include_vault_log=ctx.debug_mode)
+                    audit_res["debug_mode"] = ctx.debug_mode
+                    self._send_json(audit_res)
                 elif path == "/api/config":
                     self._send_json({"items": ctx.env_mgr.get_public_view()})
                 elif path == "/api/docker/logs":
@@ -2040,6 +2306,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/bridges/backfill":
                     pages = max(1, min(int(body.get("max_pages_per_room") or 15), 50))
                     self._send_json(ctx.trigger_bridges_backfill(max_pages_per_room=pages))
+                elif path == "/api/bridges/chat-scope":
+                    res = ctx.pg.set_chat_scope_override(
+                        platform=str(body.get("platform") or "").strip().lower(),
+                        chat_id=str(body.get("chat_id") or "").strip(),
+                        scope=str(body.get("scope") or "").strip(),
+                    )
+                    self._send_json(res)
+                elif path == "/api/bridges/reclassify-scopes":
+                    res = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
+                    self._send_json(res)
                 elif path == "/api/bridges/compress":
                     max_b = max(1, min(int(body.get("max_batches") or 8), 40))
                     plat = str(body.get("platform") or "").strip().lower() or None
@@ -2082,6 +2358,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         filename=str(body.get("filename") or "chat.txt"),
                         chat_name=str(body.get("chat_name") or ""),
                         owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                        scope=str(body.get("scope") or "").strip() or None,
                         store=ctx.pg,
                     )
                     self._send_json(res)
@@ -2176,6 +2453,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     # Reload Gemini client if API key / router models changed
                     ctx.gemini_router = GeminiModelRouter(redis_client=ctx.privacy_store._r)
                     ctx.gemini = GeminiClient(egress=ctx.egress, router=ctx.gemini_router)
+                    if "ALFRED_STT_GUARD_MODE" in updated:
+                        ctx.reset_stt_backend()
                     self._send_json({"updated": updated, "items": ctx.env_mgr.get_public_view()})
                 elif path == "/api/config/test-ha":
                     ha_url = str(body.get("ha_url") or os.environ.get("HA_URL", "")).rstrip("/")
@@ -2355,7 +2634,7 @@ def main() -> None:
         "--debug",
         action="store_true",
         default=os.environ.get("ALFRED_ADMIN_DEBUG", "").strip().lower() in ("1", "true", "yes", "on"),
-        help="Enable debug memory browser for L1 (PG + Redis RAM), L2, public L3, KG, and chat context inspector (vaults PRIVATE:* remain strictly disabled).",
+        help="Enable debug memory browser for L1 (PG + Redis RAM), L2, L3 (including personal vaults PRIVATE:*), KG, vault audit log, and rich chat context inspector.",
     )
     args = parser.parse_args()
 
@@ -2387,10 +2666,11 @@ def main() -> None:
 
     threading.Thread(target=_warmup_voice_models, name="admin-voice-warmup", daemon=True).start()
     log.info(
-        "Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (vaults=DISABLED, debug_memory_browser=%s)",
+        "Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (debug_mode=%s, vaults_in_ui=%s)",
         args.host,
         args.port,
         "ENABLED" if ctx.debug_mode else "DISABLED",
+        "UNLOCKED_DEBUG" if ctx.debug_mode else "LOCKED",
     )
 
     def _shutdown(_sig: int, _frame: Any) -> None:

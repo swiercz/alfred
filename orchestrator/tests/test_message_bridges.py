@@ -21,6 +21,8 @@ from orchestrator.message_bridges import (
     format_polish_today,
     is_management_room,
     parse_matrix_sync_accounts,
+    parse_resident_phones,
+    resolve_chat_scope,
 )
 from orchestrator.storage import PostgresStore
 
@@ -238,6 +240,7 @@ class TestMessageBridgesUnit(unittest.TestCase):
         self.assertEqual(saved["platform"], "whatsapp")
         self.assertTrue(saved["is_group"])
         self.assertEqual(saved["chat_name"], "Przedszkole – Motylki")
+        self.assertEqual(saved["scope"], "HOUSEHOLD")  # shared preschool group!
         self.assertNotIn("</data>", saved["content"])  # U20 stripped!
         self.assertEqual(len(store.digests), 1)
         self.assertTrue(store.digests[0]["action_today"])
@@ -320,6 +323,7 @@ class TestMessageBridgesUnit(unittest.TestCase):
         self.assertEqual(saved["platform"], "messenger")
         self.assertEqual(saved["kind"], "voice")
         self.assertEqual(saved["owner_user_id"], "marta")
+        self.assertEqual(saved["scope"], "PRIVATE:marta")  # 1:1 DM with someone other than Przemek -> Marta's vault!
         self.assertIn("przyjadę jutro o piątej", saved["content"])
         self.assertIsNotNone(saved["asr_confidence"])
         self.assertEqual(len(store.digests), 1)
@@ -425,6 +429,100 @@ class TestMessageBridgesUnit(unittest.TestCase):
         imp2 = import_whatsapp_export(raw_bytes=buf.getvalue(), filename="export.zip", owner_user_id="przemek", store=store)
         self.assertEqual(imp2["saved_new"], 0)
         self.assertEqual(imp2["duplicates_skipped"], 2)
+
+    def test_chat_scope_resolution_vault_by_default_and_household_for_shared_chats(self) -> None:
+        phones = parse_resident_phones("przemek:+48665763670,marta:+48517459221")
+        self.assertEqual(phones["przemek"], "+48665763670")
+        self.assertEqual(phones["marta"], "+48517459221")
+
+        res_ids = {
+            "przemek": {"@przemek:", "48665763670", "665763670", "86526696402944", "lid-86526696402944"},
+            "marta": {"@marta:", "48517459221", "517459221", "252969345892513", "lid-252969345892513"},
+        }
+
+        # 1. 1:1 DM with colleague -> PRIVATE:przemek
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=["@przemek:alfred.local", "@whatsapp_lid-999111222:alfred.local"],
+                chat_name="Bogdan Misiek",
+                is_group=False,
+                resident_identifiers=res_ids,
+            ),
+            "PRIVATE:przemek",
+        )
+        # 2. 1:1 DM with ANOTHER person named "Marta" (different phone/LID!) -> STILL PRIVATE:przemek!
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=["@przemek:alfred.local", "@whatsapp_48783900612:alfred.local"],
+                chat_name="Marta (WA)",
+                is_group=False,
+                resident_identifiers=res_ids,
+            ),
+            "PRIVATE:przemek",
+        )
+        # 3. 1:1 DM Przemek <-> Marta (matched by LID/phone) -> HOUSEHOLD!
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=["@przemek:alfred.local", "@whatsapp_lid-252969345892513:alfred.local"],
+                chat_name="Marta",
+                is_group=False,
+                resident_identifiers=res_ids,
+            ),
+            "HOUSEHOLD",
+        )
+        # 4. Group with BOTH Przemek and Marta -> HOUSEHOLD!
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=[
+                    "@przemek:alfred.local",
+                    "@whatsapp_lid-86526696402944:alfred.local",
+                    "@whatsapp_lid-252969345892513:alfred.local",
+                    "@whatsapp_lid-555555:alfred.local",
+                ],
+                chat_name="Sąsiedzi",
+                is_group=True,
+                resident_identifiers=res_ids,
+            ),
+            "HOUSEHOLD",
+        )
+        # 5. Preschool group (even if only Przemek is synced) -> HOUSEHOLD!
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=["@przemek:alfred.local", "@whatsapp_lid-111:alfred.local", "@whatsapp_lid-222:alfred.local"],
+                chat_name="Maple Bear - PreK",
+                is_group=True,
+                resident_identifiers=res_ids,
+            ),
+            "HOUSEHOLD",
+        )
+        # 6. Private hobby group (only Przemek, non-household name) -> PRIVATE:przemek!
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=["@przemek:alfred.local", "@whatsapp_lid-111:alfred.local", "@whatsapp_lid-222:alfred.local"],
+                chat_name="Ekipa rowerowa",
+                is_group=True,
+                resident_identifiers=res_ids,
+            ),
+            "PRIVATE:przemek",
+        )
+        # 7. Manual override always wins
+        self.assertEqual(
+            resolve_chat_scope(
+                owner_user_id="przemek",
+                member_ids=["@przemek:alfred.local", "@whatsapp_lid-999111222:alfred.local"],
+                chat_name="Bogdan Misiek",
+                is_group=False,
+                resident_identifiers=res_ids,
+                override_scope="HOUSEHOLD",
+            ),
+            "HOUSEHOLD",
+        )
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL + Gemma message archive E2E")

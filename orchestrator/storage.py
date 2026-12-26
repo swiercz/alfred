@@ -596,9 +596,9 @@ class PostgresStore:
             if hours is not None:
                 cur.execute(
                     """
-                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
                     FROM (
-                        SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                        SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
                         FROM memory_l2
                         WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
                         ORDER BY updated_at DESC
@@ -611,9 +611,9 @@ class PostgresStore:
             else:
                 cur.execute(
                     """
-                    SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
                     FROM (
-                        SELECT session_id, zone, active_topic, rolling_summary, updated_at
+                        SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
                         FROM memory_l2
                         WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
                         ORDER BY updated_at DESC
@@ -630,6 +630,7 @@ class PostgresStore:
                     "topic": r[2],
                     "summary": format_l2_rolling_summary(r[3]),
                     "updated_at": r[4].isoformat() if r[4] else "",
+                    "scope": str(r[5] or "HOUSEHOLD"),
                 }
                 for r in cur.fetchall()
             ]
@@ -659,9 +660,9 @@ class PostgresStore:
         with self._tx() as cur:
             cur.execute(
                 f"""
-                SELECT session_id, zone, active_topic, rolling_summary, updated_at, consolidated_at, deep_consolidated_at
+                SELECT session_id, zone, active_topic, rolling_summary, updated_at, consolidated_at, deep_consolidated_at, scope
                 FROM (
-                    SELECT session_id, zone, active_topic, rolling_summary, updated_at, consolidated_at, deep_consolidated_at
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at, consolidated_at, deep_consolidated_at, scope
                     FROM memory_l2
                     WHERE {' AND '.join(clauses)}
                     ORDER BY updated_at DESC
@@ -680,6 +681,7 @@ class PostgresStore:
                     "updated_at": r[4].isoformat() if r[4] else "",
                     "consolidated_at": r[5].isoformat() if r[5] else None,
                     "deep_consolidated_at": r[6].isoformat() if r[6] else None,
+                    "scope": str(r[7] or "HOUSEHOLD"),
                 }
                 for r in cur.fetchall()
             ]
@@ -743,36 +745,38 @@ class PostgresStore:
                 )
         return inserted
 
-    def dreaming_queue_summary(self) -> dict[str, Any]:
-        """Live counts of pending L1->L2, L2->L3, and Weekly 90d dreaming work + recent kb_jobs (vault-free)."""
+    def dreaming_queue_summary(self, *, include_vaults: bool = False) -> dict[str, Any]:
+        """Live counts of pending L1->L2, L2->L3, and Weekly 90d dreaming work + recent kb_jobs."""
+        l2_scope_where = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
+        l3_scope_where = "TRUE" if include_vaults else "f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))"
         with self._tx() as cur:
             cur.execute("SELECT COUNT(*) FROM memory_l1 WHERE session_id IS NULL")
             l1_unlinked = int(cur.fetchone()[0])
             cur.execute("SELECT COUNT(*) FROM memory_l1 WHERE session_id IS NOT NULL")
             l1_linked = int(cur.fetchone()[0])
-            cur.execute(
-                "SELECT COUNT(*) FROM messages_archive WHERE compressed_to_l2 = FALSE AND scope NOT LIKE 'PRIVATE:%%'"
-            )
+            cur.execute("SELECT COUNT(*) FROM messages_archive WHERE compressed_to_l2 = FALSE")
             chats_uncompressed = int(cur.fetchone()[0])
-            cur.execute("SELECT COUNT(*) FROM memory_l2 WHERE needs_recompress = TRUE")
+            cur.execute(f"SELECT COUNT(*) FROM memory_l2 WHERE needs_recompress = TRUE AND {l2_scope_where}")
             l2_recompress = int(cur.fetchone()[0])
-            cur.execute("SELECT COUNT(*) FROM memory_l2 WHERE consolidated_at IS NULL OR updated_at > consolidated_at")
+            cur.execute(
+                f"SELECT COUNT(*) FROM memory_l2 WHERE (consolidated_at IS NULL OR updated_at > consolidated_at) AND {l2_scope_where}"
+            )
             l2_pending_l3 = int(cur.fetchone()[0])
             cur.execute(
-                """
+                f"""
                 SELECT COUNT(*),
                        COUNT(*) FILTER (WHERE deep_consolidated_at IS NULL OR updated_at > deep_consolidated_at)
                 FROM memory_l2
-                WHERE updated_at >= NOW() - INTERVAL '90 days'
+                WHERE updated_at >= NOW() - INTERVAL '90 days' AND {l2_scope_where}
                 """
             )
             l2_total_90d, l2_pending_weekly = cur.fetchone()
             cur.execute(
-                """
+                f"""
                 SELECT COUNT(*)
                 FROM memory_l3_sources s
                 JOIN memory_l3 f ON f.fact_id = s.fact_id
-                WHERE f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))
+                WHERE {l3_scope_where}
                 """
             )
             l3_links = int(cur.fetchone()[0])
@@ -955,17 +959,20 @@ class PostgresStore:
         zone: str,
         state: Mapping[str, Any],
         embedding: list[float] | None = None,
+        scope: str = "HOUSEHOLD",
     ) -> None:
-        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with optional 1024-dim embedding."""
+        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with optional 1024-dim embedding & scope."""
         vec_lit = format_pgvector(embedding) if embedding else None
+        eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l2 (
-                    session_id, zone, participants, active_topic, positions, rolling_summary, embedding, expires_at
-                ) VALUES (%s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL)
+                    session_id, zone, scope, participants, active_topic, positions, rolling_summary, embedding, expires_at
+                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL)
                 ON CONFLICT (session_id) DO UPDATE SET
                     updated_at = NOW(),
+                    scope = EXCLUDED.scope,
                     participants = EXCLUDED.participants,
                     active_topic = EXCLUDED.active_topic,
                     positions = EXCLUDED.positions,
@@ -975,6 +982,7 @@ class PostgresStore:
                 (
                     session_id,
                     zone,
+                    eff_scope,
                     json.dumps(state.get("participants", []), ensure_ascii=False),
                     str(state.get("topic") or state.get("active_topic") or ""),
                     json.dumps(state.get("positions", []), ensure_ascii=False),
@@ -1011,6 +1019,7 @@ class PostgresStore:
         query_embedding: Sequence[float] | None = None,
         max_vector_distance: float | None = None,
         exclude_session_ids: Sequence[str] = (),
+        allowed_scopes: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
         """Hybrid RRF search over historical memory_l2 threads (GIN FTS + stem ILIKE + pgvector HNSW)."""
         q = (query or "").strip()
@@ -1018,8 +1027,11 @@ class PostgresStore:
             return []
         lim = max(1, min(int(limit), 12))
         excl = [str(s) for s in exclude_session_ids if s]
-        base_clauses = ["updated_at >= NOW() - (%s * INTERVAL '1 day')"]
-        base_params: list[Any] = [int(days)]
+        scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
+        if not scopes:
+            return []
+        base_clauses = ["updated_at >= NOW() - (%s * INTERVAL '1 day')", "scope = ANY(%s)"]
+        base_params: list[Any] = [int(days), scopes]
         if excl:
             base_clauses.append("NOT (session_id = ANY(%s))")
             base_params.append(excl)
@@ -1037,6 +1049,7 @@ class PostgresStore:
                 "participants": list(r[3] or []),
                 "summary": format_l2_rolling_summary(r[4]),
                 "updated_at": r[5].isoformat() if r[5] else "",
+                "scope": str(r[6] or "HOUSEHOLD"),
             }
 
         with self._tx() as cur:
@@ -1045,7 +1058,7 @@ class PostgresStore:
             if q:
                 cur.execute(
                     f"""
-                    SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                    SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at, scope
                     FROM memory_l2
                     WHERE {base_where}
                       AND search_tsv @@ plainto_tsquery('simple', %s)
@@ -1074,7 +1087,7 @@ class PostgresStore:
                             like_params.extend([f"%{stem}%", f"%{stem}%"])
                         cur.execute(
                             f"""
-                            SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                            SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at, scope
                             FROM memory_l2
                             WHERE {base_where}
                               AND ({' OR '.join(like_parts)})
@@ -1097,7 +1110,7 @@ class PostgresStore:
                 if max_vector_distance is not None:
                     cur.execute(
                         f"""
-                        SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                        SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at, scope
                         FROM memory_l2
                         WHERE {base_where}
                           AND embedding IS NOT NULL
@@ -1110,7 +1123,7 @@ class PostgresStore:
                 else:
                     cur.execute(
                         f"""
-                        SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                        SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at, scope
                         FROM memory_l2
                         WHERE {base_where}
                           AND embedding IS NOT NULL
@@ -1136,8 +1149,8 @@ class PostgresStore:
         platform: str | None = None,
         gap_days: int = 7,
     ) -> list[dict[str, Any]]:
-        """Group uncompressed non-private messages_archive rows into coherent per-chat chronological batches."""
-        clauses = ["compressed_to_l2 = FALSE", "scope NOT LIKE 'PRIVATE:%%'"]
+        """Group uncompressed messages_archive rows (HOUSEHOLD + PRIVATE:* isolated per scope!) into chronological batches."""
+        clauses = ["compressed_to_l2 = FALSE"]
         params: list[Any] = []
         if platform in ("whatsapp", "messenger", "signal"):
             clauses.append("platform = %s")
@@ -1148,10 +1161,10 @@ class PostgresStore:
             cur.execute(
                 f"""
                 SELECT msg_id, platform, chat_id, chat_name, is_group, sender_name,
-                       owner_user_id, kind, content, sent_at
+                       owner_user_id, scope, kind, content, sent_at
                 FROM messages_archive
                 WHERE {' AND '.join(clauses)}
-                ORDER BY platform ASC, chat_id ASC, sent_at ASC, msg_id ASC
+                ORDER BY platform ASC, chat_id ASC, scope ASC, sent_at ASC, msg_id ASC
                 LIMIT %s
                 """,
                 tuple(params),
@@ -1172,14 +1185,16 @@ class PostgresStore:
                 "is_group": bool(r[4]),
                 "sender_name": str(r[5] or "?"),
                 "owner_user_id": str(r[6] or "przemek"),
-                "kind": str(r[7] or "text"),
-                "content": str(r[8] or ""),
-                "sent_at": r[9],
+                "scope": str(r[7] or "HOUSEHOLD"),
+                "kind": str(r[8] or "text"),
+                "content": str(r[9] or ""),
+                "sent_at": r[10],
             }
             need_new = (
                 cur_batch is None
                 or cur_batch["platform"] != msg["platform"]
                 or cur_batch["chat_id"] != msg["chat_id"]
+                or cur_batch["scope"] != msg["scope"]
                 or len(cur_batch["messages"]) >= max_msgs_per_batch
                 or (last_sent is not None and msg["sent_at"] is not None and (msg["sent_at"] - last_sent) > gap_delta)
             )
@@ -1192,6 +1207,7 @@ class PostgresStore:
                     "chat_name": msg["chat_name"],
                     "is_group": msg["is_group"],
                     "owner_user_id": msg["owner_user_id"],
+                    "scope": msg["scope"],
                     "messages": [],
                 }
                 batches.append(cur_batch)
@@ -1413,11 +1429,15 @@ class PostgresStore:
         hours: int | None = None,
         days: int | None = None,
         platform: str | None = None,
+        allowed_scopes: Sequence[str] | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
         eff_hours = int(hours) if hours is not None else (int(days) * 24 if days is not None else 24)
-        clauses = ["scope NOT LIKE 'PRIVATE:%%'", "created_at >= NOW() - (%s * INTERVAL '1 hour')"]
-        params: list[Any] = [eff_hours]
+        scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
+        if not scopes:
+            return []
+        clauses = ["scope = ANY(%s)", "created_at >= NOW() - (%s * INTERVAL '1 hour')"]
+        params: list[Any] = [scopes, eff_hours]
         if owner_user_id:
             clauses.append("owner_user_id = %s")
             params.append(owner_user_id)
@@ -1431,7 +1451,7 @@ class PostgresStore:
             cur.execute(
                 f"""
                 SELECT digest_id, platform, chat_id, chat_name, owner_user_id,
-                       action_today, urgency, summary, deadline, created_at
+                       action_today, urgency, summary, deadline, created_at, scope
                 FROM message_digests
                 WHERE {' AND '.join(clauses)}
                 ORDER BY action_today DESC, created_at DESC
@@ -1451,9 +1471,306 @@ class PostgresStore:
                     "summary": r[7],
                     "deadline": r[8],
                     "created_at": r[9].isoformat() if r[9] else "",
+                    "scope": str(r[10] or "HOUSEHOLD"),
                 }
                 for r in cur.fetchall()
             ]
+
+    # --- Resident Phone/LID Resolution & Per-Chat Vault Scope Classification ---
+
+    def _connect_sibling_db(self, dbname: str):
+        import psycopg2  # noqa: PLC0415
+
+        dsn = re.sub(r"/[^/?]+(\?|$)", f"/{dbname}\\1", self.dsn)
+        conn = psycopg2.connect(dsn, connect_timeout=2)
+        conn.set_session(readonly=True, autocommit=True)
+        return conn
+
+    def load_resident_bridge_identifiers(self, resident_phones: Mapping[str, str]) -> dict[str, set[str]]:
+        """Map Przemek/Marta phone numbers -> all Matrix/WhatsApp identifiers (including `whatsmeow_lid_map` LIDs)."""
+        out: dict[str, set[str]] = {"przemek": {"@przemek:"}, "marta": {"@marta:"}}
+        pn_to_owner: dict[str, str] = {}
+        for owner in ("przemek", "marta"):
+            digits = re.sub(r"\D+", "", str(resident_phones.get(owner) or ""))
+            if digits:
+                out[owner].add(digits)
+                pn_to_owner[digits] = owner
+                if len(digits) > 9:
+                    out[owner].add(digits[-9:])
+        if not pn_to_owner:
+            return out
+
+        conn = None
+        try:
+            conn = self._connect_sibling_db("mautrix_whatsapp")
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT lid, pn FROM whatsmeow_lid_map WHERE pn = ANY(%s)",
+                    (list(pn_to_owner.keys()),),
+                )
+                for lid, pn in cur.fetchall():
+                    owner = pn_to_owner.get(str(pn or ""))
+                    lid_s = str(lid or "").strip()
+                    if owner and lid_s:
+                        out[owner].add(lid_s)
+                        out[owner].add(f"lid-{lid_s}")
+        except Exception as exc:
+            log.debug("Could not read whatsmeow_lid_map for resident identifiers: %s", exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return out
+
+    def get_chat_scope_override(self, platform: str, chat_id: str) -> str | None:
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT scope FROM chat_scope_overrides WHERE platform = %s AND chat_id = %s",
+                (platform, chat_id),
+            )
+            row = cur.fetchone()
+            return str(row[0]) if row else None
+
+    def set_chat_scope_override(self, *, platform: str, chat_id: str, scope: str) -> dict[str, Any]:
+        """Set manual scope override for a chat and propagate it to messages_archive, digests, L2, and L3."""
+        if platform not in ("signal", "whatsapp", "messenger"):
+            raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal")
+        if scope not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            raise ValueError("Zakres musi być jednym z: HOUSEHOLD, PRIVATE:przemek, PRIVATE:marta")
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO chat_scope_overrides (platform, chat_id, scope, updated_at)
+                VALUES (%s, %s, %s, NOW())
+                ON CONFLICT (platform, chat_id) DO UPDATE SET scope = EXCLUDED.scope, updated_at = NOW()
+                """,
+                (platform, chat_id, scope),
+            )
+            cur.execute(
+                "UPDATE messages_archive SET scope = %s WHERE platform = %s AND chat_id = %s",
+                (scope, platform, chat_id),
+            )
+            m_upd = int(cur.rowcount)
+            cur.execute(
+                "UPDATE message_digests SET scope = %s WHERE platform = %s AND chat_id = %s",
+                (scope, platform, chat_id),
+            )
+            d_upd = int(cur.rowcount)
+            cur.execute(
+                """
+                UPDATE memory_l2
+                SET scope = %s
+                WHERE session_id IN (
+                    SELECT DISTINCT l2_session_id
+                    FROM messages_archive
+                    WHERE platform = %s AND chat_id = %s AND l2_session_id IS NOT NULL
+                )
+                """,
+                (scope, platform, chat_id),
+            )
+            l2_upd = int(cur.rowcount)
+            l3_upd = 0
+            if scope.startswith("PRIVATE:"):
+                owner = scope.split(":", 1)[1]
+                cur.execute(
+                    r"""
+                    UPDATE memory_l3 f
+                    SET scope = %s, owner_id = %s
+                    WHERE EXISTS (
+                        SELECT 1 FROM memory_l3_sources s
+                        JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                        WHERE s.fact_id = f.fact_id AND m.scope = %s
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM memory_l3_sources s
+                        JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                        WHERE s.fact_id = f.fact_id AND m.scope = 'HOUSEHOLD'
+                    )
+                    """,
+                    (scope, owner, scope),
+                )
+                l3_upd = int(cur.rowcount)
+        return {
+            "platform": platform,
+            "chat_id": chat_id,
+            "scope": scope,
+            "messages_updated": m_upd,
+            "digests_updated": d_upd,
+            "l2_updated": l2_upd,
+            "l3_updated": l3_upd,
+        }
+
+    def list_archived_chats_with_scopes(self, *, include_vaults: bool = False) -> list[dict[str, Any]]:
+        """List all archived chats grouped by (platform, chat_id) with current scope and override indicator."""
+        where = "TRUE" if include_vaults else "ma.scope NOT LIKE 'PRIVATE:%%'"
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT ma.platform,
+                       ma.chat_id,
+                       MAX(ma.chat_name) AS chat_name,
+                       BOOL_OR(ma.is_group) AS is_group,
+                       MAX(ma.owner_user_id) AS owner_user_id,
+                       MAX(ma.scope) AS scope,
+                       COUNT(*) AS msg_count,
+                       COUNT(*) FILTER (WHERE ma.compressed_to_l2) AS compressed_count,
+                       MAX(ma.sent_at) AS latest,
+                       (co.scope IS NOT NULL) AS has_override
+                FROM messages_archive ma
+                LEFT JOIN chat_scope_overrides co
+                  ON co.platform = ma.platform AND co.chat_id = ma.chat_id
+                WHERE {where}
+                GROUP BY ma.platform, ma.chat_id, co.scope
+                ORDER BY COUNT(*) DESC, MAX(ma.sent_at) DESC
+                LIMIT 120
+                """
+            )
+            return [
+                {
+                    "platform": str(r[0]),
+                    "chat_id": str(r[1]),
+                    "chat_name": str(r[2] or r[1]),
+                    "is_group": bool(r[3]),
+                    "owner_user_id": str(r[4] or "przemek"),
+                    "scope": str(r[5] or "HOUSEHOLD"),
+                    "messages_count": int(r[6] or 0),
+                    "compressed_count": int(r[7] or 0),
+                    "latest": r[8].isoformat() if r[8] else None,
+                    "has_override": bool(r[9]),
+                }
+                for r in cur.fetchall()
+            ]
+
+    def reclassify_archived_chat_scopes(self, resident_phones: Mapping[str, str]) -> dict[str, Any]:
+        """Re-evaluate HOUSEHOLD vs PRIVATE:<owner> scope across all archived chats using resident phones + Synapse/WA members."""
+        from .message_bridges import resolve_chat_scope  # noqa: PLC0415
+
+        res_ids = self.load_resident_bridge_identifiers(resident_phones)
+
+        # Read live room memberships from local Synapse DB (read-only) to know exact participants of every Matrix room
+        room_members: dict[str, list[str]] = {}
+        room_non_bot_counts: dict[str, int] = {}
+        s_conn = None
+        try:
+            s_conn = self._connect_sibling_db("synapse")
+            with s_conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT rm.room_id, rm.user_id
+                    FROM room_memberships rm
+                    JOIN current_state_events cse ON cse.event_id = rm.event_id
+                    WHERE rm.membership = 'join'
+                    """
+                )
+                for rid, uid in cur.fetchall():
+                    u_low = str(uid or "").lower()
+                    if u_low.startswith(("@whatsappbot:", "@facebookbot:", "@metabot:")):
+                        continue
+                    room_members.setdefault(str(rid), []).append(str(uid))
+                room_non_bot_counts = {rid: len(ms) for rid, ms in room_members.items()}
+        except Exception as exc:
+            log.debug("Could not inspect Synapse room_memberships during reclassification: %s", exc)
+        finally:
+            if s_conn is not None:
+                try:
+                    s_conn.close()
+                except Exception:
+                    pass
+
+        overrides: dict[tuple[str, str], str] = {}
+        chats: list[tuple[str, str, str, bool, str]] = []
+        with self._tx() as cur:
+            cur.execute("SELECT platform, chat_id, scope FROM chat_scope_overrides")
+            for p, cid, sc in cur.fetchall():
+                overrides[(str(p), str(cid))] = str(sc)
+            cur.execute(
+                """
+                SELECT platform, chat_id, MAX(chat_name), BOOL_OR(is_group), MAX(owner_user_id)
+                FROM messages_archive
+                GROUP BY platform, chat_id
+                """
+            )
+            chats = [(str(r[0]), str(r[1]), str(r[2] or ""), bool(r[3]), str(r[4] or "przemek")) for r in cur.fetchall()]
+
+        counts = {"chats_total": len(chats), "household_chats": 0, "vault_chats": 0, "messages_updated": 0, "l2_updated": 0, "l3_updated": 0}
+        with self._tx() as cur:
+            for plat, cid, cname, was_group, owner in chats:
+                members = room_members.get(cid, [])
+                eff_group = (room_non_bot_counts[cid] > 2) if cid in room_non_bot_counts else was_group
+                new_scope = resolve_chat_scope(
+                    owner_user_id=owner,
+                    member_ids=members,
+                    chat_name=cname,
+                    is_group=eff_group,
+                    resident_identifiers=res_ids,
+                    override_scope=overrides.get((plat, cid)),
+                )
+                if new_scope == "HOUSEHOLD":
+                    counts["household_chats"] += 1
+                else:
+                    counts["vault_chats"] += 1
+                cur.execute(
+                    "UPDATE messages_archive SET scope = %s, is_group = %s WHERE platform = %s AND chat_id = %s",
+                    (new_scope, bool(eff_group), plat, cid),
+                )
+                counts["messages_updated"] += int(cur.rowcount)
+                cur.execute(
+                    "UPDATE message_digests SET scope = %s WHERE platform = %s AND chat_id = %s",
+                    (new_scope, plat, cid),
+                )
+                cur.execute(
+                    """
+                    UPDATE memory_l2
+                    SET scope = %s
+                    WHERE session_id IN (
+                        SELECT DISTINCT l2_session_id
+                        FROM messages_archive
+                        WHERE platform = %s AND chat_id = %s AND l2_session_id IS NOT NULL
+                    )
+                    """,
+                    (new_scope, plat, cid),
+                )
+                counts["l2_updated"] += int(cur.rowcount)
+
+            # Propagate PRIVATE:* scope to L3 facts extracted exclusively from private L2 threads
+            for priv_owner in ("przemek", "marta"):
+                priv_sc = f"PRIVATE:{priv_owner}"
+                cur.execute(
+                    r"""
+                    UPDATE memory_l3 f
+                    SET scope = %s, owner_id = %s
+                    WHERE f.scope = 'HOUSEHOLD'
+                      AND (
+                          EXISTS (
+                              SELECT 1 FROM memory_l3_sources s
+                              JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                              WHERE s.fact_id = f.fact_id AND m.scope = %s
+                          )
+                          OR (
+                              NOT EXISTS (SELECT 1 FROM memory_l3_sources s WHERE s.fact_id = f.fact_id)
+                              AND EXISTS (
+                                  SELECT 1 FROM messages_archive ma
+                                  WHERE ma.scope = %s
+                                    AND length(trim(regexp_replace(ma.chat_name, '\s*\((WA|FB|Messenger)\)\s*$', '', 'i'))) >= 4
+                                    AND (
+                                        f.source ILIKE ('%%' || trim(regexp_replace(ma.chat_name, '\s*\((WA|FB|Messenger)\)\s*$', '', 'i')) || '%%')
+                                        OR f.content ILIKE ('%%' || trim(regexp_replace(ma.chat_name, '\s*\((WA|FB|Messenger)\)\s*$', '', 'i')) || '%%')
+                                    )
+                              )
+                          )
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM memory_l3_sources s
+                          JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                          WHERE s.fact_id = f.fact_id AND m.scope = 'HOUSEHOLD'
+                      )
+                    """,
+                    (priv_sc, priv_owner, priv_sc, priv_sc),
+                )
+                counts["l3_updated"] += int(cur.rowcount)
+        return counts
 
     def upsert_bridge_health(
         self,
@@ -1497,8 +1814,12 @@ class PostgresStore:
     # Every admin query strictly excludes `PRIVATE:*` scopes and `SECRET`-flagged rows, and
     # NEVER reads `vault_access_log`.
 
-    def admin_memory_stats(self) -> dict[str, Any]:
-        """Return L1/L2/L3/KG/Messages statistics strictly excluding personal vaults (`PRIVATE:*`)."""
+    def admin_memory_stats(self, *, include_vaults: bool = False) -> dict[str, Any]:
+        """Return L1/L2/L3/KG/Messages statistics (excludes vaults unless `include_vaults=True` in debug mode)."""
+        l2_where = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
+        l3_where = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+        kg_where = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
+        msg_where = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
         with self._tx() as cur:
             cur.execute(
                 """
@@ -1515,53 +1836,65 @@ class PostgresStore:
             l1_zones = [{"zone": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
             cur.execute(
-                "SELECT COUNT(*), COUNT(*) FILTER (WHERE embedding IS NOT NULL), MIN(started_at), MAX(updated_at) FROM memory_l2"
+                f"""
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE embedding IS NOT NULL),
+                       MIN(started_at),
+                       MAX(updated_at),
+                       COUNT(*) FILTER (WHERE scope = 'HOUSEHOLD'),
+                       COUNT(*) FILTER (WHERE scope LIKE 'PRIVATE:%%')
+                FROM memory_l2
+                WHERE {l2_where}
+                """
             )
-            l2_tot, l2_emb, l2_min, l2_max = cur.fetchone()
-            cur.execute("SELECT zone, COUNT(*) FROM memory_l2 GROUP BY zone ORDER BY COUNT(*) DESC")
+            l2_tot, l2_emb, l2_min, l2_max, l2_hh, l2_priv = cur.fetchone()
+            cur.execute(f"SELECT zone, COUNT(*) FROM memory_l2 WHERE {l2_where} GROUP BY zone ORDER BY COUNT(*) DESC")
             l2_zones = [{"zone": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
             cur.execute(
-                """
+                f"""
                 SELECT COUNT(*),
                        COUNT(*) FILTER (WHERE confirmed = TRUE),
                        COUNT(*) FILTER (WHERE embedding IS NOT NULL),
                        MIN(created_at),
-                       MAX(created_at)
+                       MAX(created_at),
+                       COUNT(*) FILTER (WHERE scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))),
+                       COUNT(*) FILTER (WHERE scope = 'PRIVATE:przemek' OR (owner_id = 'przemek' AND 'SECRET' = ANY(flags))),
+                       COUNT(*) FILTER (WHERE scope = 'PRIVATE:marta' OR (owner_id = 'marta' AND 'SECRET' = ANY(flags)))
                 FROM memory_l3
-                WHERE scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))
+                WHERE {l3_where}
                 """
             )
-            l3_tot, l3_conf, l3_emb, l3_min, l3_max = cur.fetchone()
+            l3_tot, l3_conf, l3_emb, l3_min, l3_max, l3_hh, l3_vp, l3_vm = cur.fetchone()
             cur.execute(
-                """
+                f"""
                 SELECT category, COUNT(*)
                 FROM memory_l3
-                WHERE scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))
+                WHERE {l3_where}
                 GROUP BY category ORDER BY COUNT(*) DESC
                 """
             )
             l3_cats = [{"category": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
-            cur.execute("SELECT COUNT(*) FROM kg_entities WHERE scope NOT LIKE 'PRIVATE:%%'")
+            cur.execute(f"SELECT COUNT(*) FROM kg_entities WHERE {kg_where}")
             kg_ent = int(cur.fetchone()[0])
-            cur.execute("SELECT COUNT(*) FROM kg_relations WHERE scope NOT LIKE 'PRIVATE:%%'")
+            cur.execute(f"SELECT COUNT(*) FROM kg_relations WHERE {kg_where}")
             kg_rel = int(cur.fetchone()[0])
 
             cur.execute(
-                """
+                f"""
                 SELECT platform, kind, COUNT(*)
                 FROM messages_archive
-                WHERE scope NOT LIKE 'PRIVATE:%%'
+                WHERE {msg_where}
                 GROUP BY platform, kind ORDER BY platform, kind
                 """
             )
             msg_by_pk = [{"platform": str(r[0]), "kind": str(r[1]), "count": int(r[2])} for r in cur.fetchall()]
             cur.execute(
-                """
+                f"""
                 SELECT COUNT(*), COUNT(*) FILTER (WHERE action_today = TRUE)
                 FROM message_digests
-                WHERE scope NOT LIKE 'PRIVATE:%%'
+                WHERE {msg_where}
                 """
             )
             dig_tot, dig_act = cur.fetchone()
@@ -1571,9 +1904,39 @@ class PostgresStore:
             cur.execute("SELECT COUNT(*) FROM router_training_examples")
             rt_examples = int(cur.fetchone()[0])
 
+        l3_out: dict[str, Any] = {
+            "total_public": int(l3_hh or 0),  # kept for backward compatibility (HOUSEHOLD count)
+            "total_household": int(l3_hh or 0),
+            "total": int(l3_tot or 0),
+            "confirmed": int(l3_conf or 0),
+            "with_embeddings": int(l3_emb or 0),
+            "earliest": l3_min.isoformat() if l3_min else None,
+            "latest": l3_max.isoformat() if l3_max else None,
+            "by_category": l3_cats,
+        }
+        if include_vaults:
+            l3_out["vault_przemek"] = int(l3_vp or 0)
+            l3_out["vault_marta"] = int(l3_vm or 0)
+            l3_out["vault_total"] = int((l3_tot or 0) - (l3_hh or 0))
+
+        l2_out: dict[str, Any] = {
+            "total": int(l2_tot or 0),
+            "household": int(l2_hh or 0),
+            "with_embeddings": int(l2_emb or 0),
+            "earliest": l2_min.isoformat() if l2_min else None,
+            "latest": l2_max.isoformat() if l2_max else None,
+            "by_zone": l2_zones,
+        }
+        if include_vaults:
+            l2_out["vault_total"] = int(l2_priv or 0)
+
         return {
-            "vaults_accessible": False,
-            "vault_notice": "Sejfy osobiste (PRIVATE:*) są odizolowane na poziomie SQL i niedostępne z panelu administracyjnego.",
+            "vaults_accessible": bool(include_vaults),
+            "vault_notice": (
+                "TRYB DEBUG: Podgląd sejfów osobistych (PRIVATE:*) jest odblokowany w panelu."
+                if include_vaults
+                else "Tryb normalny: panel pokazuje wyłącznie wspólną pamięć domową (HOUSEHOLD); sejfy osobiste (PRIVATE:*) są ukryte na poziomie SQL."
+            ),
             "l1": {
                 "total": int(l1_tot or 0),
                 "last_24h": int(l1_24h or 0),
@@ -1582,21 +1945,8 @@ class PostgresStore:
                 "latest": l1_max.isoformat() if l1_max else None,
                 "by_zone": l1_zones,
             },
-            "l2": {
-                "total": int(l2_tot or 0),
-                "with_embeddings": int(l2_emb or 0),
-                "earliest": l2_min.isoformat() if l2_min else None,
-                "latest": l2_max.isoformat() if l2_max else None,
-                "by_zone": l2_zones,
-            },
-            "l3": {
-                "total_public": int(l3_tot or 0),
-                "confirmed": int(l3_conf or 0),
-                "with_embeddings": int(l3_emb or 0),
-                "earliest": l3_min.isoformat() if l3_min else None,
-                "latest": l3_max.isoformat() if l3_max else None,
-                "by_category": l3_cats,
-            },
+            "l2": l2_out,
+            "l3": l3_out,
             "kg": {"entities": kg_ent, "relations": kg_rel},
             "messages": {
                 "total_public": sum(x["count"] for x in msg_by_pk),
@@ -1604,7 +1954,7 @@ class PostgresStore:
                 "digests_total": int(dig_tot or 0),
                 "digests_action_today": int(dig_act or 0),
             },
-            "chat_apps": self.admin_chat_apps_stats(),
+            "chat_apps": self.admin_chat_apps_stats(include_vaults=include_vaults),
             "router_training": {"pending_queue": rt_pending, "examples": rt_examples},
         }
 
@@ -1615,10 +1965,14 @@ class PostgresStore:
         limit: int = 6,
         platform: str | None = None,
         days: int = 365,
+        allowed_scopes: Sequence[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Search archived WhatsApp/Messenger/Signal messages (non-private scope) via FTS + stem ILIKE."""
+        """Search archived WhatsApp/Messenger/Signal messages restricted to `allowed_scopes` via FTS + stem ILIKE."""
         q = (query or "").strip()
         lim = max(1, min(int(limit), 30))
+        scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
+        if not scopes:
+            return []
         plat = (platform or "").strip().lower() or None
         if plat is None:
             ql = q.lower()
@@ -1629,8 +1983,8 @@ class PostgresStore:
             elif "signal" in ql:
                 plat = "signal"
 
-        clauses = ["scope NOT LIKE 'PRIVATE:%%'", "sent_at >= NOW() - (%s || ' days')::interval"]
-        base_params: list[Any] = [int(days)]
+        clauses = ["scope = ANY(%s)", "sent_at >= NOW() - (%s || ' days')::interval"]
+        base_params: list[Any] = [scopes, int(days)]
         if plat in ("whatsapp", "messenger", "signal"):
             clauses.append("platform = %s")
             base_params.append(plat)
@@ -1648,6 +2002,7 @@ class PostgresStore:
                     "kind": r[6],
                     "content": r[7],
                     "sent_at": r[8].isoformat() if r[8] else None,
+                    "scope": str(r[9] or "HOUSEHOLD"),
                 }
                 for r in rows
             ]
@@ -1657,7 +2012,7 @@ class PostgresStore:
             if q:
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
                     FROM messages_archive
                     WHERE {base_where}
                       AND search_tsv @@ plainto_tsquery('simple', %s)
@@ -1686,7 +2041,7 @@ class PostgresStore:
                             like_params.extend([f"%{stem}%", f"%{stem}%", f"%{stem}%"])
                         cur.execute(
                             f"""
-                            SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                            SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
                             FROM messages_archive
                             WHERE {base_where}
                               AND ({' OR '.join(like_parts)})
@@ -1704,7 +2059,7 @@ class PostgresStore:
             ):
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
                     FROM messages_archive
                     WHERE {base_where}
                     ORDER BY sent_at DESC
@@ -1715,13 +2070,16 @@ class PostgresStore:
                 rows = cur.fetchall()
             return _fmt(rows)
 
-    def admin_chat_apps_stats(self) -> dict[str, Any]:
+    def admin_chat_apps_stats(self, *, include_vaults: bool = False) -> dict[str, Any]:
         """Per-platform statistics (WhatsApp, Messenger, Signal) for Admin Overview & Memory tabs."""
+        scope_where = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
         platforms: dict[str, dict[str, Any]] = {}
         for p in ("whatsapp", "messenger", "signal"):
             platforms[p] = {
                 "platform": p,
                 "messages_total": 0,
+                "household_count": 0,
+                "vault_count": 0,
                 "text_count": 0,
                 "voice_count": 0,
                 "image_count": 0,
@@ -1736,9 +2094,11 @@ class PostgresStore:
             }
         with self._tx() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT platform,
                        COUNT(*),
+                       COUNT(*) FILTER (WHERE scope = 'HOUSEHOLD'),
+                       COUNT(*) FILTER (WHERE scope LIKE 'PRIVATE:%%'),
                        COUNT(*) FILTER (WHERE kind = 'text'),
                        COUNT(*) FILTER (WHERE kind = 'voice'),
                        COUNT(*) FILTER (WHERE kind = 'image'),
@@ -1748,7 +2108,7 @@ class PostgresStore:
                        MIN(sent_at),
                        MAX(sent_at)
                 FROM messages_archive
-                WHERE scope NOT LIKE 'PRIVATE:%%'
+                WHERE {scope_where}
                 GROUP BY platform
                 """
             )
@@ -1759,21 +2119,23 @@ class PostgresStore:
                 platforms[p].update(
                     {
                         "messages_total": int(r[1] or 0),
-                        "text_count": int(r[2] or 0),
-                        "voice_count": int(r[3] or 0),
-                        "image_count": int(r[4] or 0),
-                        "compressed_count": int(r[5] or 0),
-                        "uncompressed_count": int(r[6] or 0),
-                        "unique_chats": int(r[7] or 0),
-                        "earliest": r[8].isoformat() if r[8] else None,
-                        "latest": r[9].isoformat() if r[9] else None,
+                        "household_count": int(r[2] or 0),
+                        "vault_count": int(r[3] or 0) if include_vaults else 0,
+                        "text_count": int(r[4] or 0),
+                        "voice_count": int(r[5] or 0),
+                        "image_count": int(r[6] or 0),
+                        "compressed_count": int(r[7] or 0),
+                        "uncompressed_count": int(r[8] or 0),
+                        "unique_chats": int(r[9] or 0),
+                        "earliest": r[10].isoformat() if r[10] else None,
+                        "latest": r[11].isoformat() if r[11] else None,
                     }
                 )
             cur.execute(
-                """
+                f"""
                 SELECT platform, COUNT(*), COUNT(*) FILTER (WHERE action_today)
                 FROM message_digests
-                WHERE scope NOT LIKE 'PRIVATE:%%'
+                WHERE {scope_where}
                 GROUP BY platform
                 """
             )
@@ -1785,10 +2147,10 @@ class PostgresStore:
 
             for p in ("whatsapp", "messenger", "signal"):
                 cur.execute(
-                    """
-                    SELECT chat_name, COUNT(*), MAX(sent_at)
+                    f"""
+                    SELECT chat_name, COUNT(*), MAX(sent_at), MAX(scope)
                     FROM messages_archive
-                    WHERE platform = %s AND scope NOT LIKE 'PRIVATE:%%'
+                    WHERE platform = %s AND {scope_where}
                     GROUP BY chat_name
                     ORDER BY COUNT(*) DESC, MAX(sent_at) DESC
                     LIMIT 12
@@ -1800,6 +2162,7 @@ class PostgresStore:
                         "chat_name": r[0],
                         "count": int(r[1]),
                         "latest": r[2].isoformat() if r[2] else None,
+                        "scope": str(r[3] or "HOUSEHOLD"),
                     }
                     for r in cur.fetchall()
                 ]
@@ -1910,11 +2273,30 @@ class PostgresStore:
         limit: int = 50,
         zone: str | None = None,
         query: str = "",
+        include_vaults: bool = False,
+        scope_filter: str = "",
     ) -> list[dict[str, Any]]:
-        """Browse recent non-vault memory records for administration."""
+        """Browse memory records for administration (strictly excludes vaults unless `include_vaults=True` in debug mode)."""
         lim = max(1, min(int(limit), 200))
         q = (query or "").strip()
         z = (zone or "").strip()
+        sf = (scope_filter or "").strip()
+
+        def _apply_scope_clause(clauses: list[str], params: list[Any], col: str = "scope", flags_col: str | None = None) -> None:
+            if not include_vaults:
+                clauses.append(f"{col} NOT LIKE 'PRIVATE:%%'")
+                if flags_col:
+                    clauses.append(f"NOT ('SECRET' = ANY({flags_col}))")
+                return
+            if sf in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+                clauses.append(f"{col} = %s")
+                params.append(sf)
+            elif sf == "VAULTS":
+                if flags_col:
+                    clauses.append(f"({col} LIKE 'PRIVATE:%%' OR 'SECRET' = ANY({flags_col}))")
+                else:
+                    clauses.append(f"{col} LIKE 'PRIVATE:%%'")
+
         with self._tx() as cur:
             if layer == "l1":
                 clauses = ["TRUE"]
@@ -1923,8 +2305,8 @@ class PostgresStore:
                     clauses.append("zone = %s")
                     params.append(z)
                 if q:
-                    clauses.append("(text ILIKE %s OR coalesce(text_refined, '') ILIKE %s OR speaker ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+                    clauses.append("(text ILIKE %s OR coalesce(text_refined, '') ILIKE %s OR speaker ILIKE %s OR coalesce(session_id, '') ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
@@ -1958,6 +2340,7 @@ class PostgresStore:
             if layer == "l2":
                 clauses = ["TRUE"]
                 params = []
+                _apply_scope_clause(clauses, params, col="m.scope")
                 if z:
                     clauses.append("m.zone = %s")
                     params.append(z)
@@ -1965,19 +2348,19 @@ class PostgresStore:
                     clauses.append("(m.active_topic ILIKE %s OR m.rolling_summary ILIKE %s OR m.session_id ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
+                ma_priv_sql = "" if include_vaults else "AND ma.scope NOT LIKE 'PRIVATE:%%'"
+                l3_priv_sql = "" if include_vaults else "AND f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))"
                 cur.execute(
                     f"""
-                    SELECT m.session_id, m.zone, m.active_topic, m.participants, m.positions, m.rolling_summary,
+                    SELECT m.session_id, m.zone, m.scope, m.active_topic, m.participants, m.positions, m.rolling_summary,
                            m.started_at, m.updated_at, m.consolidated_at, m.deep_consolidated_at, m.needs_recompress,
                            (m.embedding IS NOT NULL) AS has_embedding,
                            (SELECT COUNT(*) FROM memory_l1 l1 WHERE l1.session_id = m.session_id) AS l1_count,
-                           (SELECT COUNT(*) FROM messages_archive ma WHERE ma.l2_session_id = m.session_id AND ma.scope NOT LIKE 'PRIVATE:%%') AS chat_msg_count,
+                           (SELECT COUNT(*) FROM messages_archive ma WHERE ma.l2_session_id = m.session_id {ma_priv_sql}) AS chat_msg_count,
                            (SELECT COUNT(DISTINCT s.fact_id)
                             FROM memory_l3_sources s
                             JOIN memory_l3 f ON f.fact_id = s.fact_id
-                            WHERE s.l2_session_id = m.session_id
-                              AND f.scope NOT LIKE 'PRIVATE:%%'
-                              AND NOT ('SECRET' = ANY(f.flags))) AS l3_count
+                            WHERE s.l2_session_id = m.session_id {l3_priv_sql}) AS l3_count
                     FROM memory_l2 m
                     WHERE {' AND '.join(clauses)}
                     ORDER BY m.updated_at DESC LIMIT %s
@@ -1988,30 +2371,31 @@ class PostgresStore:
                     {
                         "id": r[0],
                         "zone": r[1],
-                        "topic": r[2],
-                        "participants": r[3] or [],
-                        "positions": r[4] or [],
-                        "summary": r[5],
-                        "started_at": r[6].isoformat() if r[6] else None,
-                        "updated_at": r[7].isoformat() if r[7] else None,
-                        "consolidated_at": r[8].isoformat() if r[8] else None,
-                        "deep_consolidated_at": r[9].isoformat() if r[9] else None,
-                        "needs_recompress": bool(r[10]),
-                        "has_embedding": bool(r[11]),
-                        "l1_count": int(r[12] or 0),
-                        "chat_msg_count": int(r[13] or 0),
-                        "l3_count": int(r[14] or 0),
+                        "scope": str(r[2] or "HOUSEHOLD"),
+                        "topic": r[3],
+                        "participants": r[4] or [],
+                        "positions": r[5] or [],
+                        "summary": r[6],
+                        "started_at": r[7].isoformat() if r[7] else None,
+                        "updated_at": r[8].isoformat() if r[8] else None,
+                        "consolidated_at": r[9].isoformat() if r[9] else None,
+                        "deep_consolidated_at": r[10].isoformat() if r[10] else None,
+                        "needs_recompress": bool(r[11]),
+                        "has_embedding": bool(r[12]),
+                        "l1_count": int(r[13] or 0),
+                        "chat_msg_count": int(r[14] or 0),
+                        "l3_count": int(r[15] or 0),
                     }
                     for r in cur.fetchall()
                 ]
 
             if layer == "l3":
-                # HARD VAULT ISOLATION: never return PRIVATE:* or SECRET rows (even in debug mode!)
-                clauses = ["f.scope NOT LIKE 'PRIVATE:%%'", "NOT ('SECRET' = ANY(f.flags))"]
+                clauses = ["TRUE"]
                 params = []
+                _apply_scope_clause(clauses, params, col="f.scope", flags_col="f.flags")
                 if q:
-                    clauses.append("(f.content ILIKE %s OR f.category ILIKE %s OR f.source ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+                    clauses.append("(f.content ILIKE %s OR f.category ILIKE %s OR f.source ILIKE %s OR f.scope ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
@@ -2021,6 +2405,7 @@ class PostgresStore:
                                (SELECT json_agg(json_build_object(
                                     'session_id', s.l2_session_id,
                                     'zone', m.zone,
+                                    'scope', m.scope,
                                     'topic', m.active_topic,
                                     'relation_type', s.relation_type
                                 ))
@@ -2056,8 +2441,9 @@ class PostgresStore:
                 ]
 
             if layer == "kg":
-                clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+                clauses = ["TRUE"]
                 params = []
+                _apply_scope_clause(clauses, params, col="scope")
                 if q:
                     clauses.append("(subject_name ILIKE %s OR predicate ILIKE %s OR object_name ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
@@ -2113,15 +2499,16 @@ class PostgresStore:
                 ]
 
             if layer == "messages":
-                clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+                clauses = ["TRUE"]
                 params = []
+                _apply_scope_clause(clauses, params, col="scope")
                 if q:
-                    clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+                    clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s OR coalesce(l2_session_id, '') ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id
                     FROM messages_archive
                     WHERE {' AND '.join(clauses)}
                     ORDER BY sent_at DESC LIMIT %s
@@ -2136,23 +2523,26 @@ class PostgresStore:
                         "is_group": bool(r[3]),
                         "sender_name": r[4],
                         "owner_user_id": r[5],
-                        "kind": r[6],
-                        "content": r[7],
-                        "ts": r[8].isoformat() if r[8] else None,
+                        "scope": str(r[6] or "HOUSEHOLD"),
+                        "kind": r[7],
+                        "content": r[8],
+                        "ts": r[9].isoformat() if r[9] else None,
+                        "l2_session_id": r[10],
                     }
                     for r in cur.fetchall()
                 ]
 
             if layer == "digests":
-                clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+                clauses = ["TRUE"]
                 params = []
+                _apply_scope_clause(clauses, params, col="scope")
                 if q:
                     clauses.append("(summary ILIKE %s OR chat_name ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT digest_id, platform, chat_name, owner_user_id, action_today, urgency, summary, deadline, created_at
+                    SELECT digest_id, platform, chat_name, owner_user_id, scope, action_today, urgency, summary, deadline, created_at
                     FROM message_digests
                     WHERE {' AND '.join(clauses)}
                     ORDER BY created_at DESC LIMIT %s
@@ -2165,11 +2555,12 @@ class PostgresStore:
                         "platform": r[1],
                         "chat_name": r[2],
                         "owner_user_id": r[3],
-                        "action_today": bool(r[4]),
-                        "urgency": r[5],
-                        "summary": r[6],
-                        "deadline": r[7],
-                        "ts": r[8].isoformat() if r[8] else None,
+                        "scope": str(r[4] or "HOUSEHOLD"),
+                        "action_today": bool(r[5]),
+                        "urgency": r[6],
+                        "summary": r[7],
+                        "deadline": r[8],
+                        "ts": r[9].isoformat() if r[9] else None,
                     }
                     for r in cur.fetchall()
                 ]
@@ -2251,13 +2642,14 @@ class PostgresStore:
         query: str = "",
         kind: str = "",
         limit: int = 200,
+        include_vaults: bool = False,
     ) -> dict[str, Any]:
-        """List non-private KG entities and relations for Admin Console browsing & editing."""
+        """List KG entities and relations for Admin Console browsing & editing (excludes PRIVATE:* unless debug include_vaults)."""
         lim = max(1, min(int(limit), 500))
         q = (query or "").strip()
         k = (kind or "").strip().lower()
         with self._tx() as cur:
-            e_clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+            e_clauses = ["TRUE"] if include_vaults else ["scope NOT LIKE 'PRIVATE:%%'"]
             e_params: list[Any] = []
             if k:
                 e_clauses.append("kind = %s")
@@ -2291,7 +2683,7 @@ class PostgresStore:
                 for r in cur.fetchall()
             ]
 
-            r_clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+            r_clauses = ["TRUE"] if include_vaults else ["scope NOT LIKE 'PRIVATE:%%'"]
             r_params: list[Any] = []
             if q:
                 r_clauses.append("(subject_name ILIKE %s OR predicate ILIKE %s OR object_name ILIKE %s)")
@@ -2320,7 +2712,7 @@ class PostgresStore:
                 }
                 for r in cur.fetchall()
             ]
-        return {"entities": entities, "relations": relations, "vaults_excluded": True}
+        return {"entities": entities, "relations": relations, "vaults_excluded": not include_vaults}
 
     def admin_kg_create_entity(
         self,
@@ -2634,9 +3026,15 @@ class PostgresStore:
             "chat_logins_preserved": True,
         }
 
-    def admin_recent_audit(self, *, limit: int = 40) -> dict[str, list[dict[str, Any]]]:
-        """Return recent cloud egress, HA actions, dreaming jobs, and bridge health (NO vault_access_log!)."""
+    def admin_recent_audit(
+        self,
+        *,
+        limit: int = 40,
+        include_vault_log: bool = False,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Return recent cloud egress, HA actions, dreaming jobs, bridge health, and (in debug mode) vault_access_log."""
         lim = max(1, min(int(limit), 200))
+        vault_log: list[dict[str, Any]] = []
         with self._tx() as cur:
             cur.execute(
                 """
@@ -2699,12 +3097,36 @@ class PostgresStore:
                 }
                 for r in cur.fetchall()
             ]
-        return {
+            if include_vault_log:
+                cur.execute(
+                    """
+                    SELECT id, ts, owner_id, record_type, record_id, accessor, purpose, channel
+                    FROM vault_access_log ORDER BY ts DESC LIMIT %s
+                    """,
+                    (lim,),
+                )
+                vault_log = [
+                    {
+                        "id": int(r[0]),
+                        "ts": r[1].isoformat() if r[1] else None,
+                        "owner_id": r[2],
+                        "record_type": r[3],
+                        "record_id": int(r[4]) if r[4] is not None else None,
+                        "accessor": r[5],
+                        "purpose": r[6],
+                        "channel": r[7],
+                    }
+                    for r in cur.fetchall()
+                ]
+        out: dict[str, list[dict[str, Any]]] = {
             "egress_log": egress,
             "actions_log": actions,
             "kb_jobs": jobs,
             "bridge_health": self.get_bridge_health(),
         }
+        if include_vault_log:
+            out["vault_access_log"] = vault_log
+        return out
 
     # --- L3 long-term fact candidates ---
 

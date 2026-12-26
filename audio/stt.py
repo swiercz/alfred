@@ -39,6 +39,111 @@ _NUMBER_OR_MONEY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Polish-first language guard for multilingual ASR backends (e.g. Parakeet TDT v3 has no language="pl" lock).
+# Allows Polish with occasional English loanwords/phrases while catching Cyrillic, Czech/Slovak, German,
+# French, Spanish, Italian, Dutch, Nordic, or accidental English-only misrecognitions of Polish speech.
+_NON_LATIN_SCRIPT_RE = re.compile(r"[\u0400-\u04FF\u0370-\u03FF\u0590-\u05FF\u0600-\u06FF\u3040-\u30FF\u4E00-\u9FFF]")
+_FOREIGN_LATIN_DIACRITIC_RE = re.compile(r"[äöüßÄÖÜěščřžýáíéúůďťňľĺŕĚŠČŘŽÝÁÍÉÚŮĎŤŇàâçèêëîïôùûñãõìòøåæőűÀÂÇÈÊËÎÏÔÙÛÑÃÕÌÒØÅÆŐŰ]")
+_POLISH_DIACRITIC_RE = re.compile(r"[ąćęłńóśźżĄĆĘŁŃÓŚŹŻ]")
+_POLISH_BIGRAM_RE = re.compile(r"(?:cz|sz|rz|dż|dź|prz|ść|źć|\bnie\b|\bsię\b)", re.IGNORECASE)
+_WORD_RE = re.compile(r"[a-ząćęłńóśźżäöüßěščřžýáíéúůàâçèêëîïôùûñ']+", re.IGNORECASE)
+
+# Words shared verbatim between Polish and English (do not count alone as strong Polish signal)
+_AMBIGUOUS_EN_PL_WORDS = frozenset({"a", "by", "do", "go", "i", "im", "ma", "my", "no", "on", "one", "pan", "ten", "to", "was"})
+
+_POLISH_COMMON_WORDS = frozenset({
+    "a", "aby", "albo", "ale", "alfred", "alfredzie", "ani", "bardzo", "bez", "będzie", "będę", "biuro", "biurze",
+    "bo", "brak", "by", "być", "był", "była", "było", "były", "chcę", "chce", "chcesz", "chyba", "ci", "cię", "co",
+    "coś", "czas", "czacie", "czat", "czego", "czemu", "czy", "czym", "dalej", "daj", "dla", "dlaczego", "do", "dobry",
+    "dobrze", "dodaj", "dom", "domu", "dopisz", "dziecka", "dziecko", "dzień", "dzięki", "dzisiaj", "dziś", "gdy",
+    "gdzie", "go", "godzina", "godziny", "hej", "i", "ich", "ile", "im", "inny", "ja", "jak", "jaka", "jaką", "jaki",
+    "jakie", "jako", "ją", "je", "jeden", "jedna", "jedno", "jego", "jej", "jest", "jestem", "jesteś", "jeszcze",
+    "jeśli", "jeżeli", "już", "jutro", "kalendarz", "kalendarzu", "kiedy", "kiedyś", "kilka", "kogo", "komu", "kto",
+    "ktoś", "który", "która", "które", "kuchni", "kuchnia", "kup", "kupić", "lampa", "lampę", "leki", "lepiej", "lista",
+    "listy", "lub", "ma", "mają", "mam", "mamy", "marta", "marty", "masz", "mi", "miał", "miała", "mieliśmy", "mnie",
+    "może", "możesz", "mój", "moja", "moje", "mów", "mówił", "mówiła", "mu", "muszę", "my", "na", "nad", "nam", "nas",
+    "nasz", "nasza", "nasze", "naszej", "nawet", "nic", "nie", "niech", "niego", "niej", "nim", "niż", "no", "o", "od",
+    "odhacz", "okej", "okno", "on", "ona", "one", "oni", "ono", "opuść", "oraz", "ostatnio", "otwórz", "pan", "pani",
+    "pamiętasz", "pisał", "pisała", "po", "pod", "podaj", "podkręć", "podnieś", "pogoda", "pokaż", "pokoju", "polecasz",
+    "polecisz", "pomóż", "powiedz", "prezent", "proszę", "prywatny", "przecież", "przed", "przedszkolu", "przemek",
+    "przemka", "przez", "przy", "przyciemnij", "przypomnij", "pytanie", "rachunki", "raz", "razem", "rolety", "romek",
+    "romka", "romkowi", "rozbrój", "rozjaśnij", "rozmawialiśmy", "rozmowę", "rozmowy", "salon", "salonie", "sam", "są",
+    "sejf", "sejfie", "się", "skąd", "skasuj", "słuchaj", "sobie", "sprawdź", "stopni", "stopnie", "sypialni", "sypialnia",
+    "szachy", "światło", "tak", "taki", "takie", "tam", "tego", "tej", "telewizor", "temat", "temu", "ten", "teraz",
+    "też", "to", "tobie", "trochę", "tryb", "tu", "tutaj", "twój", "twoja", "ty", "tylko", "tym", "u", "uczulenie",
+    "urodziny", "ustaliliśmy", "ustaw", "w", "wam", "was", "wcześniej", "wczoraj", "według", "wiadomości", "wiadomość",
+    "więc", "wiem", "wiesz", "włącz", "woda", "wtedy", "wszystko", "wyłącz", "wyślij", "z", "za", "zakupów", "zakupy",
+    "zamknij", "zamek", "zapal", "zapisz", "zapomnij", "zawsze", "ze", "zgaś", "zrób", "żeby", "że",
+})
+
+_OTHER_EU_STOPWORDS = frozenset({
+    # German
+    "ich", "und", "der", "die", "das", "ist", "nicht", "ein", "eine", "einen", "wir", "ihr", "auf", "mit", "für",
+    "oder", "aber", "auch", "noch", "war", "haben", "sein", "bitte", "licht", "danke", "guten", "wie", "was", "wo",
+    # French
+    "je", "vous", "nous", "les", "des", "une", "pas", "que", "dans", "pour", "avec", "mais", "sur", "c'est", "merci",
+    "bonjour", "suis", "sont", "très", "bien", "lumière",
+    # Spanish / Italian
+    "los", "las", "por", "pero", "como", "para", "esto", "gracias", "hola", "sono", "della", "che", "grazie", "ciao",
+    # Czech / Slovak
+    "jsou", "jsem", "není", "proč", "když", "proto", "který", "může", "být", "prosím", "světlo", "děkuji",
+    # Dutch
+    "het", "een", "van", "niet", "voor", "maar", "zijn", "dank",
+})
+
+_ENGLISH_STOPWORDS = frozenset({
+    "the", "is", "are", "was", "were", "am", "have", "has", "had", "will", "would", "could", "should", "can", "did",
+    "does", "don't", "doesn't", "didn't", "won't", "can't", "i'm", "you're", "it's", "that's", "there", "their",
+    "they", "this", "that", "these", "those", "with", "from", "about", "into", "your", "our", "his", "her", "its",
+    "what", "where", "when", "why", "who", "how", "which", "please", "thank", "thanks", "you", "and", "but", "not",
+    "for", "very", "much", "good", "hello", "yeah", "yes", "okay", "turn", "switch", "light", "lights", "weather",
+})
+
+
+def detect_non_polish_language(text: str) -> tuple[bool, str]:
+    """Detect when a multilingual ASR model (like Parakeet v3) drifted out of Polish into another language.
+
+    Permits Polish sentences with occasional English loanwords or technical terms (e.g. "Sprawdź Docker w Home Assistant"),
+    while flagging Cyrillic/non-Latin scripts, foreign European diacritics, non-Polish European stop words, or
+    accidental English-only flips so `PolishGuardedSTTBackend` can immediately re-transcribe with `language="pl"`.
+    """
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return False, "empty"
+    if _NON_LATIN_SCRIPT_RE.search(cleaned):
+        return True, "non_latin_script"
+    if _FOREIGN_LATIN_DIACRITIC_RE.search(cleaned):
+        return True, "foreign_diacritics"
+
+    words = [w.lower() for w in _WORD_RE.findall(cleaned)]
+    if not words:
+        return False, "no_words"
+
+    has_pl_diacritic = bool(_POLISH_DIACRITIC_RE.search(cleaned))
+    pl_strong_hits = sum(1 for w in words if w in _POLISH_COMMON_WORDS and w not in _AMBIGUOUS_EN_PL_WORDS)
+    pl_bigram_hits = len(_POLISH_BIGRAM_RE.findall(cleaned))
+    eu_hits = sum(1 for w in words if w in _OTHER_EU_STOPWORDS)
+    en_hits = sum(1 for w in words if w in _ENGLISH_STOPWORDS)
+
+    # Clear Polish structure (Polish diacritics or >=2 unambiguous Polish words) -> accept (even with English loanwords!)
+    if has_pl_diacritic or pl_strong_hits >= 2:
+        if eu_hits >= 3 and pl_strong_hits == 0:
+            return True, "other_eu_language"
+        return False, "polish_ok"
+
+    # Zero Polish diacritics & <=1 strong Polish word: check if output drifted to another EU language or pure English
+    if eu_hits >= 2 and pl_strong_hits == 0:
+        return True, "other_eu_language"
+    if eu_hits >= 1 and len(words) <= 4 and pl_strong_hits == 0 and pl_bigram_hits == 0:
+        return True, "short_other_eu"
+    if en_hits >= 2 and pl_strong_hits == 0 and pl_bigram_hits == 0:
+        return True, "english_only_drift"
+    if en_hits >= 3 and en_hits > (pl_strong_hits * 2):
+        return True, "english_dominant_drift"
+    if len(words) >= 3 and pl_strong_hits == 0 and pl_bigram_hits == 0 and en_hits >= 1:
+        return True, "no_polish_markers"
+    return False, "ok"
+
 
 def is_hallucination(text: str) -> bool:
     cleaned = (text or "").strip()
@@ -73,7 +178,18 @@ class PolishHouseDictionary:
         "klimatyzacja",
         "światło",
         "żyrandol",
+        "Home Assistant",
+        "WhatsApp",
+        "Messenger",
+        "Signal",
+        "Docker",
+        "Wi-Fi",
+        "Bluetooth",
+        "Spotify",
+        "YouTube",
         "Denon",
+        "Nuki",
+        "Maple Bear",
         "Biedronka",
         "Lidl",
         "Żabka",
@@ -84,19 +200,24 @@ class PolishHouseDictionary:
         (re.compile(r"\balfręd\b", re.IGNORECASE), "Alfred"),
         (re.compile(r"\bpszemek\b", re.IGNORECASE), "Przemek"),
         (re.compile(r"\bromek\b", re.IGNORECASE), "Romek"),
+        (re.compile(r"\b(?:łocap|łotsap|wotsap)(ie|a|em|u)?\b", re.IGNORECASE), lambda m: "WhatsApp" + (m.group(1) or "")),
+        (re.compile(r"\bmesendżer(ze|a|em|owi)?\b", re.IGNORECASE), lambda m: "Messenger" + (m.group(1) or "")),
     )
 
     def __init__(
         self,
         terms: Sequence[str] = DEFAULT_TERMS,
-        fixes: Sequence[tuple[re.Pattern[str], str]] = DEFAULT_FIXES,
+        fixes: Sequence[tuple[re.Pattern[str], str | Callable[[re.Match[str]], str]]] = DEFAULT_FIXES,
     ) -> None:
         self.terms = tuple(terms)
         self.fixes = tuple(fixes)
 
     def initial_prompt(self) -> str:
-        """Short Polish prompt biasing Whisper toward household names and punctuation."""
-        return "Rozmowa domowa po polsku. Imiona i nazwy: " + ", ".join(self.terms) + "."
+        """Short Polish-first prompt biasing Whisper toward Polish with occasional English loanwords."""
+        return (
+            "Rozmowa domowa po polsku z możliwymi sporadycznymi zapożyczeniami lub krótkimi wstawkami po angielsku. "
+            "Imiona i nazwy: " + ", ".join(self.terms) + "."
+        )
 
     def normalize(self, text: str) -> str:
         out = " ".join((text or "").split())
@@ -146,6 +267,60 @@ class MockSTTBackend:
         )
 
 
+class PolishGuardedSTTBackend:
+    """Fast multilingual STT (Parakeet ~0.4s) guarded by an automatic Polish-locked Whisper fallback.
+
+    On standard Polish speech (including Polish with English loanwords/phrases), returns Parakeet's
+    ~400 ms output immediately. Whenever Parakeet drifts into another language (Cyrillic, Czech/Slovak,
+    German, French, Spanish, or accidental English-only hallucination) or returns empty on audible speech,
+    re-transcribes immediately with `fallback` (`FasterWhisperBackend` locked to `language="pl"`).
+    """
+
+    def __init__(
+        self,
+        *,
+        primary: STTBackend,
+        fallback: STTBackend | None = None,
+        fallback_factory: Callable[[], STTBackend | None] | None = None,
+        dictionary: PolishHouseDictionary | None = None,
+    ) -> None:
+        self.primary = primary
+        self._fallback = fallback
+        self._fallback_factory = fallback_factory
+        self.dictionary = dictionary or PolishHouseDictionary()
+        self.model_name = f"{primary.model_name}+pl-guard"
+
+    def _get_fallback(self) -> STTBackend | None:
+        if self._fallback is None and self._fallback_factory is not None:
+            self._fallback = self._fallback_factory()
+        return self._fallback
+
+    def transcribe(self, pcm16: bytes, *, language: str = "pl") -> TranscriptionResult:
+        res = self.primary.transcribe(pcm16, language=language or "pl")
+        if language and language.lower() != "pl":
+            return res
+
+        wrong_lang, reason = detect_non_polish_language(res.text)
+        empty_on_audio = (not res.text.strip() or res.is_hallucination) and len(pcm16) >= SAMPLE_RATE  # >= 0.5 s audio
+        if not wrong_lang and not empty_on_audio:
+            return res
+
+        fb = self._get_fallback()
+        if fb is None:
+            return res
+
+        fb_res = fb.transcribe(pcm16, language="pl")
+        cleaned = self.dictionary.normalize(fb_res.text)
+        tag = reason if wrong_lang else "empty_rescue"
+        return TranscriptionResult(
+            text=cleaned,
+            model=f"{fb_res.model} (pl-guard:{tag})",
+            confidence=fb_res.confidence,
+            latency_ms=res.latency_ms + fb_res.latency_ms,
+            is_hallucination=fb_res.is_hallucination or is_hallucination(cleaned),
+        )
+
+
 class FasterWhisperBackend:
     """CPU INT8 faster-whisper backend tuned for Polish accuracy and low hallucinations."""
 
@@ -179,9 +354,14 @@ class FasterWhisperBackend:
         audio = self._np.frombuffer(pcm16, dtype=self._np.int16).astype(self._np.float32) / 32768.0
         segments, _info = self._model.transcribe(
             audio,
-            language=language,
+            language=language or "pl",
+            task="transcribe",
             beam_size=self.beam_size,
             vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 350},
+            no_speech_threshold=0.6,
+            compression_ratio_threshold=2.2,
+            log_prob_threshold=-1.0,
             condition_on_previous_text=False,
             initial_prompt=self.dictionary.initial_prompt(),
         )
@@ -266,6 +446,60 @@ class SherpaOnnxBackend:
             confidence=conf,
             latency_ms=elapsed,
             is_hallucination=is_hallucination(text),
+        )
+
+
+class PolishGuardedSTTBackend:
+    """Fast multilingual STT (Parakeet ~0.4s) guarded by an automatic Polish-locked Whisper fallback.
+
+    On standard Polish speech (including Polish with English loanwords/phrases), returns Parakeet's
+    ~400 ms output immediately. Whenever Parakeet drifts into another language (Cyrillic, Czech/Slovak,
+    German, French, Spanish, or accidental English-only hallucination) or returns empty on audible speech,
+    re-transcribes immediately with `fallback` (`FasterWhisperBackend` locked to `language="pl"`).
+    """
+
+    def __init__(
+        self,
+        *,
+        primary: STTBackend,
+        fallback: STTBackend | None = None,
+        fallback_factory: Callable[[], STTBackend | None] | None = None,
+        dictionary: PolishHouseDictionary | None = None,
+    ) -> None:
+        self.primary = primary
+        self._fallback = fallback
+        self._fallback_factory = fallback_factory
+        self.dictionary = dictionary or PolishHouseDictionary()
+        self.model_name = f"{primary.model_name}+pl-guard"
+
+    def _get_fallback(self) -> STTBackend | None:
+        if self._fallback is None and self._fallback_factory is not None:
+            self._fallback = self._fallback_factory()
+        return self._fallback
+
+    def transcribe(self, pcm16: bytes, *, language: str = "pl") -> TranscriptionResult:
+        res = self.primary.transcribe(pcm16, language=language or "pl")
+        if language and language.lower() != "pl":
+            return res
+
+        wrong_lang, reason = detect_non_polish_language(res.text)
+        empty_on_audio = (not res.text.strip() or res.is_hallucination) and len(pcm16) >= SAMPLE_RATE  # >= 0.5 s audio
+        if not wrong_lang and not empty_on_audio:
+            return res
+
+        fb = self._get_fallback()
+        if fb is None:
+            return res
+
+        fb_res = fb.transcribe(pcm16, language="pl")
+        cleaned = self.dictionary.normalize(fb_res.text)
+        tag = reason if wrong_lang else "empty_rescue"
+        return TranscriptionResult(
+            text=cleaned,
+            model=f"{fb_res.model} (pl-guard:{tag})",
+            confidence=fb_res.confidence,
+            latency_ms=res.latency_ms + fb_res.latency_ms,
+            is_hallucination=fb_res.is_hallucination or is_hallucination(cleaned),
         )
 
 

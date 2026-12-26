@@ -31,7 +31,7 @@ from audio.tts import StreamingTTSSynthesizer, SynthesisResult
 from .connectors import SignalConnector
 from .embeddings import Embedder, HashingPolishEmbedder
 from .persons import PersonRegistry
-from .privacy import HouseMode, PrivacyState
+from .privacy import HouseMode, PrivacyState, allowed_scopes_for_turn
 from .router import needs_past_l2
 from .storage import PostgresStore, RedisL1Stream
 from .turn_handler import TurnHandler, TurnResult
@@ -154,8 +154,8 @@ class VoiceWorker:
         historical_l2: list[dict[str, Any]] = []
         chat_messages: list[dict[str, Any]] = []
         message_digests: list[dict[str, Any]] = []
-        household_ok = (not privacy.remote_audience) and privacy.mode.value in ("SOLO_PRZEMEK", "SOLO_MARTA", "FAMILY")
-        if household_ok and self.pg is not None:
+        allowed_scopes = allowed_scopes_for_turn(privacy, channel="public", requester_id=speaker)
+        if allowed_scopes and self.pg is not None:
             past_dec = needs_past_l2(question, query_embedding=q_emb)
             if past_dec.triggered and hasattr(self.pg, "search_memory_l2"):
                 try:
@@ -167,16 +167,17 @@ class VoiceWorker:
                         query_embedding=q_emb,
                         max_vector_distance=max_l2_dist,
                         exclude_session_ids=(active_l2_sid,) if active_l2_sid else (),
+                        allowed_scopes=allowed_scopes,
                     )
                 except Exception:
                     historical_l2 = []
             try:
-                chat_messages = self.pg.search_messages_archive(question, limit=6)
+                chat_messages = self.pg.search_messages_archive(question, limit=6, allowed_scopes=allowed_scopes)
             except Exception:
                 chat_messages = []
             if any(k in question.lower() for k in ("wiadomoś", "whatsapp", "messenger", "signal", "pisał", "kurier", "grupy", "przedszkol")):
                 try:
-                    message_digests = self.pg.recent_message_digests(limit=5, days=14)
+                    message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
                 except Exception:
                     message_digests = []
         strict_local_tts = bool(privacy.private_mode)

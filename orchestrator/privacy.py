@@ -203,3 +203,34 @@ def filter_l3_facts(
     if channel == "public" and withheld:
         note = "Część informacji jest prywatna w tym trybie: system wysyła szczegóły tylko na Signal domownika."
     return allowed, note
+
+
+def allowed_scopes_for_turn(
+    state: PrivacyState,
+    *,
+    channel: str,
+    requester_id: str,
+) -> list[str]:
+    """Return allowed memory/chat scopes (`HOUSEHOLD`, `PRIVATE:<owner>`) for the current turn.
+
+    - Private 1:1 channel (Signal): `HOUSEHOLD` + requester's own vault (`PRIVATE:<requester>`).
+    - Public room voice:
+      * `REMOTE_AUDIENCE` or `GUESTS`/`RELATIVES`/`CARETAKER`/`STRANGERS`/`EMPTY` -> `[]` (no private chats/L2).
+      * `SOLO_PRZEMEK` -> `['HOUSEHOLD', 'PRIVATE:przemek']`.
+      * `SOLO_MARTA` -> `['HOUSEHOLD', 'PRIVATE:marta']`.
+      * `FAMILY` -> `['HOUSEHOLD']` only (neither personal vault!).
+    """
+    req = (requester_id or "").strip().lower()
+    if channel == "private":
+        if req in ("przemek", "marta"):
+            return ["HOUSEHOLD", f"PRIVATE:{req}"]
+        return []
+    if state.remote_audience:
+        return []
+    if state.mode == HouseMode.SOLO_PRZEMEK:
+        return ["HOUSEHOLD", "PRIVATE:przemek"]
+    if state.mode == HouseMode.SOLO_MARTA:
+        return ["HOUSEHOLD", "PRIVATE:marta"]
+    if state.mode == HouseMode.FAMILY:
+        return ["HOUSEHOLD"]
+    return []

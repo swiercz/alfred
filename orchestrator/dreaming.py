@@ -314,6 +314,9 @@ class DreamingJob:
             plat = str(batch.get("platform") or "whatsapp")
             chat_id = str(batch.get("chat_id") or "")
             chat_name = sanitize_untrusted(str(batch.get("chat_name") or chat_id or plat))[:80]
+            batch_scope = str(batch.get("scope") or "HOUSEHOLD")
+            if batch_scope not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+                batch_scope = "HOUSEHOLD"
             msg_ids = [int(m["msg_id"]) for m in msgs]
 
             clean_lines: list[str] = []
@@ -399,7 +402,7 @@ class DreamingJob:
                 except Exception:
                     emb = None
 
-            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=emb)
+            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=emb, scope=batch_scope)
             self.pg.mark_messages_compressed_to_l2(msg_ids, session_id)
             stats["batches_processed"] += 1
             stats["messages_compressed"] += len(msg_ids)
@@ -458,13 +461,16 @@ class DreamingJob:
             return stats
 
         idx_to_sid: dict[int, str] = {}
+        sid_to_scope: dict[str, str] = {}
         l2_lines: list[str] = []
         for idx, r in enumerate(l2_rows, start=1):
             sid = str(r.get("session_id") or "")
+            r_scope = str(r.get("scope") or "HOUSEHOLD")
             if sid:
                 idx_to_sid[idx] = sid
+                sid_to_scope[sid] = r_scope
             day = str(r.get("updated_at") or "")[:10]
-            l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, HOUSEHOLD): {r['topic']} — {r['summary']}")
+            l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {r['summary']}")
         l2_text = "\n".join(l2_lines)
         l3_text = (
             "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
@@ -497,6 +503,12 @@ class DreamingJob:
                     stats["l3_links_created"] += n_links
                 continue
             scope, owner = _enforce_dreaming_scope(nf)
+            # Fail-Safe Vault Propagation: if all source L2 threads belong to a personal vault, never leak to HOUSEHOLD!
+            ref_scopes = {sid_to_scope.get(s, "HOUSEHOLD") for s in ref_sids} if ref_sids else set()
+            priv_ref_scopes = {sc for sc in ref_scopes if sc.startswith("PRIVATE:")}
+            if priv_ref_scopes and not scope.startswith("PRIVATE:"):
+                scope = sorted(priv_ref_scopes)[0]
+                owner = scope.split(":", 1)[1]
             fid = self.pg.save_l3_fact_candidate(
                 scope=scope,
                 owner_id=owner,
@@ -606,13 +618,18 @@ class DreamingJob:
         try:
             for batch in batches:
                 idx_to_sid: dict[int, str] = {}
+                sid_to_scope: dict[str, str] = {}
                 b_lines: list[str] = []
                 for idx, r in enumerate(batch, start=1):
                     sid = str(r.get("session_id") or "")
+                    r_scope = str(r.get("scope") or "HOUSEHOLD")
                     if sid:
                         idx_to_sid[idx] = sid
+                        sid_to_scope[sid] = r_scope
                         processed_sids.append(sid)
-                    b_lines.append(f"[L2#{idx} | {str(r.get('updated_at') or '')[:10]} | {r['zone']}] {r['topic']}: {r['summary']}")
+                    b_lines.append(
+                        f"[L2#{idx} | {str(r.get('updated_at') or '')[:10]} | {r['zone']} | {r_scope}] {r['topic']}: {r['summary']}"
+                    )
                 l2_text = "\n".join(b_lines) if b_lines else "brak nowych rozmów"
                 resp = self.llm.run_skill(
                     "weekly-dreaming",
@@ -638,6 +655,11 @@ class DreamingJob:
                             stats["l3_links_created"] += n_links
                         continue
                     scope, owner = _enforce_dreaming_scope(nf)
+                    ref_scopes = {sid_to_scope.get(s, "HOUSEHOLD") for s in ref_sids} if ref_sids else set()
+                    priv_ref_scopes = {sc for sc in ref_scopes if sc.startswith("PRIVATE:")}
+                    if priv_ref_scopes and not scope.startswith("PRIVATE:"):
+                        scope = sorted(priv_ref_scopes)[0]
+                        owner = scope.split(":", 1)[1]
                     fid = self.pg.save_l3_fact_candidate(
                         scope=scope,
                         owner_id=owner,

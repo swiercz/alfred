@@ -7,9 +7,9 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const TAB_TITLES = {
   chat: "Czat Alfreda — Pełny Flow Produkcyjny",
   overview: "Status Systemu, Kontenery Docker i Router Gemini",
-  memory: "Pamięć L1 / L2 / L3 & Kasowanie z Okresu (Bez Sejfów)",
+  memory: "Pamięć L1 / L2 / L3, Dreaming & Kasowanie",
   kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
-  bridges: "Integracje z Aplikacjami Czatowymi (WhatsApp RO, Messenger RO, Signal)",
+  bridges: "Integracje z Aplikacjami Czatowymi i Zakresy Sejfów",
   config: "Tokeny, Klucze API i Konfiguracja (.env)",
   audit: "Dzienniki Audytu i Logi Kontenerów",
 };
@@ -24,6 +24,7 @@ let waPollTimer = null;
 let fbPollTimer = null;
 let dreamingPollTimer = null;
 let kgCache = { entities: [], relations: [] };
+let bridgeChatsCache = [];
 
 // ---------------------------------------------------------------------------
 // Voice Audio Queue (Gapless Web Audio API Piper TTS Playback + Barge-In Stop)
@@ -181,14 +182,58 @@ function switchTab(tab) {
   refreshActiveTab();
 }
 
+function scopePillHtml(scope, flags = []) {
+  const sc = String(scope || "HOUSEHOLD");
+  const isSecret = Array.isArray(flags) && flags.includes("SECRET");
+  if (sc.startsWith("PRIVATE:") || isSecret) {
+    const lbl = isSecret && !sc.startsWith("PRIVATE:") ? `${sc} • SECRET` : sc;
+    return `<span class="pill pill-vault">🔐 ${esc(lbl)}</span>`;
+  }
+  return `<span class="pill pill-ok">🏠 ${esc(sc)}</span>`;
+}
+
 function setDebugModeUI(enabled) {
   debugModeEnabled = !!enabled;
   const badge = $("#debug-badge");
   if (badge) badge.classList.toggle("hidden", !debugModeEnabled);
+  const shield = $("#vault-shield");
+  if (shield) {
+    shield.classList.toggle("vault-unlocked", debugModeEnabled);
+    shield.innerHTML = debugModeEnabled
+      ? `🔓 Sejfy osobiste: <strong>WIDOCZNE (DEBUG)</strong>
+         <div class="vault-shield-sub">Przeglądarka pokazuje HOUSEHOLD + PRIVATE:przemek / PRIVATE:marta</div>`
+      : `🔒 Sejfy osobiste: <strong>ZABLOKOWANE</strong>
+         <div class="vault-shield-sub">Tylko pamięć wspólna (HOUSEHOLD) • Czat używa sejfów w SOLO / 1:1</div>`;
+  }
+  const memAlert = $("#memory-vault-alert");
+  if (memAlert) {
+    memAlert.className = debugModeEnabled ? "alert alert-warn" : "alert alert-info";
+    memAlert.innerHTML = debugModeEnabled
+      ? `🔓 <strong>TRYB DEBUG AKTYWNY:</strong> Masz pełny podgląd zarówno <strong>wspólnej pamięci domowej (<code>HOUSEHOLD</code>)</strong>, jak i <strong>sejfów osobistych (<code>PRIVATE:przemek</code>, <code>PRIVATE:marta</code>, <code>SECRET</code>)</strong>. Użyj filtra zakresu w przeglądarce poniżej. Wyłącz tryb debug (<code>admin_debug.sh off</code>), aby ponownie zablokować sejfy.`
+      : `🔒 <strong>Izolacja sejfów aktywna (Tryb normalny):</strong> Panel pokazuje wyłącznie <strong>wspólną pamięć domową (<code>HOUSEHOLD</code>)</strong> — nadal w 100% lokalną i prywatną dla domowników. Osobiste sejfy <code>PRIVATE:przemek</code>, <code>PRIVATE:marta</code> oraz flaga <code>SECRET</code> są ukryte i chronione przed kasowaniem.`;
+  }
   const locked = $("#memory-debug-locked");
   const browser = $("#memory-debug-browser");
   if (locked) locked.classList.toggle("hidden", debugModeEnabled);
   if (browser) browser.classList.toggle("hidden", !debugModeEnabled);
+  const kgVaultWrap = $("#kg-debug-vaults-wrap");
+  if (kgVaultWrap) kgVaultWrap.classList.toggle("hidden", !debugModeEnabled);
+  const auditVaultCard = $("#audit-vault-card");
+  if (auditVaultCard) auditVaultCard.classList.toggle("hidden", !debugModeEnabled);
+}
+
+function updateChatContextSummary() {
+  const el = $("#chat-ctx-summary");
+  if (!el) return;
+  const zone = $("#chat-zone")?.value || "biuro";
+  const ch = $("#chat-channel")?.value === "private" ? "🔒 1:1" : "🔊 głos";
+  const mode = $("#chat-mode")?.value || "auto";
+  const flags = [];
+  if ($("#chat-children")?.checked) flags.push("👶");
+  if ($("#chat-remote")?.checked) flags.push("📞");
+  if ($("#chat-private")?.checked) flags.push("🔕 PRIV");
+  el.textContent = `${zone} • ${ch} • ${mode}${flags.length ? " • " + flags.join(" ") : ""}`;
+  el.className = "pill " + ($("#chat-private")?.checked ? "pill-warn" : "pill-muted");
 }
 
 function stopBridgePolling() {
@@ -251,6 +296,7 @@ function saveChatHistory(entries) {
 }
 
 function saveChatPrefs() {
+  updateChatContextSummary();
   try {
     localStorage.setItem(
       CHAT_PREFS_KEY,
@@ -294,6 +340,7 @@ function restoreChatPrefsAndHistory() {
   } catch {
     // ignore
   }
+  updateChatContextSummary();
 
   const history = loadChatHistory();
   if (!history.length) return;
@@ -346,6 +393,142 @@ function createAlfredBubble() {
   return row;
 }
 
+function renderDebugInspector(dbg) {
+  const tm = dbg.timings_ms || {};
+  const priv = dbg.privacy || {};
+  const rt = dbg.router || {};
+  const pii = dbg.pii || {};
+  const ctx = dbg.context_injected || {};
+  const llm = dbg.llm || {};
+
+  const timingPairs = [
+    ["Embed", tm.embed_ms],
+    ["Szuk. L3", tm.l3_search_ms],
+    ["Bramka L2", tm.past_l2_gate_ms],
+    ["Kontekst", tm.context_fetch_ms],
+    ["Router", tm.router_ms],
+    ["PII", tm.pii_ms],
+    ["LLM TTFT", tm.llm_ttft_ms],
+    ["LLM Razem", tm.llm_total_ms],
+    tm.memory_save_ms ? ["Zapis L1", tm.memory_save_ms] : null,
+    ["TOTAL", tm.total_ms],
+  ].filter((x) => x && x[1] !== undefined && x[1] !== null);
+  const timingsHtml = timingPairs.length
+    ? `<div class="dbg-section">
+         <div class="dbg-sec-title">⏱️ Czasy etapów pipeline (ms)</div>
+         <div class="dbg-pills">${timingPairs.map(([k, v]) => `<span class="pill pill-muted">${esc(k)}: <strong>${esc(v)} ms</strong></span>`).join("")}</div>
+       </div>`
+    : "";
+
+  const scopesHtml = (priv.allowed_scopes || []).length
+    ? priv.allowed_scopes.map((s) => scopePillHtml(s)).join(" ")
+    : '<span class="pill pill-err">brak (tylko bez kontekstu)</span>';
+  const privHtml = `<div class="dbg-section">
+    <div class="dbg-sec-title">🛡️ Prywatność i uprawnione zakresy</div>
+    <div class="dbg-pills">
+      <span class="pill pill-blue">${esc(priv.house_mode || "—")}</span>
+      <span class="pill pill-muted">kanał: ${esc(priv.channel || dbg.channel || "public")}</span>
+      <span class="pill ${priv.allow_cloud ? "pill-ok" : "pill-warn"}">chmura: ${priv.allow_cloud ? "TAK" : "NIE"}</span>
+      <span class="pill ${priv.allow_recording ? "pill-ok" : "pill-warn"}">zapis L1: ${priv.allow_recording ? "TAK" : "BLOK"}</span>
+    </div>
+    <div class="mt-4"><span class="muted-note">Dostępne zakresy:</span> ${scopesHtml}</div>
+    <div class="muted-note mt-4">Obecni: ${esc((priv.present_ids || []).join(", ") || "—")} • LLM: <code>${esc(llm.backend || "—")} / ${esc(llm.model_used || "—")}</code> (${llm.sentences_count ?? 0} zd., ${llm.chars_count ?? 0} zn.)</div>
+  </div>`;
+
+  const probs = rt.probabilities || dbg.router_probabilities || {};
+  const probRows = Object.entries(probs)
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .map(([cls, val]) => {
+      const pct = Math.max(0, Math.min(100, Math.round(Number(val) * 100)));
+      return `<div class="dbg-prob-row">
+        <code>${esc(cls)}</code>
+        <div class="dbg-prob-bar"><div class="dbg-prob-fill" style="width:${pct}%"></div></div>
+        <span>${pct}%</span>
+      </div>`;
+    }).join("");
+  const downgrades = (rt.downgrade_reasons || []).length
+    ? `<div class="mt-4"><span class="muted-note">Wymuszenie lokalne:</span> ${rt.downgrade_reasons.map((r) => `<span class="pill pill-warn">${esc(r)}</span>`).join(" ")}</div>`
+    : "";
+  const routerHtml = `<div class="dbg-section">
+    <div class="dbg-sec-title">🧭 Router L1 (${esc(rt.embedder || (dbg.router_semantic_active ? "E5" : "lexical"))})</div>
+    <div class="muted-note">Wstępnie: <code>${esc(rt.pre_target || dbg.router_target || "—")}</code> → Finalnie: <code>${esc(rt.final_route || "—")}</code> (pewność ${esc(rt.confidence ?? dbg.router_confidence ?? "—")})</div>
+    <div class="muted-note mt-4">${esc(rt.reason || dbg.router_reason || "")}</div>
+    ${probRows}
+    ${downgrades}
+  </div>`;
+
+  const piiTagsHtml = (pii.masked_tags || []).length
+    ? pii.masked_tags.map((t) => `<span class="pill pill-warn">${esc(t)}</span>`).join(" ")
+    : '<span class="pill pill-ok">0 PII do maskowania</span>';
+  const pastGatePill = dbg.past_l2_triggered
+    ? `<span class="pill pill-blue">🕰️ Past-L2: TAK (score ${esc(dbg.past_l2_score ?? "—")})</span>`
+    : `<span class="pill pill-muted">🕰️ Past-L2: NIE (${esc(dbg.past_l2_score ?? "—")})</span>`;
+  const piiHtml = `<div class="dbg-section">
+    <div class="dbg-sec-title">🕶️ PII Scrubber &amp; Bramka Past-L2</div>
+    <div class="dbg-pills">${piiTagsHtml} ${pastGatePill}</div>
+    ${pii.changed ? `<div class="muted-note mt-4">Po anonimizacji (dla chmury): <code>${esc(pii.scrubbed_query)}</code></div>` : ""}
+    <div class="muted-note mt-4">Powód bramki L2: ${esc(dbg.past_l2_reason || "—")}</div>
+  </div>`;
+
+  const l3Allowed = ctx.l3_allowed || dbg.l3_facts || [];
+  const l3Withheld = ctx.l3_withheld || [];
+  const pastL2Hits = dbg.past_l2_hits || [];
+  const msgHits = ctx.messages_archive || [];
+  const digHits = ctx.digests || [];
+
+  const ctxParts = [];
+  if (l3Allowed.length) {
+    ctxParts.push(`<div class="dbg-sec-title mt-8">✅ Wstrzyknięte fakty L3 (${l3Allowed.length} z ${ctx.l3_candidates_total ?? l3Allowed.length})</div>
+      <div class="dbg-item-list">${l3Allowed.map((f) => `<div class="dbg-item ${f.is_vault ? "is-vault" : ""}">
+        ${scopePillHtml(f.scope, f.flags)} <span class="pill pill-blue">${esc(f.category)}</span>
+        <span class="muted-note">#${esc(f.id)}${f.owner_id ? ` • właściciel: ${esc(f.owner_id)}` : ""}</span>
+        <div class="mt-4">${esc(f.content)}</div>
+      </div>`).join("")}</div>`);
+  }
+  if (l3Withheld.length) {
+    ctxParts.push(`<div class="dbg-sec-title mt-8">🚫 Fakty L3 wstrzymane przez politykę prywatności (${l3Withheld.length})</div>
+      <div class="dbg-item-list">${l3Withheld.map((f) => `<div class="dbg-item is-withheld">
+        ${scopePillHtml(f.scope, f.flags)} <span class="pill pill-err">powód: ${esc(f.reason)}</span>
+        <div class="mt-4">${esc(f.content)}</div>
+      </div>`).join("")}</div>`);
+  }
+  if (pastL2Hits.length) {
+    ctxParts.push(`<div class="dbg-sec-title mt-8">🕰️ Trafienia archiwalnych wątków L2 (${pastL2Hits.length})</div>
+      <div class="dbg-item-list">${pastL2Hits.map((h) => `<div class="dbg-item ${String(h.scope || "").startsWith("PRIVATE:") ? "is-vault" : ""}">
+        ${scopePillHtml(h.scope)} <code>${esc(h.zone)}</code> <strong>${esc(h.topic)}</strong>
+        ${h.summary ? `<div class="muted-note mt-4">${esc(h.summary)}</div>` : ""}
+      </div>`).join("")}</div>`);
+  }
+  if (msgHits.length) {
+    ctxParts.push(`<div class="dbg-sec-title mt-8">💬 Dopasowane wiadomości z komunikatorów (${msgHits.length})</div>
+      <div class="dbg-item-list">${msgHits.map((m) => `<div class="dbg-item ${String(m.scope || "").startsWith("PRIVATE:") ? "is-vault" : ""}">
+        ${scopePillHtml(m.scope)} <span class="pill pill-purple">${esc(m.platform)}</span> <strong>${esc(m.chat_name)}</strong> (${esc(m.sender_name)})
+        <div class="mt-4">${esc(m.content)}</div>
+      </div>`).join("")}</div>`);
+  }
+  if (digHits.length) {
+    ctxParts.push(`<div class="dbg-sec-title mt-8">📝 Streszczenia czatów (${digHits.length})</div>
+      <div class="dbg-item-list">${digHits.map((d) => `<div class="dbg-item">
+        ${scopePillHtml(d.scope)} <strong>${esc(d.platform)}: ${esc(d.chat_name)}</strong> — ${esc(d.summary)}
+      </div>`).join("")}</div>`);
+  }
+
+  const promptPreviewHtml = ctx.prompt_facts_preview
+    ? `<details class="dbg-nested"><summary>📄 Podgląd bloku faktów wstrzykniętego do promptu LLM</summary><pre>${esc(ctx.prompt_facts_preview)}</pre></details>`
+    : "";
+
+  const summaryLabel = `🐛 Debug Inspector: ${esc(rt.final_route || dbg.router_target || "?")} • ${esc(tm.total_ms ?? "?")} ms • L3 ${l3Allowed.length}/${ctx.l3_candidates_total ?? l3Allowed.length}${l3Withheld.length ? ` (ukryte: ${l3Withheld.length})` : ""} • Czaty: ${msgHits.length} • L2: ${pastL2Hits.length}`;
+
+  return `<details class="debug-card">
+    <summary>${summaryLabel}</summary>
+    ${timingsHtml}
+    <div class="dbg-grid">${privHtml}${routerHtml}${piiHtml}</div>
+    ${ctxParts.length ? `<div class="dbg-section mt-8">${ctxParts.join("")}</div>` : '<div class="muted-note mt-8">Brak dodatkowego kontekstu L2/L3/czatów wstrzykniętego do tego pytania.</div>'}
+    ${promptPreviewHtml}
+    <details class="dbg-nested"><summary>{} Surowy JSON (debug_context)</summary><pre>${esc(JSON.stringify(dbg, null, 2))}</pre></details>
+  </details>`;
+}
+
 function renderAlfredDone(row, res) {
   const bubble = row.querySelector(".msg-bubble");
   const meta = row.querySelector(".msg-meta");
@@ -368,7 +551,7 @@ function renderAlfredDone(row, res) {
   if (res.historical_l2_used) pills.push(`<span class="pill pill-blue">🕰️ Wątki L2: ${esc(res.historical_l2_used)}</span>`);
   if (res.messages_used) pills.push(`<span class="pill pill-purple">💬 Archiwum czatów: ${esc(res.messages_used)}</span>`);
   if (res.digests_used) pills.push(`<span class="pill pill-blue">📝 Streszczenia czatów: ${esc(res.digests_used)}</span>`);
-  if (res.vault_used) pills.push(`<span class="pill pill-warn">🔐 Sejf użyty (100% lokalnie)</span>`);
+  if (res.vault_used) pills.push(`<span class="pill pill-vault">🔐 Sejf użyty (100% lokalnie)</span>`);
   if (res.vault_withheld) pills.push(`<span class="pill pill-muted">🔒 Sejf ukryty w tym trybie</span>`);
   if (res.sensitive_context_downgrade) pills.push(`<span class="pill pill-warn">Fail-Safe Local</span>`);
   if (res.pii_masked && res.pii_masked.length) {
@@ -393,6 +576,7 @@ function renderAlfredDone(row, res) {
   }
   if (!res.denied && res.text) {
     pills.push(`<button type="button" class="btn-speak-msg" data-speak-text="${esc(res.text)}" title="Odsłuchaj przez lokalny Piper PL">🔊 Odsłuchaj</button>`);
+    pills.push(`<button type="button" class="btn-speak-msg" data-copy-text="${esc(res.text)}" title="Kopiuj odpowiedź">📋 Kopiuj</button>`);
   }
   meta.innerHTML = pills.join("");
 
@@ -407,7 +591,7 @@ function renderAlfredDone(row, res) {
     extras.push(`<div class="muted-note">Nota trybu prywatności: ${esc(res.private_channel_note)}</div>`);
   }
   if (res.debug_context) {
-    extras.push(`<details class="debug-card"><summary>🐛 Debug: kontekst L2/L3 i klasyfikator L1</summary><pre>${esc(JSON.stringify(res.debug_context, null, 2))}</pre></details>`);
+    extras.push(renderDebugInspector(res.debug_context));
   }
   extra.innerHTML = extras.join("");
   $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
@@ -589,7 +773,7 @@ async function toggleMicRecording(cancelOnly = false) {
     const txtEl = $("#mic-status-text");
     if (bar && txtEl) {
       bar.classList.remove("hidden");
-      txtEl.textContent = "🎙️ Rozpoznawanie mowy (lokalny Parakeet PL)…";
+      txtEl.textContent = "🎙️ Rozpoznawanie mowy (Polski STT: Parakeet + fallback Whisper PL)…";
     }
     try {
       const b64 = await new Promise((resolve, reject) => {
@@ -613,7 +797,8 @@ async function toggleMicRecording(cancelOnly = false) {
         return;
       }
       $("#chat-input").value = recognized;
-      showToast(`Rozpoznano (${res.stt_ms} ms): „${recognized.slice(0, 60)}”`);
+      const rescueTag = res.fallback_used ? " • 🛡️ Whisper PL" : "";
+      showToast(`Rozpoznano (${res.stt_ms} ms${rescueTag}): „${recognized.slice(0, 60)}”`);
       if ($("#chat-voice-autosend").checked) {
         $("#chat-input").value = "";
         await sendChatMessage(recognized);
@@ -784,23 +969,45 @@ function setPresetRange(mins) {
   $("#purge-result").innerHTML = "";
 }
 
+function buildMemoryKpiCardsHtml(st) {
+  const l2VaultNote = st.debug_mode && (st.l2.vault_total ?? 0) > 0
+    ? ` • 🔐 Sejfy: ${st.l2.vault_total}`
+    : "";
+  const l3Title = st.debug_mode
+    ? "L3 — Fakty wspólne & Sejfy"
+    : "L3 — Fakty wspólne (HOUSEHOLD)";
+  const l3Val = st.debug_mode ? (st.l3.total ?? st.l3.total_household ?? st.l3.total_public) : (st.l3.total_household ?? st.l3.total_public);
+  const l3VaultNote = st.debug_mode
+    ? ` • 🏠 Wspólne: ${st.l3.total_household ?? st.l3.total_public} • 🔐 Sejfy: P:${st.l3.vault_przemek ?? 0} / M:${st.l3.vault_marta ?? 0}`
+    : "";
+  const cards = [
+    ["l1", "L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
+    ["l2", "L2 — Wątki rozmów", st.l2.total, `pgvector 1024-dim: ${st.l2.with_embeddings ?? 0}${l2VaultNote} • Ost.: ${fmtTime(st.l2.latest)}`],
+    ["l3", l3Title, l3Val, `Potwierdzone: ${st.l3.confirmed} • pgvector: ${st.l3.with_embeddings}${l3VaultNote}`],
+    ["messages", "Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples}`],
+  ];
+  return cards.map(([layer, t, v, s]) =>
+    `<div class="kpi-card ${st.debug_mode ? "kpi-clickable" : ""}" ${st.debug_mode ? `data-jump-browse="${layer}" title="Kliknij, aby przeglądać warstwę ${layer.toUpperCase()}"` : ""}>
+      <div class="kpi-title">${esc(t)}</div>
+      <div class="kpi-value">${esc(v)}</div>
+      <div class="kpi-sub">${esc(s)}</div>
+    </div>`
+  ).join("");
+}
+
 async function loadMemory() {
   const st = await apiJson("/api/memory/stats");
   setDebugModeUI(st.debug_mode);
-  $("#memory-kpi-cards").innerHTML = [
-    ["L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
-    ["L2 — Wątki rozmów", st.l2.total, `pgvector 1024-dim: ${st.l2.with_embeddings ?? 0} • Ostatnia: ${fmtTime(st.l2.latest)}`],
-    ["L3 — Fakty jawne (0 sejfów)", st.l3.total_public, `Potwierdzone: ${st.l3.confirmed} • pgvector 1024-dim: ${st.l3.with_embeddings}`],
-    ["Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples} przykł.`],
-  ].map(([t, v, s]) => `<div class="kpi-card"><div class="kpi-title">${esc(t)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join("");
+  $("#memory-kpi-cards").innerHTML = buildMemoryKpiCardsHtml(st);
 
   const l1z = (st.l1.by_zone || []).map((x) => `<span class="pill pill-blue">${esc(x.zone)}: ${x.count}</span>`).join(" ") || '<span class="muted-note">brak</span>';
   const l3c = (st.l3.by_category || []).map((x) => `<span class="pill pill-ok">${esc(x.category)}: ${x.count}</span>`).join(" ") || '<span class="muted-note">brak</span>';
   const msgs = (st.messages.by_platform_kind || []).map((x) => `<span class="pill pill-purple">${esc(x.platform)}/${esc(x.kind)}: ${x.count}</span>`).join(" ") || '<span class="muted-note">brak</span>';
+  const l3Lbl = st.debug_mode ? "L3 (wspólne + sejfy) wg kategorii:" : "L3 wspólne (HOUSEHOLD) wg kategorii:";
   $("#memory-breakdown-box").innerHTML = `
     <div class="kv-list">
       <div><div class="kv-key">L1 wg stref:</div><div class="mt-4">${l1z}</div></div>
-      <div class="mt-8"><div class="kv-key">L3 jawne wg kategorii:</div><div class="mt-4">${l3c}</div></div>
+      <div class="mt-8"><div class="kv-key">${l3Lbl}</div><div class="mt-4">${l3c}</div></div>
       <div class="mt-8"><div class="kv-key">Archiwum wiadomości (WA/Messenger/Signal):</div><div class="mt-4">${msgs}</div></div>
       <div class="mt-8 kv-row"><span class="kv-key">Najstarszy wpis L1</span><span class="kv-val">${fmtTime(st.l1.earliest)}</span></div>
       <div class="kv-row"><span class="kv-key">Kolejka douczania routera (Gemma)</span><span class="kv-val">${st.router_training.pending_queue} oczekujących</span></div>
@@ -901,12 +1108,7 @@ async function loadDreamingStatus() {
 
 function renderMemoryStatsOnly(st) {
   setDebugModeUI(st.debug_mode);
-  $("#memory-kpi-cards").innerHTML = [
-    ["L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
-    ["L2 — Wątki rozmów", st.l2.total, `pgvector 1024-dim: ${st.l2.with_embeddings ?? 0} • Ostatnia: ${fmtTime(st.l2.latest)}`],
-    ["L3 — Fakty jawne (0 sejfów)", st.l3.total_public, `Potwierdzone: ${st.l3.confirmed} • pgvector 1024-dim: ${st.l3.with_embeddings}`],
-    ["Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples} przykł.`],
-  ].map(([t, v, s]) => `<div class="kpi-card"><div class="kpi-title">${esc(t)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join("");
+  $("#memory-kpi-cards").innerHTML = buildMemoryKpiCardsHtml(st);
   renderChatAppsStatCards("#memory-chat-apps-cards", st.chat_apps || {}, {}, true);
 }
 
@@ -945,9 +1147,13 @@ function renderChatAppsStatCards(containerSel, chatApps, bridgeHealth, withDelet
     const delBtn = withDeleteBtns
       ? `<div class="btn-row mt-8"><button type="button" class="btn btn-danger btn-sm" data-quick-del-platform="${esc(key)}">🗑️ Wyczyść ${esc(key)}</button></div>`
       : "";
+    const scopeSplit = debugModeEnabled && ((s.vault_count ?? 0) > 0 || (s.household_count ?? 0) > 0)
+      ? `<div class="kpi-sub mt-4">🏠 Wspólne: <strong>${s.household_count ?? 0}</strong> • 🔐 Sejfy: <strong>${s.vault_count ?? 0}</strong></div>`
+      : "";
     return `<div class="kpi-card">
       <div class="card-header"><div class="kpi-title">${title}</div>${badge}</div>
       <div class="kpi-value">${esc(s.messages_total ?? 0)} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">wiad.</span></div>
+      ${scopeSplit}
       <div class="kpi-sub">Tekst: ${s.text_count ?? 0} • 🎙️ Głosówki F25: ${s.voice_count ?? 0} • 🖼️ Zdjęcia: ${s.image_count ?? 0}</div>
       <div class="kpi-sub mt-4">Czaty: ${s.unique_chats ?? 0} • Streszczenia Gemmy: ${s.digests_total ?? 0} (pilne dziś: ${s.digests_action_today ?? 0})</div>
       <div class="kpi-sub mt-4">Kompresja L2/L3: <strong>${s.compressed_count ?? 0}</strong> gotowe • <strong>${s.uncompressed_count ?? 0}</strong> oczekuje</div>
@@ -1019,12 +1225,15 @@ async function runPurge(dryRun) {
 async function loadMemoryBrowse() {
   if (!debugModeEnabled) return;
   const layer = $("#browse-layer").value;
+  const scope = $("#browse-scope") ? $("#browse-scope").value : "";
   const zone = $("#browse-zone").value;
   const q = $("#browse-q").value.trim();
   const data = await apiJson(
-    `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}`
+    `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&scope=${encodeURIComponent(scope)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}`
   );
   const rows = data.rows || [];
+  const cntPill = $("#browse-count-pill");
+  if (cntPill) cntPill.textContent = `${rows.length} wyników`;
   const head = $("#browse-thead");
   const body = $("#browse-tbody");
 
@@ -1034,7 +1243,7 @@ async function loadMemoryBrowse() {
       const refLine = r.text_refined && r.text_refined !== r.text
         ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
       const l2Tag = r.session_id
-        ? `<span class="pill pill-ok" title="${esc(r.session_id)}">🔗 ${esc(r.session_id.slice(0, 26))}</span>`
+        ? `<span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="${esc(r.session_id)}" title="Kliknij, aby zobaczyć ten wątek L2">🔗 ${esc(r.session_id.slice(0, 26))}</span>`
         : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
         <td>${fmtTime(r.ts)}</td>
@@ -1051,46 +1260,51 @@ async function loadMemoryBrowse() {
       <td>${esc(r.speaker)}</td><td>${esc(r.text)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
-    head.innerHTML = "<tr><th>Aktualizacja</th><th>Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Stanowiska L2</th></tr>";
+    head.innerHTML = "<tr><th>Aktualizacja</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Stanowiska L2</th></tr>";
     body.innerHTML = rows.map((r) => {
       let prettySum = r.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
       const badges = [
+        scopePillHtml(r.scope),
         r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak vec</span>',
         r.consolidated_at ? '<span class="pill pill-ok">L3 ✓</span>' : '<span class="pill pill-warn">czeka L3</span>',
         r.deep_consolidated_at ? '<span class="pill pill-purple">90d ✓</span>' : '',
         r.needs_recompress ? '<span class="pill pill-err">refined!</span>' : '',
       ].filter(Boolean).join(" ");
+      const l1Jump = (r.l1_count ?? 0) > 0
+        ? `<span class="pill pill-blue pill-link" data-lineage-layer="l1" data-lineage-q="${esc(r.id)}" title="Pokaż surowe wpisy L1 tego wątku">L1: ${r.l1_count}</span>`
+        : `<span class="muted-note">L1: 0</span>`;
       return `<tr>
         <td>${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
-        <td><code>${esc(r.zone)}</code><div class="mt-4">${badges}</div>
-            <div class="muted-note mt-4">L1: ${r.l1_count ?? 0} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div></td>
+        <td><code>${esc(r.zone)}</code><div class="dbg-pills mt-4">${badges}</div>
+            <div class="muted-note mt-4">${l1Jump} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div></td>
         <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
         <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
       </tr>`;
-    }).join("") || '<tr><td colspan="4" class="muted-note">Brak sesji L2</td></tr>';
+    }).join("") || '<tr><td colspan="4" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = "<tr><th>Data</th><th>Kategoria / Zakres</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta</th></tr>";
+    head.innerHTML = "<tr><th>Data</th><th>Zakres &amp; Kategoria</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta</th></tr>";
     body.innerHTML = rows.map((r) => {
       const srcBadges = (r.source_l2 || []).map((s) =>
-        `<span class="pill pill-blue" title="${esc(s.session_id)}">🔗 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 36))} (${esc(s.relation_type)})</span>`
+        `<span class="pill pill-blue pill-link" data-lineage-layer="l2" data-lineage-q="${esc(s.session_id)}" title="Kliknij, aby przejść do wątku L2: ${esc(s.session_id)}">🔗 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 36))} (${esc(s.relation_type)})</span>`
       ).join(" ");
+      const flagsLine = (r.flags || []).length ? `<div class="mt-4">${r.flags.map((fl) => `<span class="pill pill-warn">${esc(fl)}</span>`).join(" ")}</div>` : "";
       return `<tr>
       <td>${fmtTime(r.ts)}</td>
-      <td><span class="pill pill-blue">${esc(r.category)}</span><div class="mt-4"><code>${esc(r.scope)}</code></div></td>
+      <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${flagsLine}</td>
       <td>${esc(r.content)}${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}</td>
       <td class="muted-note">${esc(r.source || "—")}</td>
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
           <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div></td>
     </tr>`;
-    }).join("") || '<tr><td colspan="5" class="muted-note">Brak jawnych faktów L3</td></tr>';
+    }).join("") || '<tr><td colspan="5" class="muted-note">Brak faktów L3 dla wybranego filtra</td></tr>';
   } else if (layer === "kg") {
-    head.innerHTML = "<tr><th>Data</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Źródło</th></tr>";
+    head.innerHTML = "<tr><th>Data</th><th>Zakres</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Źródło</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.ts)}</td><td><strong>${esc(r.subject)}</strong></td>
+      <td>${fmtTime(r.ts)}</td><td>${scopePillHtml(r.scope)}</td><td><strong>${esc(r.subject)}</strong></td>
       <td><code>${esc(r.predicate)}</code></td><td><strong>${esc(r.object)}</strong></td>
       <td class="muted-note">${esc(r.created_by)}</td>
-    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak relacji w Grafie Wiedzy</td></tr>';
+    </tr>`).join("") || '<tr><td colspan="6" class="muted-note">Brak relacji w Grafie Wiedzy</td></tr>';
   } else if (layer === "router") {
     head.innerHTML = "<tr><th>Czas</th><th>Zapytanie</th><th>Etykieta</th><th>Źródło</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
@@ -1099,16 +1313,18 @@ async function loadMemoryBrowse() {
       <td class="muted-note">${esc(r.source)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak przykładów douczania routera</td></tr>';
   } else if (layer === "messages") {
-    head.innerHTML = "<tr><th>Czas</th><th>Platforma</th><th>Czat / Nadawca</th><th>Typ</th><th>Treść</th></tr>";
+    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ</th><th>Treść</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.ts)}</td><td><span class="pill pill-purple">${esc(r.platform)}</span></td>
+      <td>${fmtTime(r.ts)}</td>
+      <td>${scopePillHtml(r.scope)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
       <td><strong>${esc(r.chat_name)}</strong><div class="muted-note">${esc(r.sender_name)}</div></td>
       <td><code>${esc(r.kind)}</code></td><td>${esc(r.content)}</td>
     </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
   } else {
-    head.innerHTML = "<tr><th>Czas</th><th>Platforma / Czat</th><th>Pilne dziś</th><th>Streszczenie (Gemma)</th><th>Termin</th></tr>";
+    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Czat</th><th>Pilne dziś</th><th>Streszczenie (Gemma)</th><th>Termin</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.ts)}</td><td><strong>${esc(r.platform)}</strong>: ${esc(r.chat_name)}</td>
+      <td>${fmtTime(r.ts)}</td>
+      <td>${scopePillHtml(r.scope)}<div class="mt-4"><strong>${esc(r.platform)}</strong>: ${esc(r.chat_name)}</div></td>
       <td>${r.action_today ? '<span class="pill pill-warn">TAK</span>' : '<span class="pill pill-muted">NIE</span>'}</td>
       <td>${esc(r.summary)}</td><td><code>${esc(r.deadline || "—")}</code></td>
     </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak streszczeń</td></tr>';
@@ -1128,7 +1344,7 @@ async function runWipeAll(dryRun) {
   const breakdown = [
     `L1: ${c.l1 ?? 0}`,
     `L2: ${c.l2 ?? 0}`,
-    `L3 jawne: ${c.l3_public ?? 0}`,
+    `L3 wspólne: ${c.l3_public ?? 0}`,
     `KG encje: ${c.kg_entities ?? 0}`,
     `KG relacje: ${c.kg_relations ?? 0}`,
     `Wiadomości: ${c.messages ?? 0}`,
@@ -1139,10 +1355,10 @@ async function runWipeAll(dryRun) {
 
   if (dryRun) {
     const vaultNote = includeVaults
-      ? "Sejfy PRIVATE:* zostaną dodatkowo wyczyszczone na ślepo (0 podglądu)."
+      ? "Sejfy PRIVATE:* zostaną dodatkowo wyczyszczone."
       : "Sejfy PRIVATE:* pozostaną nietknięte.";
     $("#wipe-result").innerHTML = `<div class="alert alert-info">
-      Podgląd pełnego czyszczenia: <strong>${c.total ?? 0}</strong> jawnych rekordów (${esc(breakdown)}) + bufor RAM Redis L1 + strumienie Redis + historia czatu w przeglądarce.<br/>
+      Podgląd pełnego czyszczenia: <strong>${c.total ?? 0}</strong> rekordów wspólnych (${esc(breakdown)}) + bufor RAM Redis L1 + strumienie Redis + historia czatu w przeglądarce.<br/>
       ${esc(vaultNote)} <strong>Loginy WhatsApp / Messenger / Signal i lista domowników pozostają zachowane.</strong>
     </div>`;
   } else {
@@ -1270,12 +1486,13 @@ function resetKgRelForm() {
 async function loadKG() {
   const q = $("#kg-filter-q").value.trim();
   const kind = $("#kg-filter-kind").value;
-  const data = await apiJson(`/api/kg?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&limit=250`);
+  const incVaults = debugModeEnabled && $("#kg-include-vaults")?.checked ? 1 : 0;
+  const data = await apiJson(`/api/kg?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&include_vaults=${incVaults}&limit=250`);
   const entities = data.entities || [];
   const relations = data.relations || [];
   kgCache = { entities, relations };
 
-  $("#kg-stats-pill").textContent = `${entities.length} encji • ${relations.length} relacji`;
+  $("#kg-stats-pill").textContent = `${entities.length} encji • ${relations.length} relacji${data.vaults_included ? " (+ sejfy)" : ""}`;
   $("#kg-entities-datalist").innerHTML = entities.map((e) => `<option value="${esc(e.name)}"></option>`).join("");
   renderKgSvg(entities, relations);
 
@@ -1284,9 +1501,10 @@ async function loadKG() {
     const aliases = (e.aliases || []).length
       ? `<div class="muted-note">aliasy: ${esc(e.aliases.join(", "))}</div>`
       : "";
+    const scBadge = String(e.scope || "HOUSEHOLD").startsWith("PRIVATE:") ? ` ${scopePillHtml(e.scope)}` : "";
     return `<tr>
       <td><span class="pill" style="border:1px solid ${col};color:${col};background:rgba(15,23,42,0.6)">${esc(e.kind)}</span></td>
-      <td><strong>${esc(e.name)}</strong>${aliases}</td>
+      <td><strong>${esc(e.name)}</strong>${scBadge}${aliases}</td>
       <td><div class="btn-row">
         <button class="btn btn-secondary btn-sm" data-kg-edit-entity="${e.entity_id}">✏️</button>
         <button class="btn btn-danger btn-sm" data-kg-del-entity="${e.entity_id}" data-kg-name="${esc(e.name)}">🗑️</button>
@@ -1294,8 +1512,10 @@ async function loadKG() {
     </tr>`;
   }).join("") || '<tr><td colspan="3" class="muted-note">Brak encji KG</td></tr>';
 
-  $("#kg-relations-tbody").innerHTML = relations.map((r) => `<tr>
-    <td><strong>${esc(r.subject_name)}</strong> <span class="pill pill-blue">${esc(r.predicate)}</span> <strong>${esc(r.object_name)}</strong>
+  $("#kg-relations-tbody").innerHTML = relations.map((r) => {
+    const scBadge = String(r.scope || "HOUSEHOLD").startsWith("PRIVATE:") ? ` ${scopePillHtml(r.scope)}` : "";
+    return `<tr>
+    <td><strong>${esc(r.subject_name)}</strong> <span class="pill pill-blue">${esc(r.predicate)}</span> <strong>${esc(r.object_name)}</strong>${scBadge}
         <div class="muted-note">${esc(r.created_by)} • ${fmtTime(r.created_at)}</div></td>
     <td><button class="btn btn-sm btn-secondary" data-kg-toggle-rel="${r.relation_id}" title="Przełącz potwierdzenie">
         ${r.confirmed ? '<span class="pill pill-ok">potw.</span>' : '<span class="pill pill-muted">kand.</span>'}
@@ -1304,7 +1524,8 @@ async function loadKG() {
       <button class="btn btn-secondary btn-sm" data-kg-edit-rel="${r.relation_id}">✏️</button>
       <button class="btn btn-danger btn-sm" data-kg-del-rel="${r.relation_id}">🗑️</button>
     </div></td>
-  </tr>`).join("") || '<tr><td colspan="3" class="muted-note">Brak relacji KG</td></tr>';
+  </tr>`;
+  }).join("") || '<tr><td colspan="3" class="muted-note">Brak relacji KG</td></tr>';
 }
 
 async function saveKgEntity(e) {
@@ -1344,8 +1565,44 @@ async function saveKgRelation(e) {
 // TAB 4: CHAT INTEGRATIONS (WHATSAPP, MESSENGER, SIGNAL)
 // ---------------------------------------------------------------------------
 
+function renderBridgeChatScopesTable() {
+  const tbody = $("#chat-scopes-tbody");
+  if (!tbody) return;
+  const q = ($("#chat-scopes-filter")?.value || "").trim().toLowerCase();
+  const scFilter = $("#chat-scopes-scope-filter")?.value || "";
+  const filtered = (bridgeChatsCache || []).filter((c) => {
+    if (scFilter && c.scope !== scFilter) return false;
+    if (q && !String(c.chat_name || "").toLowerCase().includes(q) && !String(c.chat_id || "").toLowerCase().includes(q)) return false;
+    return true;
+  });
+  const hhCnt = (bridgeChatsCache || []).filter((c) => c.scope === "HOUSEHOLD").length;
+  const vCnt = (bridgeChatsCache || []).filter((c) => String(c.scope || "").startsWith("PRIVATE:")).length;
+  const sumEl = $("#chat-scopes-summary");
+  if (sumEl) {
+    sumEl.textContent = `${filtered.length} z ${bridgeChatsCache.length} czatów (🏠 HOUSEHOLD: ${hhCnt}${debugModeEnabled ? ` • 🔐 Sejfy: ${vCnt}` : ""})`;
+  }
+  tbody.innerHTML = filtered.map((c) => {
+    const isVault = String(c.scope || "").startsWith("PRIVATE:");
+    const overrideTag = c.has_override ? ' <span class="pill pill-blue" title="Ręcznie nadpisano w panelu">ręczny</span>' : "";
+    return `<tr>
+      <td><strong>${esc(c.chat_name)}</strong>${overrideTag}<div class="muted-note">właściciel: ${esc(c.owner_user_id)}</div></td>
+      <td><span class="pill pill-purple">${esc(c.platform)}</span> <span class="pill pill-muted">${c.is_group ? "Grupa" : "1:1"}</span></td>
+      <td><strong>${c.messages_count}</strong> <span class="muted-note">(L2: ${c.compressed_count})</span></td>
+      <td class="muted-note">${fmtTime(c.latest)}</td>
+      <td>
+        <select class="scope-select ${isVault ? "is-vault" : "is-household"}" data-chat-scope-plat="${esc(c.platform)}" data-chat-scope-id="${esc(c.chat_id)}">
+          <option value="HOUSEHOLD" ${c.scope === "HOUSEHOLD" ? "selected" : ""}>🏠 HOUSEHOLD (wspólne)</option>
+          <option value="PRIVATE:przemek" ${c.scope === "PRIVATE:przemek" ? "selected" : ""}>🔐 PRIVATE:przemek</option>
+          <option value="PRIVATE:marta" ${c.scope === "PRIVATE:marta" ? "selected" : ""}>🔐 PRIVATE:marta</option>
+        </select>
+      </td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted-note">${debugModeEnabled ? "Brak zarchiwizowanych czatów pasujących do filtra." : "Brak wspólnych czatów HOUSEHOLD (czaty sejfowe są ukryte w trybie normalnym — włącz tryb Debug, aby zarządzać wszystkimi)."}</td></tr>`;
+}
+
 async function loadBridgesTab() {
   const data = await apiJson("/api/bridges/accounts");
+  if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
   const br = data.health || {};
   $("#bridge-health-cards").innerHTML = Object.entries(br).map(([name, info]) => {
     const ok = info.status === "ok";
@@ -1354,6 +1611,14 @@ async function loadBridgesTab() {
       <div class="kpi-sub">HTTP ${esc(info.http)} • ${esc((info.detail || "").slice(0, 48))}</div>
     </div>`;
   }).join("");
+
+  const rp = data.resident_phones || {};
+  const rpEl = $("#resident-phones-pill");
+  if (rpEl) {
+    rpEl.textContent = `Przemek: ${rp.przemek || "—"} • Marta: ${rp.marta || "—"}`;
+  }
+  bridgeChatsCache = data.chats || [];
+  renderBridgeChatScopesTable();
 
   // Visual Paired Accounts Cards (WhatsApp RO, Messenger RO, Signal 1:1)
   const renderMatrixCard = (plat, title, accentIcon, obj) => {
@@ -1493,6 +1758,7 @@ async function runWhatsAppImport(e) {
         file_b64: b64,
         chat_name: $("#wa-import-chat-name").value.trim(),
         owner_user_id: $("#wa-import-owner").value,
+        scope: $("#wa-import-scope") ? $("#wa-import-scope").value : "",
       }),
     });
     $("#wa-import-result").innerHTML = `<div class="alert alert-ok">
@@ -1647,6 +1913,19 @@ async function saveConfig() {
 
 async function loadAudit() {
   const a = await apiJson("/api/audit?limit=40");
+  if (typeof a.debug_mode === "boolean") setDebugModeUI(a.debug_mode);
+  const vTbody = $("#audit-vault-tbody");
+  if (vTbody && a.debug_mode) {
+    vTbody.innerHTML = (a.vault_access_log || []).map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td>
+      <td><strong>${esc(r.requester || "—")}</strong></td>
+      <td>${scopePillHtml(r.vault_owner ? `PRIVATE:${r.vault_owner}` : "PRIVATE")}</td>
+      <td><code>${esc(r.mode || "—")}</code></td>
+      <td><code>${esc(r.channel || "—")}</code></td>
+      <td>${r.fact_id ? `#${r.fact_id}` : "—"}</td>
+      <td>${r.allowed ? '<span class="pill pill-ok">DOZWOLONY</span>' : `<span class="pill pill-err">BLOK (${esc(r.reason)})</span>`}</td>
+    </tr>`).join("") || '<tr><td colspan="7" class="muted-note">Brak wpisów dostępu do sejfów</td></tr>';
+  }
   $("#audit-egress-tbody").innerHTML = (a.egress_log || []).map((r) => `<tr>
     <td>${fmtTime(r.ts)}</td>
     <td><strong>${esc(r.destination)}</strong><div class="muted-note">${esc(r.model)}</div></td>
@@ -1751,6 +2030,29 @@ document.addEventListener("DOMContentLoaded", () => {
       await loadDockerLogs(t.dataset.viewLog);
     } else if (t.dataset.speakText) {
       await speakTextNow(t.dataset.speakText);
+    } else if (t.dataset.copyText) {
+      try {
+        await navigator.clipboard.writeText(t.dataset.copyText);
+        showToast("Skopiowano odpowiedź do schowka");
+      } catch {
+        showToast("Nie udało się skopiować", true);
+      }
+    } else if (t.closest && t.closest("[data-jump-browse]")) {
+      const layer = t.closest("[data-jump-browse]").getAttribute("data-jump-browse");
+      if (debugModeEnabled && layer) {
+        $("#browse-layer").value = layer;
+        $("#browse-q").value = "";
+        await loadMemoryBrowse();
+        $("#memory-debug-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    } else if (t.dataset.lineageLayer) {
+      if (debugModeEnabled) {
+        $("#browse-layer").value = t.dataset.lineageLayer;
+        $("#browse-q").value = t.dataset.lineageQ || "";
+        $("#browse-zone").value = "";
+        await loadMemoryBrowse();
+        $("#memory-debug-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     } else if (t.dataset.waAction) {
       await triggerMatrixAction("whatsapp", t.dataset.waAction);
     } else if (t.dataset.fbAction) {
@@ -1778,13 +2080,19 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.dataset.signalQrBtn) {
       $("#btn-signal-qr").click();
     } else if (t.dataset.pickDelChat) {
+      const dd = $("#memory-danger-drawer");
+      if (dd) dd.open = true;
       $("#del-chat-platform").value = t.dataset.pickDelChat;
       $("#del-chat-name").value = t.dataset.chatName || "";
       await runDeleteChatMessages(true);
+      $("#del-chat-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else if (t.dataset.quickDelPlatform) {
+      const dd = $("#memory-danger-drawer");
+      if (dd) dd.open = true;
       $("#del-chat-platform").value = t.dataset.quickDelPlatform;
       $("#del-chat-name").value = "";
       await runDeleteChatMessages(true);
+      $("#del-chat-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else if (t.dataset.kgEditEntity) {
       const ent = kgCache.entities.find((x) => String(x.entity_id) === t.dataset.kgEditEntity);
       if (ent) {
@@ -1889,6 +2197,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-browse").addEventListener("click", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
   $("#browse-layer").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+  if ($("#browse-scope")) {
+    $("#browse-scope").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+  }
   $("#browse-zone").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
   $("#browse-q").addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -1925,6 +2236,9 @@ document.addEventListener("DOMContentLoaded", () => {
     loadKG().catch((e) => showToast(e.message, true));
   });
   $("#kg-filter-kind").addEventListener("change", () => loadKG().catch((e) => showToast(e.message, true)));
+  if ($("#kg-include-vaults")) {
+    $("#kg-include-vaults").addEventListener("change", () => loadKG().catch((e) => showToast(e.message, true)));
+  }
   $("#kg-filter-q").addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); loadKG().catch((err) => showToast(err.message, true)); }
   });
@@ -1944,9 +2258,55 @@ document.addEventListener("DOMContentLoaded", () => {
     runPurgeBridgeLogins().catch((e) => showToast(e.message, true));
   });
 
-  // Bridges
+  // Bridges & Per-Chat Scope Manager
   $("#btn-bridges-backfill").addEventListener("click", () => runBridgesBackfill().catch((e) => showToast(e.message, true)));
   $("#btn-bridges-compress").addEventListener("click", () => runBridgesCompress().catch((e) => showToast(e.message, true)));
+  if ($("#btn-reclassify-scopes")) {
+    $("#btn-reclassify-scopes").addEventListener("click", async () => {
+      const btn = $("#btn-reclassify-scopes");
+      btn.disabled = true;
+      try {
+        const res = await apiJson("/api/bridges/reclassify-scopes", { method: "POST", body: "{}" });
+        $("#chat-scopes-result").innerHTML = `<div class="alert alert-ok">
+          Przeklasyfikowano <strong>${res.chats_total ?? 0}</strong> czatów: 🏠 wspólnych HOUSEHOLD: <strong>${res.household_chats ?? 0}</strong> • 🔐 w sejfach osobistych: <strong>${res.vault_chats ?? 0}</strong> • zaktualizowano wiadomości: ${res.messages_updated ?? 0}, wątków L2: ${res.l2_updated ?? 0}, faktów L3: ${res.l3_updated ?? 0}.
+        </div>`;
+        showToast(`Przeklasyfikowano czaty: ${res.household_chats ?? 0} HOUSEHOLD, ${res.vault_chats ?? 0} Sejfy`);
+        await loadBridgesTab();
+      } catch (err) {
+        showToast(`Błąd przeklasyfikowania: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
+  if ($("#chat-scopes-filter")) {
+    $("#chat-scopes-filter").addEventListener("input", renderBridgeChatScopesTable);
+  }
+  if ($("#chat-scopes-scope-filter")) {
+    $("#chat-scopes-scope-filter").addEventListener("change", renderBridgeChatScopesTable);
+  }
+  document.body.addEventListener("change", async (e) => {
+    const sel = e.target;
+    if (sel && sel.dataset && sel.dataset.chatScopeId) {
+      const plat = sel.dataset.chatScopePlat;
+      const cid = sel.dataset.chatScopeId;
+      const newScope = sel.value;
+      try {
+        const r = await apiJson("/api/bridges/chat-scope", {
+          method: "POST",
+          body: JSON.stringify({ platform: plat, chat_id: cid, scope: newScope }),
+        });
+        sel.classList.toggle("is-vault", newScope.startsWith("PRIVATE:"));
+        sel.classList.toggle("is-household", newScope === "HOUSEHOLD");
+        showToast(`Zmieniono zakres czatu na ${newScope} (wiad.: ${r.messages_updated}, L2: ${r.l2_updated}, L3: ${r.l3_updated})`);
+        const item = bridgeChatsCache.find((x) => x.platform === plat && x.chat_id === cid);
+        if (item) { item.scope = newScope; item.has_override = true; }
+      } catch (err) {
+        showToast(`Błąd zmiany zakresu: ${err.message}`, true);
+        await loadBridgesTab();
+      }
+    }
+  });
   $("#wa-import-form").addEventListener("submit", (e) => runWhatsAppImport(e).catch((err) => showToast(err.message, true)));
   $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));
   $("#fb-user").addEventListener("change", () => pollMatrixBridge("messenger"));
