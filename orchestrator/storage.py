@@ -2287,6 +2287,11 @@ class PostgresStore:
                 clauses.append(f"{col} NOT LIKE 'PRIVATE:%%'")
                 if flags_col:
                     clauses.append(f"NOT ('SECRET' = ANY({flags_col}))")
+                if sf.startswith("FLAG:") and flags_col:
+                    fl = sf.split(":", 1)[1].strip().upper()
+                    if fl in ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN"):
+                        clauses.append(f"%s = ANY({flags_col})")
+                        params.append(fl)
                 return
             if sf in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
                 clauses.append(f"{col} = %s")
@@ -2296,6 +2301,11 @@ class PostgresStore:
                     clauses.append(f"({col} LIKE 'PRIVATE:%%' OR 'SECRET' = ANY({flags_col}))")
                 else:
                     clauses.append(f"{col} LIKE 'PRIVATE:%%'")
+            elif sf.startswith("FLAG:") and flags_col:
+                fl = sf.split(":", 1)[1].strip().upper()
+                if fl in ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN", "SECRET"):
+                    clauses.append(f"%s = ANY({flags_col})")
+                    params.append(fl)
 
         with self._tx() as cur:
             if layer == "l1":
@@ -3059,6 +3069,180 @@ class PostgresStore:
                 for r in cur.fetchall()
             ]
         return {"entities": entities, "relations": relations, "vaults_excluded": not include_vaults}
+
+    def admin_kg_node_context(
+        self,
+        *,
+        name: str,
+        include_vaults: bool = False,
+        limit: int = 12,
+    ) -> dict[str, Any]:
+        """Return L3 facts & L2 threads mentioning a KG entity (and its aliases) for Knowledge Base cross-linking."""
+        nm = (name or "").strip()
+        if not nm:
+            return {"name": "", "aliases": [], "l3_facts": [], "l2_threads": [], "vaults_excluded": not include_vaults}
+        lim = max(1, min(int(limit), 40))
+
+        with self._tx() as cur:
+            e_guard = "" if include_vaults else " AND scope NOT LIKE 'PRIVATE:%%'"
+            cur.execute(
+                f"SELECT entity_id, kind, name, aliases, scope FROM kg_entities WHERE lower(name) = lower(%s){e_guard} LIMIT 1",
+                (nm,),
+            )
+            erow = cur.fetchone()
+            aliases = list(erow[3] or []) if erow else []
+            terms = [nm] + [a for a in aliases if len(str(a).strip()) >= 3]
+            terms = list(dict.fromkeys(t.strip() for t in terms if t.strip()))[:6]
+
+            # Build OR ILIKE conditions safely using parameterized array
+            like_patterns = [f"%{t}%" for t in terms]
+            l3_guard = "" if include_vaults else " AND f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))"
+            cur.execute(
+                f"""
+                SELECT f.fact_id, f.scope, f.category, f.content, f.source, f.confidence, f.confirmed,
+                       f.flags, f.hidden_from, f.known_to, f.created_at
+                FROM memory_l3 f
+                WHERE (f.content ILIKE ANY(%s) OR f.source ILIKE ANY(%s)){l3_guard}
+                ORDER BY f.confirmed DESC, f.created_at DESC
+                LIMIT %s
+                """,
+                (like_patterns, like_patterns, lim),
+            )
+            l3_facts = [
+                {
+                    "id": int(r[0]),
+                    "scope": str(r[1] or "HOUSEHOLD"),
+                    "category": str(r[2] or "general"),
+                    "content": str(r[3] or ""),
+                    "source": str(r[4] or ""),
+                    "confidence": float(r[5]) if r[5] is not None else 1.0,
+                    "confirmed": bool(r[6]),
+                    "flags": list(r[7] or []),
+                    "hidden_from": list(r[8] or []),
+                    "known_to": list(r[9] or []),
+                    "ts": r[10].isoformat() if r[10] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            l2_guard = "" if include_vaults else " AND m.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(m.flags))"
+            cur.execute(
+                f"""
+                SELECT m.session_id, m.zone, m.scope, m.active_topic, m.updated_at, m.flags
+                FROM memory_l2 m
+                WHERE (m.active_topic ILIKE ANY(%s) OR m.rolling_summary ILIKE ANY(%s)){l2_guard}
+                ORDER BY m.updated_at DESC
+                LIMIT 8
+                """,
+                (like_patterns, like_patterns),
+            )
+            l2_threads = [
+                {
+                    "session_id": str(r[0]),
+                    "zone": str(r[1]),
+                    "scope": str(r[2] or "HOUSEHOLD"),
+                    "topic": str(r[3] or ""),
+                    "updated_at": r[4].isoformat() if r[4] else None,
+                    "flags": list(r[5] or []),
+                }
+                for r in cur.fetchall()
+            ]
+        return {
+            "name": nm,
+            "aliases": aliases,
+            "l3_facts": l3_facts,
+            "l2_threads": l2_threads,
+            "vaults_excluded": not include_vaults,
+        }
+
+    def admin_kg_merge_entities(
+        self,
+        *,
+        source_entity_id: int,
+        target_entity_id: int,
+        allow_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Merge duplicate KG entity `source_entity_id` into `target_entity_id`, combining aliases & repointing relations."""
+        sid = int(source_entity_id)
+        tid = int(target_entity_id)
+        if sid == tid:
+            raise ValueError("Wybierz dwie różne encje do scalenia")
+
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT entity_id, kind, name, aliases, scope FROM kg_entities WHERE entity_id IN (%s, %s)",
+                (sid, tid),
+            )
+            rows = {int(r[0]): r for r in cur.fetchall()}
+            if sid not in rows or tid not in rows:
+                raise ValueError("Nie znaleziono jednej z encji do scalenia")
+            src = rows[sid]
+            dst = rows[tid]
+            src_name, src_aliases, src_scope = str(src[2]), list(src[3] or []), str(src[4] or "HOUSEHOLD")
+            dst_name, dst_aliases, dst_scope = str(dst[2]), list(dst[3] or []), str(dst[4] or "HOUSEHOLD")
+            if not allow_vaults and (src_scope.startswith("PRIVATE:") or dst_scope.startswith("PRIVATE:")):
+                raise PermissionError("Scalanie encji z prywatnego sejfu PRIVATE:* wymaga trybu Debug.")
+
+            merged_aliases = sorted(
+                {a.strip() for a in (dst_aliases + src_aliases + [src_name]) if a and a.strip() and a.strip() != dst_name}
+            )
+            rel_guard = "" if allow_vaults else " AND scope NOT LIKE 'PRIVATE:%%'"
+
+            # 1. Remove relations that would become self-loops after merge
+            cur.execute(
+                f"""
+                DELETE FROM kg_relations
+                WHERE ((subject_name = %s AND object_name = %s) OR (subject_name = %s AND object_name = %s)){rel_guard}
+                """,
+                (src_name, dst_name, dst_name, src_name),
+            )
+            loops_removed = int(cur.rowcount)
+
+            # 2. Remove relations that would collide with an existing relation on dst_name
+            cur.execute(
+                f"""
+                DELETE FROM kg_relations r
+                WHERE (r.subject_name = %s OR r.object_name = %s){rel_guard}
+                  AND EXISTS (
+                      SELECT 1 FROM kg_relations dup
+                      WHERE dup.relation_id <> r.relation_id
+                        AND dup.subject_name = CASE WHEN r.subject_name = %s THEN %s ELSE r.subject_name END
+                        AND dup.predicate = r.predicate
+                        AND dup.object_name = CASE WHEN r.object_name = %s THEN %s ELSE r.object_name END
+                  )
+                """,
+                (src_name, src_name, src_name, dst_name, src_name, dst_name),
+            )
+            dups_removed = int(cur.rowcount)
+
+            # 3. Repoint remaining relations from src_name -> dst_name
+            cur.execute(
+                f"""
+                UPDATE kg_relations
+                SET subject_name = CASE WHEN subject_name = %s THEN %s ELSE subject_name END,
+                    object_name = CASE WHEN object_name = %s THEN %s ELSE object_name END
+                WHERE (subject_name = %s OR object_name = %s){rel_guard}
+                """,
+                (src_name, dst_name, src_name, dst_name, src_name, src_name),
+            )
+            rels_updated = int(cur.rowcount)
+
+            # 4. Update destination aliases and delete source entity
+            cur.execute(
+                "UPDATE kg_entities SET aliases = %s, updated_at = NOW() WHERE entity_id = %s",
+                (merged_aliases, tid),
+            )
+            cur.execute("DELETE FROM kg_entities WHERE entity_id = %s", (sid,))
+
+        return {
+            "merged_into_id": tid,
+            "merged_into_name": dst_name,
+            "removed_entity_id": sid,
+            "removed_entity_name": src_name,
+            "aliases": merged_aliases,
+            "relations_updated": rels_updated,
+            "duplicates_removed": dups_removed + loops_removed,
+        }
 
     def admin_kg_create_entity(
         self,

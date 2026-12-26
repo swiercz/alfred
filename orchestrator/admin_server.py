@@ -2612,6 +2612,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     kg_res = ctx.pg.admin_kg_list(query=q, kind=kind, limit=limit, include_vaults=eff_vaults)
                     kg_res["vaults_included"] = eff_vaults
                     self._send_json(kg_res)
+                elif path == "/api/kg/node-context":
+                    nm = (qs.get("name") or [""])[0]
+                    inc_v = (qs.get("include_vaults") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+                    eff_vaults = bool(inc_v and ctx.debug_mode)
+                    lim = int((qs.get("limit") or ["12"])[0])
+                    if hasattr(ctx.pg, "admin_kg_node_context"):
+                        nc = ctx.pg.admin_kg_node_context(name=nm, include_vaults=eff_vaults, limit=lim)
+                    else:
+                        nc = {"name": nm, "aliases": [], "l3_facts": [], "l2_threads": [], "vaults_excluded": not eff_vaults}
+                    self._send_json(nc)
                 elif path == "/api/audit":
                     limit = int((qs.get("limit") or ["40"])[0])
                     audit_res = ctx.pg.admin_recent_audit(limit=limit, include_vault_log=ctx.debug_mode)
@@ -2731,22 +2741,69 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         )
                     )
                 elif path == "/api/memory/reclassify":
-                    raw_id = body.get("item_id") if body.get("item_id") is not None else body.get("id")
-                    if raw_id is None or str(raw_id).strip() == "":
-                        raise ValueError("Wymagane pole item_id")
-                    res = ctx.pg.reclassify_memory_item(
-                        layer=str(body.get("layer") or "l3"),
-                        item_id=raw_id,
-                        preset=str(body.get("preset") or "") or None,
-                        scope=str(body.get("scope") or "") or None,
-                        flags=list(body["flags"]) if isinstance(body.get("flags"), list) else None,
-                        hidden_from=list(body["hidden_from"]) if isinstance(body.get("hidden_from"), list) else None,
-                        known_to=list(body["known_to"]) if isinstance(body.get("known_to"), list) else None,
-                        cascade=bool(body.get("cascade", True)),
-                        dry_run=bool(body.get("dry_run", False)),
-                        allow_vault_source=ctx.debug_mode,
-                    )
-                    self._send_json(res)
+                    layer = str(body.get("layer") or "l3")
+                    preset = str(body.get("preset") or "") or None
+                    scope = str(body.get("scope") or "") or None
+                    flags = list(body["flags"]) if isinstance(body.get("flags"), list) else None
+                    hidden_from = list(body["hidden_from"]) if isinstance(body.get("hidden_from"), list) else None
+                    known_to = list(body["known_to"]) if isinstance(body.get("known_to"), list) else None
+                    cascade = bool(body.get("cascade", True))
+                    dry_run = bool(body.get("dry_run", False))
+
+                    raw_ids = body.get("item_ids")
+                    if isinstance(raw_ids, list) and raw_ids:
+                        agg_counts = {"l3": 0, "l2": 0, "l1": 0, "messages": 0, "kg_entities": 0, "kg_relations": 0}
+                        agg_l2: list[dict[str, Any]] = []
+                        agg_l3: list[dict[str, Any]] = []
+                        target_info: dict[str, Any] = {}
+                        for one_id in raw_ids[:100]:
+                            r1 = ctx.pg.reclassify_memory_item(
+                                layer=layer,
+                                item_id=one_id,
+                                preset=preset,
+                                scope=scope,
+                                flags=flags,
+                                hidden_from=hidden_from,
+                                known_to=known_to,
+                                cascade=cascade,
+                                dry_run=dry_run,
+                                allow_vault_source=ctx.debug_mode,
+                            )
+                            target_info = r1.get("target") or target_info
+                            for ck in agg_counts:
+                                agg_counts[ck] += int((r1.get("counts") or {}).get(ck) or 0)
+                            agg_l2.extend((r1.get("affected") or {}).get("l2") or [])
+                            agg_l3.extend((r1.get("affected") or {}).get("l3") or [])
+                        self._send_json(
+                            {
+                                "dry_run": dry_run,
+                                "layer": layer,
+                                "item_ids": raw_ids[:100],
+                                "batch_count": len(raw_ids[:100]),
+                                "cascade": cascade,
+                                "target": target_info,
+                                "counts": agg_counts,
+                                "total": sum(agg_counts.values()),
+                                "affected": {"l2": agg_l2[:10], "l3": agg_l3[:10]},
+                            }
+                        )
+                    else:
+                        raw_id = body.get("item_id") if body.get("item_id") is not None else body.get("id")
+                        if raw_id is None or str(raw_id).strip() == "":
+                            raise ValueError("Wymagane pole item_id lub item_ids")
+                        res = ctx.pg.reclassify_memory_item(
+                            layer=layer,
+                            item_id=raw_id,
+                            preset=preset,
+                            scope=scope,
+                            flags=flags,
+                            hidden_from=hidden_from,
+                            known_to=known_to,
+                            cascade=cascade,
+                            dry_run=dry_run,
+                            allow_vault_source=ctx.debug_mode,
+                        )
+                        self._send_json(res)
                 elif path == "/api/bridges/backfill-config":
                     bridge = str(body.get("bridge") or "all").strip().lower()
                     days = int(body.get("days") if body.get("days") is not None else 90)
@@ -2856,6 +2913,13 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             include_vaults=bool(body.get("include_vaults", False)),
                         )
                     )
+                elif path == "/api/kg/entity/merge":
+                    res = ctx.pg.admin_kg_merge_entities(
+                        source_entity_id=int(body["source_entity_id"]),
+                        target_entity_id=int(body["target_entity_id"]),
+                        allow_vaults=ctx.debug_mode,
+                    )
+                    self._send_json(res)
                 elif path == "/api/kg/entity/save":
                     eid = body.get("entity_id")
                     aliases_raw = body.get("aliases")

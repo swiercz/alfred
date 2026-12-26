@@ -374,6 +374,27 @@ class _FakePG:
     def admin_kg_delete_relation(self, relation_id: int) -> bool:
         return relation_id > 0
 
+    def admin_kg_node_context(self, *, name: str, include_vaults: bool = False, limit: int = 12) -> dict[str, Any]:
+        facts = [
+            {"id": 1, "scope": "HOUSEHOLD", "category": "family", "content": f"Fakt o {name}", "flags": ["RELATIVES"], "hidden_from": [], "known_to": []}
+        ]
+        if include_vaults:
+            facts.append({"id": 2, "scope": "PRIVATE:przemek", "category": "gift", "content": f"Tajny prezent dla {name}", "flags": ["SECRET"], "hidden_from": ["marta"], "known_to": []})
+        return {"name": name, "aliases": ["syn"], "l3_facts": facts, "l2_threads": [], "vaults_excluded": not include_vaults}
+
+    def admin_kg_merge_entities(self, *, source_entity_id: int, target_entity_id: int, allow_vaults: bool = False) -> dict[str, Any]:
+        if source_entity_id == 99 and not allow_vaults:
+            raise PermissionError("Wymaga trybu Debug")
+        return {
+            "merged_into_id": target_entity_id,
+            "merged_into_name": "Romek",
+            "removed_entity_id": source_entity_id,
+            "removed_entity_name": "Romuś",
+            "aliases": ["Romuś", "syn"],
+            "relations_updated": 2,
+            "duplicates_removed": 1,
+        }
+
     def admin_wipe_all_memory(self, *, dry_run: bool = True, include_vaults: bool = False) -> dict[str, Any]:
         self.last_wipe = {"dry_run": dry_run, "include_vaults": include_vaults}
         return {
@@ -963,11 +984,32 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertIn("event: done", sse_txt)
                 self.assertGreaterEqual(len(fake_tts.calls), 2)
 
-                # 11. Interactive KG script asset, Visibility Presets, Cascading Reclassify API, and Backfill Config/Status APIs
+                # 11. Interactive KG v2 (constant screen-space font + 4-level LOD), node-context, entity merge, Visibility Presets, Batch Cascading Reclassify, Backfill APIs
                 with urllib.request.urlopen(base + "/static/kg_graph.js", timeout=5) as js_r:
                     js_body = js_r.read().decode("utf-8")
                     self.assertEqual(js_r.status, 200)
                     self.assertIn("KnowledgeGraphExplorer", js_body)
+                    self.assertIn("getLodLevel", js_body)
+                    self.assertIn("LabelPlacer", js_body)
+                    self.assertNotIn("ctx.scale(", js_body)
+
+                # KG Node Context (L3 cross-link) strictly respects vault boundary!
+                nc_norm = get_json("/api/kg/node-context?name=Romek&include_vaults=1")
+                self.assertTrue(nc_norm["vaults_excluded"])
+                self.assertEqual(len(nc_norm["l3_facts"]), 1)
+                ctx.debug_mode = True
+                nc_dbg = get_json("/api/kg/node-context?name=Romek&include_vaults=1")
+                self.assertFalse(nc_dbg["vaults_excluded"])
+                self.assertEqual(len(nc_dbg["l3_facts"]), 2)
+                ctx.debug_mode = False
+
+                # KG Entity Merge blocks vault entity in normal mode, succeeds for household entities
+                with self.assertRaises(urllib.error.HTTPError) as mg_err:
+                    post_json("/api/kg/entity/merge", {"source_entity_id": 99, "target_entity_id": 1})
+                self.assertEqual(mg_err.exception.code, 403)
+                mg_ok = post_json("/api/kg/entity/merge", {"source_entity_id": 2, "target_entity_id": 1})
+                self.assertEqual(mg_ok["merged_into_name"], "Romek")
+                self.assertEqual(mg_ok["relations_updated"], 2)
 
                 vpres = get_json("/api/memory/visibility-presets")
                 self.assertGreaterEqual(len(vpres["presets"]), 9)
@@ -979,6 +1021,12 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertIn("RELATIVES", rc_prev["target"]["flags"])
                 self.assertEqual(rc_prev["counts"]["l2"], 1)
                 self.assertEqual(rc_prev["counts"]["l1"], 2)
+
+                # Batch reclassify supports multiple item_ids in one request
+                rc_batch = post_json("/api/memory/reclassify", {"layer": "l3", "item_ids": [1, 3], "preset": "public", "cascade": True, "dry_run": True})
+                self.assertEqual(rc_batch["batch_count"], 2)
+                self.assertEqual(rc_batch["counts"]["l3"], 2)
+                self.assertEqual(rc_batch["counts"]["l2"], 2)
 
                 # Reclassifying an existing vault item (#2) is blocked (403) in normal mode, allowed in debug mode!
                 ctx.debug_mode = False
@@ -1443,6 +1491,70 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                     cur.execute("DELETE FROM kg_relations WHERE relation_id = ANY(%s)", (rids,))
                 if ent_id is not None:
                     cur.execute("DELETE FROM kg_entities WHERE entity_id = %s", (ent_id,))
+
+    def test_live_kg_node_context_entity_merge_and_flag_filter(self) -> None:
+        pg = PostgresStore()
+        tag = "MERGE_9955"
+        e_src_id = None
+        e_dst_id = None
+        e_other_id = None
+        f_rel_id = None
+        f_sec_id = None
+        r_ids: list[int] = []
+        try:
+            e_dst = pg.admin_kg_create_entity(kind="person", name=f"Doktor_{tag}", aliases=["lekarz"])
+            e_dst_id = e_dst["entity_id"]
+            e_src = pg.admin_kg_create_entity(kind="person", name=f"DrDup_{tag}", aliases=["okulista"])
+            e_src_id = e_src["entity_id"]
+            e_other = pg.admin_kg_create_entity(kind="place", name=f"Klinika_{tag}", aliases=[])
+            e_other_id = e_other["entity_id"]
+
+            r1 = pg.admin_kg_create_relation(subject_name=f"DrDup_{tag}", predicate=f"pracuje_w_{tag}", object_name=f"Klinika_{tag}", confirmed=True)
+            r2 = pg.admin_kg_create_relation(subject_name=f"DrDup_{tag}", predicate=f"ten_sam_{tag}", object_name=f"Doktor_{tag}", confirmed=False)
+            r_ids.extend([r1["relation_id"], r2["relation_id"]])
+
+            f_rel_id = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD", owner_id="przemek", category="health",
+                content=f"Doktor_{tag} przyjmuje w Klinika_{tag}.",
+                source=f"[test] {tag}", flags=["RELATIVES"], confirmed=True,
+            )
+            f_sec_id = pg.save_l3_fact_candidate(
+                scope="PRIVATE:przemek", owner_id="przemek", category="health",
+                content=f"Tajna notatka o Doktor_{tag}.",
+                source=f"[test] {tag}", flags=["SECRET"], confirmed=True,
+            )
+
+            # 1. Node context cross-links L3 facts while isolating vaults when include_vaults=False
+            nc_pub = pg.admin_kg_node_context(name=f"Doktor_{tag}", include_vaults=False)
+            self.assertEqual([f["id"] for f in nc_pub["l3_facts"]], [f_rel_id])
+            nc_dbg = pg.admin_kg_node_context(name=f"Doktor_{tag}", include_vaults=True)
+            self.assertEqual({f["id"] for f in nc_dbg["l3_facts"]}, {f_rel_id, f_sec_id})
+
+            # 2. FLAG:RELATIVES filter returns only RELATIVES-flagged fact
+            rel_rows = pg.admin_browse_memory("l3", query=tag, include_vaults=True, scope_filter="FLAG:RELATIVES")
+            self.assertEqual([r["id"] for r in rel_rows], [f_rel_id])
+
+            # 3. Entity merge combines aliases, adds old name as alias, removes self-loop, repoints relation, deletes source
+            mg = pg.admin_kg_merge_entities(source_entity_id=e_src_id, target_entity_id=e_dst_id, allow_vaults=False)
+            self.assertEqual(mg["merged_into_name"], f"Doktor_{tag}")
+            self.assertEqual(mg["relations_updated"], 1)
+            self.assertEqual(mg["duplicates_removed"], 1)
+            self.assertIn(f"DrDup_{tag}", mg["aliases"])
+            self.assertIn("okulista", mg["aliases"])
+            with pg._tx() as cur:
+                cur.execute("SELECT COUNT(*) FROM kg_entities WHERE entity_id = %s", (e_src_id,))
+                self.assertEqual(int(cur.fetchone()[0]), 0)
+                cur.execute("SELECT subject_name FROM kg_relations WHERE relation_id = %s", (r1["relation_id"],))
+                self.assertEqual(cur.fetchone()[0], f"Doktor_{tag}")
+        finally:
+            with pg._tx() as cur:
+                cur.execute("DELETE FROM kg_relations WHERE predicate LIKE %s", (f"%{tag}%",))
+                eids = [x for x in (e_src_id, e_dst_id, e_other_id) if x is not None]
+                if eids:
+                    cur.execute("DELETE FROM kg_entities WHERE entity_id = ANY(%s)", (eids,))
+                fids = [x for x in (f_rel_id, f_sec_id) if x is not None]
+                if fids:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (fids,))
 
 
 if __name__ == "__main__":

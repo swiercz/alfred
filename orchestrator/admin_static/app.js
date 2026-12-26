@@ -24,8 +24,15 @@ let waPollTimer = null;
 let fbPollTimer = null;
 let dreamingPollTimer = null;
 let backfillPollTimer = null;
+let logAutoTailTimer = null;
+let dockerLogsRawCache = "";
+let browseSelectedIds = new Set();
+let browseSearchTimer = null;
+let cmdPaletteItems = [];
+let cmdPaletteIdx = 0;
 let kgCache = { entities: [], relations: [] };
 let kgExplorer = null;
+let kgActiveSubtab = "entities";
 let bridgeChatsCache = [];
 let visibilityPresetsCache = null;
 let browseRowsCache = {};
@@ -235,15 +242,64 @@ function setDebugModeUI(enabled) {
 function updateChatContextSummary() {
   const el = $("#chat-ctx-summary");
   if (!el) return;
+  const speaker = $("#chat-speaker")?.value || "przemek";
+  const hm = $("#chat-house-mode")?.value || "SOLO_PRZEMEK";
   const zone = $("#chat-zone")?.value || "biuro";
-  const ch = $("#chat-channel")?.value === "private" ? "🔒 1:1" : "🔊 głos";
+  const chVal = $("#chat-channel")?.value || "public";
+  const ch = chVal === "private" ? "🔒 1:1" : "🔊 głos";
   const mode = $("#chat-mode")?.value || "auto";
+  const remote = !!$("#chat-remote")?.checked;
   const flags = [];
   if ($("#chat-children")?.checked) flags.push("👶");
-  if ($("#chat-remote")?.checked) flags.push("📞");
+  if (remote) flags.push("📞");
   if ($("#chat-private")?.checked) flags.push("🔕 PRIV");
   el.textContent = `${zone} • ${ch} • ${mode}${flags.length ? " • " + flags.join(" ") : ""}`;
   el.className = "pill " + ($("#chat-private")?.checked ? "pill-warn" : "pill-muted");
+
+  // Live vault-access indicator so user immediately sees whether personal vault unlocks in current simulation settings
+  const vPill = $("#chat-vault-live-pill");
+  if (vPill) {
+    if (!["przemek", "marta"].includes(speaker)) {
+      vPill.textContent = "🚫 Blokada wake (nie-domownik)";
+      vPill.className = "pill pill-err";
+    } else if (remote && chVal !== "private") {
+      vPill.textContent = "📞 REMOTE_AUDIENCE (0 pamięci głośno)";
+      vPill.className = "pill pill-warn";
+    } else if (chVal === "private" || (hm === "SOLO_PRZEMEK" && speaker === "przemek") || (hm === "SOLO_MARTA" && speaker === "marta")) {
+      const who = speaker === "marta" ? "Marty" : "Przemka";
+      vPill.textContent = `🔐 Sejf ${who}: AKTYWNY (lokalnie)`;
+      vPill.className = "pill pill-vault";
+    } else if (hm === "FAMILY") {
+      vPill.textContent = "🏠 Tylko HOUSEHOLD (sejfy wstrzymane)";
+      vPill.className = "pill pill-ok";
+    } else {
+      vPill.textContent = `🛡️ Tryb ${hm} (sejfy zablokowane)`;
+      vPill.className = "pill pill-warn";
+    }
+  }
+}
+
+function exportChatHistoryMarkdown() {
+  const entries = loadChatHistory();
+  if (!entries.length) {
+    showToast("Historia czatu jest pusta", true);
+    return;
+  }
+  const lines = [`# Historia czatu Alfreda (${new Date().toLocaleString("pl-PL")})`, ""];
+  for (const e of entries) {
+    const who = e.role === "user" ? `**${e.speaker || "Użytkownik"}** (${e.zone || "?"} • ${e.house_mode || "?"})` : `**Alfred** (${e.backend || "?"} / ${e.route || "?"})`;
+    lines.push(`### ${who}`);
+    lines.push(String(e.text || ""));
+    if (e.signal_details) lines.push("", `> Signal: ${e.signal_details}`);
+    lines.push("");
+  }
+  const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `alfred-chat-${new Date().toISOString().slice(0, 10)}.md`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  showToast("Wyeksportowano historię czatu (.md)");
 }
 
 function stopBridgePolling() {
@@ -251,6 +307,12 @@ function stopBridgePolling() {
   if (fbPollTimer) { clearInterval(fbPollTimer); fbPollTimer = null; }
   if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
   if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
+  if (logAutoTailTimer) {
+    clearInterval(logAutoTailTimer);
+    logAutoTailTimer = null;
+    const at = $("#log-autotail");
+    if (at) at.checked = false;
+  }
 }
 
 async function refreshActiveTab() {
@@ -1233,12 +1295,23 @@ async function runPurge(dryRun) {
   }
 }
 
+function updateBrowseBatchBar() {
+  const bar = $("#browse-batch-bar");
+  const cnt = $("#browse-batch-count");
+  if (!bar || !cnt) return;
+  const n = browseSelectedIds.size;
+  bar.classList.toggle("hidden", n === 0);
+  cnt.innerHTML = `Zaznaczono: <strong>${n}</strong>`;
+}
+
 async function loadMemoryBrowse() {
   if (!debugModeEnabled) return;
   const layer = $("#browse-layer").value;
   const scope = $("#browse-scope") ? $("#browse-scope").value : "";
   const zone = $("#browse-zone").value;
   const q = $("#browse-q").value.trim();
+  browseSelectedIds.clear();
+  updateBrowseBatchBar();
   const data = await apiJson(
     `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&scope=${encodeURIComponent(scope)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}`
   );
@@ -1251,7 +1324,7 @@ async function loadMemoryBrowse() {
   const body = $("#browse-tbody");
 
   if (layer === "l1") {
-    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Strefa</th><th>Mówca</th><th>Tekst fast / refined</th><th>Wątek L2 &amp; Akcje</th></tr>";
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Czas</th><th>Zakres / Strefa</th><th>Mówca</th><th>Tekst fast / refined</th><th>Wątek L2 &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       const refLine = r.text_refined && r.text_refined !== r.text
         ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
@@ -1259,6 +1332,7 @@ async function loadMemoryBrowse() {
         ? `<span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="${esc(r.session_id)}" title="Kliknij, aby zobaczyć ten wątek L2">🔗 ${esc(r.session_id.slice(0, 26))}</span>`
         : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
+        <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
         <td>${fmtTime(r.ts)}</td>
         <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><code>${esc(r.zone)}</code></div><div class="muted-note">${esc(r.node_id || "—")}</div></td>
         <td>${esc(r.speaker)}</td>
@@ -1266,7 +1340,7 @@ async function loadMemoryBrowse() {
         <td>${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div>
             <div class="mt-4"><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l1" data-recl-id="${esc(r.id)}">🏷️ Prywatność</button></div></td>
       </tr>`;
-    }).join("") || '<tr><td colspan="5" class="muted-note">Brak wpisów L1</td></tr>';
+    }).join("") || '<tr><td colspan="6" class="muted-note">Brak wpisów L1</td></tr>';
   } else if (layer === "redis_l1") {
     head.innerHTML = "<tr><th>Czas</th><th>Strefa</th><th>Mówca</th><th>Bufor RAM (redis-l1)</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
@@ -1274,7 +1348,7 @@ async function loadMemoryBrowse() {
       <td>${esc(r.speaker)}</td><td>${esc(r.text)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
-    head.innerHTML = "<tr><th>Aktualizacja</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Akcje</th></tr>";
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Aktualizacja</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       let prettySum = r.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
@@ -1289,6 +1363,7 @@ async function loadMemoryBrowse() {
         ? `<span class="pill pill-blue pill-link" data-lineage-layer="l1" data-lineage-q="${esc(r.id)}" title="Pokaż surowe wpisy L1 tego wątku">L1: ${r.l1_count}</span>`
         : `<span class="muted-note">L1: 0</span>`;
       return `<tr>
+        <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
         <td>${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
         <td><code>${esc(r.zone)}</code><div class="dbg-pills mt-4">${badges}</div>
             <div class="muted-note mt-4">${l1Jump} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div>
@@ -1296,9 +1371,9 @@ async function loadMemoryBrowse() {
         <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
         <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
       </tr>`;
-    }).join("") || '<tr><td colspan="4" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
+    }).join("") || '<tr><td colspan="5" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = "<tr><th>Data</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta &amp; Akcje</th></tr>";
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       const srcBadges = (r.source_l2 || []).map((s) =>
         `<span class="pill pill-blue pill-link" data-lineage-layer="l2" data-lineage-q="${esc(s.session_id)}" title="Kliknij, aby przejść do wątku L2: ${esc(s.session_id)}">🔗 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 36))} (${esc(s.relation_type)})</span>`
@@ -1306,6 +1381,7 @@ async function loadMemoryBrowse() {
       const flagsLine = (r.flags || []).length ? `<div class="mt-4">${r.flags.map((fl) => `<span class="pill pill-warn">${esc(fl)}</span>`).join(" ")}</div>` : "";
       const hiddenLine = (r.hidden_from || []).length ? `<div class="muted-note mt-4">ukryte przed: ${esc(r.hidden_from.join(", "))}</div>` : "";
       return `<tr>
+      <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${flagsLine}${hiddenLine}</td>
       <td>${esc(r.content)}${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}</td>
@@ -1314,7 +1390,7 @@ async function loadMemoryBrowse() {
           <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div>
           <div class="mt-4"><button type="button" class="btn btn-primary btn-sm" data-recl-layer="l3" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności tego faktu oraz kaskadowo powiązanych L2 i L1">🏷️ Zmień poziom</button></div></td>
     </tr>`;
-    }).join("") || '<tr><td colspan="5" class="muted-note">Brak faktów L3 dla wybranego filtra</td></tr>';
+    }).join("") || '<tr><td colspan="6" class="muted-note">Brak faktów L3 dla wybranego filtra</td></tr>';
   } else if (layer === "kg") {
     head.innerHTML = "<tr><th>Data</th><th>Zakres</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Akcje</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
@@ -1427,9 +1503,8 @@ function getReclPayload(dryRun) {
   const flags = $$(".recl-flag:checked").map((el) => el.value);
   const hidden_from = ($("#recl-hidden-from").value || "").split(",").map((s) => s.trim()).filter(Boolean);
   const known_to = ($("#recl-known-to").value || "").split(",").map((s) => s.trim()).filter(Boolean);
-  return {
+  const base = {
     layer: reclState.layer,
-    item_id: reclState.itemId,
     preset: reclState.selectedPreset || null,
     scope,
     flags,
@@ -1438,6 +1513,12 @@ function getReclPayload(dryRun) {
     cascade: $("#recl-cascade").checked,
     dry_run: !!dryRun,
   };
+  if (Array.isArray(reclState.itemIds) && reclState.itemIds.length) {
+    base.item_ids = reclState.itemIds;
+  } else {
+    base.item_id = reclState.itemId;
+  }
+  return base;
 }
 
 async function refreshReclassifyPreview() {
@@ -1469,9 +1550,10 @@ async function refreshReclassifyPreview() {
   }
 }
 
-async function openReclassifyModal({ layer, itemId, label, scope = "HOUSEHOLD", flags = [], hidden_from = [], known_to = [] }) {
+async function openReclassifyModal({ layer, itemId = null, itemIds = null, label, scope = "HOUSEHOLD", flags = [], hidden_from = [], known_to = [] }) {
   const presets = await ensureVisibilityPresets();
-  reclState = { layer, itemId, label, selectedPreset: null };
+  const isBatch = Array.isArray(itemIds) && itemIds.length > 0;
+  reclState = { layer, itemId, itemIds: isBatch ? itemIds : null, label, selectedPreset: null };
 
   const layerNames = {
     l3: "Fakt L3 (z kaskadą do L2, L1 i czatów)",
@@ -1480,8 +1562,12 @@ async function openReclassifyModal({ layer, itemId, label, scope = "HOUSEHOLD", 
     kg_entity: "Encja Grafu Wiedzy (z kaskadą do jej relacji)",
     kg_relation: "Relacja Grafu Wiedzy",
   };
-  $("#recl-title").textContent = `🏷️ Przekwalifikuj: ${layerNames[layer] || layer}`;
-  $("#recl-subtitle").textContent = `ID: ${itemId} • Obecnie: ${scope}${(flags || []).length ? " [" + flags.join(", ") + "]" : ""}`;
+  $("#recl-title").textContent = isBatch
+    ? `🏷️ Masowe przekwalifikowanie (${itemIds.length} poz.): ${layerNames[layer] || layer}`
+    : `🏷️ Przekwalifikuj: ${layerNames[layer] || layer}`;
+  $("#recl-subtitle").textContent = isBatch
+    ? `Zaznaczono ${itemIds.length} rekordów warstwy ${layer.toUpperCase()} • Kaskada dotyczy wszystkich powiązanych wątków i źródeł`
+    : `ID: ${itemId} • Obecnie: ${scope}${(flags || []).length ? " [" + flags.join(", ") + "]" : ""}`;
   $("#recl-item-preview").innerHTML = `${scopePillHtml(scope, flags)} <span style="margin-left:6px">${esc(label || "")}</span>`;
 
   // KG only supports scope (HOUSEHOLD / PRIVATE:*), hide L3-specific presets softly or keep clear
@@ -1528,6 +1614,20 @@ const KG_COLORS = window.KG_KIND_COLORS || {
 function renderKgLegend() {
   const wrap = $("#kg-legend");
   if (!wrap) return;
+  const colorMode = kgExplorer ? kgExplorer.settings.colorMode : "kind";
+  if (colorMode === "scope") {
+    wrap.innerHTML = [
+      ["#10b981", "🏠 HOUSEHOLD"],
+      ["#f43f5e", "🔐 PRIVATE:przemek"],
+      ["#c084fc", "🔐 PRIVATE:marta"],
+    ].map(([col, lbl]) => `<span class="kg-legend-pill" style="color:${col};border-color:${col}66;cursor:default"><span class="kg-legend-dot" style="background:${col}"></span>${lbl}</span>`).join("");
+    return;
+  }
+  if (colorMode === "community") {
+    const comms = kgExplorer ? new Set(kgExplorer.nodes.map((n) => n.community)).size : 0;
+    wrap.innerHTML = `<span class="kg-legend-pill" style="color:#bae6fd;border-color:#38bdf866;cursor:default">🧩 Wykryte społeczności: ${comms} (kolor = klaster połączeń)</span>`;
+    return;
+  }
   const hidden = kgExplorer ? kgExplorer.settings.hiddenKinds : new Set();
   const labels = {
     person: "Osoba",
@@ -1545,6 +1645,109 @@ function renderKgLegend() {
   }).join("") + `<span class="kg-legend-pill" style="color:#fda4af;border-color:#f43f5e66;cursor:default" title="Czerwona przerywana obwódka oznacza węzeł/relację z prywatnego sejfu PRIVATE:*">🔐 Sejf</span>`;
 }
 
+function switchKgSubtab(tab) {
+  kgActiveSubtab = tab;
+  $$("#kg-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.kgSubtab === tab));
+  $$(".kg-subpanel").forEach((p) => p.classList.toggle("active", p.id === `kg-subpanel-${tab}`));
+}
+
+function renderKgAnalytics(entities, relations) {
+  const box = $("#kg-analytics-box");
+  if (!box) return;
+  const byKind = {};
+  for (const e of entities) byKind[e.kind] = (byKind[e.kind] || 0) + 1;
+  const kindHtml = Object.entries(byKind).sort((a, b) => b[1] - a[1]).map(([k, cnt]) => {
+    const col = KG_COLORS[k] || "#94a3b8";
+    return `<div class="kv-row"><span class="kv-key" style="color:${col}">● ${esc(k)}</span><span class="kv-val">${cnt}</span></div>`;
+  }).join("") || '<div class="muted-note">Brak danych</div>';
+
+  const nodes = kgExplorer ? kgExplorer.nodes : [];
+  const topHubs = [...nodes].sort((a, b) => b.degree - a.degree).slice(0, 8);
+  const hubsHtml = topHubs.map((n) =>
+    `<button type="button" class="kg-rel-chip" data-kg-flyto-node="${esc(n.id)}"><strong>${esc(n.name)}</strong> <span class="muted-note">(${esc(n.kind)} • ${n.degree} poł.)</span></button>`
+  ).join("") || '<div class="muted-note">Brak węzłów</div>';
+
+  const orphans = nodes.filter((n) => n.degree === 0).slice(0, 8);
+  const orphansHtml = orphans.length
+    ? orphans.map((n) => `<button type="button" class="chip" data-kg-flyto-node="${esc(n.id)}">${esc(n.name)}</button>`).join(" ")
+    : '<span class="pill pill-ok">Brak osieroconych encji 🎉</span>';
+  const confirmedCnt = relations.filter((r) => r.confirmed).length;
+
+  box.innerHTML = `
+    <div class="subcard">
+      <div class="kpi-title">Rozkład typów encji (${entities.length})</div>
+      <div class="kv-list mt-8">${kindHtml}</div>
+      <div class="kv-row mt-8"><span class="kv-key">Potwierdzone relacje</span><span class="kv-val">${confirmedCnt} / ${relations.length}</span></div>
+    </div>
+    <div class="subcard">
+      <div class="kpi-title">Najważniejsze huby (kliknij = centruj)</div>
+      <div class="mt-4">${hubsHtml}</div>
+    </div>
+    <div class="subcard">
+      <div class="kpi-title">Osierocone encje (0 relacji)</div>
+      <div class="quick-prompts mt-8">${orphansHtml}</div>
+    </div>`;
+}
+
+function renderKgPathBanner(info) {
+  const bar = $("#kg-path-banner");
+  if (!bar) return;
+  if (!info) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  bar.classList.remove("hidden");
+  if (!info.found) {
+    bar.innerHTML = `<span>🧭 Brak połączenia między <strong>${esc(info.from)}</strong> a <strong>${esc(info.to)}</strong> w obecnym grafie.</span>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-kg-clear-path">✖ Zamknij</button>`;
+    return;
+  }
+  const chainHtml = info.steps.map((s) => {
+    const arrow = s.edge.source === s.from ? `→ <code>${esc(s.edge.predicate)}</code> →` : `← <code>${esc(s.edge.predicate)}</code> ←`;
+    return `<strong>${esc(s.from)}</strong> ${arrow}`;
+  }).join(" ") + ` <strong>${esc(info.to)}</strong>`;
+  bar.innerHTML = `<div>🧭 <strong>Najkrótsza ścieżka (${info.hops} ${info.hops === 1 ? "krok" : "kroki"}):</strong> ${chainHtml}</div>
+    <button type="button" class="btn btn-secondary btn-sm" id="btn-kg-clear-path">✖ Wyczyść ścieżkę</button>`;
+}
+
+let _kgNodeCtxReq = 0;
+
+async function loadKgNodeFactsIntoInspector(nodeName) {
+  const slot = $("#kg-insp-l3-slot");
+  if (!slot) return;
+  const reqId = ++_kgNodeCtxReq;
+  const incVaults = debugModeEnabled && $("#kg-include-vaults")?.checked ? 1 : 0;
+  try {
+    const res = await apiJson(`/api/kg/node-context?name=${encodeURIComponent(nodeName)}&include_vaults=${incVaults}&limit=10`);
+    if (reqId !== _kgNodeCtxReq) return;
+    const facts = res.l3_facts || [];
+    const l2s = res.l2_threads || [];
+    for (const f of facts) browseRowsCache[String(f.id)] = f;
+    const factsHtml = facts.length
+      ? facts.map((f) => {
+          const isV = String(f.scope || "").startsWith("PRIVATE:") || (f.flags || []).includes("SECRET");
+          return `<div class="kg-fact-card ${isV ? "is-vault" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <span>${scopePillHtml(f.scope, f.flags)}</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l3" data-recl-id="${esc(f.id)}" title="Przekwalifikuj fakt L3 kaskadowo z L2 i L1">🏷️</button>
+            </div>
+            <div class="mt-4">${esc(f.content)}</div>
+          </div>`;
+        }).join("")
+      : '<div class="muted-note mt-4">Brak powiązanych faktów L3 dla tej encji.</div>';
+    const l2Html = l2s.length
+      ? `<div class="mt-8"><div class="kv-key">Powiązane wątki L2 (${l2s.length}):</div>${l2s.slice(0, 4).map((t) =>
+          `<div class="muted-note mt-4">• <code>${esc(t.zone)}</code> ${esc(t.topic || t.session_id)}</div>`
+        ).join("")}</div>`
+      : "";
+    slot.innerHTML = `<div class="kv-key">🧠 Powiązane fakty L3 (${facts.length}):</div>${factsHtml}${l2Html}`;
+  } catch (err) {
+    if (reqId !== _kgNodeCtxReq) return;
+    slot.innerHTML = `<div class="muted-note">Nie udało się pobrać faktów L3: ${esc(err.message)}</div>`;
+  }
+}
+
 function renderKgInspectorNode(node, neighbors, rels) {
   const insp = $("#kg-inspector");
   if (!insp) return;
@@ -1559,24 +1762,52 @@ function renderKgInspectorNode(node, neighbors, rels) {
     const arrow = isOut ? `→ <code>${esc(r.predicate)}</code> → <strong>${esc(other)}</strong>` : `<strong>${esc(other)}</strong> → <code>${esc(r.predicate)}</code> →`;
     return `<button type="button" class="kg-rel-chip" data-kg-flyto-node="${esc(other)}" title="Przeleć do sąsiada „${esc(other)}”">${arrow}</button>`;
   };
+  const otherNodesOpts = (kgExplorer ? kgExplorer.nodes : [])
+    .filter((x) => x.id !== node.id)
+    .sort((a, b) => a.name.localeCompare(b.name, "pl"))
+    .map((x) => `<option value="${esc(x.id)}">${esc(x.name)} (${esc(x.kind)})</option>`)
+    .join("");
+  const mergeOpts = (kgCache.entities || [])
+    .filter((x) => String(x.entity_id) !== String(node.entity_id))
+    .sort((a, b) => a.name.localeCompare(b.name, "pl"))
+    .map((x) => `<option value="${x.entity_id}">${esc(x.name)} (${esc(x.kind)})</option>`)
+    .join("");
+
   insp.innerHTML = `
     <div class="card-header" style="margin-bottom:4px">
       <strong style="font-size:14.5px;color:#fff">${esc(node.name)}</strong>
       <span class="pill" style="border:1px solid ${col};color:${col}">${esc(node.kind)}</span>
     </div>
-    <div class="dbg-pills">${scopePillHtml(node.scope)} <span class="pill pill-muted">Połączeń: ${node.degree} (↗${node.outDegree} / ↙${node.inDegree})</span></div>
+    <div class="dbg-pills">${scopePillHtml(node.scope)} <span class="pill pill-muted">Poł.: ${node.degree} (↗${node.outDegree}/↙${node.inDegree})</span> <span class="pill pill-muted">Klaster #${(node.community || 0) + 1}</span></div>
     ${aliasesHtml}
     <div class="btn-row mt-8">
-      <button type="button" class="btn btn-primary btn-sm" data-kg-ego-node="${esc(node.id)}">🎯 Ego-Graph</button>
+      <button type="button" class="btn btn-primary btn-sm" data-kg-ego-node="${esc(node.id)}">🎯 Ego</button>
       <button type="button" class="btn btn-secondary btn-sm" data-kg-pin-node="1">${node.pinned ? "📌 Odepnij" : "📌 Przypnij"}</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-kg-add-rel-from="${esc(node.name)}" title="Dodaj nową relację z tym węzłem jako podmiotem">+ Relacja</button>
       ${node.entity_id ? `<button type="button" class="btn btn-secondary btn-sm" data-kg-edit-entity="${node.entity_id}">✏️ Edytuj</button>` : ""}
       ${node.entity_id ? `<button type="button" class="btn btn-secondary btn-sm" data-recl-layer="kg_entity" data-recl-id="${node.entity_id}">🏷️ Zakres</button>` : ""}
-      <button type="button" class="btn btn-secondary btn-sm" data-kg-filter-name="${esc(node.name)}">🔍 Tabele</button>
     </div>
+    ${otherNodesOpts ? `<details class="kg-inline-box">
+      <summary class="drawer-summary">🧭 Znajdź najkrótszą ścieżkę stąd… (albo Shift+klik)</summary>
+      <div class="inline-controls mt-8">
+        <select id="kg-path-target" class="select-sm" style="flex:1">${otherNodesOpts}</select>
+        <button type="button" class="btn btn-primary btn-sm" data-kg-run-path="${esc(node.id)}">Szukaj</button>
+      </div>
+    </details>` : ""}
+    ${node.entity_id && mergeOpts ? `<details class="kg-inline-box">
+      <summary class="drawer-summary">🔀 Scal duplikat z inną encją…</summary>
+      <div class="muted-note mt-4">Przeniesie aliasy i wszystkie relacje z <strong>${esc(node.name)}</strong> do wybranej encji docelowej i usunie ten duplikat.</div>
+      <div class="inline-controls mt-8">
+        <select id="kg-merge-target" class="select-sm" style="flex:1">${mergeOpts}</select>
+        <button type="button" class="btn btn-danger btn-sm" data-kg-merge-src="${node.entity_id}" data-kg-merge-name="${esc(node.name)}">Scal</button>
+      </div>
+    </details>` : ""}
     ${outRels.length ? `<div class="mt-8"><div class="kv-key">Wychodzące (${outRels.length}):</div>${outRels.map((r) => relRow(r, true)).join("")}</div>` : ""}
     ${inRels.length ? `<div class="mt-8"><div class="kv-key">Przychodzące (${inRels.length}):</div>${inRels.map((r) => relRow(r, false)).join("")}</div>` : ""}
     ${!rels.length ? '<div class="muted-note mt-8">Brak relacji (węzeł osierocony).</div>' : ""}
+    <div id="kg-insp-l3-slot" class="mt-8"><div class="muted-note">Ładuję powiązane fakty L3…</div></div>
   `;
+  loadKgNodeFactsIntoInspector(node.name);
 }
 
 function renderKgInspectorEdge(edge) {
@@ -1622,12 +1853,20 @@ function ensureKgExplorer() {
   kgExplorer = new window.KnowledgeGraphExplorer(canvas, {
     onSelectNode: (n, nbs, rels) => renderKgInspectorNode(n, nbs, rels),
     onSelectEdge: (e) => renderKgInspectorEdge(e),
-    onClearSelection: () => renderKgInspectorEmpty(),
+    onClearSelection: () => {
+      const hubs = kgExplorer ? [...kgExplorer.nodes].sort((a, b) => b.degree - a.degree).slice(0, 5).map((n) => n.name) : [];
+      renderKgInspectorEmpty({ topHubs: hubs });
+    },
+    onPathChange: (info) => renderKgPathBanner(info),
     onStatsChange: (st) => {
       const hud = $("#kg-hud");
       if (hud) {
-        hud.textContent = `Widoczne: ${st.visibleNodes}/${st.totalNodes} węzłów • ${st.visibleEdges}/${st.totalEdges} relacji • Zoom: ${st.zoomPct}% | Mysz: pan/kółko/2×klik=pin • Dotyk: pinch-zoom`;
+        const lodStr = st.lodMeta ? st.lodMeta.short : `LOD ${st.lodLevel ?? 0}`;
+        hud.textContent = `${lodStr} • ${st.visibleNodes}/${st.totalNodes} węzłów • ${st.visibleEdges}/${st.totalEdges} relacji • Zoom: ${st.zoomPct}% | Shift+klik=ścieżka • 2×klik=pin`;
       }
+      $$("#kg-lod-bar .kg-lod-btn").forEach((b) => {
+        b.classList.toggle("active", Number(b.dataset.kgLod) === Number(st.lodLevel));
+      });
     },
   });
   renderKgLegend();
@@ -1664,14 +1903,18 @@ async function loadKG() {
   kgCache = { entities, relations };
 
   $("#kg-stats-pill").textContent = `${entities.length} encji • ${relations.length} relacji${data.vaults_included ? " (+ sejfy)" : ""}`;
+  if ($("#kg-ent-tab-cnt")) $("#kg-ent-tab-cnt").textContent = String(entities.length);
+  if ($("#kg-rel-tab-cnt")) $("#kg-rel-tab-cnt").textContent = String(relations.length);
   $("#kg-entities-datalist").innerHTML = entities.map((e) => `<option value="${esc(e.name)}"></option>`).join("");
   const exp = ensureKgExplorer();
   if (exp) {
     exp.resize();
     exp.setData(entities, relations);
+    requestAnimationFrame(() => { exp.resize(); exp.fitToView(false); });
     const hubs = [...exp.nodes].sort((a, b) => b.degree - a.degree).slice(0, 5).map((n) => n.name);
     if (!exp.selectedNode && !exp.selectedEdge) renderKgInspectorEmpty({ topHubs: hubs });
   }
+  renderKgAnalytics(entities, relations);
 
   $("#kg-entities-tbody").innerHTML = entities.map((e) => {
     const col = KG_COLORS[e.kind] || "#94a3b8";
@@ -1693,7 +1936,7 @@ async function loadKG() {
   $("#kg-relations-tbody").innerHTML = relations.map((r) => {
     const scBadge = String(r.scope || "HOUSEHOLD").startsWith("PRIVATE:") ? ` ${scopePillHtml(r.scope)}` : "";
     return `<tr>
-    <td><strong>${esc(r.subject_name)}</strong> <span class="pill pill-blue">${esc(r.predicate)}</span> <strong>${esc(r.object_name)}</strong>${scBadge}
+    <td><strong class="pill-link" data-kg-flyto-node="${esc(r.subject_name)}">${esc(r.subject_name)}</strong> <span class="pill pill-blue pill-link" data-kg-flyto-edge="${r.relation_id}" title="Centruj relację na grafie">${esc(r.predicate)}</span> <strong class="pill-link" data-kg-flyto-node="${esc(r.object_name)}">${esc(r.object_name)}</strong>${scBadge}
         <div class="muted-note">${esc(r.created_by)} • ${fmtTime(r.created_at)}</div></td>
     <td><button class="btn btn-sm btn-secondary" data-kg-toggle-rel="${r.relation_id}" title="Przełącz potwierdzenie">
         ${r.confirmed ? '<span class="pill pill-ok">potw.</span>' : '<span class="pill pill-muted">kand.</span>'}
@@ -2188,15 +2431,21 @@ async function loadAudit() {
   if (typeof a.debug_mode === "boolean") setDebugModeUI(a.debug_mode);
   const vTbody = $("#audit-vault-tbody");
   if (vTbody && a.debug_mode) {
-    vTbody.innerHTML = (a.vault_access_log || []).map((r) => `<tr>
+    vTbody.innerHTML = (a.vault_access_log || []).map((r) => {
+      const who = r.accessor || r.requester || "—";
+      const owner = r.owner_id || r.vault_owner || "";
+      const recType = r.record_type || "fact";
+      const recId = r.record_id ?? r.fact_id;
+      const purpose = r.purpose || r.mode || "—";
+      return `<tr>
       <td>${fmtTime(r.ts)}</td>
-      <td><strong>${esc(r.requester || "—")}</strong></td>
-      <td>${scopePillHtml(r.vault_owner ? `PRIVATE:${r.vault_owner}` : "PRIVATE")}</td>
-      <td><code>${esc(r.mode || "—")}</code></td>
+      <td><strong>${esc(who)}</strong></td>
+      <td>${scopePillHtml(owner ? `PRIVATE:${owner}` : "PRIVATE")}</td>
+      <td><code>${esc(recType)}</code> ${recId != null ? `#${esc(recId)}` : ""}</td>
       <td><code>${esc(r.channel || "—")}</code></td>
-      <td>${r.fact_id ? `#${r.fact_id}` : "—"}</td>
-      <td>${r.allowed ? '<span class="pill pill-ok">DOZWOLONY</span>' : `<span class="pill pill-err">BLOK (${esc(r.reason)})</span>`}</td>
-    </tr>`).join("") || '<tr><td colspan="7" class="muted-note">Brak wpisów dostępu do sejfów</td></tr>';
+      <td><span class="pill pill-blue">${esc(purpose)}</span></td>
+    </tr>`;
+    }).join("") || '<tr><td colspan="6" class="muted-note">Brak wpisów dostępu do sejfów</td></tr>';
   }
   $("#audit-egress-tbody").innerHTML = (a.egress_log || []).map((r) => `<tr>
     <td>${fmtTime(r.ts)}</td>
@@ -2221,13 +2470,100 @@ async function loadAudit() {
   </tr>`).join("") || '<tr><td colspan="7" class="muted-note">Brak wpisów dreaming</td></tr>';
 }
 
+function renderFilteredDockerLogs() {
+  const pre = $("#docker-logs-pre");
+  if (!pre) return;
+  const q = ($("#log-filter")?.value || "").trim().toLowerCase();
+  const allLines = (dockerLogsRawCache || "").split("\n");
+  const filtered = q ? allLines.filter((ln) => ln.toLowerCase().includes(q)) : allLines;
+  const nonEmptyAll = allLines.filter((l) => l.length > 0).length;
+  const nonEmptyFilt = filtered.filter((l) => l.length > 0).length;
+  const cntEl = $("#log-line-count");
+  if (cntEl) cntEl.textContent = q ? `${nonEmptyFilt}/${nonEmptyAll} linii` : `${nonEmptyAll} linii`;
+  pre.textContent = filtered.join("\n") || (q ? "(brak pasujących linii)" : "(puste logi)");
+  pre.scrollTop = pre.scrollHeight;
+}
+
 async function loadDockerLogs(svc) {
   const service = svc || $("#log-service").value;
+  const tail = Number($("#log-tail")?.value || 100);
   $("#log-service").value = service;
-  $("#docker-logs-pre").textContent = `Pobieram logi kontenera ${service}…`;
-  const data = await apiJson(`/api/docker/logs?service=${encodeURIComponent(service)}&tail=100`);
-  $("#docker-logs-pre").textContent = data.logs || "(puste logi)";
-  $("#docker-logs-pre").scrollTop = $("#docker-logs-pre").scrollHeight;
+  if (!dockerLogsRawCache) $("#docker-logs-pre").textContent = `Pobieram logi kontenera ${service}…`;
+  const data = await apiJson(`/api/docker/logs?service=${encodeURIComponent(service)}&tail=${tail}`);
+  dockerLogsRawCache = data.logs || "";
+  renderFilteredDockerLogs();
+}
+
+// ---------------------------------------------------------------------------
+// Command Palette (Ctrl+K) & Collapsible Sidebar
+// ---------------------------------------------------------------------------
+
+function buildCommandPaletteItems(query) {
+  const q = (query || "").trim().toLowerCase();
+  const items = [
+    { icon: "💬", title: "Czat (Pełny Flow)", sub: "Zakładka 1", run: () => switchTab("chat") },
+    { icon: "📊", title: "Status i System", sub: "Zakładka 2 • Kontenery, Gemini, Redis", run: () => switchTab("overview") },
+    { icon: "🧠", title: "Pamięć & Dreaming", sub: "Zakładka 3 • L1/L2/L3, Sejfy, Kasowanie", run: () => switchTab("memory") },
+    { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Zakładka 4 • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
+    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 5 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
+    { icon: "🔑", title: "Tokeny i Konfiguracja", sub: "Zakładka 6 • .env, Home Assistant", run: () => switchTab("config") },
+    { icon: "📜", title: "Audyt i Logi", sub: "Zakładka 7 • Logi Docker, Egress, Sejfy", run: () => switchTab("audit") },
+    { icon: "↻", title: "Odśwież bieżącą zakładkę", sub: "Akcja", run: () => refreshActiveTab() },
+    { icon: "⚡", title: "Uruchom Dreaming: L1 → L2", sub: "Pamięć • Gemma-4-12B", run: () => { switchTab("memory"); $("#btn-dream-l1-l2")?.click(); } },
+    { icon: "📥", title: "Przejdź do Backfillu czatów", sub: "Integracje • 0 duplikatów", run: () => { switchTab("bridges"); $("#bf-days")?.focus(); } },
+    { icon: "⛶", title: "Graf Wiedzy — Pełny ekran", sub: "Baza Wiedzy", run: () => { switchTab("kg"); setTimeout(() => $("#btn-kg-fullscreen")?.click(), 120); } },
+    { icon: "◧", title: "Zwiń / rozwiń pasek boczny", sub: "Widok (Ctrl+B)", run: () => $("#btn-toggle-sidebar")?.click() },
+  ];
+  for (const e of (kgCache.entities || []).slice(0, 200)) {
+    items.push({
+      icon: "🎯",
+      title: `KG: ${e.name}`,
+      sub: `${e.kind}${e.aliases?.length ? " • " + e.aliases.slice(0, 3).join(", ") : ""}`,
+      run: async () => {
+        if (activeTab !== "kg") {
+          switchTab("kg");
+          await loadKG();
+        }
+        ensureKgExplorer()?.flyToNode(e.name);
+      },
+    });
+  }
+  if (!q) return items.slice(0, 12);
+  return items.filter((it) => `${it.title} ${it.sub}`.toLowerCase().includes(q)).slice(0, 14);
+}
+
+function renderCommandPalette() {
+  const list = $("#cmd-results");
+  if (!list) return;
+  cmdPaletteItems = buildCommandPaletteItems($("#cmd-input")?.value || "");
+  if (cmdPaletteIdx >= cmdPaletteItems.length) cmdPaletteIdx = 0;
+  list.innerHTML = cmdPaletteItems.map((it, idx) =>
+    `<button type="button" class="cmd-item ${idx === cmdPaletteIdx ? "active" : ""}" data-cmd-idx="${idx}">
+      <span>${it.icon} <strong>${esc(it.title)}</strong></span>
+      <span class="cmd-item-sub">${esc(it.sub)}</span>
+    </button>`
+  ).join("") || '<div class="muted-note" style="padding:12px">Brak pasujących poleceń lub encji.</div>';
+}
+
+function openCommandPalette() {
+  const modal = $("#cmd-palette");
+  const inp = $("#cmd-input");
+  if (!modal || !inp) return;
+  modal.classList.remove("hidden");
+  inp.value = "";
+  cmdPaletteIdx = 0;
+  renderCommandPalette();
+  inp.focus();
+  if (!kgCache.entities.length) {
+    apiJson("/api/kg?limit=250").then((d) => {
+      kgCache = { entities: d.entities || [], relations: d.relations || [] };
+      if (!modal.classList.contains("hidden")) renderCommandPalette();
+    }).catch(() => {});
+  }
+}
+
+function closeCommandPalette() {
+  $("#cmd-palette")?.classList.add("hidden");
 }
 
 // ---------------------------------------------------------------------------
@@ -2248,6 +2584,44 @@ document.addEventListener("DOMContentLoaded", () => {
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   $("#btn-refresh").addEventListener("click", refreshActiveTab);
 
+  // Collapsible Sidebar (persisted) & Command Palette (Ctrl+K / Ctrl+B / Esc / KG shortcuts)
+  const toggleSidebar = () => {
+    const shell = $(".app-shell");
+    if (!shell) return;
+    const collapsed = shell.classList.toggle("sidebar-collapsed");
+    try { localStorage.setItem("alfred_sidebar_collapsed", collapsed ? "1" : "0"); } catch {}
+    setTimeout(() => kgExplorer?.resize(), 180);
+  };
+  try {
+    if (localStorage.getItem("alfred_sidebar_collapsed") === "1") $(".app-shell")?.classList.add("sidebar-collapsed");
+  } catch {}
+  $("#btn-toggle-sidebar")?.addEventListener("click", toggleSidebar);
+  $("#btn-cmd-palette")?.addEventListener("click", openCommandPalette);
+  $("#cmd-palette")?.addEventListener("click", (e) => {
+    if (e.target === $("#cmd-palette")) closeCommandPalette();
+  });
+  $("#cmd-input")?.addEventListener("input", () => { cmdPaletteIdx = 0; renderCommandPalette(); });
+  $("#cmd-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown") { e.preventDefault(); cmdPaletteIdx = (cmdPaletteIdx + 1) % Math.max(1, cmdPaletteItems.length); renderCommandPalette(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); cmdPaletteIdx = (cmdPaletteIdx - 1 + Math.max(1, cmdPaletteItems.length)) % Math.max(1, cmdPaletteItems.length); renderCommandPalette(); }
+    else if (e.key === "Enter" && cmdPaletteItems[cmdPaletteIdx]) {
+      e.preventDefault();
+      const fn = cmdPaletteItems[cmdPaletteIdx].run;
+      closeCommandPalette();
+      fn();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      closeCommandPalette();
+    }
+  });
+  $("#cmd-results")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cmd-idx]");
+    if (!btn) return;
+    const it = cmdPaletteItems[Number(btn.dataset.cmdIdx)];
+    closeCommandPalette();
+    if (it) it.run();
+  });
+
   // Chat
   $("#chat-form").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -2256,12 +2630,35 @@ document.addEventListener("DOMContentLoaded", () => {
     sendChatMessage(val);
   });
   $("#btn-chat-clear").addEventListener("click", clearChatHistory);
+  $("#btn-chat-export")?.addEventListener("click", exportChatHistoryMarkdown);
   $("#btn-chat-mic").addEventListener("click", () => toggleMicRecording(false));
   $("#btn-chat-stop-audio").addEventListener("click", () => audioQueue.stop());
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && micRecorder && micRecorder.state === "recording") {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      toggleMicRecording(true);
+      if ($("#cmd-palette")?.classList.contains("hidden")) openCommandPalette();
+      else closeCommandPalette();
+      return;
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      toggleSidebar();
+      return;
+    }
+    if (e.key === "Escape") {
+      if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
+      if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
+      if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
+      if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
+      return;
+    }
+    // Single-key KG canvas shortcuts when not typing in inputs
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    if (activeTab === "kg" && kgExplorer && !["input", "textarea", "select"].includes(tag) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (e.key === "+" || e.key === "=") { e.preventDefault(); kgExplorer.zoomByCenter(1.25); }
+      else if (e.key === "-") { e.preventDefault(); kgExplorer.zoomByCenter(0.8); }
+      else if (e.key === "0" || e.key.toLowerCase() === "f") { e.preventDefault(); kgExplorer.fitToView(true); }
+      else if (e.key === " ") { e.preventDefault(); $("#btn-kg-physics")?.click(); }
     }
   });
   ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-name", "#chat-voice-autosend"].forEach((s) =>
@@ -2368,12 +2765,16 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.dataset.kgEditEntity) {
       const ent = kgCache.entities.find((x) => String(x.entity_id) === t.dataset.kgEditEntity);
       if (ent) {
+        switchKgSubtab("entities");
+        const dr = $("#kg-entity-form-drawer");
+        if (dr) dr.open = true;
         $("#kg-entity-id").value = ent.entity_id;
         $("#kg-entity-kind").value = ent.kind;
         $("#kg-entity-name").value = ent.name;
         $("#kg-entity-aliases").value = (ent.aliases || []).join(", ");
         $("#btn-kg-entity-save").textContent = "💾 Zaktualizuj encję";
         $("#btn-kg-entity-cancel").classList.remove("hidden");
+        $("#kg-entity-name").scrollIntoView({ behavior: "smooth", block: "center" });
         $("#kg-entity-name").focus();
       }
     } else if (t.dataset.kgDelEntity) {
@@ -2389,6 +2790,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.dataset.kgEditRel) {
       const rel = kgCache.relations.find((x) => String(x.relation_id) === t.dataset.kgEditRel);
       if (rel) {
+        switchKgSubtab("relations");
+        const dr = $("#kg-rel-form-drawer");
+        if (dr) dr.open = true;
         $("#kg-rel-id").value = rel.relation_id;
         $("#kg-rel-subject").value = rel.subject_name;
         $("#kg-rel-predicate").value = rel.predicate;
@@ -2396,6 +2800,7 @@ document.addEventListener("DOMContentLoaded", () => {
         $("#kg-rel-confirmed").checked = !!rel.confirmed;
         $("#btn-kg-rel-save").textContent = "💾 Zaktualizuj relację";
         $("#btn-kg-rel-cancel").classList.remove("hidden");
+        $("#kg-rel-predicate").scrollIntoView({ behavior: "smooth", block: "center" });
         $("#kg-rel-predicate").focus();
       }
     } else if (t.dataset.kgToggleRel || (t.closest && t.closest("[data-kg-toggle-rel]"))) {
@@ -2473,7 +2878,54 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.closest && t.closest("[data-kg-flyto-node]")) {
       const nm = t.closest("[data-kg-flyto-node]").getAttribute("data-kg-flyto-node");
       const exp = ensureKgExplorer();
-      if (exp && nm) exp.flyToNode(nm);
+      if (exp && nm) {
+        exp.flyToNode(nm);
+        $("#kg-jump-dropdown")?.classList.add("hidden");
+      }
+    } else if (t.closest && t.closest("[data-kg-flyto-edge]")) {
+      const rid = t.closest("[data-kg-flyto-edge]").getAttribute("data-kg-flyto-edge");
+      const exp = ensureKgExplorer();
+      if (exp && rid) {
+        exp.flyToEdgeById(rid);
+        $("#kg-card")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    } else if (t.closest && t.closest("[data-kg-lod]")) {
+      const lvl = Number(t.closest("[data-kg-lod]").getAttribute("data-kg-lod"));
+      const exp = ensureKgExplorer();
+      if (exp) {
+        if ($("#kg-lod-mode")) $("#kg-lod-mode").value = "auto";
+        exp.jumpToLod(lvl);
+      }
+    } else if (t.id === "btn-kg-clear-path") {
+      ensureKgExplorer()?.clearPath(true);
+    } else if (t.dataset.kgRunPath) {
+      const targetId = $("#kg-path-target")?.value;
+      if (targetId) ensureKgExplorer()?.findShortestPath(t.dataset.kgRunPath, targetId);
+    } else if (t.dataset.kgAddRelFrom) {
+      switchKgSubtab("relations");
+      const dr = $("#kg-rel-form-drawer");
+      if (dr) dr.open = true;
+      resetKgRelForm();
+      $("#kg-rel-subject").value = t.dataset.kgAddRelFrom;
+      $("#kg-rel-predicate").scrollIntoView({ behavior: "smooth", block: "center" });
+      $("#kg-rel-predicate").focus();
+    } else if (t.dataset.kgMergeSrc) {
+      const srcId = Number(t.dataset.kgMergeSrc);
+      const srcName = t.dataset.kgMergeName || `#${srcId}`;
+      const dstSel = $("#kg-merge-target");
+      const dstId = Number(dstSel?.value || 0);
+      const dstName = dstSel?.options[dstSel.selectedIndex]?.text || `#${dstId}`;
+      if (!dstId) return;
+      if (!confirm(`Scalić „${srcName}” do „${dstName}”? Wszystkie relacje i aliasy zostaną przeniesione, a „${srcName}” zostanie usunięte.`)) return;
+      const r = await apiJson("/api/kg/entity/merge", {
+        method: "POST",
+        body: JSON.stringify({ source_entity_id: srcId, target_entity_id: dstId }),
+      });
+      showToast(`Scalono „${r.removed_entity_name}” → „${r.merged_into_name}” (relacje: ${r.relations_updated})`);
+      await loadKG();
+      ensureKgExplorer()?.flyToNode(r.merged_into_name);
+    } else if (t.closest && t.closest("[data-kg-subtab]")) {
+      switchKgSubtab(t.closest("[data-kg-subtab]").getAttribute("data-kg-subtab"));
     } else if (t.dataset.kgEgoNode) {
       const exp = ensureKgExplorer();
       if (exp) {
@@ -2545,6 +2997,43 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Enter") {
       e.preventDefault();
       loadMemoryBrowse().catch((err) => showToast(err.message, true));
+    }
+  });
+  $("#browse-q").addEventListener("input", () => {
+    clearTimeout(browseSearchTimer);
+    browseSearchTimer = setTimeout(() => {
+      if (activeTab === "memory" && debugModeEnabled) loadMemoryBrowse().catch(() => {});
+    }, 320);
+  });
+  $("#btn-browse-batch-clear")?.addEventListener("click", () => {
+    browseSelectedIds.clear();
+    $$(".browse-row-chk, #browse-chk-all").forEach((c) => { c.checked = false; });
+    updateBrowseBatchBar();
+  });
+  $("#btn-browse-batch-recl")?.addEventListener("click", async () => {
+    const ids = Array.from(browseSelectedIds);
+    if (!ids.length) return;
+    const layer = $("#browse-layer").value;
+    await openReclassifyModal({
+      layer,
+      itemIds: ids,
+      label: `${ids.length} zaznaczonych pozycji (${layer.toUpperCase()})`,
+      scope: "HOUSEHOLD",
+    });
+  });
+  document.body.addEventListener("change", (e) => {
+    const t = e.target;
+    if (t && t.id === "browse-chk-all") {
+      browseSelectedIds.clear();
+      $$(".browse-row-chk").forEach((cb) => {
+        cb.checked = t.checked;
+        if (t.checked) browseSelectedIds.add(cb.value);
+      });
+      updateBrowseBatchBar();
+    } else if (t && t.classList && t.classList.contains("browse-row-chk")) {
+      if (t.checked) browseSelectedIds.add(t.value);
+      else browseSelectedIds.delete(t.value);
+      updateBrowseBatchBar();
     }
   });
 
@@ -2633,6 +3122,16 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#kg-label-mode")?.addEventListener("change", () => {
     ensureKgExplorer()?.setSetting("labelMode", $("#kg-label-mode").value);
   });
+  $("#kg-lod-mode")?.addEventListener("change", () => {
+    const v = $("#kg-lod-mode").value;
+    ensureKgExplorer()?.setSetting("lodOverride", v === "auto" ? "auto" : Number(v));
+  });
+  $("#kg-color-mode")?.addEventListener("change", () => {
+    const exp = ensureKgExplorer();
+    if (!exp) return;
+    exp.setSetting("colorMode", $("#kg-color-mode").value);
+    renderKgLegend();
+  });
   $("#kg-hop-depth")?.addEventListener("change", () => {
     ensureKgExplorer()?.setSetting("hopDepth", Number($("#kg-hop-depth").value || 1));
   });
@@ -2640,10 +3139,10 @@ document.addEventListener("DOMContentLoaded", () => {
     ensureKgExplorer()?.setSetting("hideOrphans", $("#kg-hide-orphans").checked);
   });
   $("#kg-repulsion")?.addEventListener("input", () => {
-    ensureKgExplorer()?.setSetting("repulsion", Number($("#kg-repulsion").value || 5200));
+    ensureKgExplorer()?.setSetting("repulsion", Number($("#kg-repulsion").value || 5600));
   });
   $("#kg-link-dist")?.addEventListener("input", () => {
-    ensureKgExplorer()?.setSetting("linkDist", Number($("#kg-link-dist").value || 145));
+    ensureKgExplorer()?.setSetting("linkDist", Number($("#kg-link-dist").value || 150));
   });
   $("#btn-kg-zoom-in")?.addEventListener("click", () => ensureKgExplorer()?.zoomByCenter(1.28));
   $("#btn-kg-zoom-out")?.addEventListener("click", () => ensureKgExplorer()?.zoomByCenter(0.78));
@@ -2657,15 +3156,48 @@ document.addEventListener("DOMContentLoaded", () => {
     btn.classList.toggle("active", next);
     btn.textContent = next ? "▶" : "⏸";
   });
+  $("#btn-kg-minimap")?.addEventListener("click", () => {
+    const exp = ensureKgExplorer();
+    if (!exp) return;
+    const next = !exp.settings.showMinimap;
+    exp.setSetting("showMinimap", next);
+    $("#btn-kg-minimap")?.classList.toggle("active", next);
+  });
   $("#btn-kg-unpin")?.addEventListener("click", () => {
     ensureKgExplorer()?.unpinAll();
     showToast("Odpięto wszystkie przypięte węzły");
   });
   $("#btn-kg-fullscreen")?.addEventListener("click", () => {
-    const ws = $("#kg-workspace");
-    if (!ws) return;
+    const card = $("#kg-card") || $("#kg-workspace");
+    if (!card) return;
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    else ws.requestFullscreen?.().catch(() => {});
+    else card.requestFullscreen?.().catch(() => {});
+  });
+  document.addEventListener("fullscreenchange", () => {
+    setTimeout(() => kgExplorer?.resize(), 80);
+  });
+  // Live jump-to-node autocomplete dropdown on #kg-filter-q
+  $("#kg-filter-q").addEventListener("input", () => {
+    const dd = $("#kg-jump-dropdown");
+    if (!dd || !kgExplorer) return;
+    const q = ($("#kg-filter-q").value || "").trim().toLowerCase();
+    if (!q) { dd.classList.add("hidden"); return; }
+    const hits = kgExplorer.nodes
+      .filter((n) => n.name.toLowerCase().includes(q) || (n.aliases || []).some((a) => a.toLowerCase().includes(q)))
+      .sort((a, b) => b.degree - a.degree)
+      .slice(0, 8);
+    if (!hits.length) { dd.classList.add("hidden"); return; }
+    dd.innerHTML = hits.map((n) => {
+      const col = KG_COLORS[n.kind] || "#94a3b8";
+      return `<button type="button" class="kg-jump-item" data-kg-flyto-node="${esc(n.id)}">
+        <span><span class="kg-legend-dot" style="background:${col};margin-right:6px"></span><strong>${esc(n.name)}</strong></span>
+        <span class="muted-note">${esc(n.kind)} · ${n.degree}</span>
+      </button>`;
+    }).join("");
+    dd.classList.remove("hidden");
+  });
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest?.(".kg-search-wrap")) $("#kg-jump-dropdown")?.classList.add("hidden");
   });
   $("#btn-kg-export-png")?.addEventListener("click", () => {
     const exp = ensureKgExplorer();
@@ -2691,10 +3223,24 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#kg-filter-q").addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); loadKG().catch((err) => showToast(err.message, true)); }
   });
-  $("#btn-kg-entity-new").addEventListener("click", () => { resetKgEntityForm(); $("#kg-entity-name").focus(); });
+  $("#btn-kg-entity-new").addEventListener("click", () => {
+    switchKgSubtab("entities");
+    const dr = $("#kg-entity-form-drawer");
+    if (dr) dr.open = true;
+    resetKgEntityForm();
+    $("#kg-entity-name").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("#kg-entity-name").focus();
+  });
   $("#btn-kg-entity-cancel").addEventListener("click", resetKgEntityForm);
   $("#kg-entity-form").addEventListener("submit", (e) => saveKgEntity(e).catch((err) => showToast(err.message, true)));
-  $("#btn-kg-rel-new").addEventListener("click", () => { resetKgRelForm(); $("#kg-rel-subject").focus(); });
+  $("#btn-kg-rel-new").addEventListener("click", () => {
+    switchKgSubtab("relations");
+    const dr = $("#kg-rel-form-drawer");
+    if (dr) dr.open = true;
+    resetKgRelForm();
+    $("#kg-rel-subject").scrollIntoView({ behavior: "smooth", block: "center" });
+    $("#kg-rel-subject").focus();
+  });
   $("#btn-kg-rel-cancel").addEventListener("click", resetKgRelForm);
   $("#kg-rel-form").addEventListener("submit", (e) => saveKgRelation(e).catch((err) => showToast(err.message, true)));
 
@@ -2840,6 +3386,18 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast("Zrestartowano orchestrator i audio-gateway");
   });
 
-  // Logs
+  // Logs (filter + tail size + auto-tail)
   $("#btn-load-logs").addEventListener("click", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
+  $("#log-service")?.addEventListener("change", () => { dockerLogsRawCache = ""; loadDockerLogs().catch((e) => showToast(e.message, true)); });
+  $("#log-tail")?.addEventListener("change", () => loadDockerLogs().catch((e) => showToast(e.message, true)));
+  $("#log-filter")?.addEventListener("input", renderFilteredDockerLogs);
+  $("#log-autotail")?.addEventListener("change", () => {
+    if (logAutoTailTimer) { clearInterval(logAutoTailTimer); logAutoTailTimer = null; }
+    if ($("#log-autotail").checked) {
+      loadDockerLogs().catch(() => {});
+      logAutoTailTimer = setInterval(() => {
+        if (activeTab === "audit") loadDockerLogs().catch(() => {});
+      }, 3000);
+    }
+  });
 });
