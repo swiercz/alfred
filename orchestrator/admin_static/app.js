@@ -537,7 +537,6 @@ function saveChatPrefs() {
         private_mode: $("#chat-private").checked,
         save_to_memory: $("#chat-save-memory").checked,
         voice_reply: $("#chat-voice-reply").checked,
-        voice_name: $("#chat-voice-name").value,
         voice_autosend: $("#chat-voice-autosend").checked,
       })
     );
@@ -560,7 +559,6 @@ function restoreChatPrefsAndHistory() {
       $("#chat-private").checked = !!prefs.private_mode;
       $("#chat-save-memory").checked = !!prefs.save_to_memory;
       $("#chat-voice-reply").checked = !!prefs.voice_reply;
-      if (prefs.voice_name) $("#chat-voice-name").value = prefs.voice_name;
       if (typeof prefs.voice_autosend === "boolean") $("#chat-voice-autosend").checked = prefs.voice_autosend;
     }
   } catch {
@@ -839,7 +837,6 @@ async function sendChatMessage(question) {
     private_mode: $("#chat-private").checked,
     save_to_memory: $("#chat-save-memory").checked,
     voice_reply: $("#chat-voice-reply").checked,
-    voice: $("#chat-voice-name").value,
   };
   audioQueue.unlock();
   audioQueue.stop();
@@ -925,11 +922,11 @@ async function speakTextNow(text) {
   try {
     const res = await apiJson("/api/audio/tts", {
       method: "POST",
-      body: JSON.stringify({ text: clean, voice: $("#chat-voice-name").value }),
+      body: JSON.stringify({ text: clean }),
     });
     if (res.wav_b64) audioQueue.enqueueBase64Wav(res.wav_b64);
   } catch (err) {
-    showToast(`Błąd syntezy Piper TTS: ${err.message}`, true);
+    showToast(`Błąd syntezy TTS: ${err.message}`, true);
   }
 }
 
@@ -4522,8 +4519,155 @@ async function runProactiveSim(dryRun) {
   await loadProactiveTab(false);
 }
 
+let globalTtsConfigCache = null;
+
+function updateChatGlobalTtsPill(cfg) {
+  const pill = $("#chat-global-tts-pill");
+  if (!pill || !cfg) return;
+  const eng = cfg.engine || "piper";
+  const v = cfg.voice || "—";
+  pill.textContent = `🔊 ${eng}: ${v} ⚙️`;
+  pill.title = `Aktywny globalny syntezator TTS całego Alfreda (${eng} / ${v}). Kliknij, aby zmienić w Konfiguracji.`;
+}
+
+function populateTtsVoiceDropdown(engineId, preferredVoice) {
+  const sel = $("#tts-global-voice");
+  const stepsWrap = $("#tts-supertonic-steps-wrap");
+  if (stepsWrap) stepsWrap.classList.toggle("hidden", engineId !== "supertonic-3");
+  if (!sel || !globalTtsConfigCache) return;
+  const meta = (globalTtsConfigCache.engines || []).find((e) => e.id === engineId);
+  const voices = (meta && meta.voices) || [];
+  sel.innerHTML = voices.map((v) => `<option value="${esc(v.id)}">${esc(v.label || v.id)}</option>`).join("")
+    || '<option value="">(brak głosów)</option>';
+  const target = preferredVoice && voices.some((v) => v.id === preferredVoice)
+    ? preferredVoice
+    : (meta?.default_voice && voices.some((v) => v.id === meta.default_voice) ? meta.default_voice : (voices[0]?.id || ""));
+  if (target) sel.value = target;
+}
+
+function renderTtsEngineCards(selectedEngine) {
+  const wrap = $("#tts-engine-cards");
+  if (!wrap || !globalTtsConfigCache) return;
+  const activeEng = globalTtsConfigCache.engine;
+  wrap.innerHTML = (globalTtsConfigCache.engines || []).map((e) => {
+    const isSel = e.id === selectedEngine;
+    const isActive = e.id === activeEng;
+    const statusPill = e.installed
+      ? '<span class="pill pill-ok">gotowy offline</span>'
+      : '<span class="pill pill-err">brak wag/pakietu</span>';
+    const activePill = isActive ? ' <span class="pill pill-blue">✓ AKTYWNY GLOBALNIE</span>' : "";
+    const srKhz = e.sample_rate ? `${(e.sample_rate / 1000).toFixed(1).replace(/\.0$/, "")} kHz` : "";
+    return `<div class="kpi-card" data-pick-tts-engine="${esc(e.id)}" style="cursor:pointer;border-color:${isSel ? "var(--accent)" : ""};box-shadow:${isSel ? "0 0 0 1px var(--accent)" : "none"}">
+      <div class="card-header">
+        <div class="kpi-title">${esc(e.name)}</div>
+        <div>${statusPill}${activePill}</div>
+      </div>
+      <div class="kpi-sub mt-4">${esc(e.description || "")}</div>
+      <div class="muted-note mt-4">Częstotliwość: <strong>${esc(srKhz)}</strong> • Dostępnych głosów: <strong>${(e.voices || []).length}</strong></div>
+    </div>`;
+  }).join("");
+}
+
+async function loadGlobalTtsConfig({ silent = false } = {}) {
+  try {
+    const cfg = await apiJson("/api/audio/tts/config");
+    globalTtsConfigCache = cfg;
+    updateChatGlobalTtsPill(cfg);
+    const activePill = $("#tts-global-active-pill");
+    if (activePill) {
+      activePill.textContent = `Aktywny globalnie: ${cfg.engine} • ${cfg.voice}${cfg.engine === "supertonic-3" ? ` (${cfg.supertonic_steps} kroków)` : ""}`;
+    }
+    const engSel = $("#tts-global-engine");
+    if (engSel) {
+      engSel.value = cfg.engine || "piper";
+      renderTtsEngineCards(engSel.value);
+      populateTtsVoiceDropdown(engSel.value, cfg.voice);
+    }
+    if ($("#tts-supertonic-steps") && cfg.supertonic_steps) {
+      $("#tts-supertonic-steps").value = String(cfg.supertonic_steps);
+    }
+  } catch (err) {
+    if (!silent) showToast(`Nie udało się pobrać konfiguracji TTS: ${err.message}`, true);
+  }
+}
+
+async function testSelectedTtsVoice() {
+  const engine = $("#tts-global-engine")?.value || "piper";
+  const voice = $("#tts-global-voice")?.value || "";
+  const steps = Number($("#tts-supertonic-steps")?.value || 8);
+  const text = ($("#tts-test-text")?.value || "").trim() || "Dzień dobry, tu Alfred.";
+  const btn = $("#btn-tts-test");
+  const out = $("#tts-global-result");
+  audioQueue.unlock();
+  audioQueue.stop();
+  if (btn) btn.disabled = true;
+  if (out) out.innerHTML = `<div class="alert alert-info">⏳ Generowanie próbki na CPU (<code>${esc(engine)}:${esc(voice)}</code>)…</div>`;
+  try {
+    const res = await apiJson("/api/audio/tts", {
+      method: "POST",
+      body: JSON.stringify({
+        text,
+        engine,
+        voice,
+        supertonic_steps: engine === "supertonic-3" ? steps : undefined,
+      }),
+    });
+    if (res.wav_b64) audioQueue.enqueueBase64Wav(res.wav_b64);
+    if (out) {
+      out.innerHTML = `<div class="alert alert-ok">
+        🔊 Odtwarzam próbkę: <strong>${esc(res.model)}</strong> • czas syntezy: <strong>${esc(res.latency_ms)} ms</strong> • długość audio: <strong>${esc(res.duration_ms)} ms</strong> • RTF: <strong>${esc(res.rtf ?? "—")}</strong> • ${esc(res.sample_rate)} Hz
+      </div>`;
+    }
+  } catch (err) {
+    if (out) out.innerHTML = `<div class="alert alert-err">Błąd syntezy próbki: ${esc(err.message)}</div>`;
+    showToast(`Błąd testu TTS: ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function saveGlobalTtsConfig() {
+  const engine = $("#tts-global-engine")?.value || "piper";
+  const voice = $("#tts-global-voice")?.value || "";
+  const steps = Number($("#tts-supertonic-steps")?.value || 8);
+  const restartOrch = $("#tts-restart-orch") ? !!$("#tts-restart-orch").checked : true;
+  const btn = $("#btn-tts-save-global");
+  const out = $("#tts-global-result");
+  if (btn) btn.disabled = true;
+  if (out) out.innerHTML = `<div class="alert alert-info">⏳ Zapisywanie globalnego modelu TTS (<code>${esc(engine)}:${esc(voice)}</code>)${restartOrch ? " i restart orchestratora" : ""}…</div>`;
+  try {
+    const res = await apiJson("/api/audio/tts/config", {
+      method: "POST",
+      body: JSON.stringify({
+        engine,
+        voice,
+        supertonic_steps: steps,
+        restart_orchestrator: restartOrch,
+      }),
+    });
+    globalTtsConfigCache = res;
+    updateChatGlobalTtsPill(res);
+    if (out) {
+      out.innerHTML = `<div class="alert alert-ok">
+        ✅ Zapisano globalny syntezator TTS: <strong>${esc(res.engine)} • ${esc(res.voice)}</strong>${res.engine === "supertonic-3" ? ` (${res.supertonic_steps} kroków)` : ""}.
+        ${res.orchestrator_restarted ? " Kontener <code>orchestrator</code> został zrestartowany i korzysta już z nowego głosu." : " Zastosowano w Panelu Admina (zrestartuj orchestrator, aby odświeżyć głośniki w domu)."}
+      </div>`;
+    }
+    showToast(`Globalny TTS ustawiony na ${res.engine}: ${res.voice}`);
+    await loadConfig();
+  } catch (err) {
+    if (out) out.innerHTML = `<div class="alert alert-err">Błąd zapisu globalnego TTS: ${esc(err.message)}</div>`;
+    showToast(`Błąd zapisu TTS: ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
 async function loadConfig() {
-  const data = await apiJson("/api/config");
+  const [data] = await Promise.all([
+    apiJson("/api/config"),
+    loadGlobalTtsConfig({ silent: true }),
+  ]);
   const groups = {};
   for (const item of data.items || []) {
     (groups[item.group] ||= []).push(item);
@@ -4732,6 +4876,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initHeaderLinks();
   restoreChatPrefsAndHistory();
   loadPersonsDirectorySilent();
+  loadGlobalTtsConfig({ silent: true });
 
   const initialTab = (window.location.hash || "").replace(/^#/, "");
   if (initialTab && TAB_TITLES[initialTab]) {
@@ -4840,9 +4985,30 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (e.key === " ") { e.preventDefault(); $("#btn-kg-physics")?.click(); }
     }
   });
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-name", "#chat-voice-autosend"].forEach((s) =>
-    $(s).addEventListener("change", saveChatPrefs)
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend"].forEach((s) =>
+    $(s)?.addEventListener("change", saveChatPrefs)
   );
+  $("#chat-global-tts-pill")?.addEventListener("click", () => {
+    switchTab("config");
+    setTimeout(() => $("#tts-global-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
+  });
+  $("#tts-global-engine")?.addEventListener("change", () => {
+    const eng = $("#tts-global-engine").value;
+    renderTtsEngineCards(eng);
+    populateTtsVoiceDropdown(eng, eng === globalTtsConfigCache?.engine ? globalTtsConfigCache?.voice : "");
+  });
+  $("#tts-engine-cards")?.addEventListener("click", (e) => {
+    const card = e.target.closest && e.target.closest("[data-pick-tts-engine]");
+    if (!card) return;
+    const eng = card.getAttribute("data-pick-tts-engine");
+    if (eng && $("#tts-global-engine")) {
+      $("#tts-global-engine").value = eng;
+      renderTtsEngineCards(eng);
+      populateTtsVoiceDropdown(eng, eng === globalTtsConfigCache?.engine ? globalTtsConfigCache?.voice : "");
+    }
+  });
+  $("#btn-tts-test")?.addEventListener("click", () => testSelectedTtsVoice());
+  $("#btn-tts-save-global")?.addEventListener("click", () => saveGlobalTtsConfig());
   $$(".chip[data-prompt]").forEach((btn) =>
     btn.addEventListener("click", () => {
       $("#chat-input").value = btn.dataset.prompt;

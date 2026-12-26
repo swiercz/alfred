@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from audio.chimes import FillerBank
-from audio.tts import MockTTSBackend, PiperTTSBackend, StreamingTTSSynthesizer, default_piper_model_path
+from audio.tts import MockTTSBackend, StreamingTTSSynthesizer, create_tts_backend, default_tts_config
 
 from .apartment import build_default_safety_policy
 from .classifier import AdaptiveQueryClassifier
@@ -87,11 +87,22 @@ class CronSchedule:
 
 
 def build_default_tts() -> StreamingTTSSynthesizer:
-    piper_path = default_piper_model_path()
-    if piper_path.is_file():
-        return StreamingTTSSynthesizer(PiperTTSBackend(piper_path, num_threads=4))
-    log.warning("Piper model not found at %s; using MockTTSBackend", piper_path)
-    return StreamingTTSSynthesizer(MockTTSBackend())
+    cfg = default_tts_config()
+    backend = create_tts_backend(
+        engine=cfg["engine"],
+        voice=cfg["voice"],
+        supertonic_steps=cfg["supertonic_steps"],
+        num_threads=4,
+        allow_fallback=True,
+    )
+    log.info(
+        "Initialized global local TTS backend: %s (%d Hz, requested=%s/%s)",
+        backend.model_name,
+        backend.sample_rate,
+        cfg["engine"],
+        cfg["voice"],
+    )
+    return StreamingTTSSynthesizer(backend)
 
 
 def _load_env_file_overrides() -> None:
@@ -105,6 +116,7 @@ def _load_env_file_overrides() -> None:
         "GEMINI_THINKING_LEVEL", "GEMINI_ENABLE_SEARCH",
         "HA_URL", "HA_TOKEN", "SIGNAL_API_URL", "SIGNAL_SENDER_NUMBER",
         "ALFRED_CALENDAR_ICS_URLS", "MATRIX_RO_URL", "MATRIX_SYNC_ACCOUNTS",
+        "ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_SUPERTONIC_STEPS",
         "ALFRED_PIPER_VOICE", "ALFRED_RESIDENT_PHONES", "ALFRED_HOUSEHOLD_CHAT_KEYWORDS",
         "ALFRED_STT_GUARD_MODE",
         "ALFRED_PROACTIVE_ENABLED", "ALFRED_QUIET_HOURS", "ALFRED_HOME_LOCATION",

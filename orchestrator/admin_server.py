@@ -41,7 +41,16 @@ from typing import Any
 
 from audio.chimes import make_chime_confirm
 from audio.stt import PolishHouseDictionary
-from audio.tts import PiperTTSBackend, StreamingTTSSynthesizer, default_piper_model_path
+from audio.tts import (
+    StreamingTTSSynthesizer,
+    TTS_ENGINE_META,
+    VALID_TTS_ENGINES,
+    create_tts_backend,
+    default_tts_config,
+    discover_tts_engines,
+    normalize_tts_engine,
+    resolve_tts_models_dir,
+)
 
 from .apartment import build_default_safety_policy
 from .connectors import CalendarConnector, SignalConnector
@@ -115,7 +124,10 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Węzły audio Wyse (node=zone=tcp://...)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
-    {"key": "ALFRED_PIPER_VOICE", "group": "audio", "label": "Głos lokalnego Piper PL TTS", "secret": False, "editable": True},
+    {"key": "ALFRED_TTS_ENGINE", "group": "audio", "label": "Globalny silnik TTS (piper / wilga / supertonic-3 / pokka)", "secret": False, "editable": True},
+    {"key": "ALFRED_TTS_VOICE", "group": "audio", "label": "Globalny głos wybranego silnika TTS", "secret": False, "editable": True},
+    {"key": "ALFRED_SUPERTONIC_STEPS", "group": "audio", "label": "Supertonic-3: liczba kroków dyfuzji (2–20)", "secret": False, "editable": True},
+    {"key": "ALFRED_PIPER_VOICE", "group": "audio", "label": "Głos zapasowy / domyślny Piper PL", "secret": False, "editable": True},
     {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki; opcj. przemek:/marta:/work_busy:)", "secret": False, "editable": True},
     {"key": "ALFRED_PROACTIVE_ENABLED", "group": "proactive", "label": "Proaktywne powiadomienia (1/0)", "secret": False, "editable": True},
     {"key": "ALFRED_QUIET_HOURS", "group": "proactive", "label": "Cisza nocna — fallback na Signal (np. 22:00-07:00 lub off)", "secret": False, "editable": True},
@@ -2318,84 +2330,222 @@ class AlfredAdminContext:
         threading.Thread(target=_runner, name=f"admin-dreaming-{act}", daemon=True).start()
         return self.get_dreaming_status()
 
-    # --- Local Polish Voice I/O (Piper PL TTS + Parakeet INT8 STT, 100% offline on Newton) ---
+    # --- Local Polish Voice I/O (Piper / Wilga / Supertonic-3 / Pokka + Parakeet/Whisper STT, 100% offline) ---
 
     def _tts_models_dir(self) -> Path:
-        raw = os.environ.get("ALFRED_TTS_MODELS_DIR", "").strip()
-        if raw and Path(raw).is_dir():
-            return Path(raw)
-        for cand in (Path("/models/tts"), Path("/srv/models/tts")):
-            if cand.is_dir():
-                return cand
-        return Path("/models/tts")
+        return resolve_tts_models_dir()
 
-    def list_tts_voices(self) -> list[dict[str, str]]:
-        """List available local Piper Polish ONNX voices."""
+    def _effective_global_tts(self) -> dict[str, Any]:
+        """Read global TTS config prioritizing `.env` file over process env so UI always reflects live config."""
+        raw_env = self.env_mgr._read_raw_map()
+        raw_eng = raw_env.get("ALFRED_TTS_ENGINE", os.environ.get("ALFRED_TTS_ENGINE", "piper")).strip()
+        try:
+            engine = normalize_tts_engine(raw_eng)
+        except ValueError:
+            engine = "piper"
+        raw_voice = raw_env.get("ALFRED_TTS_VOICE", os.environ.get("ALFRED_TTS_VOICE", "")).strip()
+        if not raw_voice:
+            if engine == "piper":
+                pv = raw_env.get("ALFRED_PIPER_VOICE", os.environ.get("ALFRED_PIPER_VOICE", "pl_PL-darkman-medium")).strip()
+                raw_voice = Path(pv or "pl_PL-darkman-medium").stem
+            else:
+                raw_voice = str(TTS_ENGINE_META[engine]["default_voice"])
+        elif engine == "piper" and raw_voice.endswith(".onnx"):
+            raw_voice = Path(raw_voice).stem
+        try:
+            steps = max(
+                2,
+                min(int(raw_env.get("ALFRED_SUPERTONIC_STEPS", os.environ.get("ALFRED_SUPERTONIC_STEPS", "8")) or "8"), 20),
+            )
+        except ValueError:
+            steps = 8
+        return {
+            "engine": engine,
+            "voice": raw_voice,
+            "supertonic_steps": steps,
+            "models_dir": str(self._tts_models_dir()),
+        }
+
+    def get_tts_config(self) -> dict[str, Any]:
+        """Return active global TTS engine/voice plus full catalog of all 4 local engines & Polish voices."""
+        cfg = self._effective_global_tts()
+        engines = discover_tts_engines(self._tts_models_dir())
+        if self._tts_override is not None:
+            return {
+                "engine": "mock",
+                "voice": getattr(self._tts_override, "model_name", "mock"),
+                "supertonic_steps": cfg["supertonic_steps"],
+                "models_dir": cfg["models_dir"],
+                "engines": engines,
+                "active_installed": True,
+            }
+        active_meta = next((e for e in engines if e["id"] == cfg["engine"]), None)
+        return {
+            **cfg,
+            "engines": engines,
+            "active_installed": bool(active_meta and active_meta.get("installed")),
+        }
+
+    def set_global_tts_config(
+        self,
+        *,
+        engine: str,
+        voice: str = "",
+        supertonic_steps: int | None = None,
+        restart_orchestrator: bool = True,
+    ) -> dict[str, Any]:
+        """Save global TTS engine + voice to `.env`, refresh Admin UI & Proactive TTS, and restart orchestrator."""
+        eng = normalize_tts_engine(engine)
+        engines = discover_tts_engines(self._tts_models_dir())
+        meta = next((e for e in engines if e["id"] == eng), None)
+        if meta is None:
+            raise ValueError(f"Nieznany silnik TTS: {engine!r}")
+        if self._tts_override is None and not meta.get("installed"):
+            missing = []
+            if not meta.get("package_installed"):
+                missing.append("pakiet Python w obrazie Docker")
+            if not meta.get("weights_present"):
+                missing.append(f"wagi modelu w {self._tts_models_dir()}")
+            raise ValueError(f"Silnik TTS {eng!r} nie jest jeszcze gotowy (brak: {', '.join(missing)})")
+
+        v_clean = (voice or "").strip()
+        avail_voices = [str(v["id"]) for v in (meta.get("voices") or [])]
+        if not v_clean:
+            v_clean = str(meta.get("default_voice") or (avail_voices[0] if avail_voices else ""))
+        elif avail_voices and v_clean not in avail_voices:
+            raise ValueError(f"Nieznany głos {v_clean!r} dla silnika {eng} (dostępne: {', '.join(avail_voices[:12])})")
+
+        cur = self._effective_global_tts()
+        eff_steps = cur["supertonic_steps"]
+        if supertonic_steps is not None:
+            eff_steps = max(2, min(int(supertonic_steps), 20))
+
+        updates: dict[str, Any] = {
+            "ALFRED_TTS_ENGINE": eng,
+            "ALFRED_TTS_VOICE": v_clean,
+            "ALFRED_SUPERTONIC_STEPS": str(eff_steps),
+        }
+        if eng == "piper":
+            updates["ALFRED_PIPER_VOICE"] = v_clean
+
+        updated_keys = self.env_mgr.update(updates)
+        self.reset_tts_cache()
+
+        # Publish global TTS metadata to Redis for diagnostics / live inspection
+        try:
+            self.privacy_store._r.set(
+                "alfred:config:tts",
+                json.dumps({"engine": eng, "voice": v_clean, "supertonic_steps": eff_steps}, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+
+        # Refresh proactive broker's TTS instance in admin-ui immediately
+        if self._tts_override is None:
+            try:
+                self.proactive_broker.tts = StreamingTTSSynthesizer(self.get_tts_backend())
+            except Exception as exc:
+                log.warning("Could not refresh proactive broker TTS after switch: %s", exc)
+
+        orchestrator_restarted = False
+        if restart_orchestrator and self.docker and self.docker.available():
+            try:
+                self.docker.restart_service("orchestrator")
+                orchestrator_restarted = True
+            except Exception as exc:
+                log.warning("Could not restart orchestrator after global TTS change: %s", exc)
+
+        return {
+            "ok": True,
+            "updated": updated_keys,
+            "orchestrator_restarted": orchestrator_restarted,
+            **self.get_tts_config(),
+        }
+
+    def reset_tts_cache(self) -> None:
+        with self._tts_lock:
+            self._tts_cache.clear()
+
+    def list_tts_voices(self, *, engine: str | None = None) -> list[dict[str, str]]:
+        """List available voices for the active global TTS engine (or a requested engine)."""
         if self._tts_override is not None:
             return [{"id": getattr(self._tts_override, "model_name", "mock"), "label": "Test TTS"}]
-        tdir = self._tts_models_dir()
-        labels = {
-            "pl_PL-darkman-medium": "Alfred (męski — darkman)",
-            "pl_PL-gosia-medium": "Gosia (żeński — gosia)",
-        }
-        voices: list[dict[str, str]] = []
-        if tdir.is_dir():
-            for p in sorted(tdir.glob("*.onnx")):
-                vid = p.stem
-                voices.append({"id": vid, "label": labels.get(vid, vid)})
-        return voices
+        cfg = self._effective_global_tts()
+        target_eng = normalize_tts_engine(engine) if engine else cfg["engine"]
+        engines = discover_tts_engines(self._tts_models_dir())
+        meta = next((e for e in engines if e["id"] == target_eng), None)
+        if meta and meta.get("voices"):
+            return list(meta["voices"])
+        p_meta = next((e for e in engines if e["id"] == "piper"), None)
+        return list(p_meta.get("voices") or []) if p_meta else []
 
     def default_tts_voice_id(self) -> str:
-        env_v = os.environ.get("ALFRED_PIPER_VOICE", "").strip()
-        if env_v:
-            return Path(env_v).stem
-        voices = self.list_tts_voices()
-        for pref in ("pl_PL-darkman-medium", "pl_PL-gosia-medium"):
-            if any(v["id"] == pref for v in voices):
-                return pref
-        return voices[0]["id"] if voices else "pl_PL-darkman-medium"
+        return self._effective_global_tts()["voice"]
 
-    def get_tts_backend(self, voice: str | None = None) -> Any:
+    def get_tts_backend(
+        self,
+        voice: str | None = None,
+        *,
+        engine: str | None = None,
+        supertonic_steps: int | None = None,
+    ) -> Any:
         if self._tts_override is not None:
             return self._tts_override
-        vid = (voice or "").strip() or self.default_tts_voice_id()
-        # Sanitize voice ID (no path traversal)
-        vid = re.sub(r"[^A-Za-z0-9_.-]", "", vid)
-        if not vid:
-            vid = self.default_tts_voice_id()
+        cfg = self._effective_global_tts()
+        explicit_preview = bool((engine or "").strip())
+        if explicit_preview:
+            eff_eng = normalize_tts_engine(engine)
+        else:
+            eff_eng = cfg["engine"]
+        eff_voice = (voice or "").strip()
+        if not eff_voice:
+            eff_voice = cfg["voice"] if eff_eng == cfg["engine"] else str(TTS_ENGINE_META[eff_eng]["default_voice"])
+        # Backwards compatibility: if a legacy client passed a Piper voice id (`pl_PL-...`) while no engine specified
+        if not explicit_preview and eff_voice.startswith("pl_PL-") and eff_eng != "piper":
+            eff_eng = "piper"
+        eff_steps = (
+            max(2, min(int(supertonic_steps), 20))
+            if supertonic_steps is not None
+            else int(cfg["supertonic_steps"])
+        )
+        cache_key = f"{eff_eng}:{eff_voice}:{eff_steps if eff_eng == 'supertonic-3' else 0}"
         with self._tts_lock:
-            if vid in self._tts_cache:
-                return self._tts_cache[vid]
-            tdir = self._tts_models_dir()
-            model_path = tdir / f"{vid}.onnx"
-            if not model_path.is_file():
-                fallback = default_piper_model_path()
-                if fallback.is_file():
-                    model_path = fallback
-                    vid = fallback.stem
-                else:
-                    all_onnx = sorted(tdir.glob("*.onnx")) if tdir.is_dir() else []
-                    if not all_onnx:
-                        raise RuntimeError(f"Brak modelu Piper TTS w {tdir}")
-                    model_path = all_onnx[0]
-                    vid = model_path.stem
-            backend = PiperTTSBackend(model_path, num_threads=2)
-            self._tts_cache[vid] = backend
-            log.info("Loaded local Piper TTS voice %s (%d Hz)", vid, backend.sample_rate)
+            if cache_key in self._tts_cache:
+                return self._tts_cache[cache_key]
+            backend = create_tts_backend(
+                engine=eff_eng,
+                voice=eff_voice,
+                models_dir=self._tts_models_dir(),
+                num_threads=4,
+                supertonic_steps=eff_steps,
+                allow_fallback=not explicit_preview,
+            )
+            self._tts_cache[cache_key] = backend
+            log.info("Loaded local TTS backend %s (%d Hz)", backend.model_name, backend.sample_rate)
             return backend
 
-    def synthesize_tts_wav(self, text: str, *, voice: str | None = None) -> dict[str, Any]:
+    def synthesize_tts_wav(
+        self,
+        text: str,
+        *,
+        voice: str | None = None,
+        engine: str | None = None,
+        supertonic_steps: int | None = None,
+    ) -> dict[str, Any]:
         cleaned = " ".join((text or "").split())
         if not cleaned:
             raise ValueError("Tekst do syntezy mowy nie może być pusty")
-        backend = self.get_tts_backend(voice)
+        backend = self.get_tts_backend(voice=voice, engine=engine, supertonic_steps=supertonic_steps)
         res = backend.synthesize(cleaned)
         wav_bytes = res.to_wav_bytes()
+        dur_ms = res.duration_ms
+        rtf = round((res.latency_ms / dur_ms), 3) if dur_ms > 0 else 0.0
         return {
             "wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
             "sample_rate": res.sample_rate,
-            "duration_ms": res.duration_ms,
+            "duration_ms": dur_ms,
             "latency_ms": round(res.latency_ms, 1),
+            "rtf": rtf,
             "model": res.model,
             "text": res.text,
         }
@@ -2468,13 +2618,18 @@ class AlfredAdminContext:
         }
 
     def audio_status(self) -> dict[str, Any]:
+        tts_cfg = self.get_tts_config()
         voices = self.list_tts_voices()
         stt_root = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"))
         stt_ok = (self._stt_backend is not None) or (stt_root / "parakeet-tdt-0.6b-v3").is_dir() or (stt_root / "small").is_dir()
         return {
-            "tts_available": len(voices) > 0,
+            "tts_available": bool(tts_cfg.get("active_installed")) or len(voices) > 0,
+            "tts_engine": tts_cfg["engine"],
+            "tts_voice": tts_cfg["voice"],
+            "supertonic_steps": tts_cfg["supertonic_steps"],
+            "tts_engines": tts_cfg["engines"],
             "tts_voices": voices,
-            "default_voice": self.default_tts_voice_id(),
+            "default_voice": tts_cfg["voice"],
             "stt_available": stt_ok,
             "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
             "stt_model": getattr(self._stt_backend, "model_name", "polish-guarded(parakeet+whisper-pl)") if stt_ok else None,
@@ -3577,6 +3732,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
                 elif path == "/api/audio/status":
                     self._send_json(ctx.audio_status())
+                elif path == "/api/audio/tts/config":
+                    self._send_json(ctx.get_tts_config())
                 elif path == "/api/dreaming/status":
                     self._send_json(ctx.get_dreaming_status())
                 elif path == "/api/bridges/backfill/status":
@@ -4076,6 +4233,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     ctx.gemini = GeminiClient(egress=ctx.egress, router=ctx.gemini_router)
                     if "ALFRED_STT_GUARD_MODE" in updated:
                         ctx.reset_stt_backend()
+                    if any(k in updated for k in ("ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_SUPERTONIC_STEPS", "ALFRED_PIPER_VOICE")):
+                        ctx.reset_tts_cache()
                     self._send_json({"updated": updated, "items": ctx.env_mgr.get_public_view()})
                 elif path == "/api/config/test-ha":
                     ha_url = str(body.get("ha_url") or os.environ.get("HA_URL", "")).rstrip("/")
@@ -4262,11 +4421,26 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise ValueError("Podaj numer odbiorcy (np. +48...)")
                     conn = SignalConnector()
                     self._send_json(conn.send_message(recipient, message))
+                elif path == "/api/audio/tts/config":
+                    steps_raw = body.get("supertonic_steps")
+                    steps_val = int(steps_raw) if steps_raw not in (None, "") else None
+                    self._send_json(
+                        ctx.set_global_tts_config(
+                            engine=str(body.get("engine") or "piper"),
+                            voice=str(body.get("voice") or ""),
+                            supertonic_steps=steps_val,
+                            restart_orchestrator=bool(body.get("restart_orchestrator", True)),
+                        )
+                    )
                 elif path == "/api/audio/tts":
+                    steps_raw = body.get("supertonic_steps")
+                    steps_val = int(steps_raw) if steps_raw not in (None, "") else None
                     self._send_json(
                         ctx.synthesize_tts_wav(
                             str(body.get("text") or ""),
                             voice=str(body.get("voice") or "") or None,
+                            engine=str(body.get("engine") or "") or None,
+                            supertonic_steps=steps_val,
                         )
                     )
                 elif path == "/api/audio/stt":

@@ -1,20 +1,159 @@
-"""Local Polish Text-to-Speech (Piper ONNX on CPU) with streaming sentence-by-sentence synthesis
-and an ElevenLabs-ready backend interface gated by EgressGuard.
+"""Local Polish Text-to-Speech engines on CPU (Piper, Supertonic-3, Pokka, Wilga)
+with streaming sentence-by-sentence synthesis and an ElevenLabs-ready cloud interface gated by EgressGuard.
 
-Best local Polish TTS on CPU (low latency, high naturalness):
-- Piper VITS ONNX: `pl_PL-gosia-medium` (female, clear Polish diction) and `pl_PL-darkman-medium` (male).
-- Typical latency on CPU: ~40–90 ms per sentence (RTF << 0.2), enabling real-time streaming from SentenceChunker.
+Supported local offline Polish TTS engines (zero cloud egress, zero PyTorch):
+- `piper`: Piper VITS ONNX (22.05 kHz, ~40–120 ms/sentence, voices: `pl_PL-gosia-medium`, `pl_PL-darkman-medium`).
+- `wilga`: lion-ai/wilga ONNX (24 kHz, ~200 ms/sentence, 7 native Polish voices: `dorota`, `marta`, `zosia`, `nela`, `tomasz`, `kuba`, `jerzy`).
+- `supertonic-3`: Supertone/supertonic-3 ONNX (44.1 kHz, 31 langs incl. `pl`, 10 voices: `M1..M5`, `F1..F5`, configurable `total_steps`).
+- `pokka`: bgub/pokka Q8 Rust SIMD (24 kHz, 25 langs incl. `pl`, native `pl` + cross-lingual voices).
 """
 
 from __future__ import annotations
 
 import io
+import json
+import logging
 import os
+import re
+import threading
 import time
 import wave
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable, Iterator, Protocol
+from typing import Any, Iterable, Iterator, Protocol
+
+log = logging.getLogger("alfred.tts")
+
+VALID_TTS_ENGINES: tuple[str, ...] = ("piper", "wilga", "supertonic-3", "pokka")
+
+_PIPER_VOICE_LABELS: dict[str, str] = {
+    "pl_PL-darkman-medium": "Alfred (męski — darkman)",
+    "pl_PL-gosia-medium": "Gosia (żeński — gosia)",
+}
+
+_WILGA_VOICE_LABELS: dict[str, str] = {
+    "tomasz": "Tomasz (męski, baryton)",
+    "kuba": "Kuba (męski, młody)",
+    "jerzy": "Jerzy (męski, starszy)",
+    "dorota": "Dorota (żeński, dojrzały)",
+    "marta": "Marta (żeński, ciepły)",
+    "zosia": "Zosia (żeński, młody)",
+    "nela": "Nela (żeński, spokojny)",
+}
+
+_SUPERTONIC_VOICE_LABELS: dict[str, str] = {
+    "M1": "M1 (męski 1 — domyślny)",
+    "M2": "M2 (męski 2)",
+    "M3": "M3 (męski 3)",
+    "M4": "M4 (męski 4)",
+    "M5": "M5 (męski 5)",
+    "F1": "F1 (żeński 1)",
+    "F2": "F2 (żeński 2)",
+    "F3": "F3 (żeński 3)",
+    "F4": "F4 (żeński 4)",
+    "F5": "F5 (żeński 5)",
+}
+
+_POKKA_CURATED_VOICES: list[tuple[str, str]] = [
+    ("pl", "Polski domyślny (pl)"),
+    ("en-gb-m2", "Brytyjski męski 2 (en-gb-m2, styl Alfreda)"),
+    ("en-gb-m", "Brytyjski męski (en-gb-m)"),
+    ("en-us-m", "Amerykański męski (en-us-m)"),
+    ("en-gb-f", "Brytyjski żeński (en-gb-f)"),
+    ("en-us-f", "Amerykański żeński (en-us-f)"),
+    ("de", "Niemiecki preset (de, mówi po PL)"),
+    ("cs", "Czeski preset (cs, mówi po PL)"),
+    ("fr", "Francuski preset (fr, mówi po PL)"),
+]
+
+TTS_ENGINE_META: dict[str, dict[str, Any]] = {
+    "piper": {
+        "id": "piper",
+        "name": "Piper VITS (ONNX)",
+        "sample_rate": 22050,
+        "default_voice": "pl_PL-darkman-medium",
+        "description": "Klasyczny, ultraszybki polski ONNX (~80–150 ms/zdanie, 22 kHz). Najmniejsze opóźnienie do odpowiedzi głosowych na żywo.",
+    },
+    "wilga": {
+        "id": "wilga",
+        "name": "Wilga (lion-ai, ONNX)",
+        "sample_rate": 24000,
+        "default_voice": "tomasz",
+        "description": "Lekki polski model 24 kHz (~200 ms/zdanie, 24 MB ONNX) z własną normalizacją polskich dat/liczb i 7 polskimi głosami.",
+    },
+    "supertonic-3": {
+        "id": "supertonic-3",
+        "name": "Supertonic-3 (Supertone, ONNX)",
+        "sample_rate": 44100,
+        "default_voice": "M1",
+        "description": "Wysoka jakość studyjna 44,1 kHz (31 języków w tym PL, 10 stylów M1–M5 / F1–F5, regulowane kroki dyfuzji).",
+    },
+    "pokka": {
+        "id": "pokka",
+        "name": "Pokka 1.0 Q8 (bgub, Rust SIMD)",
+        "sample_rate": 24000,
+        "default_voice": "pl",
+        "description": "Wielojęzyczny model neuronowy 24 kHz w natywnym Rust SIMD (Q8, natywny głos PL + głosy cross-lingual).",
+    },
+}
+
+
+def float32_to_pcm16(audio: Any) -> bytes:
+    """Convert a 1D/2D float32 numpy waveform (or nested float sequence) in [-1.0, 1.0] into mono PCM16 bytes."""
+    try:
+        import numpy as np  # noqa: PLC0415
+
+        flat = np.asarray(audio, dtype=np.float32).reshape(-1)
+        if flat.size == 0:
+            return b""
+        clipped = np.clip(flat, -1.0, 1.0)
+        return (clipped * 32767.0).astype("<i2").tobytes()
+    except ImportError:
+        import array  # noqa: PLC0415
+
+        def _flatten(seq: Any) -> list[float]:
+            out: list[float] = []
+            for item in seq:
+                if isinstance(item, (list, tuple)):
+                    out.extend(_flatten(item))
+                else:
+                    out.append(float(item))
+            return out
+
+        vals = _flatten(audio)
+        if not vals:
+            return b""
+        buf = array.array("h", (int(max(-1.0, min(1.0, v)) * 32767.0) for v in vals))
+        return buf.tobytes()
+
+
+def normalize_tts_engine(raw: str | None) -> str:
+    val = (raw or "").strip().lower().replace("_", "-")
+    if val in ("supertonic", "supertonic3", "supertonic-3"):
+        return "supertonic-3"
+    if val in ("pokka", "pokka-tts", "pokka-q8"):
+        return "pokka"
+    if val in ("wilga", "lion-ai/wilga"):
+        return "wilga"
+    if val in ("piper", "piper-tts", ""):
+        return "piper"
+    raise ValueError(f"Nieobsługiwany silnik TTS: {raw!r} (dozwolone: {', '.join(VALID_TTS_ENGINES)})")
+
+
+def resolve_tts_models_dir(models_dir: str | Path | None = None) -> Path:
+    if models_dir:
+        return Path(models_dir)
+    env_dir = os.environ.get("ALFRED_TTS_MODELS_DIR", "").strip()
+    if env_dir and Path(env_dir).is_dir():
+        return Path(env_dir)
+    for cand in (Path("/models/tts"), Path("/srv/models/tts")):
+        if cand.is_dir():
+            return cand
+    return Path(env_dir or "/srv/models/tts")
+
+
+def _safe_id(raw: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]", "", (raw or "").strip())
 
 
 @dataclass(frozen=True)
@@ -248,7 +387,410 @@ class ElevenLabsTTSBackend:
         )
 
 
+# ---------------------------------------------------------------------------
+# Multi-Engine Offline Polish Backends: Supertonic-3, Pokka 1.0 Q8, Wilga
+# ---------------------------------------------------------------------------
+
+_ENGINE_CACHE_LOCK = threading.Lock()
+_SUPERTONIC_RUNTIME_CACHE: dict[tuple[str, int], tuple[Any, threading.Lock]] = {}
+_POKKA_RUNTIME_CACHE: dict[str, tuple[Any, threading.Lock]] = {}
+_WILGA_RUNTIME_CACHE: dict[tuple[str, int], tuple[Any, threading.Lock]] = {}
+
+
+def clear_tts_engine_caches() -> None:
+    """Release cached heavy TTS runtimes (useful in tests or memory reclamation)."""
+    with _ENGINE_CACHE_LOCK:
+        _SUPERTONIC_RUNTIME_CACHE.clear()
+        _POKKA_RUNTIME_CACHE.clear()
+        _WILGA_RUNTIME_CACHE.clear()
+
+
+class SupertonicTTSBackend:
+    """Offline CPU Polish TTS backed by `Supertone/supertonic-3` ONNX (44.1 kHz, 10 styles M1–M5 / F1–F5)."""
+
+    def __init__(
+        self,
+        model_dir: str | Path,
+        *,
+        voice: str = "M1",
+        total_steps: int = 8,
+        speed: float = 1.05,
+        lang: str = "pl",
+        num_threads: int = 4,
+    ) -> None:
+        import supertonic  # noqa: PLC0415
+
+        mdir = Path(model_dir)
+        if not (mdir / "onnx").is_dir():
+            raise FileNotFoundError(f"Supertonic-3 ONNX directory not found: {mdir / 'onnx'}")
+        cache_key = (str(mdir.resolve()), int(num_threads))
+        with _ENGINE_CACHE_LOCK:
+            entry = _SUPERTONIC_RUNTIME_CACHE.get(cache_key)
+            if entry is None:
+                rt = supertonic.TTS(
+                    model="supertonic-3",
+                    model_dir=mdir,
+                    auto_download=False,
+                    intra_op_num_threads=int(num_threads),
+                    inter_op_num_threads=1,
+                )
+                entry = (rt, threading.Lock())
+                _SUPERTONIC_RUNTIME_CACHE[cache_key] = entry
+        self._tts, self._lock = entry
+        available = list(getattr(self._tts, "voice_style_names", []) or [])
+        v_clean = _safe_id(voice) or "M1"
+        if available and v_clean not in available:
+            v_clean = "M1" if "M1" in available else available[0]
+        self.voice = v_clean
+        self._style = self._tts.get_voice_style(self.voice)
+        self.total_steps = max(2, min(int(total_steps), 20))
+        self.speed = float(speed)
+        self.lang = (lang or "pl").strip().lower()
+        self.sample_rate = int(getattr(self._tts, "sample_rate", 44100))
+        self.model_name = f"supertonic-3:{self.voice}"
+
+    def synthesize(self, text: str) -> SynthesisResult:
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text="")
+        t0 = time.monotonic()
+        with self._lock:
+            wav, _dur = self._tts.synthesize(
+                cleaned,
+                voice_style=self._style,
+                total_steps=self.total_steps,
+                speed=self.speed,
+                lang=self.lang,
+            )
+        pcm = float32_to_pcm16(wav)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return SynthesisResult(
+            pcm16=pcm,
+            sample_rate=self.sample_rate,
+            model=self.model_name,
+            latency_ms=elapsed_ms,
+            text=cleaned,
+        )
+
+
+class PokkaTTSBackend:
+    """Offline CPU Polish TTS backed by `bgub/pokka` Q8 native Rust SIMD engine (24 kHz, 25 langs incl. `pl`)."""
+
+    def __init__(
+        self,
+        model_dir: str | Path,
+        *,
+        voice: str = "pl",
+        lang: str = "pl",
+        temp: float = 0.25,
+        seed: int = 470,
+        num_threads: int = 4,
+    ) -> None:
+        from pokka import PokkaTTS  # noqa: PLC0415
+
+        mdir = Path(model_dir)
+        if not (mdir / "model.safetensors").is_file():
+            raise FileNotFoundError(f"Pokka Q8 model bundle not found: {mdir / 'model.safetensors'}")
+        # Keep Rust Rayon thread pool bounded inside Docker cpuset
+        os.environ.setdefault("RAYON_NUM_THREADS", str(max(1, int(num_threads))))
+        cache_key = str(mdir.resolve())
+        with _ENGINE_CACHE_LOCK:
+            entry = _POKKA_RUNTIME_CACHE.get(cache_key)
+            if entry is None:
+                rt = PokkaTTS.from_pretrained(mdir, backend="cpu")
+                entry = (rt, threading.Lock())
+                _POKKA_RUNTIME_CACHE[cache_key] = entry
+        self._tts, self._lock = entry
+        available = list(self._tts.list_voices()) if hasattr(self._tts, "list_voices") else []
+        v_clean = _safe_id(voice) or "pl"
+        if available and v_clean not in available:
+            v_clean = "pl" if "pl" in available else available[0]
+        self.voice = v_clean
+        self.lang = (lang or "pl").strip().lower()
+        self.temp = float(temp)
+        self.seed = int(seed)
+        self.sample_rate = int(getattr(self._tts, "SAMPLE_RATE", 24000))
+        self.model_name = f"pokka:{self.voice}"
+
+    def synthesize(self, text: str) -> SynthesisResult:
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text="")
+        t0 = time.monotonic()
+        with self._lock:
+            wav, _info = self._tts.generate(
+                cleaned,
+                lang=self.lang,
+                voice=self.voice,
+                temp=self.temp,
+                seed=self.seed,
+            )
+        pcm = float32_to_pcm16(wav)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return SynthesisResult(
+            pcm16=pcm,
+            sample_rate=self.sample_rate,
+            model=self.model_name,
+            latency_ms=elapsed_ms,
+            text=cleaned,
+        )
+
+
+class WilgaTTSBackend:
+    """Offline CPU Polish TTS backed by `lion-ai/wilga` ONNX (24 kHz, 7 native Polish voices)."""
+
+    def __init__(
+        self,
+        model_dir: str | Path,
+        *,
+        voice: str = "tomasz",
+        speed: float = 1.0,
+        num_threads: int = 4,
+    ) -> None:
+        import wilga  # noqa: PLC0415
+
+        mdir = Path(model_dir)
+        pl_dir = (mdir / "pl") if (mdir / "pl" / "model.onnx").is_file() else mdir
+        if not (pl_dir / "model.onnx").is_file():
+            raise FileNotFoundError(f"Wilga Polish ONNX model not found: {pl_dir / 'model.onnx'}")
+        cache_key = (str(pl_dir.resolve()), int(num_threads))
+        with _ENGINE_CACHE_LOCK:
+            entry = _WILGA_RUNTIME_CACHE.get(cache_key)
+            if entry is None:
+                rt = wilga.Wilga(language="pl", model_dir=str(pl_dir), threads=int(num_threads))
+                entry = (rt, threading.Lock())
+                _WILGA_RUNTIME_CACHE[cache_key] = entry
+        self._tts, self._lock = entry
+        self._nothing_exc = getattr(wilga, "NothingToPronounce", ValueError)
+        available = tuple(getattr(self._tts, "voices", ()) or ())
+        v_clean = _safe_id(voice).lower() or "tomasz"
+        if available and v_clean not in available:
+            v_clean = "tomasz" if "tomasz" in available else available[0]
+        self.voice = v_clean
+        self.speed = float(speed)
+        self.sample_rate = int(getattr(self._tts, "sample_rate", 24000))
+        self.model_name = f"wilga:{self.voice}"
+
+    def synthesize(self, text: str) -> SynthesisResult:
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text="")
+        t0 = time.monotonic()
+        with self._lock:
+            try:
+                wav = self._tts.speak(cleaned, voice=self.voice, speed=self.speed)
+            except self._nothing_exc:
+                return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text=cleaned)
+        pcm = float32_to_pcm16(wav)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        return SynthesisResult(
+            pcm16=pcm,
+            sample_rate=self.sample_rate,
+            model=self.model_name,
+            latency_ms=elapsed_ms,
+            text=cleaned,
+        )
+
+
+def _pkg_installed(module_name: str) -> bool:
+    import importlib.util  # noqa: PLC0415
+
+    return importlib.util.find_spec(module_name) is not None
+
+
+def discover_tts_engines(models_dir: str | Path | None = None) -> list[dict[str, Any]]:
+    """Inspect `/models/tts` and installed Python runtimes to list all 4 local TTS engines & their Polish voices."""
+    tdir = resolve_tts_models_dir(models_dir)
+    engines: list[dict[str, Any]] = []
+
+    # 1. Piper VITS ONNX
+    piper_voices: list[dict[str, str]] = []
+    if tdir.is_dir():
+        for p in sorted(tdir.glob("*.onnx")):
+            vid = p.stem
+            piper_voices.append({"id": vid, "label": _PIPER_VOICE_LABELS.get(vid, vid)})
+    piper_pkg = _pkg_installed("piper_tts") or _pkg_installed("piper")
+    engines.append(
+        {
+            **TTS_ENGINE_META["piper"],
+            "installed": piper_pkg and len(piper_voices) > 0,
+            "package_installed": piper_pkg,
+            "weights_present": len(piper_voices) > 0,
+            "voices": piper_voices,
+        }
+    )
+
+    # 2. Wilga (lion-ai ONNX)
+    wilga_dir = tdir / "wilga" / "pl"
+    wilga_weights = (wilga_dir / "model.onnx").is_file() and (wilga_dir / "config.json").is_file()
+    wilga_voice_ids: list[str] = ["tomasz", "kuba", "jerzy", "dorota", "marta", "zosia", "nela"]
+    if wilga_weights:
+        try:
+            cfg = json.loads((wilga_dir / "config.json").read_text(encoding="utf-8"))
+            cfg_v = list(cfg.get("voices") or [])
+            if cfg_v:
+                # Put male Alfred-like voices first, then female voices
+                pref = ["tomasz", "kuba", "jerzy", "dorota", "marta", "zosia", "nela"]
+                wilga_voice_ids = [v for v in pref if v in cfg_v] + [v for v in cfg_v if v not in pref]
+        except Exception:
+            pass
+    wilga_pkg = _pkg_installed("wilga")
+    engines.append(
+        {
+            **TTS_ENGINE_META["wilga"],
+            "installed": wilga_pkg and wilga_weights,
+            "package_installed": wilga_pkg,
+            "weights_present": wilga_weights,
+            "voices": [{"id": v, "label": _WILGA_VOICE_LABELS.get(v, v)} for v in wilga_voice_ids],
+        }
+    )
+
+    # 3. Supertonic-3 (Supertone ONNX)
+    st_dir = tdir / "supertonic-3"
+    st_weights = (st_dir / "onnx" / "vocoder.onnx").is_file() and (st_dir / "voice_styles").is_dir()
+    st_voice_ids: list[str] = ["M1", "M2", "M3", "M4", "M5", "F1", "F2", "F3", "F4", "F5"]
+    if (st_dir / "voice_styles").is_dir():
+        found = sorted(p.stem for p in (st_dir / "voice_styles").glob("*.json"))
+        if found:
+            st_voice_ids = [v for v in st_voice_ids if v in found] + [v for v in found if v not in st_voice_ids]
+    st_pkg = _pkg_installed("supertonic")
+    engines.append(
+        {
+            **TTS_ENGINE_META["supertonic-3"],
+            "installed": st_pkg and st_weights,
+            "package_installed": st_pkg,
+            "weights_present": st_weights,
+            "supports_steps": True,
+            "default_steps": 8,
+            "voices": [{"id": v, "label": _SUPERTONIC_VOICE_LABELS.get(v, v)} for v in st_voice_ids],
+        }
+    )
+
+    # 4. Pokka 1.0 Q8 (bgub Rust SIMD)
+    pk_dir = tdir / "pokka"
+    pk_weights = (pk_dir / "model.safetensors").is_file() and (pk_dir / "voices" / "voices.json").is_file()
+    pk_voices: list[dict[str, str]] = [{"id": vid, "label": lbl} for vid, lbl in _POKKA_CURATED_VOICES]
+    if pk_weights:
+        try:
+            vj = json.loads((pk_dir / "voices" / "voices.json").read_text(encoding="utf-8"))
+            vlist = vj.get("voices") if isinstance(vj, dict) else []
+            avail_map = {str(item.get("id")): str(item.get("name") or item.get("id")) for item in vlist if isinstance(item, dict) and item.get("id")}
+            if avail_map:
+                curated_ids = {vid for vid, _ in _POKKA_CURATED_VOICES}
+                pk_voices = [
+                    {"id": vid, "label": lbl}
+                    for vid, lbl in _POKKA_CURATED_VOICES
+                    if vid in avail_map
+                ]
+                for vid in sorted(avail_map.keys()):
+                    if vid not in curated_ids:
+                        pk_voices.append({"id": vid, "label": f"{vid} — {avail_map[vid]}"})
+        except Exception:
+            pass
+    pk_pkg = _pkg_installed("pokka")
+    engines.append(
+        {
+            **TTS_ENGINE_META["pokka"],
+            "installed": pk_pkg and pk_weights,
+            "package_installed": pk_pkg,
+            "weights_present": pk_weights,
+            "voices": pk_voices,
+        }
+    )
+
+    return engines
+
+
+def default_tts_config(models_dir: str | Path | None = None) -> dict[str, Any]:
+    """Read current global TTS configuration from environment (`ALFRED_TTS_ENGINE`, `ALFRED_TTS_VOICE`, `ALFRED_SUPERTONIC_STEPS`)."""
+    raw_eng = os.environ.get("ALFRED_TTS_ENGINE", "piper").strip()
+    try:
+        engine = normalize_tts_engine(raw_eng)
+    except ValueError:
+        engine = "piper"
+
+    raw_voice = os.environ.get("ALFRED_TTS_VOICE", "").strip()
+    if not raw_voice:
+        if engine == "piper":
+            raw_voice = Path(os.environ.get("ALFRED_PIPER_VOICE", "pl_PL-darkman-medium").strip() or "pl_PL-darkman-medium").stem
+        else:
+            raw_voice = str(TTS_ENGINE_META[engine]["default_voice"])
+    elif engine == "piper" and raw_voice.endswith(".onnx"):
+        raw_voice = Path(raw_voice).stem
+
+    try:
+        steps = max(2, min(int(os.environ.get("ALFRED_SUPERTONIC_STEPS", "8") or "8"), 20))
+    except ValueError:
+        steps = 8
+
+    return {
+        "engine": engine,
+        "voice": raw_voice,
+        "supertonic_steps": steps,
+        "models_dir": str(resolve_tts_models_dir(models_dir)),
+    }
+
+
+def create_tts_backend(
+    *,
+    engine: str | None = None,
+    voice: str | None = None,
+    models_dir: str | Path | None = None,
+    num_threads: int = 4,
+    supertonic_steps: int | None = None,
+    allow_fallback: bool = True,
+) -> TTSBackend:
+    """Build a local offline Polish TTS backend (`piper` | `wilga` | `supertonic-3` | `pokka`).
+
+    When `allow_fallback=True` (default for production daemon), safely falls back to Piper -> MockTTSBackend
+    if the requested model weights or runtime are missing so Alfred never fails to start.
+    """
+    cfg = default_tts_config(models_dir)
+    eff_engine = normalize_tts_engine(engine if engine is not None else cfg["engine"])
+    eff_voice = (voice or "").strip()
+    if not eff_voice:
+        eff_voice = cfg["voice"] if eff_engine == cfg["engine"] else str(TTS_ENGINE_META[eff_engine]["default_voice"])
+    eff_steps = int(supertonic_steps) if supertonic_steps is not None else int(cfg["supertonic_steps"])
+    tdir = resolve_tts_models_dir(models_dir)
+
+    def _build(eng: str, v: str) -> TTSBackend:
+        if eng == "piper":
+            v_clean = _safe_id(Path(v).stem) or "pl_PL-darkman-medium"
+            model_path = tdir / f"{v_clean}.onnx"
+            if not model_path.is_file():
+                all_onnx = sorted(tdir.glob("*.onnx")) if tdir.is_dir() else []
+                if not all_onnx:
+                    raise FileNotFoundError(f"Brak modelu Piper ONNX w {tdir}")
+                model_path = all_onnx[0]
+            return PiperTTSBackend(model_path, num_threads=num_threads)
+        if eng == "wilga":
+            return WilgaTTSBackend(tdir / "wilga", voice=v or "tomasz", num_threads=num_threads)
+        if eng == "supertonic-3":
+            return SupertonicTTSBackend(
+                tdir / "supertonic-3",
+                voice=v or "M1",
+                total_steps=eff_steps,
+                num_threads=num_threads,
+            )
+        if eng == "pokka":
+            return PokkaTTSBackend(tdir / "pokka", voice=v or "pl", num_threads=num_threads)
+        raise ValueError(f"Unsupported TTS engine: {eng!r}")
+
+    try:
+        return _build(eff_engine, eff_voice)
+    except Exception as exc:
+        if not allow_fallback:
+            raise
+        log.warning("Could not initialize TTS engine %s (%s): %s; attempting Piper fallback", eff_engine, eff_voice, exc)
+        if eff_engine != "piper":
+            try:
+                return _build("piper", os.environ.get("ALFRED_PIPER_VOICE", "pl_PL-darkman-medium"))
+            except Exception as exc2:
+                log.warning("Piper fallback also unavailable: %s; using MockTTSBackend", exc2)
+        return MockTTSBackend()
+
+
 def default_piper_model_path() -> Path:
-    models_dir = Path(os.environ.get("ALFRED_TTS_MODELS_DIR", "/srv/models/tts"))
+    models_dir = resolve_tts_models_dir()
     voice = os.environ.get("ALFRED_PIPER_VOICE", "pl_PL-gosia-medium")
     return models_dir / f"{voice}.onnx"
