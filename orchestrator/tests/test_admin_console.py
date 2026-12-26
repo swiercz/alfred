@@ -35,6 +35,7 @@ class _FakeRedis:
                 (1700000001.0, json.dumps({"ts": 1700000001.0, "speaker": "przemek", "text": "Sprawdź kalendarz na jutro"})),
             ]
         }
+        self.stream_entries: list[tuple[str, dict[str, str]]] = []
         self.flushed = False
 
     def sadd(self, k: str, v: str) -> None:
@@ -59,6 +60,12 @@ class _FakeRedis:
         slice_end = None if end < 0 else end + 1
         return [val for _score, val in items[start:slice_end]]
 
+    def zremrangebyscore(self, k: str, min_s: float, _max_s: Any) -> int:
+        before = self.zsets.get(k, [])
+        after = [(sc, v) for sc, v in before if sc < float(min_s)]
+        self.zsets[k] = after
+        return len(before) - len(after)
+
     def ttl(self, k: str) -> int:
         return 120 if k in self.kv else -2
 
@@ -74,7 +81,11 @@ class _FakeRedis:
         return n
 
     def xlen(self, _k: str) -> int:
-        return 0
+        return len(self.stream_entries)
+
+    def xadd(self, k: str, fields: dict[str, str], **_kw: Any) -> str:
+        self.stream_entries.append((k, dict(fields)))
+        return f"1700000000-{len(self.stream_entries)}"
 
     def info(self, _section: str) -> dict[str, Any]:
         return {"used_memory_human": "1.2M"}
@@ -89,6 +100,7 @@ class _FakeRedis:
 class _FakePG:
     def __init__(self) -> None:
         self.purge_calls: list[dict[str, Any]] = []
+        self.saved_l1: list[dict[str, Any]] = []
         self.l3_rows = [
             L3Fact(fact_id=1, scope="HOUSEHOLD", content="Romek chodzi do przedszkola Motylki.", owner_id="przemek", category="family"),
             L3Fact(fact_id=2, scope="PRIVATE:przemek", content="TAJNY prezent urodzinowy dla Marty: zegarek.", owner_id="przemek", category="gift"),
@@ -106,6 +118,10 @@ class _FakePG:
 
     def delete_recent_l1(self, **_kw: Any) -> int:
         return 2
+
+    def save_l1_utterance(self, **kwargs: Any) -> int:
+        self.saved_l1.append(kwargs)
+        return len(self.saved_l1)
 
     def log_egress(self, _rec: Any) -> None:
         pass
@@ -218,6 +234,7 @@ class TestAdminConsoleUnit(unittest.TestCase):
             )
             ctx.privacy_store._r = fake_r
             ctx.redis_l1._r = fake_r
+            ctx.l1_stream._r = fake_r
 
             srv = create_server(ctx, host="127.0.0.1", port=0)
             port = srv.server_address[1]
@@ -285,12 +302,63 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(chat_res["l3_used"], 1)  # ONLY the 1 HOUSEHOLD fact, NEVER PRIVATE:* or SECRET!
                 self.assertIn("debug_context", chat_res)
                 self.assertEqual(len(chat_res["debug_context"]["l3_facts"]), 1)
+                self.assertFalse(chat_res["saved_to_memory"])
+                self.assertEqual(chat_res["memory_save"]["reason"], "disabled")
+                self.assertEqual(len(fake_pg.saved_l1), 0)
+                self.assertEqual(len(fake_r.stream_entries), 0)
                 ctx.debug_mode = False
                 self.assertIn("<PHONE_1>", chat_res["pii_masked"])
                 self.assertIn("Canberra", chat_res["text"])
                 for sent_payload in fake_gem.received_prompts:
                     self.assertNotIn("TAJNY prezent", sent_payload)
                     self.assertNotIn("Sekretna notatka", sent_payload)
+
+                # 2b. Optional chat memory persistence: save_to_memory=True writes L1 PG + stream:l1_transcripts
+                mem_on = post_json(
+                    "/api/chat",
+                    {
+                        "question": "Jaka jest stolica Australii?",
+                        "speaker": "przemek",
+                        "zone": "biuro",
+                        "house_mode": "SOLO_PRZEMEK",
+                        "save_to_memory": True,
+                    },
+                )
+                self.assertTrue(mem_on["saved_to_memory"])
+                self.assertEqual(mem_on["memory_save"]["reason"], "saved_to_l1_pipeline")
+                self.assertEqual(len(fake_pg.saved_l1), 1)
+                self.assertEqual(fake_pg.saved_l1[0]["node_id"], "admin-web-chat")
+                self.assertEqual(fake_pg.saved_l1[0]["speaker"], "przemek")
+                self.assertEqual(len(fake_r.stream_entries), 1)
+                self.assertEqual(fake_r.stream_entries[0][0], "stream:l1_transcripts")
+
+                # 2c. save_to_memory=True MUST still respect PRIVATE_MODE / REMOTE_AUDIENCE & F16 privacy_cmd!
+                mem_priv = post_json(
+                    "/api/chat",
+                    {
+                        "question": "Alfred, zapomnij ostatnią minutę",
+                        "speaker": "przemek",
+                        "zone": "biuro",
+                        "save_to_memory": True,
+                    },
+                )
+                self.assertFalse(mem_priv["saved_to_memory"])
+                self.assertEqual(mem_priv["memory_save"]["reason"], "privacy_cmd_skipped")
+                self.assertEqual(len(fake_pg.saved_l1), 1)
+
+                mem_remote = post_json(
+                    "/api/chat",
+                    {
+                        "question": "Jaka jest stolica Australii?",
+                        "speaker": "przemek",
+                        "zone": "biuro",
+                        "remote_audience": True,
+                        "save_to_memory": True,
+                    },
+                )
+                self.assertFalse(mem_remote["saved_to_memory"])
+                self.assertEqual(mem_remote["memory_save"]["reason"], "privacy_blocked")
+                self.assertEqual(len(fake_pg.saved_l1), 1)
 
                 # 3. Resident-Only Wake denied for romek
                 denied = post_json("/api/chat", {"question": "Włącz światło", "speaker": "romek", "zone": "salon"})

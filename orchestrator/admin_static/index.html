@@ -105,7 +105,9 @@
             <label class="chk"><input type="checkbox" id="chat-children" /> CHILDREN_PRESENT</label>
             <label class="chk"><input type="checkbox" id="chat-remote" /> REMOTE_AUDIENCE</label>
             <label class="chk"><input type="checkbox" id="chat-private" /> PRIVATE_MODE (0 chmury)</label>
-            <span class="muted-note">🛡️ Pełny <code>TurnHandler</code> (historia czatu zapisuje się lokalnie w przeglądarce)</span>
+            <label class="chk chk-memory" title="Gdy zaznaczone, wysłane wiadomości z czatu trafiają do pamięci L1 (PostgreSQL + stream:l1_transcripts) i przechodzą przez Gemmę do L2/L3 (z poszanowaniem trybu prywatnego i komend F16)">
+              <input type="checkbox" id="chat-save-memory" /> 💾 Dodawaj do pamięci (L1→L2→L3)
+            </label>
             <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm" style="margin-left:auto">🗑️ Wyczyść czat</button>
           </div>
           <div class="quick-prompts">

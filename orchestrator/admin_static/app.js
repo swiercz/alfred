@@ -163,6 +163,7 @@ function saveChatPrefs() {
         children_present: $("#chat-children").checked,
         remote_audience: $("#chat-remote").checked,
         private_mode: $("#chat-private").checked,
+        save_to_memory: $("#chat-save-memory").checked,
       })
     );
   } catch {
@@ -181,6 +182,7 @@ function restoreChatPrefsAndHistory() {
       $("#chat-children").checked = !!prefs.children_present;
       $("#chat-remote").checked = !!prefs.remote_audience;
       $("#chat-private").checked = !!prefs.private_mode;
+      $("#chat-save-memory").checked = !!prefs.save_to_memory;
     }
   } catch {
     // ignore
@@ -262,6 +264,18 @@ function renderAlfredDone(row, res) {
   }
   if (res.chime_confirm) pills.push(`<span class="pill pill-ok">🔔 CHIME_CONFIRM</span>`);
   if (res.has_more) pills.push(`<span class="pill pill-muted">[MORE]</span>`);
+  if (res.saved_to_memory) {
+    pills.push(`<span class="pill pill-ok">💾 Zapisano do pamięci (L1→L2/L3)</span>`);
+  } else if (res.memory_save?.requested) {
+    const rMap = {
+      privacy_blocked: "tryb prywatny / rozmowa zdalna",
+      privacy_cmd_skipped: "komenda F16",
+      wake_denied: "brak dostępu Wake",
+      storage_error: "błąd zapisu",
+    };
+    const rLbl = rMap[res.memory_save.reason] || res.memory_save.reason || "pominięto";
+    pills.push(`<span class="pill pill-warn">💾 Zapis pominięty: ${esc(rLbl)}</span>`);
+  }
   if (res.blocked_tools && res.blocked_tools.length) {
     pills.push(`<span class="pill pill-err">🛑 HARD BLOCK U19: ${esc(res.blocked_tools.join(", "))}</span>`);
   }
@@ -297,8 +311,10 @@ async function sendChatMessage(question) {
     children_present: $("#chat-children").checked,
     remote_audience: $("#chat-remote").checked,
     private_mode: $("#chat-private").checked,
+    save_to_memory: $("#chat-save-memory").checked,
   };
-  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode} • ${payload.chat_mode}`;
+  const memTag = payload.save_to_memory ? " • 💾 pamięć ON" : "";
+  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode} • ${payload.chat_mode}${memTag}`;
   appendUserBubble(q, ctxLabel);
   const hist = loadChatHistory();
   hist.push({ role: "user", text: q, ctxLabel, ts: Date.now() });
@@ -808,7 +824,7 @@ document.addEventListener("DOMContentLoaded", () => {
     sendChatMessage(val);
   });
   $("#btn-chat-clear").addEventListener("click", clearChatHistory);
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private"].forEach((s) =>
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory"].forEach((s) =>
     $(s).addEventListener("change", saveChatPrefs)
   );
   $$(".chip[data-prompt]").forEach((btn) =>

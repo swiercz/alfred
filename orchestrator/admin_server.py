@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -47,7 +48,7 @@ from .message_bridges import BridgeHealthMonitor, MatrixReadOnlyClient, parse_ma
 from .pii import PolishPiiScrubber
 from .privacy import HouseMode, PrivacyState
 from .router import RouteTarget, classify_query, get_default_classifier
-from .storage import PostgresStore, RedisL1Buffer, RedisPrivacyStore
+from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore
 from .streaming import GeminiClient, GeminiModelRouter
 from .turn_handler import TurnHandler, has_sensitive_context
 
@@ -583,6 +584,9 @@ class AlfredAdminContext:
 
         self.privacy_store = RedisPrivacyStore(host=self.redis_host, port=self.redis_port)
         self.redis_l1 = RedisL1Buffer(host=self.redis_l1_host, port=self.redis_l1_port)
+        self.l1_stream = RedisL1Stream(
+            host=self.redis_host, port=self.redis_port, stream_key="stream:l1_transcripts"
+        )
         self.env_mgr = EnvConfigManager(
             env_path or Path(os.environ.get("ALFRED_ENV_FILE", "/config/.env"))
         )
@@ -763,6 +767,55 @@ class AlfredAdminContext:
         rows.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
         return rows[: int(limit)]
 
+    def _record_chat_to_memory(self, *, zone: str, speaker: str, text: str) -> dict[str, Any]:
+        """Persist a Web Chat user utterance into permanent L1 (PG) and feed stream:l1_transcripts (L2/L3)."""
+        uid = f"webchat:{uuid.uuid4().hex[:12]}"
+        now_ts = time.time()
+        l1_id: int | None = None
+        stream_ok = False
+        try:
+            l1_id = self.pg.save_l1_utterance(
+                zone=zone,
+                speaker=speaker,
+                text=text,
+                external_utterance_id=uid,
+                stt_model_fast="web-chat",
+                confidence=1.0,
+                node_id="admin-web-chat",
+            )
+        except Exception as exc:
+            log.warning("Admin chat L1 PG save failed: %s", exc)
+
+        try:
+            self.l1_stream.publish(
+                zone=zone,
+                speaker=speaker,
+                text=text,
+                ts=now_ts,
+                utterance_id=uid,
+                event="utterance_draft",
+                stt_model="web-chat",
+                confidence=1.0,
+                node_id="admin-web-chat",
+            )
+            stream_ok = True
+        except Exception as exc:
+            log.warning("Admin chat stream:l1_transcripts publish failed (%s); falling back to redis-l1", exc)
+            try:
+                self.redis_l1.append_utterance(zone, speaker, text, ts=now_ts)
+            except Exception:
+                pass
+
+        saved = (l1_id is not None) or stream_ok
+        return {
+            "requested": True,
+            "saved": saved,
+            "utterance_id": l1_id,
+            "external_utterance_id": uid,
+            "stream_published": stream_ok,
+            "reason": "saved_to_l1_pipeline" if saved else "storage_error",
+        }
+
     def run_full_flow_chat(
         self,
         *,
@@ -773,6 +826,7 @@ class AlfredAdminContext:
         children_present: bool = False,
         remote_audience: bool = False,
         private_mode: bool = False,
+        save_to_memory: bool = False,
         chat_mode: str = "auto",  # 'auto' | 'mediator' | 'research'
         on_sentence: Any = None,
     ) -> dict[str, Any]:
@@ -821,6 +875,12 @@ class AlfredAdminContext:
                 "signal_details": None,
                 "chime_confirm": False,
                 "has_more": False,
+                "saved_to_memory": False,
+                "memory_save": {
+                    "requested": bool(save_to_memory),
+                    "saved": False,
+                    "reason": "wake_denied" if save_to_memory else "disabled",
+                },
             }
 
         # 2. Construct PrivacyState (also respects live Redis private_mode for the zone)
@@ -923,6 +983,16 @@ class AlfredAdminContext:
                 on_sentence=_wrapped_sentence,
             )
 
+        # 5. Optional L1 -> L2 -> L3 memory ingestion (strictly respects privacy & F16 guards!)
+        if not save_to_memory:
+            memory_save: dict[str, Any] = {"requested": False, "saved": False, "reason": "disabled"}
+        elif not privacy.allow_recording:
+            memory_save = {"requested": True, "saved": False, "reason": "privacy_blocked"}
+        elif res.backend == "system_command":
+            memory_save = {"requested": True, "saved": False, "reason": "privacy_cmd_skipped"}
+        else:
+            memory_save = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=q)
+
         total_ms = round((time.monotonic() - t0) * 1000, 1)
         out: dict[str, Any] = {
             "text": res.text,
@@ -949,12 +1019,15 @@ class AlfredAdminContext:
             "private_channel_note": res.private_channel_note,
             "chime_confirm": res.chime_confirm,
             "has_more": res.has_more,
+            "saved_to_memory": bool(memory_save["saved"]),
+            "memory_save": memory_save,
         }
         if self.debug_mode:
             out["debug_context"] = {
                 "router_target": pre_decision.target.value,
                 "router_confidence": round(pre_decision.confidence, 3),
                 "router_reason": pre_decision.reason,
+                "memory_save": memory_save,
                 "l2_summary": l2_summary or "(brak bieżącej sesji L2 w strefie)",
                 "l3_facts": [
                     {"id": f.fact_id, "scope": f.scope, "category": f.category, "content": f.content}
@@ -1199,6 +1272,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         children_present=bool(body.get("children_present", False)),
                         remote_audience=bool(body.get("remote_audience", False)),
                         private_mode=bool(body.get("private_mode", False)),
+                        save_to_memory=bool(body.get("save_to_memory", False)),
                         chat_mode=str(body.get("chat_mode") or "auto"),
                     )
                     self._send_json(res)
@@ -1237,6 +1311,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     children_present=bool(body.get("children_present", False)),
                     remote_audience=bool(body.get("remote_audience", False)),
                     private_mode=bool(body.get("private_mode", False)),
+                    save_to_memory=bool(body.get("save_to_memory", False)),
                     chat_mode=str(body.get("chat_mode") or "auto"),
                     on_sentence=lambda s: _emit("sentence", {"sentence": s}),
                 )
