@@ -8,9 +8,10 @@ const TAB_TITLES = {
   chat: "Czat Alfreda — Pełny Flow Produkcyjny",
   overview: "Status Systemu, Kontenery Docker i Router Gemini",
   proactive: "Proaktywność — Spotkania (+Dojazd), Przypomnienia & Fallback Signal",
-  memory: "Pamięć L1 / L2 / L3, Dreaming & Kasowanie",
+  memory: "Pamięć L1 / L2 / L3, Dreaming & Przeglądarka",
   kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
   bridges: "Integracje z Aplikacjami Czatowymi i Zakresy Sejfów",
+  cleanup: "Usuwanie Danych — Wybrane Kategorie, Zakres Dat, Reset i Loginy",
   config: "Tokeny, Klucze API i Konfiguracja (.env)",
   audit: "Dzienniki Audytu i Logi Kontenerów",
 };
@@ -40,6 +41,8 @@ let bridgeChatsCache = [];
 let visibilityPresetsCache = null;
 let browseRowsCache = {};
 let reclState = null;
+let editItemState = null;
+let cleanupActiveSubtab = "selective";
 
 // ---------------------------------------------------------------------------
 // Voice Audio Queue (Gapless Web Audio API Piper TTS Playback + Barge-In Stop)
@@ -240,6 +243,8 @@ function setDebugModeUI(enabled) {
   if (kgVaultWrap) kgVaultWrap.classList.toggle("hidden", !debugModeEnabled);
   const auditVaultCard = $("#audit-vault-card");
   if (auditVaultCard) auditVaultCard.classList.toggle("hidden", !debugModeEnabled);
+  const delChatVaultsWrap = $("#del-chat-vaults-wrap");
+  if (delChatVaultsWrap) delChatVaultsWrap.classList.toggle("hidden", !debugModeEnabled);
 }
 
 function updateChatContextSummary() {
@@ -464,6 +469,7 @@ async function refreshActiveTab() {
     else if (activeTab === "memory") await loadMemory();
     else if (activeTab === "kg") await loadKG();
     else if (activeTab === "bridges") await loadBridgesTab();
+    else if (activeTab === "cleanup") await loadCleanupTab();
     else if (activeTab === "config") await loadConfig();
     else if (activeTab === "audit") await loadAudit();
     else await pingHeaderStatus();
@@ -1383,24 +1389,136 @@ function renderChatAppsStatCards(containerSel, chatApps, bridgeHealth, withDelet
 async function runDeleteChatMessages(dryRun) {
   const platform = $("#del-chat-platform").value;
   const chatName = $("#del-chat-name").value.trim();
+  const includeL2 = !!$("#del-chat-include-l2")?.checked;
+  const includeVaults = !!(debugModeEnabled && $("#del-chat-include-vaults")?.checked);
   const endpoint = dryRun ? "/api/memory/messages/delete/preview" : "/api/memory/messages/delete";
   const res = await apiJson(endpoint, {
     method: "POST",
-    body: JSON.stringify({ platform, chat_name: chatName, confirm: !dryRun }),
+    body: JSON.stringify({
+      platform,
+      chat_name: chatName,
+      include_l2: includeL2,
+      include_vaults: includeVaults,
+      confirm: !dryRun,
+    }),
   });
   const targetLbl = chatName ? `${platform} / „${chatName}”` : platform;
+  const l2Part = includeL2 ? ` oraz <strong>${res.l2 ?? 0}</strong> powiązanych wątków L2` : "";
   if (dryRun) {
     $("#del-chat-result").innerHTML = `<div class="alert alert-info">
-      Podgląd (${esc(targetLbl)}): <strong>${res.messages}</strong> wiadomości i <strong>${res.digests}</strong> streszczeń (razem: ${res.total}). Loginy aplikacji pozostaną nietknięte.
+      Podgląd (${esc(targetLbl)}): <strong>${res.messages}</strong> wiadomości, <strong>${res.digests}</strong> streszczeń${l2Part} (razem: ${res.total}). Loginy aplikacji pozostaną nietknięte.
     </div>`;
     $("#btn-del-chat-exec").disabled = res.total === 0;
   } else {
     $("#del-chat-result").innerHTML = `<div class="alert alert-ok">
-      Usunięto <strong>${res.messages}</strong> wiadomości i <strong>${res.digests}</strong> streszczeń z ${esc(targetLbl)}. Loginy czatów zachowane.
+      Usunięto <strong>${res.messages}</strong> wiadomości, <strong>${res.digests}</strong> streszczeń${l2Part} z ${esc(targetLbl)}. Loginy czatów zachowane.
     </div>`;
     $("#btn-del-chat-exec").disabled = true;
     showToast(`Usunięto ${res.total} rekordów czatów (${targetLbl})`);
-    await loadMemory();
+    if (activeTab === "cleanup") await loadCleanupTab();
+    else await loadMemory();
+  }
+}
+
+function switchCleanupSubtab(sub) {
+  cleanupActiveSubtab = sub || "selective";
+  $$("#cleanup-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.cleanupSubtab === cleanupActiveSubtab));
+  $$(".cleanup-panel").forEach((p) => p.classList.toggle("active", p.id === `cleanup-panel-${cleanupActiveSubtab}`));
+}
+
+async function loadCleanupTab() {
+  const [st, pro] = await Promise.all([
+    apiJson("/api/memory/stats"),
+    apiJson("/api/proactive/overview").catch(() => ({ upcoming: [], notifications: [] })),
+  ]);
+  if (typeof st.vaults_accessible === "boolean") setDebugModeUI(st.vaults_accessible);
+  if (!$("#purge-start").value) setPresetRange(60);
+
+  const chatApps = st.chat_apps || {};
+  const msgTot = (chatApps.whatsapp?.messages_total ?? 0) + (chatApps.messenger?.messages_total ?? 0) + (chatApps.signal?.messages_total ?? 0);
+  const digTot = st.messages?.digests_total ?? 0;
+  const proRemCnt = (pro.upcoming || []).filter((x) => x.kind === "reminder").length;
+  const proNotifCnt = (pro.notifications || []).length;
+
+  const setText = (sel, txt) => { const el = $(sel); if (el) el.textContent = txt; };
+  setText("#sel-cnt-l1", `${st.l1?.total ?? 0} wypowiedzi + bufor RAM`);
+  setText("#sel-cnt-l2", `${st.l2?.total ?? 0} wątków rozmów`);
+  setText("#sel-cnt-l3", `${st.l3?.total ?? 0} faktów (${st.l3?.total_household ?? 0} wspólnych)`);
+  setText("#sel-cnt-kg", `${st.kg?.entities ?? 0} encji • ${st.kg?.relations ?? 0} relacji`);
+  setText("#sel-cnt-messages", `${msgTot} wiadomości (WA: ${chatApps.whatsapp?.messages_total ?? 0}, Msg: ${chatApps.messenger?.messages_total ?? 0}, Sig: ${chatApps.signal?.messages_total ?? 0})`);
+  setText("#sel-cnt-digests", `${digTot} streszczeń (${st.messages?.digests_action_today ?? 0} aktywnych dziś)`);
+  setText("#sel-cnt-proactive", `${proRemCnt} przypomnień • ${proNotifCnt} powiadomień`);
+  setText("#sel-cnt-router", `${st.router_training?.examples ?? 0} przykładów • ${st.router_training?.pending_queue ?? 0} w kolejce`);
+  setText("#sel-cnt-kb_jobs", "Historia uruchomień hourly / nightly / weekly");
+
+  const kpi = $("#cleanup-kpi-bar");
+  if (kpi) {
+    kpi.innerHTML = [
+      `<span class="pill pill-blue">L1: ${st.l1?.total ?? 0}</span>`,
+      `<span class="pill pill-blue">L2: ${st.l2?.total ?? 0}</span>`,
+      `<span class="pill pill-blue">L3: ${st.l3?.total ?? 0}</span>`,
+      `<span class="pill pill-purple">KG: ${(st.kg?.entities ?? 0) + (st.kg?.relations ?? 0)}</span>`,
+      `<span class="pill pill-purple">Czaty: ${msgTot}</span>`,
+      `<span class="pill pill-muted">Streszczenia: ${digTot}</span>`,
+      `<span class="pill pill-muted">Powiadomienia: ${proNotifCnt}</span>`,
+    ].join("");
+  }
+
+  // Populate datalist of real chat names for easy deletion without typing from memory
+  const dl = $("#del-chat-names-list");
+  if (dl) {
+    const names = new Set();
+    for (const p of ["whatsapp", "messenger", "signal"]) {
+      for (const c of (chatApps[p]?.top_chats || [])) {
+        if (c.chat_name) names.add(c.chat_name);
+      }
+    }
+    dl.innerHTML = Array.from(names).sort().map((n) => `<option value="${esc(n)}"></option>`).join("");
+  }
+}
+
+async function runSelectiveWipe(dryRun) {
+  const cats = $$(".sel-wipe-cat:checked").map((el) => el.value);
+  const clearWebChat = !!$("#sel-wipe-webchat")?.checked;
+  const incVaults = !!$("#sel-wipe-include-vaults")?.checked;
+  if (!cats.length && !clearWebChat) {
+    showToast("Zaznacz przynajmniej jedną kategorię do usunięcia", true);
+    return;
+  }
+  if (!cats.length && clearWebChat) {
+    if (dryRun) {
+      $("#sel-wipe-result").innerHTML = '<div class="alert alert-info">Podgląd: zostanie wyczyszczona wyłącznie lokalna historia czatu w tej przeglądarce.</div>';
+      $("#btn-sel-wipe-exec").disabled = false;
+    } else {
+      clearChatHistory();
+      $("#sel-wipe-result").innerHTML = '<div class="alert alert-ok">Wyczyszczono lokalną historię czatu w przeglądarce.</div>';
+      $("#btn-sel-wipe-exec").disabled = true;
+      showToast("Wyczyszczono lokalną historię czatu");
+    }
+    return;
+  }
+  const ep = dryRun ? "/api/memory/selective-wipe/preview" : "/api/memory/selective-wipe";
+  const res = await apiJson(ep, {
+    method: "POST",
+    body: JSON.stringify({ categories: cats, include_vaults: incVaults, confirm: !dryRun }),
+  });
+  const c = res.counts || {};
+  const parts = Object.entries(c).filter(([k]) => k !== "total").map(([k, v]) => `${k}: ${v}`).join(" • ");
+  if (dryRun) {
+    const vNote = incVaults ? " (w tym sejfy PRIVATE:*)" : " (sejfy PRIVATE:* nietykalne)";
+    $("#sel-wipe-result").innerHTML = `<div class="alert alert-info">
+      Podgląd usuwania wybranych kategorii: <strong>${c.total ?? 0}</strong> rekordów (${esc(parts)})${esc(vNote)}${clearWebChat ? " + lokalny czat w przeglądarce" : ""}.<br/>
+      <strong>Domownicy i loginy czatów pozostają zachowane.</strong>
+    </div>`;
+    $("#btn-sel-wipe-exec").disabled = (c.total ?? 0) === 0 && !clearWebChat && !incVaults;
+  } else {
+    if (clearWebChat) clearChatHistory();
+    $("#sel-wipe-result").innerHTML = `<div class="alert alert-ok">
+      ✅ Usunięto wybrane kategorie: <strong>${c.total ?? 0}</strong> rekordów (${esc(parts)})${res.redis_l1_flushed ? " + bufor Redis L1" : ""}${clearWebChat ? " + historia czatu" : ""}.
+    </div>`;
+    $("#btn-sel-wipe-exec").disabled = true;
+    showToast(`Usunięto ${c.total ?? 0} rekordów z wybranych kategorii`);
+    await loadCleanupTab();
   }
 }
 
@@ -1711,8 +1829,140 @@ function updateBrowseBatchBar() {
   const cnt = $("#browse-batch-count");
   if (!bar || !cnt) return;
   const n = browseSelectedIds.size;
+  const layer = $("#browse-layer")?.value || "l1";
   bar.classList.toggle("hidden", n === 0);
   cnt.innerHTML = `Zaznaczono: <strong>${n}</strong>`;
+  const reclBtn = $("#btn-browse-batch-recl");
+  if (reclBtn) reclBtn.classList.toggle("hidden", !["l1", "l2", "l3", "messages", "kg"].includes(layer));
+  const doneBtn = $("#btn-browse-batch-done");
+  if (doneBtn) doneBtn.classList.toggle("hidden", layer !== "digests");
+}
+
+function digestStatusPillHtml(status, actionToday, recurrence) {
+  const st = String(status || "active");
+  const recMap = { daily: "🔁 Codziennie", weekly: "🔁 Co tydzień", monthly: "🔁 Co miesiąc", yearly: "🔁 Co rok" };
+  const recBadge = recMap[recurrence] ? ` <span class="pill pill-purple">${recMap[recurrence]}</span>` : "";
+  if (st === "done") return `<span class="pill pill-ok">✓ Zrobione</span>${recBadge}`;
+  if (st === "dismissed") return `<span class="pill pill-muted">✖ Odrzucone</span>`;
+  if (st === "expired") return `<span class="pill pill-muted">⌛ Wygasło</span>`;
+  if (st === "snoozed") return `<span class="pill pill-blue">💤 Uśpione</span>${recBadge}`;
+  if (actionToday) return `<span class="pill pill-warn">🔥 PILNE DZIŚ</span>${recBadge}`;
+  return `<span class="pill pill-muted">Informacyjne</span>${recBadge}`;
+}
+
+function openEditItemModal(layer, itemId) {
+  const row = browseRowsCache[String(itemId)];
+  if (!row) { showToast("Nie znaleziono wpisu do edycji — odśwież listę", true); return; }
+  editItemState = { layer, id: itemId, row };
+  const modal = $("#edit-item-modal");
+  const titleEl = $("#edit-item-title");
+  const subEl = $("#edit-item-subtitle");
+  const fieldsEl = $("#edit-item-fields");
+  const layerNames = { l1: "Wypowiedź L1", l2: "Wątek rozmowy L2", l3: "Fakt pamięci L3", messages: "Wiadomość z czatu", digests: "Streszczenie / zadanie z czatu" };
+  titleEl.textContent = `✏️ Edycja: ${layerNames[layer] || layer}`;
+  subEl.textContent = `ID: ${itemId} • Zakres: ${row.scope || "HOUSEHOLD"}`;
+
+  if (layer === "l1") {
+    fieldsEl.innerHTML = `
+      <div class="grid-2" style="gap:8px">
+        <div class="edit-field-row"><label>Strefa</label><input type="text" id="ed-zone" value="${esc(row.zone || "")}" /></div>
+        <div class="edit-field-row"><label>Mówca</label><input type="text" id="ed-speaker" value="${esc(row.speaker || "")}" /></div>
+      </div>
+      <div class="edit-field-row"><label>Treść transkrypcji</label><textarea id="ed-text" rows="5" required>${esc(row.text_refined || row.text || "")}</textarea></div>`;
+  } else if (layer === "l2") {
+    fieldsEl.innerHTML = `
+      <div class="grid-2" style="gap:8px">
+        <div class="edit-field-row"><label>Temat wątku</label><input type="text" id="ed-topic" value="${esc(row.topic || "")}" /></div>
+        <div class="edit-field-row"><label>Strefa</label><input type="text" id="ed-zone" value="${esc(row.zone || "")}" /></div>
+      </div>
+      <div class="edit-field-row"><label>Uczestnicy (po przecinku)</label><input type="text" id="ed-participants" value="${esc((row.participants || []).join(", "))}" /></div>
+      <div class="edit-field-row"><label>Streszczenie L2 (JSON lub tekst)</label><textarea id="ed-summary" rows="6">${esc(row.summary || "")}</textarea></div>`;
+  } else if (layer === "l3") {
+    fieldsEl.innerHTML = `
+      <div class="edit-field-row"><label>Treść faktu L3 (embedding 1024-dim zostanie przeliczony automatycznie)</label><textarea id="ed-content" rows="4" required>${esc(row.content || "")}</textarea></div>
+      <div class="grid-2" style="gap:8px">
+        <div class="edit-field-row"><label>Kategoria</label><input type="text" id="ed-category" value="${esc(row.category || "other")}" /></div>
+        <div class="edit-field-row"><label>Źródło</label><input type="text" id="ed-source" value="${esc(row.source || "")}" /></div>
+      </div>
+      <label class="chk mt-4"><input type="checkbox" id="ed-confirmed" ${row.confirmed ? "checked" : ""} /> Fakt potwierdzony (confirmed)</label>`;
+  } else if (layer === "messages") {
+    fieldsEl.innerHTML = `
+      <div class="grid-2" style="gap:8px">
+        <div class="edit-field-row"><label>Nazwa czatu</label><input type="text" id="ed-chat-name" value="${esc(row.chat_name || "")}" /></div>
+        <div class="edit-field-row"><label>Nadawca</label><input type="text" id="ed-sender-name" value="${esc(row.sender_name || "")}" /></div>
+      </div>
+      <div class="edit-field-row"><label>Treść wiadomości</label><textarea id="ed-content" rows="5" required>${esc(row.content || "")}</textarea></div>`;
+  } else if (layer === "digests") {
+    const stOpts = ["active", "done", "snoozed", "expired", "dismissed"].map((s) =>
+      `<option value="${s}" ${(row.status || "active") === s ? "selected" : ""}>${s}</option>`
+    ).join("");
+    const recOpts = [["none", "Jednorazowe (wygasa)"], ["daily", "Codziennie"], ["weekly", "Co tydzień"], ["monthly", "Co miesiąc"], ["yearly", "Co rok"]].map(([v, l]) =>
+      `<option value="${v}" ${(row.recurrence || "none") === v ? "selected" : ""}>${l}</option>`
+    ).join("");
+    fieldsEl.innerHTML = `
+      <div class="edit-field-row"><label>Streszczenie / treść sprawy</label><textarea id="ed-summary" rows="4" required>${esc(row.summary || "")}</textarea></div>
+      <div class="grid-2" style="gap:8px">
+        <div class="edit-field-row"><label>Termin (np. 2026-12-27 lub puste)</label><input type="text" id="ed-deadline" value="${esc(row.deadline || "")}" /></div>
+        <div class="edit-field-row"><label>Status</label><select id="ed-status">${stOpts}</select></div>
+      </div>
+      <div class="grid-2" style="gap:8px">
+        <div class="edit-field-row"><label>Powtarzalność</label><select id="ed-recurrence">${recOpts}</select></div>
+        <div class="edit-field-row" style="display:flex;align-items:flex-end;padding-bottom:6px">
+          <label class="chk"><input type="checkbox" id="ed-action-today" ${row.action_today ? "checked" : ""} /> 🔥 Wymaga działania dziś (action_today)</label>
+        </div>
+      </div>`;
+  }
+  modal.classList.remove("hidden");
+}
+
+function closeEditItemModal() {
+  editItemState = null;
+  $("#edit-item-modal")?.classList.add("hidden");
+}
+
+async function saveEditItem(e) {
+  e.preventDefault();
+  if (!editItemState) return;
+  const { layer, id } = editItemState;
+  let updates = {};
+  if (layer === "l1") {
+    updates = { zone: $("#ed-zone").value.trim(), speaker: $("#ed-speaker").value.trim(), text: $("#ed-text").value.trim() };
+  } else if (layer === "l2") {
+    updates = { topic: $("#ed-topic").value.trim(), zone: $("#ed-zone").value.trim(), participants: $("#ed-participants").value.trim(), summary: $("#ed-summary").value.trim() };
+  } else if (layer === "l3") {
+    updates = { content: $("#ed-content").value.trim(), category: $("#ed-category").value.trim(), source: $("#ed-source").value.trim(), confirmed: !!$("#ed-confirmed").checked };
+  } else if (layer === "messages") {
+    updates = { chat_name: $("#ed-chat-name").value.trim(), sender_name: $("#ed-sender-name").value.trim(), content: $("#ed-content").value.trim() };
+  } else if (layer === "digests") {
+    updates = {
+      summary: $("#ed-summary").value.trim(),
+      deadline: $("#ed-deadline").value.trim(),
+      status: $("#ed-status").value,
+      recurrence: $("#ed-recurrence").value,
+      action_today: !!$("#ed-action-today").checked,
+    };
+  }
+  await apiJson("/api/debug/memory/item/update", {
+    method: "POST",
+    body: JSON.stringify({ layer, id, updates }),
+  });
+  closeEditItemModal();
+  showToast("Zapisano zmiany w pamięci");
+  await loadMemoryBrowse();
+}
+
+async function deleteMemoryItems(layer, ids) {
+  if (!ids || !ids.length) return;
+  const msg = ids.length === 1
+    ? `Trwale usunąć wpis ${layer.toUpperCase()} (${ids[0]})?`
+    : `Trwale usunąć ${ids.length} zaznaczonych wpisów z warstwy ${layer.toUpperCase()}?`;
+  if (!confirm(msg)) return;
+  const res = await apiJson("/api/debug/memory/item/delete", {
+    method: "POST",
+    body: JSON.stringify({ layer, ids }),
+  });
+  showToast(`Usunięto ${res.deleted ?? 0} wpis(ów) z ${layer.toUpperCase()}`);
+  await Promise.all([loadMemoryBrowse(), loadMemory()]);
 }
 
 async function loadMemoryBrowse() {
@@ -1751,7 +2001,11 @@ async function loadMemoryBrowse() {
         <td>${esc(r.speaker)}</td>
         <td>${esc(r.text)}${refLine}</td>
         <td>${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div>
-            <div class="mt-4"><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l1" data-recl-id="${esc(r.id)}">🏷️ Prywatność</button></div></td>
+            <div class="btn-row mt-4">
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="l1" data-edit-item-id="${esc(r.id)}" title="Edytuj wypowiedź L1">✏️</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l1" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
+              <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="l1" data-del-item-id="${esc(r.id)}" title="Usuń wypowiedź L1">🗑️</button>
+            </div></td>
       </tr>`;
     }).join("") || '<tr><td colspan="6" class="muted-note">Brak wpisów L1</td></tr>';
   } else if (layer === "redis_l1") {
@@ -1792,7 +2046,9 @@ async function loadMemoryBrowse() {
             <div class="source-bar">${l1Jump}${chatJump}${digJump}${l3Jump}</div>
             <div class="btn-row mt-8">
               <button type="button" class="btn btn-primary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.id)}" title="Otwórz pełne drzewo źródeł (L1, czaty, streszczenia i fakty L3)">🔍 Źródła</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l2" data-recl-id="${esc(r.id)}">🏷️ Prywatność</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="l2" data-edit-item-id="${esc(r.id)}" title="Edytuj temat lub streszczenie L2">✏️</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l2" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
+              <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="l2" data-del-item-id="${esc(r.id)}" title="Usuń wątek L2 (źródłowe L1/czaty zostaną odpięte)">🗑️</button>
             </div></td>
         <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
         <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
@@ -1832,45 +2088,75 @@ async function loadMemoryBrowse() {
       <td class="muted-note">${esc(r.source || "—")}</td>
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
           <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div>
-          <div class="mt-4"><button type="button" class="btn btn-primary btn-sm" data-recl-layer="l3" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności tego faktu oraz kaskadowo powiązanych L2 i L1">🏷️ Zmień poziom</button></div></td>
+          <div class="btn-row mt-4">
+            <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="l3" data-edit-item-id="${esc(r.id)}" title="Edytuj treść faktu L3">✏️</button>
+            <button type="button" class="btn btn-primary btn-sm" data-recl-layer="l3" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności faktu i powiązanych L2/L1">🏷️</button>
+            <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="l3" data-del-item-id="${esc(r.id)}" title="Usuń fakt L3">🗑️</button>
+          </div></td>
     </tr>`;
     }).join("") || '<tr><td colspan="6" class="muted-note">Brak faktów L3 dla wybranego filtra</td></tr>';
   } else if (layer === "kg") {
-    head.innerHTML = "<tr><th>Data</th><th>Zakres</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Akcje</th></tr>";
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data</th><th>Zakres</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Akcje</th></tr>';
     body.innerHTML = rows.map((r) => `<tr>
+      <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td><td>${scopePillHtml(r.scope)}</td><td><strong>${esc(r.subject)}</strong></td>
       <td><code>${esc(r.predicate)}</code></td><td><strong>${esc(r.object)}</strong></td>
-      <td><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="kg_relation" data-recl-id="${esc(r.id)}">🏷️ Zakres</button></td>
-    </tr>`).join("") || '<tr><td colspan="6" class="muted-note">Brak relacji w Grafie Wiedzy</td></tr>';
+      <td><div class="btn-row">
+        <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="kg_relation" data-recl-id="${esc(r.id)}">🏷️</button>
+        <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="kg" data-del-item-id="${esc(r.id)}">🗑️</button>
+      </div></td>
+    </tr>`).join("") || '<tr><td colspan="7" class="muted-note">Brak relacji w Grafie Wiedzy</td></tr>';
   } else if (layer === "router") {
-    head.innerHTML = "<tr><th>Czas</th><th>Zapytanie</th><th>Etykieta</th><th>Źródło</th></tr>";
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Czas</th><th>Zapytanie</th><th>Etykieta</th><th>Źródło &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => `<tr>
+      <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td><td>${esc(r.query)}</td>
       <td><span class="pill pill-purple">${esc(r.label)}</span></td>
-      <td class="muted-note">${esc(r.source)}</td>
-    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak przykładów douczania routera</td></tr>';
+      <td><span class="muted-note">${esc(r.source)}</span> <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="router" data-del-item-id="${esc(r.id)}">🗑️</button></td>
+    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak przykładów douczania routera</td></tr>';
   } else if (layer === "messages") {
-    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ &amp; Wątek L2</th><th>Treść</th></tr>";
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Czas</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ &amp; Wątek L2</th><th>Treść &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       const l2Link = r.l2_session_id
         ? `<div class="mt-4"><span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(r.l2_session_id)}" title="Przejdź do wątku L2 tej wiadomości">🧵 L2</span>
            <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.l2_session_id)}" title="Otwórz drzewo źródeł wątku L2">🔍</button></div>`
         : '<div class="muted-note mt-4">czeka na L2</div>';
       return `<tr>
+      <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
       <td><strong>${esc(r.chat_name)}</strong><div class="muted-note">${esc(r.sender_name)}</div></td>
-      <td><code>${esc(r.kind)}</code>${l2Link}</td><td>${esc(r.content)}</td>
+      <td><code>${esc(r.kind)}</code>${l2Link}</td>
+      <td><div>${esc(r.content)}</div>
+        <div class="btn-row mt-4">
+          <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="messages" data-edit-item-id="${esc(r.id)}" title="Edytuj wiadomość">✏️</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="messages" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
+          <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="messages" data-del-item-id="${esc(r.id)}" title="Usuń wiadomość">🗑️</button>
+        </div></td>
     </tr>`;
-    }).join("") || '<tr><td colspan="5" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
+    }).join("") || '<tr><td colspan="6" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
   } else {
-    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Czat</th><th>Pilne dziś</th><th>Streszczenie (Gemma)</th><th>Termin</th></tr>";
-    body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.ts)}</td>
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data wiad.</th><th>Zakres / Czat</th><th>Status / Pilność</th><th>Streszczenie (Gemma)</th><th>Termin &amp; Akcje</th></tr>';
+    body.innerHTML = rows.map((r) => {
+      const expNote = r.expires_at ? `<div class="muted-note">wygasa: ${fmtTime(r.expires_at)}</div>` : "";
+      const doneQuick = r.status === "active"
+        ? `<button type="button" class="btn btn-secondary btn-sm" data-digest-act="done" data-digest-id="${esc(r.id)}" title="Oznacz jako zrobione">✓</button>
+           <button type="button" class="btn btn-secondary btn-sm" data-digest-act="snooze" data-digest-id="${esc(r.id)}" title="Uśpij na 24h">💤</button>`
+        : "";
+      return `<tr>
+      <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
+      <td>${fmtTime(r.source_latest_at || r.ts)}</td>
       <td>${scopePillHtml(r.scope)}<div class="mt-4"><strong>${esc(r.platform)}</strong>: ${esc(r.chat_name)}</div></td>
-      <td>${r.action_today ? '<span class="pill pill-warn">TAK</span>' : '<span class="pill pill-muted">NIE</span>'}</td>
-      <td>${esc(r.summary)}</td><td><code>${esc(r.deadline || "—")}</code></td>
-    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak streszczeń</td></tr>';
+      <td>${digestStatusPillHtml(r.status, r.action_today, r.recurrence)}</td>
+      <td>${esc(r.summary)}</td>
+      <td><code>${esc(r.deadline || "—")}</code>${expNote}
+        <div class="btn-row mt-4">
+          ${doneQuick}
+          <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="digests" data-edit-item-id="${esc(r.id)}" title="Edytuj streszczenie / termin / powtarzalność">✏️</button>
+          <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="digests" data-del-item-id="${esc(r.id)}" title="Usuń streszczenie">🗑️</button>
+        </div></td>
+    </tr>`;
+    }).join("") || '<tr><td colspan="6" class="muted-note">Brak streszczeń</td></tr>';
   }
 }
 
@@ -3168,12 +3454,15 @@ async function loadProactiveTab(forceRefreshCal = false) {
             : `<span class="pill pill-muted">0 min</span>`;
           const actions = it.kind === "reminder"
             ? `<div class="btn-row">
-                 <button type="button" class="btn btn-secondary btn-sm" data-rem-status="done" data-rem-id="${it.id}" title="Oznacz jako zrobione">✓</button>
+                 <button type="button" class="btn btn-secondary btn-sm" data-rem-status="done" data-rem-id="${it.id}" title="${it.recurrence && it.recurrence !== "none" ? "Zakończ obecny cykl i przesuń na kolejny" : "Oznacz jako zrobione"}">✓</button>
+                 <button type="button" class="btn btn-secondary btn-sm" data-rem-status="snooze" data-rem-id="${it.id}" title="Przełóż o 24h">💤</button>
                  <button type="button" class="btn btn-danger btn-sm" data-rem-status="delete" data-rem-id="${it.id}" title="Usuń">🗑️</button>
                </div>`
             : '<span class="pill pill-muted">iCal</span>';
+          const recLblMap = { daily: "🔁 Codziennie", weekly: "🔁 Co tydzień", monthly: "🔁 Co miesiąc", yearly: "🔁 Co rok" };
+          const recPill = recLblMap[it.recurrence] ? `<div class="mt-4"><span class="pill pill-purple">${recLblMap[it.recurrence]}</span></div>` : "";
           return `<tr>
-            <td><strong>${esc(it.start_hhmm || "—")}</strong>${leaveInfo}</td>
+            <td><strong>${esc(it.start_hhmm || "—")}</strong>${leaveInfo}${recPill}</td>
             <td><strong>${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}${it.details ? `<div class="muted-note">${esc(it.details)}</div>` : ""}</td>
             <td>${travelCell}</td>
             <td>${scopePillHtml(it.scope)}<div class="muted-note">→ ${esc(it.recipient || "household")}</div></td>
@@ -3181,6 +3470,34 @@ async function loadProactiveTab(forceRefreshCal = false) {
           </tr>`;
         }).join("")
       : '<tr><td colspan="5" class="muted-note">Brak nadchodzących spotkań w iCal i przypomnień. Dodaj termin powyżej lub wklej linki ICS w Konfiguracji.</td></tr>';
+  }
+
+  // Active action-today chat tasks (auto-expiring)
+  const digs = data.action_digests || [];
+  if ($("#proactive-digests-count")) $("#proactive-digests-count").textContent = `${digs.length} aktywnych`;
+  const dBody = $("#proactive-digests-tbody");
+  if (dBody) {
+    dBody.innerHTML = digs.length
+      ? digs.map((d) => {
+          const expHtml = d.expires_at
+            ? `<div class="muted-note">⏳ wygasa: ${fmtTime(d.expires_at)}</div>`
+            : (d.recurrence && d.recurrence !== "none" ? '<div class="muted-note">♾️ cykliczne</div>' : "");
+          const recOpts = [["none", "Jednorazowe"], ["daily", "Codziennie"], ["weekly", "Co tydzień"], ["monthly", "Co miesiąc"]].map(([v, l]) =>
+            `<option value="${v}" ${(d.recurrence || "none") === v ? "selected" : ""}>${l}</option>`
+          ).join("");
+          return `<tr>
+            <td>${scopePillHtml(d.scope)}<div class="mt-4"><strong>${esc(d.platform)}</strong>: ${esc(d.chat_name)}</div><div class="muted-note">${fmtTime(d.source_ts)}</div></td>
+            <td>${digestStatusPillHtml(d.status, d.action_today, d.recurrence)}<div class="mt-4">${esc(d.summary)}</div></td>
+            <td><code>${esc(d.deadline || "dziś")}</code>${expHtml}</td>
+            <td><select class="select-sm" data-digest-recur="${d.id}">${recOpts}</select></td>
+            <td><div class="btn-row">
+              <button type="button" class="btn btn-primary btn-sm" data-digest-act="done" data-digest-id="${d.id}" title="Zrobione">✓</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-digest-act="snooze" data-digest-id="${d.id}" title="Przełóż na jutro (+24h)">💤</button>
+              <button type="button" class="btn btn-danger btn-sm" data-digest-act="dismissed" data-digest-id="${d.id}" title="Odrzuć">✖</button>
+            </div></td>
+          </tr>`;
+        }).join("")
+      : '<tr><td colspan="5" class="muted-note">Brak aktywnych spraw na dziś z czatów — przeterminowane i stare zadania wygasły automatycznie 🎉</td></tr>';
   }
 
   // Notifications history table
@@ -3221,6 +3538,7 @@ async function createProactiveReminder(e) {
       recipient: $("#pro-rem-recipient").value,
       scope: $("#pro-rem-scope").value,
       severity: $("#pro-rem-severity").value,
+      recurrence: $("#pro-rem-recurrence")?.value || "none",
     }),
   });
   $("#pro-rem-title").value = "";
@@ -3390,8 +3708,9 @@ function buildCommandPaletteItems(query) {
     { icon: "🔔", title: "Proaktywność i Dojazd", sub: "Zakładka 3 • Spotkania, Przypomnienia, Fallback Signal", run: () => switchTab("proactive") },
     { icon: "🧠", title: "Pamięć & Dreaming", sub: "Zakładka 4 • L1/L2/L3, Sejfy, Kasowanie", run: () => switchTab("memory") },
     { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Zakładka 4 • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
-    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 5 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
-    { icon: "🔑", title: "Tokeny i Konfiguracja", sub: "Zakładka 6 • .env, Home Assistant", run: () => switchTab("config") },
+    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 6 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
+    { icon: "🗑️", title: "Usuwanie danych", sub: "Zakładka 7 • Wybrane kategorie, Zakres dat, Pełny reset, Loginy", run: () => switchTab("cleanup") },
+    { icon: "🔑", title: "Tokeny i Konfiguracja", sub: "Zakładka 8 • .env, Home Assistant", run: () => switchTab("config") },
     { icon: "📜", title: "Audyt i Logi", sub: "Zakładka 7 • Logi Docker, Egress, Sejfy", run: () => switchTab("audit") },
     { icon: "↻", title: "Odśwież bieżącą zakładkę", sub: "Akcja", run: () => refreshActiveTab() },
     { icon: "⚡", title: "Uruchom Dreaming: L1 → L2", sub: "Pamięć • Gemma-4-12B", run: () => { switchTab("memory"); $("#btn-dream-l1-l2")?.click(); } },
@@ -3548,6 +3867,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
+      if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
       if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
       if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
       if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
@@ -3698,19 +4018,29 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.dataset.signalQrBtn) {
       await openPairModal({ platform: "signal", user: "przemek", mode: "qr" });
     } else if (t.dataset.pickDelChat) {
-      const dd = $("#memory-danger-drawer");
-      if (dd) dd.open = true;
+      switchTab("cleanup");
+      switchCleanupSubtab("chat");
       $("#del-chat-platform").value = t.dataset.pickDelChat;
       $("#del-chat-name").value = t.dataset.chatName || "";
       await runDeleteChatMessages(true);
-      $("#del-chat-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else if (t.dataset.quickDelPlatform) {
-      const dd = $("#memory-danger-drawer");
-      if (dd) dd.open = true;
+      switchTab("cleanup");
+      switchCleanupSubtab("chat");
       $("#del-chat-platform").value = t.dataset.quickDelPlatform;
       $("#del-chat-name").value = "";
       await runDeleteChatMessages(true);
-      $("#del-chat-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } else if (t.dataset.editItemLayer && t.dataset.editItemId) {
+      openEditItemModal(t.dataset.editItemLayer, t.dataset.editItemId);
+    } else if (t.dataset.delItemLayer && t.dataset.delItemId) {
+      await deleteMemoryItems(t.dataset.delItemLayer, [t.dataset.delItemId]);
+    } else if (t.dataset.digestAct && t.dataset.digestId) {
+      await apiJson("/api/proactive/digests/status", {
+        method: "POST",
+        body: JSON.stringify({ id: Number(t.dataset.digestId), action: t.dataset.digestAct }),
+      });
+      showToast(t.dataset.digestAct === "done" ? "Oznaczono jako zrobione ✓" : (t.dataset.digestAct === "snooze" ? "Przełożono na jutro (+24h) 💤" : "Zaktualizowano zadanie"));
+      if (activeTab === "proactive") await loadProactiveTab(false);
+      else if (activeTab === "memory") await loadMemoryBrowse();
     } else if (t.dataset.kgEditEntity) {
       const ent = kgCache.entities.find((x) => String(x.entity_id) === t.dataset.kgEditEntity);
       if (ent) {
@@ -3970,8 +4300,85 @@ document.addEventListener("DOMContentLoaded", () => {
       scope: "HOUSEHOLD",
     });
   });
-  document.body.addEventListener("change", (e) => {
+  $("#btn-browse-batch-del")?.addEventListener("click", async () => {
+    const ids = Array.from(browseSelectedIds);
+    if (!ids.length) return;
+    await deleteMemoryItems($("#browse-layer").value, ids);
+  });
+  $("#btn-browse-batch-done")?.addEventListener("click", async () => {
+    const ids = Array.from(browseSelectedIds);
+    if (!ids.length) return;
+    for (const id of ids) {
+      await apiJson("/api/proactive/digests/status", { method: "POST", body: JSON.stringify({ id: Number(id), action: "done" }) });
+    }
+    showToast(`Oznaczono ${ids.length} spraw jako zrobione ✓`);
+    await loadMemoryBrowse();
+  });
+
+  // Edit Item Modal handlers
+  $("#btn-edit-item-close")?.addEventListener("click", closeEditItemModal);
+  $("#btn-edit-item-cancel")?.addEventListener("click", closeEditItemModal);
+  $("#edit-item-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#edit-item-modal")) closeEditItemModal();
+  });
+  $("#edit-item-form")?.addEventListener("submit", (e) => saveEditItem(e).catch((err) => showToast(err.message, true)));
+
+  // Dedicated Cleanup Tab (Usuwanie danych) controls
+  $("#btn-memory-goto-cleanup")?.addEventListener("click", () => { switchTab("cleanup"); switchCleanupSubtab("selective"); });
+  $("#btn-bridges-goto-logins")?.addEventListener("click", () => { switchTab("cleanup"); switchCleanupSubtab("logins"); });
+  $$("#cleanup-subtabs .subtab-btn").forEach((b) =>
+    b.addEventListener("click", () => switchCleanupSubtab(b.dataset.cleanupSubtab))
+  );
+  $$("[data-sel-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.selPreset;
+      const memSet = new Set(["l1", "l2", "l3", "kg"]);
+      const chatSet = new Set(["messages", "digests"]);
+      $$(".sel-wipe-cat").forEach((cb) => {
+        if (p === "all") cb.checked = true;
+        else if (p === "none") cb.checked = false;
+        else if (p === "memory") cb.checked = memSet.has(cb.value);
+        else if (p === "chats") cb.checked = chatSet.has(cb.value);
+      });
+      if ($("#sel-wipe-webchat")) $("#sel-wipe-webchat").checked = p === "all";
+      $("#btn-sel-wipe-exec").disabled = true;
+    });
+  });
+  $$(".sel-wipe-cat, #sel-wipe-webchat, #sel-wipe-include-vaults").forEach((el) => {
+    el.addEventListener("change", () => { $("#btn-sel-wipe-exec").disabled = true; });
+  });
+  $("#btn-sel-wipe-preview")?.addEventListener("click", () => runSelectiveWipe(true).catch((e) => showToast(e.message, true)));
+  $("#btn-sel-wipe-exec")?.addEventListener("click", () => {
+    if (!confirm("Trwale usunąć zaznaczone kategorie danych? Domownicy i loginy czatów pozostaną zachowane.")) return;
+    runSelectiveWipe(false).catch((e) => showToast(e.message, true));
+  });
+  $$(".preset-range-older").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const days = Number(btn.dataset.days || 30);
+      const end = new Date(Date.now() - days * 86400 * 1000);
+      const start = new Date(2015, 0, 1, 0, 0);
+      $("#purge-start").value = toLocalDatetimeInput(start);
+      $("#purge-end").value = toLocalDatetimeInput(end);
+      $("#btn-purge-exec").disabled = true;
+      $("#purge-result").innerHTML = "";
+    });
+  });
+
+  document.body.addEventListener("change", async (e) => {
     const t = e.target;
+    if (t && t.dataset && t.dataset.digestRecur) {
+      try {
+        await apiJson("/api/proactive/digests/status", {
+          method: "POST",
+          body: JSON.stringify({ id: Number(t.dataset.digestRecur), action: "recurrence_only", recurrence: t.value }),
+        });
+        showToast(`Zmieniono cykl zadania na: ${t.value}`);
+        if (activeTab === "proactive") await loadProactiveTab(false);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
     if (t && t.id === "browse-chk-all") {
       browseSelectedIds.clear();
       $$(".browse-row-chk").forEach((cb) => {
@@ -3994,9 +4401,11 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#del-chat-platform").addEventListener("change", () => { $("#btn-del-chat-exec").disabled = true; });
   $("#del-chat-name").addEventListener("input", () => { $("#btn-del-chat-exec").disabled = true; });
+  $("#del-chat-include-l2")?.addEventListener("change", () => { $("#btn-del-chat-exec").disabled = true; });
+  $("#del-chat-include-vaults")?.addEventListener("change", () => { $("#btn-del-chat-exec").disabled = true; });
 
   // Full Memory Wipe (preserving chat logins)
-  $("#btn-goto-bridge-logins").addEventListener("click", () => switchTab("bridges"));
+  $("#btn-goto-bridge-logins").addEventListener("click", () => { switchTab("cleanup"); switchCleanupSubtab("logins"); });
   $("#btn-wipe-preview").addEventListener("click", () => runWipeAll(true).catch((e) => showToast(e.message, true)));
   $("#wipe-confirm-phrase").addEventListener("input", () => {
     $("#btn-wipe-exec").disabled = $("#wipe-confirm-phrase").value.trim().toUpperCase() !== "USUN";

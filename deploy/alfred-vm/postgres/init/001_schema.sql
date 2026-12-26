@@ -287,10 +287,17 @@ CREATE TABLE IF NOT EXISTS message_digests (
     summary TEXT NOT NULL,
     deadline TEXT,
     source_msg_ids BIGINT[] NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'done', 'dismissed', 'expired', 'snoozed')),
+    recurrence TEXT NOT NULL DEFAULT 'none'
+        CHECK (recurrence IN ('none', 'daily', 'weekly', 'monthly', 'yearly')),
+    expires_at TIMESTAMPTZ,
+    snoozed_until TIMESTAMPTZ,
+    source_latest_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_message_digests_owner_time ON message_digests (owner_user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_message_digests_action ON message_digests (action_today, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_message_digests_action ON message_digests (action_today, status, expires_at, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS chat_scope_overrides (
     platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
@@ -356,7 +363,11 @@ CREATE TABLE IF NOT EXISTS proactive_reminders (
         CHECK (severity IN ('info', 'normal', 'urgent', 'critical')),
     source TEXT NOT NULL DEFAULT 'manual',
     status TEXT NOT NULL DEFAULT 'pending'
-        CHECK (status IN ('pending', 'prep_sent', 'notified', 'done', 'dismissed')),
+        CHECK (status IN ('pending', 'prep_sent', 'notified', 'done', 'dismissed', 'expired')),
+    recurrence TEXT NOT NULL DEFAULT 'none'
+        CHECK (recurrence IN ('none', 'daily', 'weekly', 'monthly', 'yearly')),
+    expires_at TIMESTAMPTZ,
+    snoozed_until TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     notified_at TIMESTAMPTZ
 );

@@ -1396,14 +1396,25 @@ class PostgresStore:
         deadline: str | None = None,
         source_msg_ids: list[int] | None = None,
         scope: str = "HOUSEHOLD",
+        status: str = "active",
+        recurrence: str = "none",
+        expires_at: dt.datetime | None = None,
+        source_latest_at: dt.datetime | None = None,
     ) -> int:
+        st = status if status in ("active", "done", "dismissed", "expired", "snoozed") else "active"
+        rec = recurrence if recurrence in ("none", "daily", "weekly", "monthly", "yearly") else "none"
+        eff_exp = expires_at
+        if eff_exp is None and action_today and rec == "none" and st == "active":
+            anchor = source_latest_at or dt.datetime.now(dt.timezone.utc)
+            eff_exp = anchor + dt.timedelta(hours=24)
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO message_digests (
                     platform, chat_id, chat_name, owner_user_id, scope,
-                    action_today, urgency, summary, deadline, source_msg_ids
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    action_today, urgency, summary, deadline, source_msg_ids,
+                    status, recurrence, expires_at, source_latest_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING digest_id
                 """,
                 (
@@ -1417,6 +1428,10 @@ class PostgresStore:
                     summary,
                     deadline,
                     [int(x) for x in (source_msg_ids or [])],
+                    st,
+                    rec,
+                    eff_exp,
+                    source_latest_at,
                 ),
             )
             return int(cur.fetchone()[0])
@@ -1436,13 +1451,20 @@ class PostgresStore:
         scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
         if not scopes:
             return []
-        clauses = ["scope = ANY(%s)", "created_at >= NOW() - (%s * INTERVAL '1 hour')"]
+        clauses = [
+            "scope = ANY(%s)",
+            "COALESCE(source_latest_at, created_at) >= NOW() - (%s * INTERVAL '1 hour')",
+        ]
         params: list[Any] = [scopes, eff_hours]
         if owner_user_id:
             clauses.append("owner_user_id = %s")
             params.append(owner_user_id)
         if action_today_only:
-            clauses.append("action_today = TRUE")
+            clauses.append(
+                "action_today = TRUE AND status = 'active' "
+                "AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW()) "
+                "AND (snoozed_until IS NULL OR snoozed_until <= NOW())"
+            )
         if platform in ("whatsapp", "messenger", "signal"):
             clauses.append("platform = %s")
             params.append(platform)
@@ -1451,10 +1473,11 @@ class PostgresStore:
             cur.execute(
                 f"""
                 SELECT digest_id, platform, chat_id, chat_name, owner_user_id,
-                       action_today, urgency, summary, deadline, created_at, scope
+                       action_today, urgency, summary, deadline, created_at, scope,
+                       status, recurrence, expires_at, source_latest_at
                 FROM message_digests
                 WHERE {' AND '.join(clauses)}
-                ORDER BY action_today DESC, created_at DESC
+                ORDER BY action_today DESC, COALESCE(source_latest_at, created_at) DESC
                 LIMIT %s
                 """,
                 tuple(params),
@@ -1472,6 +1495,10 @@ class PostgresStore:
                     "deadline": r[8],
                     "created_at": r[9].isoformat() if r[9] else "",
                     "scope": str(r[10] or "HOUSEHOLD"),
+                    "status": str(r[11] or "active"),
+                    "recurrence": str(r[12] or "none"),
+                    "expires_at": r[13].isoformat() if r[13] else None,
+                    "source_latest_at": r[14].isoformat() if r[14] else None,
                 }
                 for r in cur.fetchall()
             ]
@@ -1892,7 +1919,13 @@ class PostgresStore:
             msg_by_pk = [{"platform": str(r[0]), "kind": str(r[1]), "count": int(r[2])} for r in cur.fetchall()]
             cur.execute(
                 f"""
-                SELECT COUNT(*), COUNT(*) FILTER (WHERE action_today = TRUE)
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (
+                           WHERE action_today = TRUE
+                             AND status = 'active'
+                             AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW())
+                             AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+                       )
                 FROM message_digests
                 WHERE {msg_where}
                 """
@@ -2133,7 +2166,14 @@ class PostgresStore:
                 )
             cur.execute(
                 f"""
-                SELECT platform, COUNT(*), COUNT(*) FILTER (WHERE action_today)
+                SELECT platform,
+                       COUNT(*),
+                       COUNT(*) FILTER (
+                           WHERE action_today = TRUE
+                             AND status = 'active'
+                             AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW())
+                             AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+                       )
                 FROM message_digests
                 WHERE {scope_where}
                 GROUP BY platform
@@ -2174,14 +2214,16 @@ class PostgresStore:
         platform: str,
         chat_name: str = "",
         dry_run: bool = True,
+        include_vaults: bool = False,
+        include_l2: bool = False,
     ) -> dict[str, Any]:
-        """Preview or delete archived messages & digests for a chat app platform (or single chat), preserving logins."""
+        """Preview or delete archived messages & digests (and optionally linked L2) for a platform/chat, preserving logins."""
         plat = (platform or "").strip().lower()
         if plat not in ("whatsapp", "messenger", "signal", "all"):
             raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal, all")
         cname = (chat_name or "").strip()
 
-        clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+        clauses: list[str] = [] if include_vaults else ["scope NOT LIKE 'PRIVATE:%%'"]
         params: list[Any] = []
         if plat != "all":
             clauses.append("platform = %s")
@@ -2189,26 +2231,48 @@ class PostgresStore:
         if cname:
             clauses.append("chat_name = %s")
             params.append(cname)
-        where = " AND ".join(clauses)
+        where = " AND ".join(clauses) if clauses else "TRUE"
 
+        l2_n = 0
         with self._tx() as cur:
             if dry_run:
                 cur.execute(f"SELECT COUNT(*) FROM messages_archive WHERE {where}", tuple(params))
                 m_n = int(cur.fetchone()[0])
                 cur.execute(f"SELECT COUNT(*) FROM message_digests WHERE {where}", tuple(params))
                 d_n = int(cur.fetchone()[0])
+                if include_l2:
+                    cur.execute(
+                        f"SELECT COUNT(DISTINCT l2_session_id) FROM messages_archive WHERE {where} AND l2_session_id IS NOT NULL",
+                        tuple(params),
+                    )
+                    l2_n = int(cur.fetchone()[0])
             else:
+                l2_sids: list[str] = []
+                if include_l2:
+                    cur.execute(
+                        f"SELECT DISTINCT l2_session_id FROM messages_archive WHERE {where} AND l2_session_id IS NOT NULL",
+                        tuple(params),
+                    )
+                    l2_sids = [str(r[0]) for r in cur.fetchall() if r[0]]
                 cur.execute(f"DELETE FROM messages_archive WHERE {where}", tuple(params))
                 m_n = int(cur.rowcount)
                 cur.execute(f"DELETE FROM message_digests WHERE {where}", tuple(params))
                 d_n = int(cur.rowcount)
+                if l2_sids:
+                    cur.execute("UPDATE memory_l1 SET session_id = NULL WHERE session_id = ANY(%s)", (l2_sids,))
+                    cur.execute("UPDATE messages_archive SET l2_session_id = NULL, compressed_to_l2 = FALSE WHERE l2_session_id = ANY(%s)", (l2_sids,))
+                    cur.execute("DELETE FROM memory_l2 WHERE session_id = ANY(%s)", (l2_sids,))
+                    l2_n = int(cur.rowcount)
         return {
             "dry_run": dry_run,
             "platform": plat,
             "chat_name": cname or None,
+            "include_vaults": bool(include_vaults),
+            "include_l2": bool(include_l2),
             "messages": m_n,
             "digests": d_n,
-            "total": m_n + d_n,
+            "l2": l2_n,
+            "total": m_n + d_n + l2_n,
             "chat_logins_preserved": True,
         }
 
@@ -2654,10 +2718,15 @@ class PostgresStore:
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT digest_id, platform, chat_name, owner_user_id, scope, action_today, urgency, summary, deadline, created_at, flags
+                    SELECT digest_id, platform, chat_name, owner_user_id, scope, action_today, urgency,
+                           summary, deadline, created_at, flags,
+                           status, recurrence, expires_at, snoozed_until, source_latest_at
                     FROM message_digests
                     WHERE {' AND '.join(clauses)}
-                    ORDER BY created_at DESC LIMIT %s
+                    ORDER BY
+                        CASE WHEN status = 'active' AND action_today THEN 0 WHEN status = 'active' THEN 1 ELSE 2 END,
+                        COALESCE(source_latest_at, created_at) DESC
+                    LIMIT %s
                     """,
                     tuple(params),
                 )
@@ -2674,6 +2743,11 @@ class PostgresStore:
                         "deadline": r[8],
                         "ts": r[9].isoformat() if r[9] else None,
                         "flags": list(r[10] or []),
+                        "status": str(r[11] or "active"),
+                        "recurrence": str(r[12] or "none"),
+                        "expires_at": r[13].isoformat() if r[13] else None,
+                        "snoozed_until": r[14].isoformat() if r[14] else None,
+                        "source_latest_at": r[15].isoformat() if r[15] else None,
                     }
                     for r in cur.fetchall()
                 ]
@@ -3944,6 +4018,8 @@ class PostgresStore:
             counts["router_queue"] = _count_or_delete(cur, "router_training_queue")
             counts["router_examples"] = _count_or_delete(cur, "router_training_examples")
             counts["kb_jobs"] = _count_or_delete(cur, "kb_jobs")
+            counts["reminders"] = _count_or_delete(cur, "proactive_reminders", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["notifications"] = _count_or_delete(cur, "notifications", "scope NOT LIKE 'PRIVATE:%%'")
             if include_vaults and not dry_run:
                 cur.execute("DELETE FROM vault_access_log")
 
@@ -4252,6 +4328,8 @@ class PostgresStore:
         flags: Sequence[str] | None = None,
         severity: str = "urgent",
         source: str = "manual",
+        recurrence: str = "none",
+        expires_at: dt.datetime | None = None,
     ) -> dict[str, Any]:
         ttl = (title or "").strip()
         if not ttl:
@@ -4259,14 +4337,18 @@ class PostgresStore:
         rec = recipient_person_id if recipient_person_id in ("przemek", "marta", "household") else "household"
         sc = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
         sev = severity if severity in ("info", "normal", "urgent", "critical") else "urgent"
+        recur = recurrence if recurrence in ("none", "daily", "weekly", "monthly", "yearly") else "none"
         due = due_at if due_at.tzinfo is not None else due_at.astimezone()
+        eff_exp = expires_at
+        if eff_exp is None and recur == "none":
+            eff_exp = due + dt.timedelta(hours=6)
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO proactive_reminders (
                     title, details, due_at, location, travel_minutes, lead_minutes,
-                    recipient_person_id, scope, flags, severity, source
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    recipient_person_id, scope, flags, severity, source, recurrence, expires_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING reminder_id, created_at
                 """,
                 (
@@ -4281,6 +4363,8 @@ class PostgresStore:
                     list(flags or []),
                     sev,
                     source or "manual",
+                    recur,
+                    eff_exp,
                 ),
             )
             rid, created_at = cur.fetchone()
@@ -4298,6 +4382,8 @@ class PostgresStore:
             "severity": sev,
             "source": source or "manual",
             "status": "pending",
+            "recurrence": recur,
+            "expires_at": eff_exp.isoformat() if eff_exp else None,
             "created_at": created_at.isoformat() if created_at else None,
         }
 
@@ -4320,7 +4406,7 @@ class PostgresStore:
                 f"""
                 SELECT reminder_id, title, details, due_at, location, travel_minutes,
                        lead_minutes, recipient_person_id, scope, flags, severity,
-                       source, status, created_at, notified_at
+                       source, status, created_at, notified_at, recurrence, expires_at, snoozed_until
                 FROM proactive_reminders
                 {where}
                 ORDER BY
@@ -4347,6 +4433,9 @@ class PostgresStore:
                     "status": str(r[12]),
                     "created_at": r[13].isoformat() if r[13] else None,
                     "notified_at": r[14].isoformat() if r[14] else None,
+                    "recurrence": str(r[15] or "none"),
+                    "expires_at": r[16].isoformat() if r[16] else None,
+                    "snoozed_until": r[17].isoformat() if r[17] else None,
                 }
                 for r in cur.fetchall()
             ]
@@ -4358,9 +4447,10 @@ class PostgresStore:
                 """
                 SELECT reminder_id, title, details, due_at, location, travel_minutes,
                        lead_minutes, recipient_person_id, scope, flags, severity,
-                       source, status, created_at, notified_at
+                       source, status, created_at, notified_at, recurrence, expires_at
                 FROM proactive_reminders
                 WHERE status IN ('pending', 'prep_sent')
+                  AND (snoozed_until IS NULL OR snoozed_until <= NOW())
                   AND due_at >= NOW() - INTERVAL '30 minutes'
                   AND due_at <= NOW() + (%s || ' hours')::interval
                 ORDER BY due_at ASC
@@ -4384,14 +4474,57 @@ class PostgresStore:
                     "status": str(r[12]),
                     "created_at": r[13],
                     "notified_at": r[14],
+                    "recurrence": str(r[15] or "none"),
+                    "expires_at": r[16],
                 }
                 for r in cur.fetchall()
             ]
 
-    def update_reminder_status(self, reminder_id: int, status: str) -> bool:
-        if status not in ("pending", "prep_sent", "notified", "done", "dismissed"):
+    @staticmethod
+    def _advance_recurrence_dt(base: dt.datetime, recurrence: str) -> dt.datetime:
+        rec = (recurrence or "none").strip().lower()
+        if rec == "daily":
+            return base + dt.timedelta(days=1)
+        if rec == "weekly":
+            return base + dt.timedelta(days=7)
+        if rec == "monthly":
+            y = base.year + (1 if base.month == 12 else 0)
+            m = 1 if base.month == 12 else (base.month + 1)
+            day = min(base.day, 28)
+            return base.replace(year=y, month=m, day=day)
+        if rec == "yearly":
+            day = 28 if (base.month == 2 and base.day == 29) else base.day
+            return base.replace(year=base.year + 1, day=day)
+        return base
+
+    def update_reminder_status(self, reminder_id: int, status: str, *, snooze_hours: int = 0) -> bool:
+        if status not in ("pending", "prep_sent", "notified", "done", "dismissed", "expired", "snooze"):
             raise ValueError(f"Nieprawidłowy status przypomnienia: {status!r}")
         with self._tx() as cur:
+            if status == "snooze":
+                hrs = max(1, min(int(snooze_hours or 24), 168))
+                cur.execute(
+                    """
+                    UPDATE proactive_reminders
+                    SET due_at = NOW() + (%s || ' hours')::interval,
+                        expires_at = CASE WHEN recurrence = 'none' THEN NOW() + (%s || ' hours')::interval ELSE NULL END,
+                        status = 'pending',
+                        snoozed_until = NULL
+                    WHERE reminder_id = %s
+                    """,
+                    (hrs, hrs + 6, int(reminder_id)),
+                )
+                return cur.rowcount > 0
+            if status == "done":
+                cur.execute("SELECT due_at, recurrence FROM proactive_reminders WHERE reminder_id = %s", (int(reminder_id),))
+                row = cur.fetchone()
+                if row and row[1] and row[1] != "none":
+                    nxt = self._advance_recurrence_dt(row[0], str(row[1]))
+                    cur.execute(
+                        "UPDATE proactive_reminders SET due_at = %s, status = 'pending', notified_at = NULL WHERE reminder_id = %s",
+                        (nxt, int(reminder_id)),
+                    )
+                    return cur.rowcount > 0
             cur.execute(
                 """
                 UPDATE proactive_reminders
@@ -4408,8 +4541,194 @@ class PostgresStore:
             cur.execute("DELETE FROM proactive_reminders WHERE reminder_id = %s", (int(reminder_id),))
             return cur.rowcount > 0
 
-    def recent_urgent_digests_all_scopes(self, *, hours: int = 6, limit: int = 20) -> list[dict[str, Any]]:
-        """Fetch recent `action_today=TRUE` message digests across all scopes for proactive broker delivery."""
+    def expire_stale_tasks(self) -> dict[str, int]:
+        """Auto-expire past one-off digests & reminders, wake finished snoozes, and advance recurring reminders."""
+        counts = {"digests_expired": 0, "digests_unsnoozed": 0, "reminders_expired": 0, "reminders_advanced": 0}
+        with self._tx() as cur:
+            # 1. Wake up snoozed digests whose snooze window ended
+            cur.execute(
+                """
+                UPDATE message_digests
+                SET status = 'active', snoozed_until = NULL
+                WHERE status = 'snoozed' AND snoozed_until IS NOT NULL AND snoozed_until <= NOW()
+                """
+            )
+            counts["digests_unsnoozed"] = int(cur.rowcount)
+
+            # 2. Auto-expire non-recurring digests past expires_at or older than 36h without explicit future deadline
+            cur.execute(
+                """
+                UPDATE message_digests
+                SET status = 'expired', action_today = FALSE, urgency = 'low'
+                WHERE status = 'active'
+                  AND recurrence = 'none'
+                  AND (
+                      (expires_at IS NOT NULL AND expires_at < NOW())
+                      OR (
+                          expires_at IS NULL
+                          AND action_today = TRUE
+                          AND COALESCE(source_latest_at, created_at) < NOW() - INTERVAL '36 hours'
+                      )
+                      OR (
+                          deadline ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
+                          AND substring(deadline FROM '^[0-9]{4}-[0-9]{2}-[0-9]{2}')::date < CURRENT_DATE
+                      )
+                  )
+                """
+            )
+            counts["digests_expired"] = int(cur.rowcount)
+
+            # 3. Auto-expire non-recurring reminders whose due_at + grace (or expires_at) has passed
+            cur.execute(
+                """
+                UPDATE proactive_reminders
+                SET status = 'expired'
+                WHERE status IN ('pending', 'prep_sent', 'notified')
+                  AND recurrence = 'none'
+                  AND COALESCE(expires_at, due_at + INTERVAL '6 hours') < NOW()
+                """
+            )
+            counts["reminders_expired"] = int(cur.rowcount)
+
+            # 4. Auto-advance recurring reminders whose occurrence passed >30 min ago
+            cur.execute(
+                """
+                SELECT reminder_id, due_at, recurrence
+                FROM proactive_reminders
+                WHERE status IN ('pending', 'prep_sent', 'notified')
+                  AND recurrence <> 'none'
+                  AND due_at < NOW() - INTERVAL '30 minutes'
+                """
+            )
+            now_utc = dt.datetime.now(dt.timezone.utc)
+            for rid, due_dt, recur in cur.fetchall():
+                nxt = due_dt
+                guard = 0
+                while nxt < now_utc and guard < 400:
+                    nxt = self._advance_recurrence_dt(nxt, str(recur))
+                    guard += 1
+                cur.execute(
+                    "UPDATE proactive_reminders SET due_at = %s, status = 'pending', notified_at = NULL WHERE reminder_id = %s",
+                    (nxt, int(rid)),
+                )
+                counts["reminders_advanced"] += 1
+        return counts
+
+    def update_digest_lifecycle(
+        self,
+        digest_id: int,
+        *,
+        action: str = "done",
+        recurrence: str | None = None,
+        snooze_hours: int = 24,
+    ) -> dict[str, Any]:
+        """Update task status/snooze/recurrence on a `message_digests` action item."""
+        act = (action or "done").strip().lower()
+        with self._tx() as cur:
+            if recurrence is not None:
+                rec = recurrence.strip().lower()
+                if rec not in ("none", "daily", "weekly", "monthly", "yearly"):
+                    raise ValueError(f"Nieprawidłowa powtarzalność: {recurrence!r}")
+                cur.execute(
+                    """
+                    UPDATE message_digests
+                    SET recurrence = %s,
+                        status = CASE WHEN %s <> 'none' THEN 'active' ELSE status END,
+                        expires_at = CASE WHEN %s <> 'none' THEN NULL ELSE expires_at END
+                    WHERE digest_id = %s
+                    """,
+                    (rec, rec, rec, int(digest_id)),
+                )
+            if act == "done":
+                cur.execute(
+                    "UPDATE message_digests SET status = 'done', action_today = FALSE, urgency = 'low', snoozed_until = NULL WHERE digest_id = %s",
+                    (int(digest_id),),
+                )
+            elif act == "dismissed":
+                cur.execute(
+                    "UPDATE message_digests SET status = 'dismissed', action_today = FALSE, urgency = 'low', snoozed_until = NULL WHERE digest_id = %s",
+                    (int(digest_id),),
+                )
+            elif act == "snooze":
+                hrs = max(1, min(int(snooze_hours or 24), 168))
+                cur.execute(
+                    """
+                    UPDATE message_digests
+                    SET status = 'snoozed',
+                        snoozed_until = NOW() + (%s || ' hours')::interval,
+                        expires_at = NOW() + (%s || ' hours')::interval
+                    WHERE digest_id = %s
+                    """,
+                    (hrs, hrs + 24, int(digest_id)),
+                )
+            elif act == "active":
+                cur.execute(
+                    """
+                    UPDATE message_digests
+                    SET status = 'active', action_today = TRUE, urgency = 'high',
+                        snoozed_until = NULL,
+                        expires_at = CASE WHEN recurrence = 'none' THEN NOW() + INTERVAL '24 hours' ELSE NULL END
+                    WHERE digest_id = %s
+                    """,
+                    (int(digest_id),),
+                )
+            elif act != "recurrence_only":
+                raise ValueError(f"Nieobsługiwana akcja zadania: {action!r}")
+            return {"updated": cur.rowcount > 0, "digest_id": int(digest_id), "action": act}
+
+    def list_active_action_digests(
+        self,
+        *,
+        include_vaults: bool = False,
+        include_expired: bool = False,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        """List active 'co na dzisiaj' chat tasks (with optional expired/snoozed history) for Proactivity UI."""
+        clauses = ["(action_today = TRUE OR status IN ('snoozed', 'active') AND deadline IS NOT NULL)"]
+        if not include_vaults:
+            clauses.append("scope = 'HOUSEHOLD'")
+        if not include_expired:
+            clauses.append(
+                "status IN ('active', 'snoozed') "
+                "AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW())"
+            )
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT digest_id, platform, chat_name, owner_user_id, scope, action_today, urgency,
+                       summary, deadline, status, recurrence, expires_at, snoozed_until,
+                       COALESCE(source_latest_at, created_at) AS eff_ts
+                FROM message_digests
+                WHERE {' AND '.join(clauses)}
+                ORDER BY
+                    CASE WHEN status = 'active' AND action_today THEN 0 WHEN status = 'snoozed' THEN 1 ELSE 2 END,
+                    eff_ts DESC
+                LIMIT %s
+                """,
+                (max(1, min(int(limit), 100)),),
+            )
+            return [
+                {
+                    "id": int(r[0]),
+                    "platform": str(r[1]),
+                    "chat_name": str(r[2]),
+                    "owner": str(r[3]),
+                    "scope": str(r[4] or "HOUSEHOLD"),
+                    "action_today": bool(r[5]),
+                    "urgency": str(r[6]),
+                    "summary": str(r[7]),
+                    "deadline": r[8],
+                    "status": str(r[9] or "active"),
+                    "recurrence": str(r[10] or "none"),
+                    "expires_at": r[11].isoformat() if r[11] else None,
+                    "snoozed_until": r[12].isoformat() if r[12] else None,
+                    "source_ts": r[13].isoformat() if r[13] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+    def recent_urgent_digests_all_scopes(self, *, hours: int = 36, limit: int = 20) -> list[dict[str, Any]]:
+        """Fetch active, non-expired, non-snoozed `action_today=TRUE` message digests across all scopes."""
         with self._tx() as cur:
             cur.execute(
                 """
@@ -4417,8 +4736,11 @@ class PostgresStore:
                        flags, action_today, urgency, summary, deadline, created_at
                 FROM message_digests
                 WHERE action_today = TRUE
-                  AND created_at >= NOW() - (%s || ' hours')::interval
-                ORDER BY created_at DESC
+                  AND status = 'active'
+                  AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW())
+                  AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+                  AND COALESCE(source_latest_at, created_at) >= NOW() - (%s || ' hours')::interval
+                ORDER BY COALESCE(source_latest_at, created_at) DESC
                 LIMIT %s
                 """,
                 (int(max(1, hours)), int(max(1, limit))),
@@ -4440,6 +4762,322 @@ class PostgresStore:
                 }
                 for r in cur.fetchall()
             ]
+
+    # ------------------------------------------------------------------
+    # Selective Category Deletion & Per-Item Edit / Delete in Memory Browser
+    # ------------------------------------------------------------------
+
+    def admin_selective_wipe(
+        self,
+        *,
+        categories: Sequence[str],
+        dry_run: bool = True,
+        include_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Preview or delete any chosen subset of data categories while always preserving persons & chat logins."""
+        valid = {"l1", "l2", "l3", "kg", "messages", "digests", "proactive", "router", "kb_jobs"}
+        chosen = sorted({str(c).strip().lower() for c in categories if str(c).strip().lower() in valid})
+        if not chosen:
+            raise ValueError("Wybierz przynajmniej jedną kategorię danych do usunięcia")
+
+        counts: dict[str, int] = {}
+
+        def _do(cur: Any, table: str, where_pub: str = "TRUE") -> int:
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {where_pub}")
+                return int(cur.fetchone()[0])
+            cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {where_pub}")
+            pub_n = int(cur.fetchone()[0])
+            if include_vaults:
+                cur.execute(f"DELETE FROM {table}")
+            else:
+                cur.execute(f"DELETE FROM {table} WHERE {where_pub}")
+            return pub_n
+
+        with self._tx() as cur:
+            if "l1" in chosen:
+                counts["l1"] = _do(cur, "memory_l1", "scope NOT LIKE 'PRIVATE:%%'")
+            if "l2" in chosen:
+                if not dry_run:
+                    if include_vaults:
+                        cur.execute("UPDATE memory_l1 SET session_id = NULL WHERE session_id IS NOT NULL")
+                        cur.execute("UPDATE messages_archive SET l2_session_id = NULL, compressed_to_l2 = FALSE WHERE l2_session_id IS NOT NULL")
+                    else:
+                        cur.execute(
+                            "UPDATE memory_l1 SET session_id = NULL WHERE session_id IN (SELECT session_id FROM memory_l2 WHERE scope NOT LIKE 'PRIVATE:%%')"
+                        )
+                        cur.execute(
+                            "UPDATE messages_archive SET l2_session_id = NULL, compressed_to_l2 = FALSE WHERE l2_session_id IN (SELECT session_id FROM memory_l2 WHERE scope NOT LIKE 'PRIVATE:%%')"
+                        )
+                counts["l2"] = _do(cur, "memory_l2", "scope NOT LIKE 'PRIVATE:%%'")
+            if "l3" in chosen:
+                counts["l3"] = _do(cur, "memory_l3", "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))")
+            if "kg" in chosen:
+                counts["kg_entities"] = _do(cur, "kg_entities", "scope NOT LIKE 'PRIVATE:%%'")
+                counts["kg_relations"] = _do(cur, "kg_relations", "scope NOT LIKE 'PRIVATE:%%'")
+            if "messages" in chosen:
+                counts["messages"] = _do(cur, "messages_archive", "scope NOT LIKE 'PRIVATE:%%'")
+            if "digests" in chosen:
+                counts["digests"] = _do(cur, "message_digests", "scope NOT LIKE 'PRIVATE:%%'")
+            if "proactive" in chosen:
+                counts["reminders"] = _do(cur, "proactive_reminders", "scope NOT LIKE 'PRIVATE:%%'")
+                counts["notifications"] = _do(cur, "notifications", "scope NOT LIKE 'PRIVATE:%%'")
+            if "router" in chosen:
+                counts["router_queue"] = _do(cur, "router_training_queue")
+                counts["router_examples"] = _do(cur, "router_training_examples")
+            if "kb_jobs" in chosen:
+                counts["kb_jobs"] = _do(cur, "kb_jobs")
+
+        counts["total"] = sum(counts.values())
+        return {
+            "dry_run": dry_run,
+            "categories": chosen,
+            "counts": counts,
+            "vaults_included": bool(include_vaults),
+            "persons_preserved": True,
+            "chat_logins_preserved": True,
+        }
+
+    def admin_update_memory_item(
+        self,
+        *,
+        layer: str,
+        item_id: Any,
+        updates: dict[str, Any],
+        allow_vaults: bool = False,
+        embedder: Any = None,
+    ) -> dict[str, Any]:
+        """Edit an individual record in L1, L2, L3, messages_archive, or message_digests."""
+        lay = (layer or "").strip().lower()
+        u = dict(updates or {})
+        with self._tx() as cur:
+            if lay == "l1":
+                uid = int(item_id)
+                cur.execute("SELECT scope, session_id FROM memory_l1 WHERE utterance_id = %s", (uid,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Nie znaleziono wypowiedzi L1 #{uid}")
+                if str(row[0] or "").startswith("PRIVATE:") and not allow_vaults:
+                    raise PermissionError("Edycja wpisu z sejfu wymaga trybu Debug")
+                txt = str(u.get("text") or "").strip()
+                if not txt:
+                    raise ValueError("Treść wypowiedzi L1 nie może być pusta")
+                speaker = str(u.get("speaker") or "").strip()
+                zone = str(u.get("zone") or "").strip()
+                cur.execute(
+                    """
+                    UPDATE memory_l1
+                    SET text = %s,
+                        text_refined = %s,
+                        speaker = COALESCE(NULLIF(%s, ''), speaker),
+                        zone = COALESCE(NULLIF(%s, ''), zone)
+                    WHERE utterance_id = %s
+                    """,
+                    (txt, txt, speaker, zone, uid),
+                )
+                if row[1]:
+                    cur.execute("UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = %s", (row[1],))
+                return {"updated": True, "layer": "l1", "id": uid}
+
+            if lay == "l2":
+                sid = str(item_id).strip()
+                cur.execute("SELECT scope FROM memory_l2 WHERE session_id = %s", (sid,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Nie znaleziono wątku L2: {sid}")
+                if str(row[0] or "").startswith("PRIVATE:") and not allow_vaults:
+                    raise PermissionError("Edycja wątku z sejfu wymaga trybu Debug")
+                topic = str(u.get("topic") or "").strip()
+                summary = str(u.get("summary") or "").strip()
+                zone = str(u.get("zone") or "").strip()
+                parts_raw = u.get("participants")
+                if isinstance(parts_raw, str):
+                    parts = [p.strip() for p in parts_raw.split(",") if p.strip()]
+                elif isinstance(parts_raw, list):
+                    parts = [str(p).strip() for p in parts_raw if str(p).strip()]
+                else:
+                    parts = None
+                cur.execute(
+                    """
+                    UPDATE memory_l2
+                    SET active_topic = %s,
+                        rolling_summary = %s,
+                        zone = COALESCE(NULLIF(%s, ''), zone),
+                        participants = COALESCE(%s::jsonb, participants),
+                        updated_at = NOW()
+                    WHERE session_id = %s
+                    """,
+                    (topic, summary, zone, json.dumps(parts, ensure_ascii=False) if parts is not None else None, sid),
+                )
+                if embedder is not None and (topic or summary):
+                    try:
+                        vec = embedder.embed_passage(f"{topic}\n{summary}".strip())
+                        cur.execute("UPDATE memory_l2 SET embedding = %s::vector WHERE session_id = %s", (format_pgvector(vec), sid))
+                    except Exception:
+                        pass
+                return {"updated": True, "layer": "l2", "id": sid}
+
+            if lay == "l3":
+                fid = int(item_id)
+                cur.execute("SELECT scope, flags FROM memory_l3 WHERE fact_id = %s", (fid,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Nie znaleziono faktu L3 #{fid}")
+                if (str(row[0] or "").startswith("PRIVATE:") or "SECRET" in (row[1] or [])) and not allow_vaults:
+                    raise PermissionError("Edycja faktu z sejfu wymaga trybu Debug")
+                content = str(u.get("content") or "").strip()
+                if not content:
+                    raise ValueError("Treść faktu L3 nie może być pusta")
+                category = str(u.get("category") or "").strip()
+                source = str(u.get("source") or "").strip()
+                confirmed = u.get("confirmed")
+                cur.execute(
+                    """
+                    UPDATE memory_l3
+                    SET content = %s,
+                        category = COALESCE(NULLIF(%s, ''), category),
+                        source = COALESCE(NULLIF(%s, ''), source),
+                        confirmed = COALESCE(%s, confirmed)
+                    WHERE fact_id = %s
+                    """,
+                    (content, category, source, bool(confirmed) if confirmed is not None else None, fid),
+                )
+                if embedder is not None:
+                    try:
+                        vec = embedder.embed_passage(content)
+                        cur.execute("UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s", (format_pgvector(vec), fid))
+                    except Exception:
+                        pass
+                return {"updated": True, "layer": "l3", "id": fid}
+
+            if lay == "messages":
+                mid = int(item_id)
+                cur.execute("SELECT scope FROM messages_archive WHERE msg_id = %s", (mid,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Nie znaleziono wiadomości #{mid}")
+                if str(row[0] or "").startswith("PRIVATE:") and not allow_vaults:
+                    raise PermissionError("Edycja wiadomości z sejfu wymaga trybu Debug")
+                content = str(u.get("content") or "").strip()
+                if not content:
+                    raise ValueError("Treść wiadomości nie może być pusta")
+                chat_name = str(u.get("chat_name") or "").strip()
+                sender_name = str(u.get("sender_name") or "").strip()
+                cur.execute(
+                    """
+                    UPDATE messages_archive
+                    SET content = %s,
+                        chat_name = COALESCE(NULLIF(%s, ''), chat_name),
+                        sender_name = COALESCE(NULLIF(%s, ''), sender_name)
+                    WHERE msg_id = %s
+                    """,
+                    (content, chat_name, sender_name, mid),
+                )
+                return {"updated": True, "layer": "messages", "id": mid}
+
+            if lay == "digests":
+                did = int(item_id)
+                cur.execute("SELECT scope FROM message_digests WHERE digest_id = %s", (did,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Nie znaleziono streszczenia #{did}")
+                if str(row[0] or "").startswith("PRIVATE:") and not allow_vaults:
+                    raise PermissionError("Edycja streszczenia z sejfu wymaga trybu Debug")
+                summary = str(u.get("summary") or "").strip()
+                if not summary:
+                    raise ValueError("Treść streszczenia nie może być pusta")
+                deadline = str(u.get("deadline") or "").strip() or None
+                action_today = u.get("action_today")
+                status = str(u.get("status") or "").strip().lower()
+                recurrence = str(u.get("recurrence") or "").strip().lower()
+                if status and status not in ("active", "done", "dismissed", "expired", "snoozed"):
+                    raise ValueError(f"Nieprawidłowy status: {status!r}")
+                if recurrence and recurrence not in ("none", "daily", "weekly", "monthly", "yearly"):
+                    raise ValueError(f"Nieprawidłowa powtarzalność: {recurrence!r}")
+                cur.execute(
+                    """
+                    UPDATE message_digests
+                    SET summary = %s,
+                        deadline = %s,
+                        action_today = COALESCE(%s, action_today),
+                        urgency = CASE WHEN COALESCE(%s, action_today) THEN 'high' ELSE 'low' END,
+                        status = COALESCE(NULLIF(%s, ''), status),
+                        recurrence = COALESCE(NULLIF(%s, ''), recurrence)
+                    WHERE digest_id = %s
+                    """,
+                    (
+                        summary,
+                        deadline,
+                        bool(action_today) if action_today is not None else None,
+                        bool(action_today) if action_today is not None else None,
+                        status,
+                        recurrence,
+                        did,
+                    ),
+                )
+                return {"updated": True, "layer": "digests", "id": did}
+
+        raise ValueError(f"Edycja nie jest obsługiwana dla warstwy: {layer!r}")
+
+    def admin_delete_memory_items(
+        self,
+        *,
+        layer: str,
+        item_ids: Sequence[Any],
+        allow_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Delete one or more individual records from L1, L2, L3, messages, digests, kg, or router."""
+        lay = (layer or "").strip().lower()
+        ids_raw = [x for x in item_ids if x is not None and str(x).strip() != ""]
+        if not ids_raw:
+            raise ValueError("Nie wybrano żadnych rekordów do usunięcia")
+        vault_guard = "" if allow_vaults else " AND scope NOT LIKE 'PRIVATE:%%'"
+
+        with self._tx() as cur:
+            if lay == "l1":
+                int_ids = [int(x) for x in ids_raw]
+                cur.execute(f"SELECT DISTINCT session_id FROM memory_l1 WHERE utterance_id = ANY(%s) AND session_id IS NOT NULL{vault_guard}", (int_ids,))
+                sids = [str(r[0]) for r in cur.fetchall() if r[0]]
+                cur.execute(f"DELETE FROM memory_l1 WHERE utterance_id = ANY(%s){vault_guard}", (int_ids,))
+                n = int(cur.rowcount)
+                if sids:
+                    cur.execute("UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = ANY(%s)", (sids,))
+                return {"deleted": n, "layer": "l1"}
+            if lay == "l2":
+                str_ids = [str(x).strip() for x in ids_raw]
+                cur.execute(f"SELECT session_id FROM memory_l2 WHERE session_id = ANY(%s){vault_guard}", (str_ids,))
+                allowed_sids = [str(r[0]) for r in cur.fetchall()]
+                if allowed_sids:
+                    cur.execute("UPDATE memory_l1 SET session_id = NULL WHERE session_id = ANY(%s)", (allowed_sids,))
+                    cur.execute("UPDATE messages_archive SET l2_session_id = NULL, compressed_to_l2 = FALSE WHERE l2_session_id = ANY(%s)", (allowed_sids,))
+                    cur.execute("DELETE FROM memory_l2 WHERE session_id = ANY(%s)", (allowed_sids,))
+                    n = int(cur.rowcount)
+                else:
+                    n = 0
+                return {"deleted": n, "layer": "l2"}
+            if lay == "l3":
+                int_ids = [int(x) for x in ids_raw]
+                sec_guard = "" if allow_vaults else " AND scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+                cur.execute(f"DELETE FROM memory_l3 WHERE fact_id = ANY(%s){sec_guard}", (int_ids,))
+                return {"deleted": int(cur.rowcount), "layer": "l3"}
+            if lay == "messages":
+                int_ids = [int(x) for x in ids_raw]
+                cur.execute(f"DELETE FROM messages_archive WHERE msg_id = ANY(%s){vault_guard}", (int_ids,))
+                return {"deleted": int(cur.rowcount), "layer": "messages"}
+            if lay == "digests":
+                int_ids = [int(x) for x in ids_raw]
+                cur.execute(f"DELETE FROM message_digests WHERE digest_id = ANY(%s){vault_guard}", (int_ids,))
+                return {"deleted": int(cur.rowcount), "layer": "digests"}
+            if lay == "kg":
+                int_ids = [int(x) for x in ids_raw]
+                cur.execute(f"DELETE FROM kg_relations WHERE relation_id = ANY(%s){vault_guard}", (int_ids,))
+                return {"deleted": int(cur.rowcount), "layer": "kg"}
+            if lay == "router":
+                int_ids = [int(x) for x in ids_raw]
+                cur.execute("DELETE FROM router_training_examples WHERE id = ANY(%s)", (int_ids,))
+                return {"deleted": int(cur.rowcount), "layer": "router"}
+
+        raise ValueError(f"Usuwanie pojedynczych wpisów nie jest obsługiwane dla warstwy: {layer!r}")
 
 
 class RedisL1Stream:

@@ -306,7 +306,7 @@ class _FakePG:
     def reclassify_archived_chat_scopes(self, resident_phones: dict[str, str]) -> dict[str, Any]:
         return {"chats_total": 2, "household_chats": 1, "vault_chats": 1, "messages_updated": 8, "l2_updated": 1, "l3_updated": 1}
 
-    def admin_delete_chat_messages(self, *, platform: str, chat_name: str = "", dry_run: bool = True) -> dict[str, Any]:
+    def admin_delete_chat_messages(self, *, platform: str, chat_name: str = "", dry_run: bool = True, **_kw: Any) -> dict[str, Any]:
         msgs = getattr(self, "archived_messages", [])
         n = len(msgs)
         if not dry_run:

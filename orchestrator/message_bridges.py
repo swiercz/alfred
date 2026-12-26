@@ -242,6 +242,26 @@ def format_polish_today(now: dt.datetime | None = None) -> str:
     return f"{_POLISH_WEEKDAYS[t.weekday()]}, {t.day} {_POLISH_MONTHS_GEN[t.month]} {t.year}"
 
 
+def parse_deadline_date(raw: str | None) -> dt.date | None:
+    """Parse common deadline formats (`YYYY-MM-DD`, `DD.MM.YYYY`, `DD/MM/YYYY`, ISO timestamps) to a `date`."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    m_iso = re.search(r"\b(\d{4})-(\d{2})-(\d{2})\b", s)
+    if m_iso:
+        try:
+            return dt.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+        except ValueError:
+            pass
+    m_pl = re.search(r"\b(\d{1,2})[./](\d{1,2})[./](\d{4})\b", s)
+    if m_pl:
+        try:
+            return dt.date(int(m_pl.group(3)), int(m_pl.group(2)), int(m_pl.group(1)))
+        except ValueError:
+            pass
+    return None
+
+
 def parse_matrix_sync_accounts(raw: str) -> list[tuple[str, str]]:
     """Parse `MATRIX_SYNC_ACCOUNTS` formatted as `przemek:<token>,marta:<token>`."""
     out: list[tuple[str, str]] = []
@@ -1022,32 +1042,48 @@ class MatrixReadOnlyIngestor:
         now: dt.datetime | None = None,
     ) -> None:
         assert self.llm is not None
-        today_str = format_polish_today(now)
+        ref_now = (now or dt.datetime.now(dt.timezone.utc)).astimezone()
+        today_date = ref_now.date()
+        today_str = format_polish_today(ref_now)
         first = batch[0][1]
         platform_label = "WhatsApp" if first.platform == "whatsapp" else "Messenger"
         source = f"{platform_label}: {first.chat_name}"
         audience = "domowników (Przemka i Marty)" if first.is_group else owner.capitalize()
 
         lines: list[str] = []
+        recent_lines: list[str] = []
         msg_ids: list[int] = []
+        latest_sent_at: dt.datetime | None = None
+        fresh_cutoff = ref_now - dt.timedelta(hours=36)
+
         for mid, m in batch:
             msg_ids.append(mid)
-            hhmm = m.sent_at.astimezone().strftime("%H:%M")
+            sent_loc = m.sent_at.astimezone()
+            if latest_sent_at is None or sent_loc > latest_sent_at:
+                latest_sent_at = sent_loc
+            stamp = sent_loc.strftime("%Y-%m-%d %H:%M")
             prefix = "[głosówka] " if m.kind == "voice" else ""
-            lines.append(f"{hhmm} {m.sender_name}: {prefix}{m.content}")
+            row_line = f"[{stamp}] {m.sender_name}: {prefix}{m.content}"
+            lines.append(row_line)
+            if sent_loc >= fresh_cutoff:
+                recent_lines.append(row_line)
+
         joined = sanitize_untrusted("\n".join(lines))
+        is_fresh_batch = bool(recent_lines) and (latest_sent_at is not None and latest_sent_at >= fresh_cutoff)
 
         action_today = False
-        try:
-            triage_resp = self.llm.run_skill(
-                "needs-action-today",
-                {"today": today_str, "source": source, "message": joined},
-            )
-            triage_raw = _extract_llm_text(triage_resp).strip().upper()
-            action_today = triage_raw.startswith("TAK")
-        except Exception as exc:
-            self.stats["errors"] += 1
-            log.warning("Gemma needs-action-today failed for %s: %s", source, exc)
+        if is_fresh_batch:
+            triage_input = sanitize_untrusted("\n".join(recent_lines))
+            try:
+                triage_resp = self.llm.run_skill(
+                    "needs-action-today",
+                    {"today": today_str, "source": source, "message": triage_input},
+                )
+                triage_raw = _extract_llm_text(triage_resp).strip().upper()
+                action_today = triage_raw.startswith("TAK")
+            except Exception as exc:
+                self.stats["errors"] += 1
+                log.warning("Gemma needs-action-today failed for %s: %s", source, exc)
 
         summary_text = ""
         deadline: str | None = None
@@ -1074,6 +1110,36 @@ class MatrixReadOnlyIngestor:
         if not summary_text:
             summary_text = f"{source} — {first.sender_name}: {first.content[:180]}"
 
+        # Deterministic temporal guard: historical messages or past deadlines NEVER stay in "co na dzisiaj"!
+        parsed_due = parse_deadline_date(deadline)
+        status = "active"
+        expires_at: dt.datetime | None = None
+
+        if not is_fresh_batch:
+            action_today = False
+            if parsed_due is None or parsed_due < today_date:
+                status = "expired"
+                if parsed_due is not None:
+                    expires_at = dt.datetime.combine(parsed_due, dt.time(23, 59, 59), tzinfo=ref_now.tzinfo)
+                elif latest_sent_at is not None:
+                    expires_at = latest_sent_at + dt.timedelta(hours=24)
+            else:
+                expires_at = dt.datetime.combine(parsed_due, dt.time(23, 59, 59), tzinfo=ref_now.tzinfo)
+        elif parsed_due is not None:
+            expires_at = dt.datetime.combine(parsed_due, dt.time(23, 59, 59), tzinfo=ref_now.tzinfo)
+            if parsed_due < today_date:
+                action_today = False
+                status = "expired"
+            elif parsed_due > today_date + dt.timedelta(days=1):
+                # Future scheduled deadline (> tomorrow): keep active with expiry, but not "today urgent" yet
+                action_today = False
+        elif action_today:
+            # Undated urgent task auto-expires 24h after the message was sent (prevents infinite stale queue)
+            anchor = latest_sent_at or ref_now
+            expires_at = anchor + dt.timedelta(hours=24)
+        else:
+            status = "active"
+
         urgency = "high" if action_today else "low"
         digest_id = self.store.save_message_digest(
             platform=first.platform,
@@ -1086,10 +1152,13 @@ class MatrixReadOnlyIngestor:
             urgency=urgency,
             deadline=deadline,
             source_msg_ids=msg_ids,
+            status=status,
+            expires_at=expires_at,
+            source_latest_at=latest_sent_at,
         )
         self.stats["digests_saved"] += 1
 
-        if action_today and self.on_urgent_digest is not None:
+        if action_today and status == "active" and self.on_urgent_digest is not None:
             self.stats["urgent_alerts"] += 1
             try:
                 self.on_urgent_digest(

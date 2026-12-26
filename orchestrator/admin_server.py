@@ -1128,6 +1128,11 @@ class AlfredAdminContext:
                 log.debug("Could not attach TTS backend to proactive broker: %s", exc)
 
     def proactive_overview(self, *, force_refresh_calendar: bool = False) -> dict[str, Any]:
+        if hasattr(self.pg, "expire_stale_tasks"):
+            try:
+                self.pg.expire_stale_tasks()
+            except Exception:
+                pass
         self.travel.reload_from_env()
         self.proactive_monitor.calendar = CalendarConnector()
         self.proactive_broker.signal_connector = SignalConnector()
@@ -1135,6 +1140,11 @@ class AlfredAdminContext:
         upcoming = self.proactive_monitor.preview_upcoming_schedule(
             include_vaults=self.debug_mode,
             force_refresh_calendar=force_refresh_calendar,
+        )
+        action_digests = (
+            self.pg.list_active_action_digests(include_vaults=self.debug_mode, limit=30)
+            if hasattr(self.pg, "list_active_action_digests")
+            else []
         )
         notifications = (
             self.pg.list_notifications(limit=60, include_vaults=self.debug_mode)
@@ -1146,6 +1156,7 @@ class AlfredAdminContext:
             "enabled": enabled,
             "policy": policy,
             "upcoming": upcoming,
+            "action_digests": action_digests,
             "notifications": notifications,
             "travel_config": {
                 "home_location": self.travel.home_location,
@@ -3024,21 +3035,76 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         }
                     )
                 elif path == "/api/memory/messages/delete/preview":
+                    inc_v = bool(body.get("include_vaults", False)) and ctx.debug_mode
                     self._send_json(
                         ctx.pg.admin_delete_chat_messages(
                             platform=str(body.get("platform") or "all"),
                             chat_name=str(body.get("chat_name") or ""),
                             dry_run=True,
+                            include_vaults=inc_v,
+                            include_l2=bool(body.get("include_l2", False)),
                         )
                     )
                 elif path == "/api/memory/messages/delete":
                     if not body.get("confirm"):
                         raise ValueError("Wymagane potwierdzenie (confirm=true)")
+                    inc_v = bool(body.get("include_vaults", False)) and ctx.debug_mode
                     self._send_json(
                         ctx.pg.admin_delete_chat_messages(
                             platform=str(body.get("platform") or "all"),
                             chat_name=str(body.get("chat_name") or ""),
                             dry_run=False,
+                            include_vaults=inc_v,
+                            include_l2=bool(body.get("include_l2", False)),
+                        )
+                    )
+                elif path in ("/api/memory/selective-wipe/preview", "/api/memory/selective-wipe"):
+                    is_exec = path == "/api/memory/selective-wipe"
+                    if is_exec and not body.get("confirm"):
+                        raise ValueError("Wymagane potwierdzenie (confirm=true)")
+                    cats = list(body.get("categories") or [])
+                    inc_v = bool(body.get("include_vaults", False))
+                    res = ctx.pg.admin_selective_wipe(
+                        categories=cats,
+                        dry_run=not is_exec,
+                        include_vaults=inc_v,
+                    )
+                    if is_exec and "l1" in (res.get("categories") or []):
+                        try:
+                            ctx.redis_l1._r.flushdb()
+                            res["redis_l1_flushed"] = True
+                        except Exception:
+                            res["redis_l1_flushed"] = False
+                    self._send_json(res)
+                elif path == "/api/debug/memory/item/update":
+                    if not ctx.debug_mode:
+                        raise PermissionError("Edycja wpisów w przeglądarce wymaga trybu Debug (ALFRED_ADMIN_DEBUG=1)")
+                    layer = str(body.get("layer") or "").strip().lower()
+                    item_id = body.get("id") if body.get("id") is not None else body.get("item_id")
+                    if item_id is None or str(item_id).strip() == "":
+                        raise ValueError("Wymagane pole id")
+                    self._send_json(
+                        ctx.pg.admin_update_memory_item(
+                            layer=layer,
+                            item_id=item_id,
+                            updates=dict(body.get("updates") or {}),
+                            allow_vaults=ctx.debug_mode,
+                            embedder=ctx.embedder,
+                        )
+                    )
+                elif path == "/api/debug/memory/item/delete":
+                    if not ctx.debug_mode:
+                        raise PermissionError("Usuwanie pojedynczych wpisów wymaga trybu Debug (ALFRED_ADMIN_DEBUG=1)")
+                    layer = str(body.get("layer") or "").strip().lower()
+                    raw_ids = body.get("ids")
+                    if not isinstance(raw_ids, list) or not raw_ids:
+                        single_id = body.get("id") if body.get("id") is not None else body.get("item_id")
+                        raw_ids = [single_id] if single_id is not None else []
+                    self._send_json(
+                        ctx.pg.admin_delete_memory_items(
+                            layer=layer,
+                            item_ids=raw_ids,
+                            allow_vaults=ctx.debug_mode,
                         )
                     )
                 elif path == "/api/memory/reclassify":
@@ -3350,6 +3416,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         flags=[str(f).strip().upper() for f in (body.get("flags") or []) if str(f).strip()],
                         severity=str(body.get("severity") or "urgent").strip().lower(),
                         source="manual",
+                        recurrence=str(body.get("recurrence") or "none").strip().lower(),
                     )
                     self._send_json({"reminder": rem})
                 elif path == "/api/proactive/reminders/status":
@@ -3358,7 +3425,28 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if act == "delete":
                         self._send_json({"deleted": ctx.pg.delete_reminder(rid), "id": rid})
                     else:
-                        self._send_json({"updated": ctx.pg.update_reminder_status(rid, act), "id": rid, "status": act})
+                        self._send_json(
+                            {
+                                "updated": ctx.pg.update_reminder_status(
+                                    rid,
+                                    act,
+                                    snooze_hours=int(body.get("snooze_hours") or 24),
+                                ),
+                                "id": rid,
+                                "status": act,
+                            }
+                        )
+                elif path == "/api/proactive/digests/status":
+                    did = int(body["id"])
+                    act = str(body.get("action") or "done").strip().lower()
+                    rec = body.get("recurrence")
+                    res = ctx.pg.update_digest_lifecycle(
+                        did,
+                        action=act,
+                        recurrence=str(rec) if rec is not None else None,
+                        snooze_hours=int(body.get("snooze_hours") or 24),
+                    )
+                    self._send_json(res)
                 elif path == "/api/proactive/check":
                     self._send_json(ctx.run_proactive_check_now())
                 elif path == "/api/proactive/test":

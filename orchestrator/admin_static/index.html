@@ -34,6 +34,7 @@
         <button class="nav-btn" data-tab="memory">🧠 Pamięć &amp; Dreaming</button>
         <button class="nav-btn" data-tab="kg">🕸️ Graf Wiedzy (KG)</button>
         <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
+        <button class="nav-btn nav-btn-danger" data-tab="cleanup">🗑️ Usuwanie danych</button>
         <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
         <button class="nav-btn" data-tab="audit">📜 Audyt i Logi</button>
       </nav>
@@ -372,7 +373,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
           <div id="browse-batch-bar" class="batch-bar hidden">
             <span id="browse-batch-count">Zaznaczono: <strong>0</strong></span>
-            <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone (kaskadowo)</button>
+            <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone</button>
+            <button type="button" id="btn-browse-batch-done" class="btn btn-secondary btn-sm hidden">✓ Oznacz zrobione</button>
+            <button type="button" id="btn-browse-batch-del" class="btn btn-danger btn-sm">🗑️ Usuń zaznaczone</button>
             <button type="button" id="btn-browse-batch-clear" class="btn btn-secondary btn-sm">Odznacz</button>
           </div>
           <div class="table-wrap">
@@ -399,105 +402,16 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div id="memory-breakdown-box"></div>
         </div>
 
-        <!-- 4. Collapsible Danger Zone (Date-Range Purge, Chat Archive Delete, Wipe All) -->
-        <details id="memory-danger-drawer" class="card card-danger danger-drawer">
-          <summary class="danger-drawer-summary">
-            ⚠️ Strefa kasowania danych (kasowanie z wybranego okresu, usuwanie czatów, pełny reset pamięci)
-          </summary>
-
-          <div class="grid-2 mt-12">
-            <!-- Date-range purge -->
-            <div class="subcard subcard-danger">
-              <div class="card-header">
-                <h2>🗑️ Kasowanie rozmów z wybranego okresu</h2>
-              </div>
-              <p class="muted-note">Wybierz zakres dat i warstwy do usunięcia. Najpierw sprawdź dokładną liczbę rekordów — sejfy osobiste <code>PRIVATE:*</code> pozostają nietykalne.</p>
-              <div class="quick-prompts mt-8">
-                <button type="button" class="chip preset-range" data-mins="15">Ostatnie 15 min</button>
-                <button type="button" class="chip preset-range" data-mins="60">Ostatnia godzina</button>
-                <button type="button" class="chip preset-range" data-mins="1440">Ostatnie 24 h</button>
-                <button type="button" class="chip preset-range" data-mins="10080">Ostatnie 7 dni</button>
-              </div>
-              <div class="controls-grid mt-12">
-                <label>Od (czas lokalny)<input type="datetime-local" id="purge-start" /></label>
-                <label>Do (czas lokalny)<input type="datetime-local" id="purge-end" /></label>
-                <label>
-                  Strefa (dla L1 i L2)
-                  <select id="purge-zone">
-                    <option value="">Wszystkie strefy</option>
-                    <option value="biuro">biuro</option>
-                    <option value="salon">salon</option>
-                    <option value="kuchnia">kuchnia</option>
-                    <option value="sypialnia">sypialnia</option>
-                  </select>
-                </label>
-              </div>
-              <div class="controls-toggles mt-8">
-                <label class="chk"><input type="checkbox" class="purge-layer" value="l1" checked /> L1 (transkrypcje + bufor Redis L1)</label>
-                <label class="chk"><input type="checkbox" class="purge-layer" value="l2" checked /> L2 (wątki rozmów)</label>
-                <label class="chk"><input type="checkbox" class="purge-layer" value="l3" /> L3 (fakty wspólne HOUSEHOLD)</label>
-                <label class="chk"><input type="checkbox" class="purge-layer" value="messages" /> Archiwum czatów (HOUSEHOLD)</label>
-                <label class="chk"><input type="checkbox" class="purge-layer" value="digests" /> Streszczenia czatów</label>
-              </div>
-              <div class="btn-row mt-12">
-                <button type="button" id="btn-purge-preview" class="btn btn-secondary btn-sm">🔍 Podgląd (ile rekordów)</button>
-                <button type="button" id="btn-purge-exec" class="btn btn-danger btn-sm" disabled>🗑️ Potwierdź trwałe usunięcie</button>
-              </div>
-              <div id="purge-result" class="mt-8"></div>
+        <!-- Shortcut to dedicated Data Deletion tab -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🗑️ Masowe usuwanie danych, czyszczenie zakresów dat i reset pamięci</h2>
+              <div class="muted-note mt-4">Wszystkie narzędzia usuwania (wybrane kategorie, zakres dat, pojedyncze czaty, pełny reset pamięci i wylogowanie mostków) przeniesiono do osobnej sekcji w menu bocznym. Pojedyncze wpisy L1/L2/L3 i czatów możesz usuwać lub edytować bezpośrednio w przeglądarce powyżej.</div>
             </div>
-
-            <!-- Per-platform / per-chat archive delete -->
-            <div class="subcard subcard-danger">
-              <div class="card-header">
-                <h2>💬 Usuwanie archiwum wybranej platformy lub czatu</h2>
-                <span class="pill pill-ok">Loginy zachowane</span>
-              </div>
-              <p class="muted-note">Usuwa zarchiwizowane wiadomości i streszczenia (wspólne <code>HOUSEHOLD</code>) z wybranej platformy lub pojedynczego czatu. Loginy WhatsApp/Messenger/Signal zostają zachowane.</p>
-              <div class="controls-grid mt-8">
-                <label>Platforma
-                  <select id="del-chat-platform">
-                    <option value="whatsapp">WhatsApp</option>
-                    <option value="messenger">Facebook Messenger</option>
-                    <option value="signal">Signal</option>
-                    <option value="all">Wszystkie aplikacje czatowe</option>
-                  </select>
-                </label>
-                <label>Nazwa czatu (opcjonalnie)
-                  <input type="text" id="del-chat-name" placeholder="Puste = cała platforma" />
-                </label>
-              </div>
-              <div class="btn-row mt-12">
-                <button type="button" id="btn-del-chat-preview" class="btn btn-secondary btn-sm">🔍 Sprawdź ile wiadomości</button>
-                <button type="button" id="btn-del-chat-exec" class="btn btn-danger btn-sm" disabled>🗑️ Usuń wybrane wiadomości</button>
-              </div>
-              <div id="del-chat-result" class="mt-8"></div>
-            </div>
+            <button type="button" id="btn-memory-goto-cleanup" class="btn btn-danger btn-sm">🗑️ Otwórz „Usuwanie danych” →</button>
           </div>
-
-          <!-- Full Wipe All Memory -->
-          <div class="subcard subcard-danger mt-12">
-            <div class="card-header">
-              <h2>☢️ Usuń całą pamięć Alfreda (L1, L2, L3, Graf Wiedzy, czaty)</h2>
-              <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
-            </div>
-            <p class="muted-note">
-              Trwale czyści <strong>wszystkie warstwy pamięci</strong>: <code>L1</code>, <code>L2</code>, <code>L3</code>, <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>)</strong>, archiwum wiadomości i streszczeń (WA/Messenger/Signal), dane douczania routera, historię <em>dreaming</em>, bufor RAM <code>redis-l1</code>, kolejki Redis oraz lokalną historię tego czatu.
-              <strong>Zachowuje:</strong> listę domowników (<code>persons</code>), plik <code>.env</code> oraz <strong>wszystkie loginy aplikacji czatowych</strong>.
-            </p>
-            <div class="controls-toggles mt-8">
-              <label class="chk">
-                <input type="checkbox" id="wipe-include-vaults" /> Wyczyść także sejfy osobiste <code>PRIVATE:*</code>
-              </label>
-              <button type="button" id="btn-goto-bridge-logins" class="btn btn-secondary btn-sm" style="margin-left:auto">🔓 Usuwanie loginów czatów →</button>
-            </div>
-            <div class="wipe-confirm-row mt-12">
-              <button type="button" id="btn-wipe-preview" class="btn btn-secondary btn-sm">🔍 Podgląd zakresu usunięcia</button>
-              <input type="text" id="wipe-confirm-phrase" placeholder="Wpisz USUN aby odblokować" style="max-width:220px" autocomplete="off" />
-              <button type="button" id="btn-wipe-exec" class="btn btn-danger btn-sm" disabled>☢️ Usuń całą pamięć</button>
-            </div>
-            <div id="wipe-result" class="mt-8"></div>
-          </div>
-        </details>
+        </div>
       </section>
 
       <!-- =================================================================
@@ -985,32 +899,225 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
-        <!-- Dedicated Chat App Logins Purge (collapsible danger drawer) -->
-        <details id="purge-logins-drawer" class="card card-danger danger-drawer">
-          <summary class="danger-drawer-summary">
-            🔓 Usuwanie loginów i sesji aplikacji czatowych (pamięć Alfreda pozostaje zachowana)
-          </summary>
-          <p class="muted-note mt-8">
-            Osobna operacja wylogowania mostków i usunięcia zapisanych sesji aplikacji czatowych (<code>!wa logout all</code>, <code>!fb logout all</code>, usunięcie lokalnej sesji urządzenia Signal bez wyrejestrowania numeru z telefonu oraz wyczyszczenie tokenów synchronizacji Matrix w Redis). <strong>Nie usuwa</strong> pamięci Alfreda ani zarchiwizowanych rozmów.
-          </p>
-          <div class="controls-toggles mt-8">
-            <strong style="font-size:12px;color:var(--text-muted)">Platformy:</strong>
-            <label class="chk"><input type="checkbox" class="purge-login-platform" value="whatsapp" checked /> WhatsApp</label>
-            <label class="chk"><input type="checkbox" class="purge-login-platform" value="messenger" checked /> Facebook Messenger</label>
-            <label class="chk"><input type="checkbox" class="purge-login-platform" value="signal" checked /> Signal 1:1</label>
+        <!-- Shortcut to Logins Cleanup inside Usuwanie danych -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🔓 Wylogowanie i usuwanie sesji aplikacji czatowych</h2>
+              <div class="muted-note mt-4">Zarządzanie masowym wylogowaniem mostków WhatsApp / Messenger / Signal i czyszczeniem tokenów synchronizacji znajdziesz w sekcji <strong>🗑️ Usuwanie danych → 🔓 Loginy</strong>.</div>
+            </div>
+            <button type="button" id="btn-bridges-goto-logins" class="btn btn-danger btn-sm">🔓 Usuwanie loginów →</button>
           </div>
-          <div class="controls-toggles mt-8">
-            <strong style="font-size:12px;color:var(--text-muted)">Konta domowników (WA/Messenger):</strong>
-            <label class="chk"><input type="checkbox" class="purge-login-user" value="przemek" checked /> @przemek</label>
-            <label class="chk"><input type="checkbox" class="purge-login-user" value="marta" checked /> @marta</label>
-            <label class="chk"><input type="checkbox" id="purge-login-sync-tokens" checked /> Wyczyść tokeny sync Matrix (Redis)</label>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 4B: DEDICATED DATA DELETION CENTER (SELECTIVE, RANGE, CHATS, WIPE ALL, LOGINS)
+           ================================================================= -->
+      <section id="tab-cleanup" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🗑️ Centrum usuwania danych Alfreda</h2>
+              <div class="muted-note mt-4">Bezpieczne, dwuetapowe usuwanie danych (zawsze najpierw <strong>Podgląd</strong> liczby rekordów). Wybierz dokładnie, co chcesz wyczyścić: pojedyncze kategorie, zakres dat, konkretny czat, całą pamięć lub wyłącznie loginy komunikatorów.</div>
+            </div>
+            <div class="btn-row">
+              <span class="pill pill-ok">Domownicy (persons) i .env: ZAWSZE CHRONIONE</span>
+            </div>
           </div>
-          <div class="wipe-confirm-row mt-12">
-            <input type="text" id="purge-logins-phrase" placeholder="Wpisz WYLOGUJ aby potwierdzić" style="max-width:250px" autocomplete="off" />
-            <button type="button" id="btn-purge-logins" class="btn btn-danger btn-sm" disabled>🔓 Usuń wybrane loginy aplikacji czatowych</button>
+          <div id="cleanup-kpi-bar" class="dbg-pills mt-8"></div>
+
+          <div class="subtab-bar mt-12" id="cleanup-subtabs">
+            <button type="button" class="subtab-btn active" data-cleanup-subtab="selective">🎯 Wybrane kategorie</button>
+            <button type="button" class="subtab-btn" data-cleanup-subtab="range">📅 Zakres dat</button>
+            <button type="button" class="subtab-btn" data-cleanup-subtab="chat">💬 Platforma / Czat</button>
+            <button type="button" class="subtab-btn" data-cleanup-subtab="wipe">☢️ Usuń całą pamięć</button>
+            <button type="button" class="subtab-btn" data-cleanup-subtab="logins">🔓 Loginy czatów</button>
           </div>
-          <div id="purge-logins-result" class="mt-8"></div>
-        </details>
+        </div>
+
+        <!-- SUBTAB 1: Selective Category Deletion -->
+        <div id="cleanup-panel-selective" class="cleanup-panel active mt-12">
+          <div class="card card-danger">
+            <div class="card-header">
+              <div>
+                <h2>🎯 Usuwanie wybranych kategorii danych</h2>
+                <div class="muted-note mt-4">Zaznacz dokładnie te warstwy, które chcesz wyzerować — reszta danych oraz wszystkie loginy czatów pozostaną nietknięte.</div>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-sm" data-sel-preset="memory">Tylko L1/L2/L3/KG</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-sel-preset="chats">Tylko czaty i streszczenia</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-sel-preset="all">Zaznacz wszystko</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-sel-preset="none">Odznacz</button>
+              </div>
+            </div>
+
+            <div class="cleanup-cat-grid mt-12" id="cleanup-selective-grid">
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="l1" /> <div><strong>🎙️ L1 — Transkrypcje głosowe + Redis L1</strong><div class="muted-note" id="sel-cnt-l1">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="l2" /> <div><strong>🧵 L2 — Wątki rozmów</strong><div class="muted-note" id="sel-cnt-l2">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="l3" /> <div><strong>🧠 L3 — Fakty pamięci długotrwałej</strong><div class="muted-note" id="sel-cnt-l3">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="kg" /> <div><strong>🕸️ Graf Wiedzy (encje i relacje KG)</strong><div class="muted-note" id="sel-cnt-kg">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="messages" /> <div><strong>💬 Archiwum wiadomości (WA / Msg / Signal)</strong><div class="muted-note" id="sel-cnt-messages">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="digests" /> <div><strong>📋 Streszczenia czatów i zadania („co na dzisiaj”)</strong><div class="muted-note" id="sel-cnt-digests">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="proactive" /> <div><strong>🔔 Przypomnienia i dziennik powiadomień</strong><div class="muted-note" id="sel-cnt-proactive">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="router" /> <div><strong>🧭 Dane douczania routera (Gemma)</strong><div class="muted-note" id="sel-cnt-router">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="kb_jobs" /> <div><strong>⚙️ Historia zadań Dreaming (kb_jobs)</strong><div class="muted-note" id="sel-cnt-kb_jobs">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" id="sel-wipe-webchat" /> <div><strong>💻 Lokalna historia czatu w przeglądarce</strong><div class="muted-note">Wyczyść historię czatu z tego panelu</div></div></label>
+            </div>
+
+            <div class="controls-toggles mt-12">
+              <label class="chk chk-vault">
+                <input type="checkbox" id="sel-wipe-include-vaults" /> 🔐 W wybranych kategoriach wyczyść także sejfy osobiste <code>PRIVATE:*</code>
+              </label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-sel-wipe-preview" class="btn btn-secondary btn-sm">🔍 Podgląd (ile rekordów do usunięcia)</button>
+              <button type="button" id="btn-sel-wipe-exec" class="btn btn-danger btn-sm" disabled>🗑️ Usuń wybrane kategorie</button>
+            </div>
+            <div id="sel-wipe-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Date-Range Purge -->
+        <div id="cleanup-panel-range" class="cleanup-panel mt-12">
+          <div class="card card-danger">
+            <div class="card-header">
+              <h2>📅 Kasowanie rozmów i wspomnień z wybranego okresu</h2>
+              <span class="pill pill-ok">Sejfy PRIVATE:* nietykalne</span>
+            </div>
+            <p class="muted-note">Idealne np. po wizycie gości lub nieudanej sesji testowej. Wybierz przedział czasu, strefę i warstwy, a potem sprawdź podgląd rekordów.</p>
+            <div class="quick-prompts mt-8">
+              <button type="button" class="chip preset-range" data-mins="15">Ostatnie 15 min</button>
+              <button type="button" class="chip preset-range" data-mins="60">Ostatnia godzina</button>
+              <button type="button" class="chip preset-range" data-mins="1440">Ostatnie 24 h</button>
+              <button type="button" class="chip preset-range" data-mins="10080">Ostatnie 7 dni</button>
+              <button type="button" class="chip preset-range-older" data-days="30">Starsze niż 30 dni</button>
+              <button type="button" class="chip preset-range-older" data-days="90">Starsze niż 90 dni</button>
+            </div>
+            <div class="controls-grid mt-12">
+              <label>Od (czas lokalny)<input type="datetime-local" id="purge-start" /></label>
+              <label>Do (czas lokalny)<input type="datetime-local" id="purge-end" /></label>
+              <label>
+                Strefa (dla L1 i L2)
+                <select id="purge-zone">
+                  <option value="">Wszystkie strefy</option>
+                  <option value="biuro">biuro</option>
+                  <option value="salon">salon</option>
+                  <option value="kuchnia">kuchnia</option>
+                  <option value="sypialnia">sypialnia</option>
+                </select>
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <label class="chk"><input type="checkbox" class="purge-layer" value="l1" checked /> L1 (transkrypcje + bufor Redis L1)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="l2" checked /> L2 (wątki rozmów)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="l3" /> L3 (fakty wspólne HOUSEHOLD)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="messages" /> Archiwum czatów (HOUSEHOLD)</label>
+              <label class="chk"><input type="checkbox" class="purge-layer" value="digests" /> Streszczenia czatów</label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-purge-preview" class="btn btn-secondary btn-sm">🔍 Podgląd (ile rekordów)</button>
+              <button type="button" id="btn-purge-exec" class="btn btn-danger btn-sm" disabled>🗑️ Potwierdź trwałe usunięcie</button>
+            </div>
+            <div id="purge-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Per-Platform / Per-Chat Archive Deletion -->
+        <div id="cleanup-panel-chat" class="cleanup-panel mt-12">
+          <div class="card card-danger">
+            <div class="card-header">
+              <h2>💬 Usuwanie archiwum wybranej platformy lub konkretnego czatu</h2>
+              <span class="pill pill-ok">Loginy zachowane</span>
+            </div>
+            <p class="muted-note">Usuwa zarchiwizowane wiadomości i streszczenia z wybranej platformy albo pojedynczej rozmowy/grupy (podpowiedzi nazw ładują się automatycznie z bazy). Loginy WhatsApp/Messenger/Signal zostają zachowane.</p>
+            <div class="controls-grid mt-12">
+              <label>Platforma
+                <select id="del-chat-platform">
+                  <option value="whatsapp">WhatsApp</option>
+                  <option value="messenger">Facebook Messenger</option>
+                  <option value="signal">Signal</option>
+                  <option value="all">Wszystkie aplikacje czatowe</option>
+                </select>
+              </label>
+              <label>Nazwa czatu (opcjonalnie — wybierz z listy lub zostaw puste dla całej platformy)
+                <input type="text" id="del-chat-name" list="del-chat-names-list" placeholder="Puste = cała platforma" autocomplete="off" />
+                <datalist id="del-chat-names-list"></datalist>
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <label class="chk"><input type="checkbox" id="del-chat-include-l2" /> 🧵 Usuń także skompresowane wątki L2 utworzone z tych wiadomości</label>
+              <label id="del-chat-vaults-wrap" class="chk chk-vault hidden"><input type="checkbox" id="del-chat-include-vaults" /> 🔐 Uwzględnij także czaty z sejfów <code>PRIVATE:*</code> (Debug)</label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-del-chat-preview" class="btn btn-secondary btn-sm">🔍 Sprawdź ile wiadomości</button>
+              <button type="button" id="btn-del-chat-exec" class="btn btn-danger btn-sm" disabled>🗑️ Usuń wybrane wiadomości</button>
+            </div>
+            <div id="del-chat-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 4: Full Wipe All Memory -->
+        <div id="cleanup-panel-wipe" class="cleanup-panel mt-12">
+          <div class="card card-danger">
+            <div class="card-header">
+              <h2>☢️ Usuń całą pamięć Alfreda (pełny reset bazy wiedzy i historii)</h2>
+              <span class="pill pill-ok">Loginy czatów i domownicy: ZACHOWANE</span>
+            </div>
+            <div class="grid-2 mt-8" style="gap:10px">
+              <div class="subcard subcard-danger">
+                <strong>🗑️ Co zostanie trwale usunięte:</strong>
+                <div class="muted-note mt-4">• <code>L1</code> (transkrypcje głosowe + bufor RAM <code>redis-l1</code>)<br/>• <code>L2</code> (wszystkie wątki rozmów + osadzenia)<br/>• <code>L3</code> (fakty pamięci długotrwałej)<br/>• <strong>Graf Wiedzy</strong> (<code>kg_entities</code> + <code>kg_relations</code>)<br/>• Archiwum czatów i streszczeń (WA / Messenger / Signal)<br/>• Przypomnienia, powiadomienia, historia Dreaming, router i historia czatu w panelu</div>
+              </div>
+              <div class="subcard">
+                <strong>🛡️ Co pozostaje NIETKNIĘTE:</strong>
+                <div class="muted-note mt-4">• Profile domowników (<code>persons</code>: Przemek, Marta, Romek)<br/>• Plik konfiguracji <code>.env</code> i klucze API<br/>• <strong>Wszystkie sparowane loginy aplikacji czatowych</strong> (WhatsApp, Messenger, Signal)<br/>• Kontenery, modele LLM i ustawienia sieciowe<br/>• Sejfy osobiste <code>PRIVATE:*</code> (chyba że zaznaczysz opcję poniżej)</div>
+              </div>
+            </div>
+            <div class="controls-toggles mt-12">
+              <label class="chk chk-vault">
+                <input type="checkbox" id="wipe-include-vaults" /> 🔐 Wyczyść także sejfy osobiste <code>PRIVATE:*</code> (czyszczenie na ślepo)
+              </label>
+              <button type="button" id="btn-goto-bridge-logins" class="btn btn-secondary btn-sm" style="margin-left:auto">🔓 Przejdź do usuwania loginów czatów →</button>
+            </div>
+            <div class="wipe-confirm-row mt-12">
+              <button type="button" id="btn-wipe-preview" class="btn btn-secondary btn-sm">🔍 Podgląd zakresu usunięcia</button>
+              <input type="text" id="wipe-confirm-phrase" placeholder="Wpisz USUN aby odblokować" style="max-width:230px" autocomplete="off" />
+              <button type="button" id="btn-wipe-exec" class="btn btn-danger btn-sm" disabled>☢️ Usuń całą pamięć Alfreda</button>
+            </div>
+            <div id="wipe-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 5: Dedicated Chat App Logins Purge -->
+        <div id="cleanup-panel-logins" class="cleanup-panel mt-12">
+          <div class="card card-danger">
+            <div class="card-header">
+              <h2>🔓 Usuwanie loginów i sesji aplikacji czatowych</h2>
+              <span class="pill pill-ok">Pamięć Alfreda: ZACHOWANA</span>
+            </div>
+            <p class="muted-note mt-4">
+              Osobna operacja wylogowania mostków i usunięcia zapisanych sesji aplikacji czatowych (<code>!wa logout all</code>, <code>!fb logout all</code>, usunięcie lokalnej sesji urządzenia Signal bez wyrejestrowania numeru z telefonu oraz wyczyszczenie tokenów synchronizacji Matrix w Redis). <strong>Nie usuwa</strong> pamięci Alfreda ani zarchiwizowanych rozmów.
+            </p>
+            <div class="controls-toggles mt-12">
+              <strong style="font-size:12px;color:var(--text-muted)">Platformy:</strong>
+              <label class="chk"><input type="checkbox" class="purge-login-platform" value="whatsapp" checked /> WhatsApp</label>
+              <label class="chk"><input type="checkbox" class="purge-login-platform" value="messenger" checked /> Facebook Messenger</label>
+              <label class="chk"><input type="checkbox" class="purge-login-platform" value="signal" checked /> Signal 1:1</label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <strong style="font-size:12px;color:var(--text-muted)">Konta domowników (WA/Messenger):</strong>
+              <label class="chk"><input type="checkbox" class="purge-login-user" value="przemek" checked /> @przemek</label>
+              <label class="chk"><input type="checkbox" class="purge-login-user" value="marta" checked /> @marta</label>
+              <label class="chk"><input type="checkbox" id="purge-login-sync-tokens" checked /> Wyczyść tokeny sync Matrix (Redis)</label>
+            </div>
+            <div class="wipe-confirm-row mt-12">
+              <input type="text" id="purge-logins-phrase" placeholder="Wpisz WYLOGUJ aby potwierdzić" style="max-width:250px" autocomplete="off" />
+              <button type="button" id="btn-purge-logins" class="btn btn-danger btn-sm" disabled>🔓 Usuń wybrane loginy aplikacji czatowych</button>
+            </div>
+            <div id="purge-logins-result" class="mt-8"></div>
+          </div>
+        </div>
       </section>
 
       <!-- =================================================================
@@ -1080,6 +1187,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <option value="urgent" selected>🔥 Pilne</option>
                   <option value="normal">📌 Normalne</option>
                   <option value="critical">🚨 Krytyczne</option>
+                </select>
+                <select id="pro-rem-recurrence" class="select-sm" title="Jednorazowe wygasają automatycznie po terminie; cykliczne przesuwają się na kolejny termin">
+                  <option value="none" selected>⌛ Jednorazowe (wygasa)</option>
+                  <option value="daily">🔁 Codziennie</option>
+                  <option value="weekly">🔁 Co tydzień</option>
+                  <option value="monthly">🔁 Co miesiąc</option>
+                  <option value="yearly">🔁 Co rok</option>
                 </select>
                 <button type="submit" class="btn btn-primary btn-sm">+ Dodaj</button>
               </div>
@@ -1166,6 +1280,31 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-pro-sim-send" class="btn btn-secondary btn-sm">🚀 Wyślij realnie (Głos / Signal)</button>
             </div>
             <div id="pro-sim-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- Active Action-Today Chat Tasks with Auto-Expiration & Recurrence -->
+        <div class="card mt-12">
+          <div class="card-header">
+            <div>
+              <h2>✅ Sprawy na dziś i aktywne zadania z czatów (auto-wygasające)</h2>
+              <div class="muted-note mt-4">Zadania z wiadomości starszych niż 36 h lub z minionym terminem wygasają automatycznie (nie zaśmiecają widoku po backfillu). Możesz oznaczyć sprawę jako zrobioną, uśpić na 24 h albo zamienić w zadanie cykliczne.</div>
+            </div>
+            <span id="proactive-digests-count" class="pill pill-blue">0 aktywnych</span>
+          </div>
+          <div class="table-wrap mt-8" style="max-height:300px;overflow-y:auto">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Czat / Źródło</th>
+                  <th>Sprawa / Streszczenie</th>
+                  <th>Termin / Wygasanie</th>
+                  <th>Cykl</th>
+                  <th>Akcje</th>
+                </tr>
+              </thead>
+              <tbody id="proactive-digests-tbody"></tbody>
+            </table>
           </div>
         </div>
 
@@ -1419,6 +1558,26 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <div id="lineage-item-box" class="mt-4"></div>
       <div id="lineage-jumps-bar" class="quick-prompts mt-8"></div>
       <div id="lineage-body" class="lineage-body mt-12"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Memory Record (L1 / L2 / L3 / Chat Messages / Digests) -->
+  <div id="edit-item-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 id="edit-item-title">✏️ Edycja wpisu pamięci</h2>
+          <div id="edit-item-subtitle" class="muted-note mt-4"></div>
+        </div>
+        <button type="button" id="btn-edit-item-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <form id="edit-item-form" class="mt-8">
+        <div id="edit-item-fields"></div>
+        <div class="btn-row mt-12" style="justify-content:flex-end">
+          <button type="button" id="btn-edit-item-cancel" class="btn btn-secondary">Anuluj</button>
+          <button type="submit" id="btn-edit-item-save" class="btn btn-primary">💾 Zapisz zmiany</button>
+        </div>
+      </form>
     </div>
   </div>
 

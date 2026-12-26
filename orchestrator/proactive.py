@@ -1143,6 +1143,8 @@ class ProactiveMonitor:
                             "scope": rem.get("scope", "HOUSEHOLD"),
                             "severity": rem.get("severity", "urgent"),
                             "status": rem.get("status", "pending"),
+                            "recurrence": rem.get("recurrence", "none"),
+                            "expires_at": rem.get("expires_at"),
                         }
                     )
             except Exception as exc:
@@ -1161,6 +1163,14 @@ class ProactiveMonitor:
         ref = _to_local_naive(now or dt.datetime.now())
         dispatched: list[dict[str, Any]] = []
         checked = {"calendar": 0, "reminders": 0, "digests": 0, "health": 0}
+        expired_stats: dict[str, int] = {}
+
+        # 0. Auto-expire stale one-off tasks & advance recurring reminders before evaluating due alerts
+        if self.pg is not None and hasattr(self.pg, "expire_stale_tasks"):
+            try:
+                expired_stats = self.pg.expire_stale_tasks()
+            except Exception as exc:
+                log.debug("expire_stale_tasks failed: %s", exc)
 
         # 1. Calendar meetings + travel time
         for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar):
@@ -1303,6 +1313,7 @@ class ProactiveMonitor:
 
         return {
             "checked": checked,
+            "expired": expired_stats,
             "dispatched_count": len(dispatched),
             "dispatched": dispatched,
             "checked_at": ref.isoformat(),

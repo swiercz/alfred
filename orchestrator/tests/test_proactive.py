@@ -17,6 +17,7 @@ from unittest.mock import MagicMock, patch
 from audio.tts import MockTTSBackend, StreamingTTSSynthesizer
 from orchestrator.admin_server import AlfredAdminContext, DockerUnixClient, create_server
 from orchestrator.connectors import CalendarConnector, CalendarEvent, SignalConnector, parse_calendar_feed_spec, parse_ics_events
+from orchestrator.message_bridges import ArchivedChatMessage, MatrixReadOnlyClient, MatrixReadOnlyIngestor, parse_deadline_date
 from orchestrator.privacy import HouseMode, PrivacyState
 from orchestrator.proactive import (
     NotificationBroker,
@@ -558,12 +559,84 @@ class TestProactiveUnit(unittest.TestCase):
                     self.assertEqual(sim_voice["delivery"]["channel"], "voice")
                     self.assertIn("audio_wav_b64", sim_voice)
 
-                # 4. Delete reminder
+        # 4. Delete reminder
                 del_res = post_json("/api/proactive/reminders/status", {"id": rem["reminder"]["id"], "action": "delete"})
                 self.assertTrue(del_res["deleted"])
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_backfill_temporal_guards_prevent_stale_action_today(self) -> None:
+        self.assertEqual(parse_deadline_date("2026-12-27"), dt.date(2026, 12, 27))
+        self.assertEqual(parse_deadline_date("27.12.2026"), dt.date(2026, 12, 27))
+        self.assertIsNone(parse_deadline_date("brak"))
+
+        saved: list[dict[str, Any]] = []
+        urgent_fired: list[dict[str, Any]] = []
+
+        class _Store:
+            def save_message_digest(self, **kw: Any) -> int:
+                saved.append(kw)
+                return len(saved)
+
+        llm_calls: list[tuple[str, dict[str, Any]]] = []
+
+        class _FakeLLM:
+            def run_skill(self, name: str, inputs: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+                llm_calls.append((name, dict(inputs)))
+                if name == "needs-action-today":
+                    return {"choices": [{"message": {"content": "TAK"}}]}
+                if "2026-12-03" in str(inputs.get("messages", "")):
+                    return {"choices": [{"message": {"content": json.dumps({"summary": "Stara faktura", "due": "2026-12-03"})}}]}
+                return {"choices": [{"message": {"content": json.dumps({"summary": "Spotkanie jutro", "due": "2026-12-27"})}}]}
+
+        ing = MatrixReadOnlyIngestor(
+            client=MatrixReadOnlyClient("http://ro.local"),
+            accounts=[("przemek", "tok")],
+            store=_Store(),  # type: ignore[arg-type]
+            llm=_FakeLLM(),  # type: ignore[arg-type]
+            on_urgent_digest=urgent_fired.append,
+        )
+        now = dt.datetime(2026, 12, 26, 15, 0, tzinfo=dt.timezone.utc)
+
+        # Case 1: Old historical message from 2025-05-13 -> MUST NOT run needs-action-today & MUST NOT be action_today!
+        old_msg = ArchivedChatMessage(
+            platform="whatsapp", external_event_id="$old1", chat_id="!c1", chat_name="Stary czat",
+            is_group=False, sender_name="Kolega", owner_user_id="przemek", kind="text",
+            content="Spotkajmy się jutro o 15:00", sent_at=dt.datetime(2025, 5, 13, 17, 30, tzinfo=dt.timezone.utc),
+            scope="PRIVATE:przemek",
+        )
+        ing._triage_and_digest_room_batch(owner="przemek", batch=[(1, old_msg)], now=now)
+        self.assertFalse(any(name == "needs-action-today" for name, _ in llm_calls))
+        self.assertIn("[2025-05-13", llm_calls[-1][1]["messages"])  # full date included!
+        self.assertFalse(saved[-1]["action_today"])
+        self.assertEqual(urgent_fired, [])
+
+        # Case 2: Fresh sync timestamp, but extracted deadline is in the past (2026-12-03) -> forced expired & action_today=False!
+        llm_calls.clear()
+        past_due_msg = ArchivedChatMessage(
+            platform="whatsapp", external_event_id="$past2", chat_id="!c2", chat_name="Faktura",
+            is_group=False, sender_name="Biuro", owner_user_id="przemek", kind="text",
+            content="Termin płatności 2026-12-03", sent_at=now - dt.timedelta(minutes=5),
+            scope="HOUSEHOLD",
+        )
+        ing._triage_and_digest_room_batch(owner="przemek", batch=[(2, past_due_msg)], now=now)
+        self.assertFalse(saved[-1]["action_today"])
+        self.assertEqual(saved[-1]["status"], "expired")
+        self.assertEqual(urgent_fired, [])
+
+        # Case 3: Truly fresh urgent message with future/tomorrow deadline -> active & fires urgent alert!
+        fresh_msg = ArchivedChatMessage(
+            platform="whatsapp", external_event_id="$fresh3", chat_id="!c3", chat_name="Przedszkole",
+            is_group=True, sender_name="Pani Ania", owner_user_id="przemek", kind="text",
+            content="Prosimy o zgodę na wycieczkę do jutra", sent_at=now - dt.timedelta(minutes=2),
+            scope="HOUSEHOLD",
+        )
+        ing._triage_and_digest_room_batch(owner="przemek", batch=[(3, fresh_msg)], now=now)
+        self.assertTrue(saved[-1]["action_today"])
+        self.assertEqual(saved[-1]["status"], "active")
+        self.assertIsNotNone(saved[-1]["expires_at"])
+        self.assertEqual(len(urgent_fired), 1)
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL proactive tests")
@@ -629,6 +702,108 @@ class TestProactiveLivePostgres(unittest.TestCase):
                 nids = [x for x in (pub_nid, priv_nid) if x is not None]
                 if nids:
                     cur.execute("DELETE FROM notifications WHERE notification_id = ANY(%s)", (nids,))
+
+    def test_live_task_expiration_recurrence_and_memory_item_edit_delete(self) -> None:
+        pg = PostgresStore()
+        tag = f"EDDECAY_{os.getpid()}"
+        l1_id = None
+        sid = f"l2:test:{tag}"
+        l3_id = None
+        msg_id = None
+        dig_id = None
+        rem_once_id = None
+        rem_rec_id = None
+        try:
+            # 1. Create L1, L2, L3, message, digest -> test Edit & Delete APIs
+            l1_id = pg.save_l1_utterance(zone="biuro", speaker="przemek", text=f"Stary tekst L1 {tag}")
+            pg.upsert_l2_state(
+                session_id=sid, zone="biuro",
+                state={"participants": ["przemek"], "topic": f"Temat {tag}", "decisions": ["A"], "tasks": [], "open_questions": [], "positions": []},
+            )
+            l3_id = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD", owner_id="przemek", category="other",
+                content=f"Stary fakt L3 {tag}", source="test", confirmed=False,
+            )
+            msg_id = pg.save_archived_message(
+                platform="whatsapp", external_event_id=f"ev_{tag}", chat_id=f"!c_{tag}",
+                chat_name=f"Czat {tag}", is_group=False, sender_name="Jan",
+                owner_user_id="przemek", scope="HOUSEHOLD", content=f"Wiadomość {tag}",
+            )
+            dig_id = pg.save_message_digest(
+                platform="whatsapp", chat_id=f"!c_{tag}", chat_name=f"Czat {tag}",
+                owner_user_id="przemek", scope="HOUSEHOLD", summary=f"Stare zadanie {tag}",
+                action_today=True, urgency="high", deadline="2025-01-10",
+                source_latest_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=10),
+                expires_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=9),
+            )
+
+            # Edit each layer
+            self.assertTrue(pg.admin_update_memory_item(layer="l1", item_id=l1_id, updates={"text": f"Nowy tekst L1 {tag}"}, allow_vaults=True)["updated"])
+            self.assertTrue(pg.admin_update_memory_item(layer="l2", item_id=sid, updates={"topic": f"Nowy temat {tag}", "summary": "Nowe streszczenie"}, allow_vaults=True)["updated"])
+            self.assertTrue(pg.admin_update_memory_item(layer="l3", item_id=l3_id, updates={"content": f"Nowy fakt L3 {tag}", "confirmed": True}, allow_vaults=True)["updated"])
+            self.assertTrue(pg.admin_update_memory_item(layer="messages", item_id=msg_id, updates={"content": f"Nowa wiad {tag}"}, allow_vaults=True)["updated"])
+            self.assertTrue(pg.admin_update_memory_item(layer="digests", item_id=dig_id, updates={"summary": f"Nowe zadanie {tag}"}, allow_vaults=True)["updated"])
+
+            # 2. Task expiration & recurrence lifecycle
+            rem_once = pg.create_reminder(
+                title=f"Jednorazowe przeterminowane {tag}",
+                due_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=10),
+                recurrence="none",
+            )
+            rem_once_id = rem_once["id"]
+            rem_rec = pg.create_reminder(
+                title=f"Cykliczne śmieci {tag}",
+                due_at=dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2),
+                recurrence="weekly",
+            )
+            rem_rec_id = rem_rec["id"]
+
+            exp = pg.expire_stale_tasks()
+            self.assertGreaterEqual(exp["digests_expired"], 1)
+            self.assertGreaterEqual(exp["reminders_expired"], 1)
+            self.assertGreaterEqual(exp["reminders_advanced"], 1)
+
+            with pg._tx() as cur:
+                cur.execute("SELECT status, action_today FROM message_digests WHERE digest_id = %s", (dig_id,))
+                d_st, d_act = cur.fetchone()
+                self.assertEqual(d_st, "expired")
+                self.assertFalse(d_act)
+                cur.execute("SELECT status FROM proactive_reminders WHERE reminder_id = %s", (rem_once_id,))
+                self.assertEqual(cur.fetchone()[0], "expired")
+                cur.execute("SELECT status, due_at > NOW() FROM proactive_reminders WHERE reminder_id = %s", (rem_rec_id,))
+                r_st, r_future = cur.fetchone()
+                self.assertEqual(r_st, "pending")
+                self.assertTrue(r_future)
+
+            # 3. Selective wipe preview (dry-run only — never touches live user data!)
+            sel_prev = pg.admin_selective_wipe(categories=["l1", "l2", "digests", "proactive"], dry_run=True)
+            self.assertTrue(sel_prev["dry_run"])
+            self.assertGreaterEqual(sel_prev["counts"]["l1"], 1)
+
+            # 4. Per-item delete cleans up cleanly
+            self.assertEqual(pg.admin_delete_memory_items(layer="l1", item_ids=[l1_id], allow_vaults=True)["deleted"], 1)
+            l1_id = None
+            self.assertEqual(pg.admin_delete_memory_items(layer="l2", item_ids=[sid], allow_vaults=True)["deleted"], 1)
+            self.assertEqual(pg.admin_delete_memory_items(layer="l3", item_ids=[l3_id], allow_vaults=True)["deleted"], 1)
+            l3_id = None
+            self.assertEqual(pg.admin_delete_memory_items(layer="messages", item_ids=[msg_id], allow_vaults=True)["deleted"], 1)
+            msg_id = None
+            self.assertEqual(pg.admin_delete_memory_items(layer="digests", item_ids=[dig_id], allow_vaults=True)["deleted"], 1)
+            dig_id = None
+        finally:
+            with pg._tx() as cur:
+                if l1_id is not None:
+                    cur.execute("DELETE FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                cur.execute("DELETE FROM memory_l2 WHERE session_id = %s", (sid,))
+                if l3_id is not None:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = %s", (l3_id,))
+                if msg_id is not None:
+                    cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (msg_id,))
+                if dig_id is not None:
+                    cur.execute("DELETE FROM message_digests WHERE digest_id = %s", (dig_id,))
+                rids = [x for x in (rem_once_id, rem_rec_id) if x is not None]
+                if rids:
+                    cur.execute("DELETE FROM proactive_reminders WHERE reminder_id = ANY(%s)", (rids,))
 
 
 if __name__ == "__main__":
