@@ -1,7 +1,10 @@
-"""Binary TCP framing protocol (ALFA) for pull-based audio streaming from edge nodes (Wyse/RPi/Brix) to Newton.
+"""Binary framing protocol (ALFA) for Alfred edge audio nodes (Wyse/RPi/Brix) <-> Newton AudioGateway.
 
-Model: edge node listens on TCP (e.g. :8765) and streams 16 kHz mono s16le PCM + JSON state frames.
-Newton's AudioGateway actively connects (pull) with automatic reconnect and backoff.
+Used in two transports:
+1. Push model (default): Edge node runs local VAD, pushes speech utterances via HTTP `POST /v1/ingest`,
+   and receives speaker downlink (`FRAME_TTS_PLAY`, `FRAME_TTS_STOP`, `FRAME_HEARTBEAT`) over a
+   persistent outbound HTTP stream `GET /v1/tts/stream?zone=...`.
+2. Legacy pull model: Edge node listens on TCP (e.g. :8765); Newton connects and reads/writes ALFA frames.
 """
 
 from __future__ import annotations
@@ -122,4 +125,26 @@ def read_frame(sock: socket.socket) -> AudioFrame:
     if length > MAX_PAYLOAD_BYTES:
         raise ValueError(f"Frame payload exceeds limit: {length}")
     payload = _recv_exact(sock, length) if length else b""
+    return AudioFrame(frame_type=frame_type, flags=flags, ts_ms=ts_ms, payload=payload)
+
+
+def _read_exact_stream(stream: Any, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = stream.read(n - len(buf))
+        if not chunk:
+            raise EOFError("Stream closed while reading frame")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def read_frame_from_stream(stream: Any) -> AudioFrame:
+    """Read one ALFA frame from a binary file-like stream (e.g. HTTPResponse for push TTS downlink)."""
+    raw_hdr = _read_exact_stream(stream, HEADER_SIZE)
+    magic, frame_type, flags, _reserved, ts_ms, length = HEADER_STRUCT.unpack(raw_hdr)
+    if magic != MAGIC:
+        raise ValueError(f"Invalid ALFA magic: {magic!r}")
+    if length > MAX_PAYLOAD_BYTES:
+        raise ValueError(f"Frame payload exceeds limit: {length}")
+    payload = _read_exact_stream(stream, length) if length else b""
     return AudioFrame(frame_type=frame_type, flags=flags, ts_ms=ts_ms, payload=payload)

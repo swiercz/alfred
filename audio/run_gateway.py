@@ -1,9 +1,10 @@
-"""CLI runner for Alfred AudioGateway (pull audio from Wyse/RTSP -> Dual-Pass Polish STT -> Redis Streams).
+"""CLI runner for Alfred Unified AudioGateway (HTTP Push from Wyse & Admin UI + legacy TCP/RTSP pull
+-> Parallel Biometrics & Dual-Pass Polish STT -> Redis Streams + TTS Downlink).
 
 Example:
   PYTHONDONTWRITEBYTECODE=1 python3 -m audio.run_gateway \
-    --backend faster-whisper --fast-model small --accurate-model large-v3-turbo \
-    --source wyse-office=biuro=tcp://172.23.0.15:8765
+    --backend hybrid --fast-model small --accurate-model large-v3-turbo \
+    --http-host 0.0.0.0 --http-port 8095
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import time
 
 from orchestrator.storage import RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 
-from .gateway import AudioGateway, NodeSource
+from .gateway import AudioGateway, AudioGatewayHTTPServer, NodeSource
 from .speaker_id import create_default_speaker_identifier
 from .stt import (
     DualPassPolicy,
@@ -124,6 +125,7 @@ def _load_env_file_overrides() -> None:
     mutable = {
         "ALFRED_AUDIO_SOURCES", "ALFRED_STT_BACKEND", "ALFRED_STT_FAST_MODEL",
         "ALFRED_STT_ACCURATE_MODEL", "ALFRED_STT_FAST_THREADS", "ALFRED_STT_ACCURATE_THREADS",
+        "ALFRED_SPEAKER_THRESHOLD", "ALFRED_SPEAKER_MIN_MARGIN", "ALFRED_GATEWAY_TOKEN",
     }
     try:
         with open(env_file, encoding="utf-8") as fh:
@@ -159,21 +161,19 @@ def main() -> None:
     parser.add_argument("--confidence-threshold", type=float, default=0.80)
     parser.add_argument("--redis-host", default=os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1"))
     parser.add_argument("--redis-port", type=int, default=int(os.environ.get("ALFRED_REDIS_PORT", "6379")))
+    parser.add_argument("--http-host", default=os.environ.get("ALFRED_GATEWAY_HTTP_HOST", "0.0.0.0"))
+    parser.add_argument("--http-port", type=int, default=int(os.environ.get("ALFRED_GATEWAY_HTTP_PORT", "8095")))
+    parser.add_argument("--auth-token", default=os.environ.get("ALFRED_GATEWAY_TOKEN", ""))
     parser.add_argument(
         "--source",
         action="append",
         default=[],
-        help="Audio source as node_id=zone=url (repeatable, e.g. wyse-office=biuro=tcp://172.23.0.15:8765)",
+        help="Optional legacy pull audio source as node_id=zone=url (e.g. cam-salon=salon=rtsp://...)",
     )
     args = parser.parse_args()
 
     env_sources = [s.strip() for s in os.environ.get("ALFRED_AUDIO_SOURCES", "").split(",") if s.strip()]
     sources = parse_sources(args.source or env_sources)
-    if not sources:
-        log.warning(
-            "AudioGateway running in standby mode (0 audio sources configured). "
-            "Set ALFRED_AUDIO_SOURCES in .env (e.g. wyse-office=biuro=tcp://172.23.0.15:8765) and restart audio-gateway."
-        )
 
     transcriber = build_transcriber(args)
     l1_stream = RedisL1Stream(host=args.redis_host, port=args.redis_port, stream_key="stream:l1_transcripts")
@@ -188,11 +188,11 @@ def main() -> None:
         log.warning("Silero VAD ONNX not found at %s; falling back to AdaptiveEnergyVAD", silero_path)
         vad_factory = lambda: AdaptiveEnergyVAD()  # noqa: E731
 
-    speaker_resolver = None
+    speaker_identifier = None
     try:
         sid = create_default_speaker_identifier()
         if sid is not None:
-            speaker_resolver = sid.as_gateway_resolver()
+            speaker_identifier = sid
             log.info("Speaker biometrics active in AudioGateway (%s, %d enrolled profiles)", sid.model_name, len(sid.profiles))
     except Exception as exc:
         log.warning("Speaker biometrics unavailable in AudioGateway: %s", exc)
@@ -204,9 +204,13 @@ def main() -> None:
         wake_stream=wake_stream,
         vad_factory=vad_factory,
         privacy_check=privacy_store.is_private,
-        speaker_resolver=speaker_resolver,
+        speaker_identifier=speaker_identifier,
+        redis_client=l1_stream._r,
+        auth_token=args.auth_token,
     )
     gw.start()
+    http_srv = AudioGatewayHTTPServer(gw, host=args.http_host, port=args.http_port)
+    http_srv.start()
     tts_bus = RedisTtsBus(host=args.redis_host, port=args.redis_port)
     tts_stop = threading.Event()
     tts_thread = threading.Thread(
@@ -217,7 +221,16 @@ def main() -> None:
         daemon=True,
     )
     tts_thread.start()
-    log.info("AudioGateway started with %d source(s), backend=%s (TTS bus active)", len(sources), args.backend)
+    log.info(
+        "Unified AudioGateway ready: HTTP Push http://%s:%d/v1/ingest, TTS downlink /v1/tts/stream, "
+        "pull_sources=%d, backend=%s, dual_pass=%s, biometrics=%s",
+        args.http_host,
+        http_srv.bound_port,
+        len(sources),
+        args.backend,
+        transcriber.accurate is not None,
+        getattr(speaker_identifier, "model_name", "off"),
+    )
 
     running = True
 
@@ -232,6 +245,7 @@ def main() -> None:
         time.sleep(0.5)
     tts_stop.set()
     tts_thread.join(timeout=2.0)
+    http_srv.stop()
     gw.stop()
     log.info("AudioGateway stopped. stats=%s", gw.stats)
     sys.exit(0)

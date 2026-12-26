@@ -110,13 +110,13 @@
 <text x="592.0" y="316.2" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Publikuje obecność do Home Assistant (MQTT) oraz strumień stanu do Alfreda</text>
 <rect x="578.0" y="366.0" width="540.0" height="132.0" rx="8.0" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#shadow)"/>
 <rect x="579.0" y="367.0" width="5.0" height="130.0" rx="2.0" fill="#0F766E" stroke="#0F766E" stroke-width="0"/>
-<rect x="1008.6" y="373.0" width="101.4" height="17.0" rx="8.5" fill="#0F766E" stroke="#0F766E" stroke-width="1.0"/>
-<text x="1059.3" y="384.6" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#FFFFFF" text-anchor="middle">STT + VAD + TTS BUS</text>
-<text x="592.0" y="386.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#0F172A" text-anchor="start">audio-gateway &amp; l1-archiver (Docker, vCPU 17–23 • audio)</text>
-<text x="592.0" y="402.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Pull TCP ALFA ← Wyse (Edge VAD: HEARTBEAT + SPEECH_END) • Dedup (0 / 180 ms)</text>
-<text x="592.0" y="416.1" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Hybrydowy Dual-Pass PL STT: Parakeet TDT 0.6B INT8 (RTF 0,094) + Whisper large-v3-turbo</text>
-<text x="592.0" y="430.2" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Biometria mówcy • RedisPrivacyStore (wstrzymuje ciągły nasłuch w trybie prywatnym)</text>
-<text x="592.0" y="444.2" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• RedisTtsBus (odtwarzanie PCM + barge-in) • L1Archiver → trwałe PG memory_l1</text>
+<rect x="1021.9" y="373.0" width="88.1" height="17.0" rx="8.5" fill="#0F766E" stroke="#0F766E" stroke-width="1.0"/>
+<text x="1065.9" y="384.6" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.0" font-weight="700" fill="#FFFFFF" text-anchor="middle">UNIFIED PUSH STT</text>
+<text x="592.0" y="386.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="12.0" font-weight="700" fill="#0F172A" text-anchor="start">audio-gateway (:8095) &amp; l1-archiver (Docker, vCPU 17–23 • audio)</text>
+<text x="592.0" y="402.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Ujednolicony Push HTTP (/v1/ingest): Wyse (Edge VAD, 0 B/s ciszy) = przeglądarka admin-ui</text>
+<text x="592.0" y="416.1" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Równoległy Pass 1 PL STT (Parakeet + Whisper PL-guard) + Biometria (CAM++_LM) + Dedup</text>
+<text x="592.0" y="430.2" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Pass 2 w tle: Whisper large-v3-turbo (INT8, beam=3) → Redis refine + utterance_refined</text>
+<text x="592.0" y="444.2" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.2" font-weight="400" fill="#334155" text-anchor="start">• Downlink TTS (/v1/tts/stream ALFA + barge-in) • L1Archiver → trwałe PG memory_l1</text>
 <rect x="578.0" y="510.0" width="540.0" height="242.0" rx="8.0" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.4" filter="url(#shadow)"/>
 <rect x="579.0" y="511.0" width="5.0" height="240.0" rx="2.0" fill="#4338CA" stroke="#4338CA" stroke-width="0"/>
 <rect x="1030.5" y="517.0" width="79.5" height="17.0" rx="8.5" fill="#4338CA" stroke="#4338CA" stroke-width="1.0"/>
@@ -338,8 +338,8 @@
 <text x="489.0" y="117.5" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="10.0" font-weight="700" fill="#FFFFFF" text-anchor="middle">VPN</text>
 <text x="492" y="1205" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="11.5" font-weight="700" fill="#0F766E" text-anchor="middle" transform="rotate(-90 492 1205)">VPN SITE-TO-SITE (OPNsense ↔ Mieszkanie)</text>
 <text x="1596.0" y="1138.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="12.5" font-weight="700" fill="#0F172A" text-anchor="start">Legenda interakcji i granic</text>
-<rect x="455.3" y="208.9" width="89.3" height="18.1" rx="5.0" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.0"/>
-<text x="500.0" y="220.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.1" font-weight="600" fill="#1D4ED8" text-anchor="middle">ALFA VAD↑ / TTS↓</text>
+<rect x="454.7" y="208.9" width="90.6" height="18.1" rx="5.0" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.0"/>
+<text x="500.0" y="220.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.1" font-weight="600" fill="#1D4ED8" text-anchor="middle">Push WAV↑ / TTS↓</text>
 <rect x="449.7" y="401.0" width="84.7" height="18.0" rx="5.0" fill="#FFFFFF" stroke="#0369A1" stroke-width="1.0"/>
 <text x="492.0" y="412.0" font-family="Inter, 'Segoe UI', system-ui, -apple-system, Roboto, Arial, sans-serif" font-size="9.0" font-weight="600" fill="#0369A1" text-anchor="middle">mmWave / klatki</text>
 <rect x="453.6" y="640.9" width="76.7" height="18.2" rx="5.0" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.0"/>

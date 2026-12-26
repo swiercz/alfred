@@ -2440,5 +2440,135 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
         self.assertIn("chat_scope_overrides", sel_prev["counts"])
 
 
+class TestAdminUnifiedAudioGatewayProxy(unittest.TestCase):
+    def test_admin_ui_proxies_stt_biometrics_and_dual_pass_through_unified_audio_gateway(self) -> None:
+        """Admin UI routes browser audio through the EXACT SAME AudioGateway HTTP Push API as Wyse
+        with ZERO duplicate local STT models loaded inside admin-ui."""
+        from audio.edge_streamer import pcm16_to_wav_bytes
+        from audio.gateway import AudioGateway, AudioGatewayHTTPServer
+        from audio.speaker_id import SpeakerIdentifier
+        from audio.stt import DualPassPolicy, DualPassTranscriber, MockSTTBackend
+
+        class _MemL1Stream:
+            def __init__(self) -> None:
+                self.events: list[dict] = []
+                self._lock = threading.Lock()
+
+            def publish(self, **kw) -> str:
+                with self._lock:
+                    self.events.append(dict(kw))
+                    return f"{len(self.events)}-0"
+
+            def publish_refined(self, **kw) -> str:
+                return self.publish(event="utterance_refined", **kw)
+
+        fast = MockSTTBackend("parakeet-tdt-0.6b-v3", lambda _p: ("Kupimy jutro jabka w Biedronce.", 0.84))
+        accurate = MockSTTBackend(
+            "faster-whisper:large-v3-turbo",
+            lambda _p: ("Kupimy jutro dwa kilo jabłek w Biedronce.", 0.97),
+        )
+        transcriber = DualPassTranscriber(
+            fast=fast,
+            accurate=accurate,
+            policy=DualPassPolicy(mode="always", min_refine_ms=300),
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            vp_path = Path(td) / "profiles.json"
+            gw_sid = SpeakerIdentifier(
+                extractor=lambda pcm: [0.0, 1.0, 0.0] if len(pcm) >= 640 else [],
+                threshold=0.60,
+                min_margin=0.06,
+                model_name="mock-campplus",
+                profiles_path=vp_path,
+            )
+            gw_sid.enroll("marta", b"\x01\x02" * 8000)
+            gw_sid.save_profiles()
+
+            gw_stream = _MemL1Stream()
+            gw = AudioGateway(
+                sources=[],
+                transcriber=transcriber,
+                l1_stream=gw_stream,
+                speaker_identifier=gw_sid,
+            )
+            gw.start()
+            http_srv = AudioGatewayHTTPServer(gw, host="127.0.0.1", port=0)
+            http_srv.start()
+
+            fake_pg = _FakePG()
+            fake_r = _FakeRedis()
+            env_file = Path(td) / ".env"
+            env_file.write_text("ALFRED_SPEAKER_THRESHOLD=0.60\n", encoding="utf-8")
+
+            ctx = AlfredAdminContext(
+                pg=fake_pg,  # type: ignore[arg-type]
+                env_path=env_file,
+                docker=DockerUnixClient("/nonexistent/docker.sock"),
+                gemini=_FakeGemini(),  # type: ignore[arg-type]
+                bridges=_FakeBridges(),  # type: ignore[arg-type]
+                speaker_identifier=gw_sid,
+                audio_gateway_url=f"http://127.0.0.1:{http_srv.bound_port}",
+                enable_embedder=False,
+            )
+            ctx.privacy_store._r = fake_r
+            ctx.redis_l1._r = fake_r
+            ctx.l1_stream = gw_stream  # type: ignore[assignment]
+            try:
+                self.assertTrue(ctx._use_remote_audio_gateway())
+                self.assertIsNone(ctx._stt_backend)
+                self.assertIsNone(ctx._stt_accurate_backend)
+
+                st = ctx.audio_status()
+                self.assertEqual(st["stt_pipeline"], "unified_audio_gateway")
+                self.assertTrue(st["audio_gateway_ok"])
+                self.assertTrue(st["stt_dual_pass"])
+                self.assertEqual(st["stt_accurate_model"], "faster-whisper:large-v3-turbo")
+
+                # Feed 16 kHz mono WAV through Admin continuous listening with speaker="auto" & save_to_memory=True
+                wav = pcm16_to_wav_bytes(b"\x10\x05" * 16000)  # 1.0 s audio
+                res = ctx.process_continuous_audio_bytes(
+                    wav,
+                    speaker="auto",
+                    zone="kuchnia",
+                    house_mode="FAMILY",
+                    save_to_memory=True,
+                )
+                self.assertEqual(res["pipeline"], "unified_audio_gateway")
+                self.assertEqual(res["action"], "ambient_recorded")
+                self.assertEqual(res["speaker"], "marta")
+                self.assertEqual(res["speaker_name"], "Marta")
+                self.assertTrue(res["refine_pending"])
+                self.assertEqual(res["refine_model"], "faster-whisper:large-v3-turbo")
+                self.assertEqual(fake_pg.saved_l1[-1]["speaker"], "marta")
+                self.assertEqual(fake_pg.saved_l1[-1]["stt_model_fast"], "parakeet-tdt-0.6b-v3")
+
+                # Wait for background Pass 2 inside AudioGateway to finish and publish utterance_refined!
+                jid = res["refine_job_id"]
+                deadline = time.time() + 4.0
+                job = {}
+                while time.time() < deadline:
+                    jobs = ctx.get_stt_refinements([jid])
+                    job = jobs.get(jid) or {}
+                    if job.get("status") == "done":
+                        break
+                    time.sleep(0.05)
+
+                self.assertEqual(job.get("status"), "done")
+                self.assertTrue(job.get("changed"))
+                self.assertEqual(job.get("text_refined"), "Kupimy jutro dwa kilo jabłek w Biedronce.")
+                self.assertTrue(job.get("l1_applied"))
+                refined_events = [e for e in gw_stream.events if e.get("event") == "utterance_refined"]
+                self.assertEqual(len(refined_events), 1)
+                self.assertEqual(refined_events[0]["text"], "Kupimy jutro dwa kilo jabłek w Biedronce.")
+                # Confirm ZERO local STT models were ever loaded inside admin-ui!
+                self.assertIsNone(ctx._stt_backend)
+                self.assertIsNone(ctx._stt_accurate_backend)
+                self.assertEqual(gw.stats["ingested_admin"], 1)
+            finally:
+                http_srv.stop()
+                gw.stop()
+
+
 if __name__ == "__main__":
     unittest.main()

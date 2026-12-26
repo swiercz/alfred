@@ -166,9 +166,14 @@ services:
     build:
       context: ./audio-stt
     cpuset: "17-23"                   # services pool on node 0 (isolated from Bocian on node 1)
+    ports:
+      - "${AUDIO_GATEWAY_PORT:-8095}:8095"  # Unified HTTP Push API (/v1/ingest, /v1/tts/stream, /v1/refinements) on VPN VM
     environment:
       ALFRED_REDIS_HOST: redis
       ALFRED_REDIS_PORT: "6379"
+      ALFRED_GATEWAY_HTTP_HOST: "0.0.0.0"
+      ALFRED_GATEWAY_HTTP_PORT: "8095"
+      ALFRED_GATEWAY_TOKEN: ${ALFRED_GATEWAY_TOKEN:-}
       ALFRED_STT_MODELS_DIR: /models/stt
       ALFRED_SILERO_ONNX: /models/stt/silero_vad.onnx
       ALFRED_SPEAKER_MODEL_PATH: ${ALFRED_SPEAKER_MODEL_PATH:-/models/speaker/wespeaker_en_voxceleb_CAM++_LM.onnx}
@@ -193,6 +198,12 @@ services:
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/health', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks: [data, front]
     restart: unless-stopped
 
@@ -352,10 +363,10 @@ services:
       ALFRED_TTS_VOICE: ${ALFRED_TTS_VOICE:-}
       ALFRED_TTS_SPEED: ${ALFRED_TTS_SPEED:-1.0}
       ALFRED_SUPERTONIC_STEPS: ${ALFRED_SUPERTONIC_STEPS:-8}
+      ALFRED_AUDIO_GATEWAY_URL: ${ALFRED_AUDIO_GATEWAY_URL:-http://audio-gateway:8095}
+      ALFRED_GATEWAY_TOKEN: ${ALFRED_GATEWAY_TOKEN:-}
       ALFRED_STT_MODELS_DIR: /models/stt
       ALFRED_STT_GUARD_MODE: ${ALFRED_STT_GUARD_MODE:-guarded}
-      ALFRED_STT_ACCURATE_MODEL: ${ALFRED_STT_ACCURATE_MODEL:-large-v3-turbo}
-      ALFRED_STT_ACCURATE_THREADS: ${ALFRED_STT_ACCURATE_THREADS:-4}
       ALFRED_SPEAKER_MODEL_PATH: ${ALFRED_SPEAKER_MODEL_PATH:-/models/speaker/wespeaker_en_voxceleb_CAM++_LM.onnx}
       ALFRED_VOICEPRINTS_FILE: /data/voiceprints/profiles.json
       ALFRED_SPEAKER_THRESHOLD: ${ALFRED_SPEAKER_THRESHOLD:-0.58}
@@ -399,6 +410,8 @@ services:
         condition: service_healthy
       redis-l1:
         condition: service_healthy
+      audio-gateway:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=3)"]
       interval: 15s

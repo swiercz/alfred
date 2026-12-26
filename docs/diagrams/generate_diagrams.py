@@ -187,15 +187,15 @@ def build_architecture_svg() -> list[str]:
     )
     c.card(
         578, 366, 540, 132,
-        "audio-gateway & l1-archiver (Docker, vCPU 17–23 • audio)",
+        "audio-gateway (:8095) & l1-archiver (Docker, vCPU 17–23 • audio)",
         [
-            "• Pull TCP ALFA ← Wyse (Edge VAD: HEARTBEAT + SPEECH_END) • Dedup (0 / 180 ms)",
-            "• Hybrydowy Dual-Pass PL STT: Parakeet TDT 0.6B INT8 (RTF 0,094) + Whisper large-v3-turbo",
-            "• Biometria mówcy • RedisPrivacyStore (wstrzymuje ciągły nasłuch w trybie prywatnym)",
-            "• RedisTtsBus (odtwarzanie PCM + barge-in) • L1Archiver → trwałe PG memory_l1",
+            "• Ujednolicony Push HTTP (/v1/ingest): Wyse (Edge VAD, 0 B/s ciszy) = przeglądarka admin-ui",
+            "• Równoległy Pass 1 PL STT (Parakeet + Whisper PL-guard) + Biometria (CAM++_LM) + Dedup",
+            "• Pass 2 w tle: Whisper large-v3-turbo (INT8, beam=3) → Redis refine + utterance_refined",
+            "• Downlink TTS (/v1/tts/stream ALFA + barge-in) • L1Archiver → trwałe PG memory_l1",
         ],
         accent="#0F766E",
-        badge_text="STT + VAD + TTS BUS",
+        badge_text="UNIFIED PUSH STT",
     )
     c.card(
         578, 510, 540, 242,
@@ -523,7 +523,7 @@ def build_architecture_svg() -> list[str]:
     c.arrow(
         [(516, 248), (542, 248), (542, 415), (578, 415)],
         color="#1D4ED8", width=2.2, marker_end="arrow-blue", marker_start="arrow-blue",
-        label="ALFA VAD↑ / TTS↓", label_pos=(500, 218), label_size=9.1,
+        label="Push WAV↑ / TTS↓", label_pos=(500, 218), label_size=9.1,
     )
 
     # 2. Sensors/Cameras -> HPS (through VPN)
@@ -644,8 +644,8 @@ def build_seq_01() -> list[str]:
         "UC1: Polecenie głosowe, autoryzacja mówcy, sterowanie HA i twarde blokady",
         "Ścieżka krytyczna LOCAL_HA • Resident-Only Wake • SafetyPolicy (Hard Block U19) • [CHIME_CONFIRM]",
         [
-            Participant("user", "Mówca + Wyse (Docker)", "Edge VAD + TCP ALFA", "home"),
-            Participant("gw", "audio-gateway", "Docker • Parakeet STT", "numa0"),
+            Participant("user", "Mówca + Wyse / Admin UI", "Edge/Browser VAD + Push HTTP", "home"),
+            Participant("gw", "audio-gateway (:8095)", "Docker • Dual-Pass STT + Bio", "numa0"),
             Participant("orch", "VoiceWorker / TurnHandler", "PersonRegistry • Router • Safety", "numa0"),
             Participant("bocian", "Bocian S 1.01", "Node 1 (:8443, KV warm)", "numa1"),
             Participant("ha", "Home Assistant", "MCP + Kincony / PLC / Nuki", "home"),
@@ -653,8 +653,8 @@ def build_seq_01() -> list[str]:
         ],
         col_width=212,
     )
-    d.msg("user", "gw", "Wyse Edge VAD wykrywa mowę → pre-roll 300 ms + PCM + SPEECH_END", sublabel="cisza tłumiona lokalnie na Wyse (tylko 20 B HEARTBEAT co 5 s po VPN)", style="sync")
-    d.msg("gw", "gw", "Silero VAD v5 + MultiNodeDeduplicator (0 ms) + Parakeet INT8", sublabel="wykrycie słowa wybudzającego „Alfred” + wektor głosu", style="local")
+    d.msg("user", "gw", "Lokalny VAD wykrywa koniec mowy → POST /v1/ingest (WAV 16 kHz)", sublabel="cisza tłumiona 100% lokalnie (0 B/s po VPN) — identyczna ścieżka dla Wyse i przeglądarki", style="sync")
+    d.msg("gw", "gw", "Równolegle: Pass 1 (Parakeet + PL-guard) + Biometria (CAM++_LM)", sublabel="wykrycie słowa wybudzającego „Alfred” + Pass 2 large-v3-turbo w tle", style="local")
     d.msg("gw", "orch", "Redis stream:wake_commands (zone, speaker, text)", style="async")
     d.msg("orch", "orch", "PersonRegistry: Resident-Only Wake Authorization", sublabel="weryfikacja uprawnień mówcy (voice_access)", style="local")
 
@@ -671,7 +671,7 @@ def build_seq_01() -> list[str]:
     d.msg("ha", "orch", "200 OK (stan zaktualizowany)", style="return")
     d.msg("orch", "pg", "INSERT actions_log (blocked=false, result='ok')", style="async")
     d.msg("orch", "gw", "RedisTtsBus: make_chime_confirm() ([CHIME_CONFIRM] z RAM)", style="async")
-    d.msg("gw", "user", "Ramka ALFA TTS PCM → natychmiastowy dżingiel (bez zbędnego gadania)", style="sync")
+    d.msg("gw", "user", "Downlink GET /v1/tts/stream (ramka ALFA TTS) → natychmiastowy dżingiel", style="sync")
     d.frame_else("ZABRONIONE (Hard Block U19): alarm_disarm / lock.unlock / domofon")
     d.msg("orch", "pg", "INSERT actions_log (blocked=true, SecurityViolationError)", style="block")
     d.msg("orch", "gw", "Piper PL TTS → REFUSAL_TEXT („Nie mogę tego wykonać…”)", style="block")
@@ -763,11 +763,11 @@ def build_seq_03() -> list[str]:
 
 def build_seq_04() -> list[str]:
     d = SequenceDiagram(
-        "UC4: Ciągły nasłuch z Edge VAD na Wyse i potok pamięci L1 → L2 → L3 → pgvector",
-        "100% STRICT_LOCAL • Docker • Edge VAD na Wyse (0 ciszy po VPN) • Dual-Pass PL STT • L1Archiver • Gemma-4-12B",
+        "UC4: Ujednolicony Push-After-VAD (Wyse / Admin UI) i potok pamięci L1 → L2 → L3 → pgvector",
+        "100% STRICT_LOCAL • Docker • Push-After-VAD (0 B/s ciszy po VPN) • Dual-Pass PL STT + Biometria • L1Archiver • Gemma-4-12B",
         [
-            Participant("wyse", "Wyse / Węzły\n(Docker)", "Edge VAD (0 ciszy VPN)", "home"),
-            Participant("gw", "audio-gateway", "Docker • Dual-Pass STT", "numa0"),
+            Participant("wyse", "Wyse / Admin UI\n(Lokalny VAD)", "Push WAV (0 B/s ciszy)", "home"),
+            Participant("gw", "audio-gateway (:8095)", "Docker • Dual-Pass STT + Bio", "numa0"),
             Participant("redis", "Redis AOF +\nRedis-L1 RAM", "Streams + RAM bufor", "storage"),
             Participant("arch", "l1-archiver", "Osobny kontener", "numa0"),
             Participant("pipe", "MemoryPipeline", "orchestrator + OnnxE5", "numa0"),
@@ -776,9 +776,9 @@ def build_seq_04() -> list[str]:
         ],
         col_width=192,
     )
-    d.msg("wyse", "wyse", "Lokalny Edge VAD (Silero v5 ONNX / Energy VAD): wykrywanie ciszy", sublabel="w ciszy 0 ramek PCM po VPN — tylko 20 B FRAME_HEARTBEAT co 5 s (downlink TTS 24/7)", style="local")
-    d.msg("wyse", "gw", "Wykryto mowę → pre-roll 300 ms + PCM 16 kHz + post-roll + SPEECH_END", style="sync")
-    d.msg("gw", "gw", "FRAME_SPEECH_END → flush segmentu → Pass 1: Parakeet INT8 (RTF 0,094)", style="local")
+    d.msg("wyse", "wyse", "Lokalny VAD (Wyse: Silero v5 ONNX / Admin: Web Audio VAD)", sublabel="w ciszy 0 B/s w górę po VPN — wysyłane wyłącznie zakończone segmenty mowy", style="local")
+    d.msg("wyse", "gw", "POST /v1/ingest (WAV 16 kHz: pre-roll 300 ms + mowa + post-roll 420 ms)", style="sync")
+    d.msg("gw", "gw", "Równolegle: Pass 1 (Parakeet + PL-guard) + Biometria (CAM++_LM)", style="local")
     d.msg("gw", "redis", "XADD stream:l1_transcripts (event=utterance_draft, text_fast)", style="async")
 
     d.frame_start("par", "Równoległe przetwarzanie: Pass 2 STT, trwała archiwizacja L1 i synteza L2/L3", theme="numa0")

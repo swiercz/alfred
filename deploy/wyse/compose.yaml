@@ -1,6 +1,8 @@
 # Alfred Edge Audio Node in Docker (Dell Wyse J4105 / Raspberry Pi / Brix)
-# Runs local Edge VAD (Silero VAD v5 ONNX / AdaptiveEnergyVAD) so silence is NEVER sent over VPN to Newton.
-# Build & start from repo root or this directory:
+# Push-After-VAD model: runs local Silero VAD v5 ONNX, sends ONLY completed speech WAVs to Newton
+# (`POST http://172.23.0.7:8095/v1/ingest`), and subscribes outbound to `/v1/tts/stream` for speaker TTS.
+# Zero open inbound ports on Wyse & zero Wyse IPs required in Newton's .env!
+# Build & start:
 #   cd deploy/wyse && cp .env.example .env && docker compose up -d --build
 
 name: alfred-wyse
@@ -10,13 +12,14 @@ services:
     build:
       context: ../..
       dockerfile: deploy/wyse/Dockerfile
-    ports:
-      - "${ALFRED_EDGE_PORT:-8765}:8765"
     devices:
       - "/dev/snd:/dev/snd"           # ALSA USB microphone + speaker passthrough
     group_add:
       - audio
     environment:
+      ALFRED_EDGE_MODE: ${ALFRED_EDGE_MODE:-push}
+      ALFRED_GATEWAY_URL: ${ALFRED_GATEWAY_URL:-http://172.23.0.7:8095}
+      ALFRED_GATEWAY_TOKEN: ${ALFRED_GATEWAY_TOKEN:-}
       ALFRED_NODE_ID: ${ALFRED_NODE_ID:-wyse-office}
       ALFRED_ZONE: ${ALFRED_ZONE:-biuro}
       ALFRED_ALSA_DEVICE: ${ALFRED_ALSA_DEVICE:-default}
@@ -24,8 +27,7 @@ services:
       ALFRED_EDGE_VAD: ${ALFRED_EDGE_VAD:-1}
       ALFRED_SILERO_ONNX: /models/silero_vad.onnx
       ALFRED_EDGE_PRE_ROLL_MS: ${ALFRED_EDGE_PRE_ROLL_MS:-300}
-      ALFRED_EDGE_POST_ROLL_MS: ${ALFRED_EDGE_POST_ROLL_MS:-360}
-      ALFRED_EDGE_HEARTBEAT_S: ${ALFRED_EDGE_HEARTBEAT_S:-5.0}
+      ALFRED_EDGE_POST_ROLL_MS: ${ALFRED_EDGE_POST_ROLL_MS:-420}
     volumes:
       - ./models:/models:ro           # place silero_vad.onnx here (falls back to AdaptiveEnergyVAD if absent)
     read_only: true

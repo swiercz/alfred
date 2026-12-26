@@ -1394,7 +1394,7 @@ async function toggleMicRecording(cancelOnly = false) {
       });
       const res = await apiJson("/api/audio/stt", {
         method: "POST",
-        body: JSON.stringify({ audio_b64: b64, mime: blob.type }),
+        body: JSON.stringify({ audio_b64: b64, mime: blob.type, zone: $("#chat-zone")?.value || "biuro" }),
       });
       if (bar) bar.classList.add("hidden");
       const recognized = (res.text || "").trim();

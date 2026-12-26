@@ -276,6 +276,63 @@ class SpeakerIdentifier:
             reason="matched",
         )
 
+    def identify_dict(self, pcm16: bytes) -> dict[str, Any]:
+        """Run local voice biometrics and return a unified JSON-safe result dict (never exposes raw vectors)."""
+        if self.profiles_path is not None:
+            self.reload_if_changed()
+        with self._lock:
+            enrolled_ids = sorted(self.profiles.keys())
+            thresh = round(float(self.threshold), 3)
+            margin = round(float(self.min_margin), 3)
+        base: dict[str, Any] = {
+            "available": True,
+            "model": self.model_name,
+            "enrolled_count": len(enrolled_ids),
+            "enrolled_persons": enrolled_ids,
+            "threshold": thresh,
+            "min_margin": margin,
+        }
+        if not enrolled_ids:
+            return {
+                **base,
+                "detected_speaker": "unknown",
+                "detected_name": "Brak wzorców głosu",
+                "score": 0.0,
+                "margin": 0.0,
+                "second_best": None,
+                "confident": False,
+                "scores": {},
+                "latency_ms": 0.0,
+                "reason": "no_profiles_enrolled",
+            }
+        if len(pcm16) < MIN_IDENTIFY_PCM_BYTES:
+            return {
+                **base,
+                "detected_speaker": "unknown",
+                "detected_name": "Za krótkie nagranie",
+                "score": 0.0,
+                "margin": 0.0,
+                "second_best": None,
+                "confident": False,
+                "scores": {},
+                "latency_ms": 0.0,
+                "reason": "audio_too_short",
+            }
+        m = self.identify(pcm16)
+        det_name = m.person_id.capitalize() if m.confident and m.person_id != "unknown" else "Nieznany głos"
+        return {
+            **base,
+            "detected_speaker": m.person_id,
+            "detected_name": det_name,
+            "score": round(float(m.score), 4),
+            "margin": round(float(m.margin), 4),
+            "second_best": m.second_best_id,
+            "confident": bool(m.confident),
+            "scores": dict(m.scores),
+            "latency_ms": round(float(m.latency_ms), 1),
+            "reason": m.reason,
+        }
+
     def as_gateway_resolver(self) -> Callable[[UtteranceSegment], str]:
         """Return a `speaker_resolver(segment) -> person_id` callback for `AudioGateway` (with live file hot-reload)."""
         def _resolve(seg: UtteranceSegment) -> str:
@@ -340,7 +397,17 @@ class SpeakerIdentifier:
         return True
 
     def reload_if_changed(self) -> bool:
-        if self.profiles_path is None or not self.profiles_path.is_file():
+        if self.profiles_path is None:
+            return False
+        if not self.profiles_path.is_file():
+            # File was removed (e.g. biometrics wipe / factory reset): clear in-memory profiles cleanly
+            with self._lock:
+                if self.profiles or self._last_mtime_ns != 0:
+                    self.profiles.clear()
+                    self.sample_counts.clear()
+                    self.updated_at.clear()
+                    self._last_mtime_ns = 0
+                    return True
             return False
         try:
             mtime = self.profiles_path.stat().st_mtime_ns

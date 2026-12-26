@@ -162,7 +162,8 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "HA_TOKEN", "group": "home_assistant", "label": "Home Assistant Long-Lived Token", "secret": True, "editable": True},
     {"key": "SIGNAL_API_URL", "group": "signal", "label": "Signal API URL (wewn.)", "secret": False, "editable": True},
     {"key": "SIGNAL_SENDER_NUMBER", "group": "signal", "label": "Numer telefonu Alfreda (Signal)", "secret": False, "editable": True},
-    {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Węzły audio Wyse (node=zone=tcp://...)", "secret": False, "editable": True},
+    {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Opcjonalne źródła pull (kamery RTSP / legacy TCP: node=zone=url)", "secret": False, "editable": True},
+    {"key": "ALFRED_GATEWAY_TOKEN", "group": "audio", "label": "Token Bearer dla Push AudioGateway (:8095, opcjonalny)", "secret": True, "editable": True},
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_THRESHOLD", "group": "audio", "label": "Biometria głosu: próg dopasowania cosinusowego (0.30–0.95)", "secret": False, "editable": True},
@@ -1138,12 +1139,26 @@ class AlfredAdminContext:
         stt_backend: Any = None,
         stt_accurate_backend: Any = None,
         speaker_identifier: SpeakerIdentifier | None = None,
+        audio_gateway_url: str | None = None,
+        audio_gateway_token: str | None = None,
         enable_embedder: bool = True,
         debug_mode: bool | None = None,
     ) -> None:
         if debug_mode is None:
             debug_mode = os.environ.get("ALFRED_ADMIN_DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
         self.debug_mode = bool(debug_mode)
+        self.audio_gateway_url = (
+            audio_gateway_url
+            if audio_gateway_url is not None
+            else os.environ.get("ALFRED_AUDIO_GATEWAY_URL", "")
+        ).strip().rstrip("/")
+        self.audio_gateway_token = (
+            audio_gateway_token
+            if audio_gateway_token is not None
+            else os.environ.get("ALFRED_GATEWAY_TOKEN", "")
+        ).strip()
+        self._remote_refine_clips: dict[str, str] = {}
+        self._remote_refine_clips_order: list[str] = []
         self._tts_lock = threading.Lock()
         self._tts_override = tts_backend
         self._tts_cache: dict[str, Any] = {}
@@ -1152,6 +1167,7 @@ class AlfredAdminContext:
         self._filler_idx: int = 0
         self.filler_delay_s: float = max(0.0, float(os.environ.get("ALFRED_FILLER_DELAY_S", "0.75")))
         self._stt_lock = threading.Lock()
+        self._stt_override = stt_backend
         self._stt_backend = stt_backend
         self._stt_accurate_lock = threading.Lock()
         self._stt_accurate_override = stt_accurate_backend
@@ -3151,6 +3167,42 @@ class AlfredAdminContext:
             return None, None
         return job_id, acc_label
 
+    def _use_remote_audio_gateway(self) -> bool:
+        """Use the single unified `audio-gateway` HTTP Push pipeline whenever configured (and not overridden in tests)."""
+        return bool(self.audio_gateway_url) and self._stt_override is None and self._stt_accurate_override is None
+
+    def _audio_gateway_json(
+        self,
+        path: str,
+        *,
+        method: str = "GET",
+        body: dict[str, Any] | None = None,
+        timeout: float = 25.0,
+    ) -> dict[str, Any]:
+        headers = {"Accept": "application/json"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        if self.audio_gateway_token:
+            headers["Authorization"] = f"Bearer {self.audio_gateway_token}"
+        req = urllib.request.Request(
+            f"{self.audio_gateway_url}{path}",
+            data=json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None,
+            headers=headers,
+            method=method,
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+    def _enrich_biometrics_names(self, bio: dict[str, Any]) -> dict[str, Any]:
+        out = dict(bio or {})
+        det = str(out.get("detected_speaker") or "unknown").strip().lower()
+        if det and det != "unknown":
+            prof = self.hps.registry.get(det)
+            if prof is not None:
+                out["detected_name"] = prof.display_name
+        return out
+
     def link_stt_refinement_l1(
         self,
         job_id: str | None,
@@ -3161,6 +3213,22 @@ class AlfredAdminContext:
     ) -> None:
         """Attach an L1 `external_utterance_id` to an in-flight or finished 2nd-pass STT job."""
         if not job_id or not external_utterance_id:
+            return
+        if self._use_remote_audio_gateway():
+            try:
+                self._audio_gateway_json(
+                    "/v1/refinements/link",
+                    method="POST",
+                    body={
+                        "job_id": str(job_id),
+                        "external_utterance_id": str(external_utterance_id),
+                        "speaker": speaker,
+                        "zone": zone,
+                    },
+                    timeout=5.0,
+                )
+            except Exception as exc:
+                log.debug("Remote AudioGateway refinement link failed for %s: %s", job_id, exc)
             return
         rec_ready: dict[str, Any] | None = None
         with self._stt_refine_lock:
@@ -3178,12 +3246,34 @@ class AlfredAdminContext:
             self._apply_refinement_to_l1(rec_ready)
 
     def get_stt_refinements(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        clean_ids = [jid.strip() for jid in job_ids[:50] if jid and jid.strip()]
+        if not clean_ids:
+            return {}
+        if self._use_remote_audio_gateway():
+            try:
+                qs = urllib.parse.urlencode({"ids": ",".join(clean_ids)})
+                data = self._audio_gateway_json(f"/v1/refinements?{qs}", method="GET", timeout=5.0)
+                jobs = dict(data.get("jobs") or {})
+                for jid, rec in jobs.items():
+                    if isinstance(rec, dict) and rec.get("status") == "done" and rec.get("text_refined"):
+                        with self._stt_refine_lock:
+                            clip_id = self._remote_refine_clips.pop(jid, None)
+                        if clip_id:
+                            self._update_inbox_clip_refined_text(
+                                clip_id,
+                                str(rec["text_refined"]),
+                                str(rec.get("model") or "accurate"),
+                            )
+                return jobs
+            except Exception as exc:
+                log.debug("Remote AudioGateway refinements poll failed: %s", exc)
+                return {}
         out: dict[str, dict[str, Any]] = {}
         with self._stt_refine_lock:
-            for jid in job_ids[:50]:
-                rec = self._stt_refine_results.get(jid.strip())
+            for jid in clean_ids:
+                rec = self._stt_refine_results.get(jid)
                 if rec is not None:
-                    out[jid.strip()] = {
+                    out[jid] = {
                         "job_id": rec["job_id"],
                         "status": rec["status"],
                         "fast_text": rec["fast_text"],
@@ -4121,6 +4211,15 @@ class AlfredAdminContext:
                 self.env_mgr.update(updates)
             except Exception as exc:
                 log.debug("Could not persist speaker thresholds to .env: %s", exc)
+            # Sync live threshold/margin to unified AudioGateway via Redis
+            try:
+                cfg_payload = {
+                    "threshold": float(sid.threshold) if sid is not None else float(updates.get("ALFRED_SPEAKER_THRESHOLD", DEFAULT_SPEAKER_THRESHOLD)),
+                    "min_margin": float(sid.min_margin) if sid is not None else float(updates.get("ALFRED_SPEAKER_MIN_MARGIN", DEFAULT_SPEAKER_MIN_MARGIN)),
+                }
+                self.privacy_store._r.set("alfred:biometrics:config", json.dumps(cfg_payload))
+            except Exception:
+                pass
         return {"ok": True, "updated": sorted(updates.keys()), "biometrics": self.biometrics_status()}
 
     def transcribe_audio_bytes(
@@ -4151,7 +4250,69 @@ class AlfredAdminContext:
                 "audio_ms": int(len(pcm16) / 32),
                 "biometrics": self.identify_speaker_pcm(pcm16),
             }
-        # Run local Polish STT and local voice biometrics IN PARALLEL (0 extra wall-clock latency!)
+        # Unified pipeline: delegate to AudioGateway (:8095) — EXACT SAME path as Dell Wyse!
+        if self._use_remote_audio_gateway():
+            gw_res = self._audio_gateway_json(
+                "/v1/ingest",
+                method="POST",
+                body={
+                    "audio_b64": base64.b64encode(pcm16).decode("ascii"),
+                    "format": "pcm16",
+                    "zone": capture_zone,
+                    "node_id": f"admin-{capture_source}",
+                    "source_type": "admin",
+                    "publish_l1": False,
+                    "publish_wake": False,
+                    "respect_privacy": False,
+                    "enqueue_refine": True,
+                    "use_dedup": False,
+                },
+                timeout=30.0,
+            )
+            t_gw = time.monotonic()
+            text = str(gw_res.get("text") or "").strip()
+            bio = self._enrich_biometrics_names(gw_res.get("biometrics") or {})
+            inbox_clip_id: str | None = None
+            if text or (bio.get("available") and not bio.get("confident")):
+                try:
+                    clip = self._capture_biometrics_inbox_clip(
+                        pcm16,
+                        source=capture_source,
+                        text=text,
+                        zone=capture_zone,
+                        bio=bio,
+                    )
+                    if clip is not None:
+                        inbox_clip_id = clip["clip_id"]
+                except Exception as exc:
+                    log.debug("Biometrics inbox capture skipped: %s", exc)
+            refine_job_id = gw_res.get("refine_job_id")
+            if refine_job_id and inbox_clip_id:
+                with self._stt_refine_lock:
+                    self._remote_refine_clips[str(refine_job_id)] = inbox_clip_id
+                    self._remote_refine_clips_order.append(str(refine_job_id))
+                    while len(self._remote_refine_clips_order) > 200:
+                        old_jid = self._remote_refine_clips_order.pop(0)
+                        self._remote_refine_clips.pop(old_jid, None)
+            return {
+                "text": text,
+                "confidence": round(float(gw_res.get("confidence") or 0.0), 3),
+                "model": str(gw_res.get("model") or "audio-gateway"),
+                "language": str(gw_res.get("language") or "pl"),
+                "guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
+                "fallback_used": bool(gw_res.get("fallback_used", False)),
+                "decode_ms": round((t_dec - t0) * 1000, 1),
+                "stt_ms": round(float(gw_res.get("stt_ms") or ((t_gw - t_dec) * 1000)), 1),
+                "audio_ms": int(gw_res.get("audio_ms") or (len(pcm16) / 32)),
+                "biometrics": bio,
+                "inbox_clip_id": inbox_clip_id,
+                "utterance_id": gw_res.get("utterance_id"),
+                "refine_job_id": refine_job_id,
+                "refine_pending": bool(gw_res.get("refine_pending", refine_job_id is not None)),
+                "refine_model": gw_res.get("refine_model"),
+                "pipeline": "unified_audio_gateway",
+            }
+        # Local in-process fallback (only when ALFRED_AUDIO_GATEWAY_URL is unset or mocked in unit tests)
         bio_holder: dict[str, Any] = {}
 
         def _run_bio() -> None:
@@ -4371,7 +4532,15 @@ class AlfredAdminContext:
                 base_out["action"] = "ambient_private_dropped"
                 base_out["memory_save"] = {"requested": True, "saved": False, "reason": "privacy_blocked"}
                 return base_out
-            mem_res = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=text)
+            mem_res = self._record_chat_to_memory(
+                zone=zone,
+                speaker=requester_id,
+                text=text,
+                stt_model=str(stt.get("model") or "audio-gateway"),
+                confidence=float(stt.get("confidence") or 1.0),
+                node_id="admin-continuous",
+                external_utterance_id=stt.get("utterance_id"),
+            )
             if mem_res.get("utterance_id") is not None:
                 self._link_inbox_clip_l1(stt.get("inbox_clip_id"), mem_res.get("utterance_id"))
             if mem_res.get("external_utterance_id") and stt.get("refine_job_id"):
@@ -4392,9 +4561,39 @@ class AlfredAdminContext:
     def audio_status(self) -> dict[str, Any]:
         tts_cfg = self.get_tts_config()
         voices = self.list_tts_voices()
+        bio_st = self.biometrics_status()
+        if self._use_remote_audio_gateway():
+            gw_ok = False
+            gw_info: dict[str, Any] = {}
+            try:
+                gw_info = self._audio_gateway_json("/health", method="GET", timeout=2.0)
+                gw_ok = gw_info.get("status") == "ok"
+            except Exception as exc:
+                log.debug("AudioGateway /health unreachable (%s): %s", self.audio_gateway_url, exc)
+            return {
+                "tts_available": bool(tts_cfg.get("active_installed")) or len(voices) > 0,
+                "tts_engine": tts_cfg["engine"],
+                "tts_voice": tts_cfg["voice"],
+                "supertonic_steps": tts_cfg["supertonic_steps"],
+                "tts_engines": tts_cfg["engines"],
+                "tts_voices": voices,
+                "default_voice": tts_cfg["voice"],
+                "stt_pipeline": "unified_audio_gateway",
+                "audio_gateway_url": self.audio_gateway_url,
+                "audio_gateway_ok": gw_ok,
+                "stt_available": gw_ok,
+                "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
+                "stt_model": gw_info.get("fast_model") if gw_ok else None,
+                "stt_dual_pass": bool(gw_info.get("dual_pass", False)) if gw_ok else False,
+                "stt_accurate_model": gw_info.get("accurate_model") if gw_ok else None,
+                "connected_edge_nodes": list(gw_info.get("connected_tts_nodes") or []) if gw_ok else [],
+                "audio_gateway_stats": gw_info.get("stats") if gw_ok else {},
+                "biometrics_available": bool(bio_st.get("available")),
+                "biometrics_model": bio_st.get("model"),
+                "biometrics_enrolled_count": int(bio_st.get("enrolled_count") or 0),
+            }
         stt_root = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"))
         stt_ok = (self._stt_backend is not None) or (stt_root / "parakeet-tdt-0.6b-v3").is_dir() or (stt_root / "small").is_dir()
-        bio_st = self.biometrics_status()
         return {
             "tts_available": bool(tts_cfg.get("active_installed")) or len(voices) > 0,
             "tts_engine": tts_cfg["engine"],
@@ -4403,11 +4602,16 @@ class AlfredAdminContext:
             "tts_engines": tts_cfg["engines"],
             "tts_voices": voices,
             "default_voice": tts_cfg["voice"],
+            "stt_pipeline": "local_fallback",
+            "audio_gateway_url": None,
+            "audio_gateway_ok": False,
             "stt_available": stt_ok,
             "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
             "stt_model": getattr(self._stt_backend, "model_name", "polish-guarded(parakeet+whisper-pl)") if stt_ok else None,
             "stt_dual_pass": self._has_accurate_stt_available(),
             "stt_accurate_model": f"faster-whisper:{self._accurate_stt_model_name()}" if self._has_accurate_stt_available() else None,
+            "connected_edge_nodes": [],
+            "audio_gateway_stats": {},
             "biometrics_available": bool(bio_st.get("available")),
             "biometrics_model": bio_st.get("model"),
             "biometrics_enrolled_count": int(bio_st.get("enrolled_count") or 0),
@@ -4788,9 +4992,19 @@ print(json.dumps(tokens))
             "models_preserved": True,
         }
 
-    def _record_chat_to_memory(self, *, zone: str, speaker: str, text: str) -> dict[str, Any]:
+    def _record_chat_to_memory(
+        self,
+        *,
+        zone: str,
+        speaker: str,
+        text: str,
+        stt_model: str = "web-chat",
+        confidence: float = 1.0,
+        node_id: str = "admin-web-chat",
+        external_utterance_id: str | None = None,
+    ) -> dict[str, Any]:
         """Persist a Web Chat user utterance into permanent L1 (PG) and feed stream:l1_transcripts (L2/L3)."""
-        uid = f"webchat:{uuid.uuid4().hex[:12]}"
+        uid = (external_utterance_id or "").strip() or f"webchat:{uuid.uuid4().hex[:12]}"
         now_ts = time.time()
         l1_id: int | None = None
         stream_ok = False
@@ -4800,9 +5014,9 @@ print(json.dumps(tokens))
                 speaker=speaker,
                 text=text,
                 external_utterance_id=uid,
-                stt_model_fast="web-chat",
-                confidence=1.0,
-                node_id="admin-web-chat",
+                stt_model_fast=stt_model,
+                confidence=confidence,
+                node_id=node_id,
             )
         except Exception as exc:
             log.warning("Admin chat L1 PG save failed: %s", exc)
@@ -4815,9 +5029,9 @@ print(json.dumps(tokens))
                 ts=now_ts,
                 utterance_id=uid,
                 event="utterance_draft",
-                stt_model="web-chat",
-                confidence=1.0,
-                node_id="admin-web-chat",
+                stt_model=stt_model,
+                confidence=confidence,
+                node_id=node_id,
             )
             stream_ok = True
         except Exception as exc:
@@ -6393,7 +6607,12 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if not b64:
                         raise ValueError("Brak danych audio (audio_b64)")
                     raw_audio = base64.b64decode(b64)
-                    self._send_json(ctx.transcribe_audio_bytes(raw_audio))
+                    self._send_json(
+                        ctx.transcribe_audio_bytes(
+                            raw_audio,
+                            capture_zone=str(body.get("zone") or "biuro"),
+                        )
+                    )
                 elif path == "/api/audio/listen":
                     b64 = str(body.get("audio_b64") or "")
                     if not b64:
@@ -6735,10 +6954,13 @@ def main() -> None:
             ctx.preload_fillers()
         except Exception as exc:
             log.debug("Admin voice TTS/filler warmup skipped: %s", exc)
-        try:
-            ctx.get_stt_backend()
-        except Exception as exc:
-            log.debug("Admin voice STT warmup skipped: %s", exc)
+        if ctx._use_remote_audio_gateway():
+            log.info("Admin voice STT delegated to unified AudioGateway (%s) — 0 duplicate STT models loaded", ctx.audio_gateway_url)
+        else:
+            try:
+                ctx.get_stt_backend()
+            except Exception as exc:
+                log.debug("Admin voice STT warmup skipped: %s", exc)
         try:
             ctx.get_speaker_identifier()
         except Exception as exc:

@@ -12,9 +12,10 @@ import uuid
 
 from audio.archiver import L1Archiver
 from audio.dedup import MultiNodeDeduplicator
-from audio.edge_streamer import CHUNK_BYTES, EdgeAudioServer, SAMPLE_RATE
-from audio.gateway import AudioGateway, NodeSource
+from audio.edge_streamer import CHUNK_BYTES, EdgeAudioPushClient, EdgeAudioServer, SAMPLE_RATE, pcm16_to_wav_bytes
+from audio.gateway import AudioGateway, AudioGatewayHTTPServer, NodeSource
 from audio.protocol import FRAME_META, FRAME_PCM16, encode_meta_frame, encode_pcm_frame
+from audio.speaker_id import SpeakerIdentifier
 from audio.stt import (
     DualPassPolicy,
     DualPassTranscriber,
@@ -344,6 +345,198 @@ class TestAudioComponents(unittest.TestCase):
         self.assertEqual(r_rescued.text, "Włącz światło w salonie proszę.")
         self.assertIn("faster-whisper:small", r_rescued.model)
         self.assertIn("pl-guard:non_latin_script", r_rescued.model)
+
+    def test_push_wyse_to_unified_gateway_dual_pass_biometrics_archiver_and_tts_downlink(self) -> None:
+        """Full Push-After-VAD E2E: Wyse EdgeAudioPushClient -> AudioGatewayHTTPServer (:8095)
+        -> Parallel Biometrics + Dual-Pass STT -> Redis Streams -> L1Archiver -> PG + HTTP TTS Downlink!"""
+        import json as _json
+        import tempfile
+        import urllib.error
+        import urllib.request
+        from pathlib import Path
+
+        allow_speech = threading.Event()
+        tts_played: list[tuple[int, bytes]] = []
+        tts_played_ev = threading.Event()
+        tts_stopped_ev = threading.Event()
+        push_responses: list[dict] = []
+
+        def _src():
+            # Pure silence first -> 0 bytes pushed over network while TTS downlink works!
+            while not allow_speech.is_set():
+                yield _silence_pcm(30)
+                time.sleep(0.01)
+            # Speech burst (900 ms) + trailing silence (600 ms) -> Edge VAD emits completed segment
+            for _ in range(30):
+                yield _tone_pcm(30, amplitude=10000)
+                time.sleep(0.005)
+            for _ in range(25):
+                yield _silence_pcm(30)
+                time.sleep(0.005)
+
+        fast = MockSTTBackend("parakeet-tdt-0.6b-v3", lambda _pcm: ("Hej Alfret, włącz światło w biurze.", 0.85))
+        accurate = MockSTTBackend(
+            "faster-whisper:large-v3-turbo",
+            lambda _pcm: ("Hej Alfred, włącz światło w biurze na sześćdziesiąt procent.", 0.96),
+        )
+        transcriber = DualPassTranscriber(
+            fast=fast,
+            accurate=accurate,
+            policy=DualPassPolicy(mode="always", min_refine_ms=400),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            vp_path = Path(td) / "profiles.json"
+            sid = SpeakerIdentifier(
+                extractor=lambda pcm: [1.0, 0.0, 0.0] if len(pcm) >= 640 else [],
+                threshold=0.60,
+                min_margin=0.06,
+                model_name="mock-campplus",
+                profiles_path=vp_path,
+            )
+            sid.enroll("przemek", _tone_pcm(500))
+            sid.save_profiles()
+
+            l1_stream = _InMemoryStream()
+            wake_stream = _InMemoryStream()
+            gw = AudioGateway(
+                sources=[],
+                transcriber=transcriber,
+                l1_stream=l1_stream,
+                wake_stream=wake_stream,
+                speaker_identifier=sid,
+            )
+            gw.start()
+            http_srv = AudioGatewayHTTPServer(gw, host="127.0.0.1", port=0, tts_heartbeat_s=0.3)
+            http_srv.start()
+
+            wyse = EdgeAudioPushClient(
+                gateway_url=f"http://127.0.0.1:{http_srv.bound_port}",
+                node_id="wyse-office",
+                zone="biuro",
+                source_factory=_src,
+                pre_roll_ms=150,
+                post_roll_ms=300,
+                on_tts_play=lambda sr, pcm: (tts_played.append((sr, pcm)), tts_played_ev.set()),
+                on_tts_stop=tts_stopped_ev.set,
+                on_push_response=push_responses.append,
+            )
+            wyse.start()
+            try:
+                # 1. Wait for outbound TTS downlink stream to connect while room is silent
+                self.assertTrue(wyse.tts_connected_event.wait(timeout=3.0))
+                time.sleep(0.2)
+                self.assertEqual(wyse.stats["segments_pushed"], 0)
+                self.assertGreater(wyse.stats["frames_suppressed_silence"], 0)
+
+                # /health reports unified gateway + connected Wyse push TTS node
+                with urllib.request.urlopen(f"http://127.0.0.1:{http_srv.bound_port}/health", timeout=3.0) as r:
+                    health = _json.loads(r.read().decode("utf-8"))
+                self.assertEqual(health["pipeline"], "unified_audio_gateway")
+                self.assertTrue(health["dual_pass"])
+                self.assertEqual(health["biometrics_enrolled_count"], 1)
+                self.assertEqual(health["connected_tts_nodes"][0]["node_id"], "wyse-office")
+
+                # 2. TTS playback works during complete silence (zero open inbound ports on Wyse!)
+                sample_tts = b"\x01\x02" * 200
+                self.assertTrue(gw.play_tts("biuro", sample_tts, sample_rate=22050))
+                self.assertTrue(tts_played_ev.wait(timeout=2.0))
+                self.assertEqual(tts_played[0], (22050, sample_tts))
+
+                # 3. Speak -> Wyse local VAD pushes WAV -> Pass 1 + Biometrics + barge-in stop + Pass 2
+                allow_speech.set()
+                deadline = time.time() + 5.0
+                while time.time() < deadline and gw.stats["refined_published"] < 1:
+                    time.sleep(0.05)
+                self.assertTrue(tts_stopped_ev.wait(timeout=2.0), "Wake word must trigger barge-in stop on Wyse")
+                self.assertEqual(wyse.stats["segments_pushed"], 1)
+                self.assertEqual(len(push_responses), 1)
+                pr = push_responses[0]
+                self.assertEqual(pr["speaker"], "przemek")
+                self.assertTrue(pr["biometrics"]["confident"])
+                self.assertTrue(pr["is_wake"])
+                self.assertTrue(pr["refine_pending"])
+                jid = pr["refine_job_id"]
+
+                # 4. Poll /v1/refinements -> Pass 2 accurate result available!
+                with urllib.request.urlopen(
+                    f"http://127.0.0.1:{http_srv.bound_port}/v1/refinements?ids={jid}", timeout=3.0
+                ) as r2:
+                    ref_data = _json.loads(r2.read().decode("utf-8"))
+                self.assertEqual(ref_data["jobs"][jid]["status"], "done")
+                self.assertIn("sześćdziesiąt procent", ref_data["jobs"][jid]["text_refined"])
+                self.assertTrue(ref_data["jobs"][jid]["l1_applied"])
+
+                # 5. Standalone L1Archiver persists draft + refinement into PostgreSQL cleanly
+                pg = _InMemoryPG()
+                archiver = L1Archiver(stream=l1_stream, pg=pg)
+                archived = archiver.process_batch(count=10, block_ms=10)
+                self.assertEqual(archived, 2)
+                row = next(iter(pg.rows.values()))
+                self.assertEqual(row["speaker"], "przemek")
+                self.assertEqual(row["text_fast"], "Hej Alfred, włącz światło w biurze.")
+                self.assertEqual(row["text_refined"], "Hej Alfred, włącz światło w biurze na sześćdziesiąt procent.")
+                self.assertEqual(len(wake_stream.events), 1)
+                self.assertEqual(wake_stream.events[0][1]["speaker"], "przemek")
+
+                # 6. Deleting profiles.json on disk clears SpeakerIdentifier cleanly on reload_if_changed()
+                vp_path.unlink()
+                self.assertTrue(sid.reload_if_changed())
+                self.assertEqual(len(sid.profiles), 0)
+            finally:
+                allow_speech.set()
+                wyse.stop()
+                http_srv.stop()
+                gw.stop()
+
+    def test_push_gateway_bearer_token_enforcement(self) -> None:
+        import base64 as _b64
+        import json as _json
+        import urllib.error
+        import urllib.request
+
+        gw = AudioGateway(
+            sources=[],
+            transcriber=DualPassTranscriber(fast=MockSTTBackend("m", lambda _p: ("Test tokenu.", 0.9))),
+            l1_stream=_InMemoryStream(),
+            auth_token="super-secret-token",
+        )
+        gw.start()
+        http_srv = AudioGatewayHTTPServer(gw, host="127.0.0.1", port=0)
+        http_srv.start()
+        try:
+            # /health stays accessible without auth
+            with urllib.request.urlopen(f"http://127.0.0.1:{http_srv.bound_port}/health", timeout=3.0) as r:
+                self.assertEqual(r.status, 200)
+            body = _json.dumps({
+                "audio_b64": _b64.b64encode(pcm16_to_wav_bytes(_tone_pcm(500))).decode("ascii"),
+                "zone": "biuro",
+                "source_type": "admin",
+                "publish_l1": False,
+                "publish_wake": False,
+            }).encode("utf-8")
+            # Without token -> 401
+            req_no_auth = urllib.request.Request(
+                f"http://127.0.0.1:{http_srv.bound_port}/v1/ingest",
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as ctx_err:
+                urllib.request.urlopen(req_no_auth, timeout=3.0)
+            self.assertEqual(ctx_err.exception.code, 401)
+            # With Bearer token -> 200
+            req_ok = urllib.request.Request(
+                f"http://127.0.0.1:{http_srv.bound_port}/v1/ingest",
+                data=body,
+                headers={"Content-Type": "application/json", "Authorization": "Bearer super-secret-token"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ok, timeout=3.0) as r_ok:
+                data = _json.loads(r_ok.read().decode("utf-8"))
+                self.assertEqual(data["text"], "Test tokenu.")
+        finally:
+            http_srv.stop()
+            gw.stop()
 
 
 @unittest.skipUnless(os.environ.get("ALFRED_LIVE_TESTS") == "1", "Set ALFRED_LIVE_TESTS=1 for live Redis+Postgres E2E")
