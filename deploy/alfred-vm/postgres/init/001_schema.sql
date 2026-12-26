@@ -1,0 +1,309 @@
+-- Alfred Canonical PostgreSQL 17 + pgvector Schema (squashed from migrations 001..011)
+-- Biometrics live exclusively in HPS; this database never stores face/voice/body vectors.
+-- Fully idempotent (safe to re-apply with CREATE ... IF NOT EXISTS / ON CONFLICT DO NOTHING).
+
+CREATE EXTENSION IF NOT EXISTS vector;
+
+-- ============================================================================
+-- 1. Household Persons & Resident Profiles (DESIGN.md 4.2)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS persons (
+    person_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    voice_access TEXT NOT NULL CHECK (voice_access IN ('none', 'basic', 'full')),
+    relation TEXT NOT NULL,
+    grammatical_gender TEXT NOT NULL CHECK (grammatical_gender IN ('m', 'f')),
+    name_forms JSONB NOT NULL DEFAULT '{}'::jsonb,
+    address_form TEXT NOT NULL DEFAULT 'ty' CHECK (address_form IN ('ty', 'pan', 'pani')),
+    greet_by_name BOOLEAN NOT NULL DEFAULT TRUE,
+    notify_service TEXT,
+    CONSTRAINT persons_full_access_owners CHECK (
+        voice_access <> 'full' OR person_id IN ('przemek', 'marta')
+    )
+);
+
+INSERT INTO persons (person_id, display_name, voice_access, relation, grammatical_gender, name_forms, address_form, greet_by_name, notify_service)
+VALUES
+    ('przemek', 'Przemek', 'full', 'domownik', 'm',
+     '{"D":"Przemka","C":"Przemkowi","B":"Przemka","N":"Przemkiem","Ms":"Przemku","W":"Przemku"}'::jsonb,
+     'ty', TRUE, 'signal:przemek'),
+    ('marta', 'Marta', 'full', 'domownik', 'f',
+     '{"D":"Marty","C":"Marcie","B":"Martę","N":"Martą","Ms":"Marcie","W":"Marto"}'::jsonb,
+     'ty', TRUE, 'signal:marta'),
+    ('romek', 'Romek', 'none', 'syn', 'm',
+     '{"D":"Romka","C":"Romkowi","B":"Romka","N":"Romkiem","Ms":"Romku","W":"Romku"}'::jsonb,
+     'ty', TRUE, NULL)
+ON CONFLICT (person_id) DO NOTHING;
+
+-- ============================================================================
+-- 2. Security, Cloud Egress & HA Action Audit Logs
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS vault_access_log (
+    id BIGSERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    owner_id TEXT NOT NULL,
+    record_type TEXT NOT NULL CHECK (record_type IN ('fact', 'expense', 'gift_idea')),
+    record_id BIGINT NOT NULL,
+    accessor TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    channel TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_vault_access_log_owner_ts ON vault_access_log (owner_id, ts DESC);
+
+CREATE TABLE IF NOT EXISTS egress_log (
+    id BIGSERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    destination TEXT NOT NULL,
+    model TEXT NOT NULL,
+    purpose TEXT NOT NULL,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    blocked BOOLEAN NOT NULL DEFAULT FALSE,
+    block_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_egress_log_ts ON egress_log (ts DESC);
+
+CREATE TABLE IF NOT EXISTS actions_log (
+    id BIGSERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    requester_person_id TEXT,
+    channel TEXT NOT NULL,
+    tool TEXT NOT NULL,
+    params_redacted JSONB NOT NULL DEFAULT '{}'::jsonb,
+    result TEXT NOT NULL,
+    blocked BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS idx_actions_log_ts ON actions_log (ts DESC);
+
+-- ============================================================================
+-- 3. Memory L1 — Permanent Raw Transcript Archive (Dual-Pass STT + Visibility)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS memory_l1 (
+    utterance_id BIGSERIAL PRIMARY KEY,
+    zone TEXT NOT NULL,
+    speaker TEXT NOT NULL,
+    text TEXT NOT NULL,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    session_id TEXT,
+    external_utterance_id TEXT,
+    text_fast TEXT,
+    text_refined TEXT,
+    stt_model_fast TEXT,
+    stt_model_refined TEXT,
+    confidence REAL,
+    priority TEXT NOT NULL DEFAULT 'normal',
+    node_id TEXT,
+    audio_duration_ms INT,
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CONSTRAINT memory_l1_scope_check CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    hidden_from TEXT[] NOT NULL DEFAULT '{}',
+    search_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', text)) STORED
+);
+CREATE INDEX IF NOT EXISTS idx_memory_l1_zone_ts ON memory_l1 (zone, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_l1_scope_ts ON memory_l1 (scope, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_l1_search_tsv ON memory_l1 USING GIN (search_tsv);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_l1_external_uid
+    ON memory_l1 (external_utterance_id) WHERE external_utterance_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_memory_l1_session_id
+    ON memory_l1 (session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_memory_l1_unlinked
+    ON memory_l1 (zone, ts ASC) WHERE session_id IS NULL;
+
+-- ============================================================================
+-- 4. Memory L2 — Permanent Conversation Threads (Hybrid FTS + 1024-dim HNSW)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS memory_l2 (
+    session_id TEXT PRIMARY KEY,
+    zone TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CONSTRAINT memory_l2_scope_check CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    hidden_from TEXT[] NOT NULL DEFAULT '{}',
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    participants JSONB NOT NULL DEFAULT '[]'::jsonb,
+    active_topic TEXT NOT NULL DEFAULT '',
+    positions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    rolling_summary TEXT NOT NULL DEFAULT '',
+    expires_at TIMESTAMPTZ,
+    embedding VECTOR(1024),
+    search_tsv TSVECTOR GENERATED ALWAYS AS (
+        to_tsvector('simple', coalesce(active_topic, '') || ' ' || coalesce(rolling_summary, ''))
+    ) STORED,
+    consolidated_at TIMESTAMPTZ,
+    deep_consolidated_at TIMESTAMPTZ,
+    needs_recompress BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS idx_memory_l2_zone_expires ON memory_l2 (zone, expires_at);
+CREATE INDEX IF NOT EXISTS idx_memory_l2_scope_updated ON memory_l2 (scope, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_memory_l2_search_tsv ON memory_l2 USING GIN (search_tsv);
+CREATE INDEX IF NOT EXISTS idx_memory_l2_embedding_hnsw ON memory_l2 USING hnsw (embedding vector_cosine_ops);
+CREATE INDEX IF NOT EXISTS idx_memory_l2_pending_l3 ON memory_l2 (updated_at ASC) WHERE consolidated_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_memory_l2_needs_recompress ON memory_l2 (updated_at ASC) WHERE needs_recompress = TRUE;
+
+-- ============================================================================
+-- 5. Memory L3 — Long-Term Facts & M:N L2 -> L3 Provenance Lineage
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS memory_l3 (
+    fact_id BIGSERIAL PRIMARY KEY,
+    scope TEXT NOT NULL CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    known_to TEXT[] NOT NULL DEFAULT '{}',
+    hidden_from TEXT[] NOT NULL DEFAULT '{}',
+    owner_id TEXT NOT NULL,
+    category TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL,
+    confidence REAL NOT NULL DEFAULT 1.0,
+    confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+    search_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,
+    embedding VECTOR(1024),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    expires_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_memory_l3_search_tsv ON memory_l3 USING GIN (search_tsv);
+CREATE INDEX IF NOT EXISTS idx_memory_l3_scope ON memory_l3 (scope, confirmed);
+CREATE INDEX IF NOT EXISTS idx_memory_l3_embedding_hnsw ON memory_l3 USING hnsw (embedding vector_cosine_ops);
+
+CREATE TABLE IF NOT EXISTS memory_l3_sources (
+    fact_id BIGINT NOT NULL REFERENCES memory_l3(fact_id) ON DELETE CASCADE,
+    l2_session_id TEXT NOT NULL REFERENCES memory_l2(session_id) ON DELETE CASCADE,
+    relation_type TEXT NOT NULL DEFAULT 'extracted'
+        CHECK (relation_type IN ('extracted', 'corroborated', 'updated')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (fact_id, l2_session_id, relation_type)
+);
+CREATE INDEX IF NOT EXISTS idx_memory_l3_sources_l2 ON memory_l3_sources (l2_session_id);
+CREATE INDEX IF NOT EXISTS idx_memory_l3_sources_fact ON memory_l3_sources (fact_id);
+
+-- ============================================================================
+-- 6. Knowledge Graph (Entities & Directed Relations)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS kg_entities (
+    entity_id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('person', 'place', 'event', 'object', 'organization', 'topic')),
+    name TEXT NOT NULL,
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (kind, name)
+);
+
+CREATE TABLE IF NOT EXISTS kg_relations (
+    relation_id BIGSERIAL PRIMARY KEY,
+    subject_name TEXT NOT NULL,
+    predicate TEXT NOT NULL,
+    object_name TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+    created_by TEXT NOT NULL DEFAULT 'gemma',
+    confirmed BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (subject_name, predicate, object_name)
+);
+
+-- ============================================================================
+-- 7. Dreaming Jobs & Adaptive Query Router Self-Training
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS kb_jobs (
+    job_id BIGSERIAL PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('hourly', 'nightly', 'weekly', 'manual')),
+    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at TIMESTAMPTZ,
+    lookback_days INTEGER NOT NULL DEFAULT 1,
+    stats JSONB NOT NULL DEFAULT '{}'::jsonb,
+    status TEXT NOT NULL DEFAULT 'running'
+);
+
+CREATE TABLE IF NOT EXISTS router_training_queue (
+    id BIGSERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    query_text TEXT NOT NULL,
+    predicted_label TEXT NOT NULL,
+    confidence REAL NOT NULL,
+    processed BOOLEAN NOT NULL DEFAULT FALSE
+);
+CREATE INDEX IF NOT EXISTS idx_router_queue_pending ON router_training_queue (processed, ts);
+
+CREATE TABLE IF NOT EXISTS router_training_examples (
+    id BIGSERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    query_text TEXT NOT NULL,
+    label TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'gemma'
+);
+
+-- ============================================================================
+-- 8. Unified Read-Only Chat Archives, Gemma Digests, Scope Overrides & Health
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS messages_archive (
+    msg_id BIGSERIAL PRIMARY KEY,
+    platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
+    external_event_id TEXT NOT NULL UNIQUE,
+    chat_id TEXT NOT NULL,
+    chat_name TEXT NOT NULL DEFAULT '',
+    is_group BOOLEAN NOT NULL DEFAULT FALSE,
+    sender_name TEXT NOT NULL DEFAULT '',
+    owner_user_id TEXT NOT NULL DEFAULT 'przemek',
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'voice', 'image')),
+    content TEXT NOT NULL,
+    asr_confidence REAL,
+    compressed_to_l2 BOOLEAN NOT NULL DEFAULT FALSE,
+    l2_session_id TEXT,
+    search_tsv TSVECTOR GENERATED ALWAYS AS (
+        to_tsvector('simple', coalesce(chat_name, '') || ' ' || coalesce(sender_name, '') || ' ' || coalesce(content, ''))
+    ) STORED,
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_tsv ON messages_archive USING GIN (search_tsv);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_chat_time ON messages_archive (platform, chat_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_owner_time ON messages_archive (owner_user_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_uncompressed
+    ON messages_archive (platform, chat_id, sent_at) WHERE NOT compressed_to_l2;
+
+CREATE TABLE IF NOT EXISTS message_digests (
+    digest_id BIGSERIAL PRIMARY KEY,
+    platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
+    chat_id TEXT NOT NULL,
+    chat_name TEXT NOT NULL DEFAULT '',
+    owner_user_id TEXT NOT NULL DEFAULT 'przemek',
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    action_today BOOLEAN NOT NULL DEFAULT FALSE,
+    urgency TEXT NOT NULL DEFAULT 'low',
+    summary TEXT NOT NULL,
+    deadline TEXT,
+    source_msg_ids BIGINT[] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_message_digests_owner_time ON message_digests (owner_user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_message_digests_action ON message_digests (action_today, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS chat_scope_overrides (
+    platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
+    chat_id TEXT NOT NULL,
+    scope TEXT NOT NULL CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (platform, chat_id)
+);
+
+CREATE TABLE IF NOT EXISTS bridge_health (
+    bridge_name TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    last_event_at TIMESTAMPTZ,
+    last_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    details JSONB NOT NULL DEFAULT '{}'::jsonb
+);

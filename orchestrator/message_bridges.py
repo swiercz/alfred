@@ -855,12 +855,14 @@ class MatrixReadOnlyIngestor:
         lookback_days: int | None = None,
         force: bool = False,
         platforms: Sequence[str] | None = None,
+        owners: Sequence[str] | None = None,
         chat_filter: str = "",
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         now: dt.datetime | None = None,
     ) -> dict[str, Any]:
         """On-demand Read-Only backfill across joined WhatsApp/Messenger rooms (0 duplicates guaranteed)."""
         plat_set = {str(p).strip().lower() for p in platforms if str(p).strip()} if platforms else None
+        owner_set = {str(o).strip().lower() for o in owners if str(o).strip()} if owners else None
         cf = (chat_filter or "").strip().lower()
         eff_pages = max(int(max_pages_per_room), 50 if (force or lookback_days == 0 or (lookback_days and lookback_days >= 180)) else 15)
         eff_pages = min(eff_pages, 120)
@@ -876,6 +878,8 @@ class MatrixReadOnlyIngestor:
         oldest_overall: str | None = None
 
         for owner, token in self.accounts:
+            if owner_set is not None and owner.strip().lower() not in owner_set:
+                continue
             room_ids = self.client.get_joined_rooms(token=token)
             owner_rooms = 0
             owner_msgs = 0

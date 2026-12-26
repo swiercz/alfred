@@ -1228,13 +1228,28 @@ class AlfredAdminContext:
             }
         return {"days": d, "results": results}
 
-    def _backfill_signal_queue(self, *, lookback_days: int | None = None) -> dict[str, Any]:
+    def _backfill_signal_queue(
+        self,
+        *,
+        lookback_days: int | None = None,
+        account_filter: str | None = None,
+    ) -> dict[str, Any]:
         """Pull pending messages from signal-api and archive idempotently into messages_archive (0 duplicates)."""
         sig_st = self.bridges.signal_status()
         accounts = [str(a) for a in (sig_st.get("accounts") or []) if a]
         if not sig_st.get("ok") or not accounts:
             return {"ok": False, "reason": "no_paired_signal_account", "archived_new": 0, "duplicates_skipped": 0}
         res_phones = self._resident_phones()
+        if account_filter and account_filter.strip().lower() not in ("all", "*"):
+            af_low = account_filter.strip().lower()
+            target_phone = res_phones.get(af_low, account_filter)
+            target_digits = re.sub(r"\D+", "", str(target_phone or ""))
+            if target_digits:
+                accounts = [a for a in accounts if re.sub(r"\D+", "", a).endswith(target_digits[-9:])]
+            else:
+                accounts = [a for a in accounts if a.lower() == af_low]
+            if not accounts:
+                return {"ok": True, "accounts": 0, "archived_new": 0, "duplicates_skipped": 0, "reason": "no_matching_signal_account"}
         res_ids = (
             self.pg.load_resident_bridge_identifiers(res_phones)
             if hasattr(self.pg, "load_resident_bridge_identifiers")
@@ -1311,6 +1326,7 @@ class AlfredAdminContext:
         lookback_days: int | None = None,
         force: bool = False,
         platforms: list[str] | None = None,
+        account: str = "all",
         chat_filter: str = "",
         apply_bridge_config: bool = False,
         progress_cb: Any = None,
@@ -1323,6 +1339,25 @@ class AlfredAdminContext:
         ]
         if not selected_plats:
             selected_plats = ["whatsapp", "messenger", "signal"]
+
+        # Parse optional account filter: "all", "przemek", "marta", "whatsapp:przemek", "messenger:marta", "signal:+48..."
+        acct_raw = (account or "all").strip()
+        matrix_owners: list[str] | None = None
+        signal_acct_filter: str | None = None
+        if acct_raw and acct_raw.lower() not in ("all", "*"):
+            if ":" in acct_raw:
+                p_prefix, target = acct_raw.split(":", 1)
+                p_low = p_prefix.strip().lower()
+                t_val = target.strip()
+                if p_low in ("whatsapp", "messenger"):
+                    selected_plats = [p_low]
+                    matrix_owners = [t_val.lower()]
+                elif p_low == "signal":
+                    selected_plats = ["signal"]
+                    signal_acct_filter = t_val
+            else:
+                matrix_owners = [acct_raw.lower()]
+                signal_acct_filter = acct_raw
 
         eff_days = self._default_backfill_days() if lookback_days is None else max(0, min(int(lookback_days), 3650))
         cfg_applied: dict[str, Any] = {}
@@ -1345,6 +1380,7 @@ class AlfredAdminContext:
             "lookback_days": eff_days,
             "force": bool(force),
             "platforms": selected_plats,
+            "account": acct_raw or "all",
             "oldest_sent_at": None,
             "by_owner": {},
             "by_platform": {},
@@ -1376,13 +1412,14 @@ class AlfredAdminContext:
                 lookback_days=eff_days,
                 force=force,
                 platforms=matrix_plats,
+                owners=matrix_owners,
                 chat_filter=chat_filter,
                 progress_cb=progress_cb,
             )
             res.update(mres)
 
         if "signal" in selected_plats:
-            sres = self._backfill_signal_queue(lookback_days=eff_days)
+            sres = self._backfill_signal_queue(lookback_days=eff_days, account_filter=signal_acct_filter)
             res["signal"] = sres
             res["total_archived_new"] = int(res.get("total_archived_new") or 0) + int(sres.get("archived_new") or 0)
             res["total_duplicates_skipped"] = int(res.get("total_duplicates_skipped") or 0) + int(
@@ -1401,6 +1438,7 @@ class AlfredAdminContext:
         lookback_days: int | None = None,
         force: bool = False,
         platforms: list[str] | None = None,
+        account: str = "all",
         chat_filter: str = "",
         max_pages_per_room: int = 20,
         apply_bridge_config: bool = False,
@@ -1408,6 +1446,7 @@ class AlfredAdminContext:
     ) -> dict[str, Any]:
         """Run bridge backfill asynchronously (with live progress polling) or synchronously for tests."""
         eff_days = self._default_backfill_days() if lookback_days is None else max(0, min(int(lookback_days), 3650))
+        acct_str = (account or "all").strip() or "all"
         plats = [
             str(p).strip().lower()
             for p in (platforms or ["whatsapp", "messenger", "signal"])
@@ -1418,14 +1457,16 @@ class AlfredAdminContext:
             if self._backfill_state.get("running"):
                 raise RuntimeError("Backfill czatów już działa — poczekaj na zakończenie.")
             job_id = f"bf-{uuid.uuid4().hex[:8]}"
+            acct_lbl = "" if acct_str == "all" else f", konto: {acct_str}"
             self._backfill_state = {
                 "running": True,
                 "job_id": job_id,
-                "phase": f"Uruchamianie {'wymuszonego ' if force else ''}backfillu ({'pełna historia' if eff_days == 0 else f'{eff_days} dni'})…",
+                "phase": f"Uruchamianie {'wymuszonego ' if force else ''}backfillu ({'pełna historia' if eff_days == 0 else f'{eff_days} dni'}{acct_lbl})…",
                 "status": "running",
                 "lookback_days": eff_days,
                 "force": bool(force),
                 "platforms": plats,
+                "account": acct_str,
                 "progress": {},
                 "started_at": dt.datetime.now().astimezone().isoformat(),
                 "finished_at": None,
@@ -1451,6 +1492,7 @@ class AlfredAdminContext:
                     lookback_days=eff_days,
                     force=force,
                     platforms=plats,
+                    account=acct_str,
                     chat_filter=chat_filter,
                     apply_bridge_config=apply_bridge_config,
                     progress_cb=_on_progress,
@@ -2814,6 +2856,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     lookback_days = int(raw_days) if raw_days is not None and str(raw_days).strip() != "" else None
                     force = bool(body.get("force", False))
                     platforms = list(body["platforms"]) if isinstance(body.get("platforms"), list) else None
+                    account = str(body.get("account") or body.get("owner") or "all").strip()
                     chat_filter = str(body.get("chat_filter") or "")
                     apply_cfg = bool(body.get("apply_bridge_config", False))
                     if body.get("async"):
@@ -2822,6 +2865,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                                 lookback_days=lookback_days,
                                 force=force,
                                 platforms=platforms,
+                                account=account,
                                 chat_filter=chat_filter,
                                 max_pages_per_room=pages,
                                 apply_bridge_config=apply_cfg,
@@ -2837,6 +2881,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                                 lookback_days=lookback_days,
                                 force=force,
                                 platforms=platforms,
+                                account=account,
                                 chat_filter=chat_filter,
                                 apply_bridge_config=apply_cfg,
                             )

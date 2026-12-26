@@ -36,7 +36,7 @@ PG_USER="${POSTGRES_USER:-alfred}"
 PG_PASS="${POSTGRES_PASSWORD:-alfred_local_dev}"
 PG_DB="${POSTGRES_DB:-alfred}"
 
-echo "[1/6] Ensuring PostgreSQL databases and migration 007_messages_archive.sql..."
+echo "[1/6] Ensuring PostgreSQL databases and canonical 001_schema.sql..."
 docker compose -f "$COMPOSE_FILE" up -d postgres
 for _ in $(seq 1 30); do
     if docker exec alfred-postgres-1 pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
@@ -45,7 +45,7 @@ for _ in $(seq 1 30); do
     sleep 1
 done
 
-docker exec -i alfred-postgres-1 psql -U "$PG_USER" -d "$PG_DB" < "$DEPLOY_DIR/postgres/init/007_messages_archive.sql" >/dev/null
+docker exec -i alfred-postgres-1 psql -U "$PG_USER" -d "$PG_DB" < "$DEPLOY_DIR/postgres/init/001_schema.sql" >/dev/null
 
 for db_spec in "synapse:C" "mautrix_whatsapp:default" "mautrix_meta:default"; do
     db="${db_spec%%:*}"
@@ -139,10 +139,11 @@ text = replace_in_section(text, "appservice", "port", bridge_port)
 text = replace_in_section(text, "matrix", "delivery_receipts", "false")
 text = replace_in_section(text, "matrix", "federate_rooms", "false")
 text = replace_in_section(text, "backfill", "enabled", "true")
-text = replace_in_section(text, "backfill", "max_initial_messages", "1000")
-text = replace_in_section(text, "backfill", "max_catchup_messages", "1000")
+text = replace_in_section(text, "backfill", "max_initial_messages", "2500")
+text = replace_in_section(text, "backfill", "max_catchup_messages", "2500")
 if "history_sync:" in text:
     text = re.sub(r"(?m)^(\s+request_full_sync:\s*)false\s*$", r"\1true", text, count=1)
+    text = re.sub(r"(?m)^(\s+backwards_on_demand:\s*)false\s*$", r"\1true", text, count=1)
     text = re.sub(r"(?m)^(\s+days_limit:\s*)null\s*$", r"\g<1>1095", text, count=1)
 text = replace_in_section(text, "encryption", "allow", "false")
 text = replace_in_section(text, "encryption", "default", "false")
@@ -341,8 +342,18 @@ print(data["access_token"])
 PY
 }
 
-# Only create/update MATRIX_SYNC_ACCOUNTS if not already populated in .env
-if [ -z "${MATRIX_SYNC_ACCOUNTS:-}" ]; then
+# Validate existing MATRIX_SYNC_ACCOUNTS against live Synapse; re-provision automatically after fresh DB init!
+tokens_valid="0"
+if [ -n "${MATRIX_SYNC_ACCOUNTS:-}" ]; then
+    first_tok="${MATRIX_SYNC_ACCOUNTS%%,*}"
+    first_tok="${first_tok#*:}"
+    if docker exec alfred-matrix-synapse-1 curl -fsS -H "Authorization: Bearer ${first_tok}" \
+        "http://127.0.0.1:8008/_matrix/client/v3/account/whoami" >/dev/null 2>&1; then
+        tokens_valid="1"
+    fi
+fi
+
+if [ "$tokens_valid" != "1" ]; then
     tok_przemek="$(ensure_user_and_token "przemek" "-a")"
     tok_marta="$(ensure_user_and_token "marta" "--no-admin")"
     sync_val="przemek:${tok_przemek},marta:${tok_marta}"
@@ -366,9 +377,9 @@ if not updated:
 env_path.write_text("\n".join(out) + "\n", encoding="utf-8")
 PY
     chmod 600 "$ENV_FILE"
-    echo "  saved MATRIX_SYNC_ACCOUNTS (przemek + marta) to .env (chmod 600)"
+    echo "  saved fresh MATRIX_SYNC_ACCOUNTS (przemek + marta) to .env (chmod 600)"
 else
-    echo "  MATRIX_SYNC_ACCOUNTS already set in .env (preserving existing tokens)"
+    echo "  MATRIX_SYNC_ACCOUNTS already valid on Synapse (preserving existing tokens)"
 fi
 
 echo "Done! Next step: pair WhatsApp / Messenger via: bash deploy/alfred-vm/tools/pair_bridges.sh"

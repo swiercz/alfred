@@ -635,11 +635,12 @@ class TestMessageBridgesUnit(unittest.TestCase):
 
         # 3. Force full-history backfill (force=True, lookback_days=0): retrieves 120d message + Messenger, STILL 0 duplicates!
         c3 = _FakeMatrixROClient(room_messages=_make_pages(), room_states=states)
-        ing3 = MatrixReadOnlyIngestor(client=c3, accounts=[("przemek", "tok_p")], store=store, llm=None)
-        r3 = ing3.backfill_all_rooms(lookback_days=0, force=True, now=now)
-        self.assertEqual(r3["total_rooms"], 2)
-        self.assertEqual(r3["total_archived_new"], 2)  # $wa_p2_120d + $fb_1
-        self.assertEqual(r3["total_duplicates_skipped"], 11)  # 10 from page1 + $wa_p2_20d
+        ing3 = MatrixReadOnlyIngestor(client=c3, accounts=[("przemek", "tok_p"), ("marta", "tok_m")], store=store, llm=None)
+        # Filtering by owners=['marta'] scans only Marta's account, skipping Przemek
+        r3_marta = ing3.backfill_all_rooms(lookback_days=0, force=True, owners=["marta"], now=now)
+        self.assertEqual(list(r3_marta["by_owner"].keys()), ["marta"])
+        self.assertEqual(r3_marta["total_archived_new"], 2)  # $wa_p2_120d + $fb_1
+        self.assertEqual(r3_marta["total_duplicates_skipped"], 11)  # 10 from page1 + $wa_p2_20d
         self.assertEqual(len(store.messages), 13)
         self.assertEqual(len({m["external_event_id"] for m in store.messages}), 13)  # 0 duplicates!
 

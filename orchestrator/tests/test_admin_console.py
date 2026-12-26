@@ -1054,18 +1054,21 @@ class TestAdminConsoleUnit(unittest.TestCase):
                         "total_rooms": 4,
                         "total_archived_new": 12,
                         "total_duplicates_skipped": 88,
-                        "lookback_days": 90,
+                        "lookback_days": 180,
                         "force": True,
+                        "account": "whatsapp:przemek",
                         "zero_duplicates_guaranteed": True,
                     },
-                ):
+                ) as mock_bf:
                     bf_sync = post_json(
                         "/api/bridges/backfill",
-                        {"lookback_days": 90, "force": True, "platforms": ["whatsapp"], "async": False},
+                        {"lookback_days": 180, "force": True, "platforms": ["whatsapp"], "account": "whatsapp:przemek", "async": False},
                     )
                     self.assertEqual(bf_sync["total_archived_new"], 12)
                     self.assertEqual(bf_sync["total_duplicates_skipped"], 88)
+                    self.assertEqual(bf_sync["account"], "whatsapp:przemek")
                     self.assertTrue(bf_sync["zero_duplicates_guaranteed"])
+                    self.assertEqual(mock_bf.call_args.kwargs.get("account"), "whatsapp:przemek")
             finally:
                 srv.shutdown()
                 srv.server_close()

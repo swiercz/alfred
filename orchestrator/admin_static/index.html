@@ -735,13 +735,20 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <span class="pill pill-ok">Idempotentny • 0 duplikatów (UNIQUE event_id)</span>
             </div>
             <div class="controls-grid">
+              <label>Sparowane konto
+                <select id="bf-account">
+                  <option value="all" selected>🌐 Wszystkie sparowane konta</option>
+                  <option value="przemek">👤 @przemek (wszystkie jego mostki)</option>
+                  <option value="marta">👤 @marta (wszystkie jej mostki)</option>
+                </select>
+              </label>
               <label>Długość backfillu (okno wstecz)
                 <select id="bf-days">
                   <option value="7">Ostatnie 7 dni</option>
                   <option value="30">Ostatnie 30 dni</option>
                   <option value="90" selected>Ostatnie 90 dni (3 mies.)</option>
                   <option value="180">Ostatnie 180 dni (6 mies.)</option>
-                  <option value="365">Ostatni rok (365 dni)</option>
+                  <option value="365">Ostatni rok (12 mies.)</option>
                   <option value="1095">Ostatnie 3 lata (1095 dni)</option>
                   <option value="0">Cała dostępna historia (bez limitu)</option>
                 </select>

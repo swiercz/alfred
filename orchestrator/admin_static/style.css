@@ -1125,3 +1125,45 @@ kbd {
   border: 1px solid rgba(56, 189, 248, 0.45);
   font-size: 12.5px;
 }
+
+/* Per-account Archive 3/6/12m split dropdown */
+.archive-dd {
+  position: relative;
+  display: inline-block;
+}
+.archive-dd summary {
+  list-style: none;
+  user-select: none;
+}
+.archive-dd summary::-webkit-details-marker { display: none; }
+.archive-dd-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  min-width: 175px;
+  background: #0d1527;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 8px;
+  padding: 4px;
+  z-index: 35;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.6);
+}
+.archive-dd-item {
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  color: var(--text);
+  padding: 6px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.archive-dd-item:hover {
+  background: rgba(56, 189, 248, 0.18);
+  color: #fff;
+}

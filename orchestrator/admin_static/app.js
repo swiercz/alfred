@@ -2055,7 +2055,46 @@ async function loadBridgesTab() {
   bridgeChatsCache = data.chats || [];
   renderBridgeChatScopesTable();
 
+  // Populate #bf-account dynamically with all paired accounts (or all)
+  const bfAcctSel = $("#bf-account");
+  if (bfAcctSel) {
+    const prevVal = bfAcctSel.value || "all";
+    const opts = [
+      { v: "all", lbl: "🌐 Wszystkie sparowane konta" },
+      { v: "przemek", lbl: "👤 @przemek (wszystkie jego mostki)" },
+      { v: "marta", lbl: "👤 @marta (wszystkie jej mostki)" },
+    ];
+    for (const [plat, icon, pname] of [["whatsapp", "💚", "WhatsApp"], ["messenger", "💙", "Messenger"]]) {
+      for (const r of (data[plat]?.residents || [])) {
+        if (!r.connected) continue;
+        const info = (r.logins || []).map((l) => l.remote_name || l.phone || l.login_id).filter(Boolean).join(", ");
+        opts.push({
+          v: `${plat}:${r.owner}`,
+          lbl: `${icon} ${pname}: @${r.owner}${info ? ` (${info})` : ""}`,
+        });
+      }
+    }
+    for (const a of (data.signal?.accounts || [])) {
+      if (a.number) {
+        opts.push({ v: `signal:${a.number}`, lbl: `💬 Signal: ${a.number}` });
+      }
+    }
+    bfAcctSel.innerHTML = opts.map((o) => `<option value="${esc(o.v)}">${esc(o.lbl)}</option>`).join("");
+    if (opts.some((o) => o.v === prevVal)) bfAcctSel.value = prevVal;
+  }
+
   // Visual Paired Accounts Cards (WhatsApp RO, Messenger RO, Signal 1:1)
+  const renderArchiveDropdown = (plat, acctKey) => `
+    <details class="archive-dd">
+      <summary class="btn btn-secondary btn-sm">📥 Archiwum ▾</summary>
+      <div class="archive-dd-menu">
+        <button type="button" class="archive-dd-item" data-acct-backfill-plat="${esc(plat)}" data-acct-backfill-key="${esc(acctKey)}" data-acct-backfill-days="90">📅 3 miesiące (90 dni)</button>
+        <button type="button" class="archive-dd-item" data-acct-backfill-plat="${esc(plat)}" data-acct-backfill-key="${esc(acctKey)}" data-acct-backfill-days="180">📅 6 miesięcy (180 dni)</button>
+        <button type="button" class="archive-dd-item" data-acct-backfill-plat="${esc(plat)}" data-acct-backfill-key="${esc(acctKey)}" data-acct-backfill-days="365">📅 12 miesięcy (365 dni)</button>
+        <button type="button" class="archive-dd-item" data-acct-backfill-plat="${esc(plat)}" data-acct-backfill-key="${esc(acctKey)}" data-acct-backfill-days="0">♾️ Pełna historia</button>
+      </div>
+    </details>`;
+
   const renderMatrixCard = (plat, title, accentIcon, obj) => {
     const st = obj.stats || {};
     const anyOn = (obj.paired_count || 0) > 0;
@@ -2065,7 +2104,7 @@ async function loadBridgesTab() {
         ? `<span class="pill pill-ok">● POŁĄCZONY</span>`
         : `<span class="pill pill-muted">○ Niesparowany</span>`;
       const actionBtns = r.connected
-        ? `<button type="button" class="btn btn-secondary btn-sm" data-quick-backfill="1">📥 Archiwum</button>
+        ? `${renderArchiveDropdown(plat, `${plat}:${r.owner}`)}
            <button type="button" class="btn btn-danger btn-sm" data-quick-logout="${esc(plat)}" data-owner="${esc(r.owner)}">🔓 Wyloguj</button>`
         : `<button type="button" class="btn btn-primary btn-sm" data-quick-pair="${esc(plat)}" data-owner="${esc(r.owner)}">${plat === "whatsapp" ? "📷 Paruj QR" : "🍪 Połącz"}</button>`;
       return `<div class="acct-row ${r.connected ? "is-on" : ""}">
@@ -2096,7 +2135,10 @@ async function loadBridgesTab() {
           <div class="acct-title">${esc(a.number)} <span class="pill pill-ok">● POŁĄCZONY</span></div>
           <div class="acct-sub">Dwukierunkowy czat 1:1 z Alfredem + sejfy</div>
         </div>
-        <button type="button" class="btn btn-secondary btn-sm" data-signal-qr-btn="1">📷 QR</button>
+        <div class="btn-row">
+          ${renderArchiveDropdown("signal", `signal:${a.number}`)}
+          <button type="button" class="btn btn-secondary btn-sm" data-signal-qr-btn="1">📷 QR</button>
+        </div>
       </div>`).join("")
     : `<div class="acct-row">
         <div>
@@ -2192,12 +2234,25 @@ async function loadBackfillStatus() {
   }
 }
 
-async function runBridgesBackfill() {
-  const days = Number($("#bf-days")?.value ?? 90);
-  const force = !!$("#bf-force")?.checked;
-  const applyCfg = !!$("#bf-apply-cfg")?.checked;
-  const chatFilter = ($("#bf-chat-filter")?.value || "").trim();
-  const platforms = $$(".bf-platform:checked").map((el) => el.value);
+async function runBridgesBackfill(override = null) {
+  const days = override && override.lookback_days !== undefined
+    ? Number(override.lookback_days)
+    : Number($("#bf-days")?.value ?? 90);
+  const force = override && override.force !== undefined
+    ? !!override.force
+    : !!$("#bf-force")?.checked;
+  const applyCfg = override && override.apply_bridge_config !== undefined
+    ? !!override.apply_bridge_config
+    : !!$("#bf-apply-cfg")?.checked;
+  const account = override && override.account !== undefined
+    ? String(override.account)
+    : String($("#bf-account")?.value || "all");
+  const chatFilter = override && override.chat_filter !== undefined
+    ? String(override.chat_filter)
+    : ($("#bf-chat-filter")?.value || "").trim();
+  const platforms = override && Array.isArray(override.platforms)
+    ? override.platforms
+    : $$(".bf-platform:checked").map((el) => el.value);
   if (!platforms.length) {
     showToast("Zaznacz przynajmniej jedną platformę (WhatsApp / Messenger / Signal)", true);
     return;
@@ -2209,6 +2264,7 @@ async function runBridgesBackfill() {
       lookback_days: days,
       force,
       platforms,
+      account,
       chat_filter: chatFilter,
       apply_bridge_config: applyCfg,
       max_pages_per_room: force || days === 0 || days >= 180 ? 60 : 20,
@@ -2218,7 +2274,8 @@ async function runBridgesBackfill() {
   if (data.job?.running && !backfillPollTimer) {
     backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
   }
-  showToast(`Uruchomiono ${force ? "wymuszony " : ""}backfill (${days === 0 ? "pełna historia" : days + " dni"})`);
+  const acctTxt = account && account !== "all" ? ` • ${account}` : "";
+  showToast(`Uruchomiono ${force ? "wymuszony " : ""}backfill (${days === 0 ? "pełna historia" : days + " dni"}${acctTxt})`);
 }
 
 async function runBridgesCompress() {
@@ -2744,6 +2801,25 @@ document.addEventListener("DOMContentLoaded", () => {
       else $("#fb-user").value = owner;
       await triggerMatrixAction(plat, "logout");
       setTimeout(() => loadBridgesTab().catch(() => {}), 2000);
+    } else if (t.dataset.acctBackfillDays !== undefined) {
+      const dd = t.closest("details.archive-dd");
+      if (dd) dd.open = false;
+      const plat = t.dataset.acctBackfillPlat;
+      const acctKey = t.dataset.acctBackfillKey || "all";
+      const days = Number(t.dataset.acctBackfillDays);
+      if ($("#bf-account") && Array.from($("#bf-account").options).some((o) => o.value === acctKey)) {
+        $("#bf-account").value = acctKey;
+      }
+      if ($("#bf-days") && Array.from($("#bf-days").options).some((o) => o.value === String(days))) {
+        $("#bf-days").value = String(days);
+      }
+      await runBridgesBackfill({
+        platforms: plat ? [plat] : ["whatsapp", "messenger", "signal"],
+        account: acctKey,
+        lookback_days: days,
+        force: true,
+      });
+      $("#bridges-backfill-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
     } else if (t.dataset.quickBackfill) {
       await runBridgesBackfill();
     } else if (t.dataset.signalQrBtn) {
@@ -3198,6 +3274,10 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.addEventListener("click", (e) => {
     if (!e.target.closest?.(".kg-search-wrap")) $("#kg-jump-dropdown")?.classList.add("hidden");
+    const insideDd = e.target.closest?.("details.archive-dd");
+    $$("details.archive-dd[open]").forEach((d) => {
+      if (d !== insideDd) d.open = false;
+    });
   });
   $("#btn-kg-export-png")?.addEventListener("click", () => {
     const exp = ensureKgExplorer();
