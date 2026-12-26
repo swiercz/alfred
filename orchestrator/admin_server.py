@@ -2852,8 +2852,248 @@ class AlfredAdminContext:
             "reason": match.reason,
         }
 
+    def _voiceprint_samples_root(self) -> Path | None:
+        sid = self.get_speaker_identifier()
+        if sid is not None and sid.profiles_path is not None:
+            return sid.profiles_path.parent / "samples"
+        env_p = os.environ.get("ALFRED_VOICEPRINTS_FILE", "").strip()
+        if env_p:
+            return Path(env_p).parent / "samples"
+        return None
+
+    @staticmethod
+    def _sanitize_biometric_token(raw: str, *, field_name: str = "id") -> str:
+        tok = re.sub(r"[^a-z0-9_-]+", "", (raw or "").strip().lower())
+        if not tok or len(tok) > 64:
+            raise ValueError(f"Nieprawidłowa wartość {field_name}: {raw!r}")
+        return tok
+
+    @staticmethod
+    def _pcm16_to_wav_bytes(pcm16: bytes, sample_rate: int = 16000) -> bytes:
+        import io  # noqa: PLC0415
+        import wave  # noqa: PLC0415
+
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sample_rate)
+            wf.writeframes(pcm16)
+        return buf.getvalue()
+
+    def _list_person_samples(self, person_id: str) -> list[dict[str, Any]]:
+        root = self._voiceprint_samples_root()
+        if root is None:
+            return []
+        try:
+            pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        except ValueError:
+            return []
+        pdir = root / pid
+        if not pdir.is_dir():
+            return []
+        meta_path = pdir / "meta.json"
+        meta_map: dict[str, dict[str, Any]] = {}
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta_map = loaded
+            except Exception:
+                meta_map = {}
+        items: list[dict[str, Any]] = []
+        for wf in sorted(pdir.glob("*.wav"), reverse=True):
+            sid_tok = wf.stem
+            st_f = wf.stat()
+            m = meta_map.get(sid_tok) or {}
+            dur_ms = int(m.get("duration_ms") or max(0, int((max(0, st_f.st_size - 44)) / 32)))
+            items.append(
+                {
+                    "sample_id": sid_tok,
+                    "person_id": pid,
+                    "created_at": m.get("created_at") or dt.datetime.fromtimestamp(st_f.st_mtime, tz=dt.timezone.utc).isoformat(timespec="seconds"),
+                    "duration_ms": dur_ms,
+                    "rms": m.get("rms"),
+                    "source": m.get("source") or "mic",
+                    "label": m.get("label") or "",
+                    "size_bytes": int(st_f.st_size),
+                }
+            )
+        return items
+
+    def _save_person_sample_wav(
+        self,
+        person_id: str,
+        pcm16: bytes,
+        *,
+        duration_ms: int,
+        rms: float,
+        source: str = "mic",
+        label: str = "",
+        max_samples: int = 15,
+    ) -> dict[str, Any] | None:
+        root = self._voiceprint_samples_root()
+        if root is None:
+            return None
+        pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        pdir = root / pid
+        pdir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(root, 0o700)
+            os.chmod(pdir, 0o700)
+        except OSError:
+            pass
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        sample_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+        wav_bytes = self._pcm16_to_wav_bytes(pcm16, sample_rate=16000)
+        wav_path = pdir / f"{sample_id}.wav"
+        wav_path.write_bytes(wav_bytes)
+        try:
+            os.chmod(wav_path, 0o600)
+        except OSError:
+            pass
+        meta_path = pdir / "meta.json"
+        meta_map: dict[str, dict[str, Any]] = {}
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta_map = loaded
+            except Exception:
+                meta_map = {}
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        clean_src = (source or "mic").strip().lower()[:24]
+        clean_lbl = " ".join((label or "").split())[:120]
+        rec = {
+            "sample_id": sample_id,
+            "person_id": pid,
+            "created_at": now_iso,
+            "duration_ms": int(duration_ms),
+            "rms": round(float(rms), 1),
+            "source": clean_src,
+            "label": clean_lbl,
+            "size_bytes": len(wav_bytes),
+        }
+        meta_map[sample_id] = rec
+        # Enforce bounded per-person sample cap (keep newest `max_samples`)
+        all_wavs = sorted(pdir.glob("*.wav"))
+        while len(all_wavs) > max_samples:
+            old = all_wavs.pop(0)
+            meta_map.pop(old.stem, None)
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        meta_path.write_text(json.dumps(meta_map, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(meta_path, 0o600)
+        except OSError:
+            pass
+        return rec
+
+    def _remove_person_samples_dir(self, *, person_id: str | None = None, delete_all: bool = False) -> int:
+        import shutil  # noqa: PLC0415
+
+        root = self._voiceprint_samples_root()
+        if root is None or not root.is_dir():
+            return 0
+        removed = 0
+        if delete_all:
+            for sub in list(root.iterdir()):
+                if sub.is_dir():
+                    removed += len(list(sub.glob("*.wav")))
+                    shutil.rmtree(sub, ignore_errors=True)
+            return removed
+        if not person_id:
+            return 0
+        pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        pdir = root / pid
+        if pdir.is_dir():
+            removed = len(list(pdir.glob("*.wav")))
+            shutil.rmtree(pdir, ignore_errors=True)
+        return removed
+
+    def get_speaker_sample_wav(self, person_id: str, sample_id: str) -> tuple[bytes, str]:
+        """Read one saved 16 kHz mono WAV reference voice sample for playback or download."""
+        root = self._voiceprint_samples_root()
+        if root is None:
+            raise FileNotFoundError("Magazyn próbek głosu jest niedostępny")
+        pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        sid_tok = self._sanitize_biometric_token(sample_id, field_name="sample_id")
+        wav_path = (root / pid / f"{sid_tok}.wav").resolve()
+        if not str(wav_path).startswith(str(root.resolve())) or not wav_path.is_file():
+            raise FileNotFoundError(f"Nie znaleziono próbki głosu {pid}/{sid_tok}")
+        return wav_path.read_bytes(), f"alfred-voice-{pid}-{sid_tok}.wav"
+
+    def delete_speaker_sample(self, person_id: str, sample_id: str) -> dict[str, Any]:
+        """Delete one saved WAV sample and recompute the person's voiceprint centroid from remaining WAVs."""
+        root = self._voiceprint_samples_root()
+        if root is None:
+            raise FileNotFoundError("Magazyn próbek głosu jest niedostępny")
+        pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        sid_tok = self._sanitize_biometric_token(sample_id, field_name="sample_id")
+        pdir = root / pid
+        wav_path = pdir / f"{sid_tok}.wav"
+        if not wav_path.is_file():
+            raise FileNotFoundError(f"Nie znaleziono próbki głosu {pid}/{sid_tok}")
+        wav_path.unlink()
+        meta_path = pdir / "meta.json"
+        if meta_path.is_file():
+            try:
+                mm = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(mm, dict):
+                    mm.pop(sid_tok, None)
+                    meta_path.write_text(json.dumps(mm, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        sid = self.get_speaker_identifier()
+        rebuilt = False
+        if sid is not None:
+            remaining_pcms = [decode_audio_bytes_to_pcm16(wf.read_bytes()) for wf in sorted(pdir.glob("*.wav"))]
+            sid.rebuild_profile_from_pcms(pid, remaining_pcms)
+            if sid.profiles_path is not None:
+                sid.save_profiles()
+            self._bump_biometrics_version()
+            rebuilt = True
+        return {
+            "ok": True,
+            "person_id": pid,
+            "sample_id": sid_tok,
+            "rebuilt": rebuilt,
+            "biometrics": self.biometrics_status(),
+        }
+
+    def rebuild_speaker_voiceprints(self) -> dict[str, Any]:
+        """Rebuild all voiceprint centroids from saved WAV samples (useful after swapping ONNX speaker model)."""
+        sid = self.get_speaker_identifier()
+        if sid is None:
+            raise RuntimeError("Model biometrii głosu nie jest dostępny")
+        root = self._voiceprint_samples_root()
+        rebuilt_persons: dict[str, int] = {}
+        if root is not None and root.is_dir():
+            for sub in sorted(root.iterdir()):
+                if not sub.is_dir():
+                    continue
+                wavs = sorted(sub.glob("*.wav"))
+                if not wavs:
+                    continue
+                pcms = [decode_audio_bytes_to_pcm16(wf.read_bytes()) for wf in wavs]
+                vec = sid.rebuild_profile_from_pcms(sub.name, pcms)
+                if vec is not None:
+                    rebuilt_persons[sub.name] = len(pcms)
+        if sid.profiles_path is not None:
+            sid.save_profiles()
+        self._bump_biometrics_version()
+        return {
+            "ok": True,
+            "rebuilt_persons": rebuilt_persons,
+            "total_persons": len(rebuilt_persons),
+            "total_samples": sum(rebuilt_persons.values()),
+            "biometrics": self.biometrics_status(),
+        }
+
     def biometrics_status(self) -> dict[str, Any]:
-        """Return safe voice biometrics status and per-person sample counts (ZERO raw float vectors)."""
+        """Return safe voice biometrics status and per-person sample counts + WAV metadata (ZERO raw float vectors)."""
         sid = self.get_speaker_identifier()
         model_path = discover_speaker_model_path()
         if sid is None:
@@ -2873,6 +3113,7 @@ class AlfredAdminContext:
             item["display_name"] = self._display_name_for_speaker(item["person_id"])
             prof = self.hps.registry.get(item["person_id"])
             item["voice_access"] = prof.voice_access if prof else "none"
+            item["samples"] = self._list_person_samples(item["person_id"])
         return {
             "available": True,
             "model": sid.model_name,
@@ -2885,8 +3126,15 @@ class AlfredAdminContext:
             "storage": str(sid.profiles_path or "memory"),
         }
 
-    def enroll_speaker_audio(self, person_id: str, raw_bytes: bytes) -> dict[str, Any]:
-        """Enroll one speech sample into local voiceprint centroid for `person_id` (STRICT_LOCAL file)."""
+    def enroll_speaker_audio(
+        self,
+        person_id: str,
+        raw_bytes: bytes,
+        *,
+        source: str = "mic",
+        label: str = "",
+    ) -> dict[str, Any]:
+        """Enroll one speech sample (mic, uploaded file, or continuous clip) into local voiceprint + WAV archive."""
         pid = (person_id or "").strip().lower()
         if not pid or pid in ("auto", "unknown"):
             raise ValueError("Wybierz konkretną osobę z katalogu do rejestracji wzoru głosu")
@@ -2911,6 +3159,14 @@ class AlfredAdminContext:
             pre_m = sid.identify(pcm16)
             prev_score = round(float(pre_m.scores.get(pid, 0.0)), 4)
 
+        saved_sample = self._save_person_sample_wav(
+            pid,
+            pcm16,
+            duration_ms=audio_ms,
+            rms=rms,
+            source=source,
+            label=label,
+        )
         vec = sid.enroll(pid, pcm16)
         if sid.profiles_path is not None:
             sid.save_profiles()
@@ -2924,6 +3180,7 @@ class AlfredAdminContext:
             "audio_ms": audio_ms,
             "rms": round(rms, 1),
             "samples_count": prof_meta.get("samples_count", 1),
+            "sample": saved_sample,
             "dim": len(vec),
             "consistency_with_previous": prev_score,
             "biometrics": st,
@@ -2945,15 +3202,17 @@ class AlfredAdminContext:
             return {"ok": True, "deleted": 0, "biometrics": self.biometrics_status()}
         if delete_all:
             n = sid.clear_profiles()
+            wav_deleted = self._remove_person_samples_dir(delete_all=True)
         else:
             pid = (person_id or "").strip().lower()
             if not pid:
                 raise ValueError("Wymagane person_id lub all=true")
             n = 1 if sid.remove_profile(pid) else 0
+            wav_deleted = self._remove_person_samples_dir(person_id=pid)
         if sid.profiles_path is not None:
             sid.save_profiles()
         self._bump_biometrics_version()
-        return {"ok": True, "deleted": n, "biometrics": self.biometrics_status()}
+        return {"ok": True, "deleted": n, "wav_samples_deleted": wav_deleted, "biometrics": self.biometrics_status()}
 
     def update_biometrics_config(self, *, threshold: float | None = None, min_margin: float | None = None) -> dict[str, Any]:
         updates: dict[str, str] = {}
@@ -4330,6 +4589,19 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.synthesize_chime_wav(kind))
                 elif path == "/api/audio/biometrics":
                     self._send_json(ctx.biometrics_status())
+                elif path == "/api/audio/biometrics/sample":
+                    pid = (qs.get("person_id") or [""])[0]
+                    sid_tok = (qs.get("sample_id") or [""])[0]
+                    dl = ((qs.get("download") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    wav_bytes, fname = ctx.get_speaker_sample_wav(pid, sid_tok)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    if dl:
+                        self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.end_headers()
+                    self.wfile.write(wav_bytes)
                 elif path == "/api/audio/tts/config":
                     self._send_json(ctx.get_tts_config())
                 elif path == "/api/dreaming/status":
@@ -5076,7 +5348,22 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     b64 = str(body.get("audio_b64") or "")
                     if not b64:
                         raise ValueError("Brak danych audio (audio_b64)")
-                    self._send_json(ctx.enroll_speaker_audio(pid, base64.b64decode(b64)))
+                    self._send_json(
+                        ctx.enroll_speaker_audio(
+                            pid,
+                            base64.b64decode(b64),
+                            source=str(body.get("source") or "mic"),
+                            label=str(body.get("label") or ""),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/sample/delete":
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    sid_tok = str(body.get("sample_id") or "").strip().lower()
+                    if not pid or not sid_tok:
+                        raise ValueError("Wymagane person_id oraz sample_id")
+                    self._send_json(ctx.delete_speaker_sample(pid, sid_tok))
+                elif path == "/api/audio/biometrics/rebuild":
+                    self._send_json(ctx.rebuild_speaker_voiceprints())
                 elif path == "/api/audio/biometrics/verify":
                     b64 = str(body.get("audio_b64") or "")
                     if not b64:

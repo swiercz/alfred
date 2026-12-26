@@ -296,15 +296,17 @@ function updateChatContextSummary() {
     if (speaker === "auto") {
       const cnt = biometricsCache ? Number(biometricsCache.enrolled_count || 0) : null;
       const thPct = biometricsCache ? Math.round(Number(biometricsCache.threshold || 0.58) * 100) : 58;
+      vPill.style.cursor = "pointer";
       if (cnt === 0) {
         vPill.textContent = "⚠️ Auto: brak wzorców głosu (nagraj w 👥 Osoby)";
         vPill.className = "pill pill-warn";
-        vPill.style.cursor = "pointer";
+        vPill.title = "Kliknij, aby pobrać / nagrać próbki głosu domowników w zakładce 👥 Osoby";
       } else {
         const lastInfo = lastBiometricSpeaker ? ` • ost.: ${lastBiometricSpeaker}` : "";
         const cntLabel = cnt !== null ? `${cnt} wzorc.` : "ładowanie…";
         vPill.textContent = `🧬 Auto: biometria (${cntLabel}, próg ${thPct}%${lastInfo})`;
         vPill.className = "pill pill-blue";
+        vPill.title = "Kliknij, aby zarządzać, nagrywać lub pobierać próbki głosu w zakładce 👥 Osoby";
       }
     } else if (!["przemek", "marta"].includes(speaker)) {
       vPill.textContent = "🚫 Blokada wake (nie-domownik)";
@@ -1441,6 +1443,10 @@ const homeListener = {
   addAmbientEntry(entry) {
     this.ambientLog.unshift(entry);
     if (this.ambientLog.length > 25) this.ambientLog.length = 25;
+    // Keep raw WAV audio only for the 8 most recent entries to cap browser RAM
+    for (let i = 8; i < this.ambientLog.length; i++) {
+      if (this.ambientLog[i].wavB64) delete this.ambientLog[i].wavB64;
+    }
     const lastEl = $("#cont-ambient-last");
     if (lastEl) lastEl.innerHTML = entry.summaryHtml;
     const det = $("#cont-ambient-details");
@@ -1449,14 +1455,25 @@ const homeListener = {
     if (det) det.classList.remove("hidden");
     if (sum) sum.textContent = `📜 Dziennik tła (${this.ambientLog.length})`;
     if (list) {
-      list.innerHTML = this.ambientLog.map((it) => `
+      const enrollOpts = (personsCache.length ? personsCache : [
+        { person_id: "przemek", display_name: "Przemek" },
+        { person_id: "marta", display_name: "Marta" },
+        { person_id: "romek", display_name: "Romek" },
+      ]).map((p) => `<option value="${esc(p.person_id)}">${esc(p.display_name)}</option>`).join("");
+      list.innerHTML = this.ambientLog.map((it, idx) => {
+        const enrollUi = it.wavB64
+          ? `<select class="cont-assign-sel" data-cont-enroll-idx="${idx}" title="Zapisz to nagranie jako próbkę biometryczną wybranej osoby"><option value="">🧬 +Próbka…</option>${enrollOpts}</select>`
+          : "";
+        return `
         <div class="cont-ambient-item">
           <span class="muted-note">${esc(it.time)}</span>
           <span class="pill ${esc(it.pillClass)}">${esc(it.badge)}</span>
           <span>${esc(it.text)}</span>
           <span class="muted-note">(${esc(it.sttMs)} ms)</span>
+          ${enrollUi}
         </div>
-      `).join("");
+      `;
+      }).join("");
     }
   },
 
@@ -1787,7 +1804,7 @@ const homeListener = {
           }),
         });
         if (!this.active) break;
-        await this._handleListenResult(res);
+        await this._handleListenResult(res, seg.wavB64);
       } catch (err) {
         if (this.active) {
           showToast(`Błąd nasłuchu STT: ${err.message}`, true);
@@ -1801,7 +1818,7 @@ const homeListener = {
     }
   },
 
-  async _handleListenResult(res) {
+  async _handleListenResult(res, wavB64 = "") {
     const act = res.action || "ignore";
     const timeStr = new Date().toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     const sttMs = res.stt_ms ?? 0;
@@ -1842,6 +1859,8 @@ const homeListener = {
         pillClass: "pill-err",
         text: `${whoPrefix}: ${res.text}`,
         sttMs,
+        wavB64,
+        rawText: res.text || "",
         summaryHtml: `🚫 <strong>${esc(res.deny_reason || "Resident-Only Wake")}</strong> • „${esc(res.text)}”`,
       });
       return;
@@ -1882,6 +1901,8 @@ const homeListener = {
         pillClass: "pill-ok",
         text: `${whoPrefix}: ${res.text}`,
         sttMs,
+        wavB64,
+        rawText: res.text || "",
         summaryHtml: `🔔 Polecenie od <strong>${esc(whoPrefix)}</strong> (${esc(sttMs)} ms): <strong>„${esc(cmd)}”</strong>`,
       });
       await sendChatMessage(cmd, {
@@ -1900,6 +1921,8 @@ const homeListener = {
         pillClass: "pill-blue",
         text: `${whoPrefix}: ${res.text}`,
         sttMs,
+        wavB64,
+        rawText: res.text || "",
         summaryHtml: `💾 <strong>Tło zapisane w L1</strong> [<strong>${esc(whoPrefix)}</strong>, ${esc(sttMs)} ms]: „${esc(res.text)}”`,
       });
       return;
@@ -1912,6 +1935,8 @@ const homeListener = {
         pillClass: "pill-warn",
         text: `${whoPrefix}: ${res.text}`,
         sttMs,
+        wavB64,
+        rawText: res.text || "",
         summaryHtml: `🔕 <strong>Tryb prywatny / zdalny</strong> [${esc(whoPrefix)}] — wypowiedź odrzucona (0 zapisu): „${esc(res.text)}”`,
       });
       return;
@@ -1924,6 +1949,8 @@ const homeListener = {
       pillClass: "pill-muted",
       text: `${whoPrefix}: ${res.text}`,
       sttMs,
+      wavB64,
+      rawText: res.text || "",
       summaryHtml: `👂 <strong>Tło</strong> [<strong>${esc(whoPrefix)}</strong>, brak „Alfred”, ${esc(sttMs)} ms]: „${esc(res.text)}”`,
     });
   },
@@ -4582,9 +4609,82 @@ function refreshVoiceprintModalStatus() {
     pills.innerHTML = meta
       ? `<span class="pill pill-ok">✅ Zarejestrowany wzór: ${meta.samples_count} prób. (${meta.dim}-dim)</span>` +
         (meta.samples_count < 3 ? `<span class="pill pill-blue">Zalecane: min. 3 próbki (jeszcze ${3 - meta.samples_count})</span>` : `<span class="pill pill-ok">Gotowy do trybu „Auto”</span>`)
-      : `<span class="pill pill-warn">⚪ Brak wzoru głosu — nagraj pierwszą próbkę</span>`;
+      : `<span class="pill pill-warn">⚪ Brak wzoru głosu — nagraj lub wgraj pierwszą próbkę</span>`;
+  }
+  const listEl = $("#vp-samples-list");
+  if (listEl) {
+    const samples = meta?.samples || [];
+    if (!samples.length) {
+      listEl.innerHTML = '<div class="muted-note">Brak zapisanych plików WAV dla tej osoby. Nagraj próbkę mikrofonem lub wgraj plik audio powyżej.</div>';
+    } else {
+      const srcLabel = (s) => (s === "upload" ? "📁 plik" : (s === "continuous" ? "🏠 nasłuch" : "🎙️ mikrofon"));
+      listEl.innerHTML = samples.map((sp, i) => {
+        const pidQ = encodeURIComponent(vpModalState.personId);
+        const sidQ = encodeURIComponent(sp.sample_id);
+        const playUrl = `/api/audio/biometrics/sample?person_id=${pidQ}&sample_id=${sidQ}`;
+        const dlUrl = `${playUrl}&download=1`;
+        const durSec = ((sp.duration_ms || 0) / 1000).toFixed(1);
+        const kb = Math.max(1, Math.round((sp.size_bytes || 0) / 1024));
+        const lblPart = sp.label ? ` • <span class="muted-note">„${esc(sp.label.slice(0, 42))}”</span>` : "";
+        return `<div class="vp-sample-row">
+          <div class="vp-sample-meta">
+            <strong>#${samples.length - i}</strong>
+            <span class="pill pill-muted">${srcLabel(sp.source)}</span>
+            <span>${durSec} s (${kb} KB)</span>
+            <span class="muted-note">${esc(fmtTime(sp.created_at))}</span>${lblPart}
+          </div>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary btn-xs" data-vp-play-url="${esc(playUrl)}" title="Odsłuchaj nagraną próbkę WAV">▶️ Odsłuchaj</button>
+            <a class="btn btn-secondary btn-xs" href="${esc(dlUrl)}" download title="Pobierz próbkę jako plik WAV 16 kHz">⬇️ Pobierz WAV</a>
+            <button type="button" class="btn btn-danger btn-xs" data-vp-del-sample="${esc(sp.sample_id)}" title="Usuń tę próbkę i przelicz wektor głosu z pozostałych">🗑️</button>
+          </div>
+        </div>`;
+      }).join("");
+    }
   }
   $("#btn-vp-delete")?.classList.toggle("hidden", !meta);
+}
+
+async function uploadVoiceprintFile(file) {
+  if (!vpModalState || !file) return;
+  if (file.size > 12 * 1024 * 1024) {
+    showToast("Plik przekracza limit 12 MiB", true);
+    return;
+  }
+  $("#vp-feedback").innerHTML = `<div class="muted-note">📁 Przetwarzam plik „${esc(file.name)}” (dekodowanie + wektor CAM++_LM)…</div>`;
+  try {
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const s = String(reader.result || "");
+        const idx = s.indexOf(",");
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      reader.onerror = () => reject(new Error("Nie udało się odczytać pliku"));
+      reader.readAsDataURL(file);
+    });
+    const res = await apiJson("/api/audio/biometrics/enroll", {
+      method: "POST",
+      body: JSON.stringify({
+        person_id: vpModalState.personId,
+        audio_b64: b64,
+        source: "upload",
+        label: file.name,
+      }),
+    });
+    biometricsCache = res.biometrics || biometricsCache;
+    syncPersonSelectorsAcrossUI();
+    renderBiometricsCard();
+    renderPersonsTable();
+    refreshVoiceprintModalStatus();
+    const consTag = res.consistency_with_previous != null
+      ? ` • zgodność z poprzednimi: <strong>${Math.round(res.consistency_with_previous * 100)}%</strong>`
+      : "";
+    $("#vp-feedback").innerHTML = `<div class="alert alert-ok">✅ Wgrano i zapisano próbkę #${res.samples_count} z pliku „${esc(file.name)}” (${(res.audio_ms / 1000).toFixed(1)} s${consTag}).</div>`;
+    showToast(`🧬 Dodano próbkę z pliku dla ${res.display_name}`);
+  } catch (err) {
+    $("#vp-feedback").innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+  }
 }
 
 function closeVoiceprintModal() {
@@ -4620,7 +4720,12 @@ async function toggleVoiceprintEnrollmentRecording() {
       try {
         const res = await apiJson("/api/audio/biometrics/enroll", {
           method: "POST",
-          body: JSON.stringify({ person_id: vpModalState.personId, audio_b64: wavB64 }),
+          body: JSON.stringify({
+            person_id: vpModalState.personId,
+            audio_b64: wavB64,
+            source: "mic",
+            label: VOICE_ENROLL_PHRASES[vpModalState.phraseIdx] || "",
+          }),
         });
         biometricsCache = res.biometrics || biometricsCache;
         syncPersonSelectorsAcrossUI();
@@ -6229,13 +6334,57 @@ document.addEventListener("DOMContentLoaded", () => {
     setTimeout(() => $("#tts-global-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
   });
   $("#chat-vault-live-pill")?.addEventListener("click", () => {
-    if ($("#chat-speaker")?.value === "auto" && (!biometricsCache || !biometricsCache.enrolled_count)) {
+    if ($("#chat-speaker")?.value === "auto") {
       switchTab("persons");
       setTimeout(() => $("#biometrics-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
     }
   });
   $("#btn-bio-verify")?.addEventListener("click", () => runBiometricsVerifyTest());
+  $("#btn-bio-rebuild")?.addEventListener("click", async () => {
+    try {
+      const r = await apiJson("/api/audio/biometrics/rebuild", { method: "POST", body: "{}" });
+      biometricsCache = r.biometrics || biometricsCache;
+      syncPersonSelectorsAcrossUI();
+      renderBiometricsCard();
+      renderPersonsTable();
+      showToast(`🔄 Przeliczono wektory głosu (${r.total_persons} osób, ${r.total_samples} próbek WAV)`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
   $("#btn-bio-refresh")?.addEventListener("click", () => loadBiometricsStatus());
+  $("#vp-upload-file")?.addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) await uploadVoiceprintFile(f);
+  });
+  $("#cont-ambient-list")?.addEventListener("change", async (e) => {
+    const sel = e.target.closest("[data-cont-enroll-idx]");
+    if (!sel) return;
+    const pid = sel.value;
+    if (!pid) return;
+    const idx = Number(sel.getAttribute("data-cont-enroll-idx"));
+    const item = homeListener.ambientLog[idx];
+    sel.value = "";
+    if (!item || !item.wavB64) return;
+    try {
+      const res = await apiJson("/api/audio/biometrics/enroll", {
+        method: "POST",
+        body: JSON.stringify({
+          person_id: pid,
+          audio_b64: item.wavB64,
+          source: "continuous",
+          label: item.rawText || item.text || "",
+        }),
+      });
+      biometricsCache = res.biometrics || biometricsCache;
+      syncPersonSelectorsAcrossUI();
+      updateChatContextSummary();
+      showToast(`🧬 Zapisano nagranie z nasłuchu jako próbkę #${res.samples_count} dla ${res.display_name}!`);
+    } catch (err) {
+      showToast(`Błąd zapisu próbki: ${err.message}`, true);
+    }
+  });
   $("#bio-thresh-range")?.addEventListener("input", (e) => {
     if ($("#bio-thresh-val")) $("#bio-thresh-val").textContent = Number(e.target.value).toFixed(2);
   });
@@ -6496,6 +6645,30 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.closest && t.closest("[data-open-person-kg]")) {
       const pid = t.closest("[data-open-person-kg]").getAttribute("data-open-person-kg");
       await openPersonInKg(pid);
+    } else if (t.closest && t.closest("[data-vp-play-url]")) {
+      const url = t.closest("[data-vp-play-url]").getAttribute("data-vp-play-url");
+      if (url) {
+        const a = new Audio(url);
+        a.play().catch((err) => showToast(`Nie udało się odtworzyć próbki: ${err.message}`, true));
+      }
+    } else if (t.closest && t.closest("[data-vp-del-sample]")) {
+      const sid = t.closest("[data-vp-del-sample]").getAttribute("data-vp-del-sample");
+      if (vpModalState && sid && confirm("Usunąć tę próbkę WAV i przeliczyć wzór głosu z pozostałych próbek?")) {
+        try {
+          const r = await apiJson("/api/audio/biometrics/sample/delete", {
+            method: "POST",
+            body: JSON.stringify({ person_id: vpModalState.personId, sample_id: sid }),
+          });
+          biometricsCache = r.biometrics || biometricsCache;
+          syncPersonSelectorsAcrossUI();
+          renderBiometricsCard();
+          renderPersonsTable();
+          refreshVoiceprintModalStatus();
+          showToast("🗑️ Usunięto próbkę WAV i przeliczono wzór głosu");
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
     } else if (t.closest && t.closest("[data-vp-open]")) {
       const el = t.closest("[data-vp-open]");
       openVoiceprintModal(el.getAttribute("data-vp-open"), el.getAttribute("data-vp-name"));

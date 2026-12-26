@@ -756,6 +756,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div class="btn-row">
               <button type="button" id="btn-bio-verify" class="btn btn-primary btn-sm" title="Nagraj 3 sekundy głosu i sprawdź, kogo rozpoznaje biometria">🧪 Testuj rozpoznawanie głosu</button>
+              <button type="button" id="btn-bio-rebuild" class="btn btn-secondary btn-sm" title="Przelicz wszystkie wzorce głosowe na nowo z zapisanych próbek WAV (np. po zmianie modelu ONNX)">🔄 Przelicz z próbek</button>
               <button type="button" id="btn-bio-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
             </div>
           </div>
@@ -1854,13 +1855,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </div>
   </div>
 
-  <!-- Modal: Voice Biometrics Enrollment for a Person -->
+  <!-- Modal: Voice Biometrics Enrollment & Sample Management for a Person -->
   <div id="voiceprint-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" style="max-width:540px">
+    <div class="modal-card" style="max-width:600px">
       <div class="card-header">
         <div>
           <h2 id="vp-modal-title">🧬 Wzór głosu (biometria lokalna)</h2>
-          <div id="vp-modal-sub" class="muted-note mt-4">Nagraj 2–3 naturalne zdania (po 2–5 s każde), aby Alfred bezbłędnie rozpoznawał tę osobę w trybie „Auto” i w domu.</div>
+          <div id="vp-modal-sub" class="muted-note mt-4">Nagraj 2–3 naturalne zdania (po 2–5 s) lub wgraj plik audio (WAV/MP3/M4A/OGG/Opus). Zapisane próbki WAV możesz odsłuchać, pobrać na dysk albo usuwać pojedynczo.</div>
         </div>
         <button type="button" id="btn-vp-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
       </div>
@@ -1871,12 +1872,23 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       </div>
       <div class="mt-12" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <button type="button" id="btn-vp-record" class="btn btn-primary">🎙️ Nagraj próbkę (kliknij aby zacząć / zakończyć)</button>
-        <div class="cont-vu-wrap" style="width:140px"><div id="vp-vu-fill" class="cont-vu-fill"></div></div>
+        <div class="cont-vu-wrap" style="width:130px"><div id="vp-vu-fill" class="cont-vu-fill"></div></div>
         <span id="vp-rec-timer" class="muted-note"></span>
       </div>
+      <div class="mt-8" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <label class="btn btn-secondary btn-sm" style="cursor:pointer" title="Wgraj plik audio z głosem tej osoby (np. notatka głosowa z telefonu, WhatsApp, Signal)">
+          📁 Wgraj plik audio (WAV/MP3/OGG/M4A)
+          <input type="file" id="vp-upload-file" accept="audio/*,.wav,.mp3,.ogg,.opus,.m4a,.webm" style="display:none" />
+        </label>
+        <span class="muted-note">Min. 0,7 s czystej mowy jednej osoby</span>
+      </div>
       <div id="vp-feedback" class="mt-8"></div>
+      <div class="mt-12">
+        <div class="dbg-sec-title">🎧 Zapisane próbki głosu WAV (16 kHz mono, STRICT_LOCAL)</div>
+        <div id="vp-samples-list" class="vp-samples-list mt-4"></div>
+      </div>
       <div class="btn-row mt-12" style="justify-content:space-between">
-        <button type="button" id="btn-vp-delete" class="btn btn-danger btn-sm hidden">🗑️ Usuń wzór głosu</button>
+        <button type="button" id="btn-vp-delete" class="btn btn-danger btn-sm hidden">🗑️ Usuń cały wzór i próbki</button>
         <button type="button" id="btn-vp-done" class="btn btn-secondary btn-sm" style="margin-left:auto">Gotowe</button>
       </div>
     </div>

@@ -162,6 +162,31 @@ class SpeakerIdentifier:
             self.updated_at.pop(pid, None)
             return existed
 
+    def rebuild_profile_from_pcms(self, person_id: str, pcm_samples: Sequence[bytes]) -> list[float] | None:
+        """Recompute a person's voiceprint centroid cleanly from a list of 16 kHz mono PCM16 samples."""
+        pid = (person_id or "").strip().lower()
+        if not pid or pid in ("auto", "unknown"):
+            raise ValueError(f"Nieprawidłowe person_id: {person_id!r}")
+        vecs: list[list[float]] = []
+        for pcm in pcm_samples:
+            v = [float(x) for x in self.extractor(pcm)]
+            if v:
+                vecs.append(v)
+        with self._lock:
+            if not vecs:
+                self.profiles.pop(pid, None)
+                self.sample_counts.pop(pid, None)
+                self.updated_at.pop(pid, None)
+                return None
+            dim = len(vecs[0])
+            valid = [v for v in vecs if len(v) == dim]
+            n = len(valid)
+            mean_v = [sum(v[i] for v in valid) / n for i in range(dim)]
+            self.profiles[pid] = _l2_normalize(mean_v) if n > 1 else list(valid[0])
+            self.sample_counts[pid] = n
+            self.updated_at[pid] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            return list(self.profiles[pid])
+
     def clear_profiles(self) -> int:
         with self._lock:
             n = len(self.profiles)

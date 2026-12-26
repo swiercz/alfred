@@ -1293,11 +1293,37 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(a_u["action"], "wake_denied")
                 self.assertEqual(a_u["speaker"], "unknown")
 
-                # Config update + delete voiceprint
+                # Config update + WAV sample download + single-sample delete & rebuild + full rebuild + delete voiceprint
                 cfg_b = post_json("/api/audio/biometrics/config", {"threshold": 0.62, "min_margin": 0.07})
                 self.assertAlmostEqual(cfg_b["biometrics"]["threshold"], 0.62)
+
+                # Verify saved WAV samples metadata + HTTP WAV download with Content-Disposition attachment!
+                p_samples = bio_st["profiles_by_id"]["przemek"]["samples"]
+                self.assertEqual(len(p_samples), 2)
+                s0_id = p_samples[0]["sample_id"]
+                with urllib.request.urlopen(
+                    f"{base}/api/audio/biometrics/sample?person_id=przemek&sample_id={s0_id}&download=1",
+                    timeout=5,
+                ) as dl_resp:
+                    self.assertEqual(dl_resp.headers.get("Content-Type"), "audio/wav")
+                    self.assertIn("attachment; filename=", dl_resp.headers.get("Content-Disposition") or "")
+                    dl_bytes = dl_resp.read()
+                    self.assertTrue(dl_bytes.startswith(b"RIFF") and b"WAVE" in dl_bytes[:16])
+
+                # Delete 1 of Przemek's 2 WAV samples -> centroid recomputed cleanly with 1 remaining sample!
+                del_s = post_json("/api/audio/biometrics/sample/delete", {"person_id": "przemek", "sample_id": s0_id})
+                self.assertTrue(del_s["rebuilt"])
+                self.assertEqual(del_s["biometrics"]["profiles_by_id"]["przemek"]["samples_count"], 1)
+                self.assertEqual(len(del_s["biometrics"]["profiles_by_id"]["przemek"]["samples"]), 1)
+
+                # Full rebuild from saved WAVs restores all centroids cleanly
+                reb = post_json("/api/audio/biometrics/rebuild", {})
+                self.assertEqual(reb["total_persons"], 3)
+                self.assertEqual(reb["total_samples"], 3)
+
                 del_b = post_json("/api/audio/biometrics/delete", {"person_id": "romek"})
                 self.assertEqual(del_b["deleted"], 1)
+                self.assertEqual(del_b["wav_samples_deleted"], 1)
                 self.assertEqual(del_b["biometrics"]["enrolled_count"], 2)
 
                 # 11. Interactive KG v2 (constant screen-space font + 4-level LOD), node-context, entity merge, Visibility Presets, Batch Cascading Reclassify, Backfill APIs
