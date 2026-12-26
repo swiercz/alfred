@@ -263,6 +263,10 @@ CREATE TABLE IF NOT EXISTS messages_archive (
     platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
     external_event_id TEXT NOT NULL UNIQUE,
     chat_id TEXT NOT NULL,
+    canonical_chat_id TEXT,
+    remote_msg_id TEXT,
+    content_hash TEXT,
+    seen_by_owners TEXT[] NOT NULL DEFAULT '{}',
     chat_name TEXT NOT NULL DEFAULT '',
     is_group BOOLEAN NOT NULL DEFAULT FALSE,
     sender_name TEXT NOT NULL DEFAULT '',
@@ -287,6 +291,9 @@ CREATE TABLE IF NOT EXISTS messages_archive (
 CREATE INDEX IF NOT EXISTS idx_messages_archive_tsv ON messages_archive USING GIN (search_tsv);
 CREATE INDEX IF NOT EXISTS idx_messages_archive_chat_time ON messages_archive (platform, chat_id, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_archive_owner_time ON messages_archive (owner_user_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_canonical_chat ON messages_archive (platform, canonical_chat_id, sent_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_archive_platform_remote_msg ON messages_archive (platform, remote_msg_id) WHERE remote_msg_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_messages_archive_dedup_hash ON messages_archive (platform, canonical_chat_id, content_hash, sent_at);
 CREATE INDEX IF NOT EXISTS idx_messages_archive_sender_person ON messages_archive (sender_person_id) WHERE sender_person_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_archive_uncompressed
     ON messages_archive (platform, chat_id, sent_at) WHERE NOT compressed_to_l2;

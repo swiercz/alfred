@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
@@ -32,6 +33,15 @@ def default_pg_dsn() -> str:
         "ALFRED_PG_DSN",
         "postgresql://alfred:alfred_local_dev@127.0.0.1:5432/alfred",
     )
+
+
+def message_content_hash(content: str) -> str:
+    """Stable normalized SHA-256 prefix of message body for cross-pairing & export deduplication."""
+    norm = re.sub(r"^\*\s+", "", (content or "").strip())
+    norm = re.sub(r"\s+", " ", norm).strip().lower()
+    if not norm:
+        return ""
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
 
 
 def format_l2_rolling_summary(raw: Any) -> str:
@@ -104,6 +114,7 @@ class PostgresStore:
     def __init__(self, dsn: str | None = None) -> None:
         self.dsn = dsn or default_pg_dsn()
         self._bridge_ts_cache: dict[str, tuple[float, dict[str, dt.datetime]]] = {}
+        self._bridge_ident_cache: dict[str, tuple[float, dict[str, dict[str, str]], dict[str, dict[str, str]]]] = {}
 
     def _connect(self):
         import psycopg2  # noqa: PLC0415
@@ -1731,11 +1742,11 @@ class PostgresStore:
         with self._tx() as cur:
             cur.execute(
                 f"""
-                SELECT msg_id, platform, chat_id, chat_name, is_group, sender_name,
-                       owner_user_id, scope, kind, content, sent_at
+                SELECT msg_id, platform, COALESCE(canonical_chat_id, chat_id) AS eff_chat_id,
+                       chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at
                 FROM messages_archive
                 WHERE {' AND '.join(clauses)}
-                ORDER BY platform ASC, chat_id ASC, scope ASC, sent_at ASC, msg_id ASC
+                ORDER BY platform ASC, COALESCE(canonical_chat_id, chat_id) ASC, scope ASC, sent_at ASC, msg_id ASC
                 LIMIT %s
                 """,
                 tuple(params),
@@ -1831,6 +1842,105 @@ class PostgresStore:
 
     # --- Unified STRICT_LOCAL Message Archive & Bridge Health (Signal / WhatsApp RO / Messenger RO) ---
 
+    def _load_bridge_identities(self, platform: str) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]]]:
+        """Read-only 60s-cached `(msg_by_mxid, portal_by_mxid)` from `mautrix_whatsapp` / `mautrix_meta`."""
+        pl = (platform or "").strip().lower()
+        dbname = "mautrix_whatsapp" if pl == "whatsapp" else ("mautrix_meta" if pl == "messenger" else "")
+        if not dbname:
+            return {}, {}
+        now_m = time.monotonic()
+        cached = self._bridge_ident_cache.get(dbname)
+        if cached is not None and (now_m - cached[0]) < 60.0:
+            return cached[1], cached[2]
+        msg_map: dict[str, dict[str, str]] = {}
+        portal_map: dict[str, dict[str, str]] = {}
+        conn = None
+        try:
+            conn = self._connect_sibling_db(dbname)
+            with conn.cursor() as cur:
+                cur.execute("SELECT mxid, id, room_type, COALESCE(receiver, '') FROM portal WHERE mxid IS NOT NULL")
+                for mxid, pid, rtype, rec in cur.fetchall():
+                    if mxid and pid:
+                        portal_map[str(mxid)] = {
+                            "remote_id": str(pid),
+                            "room_type": str(rtype or ""),
+                            "receiver": str(rec or ""),
+                        }
+                cur.execute("SELECT mxid, id, COALESCE(part_id, ''), room_id FROM message WHERE mxid IS NOT NULL")
+                for mxid, mid, part_id, rid in cur.fetchall():
+                    if mxid and mid:
+                        mid_s = str(mid)
+                        part_s = str(part_id or "")
+                        if pl == "whatsapp":
+                            # mautrix_whatsapp message.id = "<room_jid>:<sender_key>:<wa_stanza_id>"
+                            # The final segment is the universal WhatsApp stanza ID shared across ALL paired accounts!
+                            stanza = mid_s.rsplit(":", 1)[-1] if ":" in mid_s else mid_s
+                            remote_mid = f"wa:{stanza}{f':{part_s}' if part_s else ''}"
+                        else:
+                            remote_mid = f"meta:{mid_s}{f':{part_s}' if part_s else ''}"
+                        msg_map[str(mxid)] = {
+                            "remote_msg_id": remote_mid,
+                            "remote_room_id": str(rid or ""),
+                        }
+        except Exception as exc:
+            log.debug("Could not inspect bridge identities in %s: %s", dbname, exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        self._bridge_ident_cache[dbname] = (now_m, msg_map, portal_map)
+        return msg_map, portal_map
+
+    def lookup_bridge_event_identity(
+        self,
+        platform: str,
+        *,
+        event_id: str = "",
+        room_id: str = "",
+        owner_user_id: str = "",
+        is_spouse_dm: bool = False,
+    ) -> dict[str, Any]:
+        """Resolve canonical `(canonical_chat_id, remote_msg_id, is_group, remote_chat_id)` across paired accounts."""
+        pl = (platform or "").strip().lower()
+        owner_low = (owner_user_id or "przemek").strip().lower()
+        msg_map, portal_map = self._load_bridge_identities(pl)
+        m_info = msg_map.get(event_id or "")
+        p_info = portal_map.get(room_id or "")
+
+        remote_msg_id = m_info["remote_msg_id"] if m_info else None
+        is_group_portal: bool | None = None
+        remote_chat_id: str | None = None
+        canonical_chat_id: str | None = None
+        if p_info:
+            remote_chat_id = p_info["remote_id"]
+            is_group_portal = p_info["room_type"] != "dm"
+        if is_spouse_dm:
+            canonical_chat_id = f"dm:{pl}:marta+przemek"
+        elif p_info:
+            rid = p_info["remote_id"]
+            if p_info["room_type"] == "dm":
+                # Private 1:1 DM with a 3rd party: keep strictly partitioned per resident owner!
+                canonical_chat_id = f"dm:{pl}:{owner_low}:{rid}"
+            else:
+                # Shared group chat: identical canonical ID across Przemek's & Marta's pairings!
+                canonical_chat_id = f"{pl}:group:{rid}"
+        elif m_info and m_info.get("remote_room_id"):
+            rr = m_info["remote_room_id"]
+            remote_chat_id = rr
+            if rr.endswith("@g.us"):
+                is_group_portal = True
+                canonical_chat_id = f"{pl}:group:{rr}"
+        if not canonical_chat_id and room_id:
+            canonical_chat_id = room_id
+        return {
+            "canonical_chat_id": canonical_chat_id,
+            "remote_msg_id": remote_msg_id,
+            "is_group": is_group_portal,
+            "remote_chat_id": remote_chat_id,
+        }
+
     def save_archived_message(
         self,
         *,
@@ -1850,36 +1960,251 @@ class PostgresStore:
         sender_person_id: str | None = None,
         media_url: str | None = None,
         media_mime: str | None = None,
+        canonical_chat_id: str | None = None,
+        remote_msg_id: str | None = None,
     ) -> int | None:
-        """Persist an incoming message idempotently (returns msg_id or None if already archived)."""
+        """Persist an incoming message idempotently across multiple paired resident accounts.
+
+        Deduplicates by:
+        1. Exact `external_event_id` (shared Matrix room / re-sync).
+        2. Cross-pairing `(platform, remote_msg_id)` (same WA/Messenger/Signal message in two separate portals).
+        3. Fallback `(platform, canonical_chat_id, content_hash)` within ±65s & matching sender (exports / Signal).
+
+        When a second resident account observes an already-archived message, merges `owner_user_id` into
+        `seen_by_owners` and automatically promotes the canonical chat from `PRIVATE:*` to `HOUSEHOLD`
+        (unless manually locked in `chat_scope_overrides`), returning `None` so zero duplicate digests/L2 are created.
+        """
+        eff_owner = (owner_user_id or "przemek").strip().lower()
+        eff_canon = (canonical_chat_id or chat_id or "").strip()
+        eff_rmid = (remote_msg_id or "").strip() or None
+        eff_hash = message_content_hash(content) or None
+        eff_sent = sent_at or dt.datetime.now(dt.timezone.utc)
+
         with self._tx() as cur:
+            # 1. Check existing row by external_event_id, remote_msg_id, or cross-pairing content fingerprint
+            existing: tuple[Any, ...] | None = None
+            cur.execute(
+                """
+                SELECT msg_id, scope, seen_by_owners, COALESCE(canonical_chat_id, chat_id), chat_id
+                FROM messages_archive
+                WHERE external_event_id = %s
+                LIMIT 1
+                """,
+                (external_event_id,),
+            )
+            existing = cur.fetchone()
+            if existing is None and eff_rmid:
+                cur.execute(
+                    """
+                    SELECT msg_id, scope, seen_by_owners, COALESCE(canonical_chat_id, chat_id), chat_id
+                    FROM messages_archive
+                    WHERE platform = %s AND remote_msg_id = %s
+                    LIMIT 1
+                    """,
+                    (platform, eff_rmid),
+                )
+                existing = cur.fetchone()
+            if existing is None and eff_hash and eff_canon:
+                # Cross-pairing content_hash fallback ONLY:
+                # 1. NEVER collapses two messages from the SAME owner (e.g. photo burst "[Zdjęcie]" or repeated "Ok").
+                # 2. NEVER collapses two messages with DIFFERENT non-NULL remote_msg_ids or DIFFERENT media_urls.
+                sender_key = (sender_person_id or "").strip().lower()
+                sender_nm_low = strip_bridge_suffix(sender_name or "").lower()
+                cur.execute(
+                    """
+                    SELECT msg_id, scope, seen_by_owners, COALESCE(canonical_chat_id, chat_id), chat_id,
+                           COALESCE(LOWER(sender_person_id), ''), LOWER(sender_name)
+                    FROM messages_archive
+                    WHERE platform = %s
+                      AND COALESCE(canonical_chat_id, chat_id) = %s
+                      AND content_hash = %s
+                      AND owner_user_id <> %s
+                      AND NOT (%s = ANY(seen_by_owners))
+                      AND (%s IS NULL OR remote_msg_id IS NULL OR remote_msg_id = %s)
+                      AND (%s IS NULL OR media_url IS NULL OR media_url = %s)
+                      AND ABS(EXTRACT(EPOCH FROM (sent_at - %s))) <= 65
+                    ORDER BY ABS(EXTRACT(EPOCH FROM (sent_at - %s))) ASC, msg_id ASC
+                    LIMIT 5
+                    """,
+                    (
+                        platform,
+                        eff_canon,
+                        eff_hash,
+                        eff_owner,
+                        eff_owner,
+                        eff_rmid,
+                        eff_rmid,
+                        media_url,
+                        media_url,
+                        eff_sent,
+                        eff_sent,
+                    ),
+                )
+                for cand in cur.fetchall():
+                    c_pid, c_sname = str(cand[5] or ""), strip_bridge_suffix(str(cand[6] or "")).lower()
+                    same_sender = (
+                        (bool(sender_key) and bool(c_pid) and sender_key == c_pid)
+                        or (bool(sender_nm_low) and bool(c_sname) and sender_nm_low == c_sname)
+                        or (not sender_key and not c_pid and not sender_nm_low)
+                    )
+                    if same_sender:
+                        existing = cand[:5]
+                        break
+
+            if existing is not None:
+                ex_mid, ex_scope, ex_seen, ex_canon, ex_cid = existing
+                merged_seen = sorted({str(x).lower() for x in (ex_seen or []) if x} | {eff_owner})
+                cur.execute(
+                    """
+                    UPDATE messages_archive
+                    SET seen_by_owners = %s,
+                        canonical_chat_id = COALESCE(canonical_chat_id, %s),
+                        remote_msg_id = COALESCE(remote_msg_id, %s),
+                        content_hash = COALESCE(content_hash, %s),
+                        media_url = COALESCE(media_url, %s),
+                        media_mime = COALESCE(media_mime, %s),
+                        sender_id = COALESCE(sender_id, %s),
+                        sender_person_id = COALESCE(sender_person_id, %s)
+                    WHERE msg_id = %s
+                    """,
+                    (
+                        merged_seen,
+                        eff_canon,
+                        eff_rmid,
+                        eff_hash,
+                        media_url,
+                        media_mime,
+                        sender_id,
+                        sender_person_id,
+                        int(ex_mid),
+                    ),
+                )
+                # If BOTH Przemek and Marta observed the same message/chat, auto-promote to HOUSEHOLD (unless locked)!
+                if {"przemek", "marta"}.issubset(set(merged_seen)) and str(ex_scope or "").startswith("PRIVATE:"):
+                    cur.execute(
+                        """
+                        SELECT scope FROM chat_scope_overrides
+                        WHERE platform = %s AND chat_id IN (%s, %s, %s)
+                        LIMIT 1
+                        """,
+                        (platform, str(ex_canon), str(ex_cid), chat_id),
+                    )
+                    ov_row = cur.fetchone()
+                    if ov_row is None:
+                        cur.execute(
+                            """
+                            UPDATE messages_archive
+                            SET scope = 'HOUSEHOLD'
+                            WHERE platform = %s AND (COALESCE(canonical_chat_id, chat_id) = %s OR chat_id = %s)
+                            """,
+                            (platform, str(ex_canon), str(ex_cid)),
+                        )
+                        cur.execute(
+                            "UPDATE message_digests SET scope = 'HOUSEHOLD' WHERE platform = %s AND chat_id IN (%s, %s, %s)",
+                            (platform, str(ex_canon), str(ex_cid), chat_id),
+                        )
+                        cur.execute(
+                            """
+                            UPDATE memory_l2
+                            SET scope = 'HOUSEHOLD'
+                            WHERE session_id IN (
+                                SELECT DISTINCT l2_session_id FROM messages_archive
+                                WHERE platform = %s AND (COALESCE(canonical_chat_id, chat_id) = %s OR chat_id = %s)
+                                  AND l2_session_id IS NOT NULL
+                            )
+                            """,
+                            (platform, str(ex_canon), str(ex_cid)),
+                        )
+                return None
+
+            # If this is a brand-new message in a canonical chat ALREADY observed by the other resident,
+            # auto-promote to HOUSEHOLD (unless manually overridden in chat_scope_overrides).
+            eff_scope = scope
+            if eff_canon and str(scope or "").startswith("PRIVATE:") and eff_owner in ("przemek", "marta"):
+                other_owner = "marta" if eff_owner == "przemek" else "przemek"
+                cur.execute(
+                    """
+                    SELECT 1 FROM messages_archive
+                    WHERE platform = %s
+                      AND COALESCE(canonical_chat_id, chat_id) = %s
+                      AND (owner_user_id = %s OR %s = ANY(seen_by_owners))
+                    LIMIT 1
+                    """,
+                    (platform, eff_canon, other_owner, other_owner),
+                )
+                if cur.fetchone() is not None:
+                    cur.execute(
+                        """
+                        SELECT scope FROM chat_scope_overrides
+                        WHERE platform = %s AND chat_id IN (%s, %s)
+                        LIMIT 1
+                        """,
+                        (platform, eff_canon, chat_id),
+                    )
+                    if cur.fetchone() is None:
+                        eff_scope = "HOUSEHOLD"
+                        cur.execute(
+                            """
+                            UPDATE messages_archive
+                            SET scope = 'HOUSEHOLD'
+                            WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                              AND scope LIKE 'PRIVATE:%%'
+                            """,
+                            (platform, eff_canon),
+                        )
+                        cur.execute(
+                            """
+                            UPDATE message_digests
+                            SET scope = 'HOUSEHOLD'
+                            WHERE platform = %s AND (chat_id = %s OR chat_id = %s)
+                              AND scope LIKE 'PRIVATE:%%'
+                            """,
+                            (platform, eff_canon, chat_id),
+                        )
+                        cur.execute(
+                            """
+                            UPDATE memory_l2
+                            SET scope = 'HOUSEHOLD'
+                            WHERE session_id IN (
+                                SELECT DISTINCT l2_session_id FROM messages_archive
+                                WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                                  AND l2_session_id IS NOT NULL
+                            )
+                            """,
+                            (platform, eff_canon),
+                        )
+
             cur.execute(
                 """
                 INSERT INTO messages_archive (
-                    platform, external_event_id, chat_id, chat_name, is_group,
-                    sender_name, sender_id, sender_person_id,
+                    platform, external_event_id, chat_id, canonical_chat_id, remote_msg_id, content_hash, seen_by_owners,
+                    chat_name, is_group, sender_name, sender_id, sender_person_id,
                     owner_user_id, scope, kind, content, media_url, media_mime, asr_confidence, sent_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
-                ON CONFLICT (external_event_id) DO NOTHING
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
                 RETURNING msg_id
                 """,
                 (
                     platform,
                     external_event_id,
                     chat_id,
+                    eff_canon,
+                    eff_rmid,
+                    eff_hash,
+                    [eff_owner],
                     chat_name,
                     bool(is_group),
                     sender_name,
                     sender_id,
                     sender_person_id,
-                    owner_user_id,
-                    scope,
+                    eff_owner,
+                    eff_scope,
                     kind,
                     content,
                     media_url,
                     media_mime,
                     asr_confidence,
-                    sent_at,
+                    eff_sent,
                 ),
             )
             row = cur.fetchone()
@@ -1894,24 +2219,28 @@ class PostgresStore:
         asr_confidence: float | None = None,
         media_url: str | None = None,
         media_mime: str | None = None,
+        remote_msg_id: str | None = None,
     ) -> int | None:
         """Apply a Matrix `m.replace` edit / async media backfill onto the original message row WITHOUT altering `sent_at`."""
         eid = (external_event_id or "").strip()
-        if not eid or not (content or "").strip():
+        rmid = (remote_msg_id or "").strip() or None
+        if (not eid and not rmid) or not (content or "").strip():
             return None
+        chash = message_content_hash(content) or None
         with self._tx() as cur:
             cur.execute(
                 """
                 UPDATE messages_archive
                 SET content = %s,
+                    content_hash = COALESCE(%s, content_hash),
                     kind = COALESCE(%s, kind),
                     asr_confidence = COALESCE(%s, asr_confidence),
                     media_url = COALESCE(%s, media_url),
                     media_mime = COALESCE(%s, media_mime)
-                WHERE external_event_id = %s
+                WHERE external_event_id = %s OR (%s IS NOT NULL AND remote_msg_id = %s)
                 RETURNING msg_id
                 """,
-                (content, kind, asr_confidence, media_url, media_mime, eid),
+                (content, chash, kind, asr_confidence, media_url, media_mime, eid, rmid, rmid),
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
@@ -2575,17 +2904,283 @@ class PostgresStore:
                     pass
         return out
 
-    def get_chat_scope_override(self, platform: str, chat_id: str) -> str | None:
+    def deduplicate_archived_messages(self, resident_phones: Mapping[str, str] | None = None) -> dict[str, int]:
+        """Retroactively backfill `canonical_chat_id`, `remote_msg_id`, `content_hash`, `seen_by_owners`
+        and merge any duplicate messages ingested from multiple paired accounts (WhatsApp / Messenger / Signal)."""
+        from .message_bridges import resolve_chat_scope  # noqa: PLC0415
+
+        self._bridge_ident_cache.clear()
+        res_ids = self.load_resident_bridge_identifiers(resident_phones or {}) if resident_phones is not None else None
+        stats = {
+            "checked": 0,
+            "identities_backfilled": 0,
+            "duplicates_merged_remote_id": 0,
+            "duplicates_merged_content_hash": 0,
+            "chats_promoted_household": 0,
+        }
         with self._tx() as cur:
             cur.execute(
-                "SELECT scope FROM chat_scope_overrides WHERE platform = %s AND chat_id = %s",
-                (platform, chat_id),
+                """
+                SELECT msg_id, platform, external_event_id, chat_id, canonical_chat_id, remote_msg_id,
+                       content_hash, seen_by_owners, chat_name, is_group, owner_user_id, scope,
+                       sender_name, sender_id, sender_person_id, content, media_url, media_mime,
+                       l2_session_id, compressed_to_l2, sent_at
+                FROM messages_archive
+                ORDER BY msg_id ASC
+                """
+            )
+            rows = cur.fetchall()
+        stats["checked"] = len(rows)
+
+        # 1. Compute canonical identity, authoritative is_group & content_hash for all rows
+        updates: list[tuple[Any, ...]] = []
+        for r in rows:
+            (
+                mid, plat, eid, cid, canon_cid, rmid, chash, seen_arr, cname, is_grp, owner, scope,
+                _sname, _sid, _spid, content, *_rest
+            ) = r
+            eff_owner = str(owner or "przemek").strip().lower()
+            eff_seen = sorted({str(x).lower() for x in (seen_arr or []) if x} | {eff_owner})
+            eff_hash = chash or message_content_hash(str(content or "")) or None
+            eff_canon = canon_cid
+            eff_rmid = rmid
+            eff_is_grp = bool(is_grp)
+            if plat in ("whatsapp", "messenger"):
+                ident = self.lookup_bridge_event_identity(
+                    str(plat),
+                    event_id=str(eid or ""),
+                    room_id=str(cid or ""),
+                    owner_user_id=eff_owner,
+                    is_spouse_dm=False,
+                )
+                if ident.get("is_group") is not None:
+                    eff_is_grp = bool(ident["is_group"])
+                # Detect spouse 1:1 DM via authoritative is_group=False + resident phone/LID/name match
+                if not eff_is_grp:
+                    dm_members = [f"@{eff_owner}:alfred.local"]
+                    if ident.get("remote_chat_id"):
+                        dm_members.append(str(ident["remote_chat_id"]))
+                    is_spouse_dm = (
+                        str(scope) == "HOUSEHOLD"
+                        or (
+                            res_ids is not None
+                            and resolve_chat_scope(
+                                owner_user_id=eff_owner,
+                                member_ids=dm_members,
+                                chat_name=str(cname or ""),
+                                is_group=False,
+                                resident_identifiers=res_ids,
+                            )
+                            == "HOUSEHOLD"
+                        )
+                    )
+                    if is_spouse_dm:
+                        eff_canon = f"dm:{plat}:marta+przemek"
+                if not eff_canon:
+                    eff_canon = ident["canonical_chat_id"] or str(cid)
+                eff_rmid = eff_rmid or ident["remote_msg_id"]
+            elif not eff_canon:
+                eff_canon = str(cid)
+            if (
+                eff_canon != canon_cid
+                or eff_rmid != rmid
+                or eff_hash != chash
+                or eff_seen != list(seen_arr or [])
+                or eff_is_grp != bool(is_grp)
+            ):
+                updates.append((eff_canon, eff_rmid, eff_hash, eff_seen, eff_is_grp, int(mid)))
+
+        def _merge_dup_into_keeper(cur, keeper_id: int, dup_id: int, dup_row: tuple[Any, ...]) -> None:
+            (
+                _dmid, _dplat, _deid, _dcid, _dcanon, _drmid, _dhash, dseen, _dcname, _dgrp, downer,
+                _dscope, _dsname, dsid, dspid, _dcontent, dmedia, dmime, dl2, dcomp, _dsent
+            ) = dup_row
+            cur.execute("SELECT seen_by_owners FROM messages_archive WHERE msg_id = %s", (keeper_id,))
+            kr = cur.fetchone()
+            if kr is None:
+                return
+            merged_seen = sorted(
+                {str(x).lower() for x in (kr[0] or []) if x}
+                | {str(x).lower() for x in (dseen or []) if x}
+                | {str(downer or "przemek").lower()}
+            )
+            cur.execute(
+                """
+                UPDATE messages_archive
+                SET seen_by_owners = %s,
+                    media_url = COALESCE(media_url, %s),
+                    media_mime = COALESCE(media_mime, %s),
+                    sender_id = COALESCE(sender_id, %s),
+                    sender_person_id = COALESCE(sender_person_id, %s),
+                    l2_session_id = COALESCE(l2_session_id, %s),
+                    compressed_to_l2 = (compressed_to_l2 OR %s)
+                WHERE msg_id = %s
+                """,
+                (merged_seen, dmedia, dmime, dsid, dspid, dl2, bool(dcomp), keeper_id),
+            )
+            cur.execute(
+                """
+                UPDATE message_digests
+                SET source_msg_ids = ARRAY(
+                    SELECT DISTINCT x FROM unnest(array_replace(source_msg_ids, %s::bigint, %s::bigint)) AS x
+                )
+                WHERE %s::bigint = ANY(source_msg_ids)
+                """,
+                (dup_id, keeper_id, dup_id),
+            )
+            cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (dup_id,))
+
+        with self._tx() as cur:
+            # First detect & merge remote_msg_id collisions BEFORE writing unique remote_msg_id values!
+            # Seed with rows that already have remote_msg_id persisted so partial backfills never collide.
+            seen_remote: dict[tuple[str, str], int] = {}
+            for r in rows:
+                if r[5]:
+                    rk_existing = (str(r[1]), str(r[5]))
+                    if rk_existing not in seen_remote:
+                        seen_remote[rk_existing] = int(r[0])
+            by_mid = {int(r[0]): r for r in rows}
+            for eff_canon, eff_rmid, eff_hash, eff_seen, eff_is_grp, mid in updates:
+                r = by_mid[mid]
+                plat = str(r[1])
+                if eff_rmid:
+                    rk = (plat, eff_rmid)
+                    if rk in seen_remote and seen_remote[rk] != mid:
+                        _merge_dup_into_keeper(cur, seen_remote[rk], mid, r)
+                        stats["duplicates_merged_remote_id"] += 1
+                        continue
+                    seen_remote[rk] = mid
+                cur.execute(
+                    """
+                    UPDATE messages_archive
+                    SET canonical_chat_id = %s,
+                        remote_msg_id = %s,
+                        content_hash = %s,
+                        seen_by_owners = %s,
+                        is_group = %s
+                    WHERE msg_id = %s
+                    """,
+                    (eff_canon, eff_rmid, eff_hash, eff_seen, eff_is_grp, mid),
+                )
+                stats["identities_backfilled"] += 1
+
+            # 2. Merge remaining CROSS-PAIRING duplicates by (platform, canonical_chat_id, content_hash, ±65s, same sender)
+            # Guardrails:
+            # - NEVER collapse two messages from the SAME resident owner (photo bursts / repeated "Ok").
+            # - NEVER collapse two messages with DIFFERENT non-NULL remote_msg_ids or DIFFERENT media_urls.
+            cur.execute(
+                """
+                SELECT msg_id, platform, external_event_id, chat_id, COALESCE(canonical_chat_id, chat_id),
+                       remote_msg_id, content_hash, seen_by_owners, chat_name, is_group, owner_user_id, scope,
+                       sender_name, sender_id, sender_person_id, content, media_url, media_mime,
+                       l2_session_id, compressed_to_l2, sent_at
+                FROM messages_archive
+                WHERE content_hash IS NOT NULL AND content_hash <> ''
+                ORDER BY platform, COALESCE(canonical_chat_id, chat_id), content_hash, sent_at ASC, msg_id ASC
+                """
+            )
+            grouped_rows = cur.fetchall()
+            # Keepers per key: list of [msg_id, sent_at, set(seen_owners), remote_msg_id, media_url]
+            keepers_by_key: dict[tuple[str, str, str, str], list[list[Any]]] = {}
+            for r in grouped_rows:
+                mid = int(r[0])
+                plat, canon_cid, rmid, chash = str(r[1]), str(r[4]), (str(r[5]) if r[5] else None), str(r[6])
+                row_owner = str(r[10] or "przemek").strip().lower()
+                row_seen = {str(x).lower() for x in (r[7] or []) if x} | {row_owner}
+                row_media = str(r[16] or "") or None
+                sender_key = (str(r[14] or "") or strip_bridge_suffix(str(r[12] or ""))).strip().lower()
+                sent_at = r[20]
+                if not sent_at:
+                    continue
+                k = (plat, canon_cid, chash, sender_key)
+                cands = keepers_by_key.setdefault(k, [])
+                matched_keeper: list[Any] | None = None
+                for kc in cands:
+                    k_mid, k_ts, k_seen, k_rmid, k_media = kc
+                    if abs((sent_at - k_ts).total_seconds()) > 65.0:
+                        continue
+                    # Strict cross-pairing check: must be observed by a DIFFERENT owner not yet on the keeper
+                    if not (row_seen - k_seen):
+                        continue
+                    # Never merge two distinct platform stanza IDs or distinct media attachments
+                    if rmid and k_rmid and rmid != k_rmid:
+                        continue
+                    if row_media and k_media and row_media != k_media:
+                        continue
+                    matched_keeper = kc
+                    break
+                if matched_keeper is not None:
+                    _merge_dup_into_keeper(cur, int(matched_keeper[0]), mid, r)
+                    matched_keeper[2].update(row_seen)
+                    if not matched_keeper[3] and rmid:
+                        matched_keeper[3] = rmid
+                    if not matched_keeper[4] and row_media:
+                        matched_keeper[4] = row_media
+                    stats["duplicates_merged_content_hash"] += 1
+                else:
+                    cands.append([mid, sent_at, set(row_seen), rmid, row_media])
+
+            # 3. Promote any canonical chat observed by BOTH Przemek and Marta to HOUSEHOLD (unless manually locked)
+            cur.execute(
+                """
+                SELECT platform,
+                       COALESCE(canonical_chat_id, chat_id) AS canon_cid,
+                       ARRAY_AGG(DISTINCT chat_id) AS room_ids
+                FROM messages_archive
+                GROUP BY 1, 2
+                HAVING ('przemek' = ANY(ARRAY_AGG(DISTINCT owner_user_id)) OR BOOL_OR('przemek' = ANY(seen_by_owners)))
+                   AND ('marta' = ANY(ARRAY_AGG(DISTINCT owner_user_id)) OR BOOL_OR('marta' = ANY(seen_by_owners)))
+                   AND BOOL_OR(scope LIKE 'PRIVATE:%%')
+                """
+            )
+            for plat, canon_cid, room_ids in cur.fetchall():
+                rids = [str(x) for x in (room_ids or []) if x]
+                cur.execute(
+                    "SELECT scope FROM chat_scope_overrides WHERE platform = %s AND (chat_id = %s OR chat_id = ANY(%s)) LIMIT 1",
+                    (plat, canon_cid, rids),
+                )
+                if cur.fetchone() is not None:
+                    continue
+                cur.execute(
+                    """
+                    UPDATE messages_archive SET scope = 'HOUSEHOLD'
+                    WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                    """,
+                    (plat, canon_cid),
+                )
+                if cur.rowcount > 0:
+                    stats["chats_promoted_household"] += 1
+                    cur.execute(
+                        "UPDATE message_digests SET scope = 'HOUSEHOLD' WHERE platform = %s AND (chat_id = %s OR chat_id = ANY(%s))",
+                        (plat, canon_cid, rids),
+                    )
+                    cur.execute(
+                        """
+                        UPDATE memory_l2 SET scope = 'HOUSEHOLD'
+                        WHERE session_id IN (
+                            SELECT DISTINCT l2_session_id FROM messages_archive
+                            WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                              AND l2_session_id IS NOT NULL
+                        )
+                        """,
+                        (plat, canon_cid),
+                    )
+        return stats
+
+    def get_chat_scope_override(self, platform: str, chat_id: str, canonical_chat_id: str | None = None) -> str | None:
+        cids = [c for c in dict.fromkeys((canonical_chat_id, chat_id)) if c]
+        if not cids:
+            return None
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT scope FROM chat_scope_overrides WHERE platform = %s AND chat_id = ANY(%s) ORDER BY updated_at DESC LIMIT 1",
+                (platform, cids),
             )
             row = cur.fetchone()
             return str(row[0]) if row else None
 
     def set_chat_scope_override(self, *, platform: str, chat_id: str, scope: str) -> dict[str, Any]:
-        """Set manual scope override for a chat and propagate it to messages_archive, digests, L2, and L3."""
+        """Set manual scope override for a chat (canonical or room ID) and propagate to messages, digests, L2, and L3."""
         if platform not in ("signal", "whatsapp", "messenger"):
             raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal")
         if scope not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
@@ -2600,13 +3195,24 @@ class PostgresStore:
                 (platform, chat_id, scope),
             )
             cur.execute(
-                "UPDATE messages_archive SET scope = %s WHERE platform = %s AND chat_id = %s",
-                (scope, platform, chat_id),
+                """
+                UPDATE messages_archive
+                SET scope = %s
+                WHERE platform = %s AND (COALESCE(canonical_chat_id, chat_id) = %s OR chat_id = %s)
+                """,
+                (scope, platform, chat_id, chat_id),
             )
             m_upd = int(cur.rowcount)
             cur.execute(
-                "UPDATE message_digests SET scope = %s WHERE platform = %s AND chat_id = %s",
-                (scope, platform, chat_id),
+                """
+                UPDATE message_digests
+                SET scope = %s
+                WHERE platform = %s AND (chat_id = %s OR chat_id IN (
+                    SELECT DISTINCT chat_id FROM messages_archive
+                    WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                ))
+                """,
+                (scope, platform, chat_id, platform, chat_id),
             )
             d_upd = int(cur.rowcount)
             cur.execute(
@@ -2616,10 +3222,11 @@ class PostgresStore:
                 WHERE session_id IN (
                     SELECT DISTINCT l2_session_id
                     FROM messages_archive
-                    WHERE platform = %s AND chat_id = %s AND l2_session_id IS NOT NULL
+                    WHERE platform = %s AND (COALESCE(canonical_chat_id, chat_id) = %s OR chat_id = %s)
+                      AND l2_session_id IS NOT NULL
                 )
                 """,
-                (scope, platform, chat_id),
+                (scope, platform, chat_id, chat_id),
             )
             l2_upd = int(cur.rowcount)
             l3_upd = 0
@@ -2654,27 +3261,48 @@ class PostgresStore:
         }
 
     def list_archived_chats_with_scopes(self, *, include_vaults: bool = False) -> list[dict[str, Any]]:
-        """List all archived chats grouped by (platform, chat_id) with current scope and override indicator."""
+        """List all archived chats grouped by canonical chat ID across all paired accounts."""
         where = "TRUE" if include_vaults else "ma.scope NOT LIKE 'PRIVATE:%%'"
         with self._tx() as cur:
             cur.execute(
                 f"""
-                SELECT ma.platform,
-                       ma.chat_id,
-                       MAX(ma.chat_name) AS chat_name,
-                       BOOL_OR(ma.is_group) AS is_group,
-                       MAX(ma.owner_user_id) AS owner_user_id,
-                       MAX(ma.scope) AS scope,
-                       COUNT(*) AS msg_count,
-                       COUNT(*) FILTER (WHERE ma.compressed_to_l2) AS compressed_count,
-                       MAX(ma.sent_at) AS latest,
-                       (co.scope IS NOT NULL) AS has_override
-                FROM messages_archive ma
-                LEFT JOIN chat_scope_overrides co
-                  ON co.platform = ma.platform AND co.chat_id = ma.chat_id
-                WHERE {where}
-                GROUP BY ma.platform, ma.chat_id, co.scope
-                ORDER BY COUNT(*) DESC, MAX(ma.sent_at) DESC
+                WITH grouped AS (
+                    SELECT ma.platform,
+                           COALESCE(ma.canonical_chat_id, ma.chat_id) AS eff_chat_id,
+                           ARRAY_AGG(DISTINCT ma.chat_id) AS room_ids,
+                           MAX(ma.chat_name) AS chat_name,
+                           BOOL_OR(ma.is_group) AS is_group,
+                           MAX(ma.owner_user_id) AS owner_user_id,
+                           MIN(CASE WHEN ma.scope = 'HOUSEHOLD' THEN '0' ELSE '1' || ma.scope END) AS scope_sort,
+                           MAX(ma.scope) AS scope_any,
+                           COUNT(DISTINCT ma.msg_id) AS msg_count,
+                           COUNT(DISTINCT ma.msg_id) FILTER (WHERE ma.compressed_to_l2) AS compressed_count,
+                           MAX(ma.sent_at) AS latest,
+                           ARRAY_REMOVE(ARRAY_AGG(DISTINCT owner_el), NULL) AS seen_owners
+                    FROM messages_archive ma
+                    LEFT JOIN LATERAL unnest(
+                        CASE WHEN cardinality(ma.seen_by_owners) > 0 THEN ma.seen_by_owners ELSE ARRAY[ma.owner_user_id] END
+                    ) AS owner_el ON TRUE
+                    WHERE {where}
+                    GROUP BY ma.platform, COALESCE(ma.canonical_chat_id, ma.chat_id)
+                )
+                SELECT g.platform,
+                       g.eff_chat_id,
+                       g.chat_name,
+                       g.is_group,
+                       g.owner_user_id,
+                       CASE WHEN g.scope_sort = '0' THEN 'HOUSEHOLD' ELSE g.scope_any END AS eff_scope,
+                       g.msg_count,
+                       g.compressed_count,
+                       g.latest,
+                       EXISTS (
+                           SELECT 1 FROM chat_scope_overrides co
+                           WHERE co.platform = g.platform
+                             AND (co.chat_id = g.eff_chat_id OR co.chat_id = ANY(g.room_ids))
+                       ) AS has_override,
+                       g.seen_owners
+                FROM grouped g
+                ORDER BY g.msg_count DESC, g.latest DESC
                 LIMIT 120
                 """
             )
@@ -2690,17 +3318,17 @@ class PostgresStore:
                     "compressed_count": int(r[7] or 0),
                     "latest": r[8].isoformat() if r[8] else None,
                     "has_override": bool(r[9]),
+                    "seen_by_owners": sorted(str(x) for x in (r[10] or []) if x),
                 }
                 for r in cur.fetchall()
             ]
 
     def reclassify_archived_chat_scopes(self, resident_phones: Mapping[str, str]) -> dict[str, Any]:
-        """Re-evaluate HOUSEHOLD vs PRIVATE:<owner> scope across all archived chats using resident phones + Synapse/WA members."""
+        """Re-evaluate HOUSEHOLD vs PRIVATE:<owner> scope across all canonical chats using resident phones, Synapse members & seen_by_owners."""
         from .message_bridges import resolve_chat_scope  # noqa: PLC0415
 
         res_ids = self.load_resident_bridge_identifiers(resident_phones)
 
-        # Read live room memberships from local Synapse DB (read-only) to know exact participants of every Matrix room
         room_members: dict[str, list[str]] = {}
         room_non_bot_counts: dict[str, int] = {}
         s_conn = None
@@ -2731,45 +3359,96 @@ class PostgresStore:
                     pass
 
         overrides: dict[tuple[str, str], str] = {}
-        chats: list[tuple[str, str, str, bool, str]] = []
+        chats: list[tuple[str, str, list[str], str, bool, str, list[str]]] = []
         with self._tx() as cur:
             cur.execute("SELECT platform, chat_id, scope FROM chat_scope_overrides")
             for p, cid, sc in cur.fetchall():
                 overrides[(str(p), str(cid))] = str(sc)
             cur.execute(
                 """
-                SELECT platform, chat_id, MAX(chat_name), BOOL_OR(is_group), MAX(owner_user_id)
+                SELECT platform,
+                       COALESCE(canonical_chat_id, chat_id) AS eff_cid,
+                       ARRAY_AGG(DISTINCT chat_id) AS room_ids,
+                       MAX(chat_name),
+                       BOOL_OR(is_group),
+                       MAX(owner_user_id),
+                       ARRAY_REMOVE(ARRAY_AGG(DISTINCT owner_el), NULL) AS seen_owners
                 FROM messages_archive
-                GROUP BY platform, chat_id
+                LEFT JOIN LATERAL unnest(
+                    CASE WHEN cardinality(seen_by_owners) > 0 THEN seen_by_owners ELSE ARRAY[owner_user_id] END
+                ) AS owner_el ON TRUE
+                GROUP BY platform, COALESCE(canonical_chat_id, chat_id)
                 """
             )
-            chats = [(str(r[0]), str(r[1]), str(r[2] or ""), bool(r[3]), str(r[4] or "przemek")) for r in cur.fetchall()]
+            chats = [
+                (
+                    str(r[0]),
+                    str(r[1]),
+                    [str(x) for x in (r[2] or []) if x],
+                    str(r[3] or ""),
+                    bool(r[4]),
+                    str(r[5] or "przemek"),
+                    [str(x).lower() for x in (r[6] or []) if x],
+                )
+                for r in cur.fetchall()
+            ]
 
         counts = {"chats_total": len(chats), "household_chats": 0, "vault_chats": 0, "messages_updated": 0, "l2_updated": 0, "l3_updated": 0}
+        wa_portals = self._load_bridge_identities("whatsapp")[1]
+        meta_portals = self._load_bridge_identities("messenger")[1]
         with self._tx() as cur:
-            for plat, cid, cname, was_group, owner in chats:
-                members = room_members.get(cid, [])
-                eff_group = (room_non_bot_counts[cid] > 2) if cid in room_non_bot_counts else was_group
+            for plat, eff_cid, room_ids, cname, was_group, owner, seen_owners in chats:
+                members_set: set[str] = set()
+                max_non_bot = 0
+                portal_is_group: bool | None = None
+                p_map = wa_portals if plat == "whatsapp" else (meta_portals if plat == "messenger" else {})
+                for rid in room_ids:
+                    for m in room_members.get(rid, []):
+                        members_set.add(m)
+                    max_non_bot = max(max_non_bot, room_non_bot_counts.get(rid, 0))
+                    pi = p_map.get(rid)
+                    if pi:
+                        if pi.get("remote_id"):
+                            members_set.add(str(pi["remote_id"]))
+                        portal_is_group = pi["room_type"] != "dm"
+                # Any resident account that observed this canonical chat is definitively a member!
+                for so in seen_owners:
+                    if so in ("przemek", "marta"):
+                        members_set.add(f"@{so}:alfred.local")
+                if portal_is_group is not None:
+                    eff_group = portal_is_group
+                else:
+                    eff_group = (max_non_bot > 2) if max_non_bot > 0 else was_group
+                ov_sc = overrides.get((plat, eff_cid))
+                if ov_sc is None:
+                    for rid in room_ids:
+                        if (plat, rid) in overrides:
+                            ov_sc = overrides[(plat, rid)]
+                            break
                 new_scope = resolve_chat_scope(
                     owner_user_id=owner,
-                    member_ids=members,
+                    member_ids=list(members_set),
                     chat_name=cname,
                     is_group=eff_group,
                     resident_identifiers=res_ids,
-                    override_scope=overrides.get((plat, cid)),
+                    override_scope=ov_sc,
                 )
                 if new_scope == "HOUSEHOLD":
                     counts["household_chats"] += 1
                 else:
                     counts["vault_chats"] += 1
                 cur.execute(
-                    "UPDATE messages_archive SET scope = %s, is_group = %s WHERE platform = %s AND chat_id = %s",
-                    (new_scope, bool(eff_group), plat, cid),
+                    """
+                    UPDATE messages_archive
+                    SET scope = %s, is_group = %s
+                    WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                    """,
+                    (new_scope, bool(eff_group), plat, eff_cid),
                 )
                 counts["messages_updated"] += int(cur.rowcount)
                 cur.execute(
-                    "UPDATE message_digests SET scope = %s WHERE platform = %s AND chat_id = %s",
-                    (new_scope, plat, cid),
+                    "UPDATE message_digests SET scope = %s WHERE platform = %s AND (chat_id = %s OR chat_id = ANY(%s))",
+                    (new_scope, plat, eff_cid, room_ids),
                 )
                 cur.execute(
                     """
@@ -2778,10 +3457,11 @@ class PostgresStore:
                     WHERE session_id IN (
                         SELECT DISTINCT l2_session_id
                         FROM messages_archive
-                        WHERE platform = %s AND chat_id = %s AND l2_session_id IS NOT NULL
+                        WHERE platform = %s AND COALESCE(canonical_chat_id, chat_id) = %s
+                          AND l2_session_id IS NOT NULL
                     )
                     """,
-                    (new_scope, plat, cid),
+                    (new_scope, plat, eff_cid),
                 )
                 counts["l2_updated"] += int(cur.rowcount)
 
@@ -3161,7 +3841,7 @@ class PostgresStore:
                        COUNT(*) FILTER (WHERE kind = 'image'),
                        COUNT(*) FILTER (WHERE compressed_to_l2 = TRUE),
                        COUNT(*) FILTER (WHERE compressed_to_l2 = FALSE),
-                       COUNT(DISTINCT chat_id),
+                       COUNT(DISTINCT COALESCE(canonical_chat_id, chat_id)),
                        MIN(sent_at),
                        MAX(sent_at)
                 FROM messages_archive
@@ -3729,7 +4409,7 @@ class PostgresStore:
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id, media_url, media_mime
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id, media_url, media_mime, seen_by_owners, COALESCE(canonical_chat_id, chat_id)
                     FROM messages_archive
                     WHERE {' AND '.join(clauses)}
                     ORDER BY sent_at DESC LIMIT %s
@@ -3754,6 +4434,8 @@ class PostgresStore:
                         "sender_person_id": r[13],
                         "has_media": bool(r[14] and str(r[14]).startswith("mxc://")),
                         "media_mime": r[15],
+                        "seen_by_owners": sorted(str(x) for x in (r[16] or []) if x) or ([str(r[5])] if r[5] else []),
+                        "canonical_chat_id": str(r[17] or ""),
                     }
                     for r in cur.fetchall()
                 ]

@@ -1420,11 +1420,11 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                 content="Testowa wiadomość o remoncie tarasu modrzewiowego 9921.",
             )
             self.assertIsNotNone(msg_id)
-            batches = pg.fetch_uncompressed_chat_batches(max_batches=50, platform="whatsapp")
+            batches = pg.fetch_uncompressed_chat_batches(max_batches=500, platform="whatsapp")
             found = [b for b in batches if b["chat_id"] == "!test_chat_9921:alfred.local"]
             self.assertEqual(len(found), 1)
             self.assertEqual(pg.mark_messages_compressed_to_l2([int(msg_id)], sid_old), 1)
-            batches_after = pg.fetch_uncompressed_chat_batches(max_batches=50, platform="whatsapp")
+            batches_after = pg.fetch_uncompressed_chat_batches(max_batches=500, platform="whatsapp")
             self.assertFalse(any(b["chat_id"] == "!test_chat_9921:alfred.local" for b in batches_after))
         finally:
             with pg._tx() as cur:

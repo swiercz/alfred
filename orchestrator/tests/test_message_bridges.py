@@ -855,6 +855,85 @@ class TestMessageBridgesUnit(unittest.TestCase):
         winter_iso = _parse_wa_datetime("2026-01-10", "09:00")
         self.assertEqual(winter_iso, dt.datetime(2026, 1, 10, 8, 0, tzinfo=dt.timezone.utc))
 
+    def test_multi_pairing_identity_resolution_and_override_lookup(self) -> None:
+        """MatrixReadOnlyIngestor resolves canonical chat/msg IDs and queries scope overrides by canonical ID."""
+        store = _FakeArchiveStore()
+        ts_ms = int(dt.datetime(2026, 11, 15, 10, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        states = {
+            "!grp_room:alfred.local": [
+                {"type": "m.room.name", "state_key": "", "content": {"name": "Ekipa ze studiów"}},
+                {"type": "m.bridge", "state_key": "wa", "content": {"protocol": {"id": "whatsapp"}}},
+                {"type": "m.room.member", "state_key": "@przemek:alfred.local", "content": {"membership": "join", "displayname": "Przemek"}},
+                {"type": "m.room.member", "state_key": "@whatsapp_111:alfred.local", "content": {"membership": "join", "displayname": "Kuba"}},
+                {"type": "m.room.member", "state_key": "@whatsapp_222:alfred.local", "content": {"membership": "join", "displayname": "Ania"}},
+            ],
+            "!dm_spouse_p:alfred.local": [
+                {"type": "m.bridge", "state_key": "wa", "content": {"protocol": {"id": "whatsapp"}}},
+                {"type": "m.room.member", "state_key": "@przemek:alfred.local", "content": {"membership": "join", "displayname": "Przemek"}},
+                {"type": "m.room.member", "state_key": "@whatsapp_48517459221:alfred.local", "content": {"membership": "join", "displayname": "Marta"}},
+            ],
+            "!dm_tomek_p:alfred.local": [
+                {"type": "m.bridge", "state_key": "wa", "content": {"protocol": {"id": "whatsapp"}}},
+                {"type": "m.room.member", "state_key": "@przemek:alfred.local", "content": {"membership": "join", "displayname": "Przemek"}},
+                {"type": "m.room.member", "state_key": "@whatsapp_48600999000:alfred.local", "content": {"membership": "join", "displayname": "Tomek"}},
+            ],
+        }
+        pages = {
+            "!grp_room:alfred.local": [
+                {"chunk": [{"type": "m.room.message", "event_id": "$ev_grp", "sender": "@whatsapp_111:alfred.local", "origin_server_ts": ts_ms, "content": {"msgtype": "m.text", "body": "Spotkanie w sobotę"}}], "end": ""}
+            ],
+            "!dm_spouse_p:alfred.local": [
+                {"chunk": [{"type": "m.room.message", "event_id": "$ev_sp", "sender": "@whatsapp_48517459221:alfred.local", "origin_server_ts": ts_ms, "content": {"msgtype": "m.text", "body": "Kup chleb"}}], "end": ""}
+            ],
+            "!dm_tomek_p:alfred.local": [
+                {"chunk": [{"type": "m.room.message", "event_id": "$ev_tm", "sender": "@whatsapp_48600999000:alfred.local", "origin_server_ts": ts_ms, "content": {"msgtype": "m.text", "body": "Prywatna sprawa"}}], "end": ""}
+            ],
+        }
+        ident_calls: list[dict[str, Any]] = []
+
+        def fake_ident(plat: str, *, event_id: str, room_id: str, owner_user_id: str, is_spouse_dm: bool) -> dict[str, str | None]:
+            ident_calls.append({"plat": plat, "event_id": event_id, "room_id": room_id, "owner": owner_user_id, "is_spouse_dm": is_spouse_dm})
+            if is_spouse_dm:
+                return {"canonical_chat_id": "dm:whatsapp:marta+przemek", "remote_msg_id": "wa:STANZA_SP_1"}
+            if room_id == "!grp_room:alfred.local":
+                return {"canonical_chat_id": "whatsapp:group:1203630@g.us", "remote_msg_id": "wa:STANZA_GRP_1"}
+            return {"canonical_chat_id": f"dm:whatsapp:{owner_user_id}:tomek@lid", "remote_msg_id": "wa:STANZA_TM_1"}
+
+        override_queries: list[tuple[str, str]] = []
+
+        def fake_override(plat: str, cid: str) -> str | None:
+            override_queries.append((plat, cid))
+            if cid == "whatsapp:group:1203630@g.us":
+                return "HOUSEHOLD"
+            return None
+
+        client = _FakeMatrixROClient(room_messages=pages, room_states=states)
+        ing = MatrixReadOnlyIngestor(
+            client=client,
+            accounts=[("przemek", "tok_p")],
+            store=store,
+            llm=None,
+            scope_override_lookup=fake_override,
+            bridge_identity_lookup=fake_ident,
+        )
+        ing.backfill_all_rooms(lookback_days=0, force=True)
+
+        by_ev = {m["external_event_id"]: m for m in store.messages}
+        self.assertEqual(by_ev["$ev_grp"]["canonical_chat_id"], "whatsapp:group:1203630@g.us")
+        self.assertEqual(by_ev["$ev_grp"]["remote_msg_id"], "wa:STANZA_GRP_1")
+        self.assertEqual(by_ev["$ev_grp"]["scope"], "HOUSEHOLD")  # matched via canonical override!
+        self.assertEqual(by_ev["$ev_sp"]["canonical_chat_id"], "dm:whatsapp:marta+przemek")
+        self.assertEqual(by_ev["$ev_sp"]["remote_msg_id"], "wa:STANZA_SP_1")
+        self.assertEqual(by_ev["$ev_sp"]["scope"], "HOUSEHOLD")
+        self.assertEqual(by_ev["$ev_tm"]["canonical_chat_id"], "dm:whatsapp:przemek:tomek@lid")
+        self.assertEqual(by_ev["$ev_tm"]["scope"], "PRIVATE:przemek")
+        # Spouse DM flag passed accurately to identity lookup
+        by_call = {c["event_id"]: c for c in ident_calls}
+        self.assertTrue(by_call["$ev_sp"]["is_spouse_dm"])
+        self.assertFalse(by_call["$ev_grp"]["is_spouse_dm"])
+        self.assertFalse(by_call["$ev_tm"]["is_spouse_dm"])
+        self.assertIn(("whatsapp", "whatsapp:group:1203630@g.us"), override_queries)
+
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL + Gemma message archive E2E")
 class TestMessageBridgesLive(unittest.TestCase):
@@ -918,6 +997,412 @@ class TestMessageBridgesLive(unittest.TestCase):
             with pg._tx() as cur:
                 cur.execute("DELETE FROM message_digests WHERE chat_id = %s", (room_id,))
                 cur.execute("DELETE FROM messages_archive WHERE external_event_id = %s", (eid,))
+
+    def test_live_multi_pairing_dedup_promotion_and_isolation(self) -> None:
+        """Live PostgreSQL test: shared groups & spouse 1:1 deduplicate + auto-promote HOUSEHOLD;
+        private 3rd-party DMs stay isolated; distinct senders with same short text never collide;
+        manual scope overrides lock scope; retroactive deduplicate_archived_messages merges cleanly."""
+        pg = PostgresStore()
+        tag = "mp_dedup_test_991"
+        t0 = dt.datetime(2026, 11, 20, 12, 0, 0, tzinfo=dt.timezone.utc)
+        canon_grp = f"whatsapp:group:{tag}_grp@g.us"
+        canon_spouse = f"dm:whatsapp:marta+przemek:{tag}"
+        canon_tomek_p = f"dm:whatsapp:przemek:{tag}_tomek@lid"
+        canon_tomek_m = f"dm:whatsapp:marta:{tag}_tomek@lid"
+        canon_locked = f"whatsapp:group:{tag}_locked@g.us"
+        canon_retro = f"whatsapp:group:{tag}_retro@g.us"
+        test_canons = [canon_grp, canon_spouse, canon_tomek_p, canon_tomek_m, canon_locked, canon_retro]
+        test_eids: list[str] = []
+
+        def _track(eid: str) -> str:
+            test_eids.append(eid)
+            return eid
+
+        try:
+            # --- Case A: Shared group ingested by Przemek (PRIVATE:przemek), then Marta (same remote_msg_id) ---
+            m_grp_1 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_grp_p1"),
+                chat_id=f"!{tag}_grp_p:alfred.local",
+                canonical_chat_id=canon_grp,
+                remote_msg_id=f"wa:{tag}_stanza_grp_1",
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Kuba",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                kind="text",
+                content="Widzimy się w sobotę o 18:00!",
+                sent_at=t0,
+            )
+            self.assertIsNotNone(m_grp_1)
+
+            # Marta's pairing observes the SAME message via a different Matrix room & event_id
+            m_grp_1_dup = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_grp_m1"),
+                chat_id=f"!{tag}_grp_m:alfred.local",
+                canonical_chat_id=canon_grp,
+                remote_msg_id=f"wa:{tag}_stanza_grp_1",
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Kuba",
+                owner_user_id="marta",
+                scope="PRIVATE:marta",
+                kind="text",
+                content="Widzimy się w sobotę o 18:00!",
+                media_url="mxc://alfred.local/test_photo_fill",
+                media_mime="image/jpeg",
+                sent_at=t0 + dt.timedelta(seconds=2),
+            )
+            self.assertIsNone(m_grp_1_dup)
+
+            # Verify single row, merged seen_by_owners, filled media_url, and auto-promoted HOUSEHOLD!
+            with pg._tx() as cur:
+                cur.execute(
+                    "SELECT msg_id, scope, seen_by_owners, media_url FROM messages_archive WHERE canonical_chat_id = %s",
+                    (canon_grp,),
+                )
+                grp_rows = cur.fetchall()
+            self.assertEqual(len(grp_rows), 1)
+            self.assertEqual(grp_rows[0][1], "HOUSEHOLD")
+            self.assertEqual(sorted(grp_rows[0][2]), ["marta", "przemek"])
+            self.assertEqual(grp_rows[0][3], "mxc://alfred.local/test_photo_fill")
+
+            # Verify list_archived_chats_with_scopes does NOT double-count when seen_by_owners has 2 entries!
+            chats_list = pg.list_archived_chats_with_scopes(include_vaults=True)
+            grp_entry = next(c for c in chats_list if c["chat_id"] == canon_grp)
+            self.assertEqual(grp_entry["messages_count"], 1)
+            self.assertEqual(grp_entry["seen_by_owners"], ["marta", "przemek"])
+            self.assertEqual(grp_entry["scope"], "HOUSEHOLD")
+
+            # Brand-new message arriving on Przemek's pairing first in that already-shared canonical group
+            # immediately inherits HOUSEHOLD even if initially tagged PRIVATE:przemek!
+            m_grp_2 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_grp_p2"),
+                chat_id=f"!{tag}_grp_p:alfred.local",
+                canonical_chat_id=canon_grp,
+                remote_msg_id=f"wa:{tag}_stanza_grp_2",
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Ania",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                kind="text",
+                content="Super, przyniosę ciasto!",
+                sent_at=t0 + dt.timedelta(minutes=5),
+            )
+            self.assertIsNotNone(m_grp_2)
+            with pg._tx() as cur:
+                cur.execute("SELECT scope FROM messages_archive WHERE msg_id = %s", (m_grp_2,))
+                self.assertEqual(cur.fetchone()[0], "HOUSEHOLD")
+
+            # --- Case D: Two DIFFERENT senders saying "Ok" within 5s in same group MUST NOT collapse ---
+            m_ok_1 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_ok_ania"),
+                chat_id=f"!{tag}_grp_p:alfred.local",
+                canonical_chat_id=canon_grp,
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Ania",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Ok",
+                sent_at=t0 + dt.timedelta(minutes=10),
+            )
+            m_ok_2 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_ok_kasia"),
+                chat_id=f"!{tag}_grp_p:alfred.local",
+                canonical_chat_id=canon_grp,
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Kasia",
+                owner_user_id="marta",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Ok",
+                sent_at=t0 + dt.timedelta(minutes=10, seconds=5),
+            )
+            self.assertIsNotNone(m_ok_1)
+            self.assertIsNotNone(m_ok_2)
+            self.assertNotEqual(m_ok_1, m_ok_2)
+
+            # --- Case B: Spouse 1:1 DM via two separate portals (remote_msg_id + content_hash fallback) ---
+            m_sp_1 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_sp_p1"),
+                chat_id=f"!{tag}_dm_p:alfred.local",
+                canonical_chat_id=canon_spouse,
+                remote_msg_id=f"wa:{tag}_stanza_sp_1",
+                chat_name="Marta",
+                is_group=False,
+                sender_name="Przemek",
+                sender_person_id="przemek",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Kup proszę mleko po drodze",
+                sent_at=t0 + dt.timedelta(minutes=20),
+            )
+            m_sp_1_dup = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_sp_m1"),
+                chat_id=f"!{tag}_dm_m:alfred.local",
+                canonical_chat_id=canon_spouse,
+                remote_msg_id=f"wa:{tag}_stanza_sp_1",
+                chat_name="Przemek",
+                is_group=False,
+                sender_name="Przemek",
+                sender_person_id="przemek",
+                owner_user_id="marta",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Kup proszę mleko po drodze",
+                sent_at=t0 + dt.timedelta(minutes=20, seconds=1),
+            )
+            # Second message without remote_msg_id -> deduplicated by content_hash + same sender within ±65s!
+            m_sp_2 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_sp_p2"),
+                chat_id=f"!{tag}_dm_p:alfred.local",
+                canonical_chat_id=canon_spouse,
+                chat_name="Marta",
+                is_group=False,
+                sender_name="Marta",
+                sender_person_id="marta",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Jasne, już wchodzę do sklepu!",
+                sent_at=t0 + dt.timedelta(minutes=21),
+            )
+            m_sp_2_dup = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_sp_m2"),
+                chat_id=f"!{tag}_dm_m:alfred.local",
+                canonical_chat_id=canon_spouse,
+                chat_name="Przemek",
+                is_group=False,
+                sender_name="Marta (WA)",
+                sender_person_id="marta",
+                owner_user_id="marta",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="  Jasne,   już wchodzę do sklepu! ",
+                sent_at=t0 + dt.timedelta(minutes=21, seconds=15),
+            )
+            self.assertIsNotNone(m_sp_1)
+            self.assertIsNone(m_sp_1_dup)
+            self.assertIsNotNone(m_sp_2)
+            self.assertIsNone(m_sp_2_dup)
+
+            # Verify L2 batching unifies both portals under ONE canonical batch
+            batches = pg.fetch_uncompressed_chat_batches(max_batches=500, platform="whatsapp")
+            sp_batches = [b for b in batches if b["chat_id"] == canon_spouse]
+            self.assertEqual(len(sp_batches), 1)
+            self.assertEqual(len(sp_batches[0]["messages"]), 2)
+
+            # --- Case C: Private 3rd-party DMs (Przemek <-> Tomek vs Marta <-> Tomek) STAY STRICTLY ISOLATED ---
+            m_tm_p = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_tm_p"),
+                chat_id=f"!{tag}_tm_p:alfred.local",
+                canonical_chat_id=canon_tomek_p,
+                chat_name="Tomek",
+                is_group=False,
+                sender_name="Tomek",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                kind="text",
+                content="Cześć, o której jutro?",
+                sent_at=t0 + dt.timedelta(minutes=30),
+            )
+            m_tm_m = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_tm_m"),
+                chat_id=f"!{tag}_tm_m:alfred.local",
+                canonical_chat_id=canon_tomek_m,
+                chat_name="Tomek",
+                is_group=False,
+                sender_name="Tomek",
+                owner_user_id="marta",
+                scope="PRIVATE:marta",
+                kind="text",
+                content="Cześć, o której jutro?",
+                sent_at=t0 + dt.timedelta(minutes=30),
+            )
+            self.assertIsNotNone(m_tm_p)
+            self.assertIsNotNone(m_tm_m)
+            self.assertNotEqual(m_tm_p, m_tm_m)
+            with pg._tx() as cur:
+                cur.execute(
+                    "SELECT canonical_chat_id, scope FROM messages_archive WHERE msg_id IN (%s, %s)",
+                    (m_tm_p, m_tm_m),
+                )
+                iso_map = dict(cur.fetchall())
+            self.assertEqual(iso_map[canon_tomek_p], "PRIVATE:przemek")
+            self.assertEqual(iso_map[canon_tomek_m], "PRIVATE:marta")
+
+            # --- Case E: Manual chat_scope_overrides lock prevents auto-promotion ---
+            pg.set_chat_scope_override(platform="whatsapp", chat_id=canon_locked, scope="PRIVATE:przemek")
+            m_lk_1 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_lk_p1"),
+                chat_id=f"!{tag}_lk_p:alfred.local",
+                canonical_chat_id=canon_locked,
+                remote_msg_id=f"wa:{tag}_stanza_lk_1",
+                chat_name=f"Locked {tag}",
+                is_group=True,
+                sender_name="Kuba",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                kind="text",
+                content="Wiadomość w zablokowanym zakresie",
+                sent_at=t0 + dt.timedelta(minutes=40),
+            )
+            m_lk_dup = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_lk_m1"),
+                chat_id=f"!{tag}_lk_m:alfred.local",
+                canonical_chat_id=canon_locked,
+                remote_msg_id=f"wa:{tag}_stanza_lk_1",
+                chat_name=f"Locked {tag}",
+                is_group=True,
+                sender_name="Kuba",
+                owner_user_id="marta",
+                scope="PRIVATE:marta",
+                kind="text",
+                content="Wiadomość w zablokowanym zakresie",
+                sent_at=t0 + dt.timedelta(minutes=40),
+            )
+            self.assertIsNotNone(m_lk_1)
+            self.assertIsNone(m_lk_dup)
+            with pg._tx() as cur:
+                cur.execute("SELECT scope, seen_by_owners FROM messages_archive WHERE msg_id = %s", (m_lk_1,))
+                lk_sc, lk_seen = cur.fetchone()
+            self.assertEqual(lk_sc, "PRIVATE:przemek")  # manual override strictly preserved!
+            self.assertEqual(sorted(lk_seen), ["marta", "przemek"])
+
+            # --- Case F: Retroactive deduplicate_archived_messages() merges pre-existing legacy dupes & repoints digests ---
+            with pg._tx() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO messages_archive (
+                        platform, external_event_id, chat_id, canonical_chat_id, chat_name, is_group,
+                        sender_name, owner_user_id, scope, kind, content, sent_at
+                    ) VALUES
+                    ('whatsapp', %s, %s, %s, %s, TRUE, 'Marek', 'przemek', 'PRIVATE:przemek', 'text', 'Legacy duplikat testowy 991', %s),
+                    ('whatsapp', %s, %s, %s, %s, TRUE, 'Marek (WA)', 'marta', 'PRIVATE:marta', 'text', 'Legacy duplikat testowy 991', %s)
+                    RETURNING msg_id
+                    """,
+                    (
+                        _track(f"${tag}_retro_1"), f"!{tag}_r1:alfred.local", canon_retro, f"Retro {tag}", t0 + dt.timedelta(minutes=50),
+                        _track(f"${tag}_retro_2"), f"!{tag}_r2:alfred.local", canon_retro, f"Retro {tag}", t0 + dt.timedelta(minutes=50, seconds=8),
+                    ),
+                )
+                retro_ids = [int(r[0]) for r in cur.fetchall()]
+                keeper_id, dup_id = retro_ids[0], retro_ids[1]
+            dig_id = pg.save_message_digest(
+                platform="whatsapp",
+                chat_id=canon_retro,
+                chat_name=f"Retro {tag}",
+                owner_user_id="marta",
+                scope="PRIVATE:marta",
+                summary="Testowy digest dla retro duplikatu",
+                action_today=False,
+                source_msg_ids=[dup_id],
+            )
+            dedup_stats = pg.deduplicate_archived_messages()
+            self.assertGreaterEqual(dedup_stats["duplicates_merged_content_hash"], 1)
+            self.assertGreaterEqual(dedup_stats["chats_promoted_household"], 1)
+            with pg._tx() as cur:
+                cur.execute(
+                    "SELECT msg_id, scope, seen_by_owners FROM messages_archive WHERE canonical_chat_id = %s",
+                    (canon_retro,),
+                )
+                r_after = cur.fetchall()
+                cur.execute("SELECT scope, source_msg_ids FROM message_digests WHERE digest_id = %s", (dig_id,))
+                d_scope, d_mids = cur.fetchone()
+            self.assertEqual(len(r_after), 1)
+            self.assertEqual(r_after[0][0], keeper_id)
+            self.assertEqual(r_after[0][1], "HOUSEHOLD")
+            self.assertEqual(sorted(r_after[0][2]), ["marta", "przemek"])
+            self.assertEqual(d_scope, "HOUSEHOLD")
+            self.assertEqual(list(d_mids), [keeper_id])
+
+            # --- Case G: Photo burst ("[Zdjęcie]" x3) & same-owner repeated text MUST NEVER collapse! ---
+            burst_ids = []
+            for idx in range(3):
+                bid = pg.save_archived_message(
+                    platform="whatsapp",
+                    external_event_id=_track(f"${tag}_burst_img_{idx}"),
+                    chat_id=f"!{tag}_grp_p:alfred.local",
+                    canonical_chat_id=canon_grp,
+                    remote_msg_id=f"wa:{tag}_stanza_img_{idx}",
+                    chat_name=f"Ekipa {tag}",
+                    is_group=True,
+                    sender_name="Ania",
+                    owner_user_id="przemek",
+                    scope="HOUSEHOLD",
+                    kind="image",
+                    content="[Zdjęcie]",
+                    media_url=f"mxc://alfred.local/burst_{tag}_{idx}",
+                    media_mime="image/jpeg",
+                    sent_at=t0 + dt.timedelta(minutes=60, seconds=idx * 2),
+                )
+                self.assertIsNotNone(bid)
+                burst_ids.append(bid)
+            # Same-owner repeated text "Tak" 5s apart with NULL remote_msg_id must also stay 2 rows
+            rep_t1 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_rep_txt_1"),
+                chat_id=f"!{tag}_grp_p:alfred.local",
+                canonical_chat_id=canon_grp,
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Ania",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Tak",
+                sent_at=t0 + dt.timedelta(minutes=61),
+            )
+            rep_t2 = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=_track(f"${tag}_rep_txt_2"),
+                chat_id=f"!{tag}_grp_p:alfred.local",
+                canonical_chat_id=canon_grp,
+                chat_name=f"Ekipa {tag}",
+                is_group=True,
+                sender_name="Ania",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                kind="text",
+                content="Tak",
+                sent_at=t0 + dt.timedelta(minutes=61, seconds=5),
+            )
+            self.assertIsNotNone(rep_t1)
+            self.assertIsNotNone(rep_t2)
+            # Retroactive deduplicate_archived_messages must preserve ALL 3 photos + BOTH "Tak" messages!
+            pg.deduplicate_archived_messages()
+            with pg._tx() as cur:
+                cur.execute(
+                    "SELECT COUNT(*) FROM messages_archive WHERE msg_id = ANY(%s)",
+                    (burst_ids + [rep_t1, rep_t2],),
+                )
+                self.assertEqual(int(cur.fetchone()[0]), 5)
+        finally:
+            with pg._tx() as cur:
+                cur.execute("DELETE FROM chat_scope_overrides WHERE chat_id = ANY(%s)", (test_canons,))
+                cur.execute("DELETE FROM message_digests WHERE chat_id = ANY(%s)", (test_canons,))
+                cur.execute(
+                    "DELETE FROM messages_archive WHERE external_event_id = ANY(%s) OR canonical_chat_id = ANY(%s)",
+                    (test_eids, test_canons),
+                )
 
 
 if __name__ == "__main__":

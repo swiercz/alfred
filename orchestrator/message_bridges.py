@@ -566,6 +566,8 @@ class ArchivedChatMessage:
     sent_at: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
     media_url: str | None = None
     media_mime: str | None = None
+    canonical_chat_id: str | None = None
+    remote_msg_id: str | None = None
 
 
 def epoch_to_utc(raw_ts: Any) -> dt.datetime | None:
@@ -636,6 +638,7 @@ class MatrixReadOnlyIngestor:
         person_registry_provider: Callable[[], PersonRegistry] | None = None,
         lid_map_provider: Callable[[], dict[str, str]] | None = None,
         bridge_ts_lookup: Callable[[str, str], dt.datetime | None] | None = None,
+        bridge_identity_lookup: Callable[..., dict[str, str | None]] | None = None,
     ) -> None:
         self.client = client
         self.accounts = list(accounts)
@@ -654,6 +657,7 @@ class MatrixReadOnlyIngestor:
         self._person_registry_provider = person_registry_provider
         self._lid_map_provider = lid_map_provider
         self._bridge_ts_lookup = bridge_ts_lookup
+        self._bridge_identity_lookup = bridge_identity_lookup
         self._persons_cache: tuple[float, PersonRegistry | None, dict[str, str]] = (0.0, None, {})
         self._orig_event_ts_cache: dict[str, dt.datetime | None] = {}
 
@@ -894,17 +898,84 @@ class MatrixReadOnlyIngestor:
 
         safe_text = sanitize_untrusted(raw_text)
 
+        human_members = {
+            uid: name
+            for uid, name in meta.members.items()
+            if not any(uid.lower().startswith(p) for p in _MANAGEMENT_BOT_PREFIXES)
+        }
+        non_owner_members = [
+            name for uid, name in human_members.items() if not uid.lower().startswith(f"@{owner.lower()}:")
+        ]
+        is_group = len(human_members) > 2
+        chat_name = sanitize_untrusted(meta.name or (non_owner_members[0] if non_owner_members else room_id))
+        member_tokens = list(human_members.keys())
+        is_spouse_dm = (not is_group) and (
+            resolve_chat_scope(
+                owner_user_id=owner,
+                member_ids=member_tokens,
+                chat_name=chat_name,
+                is_group=False,
+                resident_identifiers=self.resident_identifiers,
+            )
+            == "HOUSEHOLD"
+        )
+        canonical_chat_id: str | None = None
+        remote_msg_id: str | None = None
+        if self._bridge_identity_lookup is not None:
+            try:
+                ident = (
+                    self._bridge_identity_lookup(
+                        platform,
+                        event_id=target_event_id,
+                        room_id=room_id,
+                        owner_user_id=owner,
+                        is_spouse_dm=is_spouse_dm,
+                    )
+                    or {}
+                )
+                if ident.get("is_group") is not None:
+                    is_group = bool(ident["is_group"])
+                if ident.get("remote_chat_id"):
+                    member_tokens.append(str(ident["remote_chat_id"]))
+                # Re-evaluate spouse DM when portal metadata reveals a 1:1 DM (bridgev2 joins own ghost too -> 3 members)
+                if not is_group and not is_spouse_dm:
+                    is_spouse_dm = (
+                        resolve_chat_scope(
+                            owner_user_id=owner,
+                            member_ids=member_tokens,
+                            chat_name=chat_name,
+                            is_group=False,
+                            resident_identifiers=self.resident_identifiers,
+                        )
+                        == "HOUSEHOLD"
+                    )
+                canonical_chat_id = f"dm:{platform}:marta+przemek" if is_spouse_dm else (ident.get("canonical_chat_id") or None)
+                remote_msg_id = ident.get("remote_msg_id") or None
+            except Exception as exc:
+                log.debug("Bridge identity lookup failed (%s %s): %s", platform, target_event_id, exc)
+        if not canonical_chat_id:
+            canonical_chat_id = f"dm:{platform}:marta+przemek" if is_spouse_dm else room_id
+
         if is_replace:
             # 1. If the original event is already archived, update its content/kind/media in-place WITHOUT touching `sent_at`!
             if hasattr(self.store, "update_archived_message_replacement"):
-                updated_id = self.store.update_archived_message_replacement(
-                    external_event_id=target_event_id,
-                    content=safe_text,
-                    kind=kind,
-                    asr_confidence=asr_conf,
-                    media_url=media_url,
-                    media_mime=media_mime,
-                )
+                rep_kwargs: dict[str, Any] = {
+                    "external_event_id": target_event_id,
+                    "content": safe_text,
+                    "kind": kind,
+                    "asr_confidence": asr_conf,
+                    "media_url": media_url,
+                    "media_mime": media_mime,
+                }
+                if remote_msg_id:
+                    try:
+                        updated_id = self.store.update_archived_message_replacement(
+                            **rep_kwargs, remote_msg_id=remote_msg_id
+                        )
+                    except TypeError:
+                        updated_id = self.store.update_archived_message_replacement(**rep_kwargs)
+                else:
+                    updated_id = self.store.update_archived_message_replacement(**rep_kwargs)
                 if updated_id is not None:
                     self.stats["replacements_merged"] += 1
                     return None, None
@@ -943,17 +1014,12 @@ class MatrixReadOnlyIngestor:
             if resolved is not None:
                 sender_person_id = resolved.person_id
                 sender_name = resolved.display_name
-        human_members = {
-            uid: name
-            for uid, name in meta.members.items()
-            if not any(uid.lower().startswith(p) for p in _MANAGEMENT_BOT_PREFIXES)
-        }
-        non_owner_members = [
-            name for uid, name in human_members.items() if not uid.lower().startswith(f"@{owner.lower()}:")
-        ]
-        is_group = len(human_members) > 2
-        chat_name = sanitize_untrusted(meta.name or (non_owner_members[0] if non_owner_members else room_id))
-        override = self.scope_override_lookup(platform, room_id) if self.scope_override_lookup else None
+        override: str | None = None
+        if self.scope_override_lookup:
+            if canonical_chat_id and canonical_chat_id != room_id:
+                override = self.scope_override_lookup(platform, canonical_chat_id)
+            if override is None:
+                override = self.scope_override_lookup(platform, room_id)
         scope = resolve_chat_scope(
             owner_user_id=owner,
             member_ids=list(human_members.keys()),
@@ -967,6 +1033,8 @@ class MatrixReadOnlyIngestor:
             platform=platform,
             external_event_id=target_event_id,
             chat_id=room_id,
+            canonical_chat_id=canonical_chat_id,
+            remote_msg_id=remote_msg_id,
             chat_name=chat_name,
             is_group=is_group,
             sender_name=sender_name,
@@ -985,6 +1053,8 @@ class MatrixReadOnlyIngestor:
             platform=platform,
             external_event_id=target_event_id,
             chat_id=room_id,
+            canonical_chat_id=canonical_chat_id,
+            remote_msg_id=remote_msg_id,
             chat_name=chat_name,
             is_group=is_group,
             sender_name=sender_name,
@@ -1388,7 +1458,7 @@ class MatrixReadOnlyIngestor:
         urgency = "high" if action_today else "low"
         digest_id = self.store.save_message_digest(
             platform=first.platform,
-            chat_id=first.chat_id,
+            chat_id=first.canonical_chat_id or first.chat_id,
             chat_name=first.chat_name,
             owner_user_id=owner,
             scope=first.scope,
@@ -1725,10 +1795,12 @@ def import_whatsapp_export(
         )
         saved_here = 0
         for m in msgs:
+            eff_canon_cid = "dm:whatsapp:marta+przemek" if (eff_scope == "HOUSEHOLD" and not eff_group) else m.chat_id
             mid = store.save_archived_message(
                 platform=m.platform,
                 external_event_id=m.external_event_id,
                 chat_id=m.chat_id,
+                canonical_chat_id=eff_canon_cid,
                 chat_name=m.chat_name,
                 is_group=m.is_group,
                 sender_name=m.sender_name,

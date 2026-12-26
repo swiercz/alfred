@@ -2234,10 +2234,14 @@ async function loadMemoryBrowse() {
       const kindBadge = r.kind === "image"
         ? `<span class="pill pill-blue">🖼️ ${esc(r.kind)}</span>`
         : (r.kind === "voice" ? `<span class="pill pill-warn">🎙️ ${esc(r.kind)}</span>` : `<code>${esc(r.kind)}</code>`);
+      const ownersArr = Array.isArray(r.seen_by_owners) ? r.seen_by_owners : [];
+      const sharedPill = ownersArr.length >= 2
+        ? ` <span class="pill pill-ok" title="Zdeduplikowana wiadomość widziana przez oba sparowane konta: ${esc(ownersArr.join(", "))}">👥 ${esc(ownersArr.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(" + "))}</span>`
+        : "";
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
-      <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
+      <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span>${sharedPill}</div></td>
       <td><strong>${esc(r.chat_name)}</strong><div class="mt-4">${senderBadge}</div></td>
       <td>${kindBadge}${l2Link}</td>
       <td><div class="${thumbHtml ? "chat-msg-media-row" : ""}">${thumbHtml}<div><div>${esc(r.content)}</div>
@@ -3319,8 +3323,12 @@ function renderBridgeChatScopesTable() {
     const overrideTag = c.has_override ? ' <span class="pill pill-blue" title="Ręcznie nadpisano w panelu">ręczny</span>' : "";
     const chatPerson = !c.is_group ? findPersonInCache(c.chat_name) : null;
     const chatPersonBadge = chatPerson ? ` ${personLinkPillHtml(chatPerson)}` : "";
+    const seenOwners = Array.isArray(c.seen_by_owners) && c.seen_by_owners.length ? c.seen_by_owners : [c.owner_user_id].filter(Boolean);
+    const ownerInfoHtml = seenOwners.length >= 2
+      ? `<span class="pill pill-ok" title="Wspólny czat zdeduplikowany z parowań: ${esc(seenOwners.join(", "))}">👥 ${seenOwners.map((o) => esc(o.charAt(0).toUpperCase() + o.slice(1))).join(" + ")}</span>`
+      : `właściciel: ${personLinkPillHtml(seenOwners[0] || c.owner_user_id)}`;
     return `<tr>
-      <td><strong>${esc(c.chat_name)}</strong>${chatPersonBadge}${overrideTag}<div class="muted-note mt-4">właściciel: ${personLinkPillHtml(c.owner_user_id)}</div></td>
+      <td><strong>${esc(c.chat_name)}</strong>${chatPersonBadge}${overrideTag}<div class="muted-note mt-4">${ownerInfoHtml}</div></td>
       <td><span class="pill pill-purple">${esc(c.platform)}</span> <span class="pill pill-muted">${c.is_group ? "Grupa" : "1:1"}</span></td>
       <td><strong>${c.messages_count}</strong> <span class="muted-note">(L2: ${c.compressed_count})</span></td>
       <td class="muted-note">${fmtTime(c.latest)}</td>
@@ -5493,6 +5501,25 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#btn-bridges-compress").addEventListener("click", () => runBridgesCompress().catch((e) => showToast(e.message, true)));
+  if ($("#btn-deduplicate-bridges")) {
+    $("#btn-deduplicate-bridges").addEventListener("click", async () => {
+      const btn = $("#btn-deduplicate-bridges");
+      btn.disabled = true;
+      try {
+        const res = await apiJson("/api/bridges/deduplicate", { method: "POST", body: "{}" });
+        const merged = (res.duplicates_merged_remote_id ?? 0) + (res.duplicates_merged_content_hash ?? 0);
+        $("#chat-scopes-result").innerHTML = `<div class="alert alert-ok">
+          Sprawdzono <strong>${res.checked ?? 0}</strong> wiadomości: uzupełniono kanoniczne ID: <strong>${res.identities_backfilled ?? 0}</strong> • scalono duplikatów: <strong>${merged}</strong> (ID: ${res.duplicates_merged_remote_id ?? 0}, treść: ${res.duplicates_merged_content_hash ?? 0}) • awansowano czatów do 🏠 HOUSEHOLD: <strong>${res.chats_promoted_household ?? 0}</strong>.
+        </div>`;
+        showToast(`Deduplikacja zakończona: scalono ${merged} duplikatów`);
+        await loadBridgesTab();
+      } catch (err) {
+        showToast(`Błąd deduplikacji: ${err.message}`, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
   if ($("#btn-reclassify-scopes")) {
     $("#btn-reclassify-scopes").addEventListener("click", async () => {
       const btn = $("#btn-reclassify-scopes");

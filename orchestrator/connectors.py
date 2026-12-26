@@ -73,6 +73,7 @@ class SignalConnector:
             dm = env.get("dataMessage") or {}
             text = sanitize_untrusted(str(dm.get("message") or ""))
             attachments = dm.get("attachments") or []
+            dm_grp = dm.get("groupInfo") or {}
             if text or attachments:
                 out.append(
                     {
@@ -80,19 +81,25 @@ class SignalConnector:
                         "timestamp": dm.get("timestamp") or env.get("timestamp"),
                         "text": text,
                         "attachments": attachments,
+                        "group_id": str(dm_grp.get("groupId") or ""),
+                        "group_name": str(dm_grp.get("name") or ""),
                     }
                 )
                 continue
             sync_sent = (env.get("syncMessage") or {}).get("sentMessage") or {}
             s_text = sanitize_untrusted(str(sync_sent.get("message") or ""))
             s_att = sync_sent.get("attachments") or []
+            s_grp = sync_sent.get("groupInfo") or {}
             if s_text or s_att:
                 out.append(
                     {
                         "source": str(env.get("source") or self.sender_number),
+                        "destination": str(sync_sent.get("destination") or sync_sent.get("destinationNumber") or ""),
                         "timestamp": sync_sent.get("timestamp") or env.get("timestamp"),
                         "text": s_text,
                         "attachments": s_att,
+                        "group_id": str(s_grp.get("groupId") or ""),
+                        "group_name": str(s_grp.get("name") or ""),
                     }
                 )
         return out

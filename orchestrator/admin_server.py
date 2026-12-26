@@ -1699,6 +1699,13 @@ class AlfredAdminContext:
         dups = 0
         reg_persons = self.pg.load_persons() if hasattr(self.pg, "load_persons") else None
         for acc in accounts:
+            acc_digits = re.sub(r"\D+", "", acc)
+            acc_owner = "przemek"
+            for res_name, ph in res_phones.items():
+                p_dig = re.sub(r"\D+", "", ph)
+                if acc_digits and p_dig and p_dig.endswith(acc_digits[-9:]):
+                    acc_owner = res_name
+                    break
             try:
                 conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=acc)
                 msgs = conn.receive_messages()
@@ -1719,30 +1726,67 @@ class AlfredAdminContext:
                     if reg_persons is not None
                     else None
                 )
-                # Determine owner & scope from resident phone numbers
                 src_digits = re.sub(r"\D+", "", src)
-                owner = resolved_p.person_id if (resolved_p and resolved_p.person_id in ("przemek", "marta")) else "przemek"
-                if owner == "przemek":
-                    for res_name, ph in res_phones.items():
-                        if src_digits and re.sub(r"\D+", "", ph).endswith(src_digits[-9:]):
-                            owner = res_name
-                            break
-                eid = f"signal:{src}:{ts_raw or int(sent_at.timestamp() * 1000)}"
-                ov = override_fn("signal", src) if override_fn else None
+                dest = str(m.get("destination") or "").strip()
+                group_id = str(m.get("group_id") or "").strip()
+                group_name = str(m.get("group_name") or "").strip()
+                is_group = bool(group_id)
+                owner = acc_owner
+                src_is_self = bool(acc_digits and src_digits and acc_digits[-9:] == src_digits[-9:])
+                peer = dest if (src_is_self and dest) else src
+                peer_digits = re.sub(r"\D+", "", peer)
+                peer_person = (
+                    reg_persons.resolve_contact(platform="signal", sender_id=peer, phone=peer)
+                    if (reg_persons is not None and peer)
+                    else resolved_p
+                )
+                raw_chat_id = group_id if is_group else (peer or src)
+                chat_label = (
+                    f"Signal: {group_name or group_id}"
+                    if is_group
+                    else (f"Signal: {peer_person.display_name}" if peer_person else f"Signal {raw_chat_id}")
+                )
+                members_sig = [f"@{owner}:alfred.local", src]
+                if dest:
+                    members_sig.append(dest)
+                is_spouse_dm = (not is_group) and (
+                    resolve_chat_scope(
+                        owner_user_id=owner,
+                        member_ids=members_sig,
+                        chat_name=peer_person.display_name if peer_person else peer,
+                        is_group=False,
+                        resident_identifiers=res_ids,
+                    )
+                    == "HOUSEHOLD"
+                )
+                if is_group:
+                    canonical_chat_id = f"signal:group:{group_id}"
+                elif is_spouse_dm:
+                    canonical_chat_id = "dm:signal:marta+przemek"
+                else:
+                    canonical_chat_id = f"dm:signal:{owner}:{peer_digits or peer}"
+                ts_ms = int(ts_raw) if isinstance(ts_raw, (int, float)) else int(sent_at.timestamp() * 1000)
+                remote_msg_id = f"sig:{src_digits or src}:{ts_ms}"
+                eid = f"signal:{owner}:{src}:{ts_ms}"
+                ov = None
+                if override_fn:
+                    ov = override_fn("signal", canonical_chat_id) or override_fn("signal", raw_chat_id)
                 scope = resolve_chat_scope(
                     owner_user_id=owner,
-                    member_ids=[f"@{owner}:alfred.local", src],
-                    chat_name=resolved_p.display_name if resolved_p else src,
-                    is_group=False,
+                    member_ids=members_sig,
+                    chat_name=group_name if is_group else (peer_person.display_name if peer_person else peer),
+                    is_group=is_group,
                     resident_identifiers=res_ids,
                     override_scope=ov,
                 )
                 mid = self.pg.save_archived_message(
                     platform="signal",
                     external_event_id=eid,
-                    chat_id=src,
-                    chat_name=f"Signal: {resolved_p.display_name}" if resolved_p else f"Signal {src}",
-                    is_group=False,
+                    chat_id=raw_chat_id,
+                    canonical_chat_id=canonical_chat_id,
+                    remote_msg_id=remote_msg_id,
+                    chat_name=chat_label,
+                    is_group=is_group,
                     sender_name=resolved_p.display_name if resolved_p else src,
                     sender_id=src,
                     sender_person_id=resolved_p.person_id if resolved_p else None,
@@ -1850,6 +1894,11 @@ class AlfredAdminContext:
                 bridge_ts_lookup=(
                     self.pg.lookup_bridge_message_timestamp
                     if hasattr(self.pg, "lookup_bridge_message_timestamp")
+                    else None
+                ),
+                bridge_identity_lookup=(
+                    self.pg.lookup_bridge_event_identity
+                    if hasattr(self.pg, "lookup_bridge_event_identity")
                     else None
                 ),
             )
@@ -3462,6 +3511,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(res)
                 elif path == "/api/bridges/reclassify-scopes":
                     res = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
+                    self._send_json(res)
+                elif path == "/api/bridges/deduplicate":
+                    res = ctx.pg.deduplicate_archived_messages(ctx._resident_phones())
                     self._send_json(res)
                 elif path == "/api/bridges/compress":
                     max_b = max(1, min(int(body.get("max_batches") or 8), 40))
