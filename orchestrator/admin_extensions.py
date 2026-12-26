@@ -2385,3 +2385,264 @@ class AdminExtensions:
             raise RuntimeError(stderr_buf.getvalue().decode("utf-8", errors="replace")[:250])
         fname = f"alfred-pg-backup-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.sql"
         return sql_bytes, fname
+
+    # ------------------------------------------------------------------
+    # 16. Executive Homepage Summary (Single fast call for #tab-home)
+    # ------------------------------------------------------------------
+
+    def get_home_summary(self) -> dict[str, Any]:
+        """Aggregate all high-signal dashboard data for the default Homepage in one fast call."""
+        t0 = time.monotonic()
+        now = dt.datetime.now().astimezone()
+        header = self.ctx.header_status()
+        presence = self.get_presence_status()
+        audit = self.get_audit_summary()
+        quota = self.get_gemini_quota_status()
+        zones_map = self.get_audio_zones_map()
+        bio_sum = self.ctx.biometrics_storage_summary()
+
+        # Memory & Inbox quick counts (strictly respecting debug_mode)
+        mem_stats: dict[str, Any] = {}
+        try:
+            mem_stats = self.ctx.pg.admin_memory_stats(include_vaults=self.ctx.debug_mode)
+        except Exception:
+            pass
+
+        inbox_counts = {"unconfirmed_l3": 0, "missing_l2_emb": 0, "missing_l3_emb": 0, "uncompressed_chats": 0}
+        recent_activity: list[dict[str, Any]] = []
+        if hasattr(self.ctx.pg, "_tx"):
+            scope_clause = "" if self.ctx.debug_mode else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(f"SELECT COUNT(*) FROM memory_l3 WHERE confirmed = FALSE {scope_clause}")
+                    inbox_counts["unconfirmed_l3"] = int((cur.fetchone() or (0,))[0] or 0)
+                    cur.execute(f"SELECT COUNT(*) FROM memory_l2 WHERE embedding IS NULL {scope_clause}")
+                    inbox_counts["missing_l2_emb"] = int((cur.fetchone() or (0,))[0] or 0)
+                    cur.execute(f"SELECT COUNT(*) FROM memory_l3 WHERE embedding IS NULL {scope_clause}")
+                    inbox_counts["missing_l3_emb"] = int((cur.fetchone() or (0,))[0] or 0)
+                    cur.execute(f"SELECT COUNT(*) FROM messages_archive WHERE NOT compressed_to_l2 {scope_clause}")
+                    inbox_counts["uncompressed_chats"] = int((cur.fetchone() or (0,))[0] or 0)
+
+                    # Recent 6 L2 threads / messages highlights
+                    cur.execute(
+                        f"""
+                        SELECT session_id, zone, scope, active_topic, updated_at
+                        FROM memory_l2
+                        WHERE 1=1 {scope_clause}
+                        ORDER BY updated_at DESC
+                        LIMIT 4
+                        """
+                    )
+                    for r in cur.fetchall():
+                        recent_activity.append(
+                            {
+                                "kind": "l2",
+                                "id": r[0],
+                                "zone": r[1],
+                                "scope": r[2],
+                                "title": r[3] or r[0],
+                                "ts": _iso_or_none(r[4]),
+                            }
+                        )
+                    cur.execute(
+                        f"""
+                        SELECT msg_id, platform, chat_id, chat_name, sender_name, scope, content, sent_at
+                        FROM messages_archive
+                        WHERE 1=1 {scope_clause}
+                        ORDER BY sent_at DESC
+                        LIMIT 4
+                        """
+                    )
+                    for r in cur.fetchall():
+                        recent_activity.append(
+                            {
+                                "kind": "message",
+                                "id": int(r[0]),
+                                "platform": r[1],
+                                "chat_id": r[2],
+                                "chat_name": r[3],
+                                "sender": r[4],
+                                "scope": r[5],
+                                "title": f"{r[3]} ({r[4]}): {str(r[6] or '')[:90]}",
+                                "ts": _iso_or_none(r[7]),
+                            }
+                        )
+            except Exception:
+                pass
+        recent_activity.sort(key=lambda x: str(x.get("ts") or ""), reverse=True)
+
+        # Upcoming meetings & active action_today tasks (no blocking remote iCal refresh)
+        pro_ov: dict[str, Any] = {}
+        try:
+            pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False)
+        except Exception:
+            pass
+
+        # Bridges health summary
+        bridges_health: dict[str, Any] = {}
+        try:
+            bridges_health = self.ctx.bridge_monitor.check_all()
+        except Exception:
+            pass
+
+        # TTS active summary
+        tts_cfg: dict[str, Any] = {}
+        try:
+            tts_cfg = self.ctx.get_tts_config()
+        except Exception:
+            pass
+
+        # Biometrics enrolled count & clusters
+        enrolled_cnt = 0
+        try:
+            sid = self.ctx.get_speaker_identifier()
+            if sid is not None:
+                with sid._lock:
+                    enrolled_cnt = len(sid.profiles)
+        except Exception:
+            pass
+
+        # Build prioritized "Requires Attention" list
+        attention: list[dict[str, Any]] = []
+        for jb in (header.get("active_jobs") or {}).get("items") or []:
+            attention.append(
+                {
+                    "severity": jb.get("severity") or "blue",
+                    "icon": "⚙️",
+                    "title": jb.get("label"),
+                    "detail": jb.get("detail"),
+                    "tab": jb.get("tab") or "overview",
+                    "action": "Podgląd",
+                }
+            )
+        down_bridges = [k for k, v in bridges_health.items() if (v or {}).get("status") != "ok"]
+        if down_bridges:
+            attention.append(
+                {
+                    "severity": "err",
+                    "icon": "📡",
+                    "title": f"Nieaktywne mostki: {', '.join(down_bridges)}",
+                    "detail": "Sprawdź połączenie w zakładce Integracje Czatów",
+                    "tab": "bridges",
+                    "action": "Sprawdź",
+                }
+            )
+        cl_cnt = int(bio_sum.get("unknown_clusters") or 0)
+        if cl_cnt > 0:
+            attention.append(
+                {
+                    "severity": "warn",
+                    "icon": "🔍",
+                    "title": f"Nieznani mówcy do przypisania: {cl_cnt} (Osoba#)",
+                    "detail": "Przypisz głos do osoby z Katalogu, aby zaktualizować pamięć wstecz",
+                    "tab": "biometrics",
+                    "subtab": "clusters",
+                    "action": "Przypisz",
+                }
+            )
+        inb_clips = int(bio_sum.get("unassigned_inbox_clips") or 0)
+        if inb_clips > 0:
+            attention.append(
+                {
+                    "severity": "warn",
+                    "icon": "📥",
+                    "title": f"Biometria post factum: {inb_clips} nagrań czeka",
+                    "detail": "Odsłuchaj i przypisz nierozpoznane wypowiedzi",
+                    "tab": "biometrics",
+                    "subtab": "inbox",
+                    "action": "Otwórz",
+                }
+            )
+        if inbox_counts["unconfirmed_l3"] > 0:
+            attention.append(
+                {
+                    "severity": "warn",
+                    "icon": "📬",
+                    "title": f"Fakty L3 do zatwierdzenia: {inbox_counts['unconfirmed_l3']}",
+                    "detail": "Zweryfikuj nowe kandydatury w Skrzynce wiedzy",
+                    "tab": "memory",
+                    "action": "Zweryfikuj",
+                }
+            )
+        miss_vec = inbox_counts["missing_l2_emb"] + inbox_counts["missing_l3_emb"]
+        if miss_vec > 0:
+            attention.append(
+                {
+                    "severity": "blue",
+                    "icon": "🧲",
+                    "title": f"Brakujące wektory pgvector: {miss_vec}",
+                    "detail": f"L2: {inbox_counts['missing_l2_emb']} • L3: {inbox_counts['missing_l3_emb']} — kliknij Dogeneruj w Pamięci",
+                    "tab": "memory",
+                    "action": "Uzupełnij",
+                }
+            )
+        if inbox_counts["uncompressed_chats"] >= 50:
+            attention.append(
+                {
+                    "severity": "purple",
+                    "icon": "⚡",
+                    "title": f"Wiadomości czatów czekające na L2: {inbox_counts['uncompressed_chats']}",
+                    "detail": "Możesz uruchomić ręczną kompresję L1 → L2 (Gemma-4-12B)",
+                    "tab": "memory",
+                    "action": "Kompresuj",
+                }
+            )
+        cd_models = [m["model"] for m in (quota.get("models") or []) if m.get("cooldown")]
+        if cd_models:
+            attention.append(
+                {
+                    "severity": "warn",
+                    "icon": "☁️",
+                    "title": f"Aktywny cooldown Gemini: {', '.join(cd_models)}",
+                    "detail": "Router automatycznie korzysta z modeli zapasowych",
+                    "tab": "overview",
+                    "action": "Status",
+                }
+            )
+
+        return {
+            "timestamp": now.isoformat(),
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+            "debug_mode": self.ctx.debug_mode,
+            "header": header,
+            "presence": presence,
+            "tts": {
+                "engine": tts_cfg.get("engine"),
+                "voice": tts_cfg.get("voice"),
+                "speed": tts_cfg.get("speed"),
+            },
+            "memory": {
+                "l1_total": int((mem_stats.get("l1") or {}).get("total") or 0),
+                "l1_24h": int((mem_stats.get("l1") or {}).get("last_24h") or 0),
+                "l2_total": int((mem_stats.get("l2") or {}).get("total") or 0),
+                "l3_total": int(
+                    (mem_stats.get("l3") or {}).get("total" if self.ctx.debug_mode else "total_household")
+                    or (mem_stats.get("l3") or {}).get("total_public")
+                    or 0
+                ),
+                "kg_entities": int((mem_stats.get("kg") or {}).get("entities") or 0),
+                "kg_relations": int((mem_stats.get("kg") or {}).get("relations") or 0),
+                "messages_total": int((mem_stats.get("messages") or {}).get("total_public") or 0),
+                "digests_total": int((mem_stats.get("messages") or {}).get("digests_total") or 0),
+                "chat_apps": mem_stats.get("chat_apps") or {},
+            },
+            "inbox_counts": inbox_counts,
+            "biometrics": {
+                "enrolled_count": enrolled_cnt,
+                "wav_samples": int(bio_sum.get("wav_samples") or 0),
+                "unknown_clusters": cl_cnt,
+                "unassigned_inbox_clips": inb_clips,
+            },
+            "proactive": {
+                "policy": pro_ov.get("policy") or {},
+                "upcoming": (pro_ov.get("upcoming") or [])[:6],
+                "action_digests": (pro_ov.get("action_digests") or [])[:6],
+            },
+            "bridges_health": bridges_health,
+            "zones": zones_map.get("zones") or [],
+            "gateway_ok": bool(zones_map.get("gateway_ok")),
+            "audit": audit,
+            "gemini_quota": quota,
+            "attention": attention,
+            "recent_activity": recent_activity[:6],
+        }

@@ -381,6 +381,41 @@ class TestAdminExtensions(unittest.TestCase):
             self.assertEqual(by_id["pii_scrub"]["status"], "ok")
             self.assertEqual(by_id["embed_tts"]["status"], "ok")
 
+    def test_home_summary_aggregates_all_sections(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _FakeCtx(td)
+            ctx.header_status = lambda: {
+                "containers_running": 15,
+                "containers_total": 16,
+                "llms": ctx.probe_llms(),
+                "active_jobs": {"count": 1, "items": [{"id": "llm:gemma", "kind": "llm_busy", "label": "Gemma pracuje", "detail": "1", "tab": "overview", "severity": "blue"}]},
+            }
+            ctx.proactive_overview = lambda force_refresh_calendar=False: {
+                "policy": {"allow_voice": True, "house_mode": "SOLO_PRZEMEK"},
+                "upcoming": [],
+                "action_digests": [],
+            }
+            ctx.bridge_monitor = types.SimpleNamespace(check_all=lambda: {"whatsapp": {"status": "ok"}, "signal": {"status": "down"}})
+            ctx.pg.admin_memory_stats = lambda include_vaults=False: {
+                "l1": {"total": 10, "last_24h": 2},
+                "l2": {"total": 5},
+                "l3": {"total": 12, "total_household": 9},
+                "kg": {"entities": 8, "relations": 14},
+                "messages": {"total_public": 2100, "digests_total": 8},
+                "chat_apps": {},
+            }
+            ext = AdminExtensions(ctx)
+            home = ext.get_home_summary()
+            self.assertEqual(home["memory"]["l2_total"], 5)
+            self.assertEqual(home["memory"]["l3_total"], 9)
+            self.assertEqual(home["biometrics"]["enrolled_count"], 2)
+            self.assertEqual(home["tts"]["engine"], "wilga")
+            self.assertEqual(len(home["zones"]), 4)
+            # Attention list should flag busy Gemma + down Signal bridge
+            titles = " ".join(a["title"] for a in home["attention"])
+            self.assertIn("Gemma", titles)
+            self.assertIn("signal", titles)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,6 +5,7 @@ const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const TAB_TITLES = {
+  home: "Pulpit Alfreda — Najważniejsze informacje",
   chat: "Czat Alfreda — Pełny Flow Produkcyjny",
   overview: "Status Systemu, Kontenery Docker i Router Gemini",
   proactive: "Proaktywność — Spotkania (+Dojazd), Przypomnienia & Fallback Signal",
@@ -22,7 +23,7 @@ const CHAT_HISTORY_KEY = "alfred_admin_chat_history_v1";
 const CHAT_PREFS_KEY = "alfred_admin_chat_prefs_v1";
 const CHAT_HISTORY_LIMIT = 100;
 
-let activeTab = "chat";
+let activeTab = "home";
 let debugModeEnabled = false;
 let waPollTimer = null;
 let fbPollTimer = null;
@@ -548,10 +549,11 @@ function stopBridgePolling() {
 
 async function refreshActiveTab() {
   try {
-    if (activeTab !== "overview" && activeTab !== "chat") {
+    if (activeTab !== "overview" && activeTab !== "chat" && activeTab !== "home") {
       pingHeaderStatus({ silent: true });
     }
-    if (activeTab === "overview") await loadOverview();
+    if (activeTab === "home") await window.AlfredExt?.loadHomeTab?.();
+    else if (activeTab === "overview") await loadOverview();
     else if (activeTab === "proactive") await loadProactiveTab(false);
     else if (activeTab === "memory") await loadMemory();
     else if (activeTab === "kg") await loadKG();
@@ -7122,6 +7124,7 @@ async function loadDockerLogs(svc) {
 function buildCommandPaletteItems(query) {
   const q = (query || "").trim().toLowerCase();
   const items = [
+    { icon: "🏠", title: "Pulpit (Strona główna)", sub: "Domyślny przegląd Alfreda", run: () => switchTab("home") },
     { icon: "💬", title: "Czat (Pełny Flow)", sub: "Zakładka 1", run: () => switchTab("chat") },
     { icon: "📊", title: "Status i System", sub: "Zakładka 2 • Kontenery, Gemini, Redis", run: () => switchTab("overview") },
     { icon: "🔔", title: "Proaktywność i Dojazd", sub: "Zakładka 3 • Spotkania, Przypomnienia, Fallback Signal", run: () => switchTab("proactive") },
@@ -7232,8 +7235,11 @@ document.addEventListener("DOMContentLoaded", () => {
   const initialTab = (window.location.hash || "").replace(/^#/, "");
   if (initialTab && TAB_TITLES[initialTab]) {
     switchTab(initialTab);
+  } else {
+    switchTab("home");
   }
 
+  $("#brand-home-link")?.addEventListener("click", () => switchTab("home"));
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   $("#btn-refresh").addEventListener("click", refreshActiveTab);
 

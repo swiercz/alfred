@@ -15,6 +15,219 @@
   let matchSuggestionsCache = [];
 
   // -------------------------------------------------------------------------
+  // 0. Executive Homepage / Pulpit (Default View + Logo Click)
+  // -------------------------------------------------------------------------
+  ext.loadHomeTab = async function loadHomeTab() {
+    const kpiWrap = $("#home-kpi-cards");
+    if (!kpiWrap) return;
+    try {
+      const d = await apiJson("/api/home");
+      if (d.header) updateLiveStatusPill(d.header);
+      if (typeof d.debug_mode === "boolean") setDebugModeUI(d.debug_mode);
+
+      // Greeting + live context strip
+      const hr = new Date().getHours();
+      const greet = hr < 12 ? "Dzień dobry" : (hr < 18 ? "Dzień dobry" : "Dobry wieczór");
+      const dateStr = new Date().toLocaleDateString("pl-PL", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+      if ($("#home-greeting")) $("#home-greeting").textContent = `${greet}! Dziś jest ${dateStr}`;
+
+      const pres = d.presence || {};
+      const tts = d.tts || {};
+      const aud = d.audit || {};
+      const ctxPills = $("#home-context-pills");
+      if (ctxPills) {
+        ctxPills.innerHTML = [
+          `<span class="pill ${pres.override ? "pill-warn" : "pill-ok"}">🏠 ${esc(pres.house_mode || "FAMILY")}${pres.override ? " (nadpisane)" : ""}</span>`,
+          `<span class="pill ${pres.ha_house_mode && pres.ha_house_mode !== "day" ? "pill-warn" : "pill-muted"}">HA: ${esc(pres.ha_house_mode || "day")}</span>`,
+          tts.engine ? `<span class="pill pill-purple">🔊 ${esc(tts.engine)}:${esc(tts.voice || "")} (${Number(tts.speed || 1).toFixed(2)}×)</span>` : "",
+          `<span class="pill pill-ok">🛡️ Lokalnie 24h: ${aud.local_pct_24h ?? 100}%</span>`,
+          `<span class="pill pill-muted">⚡ Pulpit w ${d.elapsed_ms ?? 0} ms</span>`,
+        ]
+          .filter(Boolean)
+          .join("");
+      }
+
+      // 4 Executive KPI Cards
+      const hdr = d.header || {};
+      const llms = hdr.llms || {};
+      const bLbl = llms.bocian?.ok ? (llms.bocian.busy ? "⚙️" : "OK") : "OFF";
+      const gLbl = llms.gemma?.ok ? (llms.gemma.busy ? "⚙️" : "OK") : "OFF";
+      const mem = d.memory || {};
+      const inb = d.inbox_counts || {};
+      const bio = d.biometrics || {};
+      const br = d.bridges_health || {};
+      const brUp = Object.values(br).filter((x) => x?.status === "ok").length;
+      const brTot = Object.keys(br).length;
+
+      kpiWrap.innerHTML = [
+        {
+          tab: "overview",
+          title: "🤖 System & Modele LLM",
+          val: `${hdr.containers_running ?? 0}/${hdr.containers_total ?? 0}`,
+          meta: [`Bocian: <strong>${bLbl}</strong>`, `Gemma: <strong>${gLbl}</strong>`, `AudioGW: <strong>${d.gateway_ok ? "OK" : "OFF"}</strong>`],
+        },
+        {
+          tab: "memory",
+          title: "🧠 Pamięć & Wiedza",
+          val: `${mem.l3_total ?? 0} <span class="kpi-unit">L3</span> • ${mem.l2_total ?? 0} <span class="kpi-unit">L2</span>`,
+          meta: [`L1: <strong>${mem.l1_total ?? 0}</strong>`, `KG: <strong>${mem.kg_entities ?? 0}/${mem.kg_relations ?? 0}</strong>`, inb.unconfirmed_l3 ? `Do zatw.: <strong>${inb.unconfirmed_l3}</strong>` : ""],
+        },
+        {
+          tab: "bridges",
+          title: "📱 Komunikatory & Czaty",
+          val: `${(mem.messages_total ?? 0).toLocaleString("pl-PL")} <span class="kpi-unit">wiad.</span>`,
+          meta: [`Mostki: <strong>${brUp}/${brTot} OK</strong>`, `Czeka L2: <strong>${inb.uncompressed_chats ?? 0}</strong>`, `Streszcz.: <strong>${mem.digests_total ?? 0}</strong>`],
+        },
+        {
+          tab: "biometrics",
+          title: "🧬 Biometria & Mówcy",
+          val: `${bio.enrolled_count ?? 0} <span class="kpi-unit">wzorc.</span>`,
+          meta: [`Próbki WAV: <strong>${bio.wav_samples ?? 0}</strong>`, `Osoba#: <strong>${bio.unknown_clusters ?? 0}</strong>`, `Post factum: <strong>${bio.unassigned_inbox_clips ?? 0}</strong>`],
+        },
+      ]
+        .map(
+          (c) => `<div class="kpi-card kpi-clickable" data-home-nav="${esc(c.tab)}" title="Kliknij, aby przejść do zakładki">
+            <div class="kpi-title">${c.title}</div>
+            <div class="kpi-value">${c.val}</div>
+            <div class="kpi-sub"><div class="kpi-meta-list">${c.meta.filter(Boolean).map((m) => `<span class="kpi-meta-item">${m}</span>`).join("")}</div></div>
+          </div>`
+        )
+        .join("");
+
+      // Highlight active HA mode chip on homepage
+      $$("[data-home-ha-mode]").forEach((ch) => {
+        const isOn = ch.dataset.homeHaMode === (pres.ha_house_mode || "day");
+        ch.classList.toggle("btn-primary", isOn);
+      });
+
+      // Proactive policy + upcoming + action digests
+      const pro = d.proactive || {};
+      const pol = pro.policy || {};
+      const polEl = $("#home-proactive-policy");
+      if (polEl) {
+        polEl.innerHTML = `<div class="alert ${pol.allow_voice ? "alert-ok" : "alert-info"}" style="padding:8px 11px;font-size:12.2px">
+          ${pol.allow_voice ? "🔊 Głos w mieszkaniu: <strong>AKTYWNY</strong>" : "💬 Tryb cichy / prywatny: powiadomienia idą automatycznie na <strong>Signal 1:1</strong>"}
+          ${pol.fallback_label ? ` • ${esc(pol.fallback_label)}` : ""}
+        </div>`;
+      }
+
+      const upList = $("#home-upcoming-list");
+      const upcoming = pro.upcoming || [];
+      if (upList) {
+        upList.innerHTML = upcoming.length
+          ? upcoming
+              .map((it) => {
+                const leave = !it.is_online && (it.travel_minutes || 0) > 0
+                  ? `<span class="pill pill-warn">🚗 Wyjście ${esc(it.leave_hhmm)} (${it.travel_minutes}m)</span>`
+                  : '<span class="pill pill-muted">💻 Online / 0m</span>';
+                return `<div class="home-att-row">
+                  <div><strong>${esc(it.start_hhmm || "—")} • ${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}</div>
+                  ${leave}
+                </div>`;
+              })
+              .join("")
+          : '<div class="muted-note">✅ Brak nadchodzących spotkań lub przypomnień na najbliższe godziny.</div>';
+      }
+
+      const digList = $("#home-digests-list");
+      const digests = pro.action_digests || [];
+      if (digList) {
+        digList.innerHTML = digests.length
+          ? `<div class="kv-key" style="font-weight:700;margin-bottom:2px">📌 Aktywne sprawy z czatów na dziś (${digests.length}):</div>` +
+            digests
+              .map(
+                (dg) => `<div class="home-att-row">
+                  <div style="flex:1;min-width:180px"><strong>[${esc(dg.chat_name)}]</strong> ${esc(String(dg.summary || "").slice(0, 120))}</div>
+                  <button type="button" class="btn btn-secondary btn-xs" data-home-digest-done="${dg.id}" title="Oznacz jako zrobione">✓ Zrobione</button>
+                </div>`
+              )
+              .join("")
+          : "";
+      }
+
+      // Attention / Action Items + Gemini 24h Quota Mini Strip
+      const attList = $("#home-attention-list");
+      const att = d.attention || [];
+      if (attList) {
+        attList.innerHTML = att.length
+          ? att
+              .map(
+                (a) => `<div class="home-att-row sev-${esc(a.severity || "blue")}">
+                  <div style="flex:1;min-width:180px">
+                    <strong>${a.icon || "•"} ${esc(a.title)}</strong>
+                    <div class="muted-note">${esc(a.detail || "")}</div>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-xs" data-home-att-tab="${esc(a.tab || "overview")}" data-home-att-subtab="${esc(a.subtab || "")}">${esc(a.action || "Otwórz")} →</button>
+                </div>`
+              )
+              .join("")
+          : '<div class="alert alert-ok">✅ Wszystko działa stabilnie — brak zaległych zadań i alertów.</div>';
+      }
+
+      const qStrip = $("#home-quota-strip");
+      const gq = d.gemini_quota || {};
+      if (qStrip) {
+        const topModels = (gq.models || []).slice(0, 3);
+        qStrip.innerHTML =
+          `<div class="kv-key" style="font-weight:700;margin-bottom:6px">☁️ Limity Gemini Free Tier (24 h: ${gq.total_calls_24h ?? 0} zapytań):</div>` +
+          `<div class="kv-list">` +
+          topModels
+            .map((m) => {
+              const pct = Math.min(100, Number(m.rpd_pct || 0));
+              const cls = m.cooldown ? "is-err" : (pct >= 80 ? "is-err" : (pct >= 50 ? "is-warn" : "is-ok"));
+              return `<div class="meter-row">
+                <div class="meter-head"><code>${esc(m.model)}</code><span class="muted-note">RPD <strong>${m.rpd_used}/${m.rpd_limit}</strong> • RPM ${m.rpm_used}/${m.rpm_limit}</span></div>
+                <div class="meter-track"><div class="meter-fill ${cls}" style="width:${Math.max(m.rpd_used > 0 ? 3 : 0, pct)}%"></div></div>
+              </div>`;
+            })
+            .join("") +
+          `</div>`;
+      }
+
+      // Zones Mini Strip + Recent Activity
+      const zWrap = $("#home-zones-strip");
+      if (zWrap) {
+        zWrap.innerHTML = (d.zones || [])
+          .map(
+            (z) => `<div class="home-zone-mini ${z.private_mode ? "is-private" : ""}">
+              <div><strong>📍 ${esc(z.zone)}</strong><div class="muted-note">RAM L1: ${z.redis_l1_entries}</div></div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-xs" data-zone-test-tts="${esc(z.zone)}" title="Testuj komunikat głosowy w strefie">🔊</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-zone-toggle-priv="${esc(z.zone)}" data-zone-priv-next="${z.private_mode ? "0" : "1"}" title="Przełącz tryb prywatny strefy">${z.private_mode ? "🔕" : "🎙️"}</button>
+              </div>
+            </div>`
+          )
+          .join("");
+      }
+
+      const actList = $("#home-activity-list");
+      const acts = d.recent_activity || [];
+      if (actList) {
+        actList.innerHTML = acts.length
+          ? `<div class="kv-key" style="font-weight:700;margin-bottom:2px">🕒 Ostatnia aktywność (L2 &amp; Czaty):</div>` +
+            acts
+              .map((a) => {
+                const icon = a.kind === "l2" ? "🧵" : "💬";
+                const btn = a.kind === "message"
+                  ? `<button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(a.platform)}" data-chat-id="${esc(a.chat_id || "")}" data-chat-name="${esc(a.chat_name || "")}">💬 Wątek</button>`
+                  : `<button type="button" class="btn btn-secondary btn-xs" data-home-nav="memory">🧠 L2</button>`;
+                return `<div class="home-att-row">
+                  <div style="flex:1;min-width:170px">
+                    <span>${icon} ${esc(a.title)}</span>
+                    <div class="muted-note">${fmtTime(a.ts)} • ${esc(a.kind === "l2" ? a.zone : a.platform)}</div>
+                  </div>
+                  ${btn}
+                </div>`;
+              })
+              .join("")
+          : '<div class="muted-note">Brak ostatniej aktywności do wyświetlenia.</div>';
+      }
+    } catch (err) {
+      kpiWrap.innerHTML = `<div class="alert alert-err" style="grid-column:1 / -1">Błąd ładowania pulpitu: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
   // 1. Global Background Jobs Tray (Topbar)
   // -------------------------------------------------------------------------
   ext.renderJobsTray = function renderJobsTray(activeJobs) {
@@ -165,6 +378,7 @@
     await ext.loadPresenceStatus();
     pingHeaderStatus({ silent: true });
     if (activeTab === "proactive") loadProactiveTab(false).catch(() => {});
+    if (activeTab === "home") ext.loadHomeTab();
   }
 
   // -------------------------------------------------------------------------
@@ -860,6 +1074,43 @@
   // Event Wiring
   // -------------------------------------------------------------------------
   document.addEventListener("DOMContentLoaded", () => {
+    // Homepage quick ask & shortcuts
+    $("#home-quick-ask-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      const inp = $("#home-quick-ask-input");
+      const q = (inp?.value || "").trim();
+      if (!q) return;
+      inp.value = "";
+      switchTab("chat");
+      setTimeout(() => {
+        if ($("#chat-input")) $("#chat-input").value = "";
+        sendChatMessage(q).catch((err) => showToast(err.message, true));
+      }, 60);
+    });
+    const runHomeBriefing = async (speak) => {
+      const box = $("#home-briefing-box");
+      if (!box) return;
+      box.classList.remove("hidden");
+      box.innerHTML = `<div class="alert alert-info">⏳ Przygotowuję poranny briefing${speak ? " + TTS" : ""}…</div>`;
+      try {
+        const res = await apiJson("/api/proactive/briefing", {
+          method: "POST",
+          body: JSON.stringify({ speaker: "przemek", speak: !!speak }),
+        });
+        if (res.wav_b64) { audioQueue.unlock(); audioQueue.stop(); audioQueue.enqueueBase64Wav(res.wav_b64); }
+        box.innerHTML = `<div class="alert alert-ok"><strong>☀️ Poranny briefing:</strong><div class="mt-4" style="white-space:pre-wrap">${esc(res.text)}</div></div>`;
+      } catch (err) {
+        box.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      }
+    };
+    $("#btn-home-briefing")?.addEventListener("click", () => runHomeBriefing(false));
+    $("#btn-home-briefing-speak")?.addEventListener("click", () => runHomeBriefing(true));
+    $("#btn-home-add-l3")?.addEventListener("click", () => ext.openManualL3Modal());
+    $("#btn-home-smoke")?.addEventListener("click", () => {
+      switchTab("overview");
+      setTimeout(() => runSmokeTestsUI(), 140);
+    });
+
     $("#btn-telemetry-refresh")?.addEventListener("click", () => {
       ext.loadSystemTelemetry();
       ext.loadPresenceStatus();
@@ -1069,6 +1320,45 @@
     document.addEventListener("click", async (e) => {
       const t = e.target;
 
+      const homeNav = t.closest?.("[data-home-nav]");
+      if (homeNav) {
+        switchTab(homeNav.dataset.homeNav);
+        return;
+      }
+      const homeAtt = t.closest?.("[data-home-att-tab]");
+      if (homeAtt) {
+        const tab = homeAtt.dataset.homeAttTab;
+        const sub = homeAtt.dataset.homeAttSubtab;
+        switchTab(tab);
+        if (tab === "biometrics" && sub) setTimeout(() => switchBioSubtab(sub), 120);
+        return;
+      }
+      const homeHa = t.closest?.("[data-home-ha-mode]");
+      if (homeHa) {
+        try {
+          await apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: homeHa.dataset.homeHaMode }) });
+          showToast(`Ustawiono tryb domu HA: ${homeHa.dataset.homeHaMode}`);
+          ext.loadHomeTab();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+      const homeDig = t.closest?.("[data-home-digest-done]");
+      if (homeDig) {
+        try {
+          await apiJson("/api/proactive/digests/status", {
+            method: "POST",
+            body: JSON.stringify({ id: Number(homeDig.dataset.homeDigestDone), action: "done" }),
+          });
+          showToast("Oznaczono sprawę jako zrobioną");
+          ext.loadHomeTab();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
       const jobBtn = t.closest?.("[data-job-jump-tab]");
       if (jobBtn) {
         const dt = $("#jobs-tray");
@@ -1119,6 +1409,7 @@
           showToast(`Zmieniono tryb prywatny strefy ${zPriv.dataset.zoneTogglePriv}`);
           ext.loadAudioZones();
           if (activeTab === "overview") loadOverview().catch(() => {});
+          if (activeTab === "home") ext.loadHomeTab();
         } catch (err) {
           showToast(err.message, true);
         }

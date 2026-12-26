@@ -6204,6 +6204,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._serve_static(path[len("/static/") :])
                 elif path == "/api/status/header":
                     self._send_json(ctx.header_status())
+                elif path == "/api/home":
+                    self._send_json(ctx.ext.get_home_summary())
                 elif path == "/api/overview":
                     self._send_json(ctx.overview())
                 elif path == "/api/memory/stats":

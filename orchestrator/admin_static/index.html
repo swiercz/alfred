@@ -9,13 +9,13 @@
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand">
+      <button type="button" id="brand-home-link" class="brand brand-btn" title="Przejdź do strony głównej (Pulpit)">
         <div class="brand-logo">A</div>
         <div>
           <div class="brand-title">ALFRED</div>
           <div class="brand-sub">Newton VM 107 • 100% Docker</div>
         </div>
-      </div>
+      </button>
 
       <div id="vault-shield" class="vault-shield" title="W trybie normalnym przeglądanie, statystyki, KG i kasowanie wykluczają sejfy PRIVATE:* i flagę SECRET. W trybie DEBUG podgląd sejfów jest odblokowany w panelu. Czat zawsze respektuje tryb SOLO / kanał 1:1 i kieruje sejfy wyłącznie do lokalnego Bociana.">
         🔒 Sejfy: <strong>ZABLOKOWANE</strong>
@@ -27,7 +27,8 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-btn active" data-tab="chat">💬 Czat (Pełny Flow)</button>
+        <button class="nav-btn active" data-tab="home">🏠 Pulpit</button>
+        <button class="nav-btn" data-tab="chat">💬 Czat (Pełny Flow)</button>
         <button class="nav-btn" data-tab="overview">📊 Status i System</button>
         <button class="nav-btn" data-tab="proactive">🔔 Proaktywność</button>
         <button class="nav-btn" data-tab="memory">🧠 Pamięć &amp; Dreaming</button>
@@ -54,7 +55,7 @@
       <header class="topbar">
         <div class="topbar-left">
           <button type="button" id="btn-toggle-sidebar" class="btn btn-secondary btn-sm" title="Zwiń / rozwiń pasek boczny (⌘B)">◧</button>
-          <h1 id="page-title">Czat Alfreda — Pełny Flow Produkcyjny</h1>
+          <h1 id="page-title">Pulpit Alfreda — Najważniejsze informacje</h1>
           <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
           <details id="jobs-tray" class="jobs-tray">
             <summary id="jobs-tray-pill" class="pill pill-muted" title="Aktywne zadania w tle (Dreaming, Backfill, Pass 2 STT, LLM, Nadpisania HPS)">⚙️ 0 w tle</summary>
@@ -71,9 +72,110 @@
       </header>
 
       <!-- =================================================================
+           TAB 0: HOMEPAGE / EXECUTIVE DASHBOARD (DEFAULT VIEW)
+           ================================================================= -->
+      <section id="tab-home" class="tab-panel active">
+        <div class="card home-hero">
+          <div class="home-hero-top">
+            <div>
+              <h2 id="home-greeting" class="home-greeting">Cześć! Oto podsumowanie Alfreda</h2>
+              <div id="home-context-pills" class="dbg-pills mt-4"></div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-home-briefing" class="btn btn-secondary btn-sm">☀️ Poranny briefing</button>
+              <button type="button" id="btn-home-briefing-speak" class="btn btn-secondary btn-sm">🔊 Odsłuchaj</button>
+              <button type="button" id="btn-home-add-l3" class="btn btn-secondary btn-sm">➕ Fakt L3</button>
+              <button type="button" id="btn-home-smoke" class="btn btn-secondary btn-sm">🧪 Testy dymne</button>
+            </div>
+          </div>
+
+          <form id="home-quick-ask-form" class="home-ask-bar mt-12">
+            <input type="text" id="home-quick-ask-input" placeholder="Zapytaj Alfreda lub wpisz polecenie… (przeniesie od razu do pełnego Czatu)" autocomplete="off" />
+            <button type="submit" class="btn btn-primary">💬 Zapytaj →</button>
+          </form>
+          <div id="home-briefing-box" class="mt-8 hidden"></div>
+        </div>
+
+        <!-- 4 Clickable Executive KPI Cards -->
+        <div class="grid-4" id="home-kpi-cards">
+          <div class="kpi-card"><div class="kpi-title">Ładowanie pulpitu…</div><div class="kpi-value">—</div></div>
+        </div>
+
+        <!-- Row 2: Today & Proactive + Attention / Queues -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📅 Dzisiaj, spotkania (+Dojazd) i sprawy z czatów</h2>
+                <div class="muted-note mt-4">Szybkie przełączanie trybu domu / obecności oraz najbliższe terminy i aktywne zadania.</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="proactive">Proaktywność →</button>
+            </div>
+            <div class="quick-prompts mt-4" id="home-mode-chips">
+              <button type="button" class="chip" data-home-ha-mode="day">☀️ Dzień</button>
+              <button type="button" class="chip" data-home-ha-mode="movie">🎬 Kino (→ Signal)</button>
+              <button type="button" class="chip" data-home-ha-mode="night">🌙 Noc</button>
+              <button type="button" class="chip" data-home-ha-mode="away">🚪 Wyjście</button>
+              <button type="button" class="chip" data-hps-preset="GUESTS" data-hps-mins="180" data-hps-reason="Pulpit: Goście">🥂 Goście 3 h</button>
+              <button type="button" class="chip" data-hps-clear="1">↩️ Auto HPS</button>
+            </div>
+            <div id="home-proactive-policy" class="mt-8"></div>
+            <div id="home-upcoming-list" class="kv-list mt-8"></div>
+            <div id="home-digests-list" class="kv-list mt-8"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>⚡ Wymaga uwagi, kolejki i limity</h2>
+                <div class="muted-note mt-4">Aktywne zadania w tle, niepotwierdzone fakty, nieznani mówcy <code>Osoba#</code>, mostki oraz użycie Gemini 24 h.</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="overview">Status i System →</button>
+            </div>
+            <div id="home-attention-list" class="kv-list mt-4"></div>
+            <div id="home-quota-strip" class="mt-12"></div>
+          </div>
+        </div>
+
+        <!-- Row 3: Audio Zones & Recent Activity + Launchpad -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🎙️ Strefy domu i ostatnia aktywność</h2>
+                <div class="muted-note mt-4">Szybkie wyciszanie stref prywatnych, test głosu oraz ostatnie wątki L2 i wiadomości.</div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="memory">Pamięć →</button>
+            </div>
+            <div id="home-zones-strip" class="grid-2 mt-4" style="gap:8px"></div>
+            <div id="home-activity-list" class="kv-list mt-12"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🧭 Szybki dostęp (Launchpad)</h2>
+                <div class="muted-note mt-4">Najważniejsze narzędzia i moduły Alfreda w jednym kliknięciu (albo <code>Ctrl+K</code>).</div>
+              </div>
+            </div>
+            <div class="home-launchpad mt-4">
+              <button type="button" class="launch-tile" data-home-nav="chat"><strong>💬 Czat &amp; Nasłuch</strong><span>Pełny flow, głos TTS/STT, biometria Auto</span></button>
+              <button type="button" class="launch-tile" data-home-nav="memory"><strong>🧠 Pamięć &amp; Dreaming</strong><span>L1/L2/L3, Skrzynka wiedzy, RAG Playground</span></button>
+              <button type="button" class="launch-tile" data-home-nav="kg"><strong>🕸️ Graf Wiedzy (KG)</strong><span>Interaktywny graf encji, relacji i ścieżek</span></button>
+              <button type="button" class="launch-tile" data-home-nav="persons"><strong>👥 Katalog osób</strong><span>Telefony, Messenger, sugestie, Oś czasu</span></button>
+              <button type="button" class="launch-tile" data-home-nav="biometrics"><strong>🧬 Biometria głosu</strong><span>Wzorce WAV, Osoba#, post factum, macierz</span></button>
+              <button type="button" class="launch-tile" data-home-nav="bridges"><strong>📱 Integracje Czatów</strong><span>WhatsApp, Messenger, Signal 1:1/Grupy, Backfill</span></button>
+              <button type="button" class="launch-tile" data-home-nav="config"><strong>🔑 Konfiguracja &amp; Backup</strong><span>Globalny TTS, .env, Snapshot JSON i pg_dump</span></button>
+              <button type="button" class="launch-tile" data-home-nav="audit"><strong>📜 Audyt &amp; Logi</strong><span>Logi kolorowane, PII Scrubbing, egress</span></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
            TAB 1: FULL-FLOW WEB CHAT
            ================================================================= -->
-      <section id="tab-chat" class="tab-panel active">
+      <section id="tab-chat" class="tab-panel">
         <div class="card chat-controls-compact">
           <div class="chat-quickbar">
             <select id="chat-speaker" class="select-sm" title="Mówca (Auto = lokalna biometria głosu CAM++_LM jak w domu, albo ręczna symulacja osoby z Katalogu osób)">
