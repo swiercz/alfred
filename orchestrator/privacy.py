@@ -181,14 +181,18 @@ def filter_l3_facts(
         elif state.mode == HouseMode.SOLO_MARTA:
             ok = fact.scope in ("HOUSEHOLD", "PRIVATE:marta")
         elif state.mode == HouseMode.FAMILY:
-            ok = fact.scope == "HOUSEHOLD"
+            ok = fact.scope == "HOUSEHOLD" and "SECRET" not in fact.flags
         elif state.mode == HouseMode.RELATIVES:
-            ok = fact.scope == "HOUSEHOLD" and "RELATIVES" in fact.flags
+            ok = fact.scope == "HOUSEHOLD" and bool(fact.flags & {"PUBLIC", "RELATIVES"}) and "SECRET" not in fact.flags
         elif state.mode == HouseMode.CARETAKER:
-            ok = fact.scope == "HOUSEHOLD" and bool(fact.flags & {"CARETAKER", "RELATIVES"})
+            ok = fact.scope == "HOUSEHOLD" and bool(fact.flags & {"PUBLIC", "RELATIVES", "CARETAKER"}) and "SECRET" not in fact.flags
         elif state.mode == HouseMode.GUESTS:
-            # U13: only facts known to every single person present
-            ok = fact.scope == "HOUSEHOLD" and state.present_ids.issubset(fact.known_to)
+            # U13: facts explicitly marked PUBLIC or known to every single person present
+            ok = (
+                fact.scope == "HOUSEHOLD"
+                and "SECRET" not in fact.flags
+                and ("PUBLIC" in fact.flags or state.present_ids.issubset(fact.known_to))
+            )
         else:
             ok = False
 
@@ -234,3 +238,180 @@ def allowed_scopes_for_turn(
     if state.mode == HouseMode.FAMILY:
         return ["HOUSEHOLD"]
     return []
+
+
+# Predefined visibility presets used for 1-click & cascading reclassification across L3/L2/L1/KG/chats
+ALLOWED_MEMORY_SCOPES = frozenset({"HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"})
+ALLOWED_PRIVACY_FLAGS = frozenset({"PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN", "SECRET"})
+
+VISIBILITY_PRESETS: dict[str, dict[str, object]] = {
+    "public": {
+        "id": "public",
+        "label": "🌍 Publiczny (Goście, Bliscy, Rodzina)",
+        "scope": "HOUSEHOLD",
+        "owner_id": None,
+        "flags": ["PUBLIC", "RELATIVES", "CARETAKER"],
+        "hidden_from": [],
+        "description": "Dostępny przy gościach (GUESTS), bliskich (RELATIVES), opiekunce i domownikach.",
+    },
+    "relatives": {
+        "id": "relatives",
+        "label": "👴 Bliscy / Rodzina dalsza (RELATIVES)",
+        "scope": "HOUSEHOLD",
+        "owner_id": None,
+        "flags": ["RELATIVES", "CARETAKER"],
+        "hidden_from": [],
+        "description": "Dostępny przy dziadkach/rodzinie (RELATIVES), opiekunce i domownikach; ukryty przy gościach.",
+    },
+    "caretaker": {
+        "id": "caretaker",
+        "label": "🧸 Opiekunka + Domownicy (CARETAKER)",
+        "scope": "HOUSEHOLD",
+        "owner_id": None,
+        "flags": ["CARETAKER"],
+        "hidden_from": [],
+        "description": "Dostępny przy opiekunce (CARETAKER) oraz w trybach FAMILY / SOLO.",
+    },
+    "family": {
+        "id": "family",
+        "label": "👨‍👩‍👦 Rodzina / Wspólne domowe (FAMILY / HOUSEHOLD)",
+        "scope": "HOUSEHOLD",
+        "owner_id": None,
+        "flags": [],
+        "hidden_from": [],
+        "description": "Standardowe fakty wspólne dla Przemka i Marty (FAMILY / SOLO); ukryte przy bliskich i gościach.",
+    },
+    "family_adults": {
+        "id": "family_adults",
+        "label": "🔞 Tylko dorośli domownicy (ukryte przed dziećmi)",
+        "scope": "HOUSEHOLD",
+        "owner_id": None,
+        "flags": ["HIDE_FROM_CHILDREN"],
+        "hidden_from": ["romek"],
+        "description": "Wspólne dla Przemka i Marty, ale wstrzymywane przy CHILDREN_PRESENT (Romku).",
+    },
+    "private_przemek": {
+        "id": "private_przemek",
+        "label": "🔐 Sejf Przemka (PRIVATE:przemek)",
+        "scope": "PRIVATE:przemek",
+        "owner_id": "przemek",
+        "flags": [],
+        "hidden_from": ["marta", "romek"],
+        "description": "Dostępny tylko dla Przemka w trybie SOLO_PRZEMEK lub na prywatnym kanale Signal 1:1 (0 chmury).",
+    },
+    "secret_przemek": {
+        "id": "secret_przemek",
+        "label": "🗝️ Tajny Sejf Przemka (PRIVATE:przemek + SECRET)",
+        "scope": "PRIVATE:przemek",
+        "owner_id": "przemek",
+        "flags": ["SECRET", "HIDE_FROM_CHILDREN"],
+        "hidden_from": ["marta", "romek"],
+        "description": "Ściśle tajny wpis w sejfie Przemka z flagą SECRET (0 chmury, ukryty poza trybem Debug).",
+    },
+    "private_marta": {
+        "id": "private_marta",
+        "label": "🔐 Sejf Marty (PRIVATE:marta)",
+        "scope": "PRIVATE:marta",
+        "owner_id": "marta",
+        "flags": [],
+        "hidden_from": ["przemek", "romek"],
+        "description": "Dostępny tylko dla Marty w trybie SOLO_MARTA lub na prywatnym kanale Signal 1:1 (0 chmury).",
+    },
+    "secret_marta": {
+        "id": "secret_marta",
+        "label": "🗝️ Tajny Sejf Marty (PRIVATE:marta + SECRET)",
+        "scope": "PRIVATE:marta",
+        "owner_id": "marta",
+        "flags": ["SECRET", "HIDE_FROM_CHILDREN"],
+        "hidden_from": ["przemek", "romek"],
+        "description": "Ściśle tajny wpis w sejfie Marty z flagą SECRET (0 chmury, ukryty poza trybem Debug).",
+    },
+}
+
+
+def resolve_visibility_spec(
+    *,
+    preset: str | None = None,
+    scope: str | None = None,
+    flags: Sequence[str] | None = None,
+    hidden_from: Sequence[str] | None = None,
+    known_to: Sequence[str] | None = None,
+) -> dict[str, object]:
+    """Validate and normalize a reclassification target from a preset and/or explicit scope/flags."""
+    p_key = (preset or "").strip().lower()
+    if p_key:
+        if p_key not in VISIBILITY_PRESETS:
+            raise ValueError(f"Nieznany poziom prywatności: {preset!r}")
+        base = VISIBILITY_PRESETS[p_key]
+        eff_scope = str(base["scope"])
+        eff_owner = base["owner_id"]
+        eff_flags = list(base["flags"])  # type: ignore[arg-type]
+        eff_hidden = list(base["hidden_from"])  # type: ignore[arg-type]
+        eff_known: list[str] = []
+    else:
+        eff_scope = (scope or "HOUSEHOLD").strip()
+        eff_owner = eff_scope.split(":", 1)[1] if eff_scope.startswith("PRIVATE:") else None
+        eff_flags = []
+        eff_hidden = []
+        eff_known = []
+
+    if scope is not None and scope.strip():
+        eff_scope = scope.strip()
+        eff_owner = eff_scope.split(":", 1)[1] if eff_scope.startswith("PRIVATE:") else None
+    if eff_scope not in ALLOWED_MEMORY_SCOPES:
+        raise ValueError(f"Nieprawidłowy zakres: {eff_scope!r} (dozwolone: {', '.join(sorted(ALLOWED_MEMORY_SCOPES))})")
+
+    if flags is not None:
+        eff_flags = sorted({str(f).strip().upper() for f in flags if str(f).strip().upper() in ALLOWED_PRIVACY_FLAGS})
+    else:
+        eff_flags = sorted(set(eff_flags))
+
+    if hidden_from is not None:
+        eff_hidden = sorted({str(x).strip().lower() for x in hidden_from if str(x).strip()})
+    else:
+        eff_hidden = sorted(set(eff_hidden))
+
+    if known_to is not None:
+        eff_known = sorted({str(x).strip().lower() for x in known_to if str(x).strip()})
+
+    # Enforce consistency for personal vaults
+    if eff_scope == "PRIVATE:przemek":
+        eff_owner = "przemek"
+        eff_flags = [f for f in eff_flags if f not in ("PUBLIC", "RELATIVES", "CARETAKER")]
+        if "marta" not in eff_hidden:
+            eff_hidden = sorted(set(eff_hidden) | {"marta"})
+    elif eff_scope == "PRIVATE:marta":
+        eff_owner = "marta"
+        eff_flags = [f for f in eff_flags if f not in ("PUBLIC", "RELATIVES", "CARETAKER")]
+        if "przemek" not in eff_hidden:
+            eff_hidden = sorted(set(eff_hidden) | {"przemek"})
+
+    return {
+        "preset": p_key or None,
+        "scope": eff_scope,
+        "owner_id": eff_owner,
+        "flags": eff_flags,
+        "hidden_from": eff_hidden,
+        "known_to": eff_known,
+    }
+
+
+def visibility_label_for(scope: str, flags: Sequence[str] = ()) -> str:
+    """Human-readable Polish visibility badge label for UI rendering."""
+    sc = (scope or "HOUSEHOLD").strip()
+    fl = {str(f).upper() for f in (flags or ())}
+    if sc == "PRIVATE:przemek":
+        return "🗝️ Tajny Sejf Przemka" if "SECRET" in fl else "🔐 Sejf Przemka"
+    if sc == "PRIVATE:marta":
+        return "🗝️ Tajny Sejf Marty" if "SECRET" in fl else "🔐 Sejf Marty"
+    if "SECRET" in fl:
+        return "🗝️ Tajne (SECRET)"
+    if "PUBLIC" in fl:
+        return "🌍 Publiczny"
+    if "RELATIVES" in fl:
+        return "👴 Bliscy (RELATIVES)"
+    if "CARETAKER" in fl:
+        return "🧸 Opiekunka"
+    if "HIDE_FROM_CHILDREN" in fl:
+        return "🔞 Tylko dorośli"
+    return "👨‍👩‍👦 Rodzina (HOUSEHOLD)"

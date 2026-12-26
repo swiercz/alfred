@@ -60,9 +60,17 @@ from .message_bridges import (
     import_whatsapp_export,
     parse_matrix_sync_accounts,
     parse_resident_phones,
+    resolve_chat_scope,
 )
 from .pii import PolishPiiScrubber
-from .privacy import HouseMode, PrivacyState, allowed_scopes_for_turn, filter_l3_facts
+from .privacy import (
+    ALLOWED_PRIVACY_FLAGS,
+    VISIBILITY_PRESETS,
+    HouseMode,
+    PrivacyState,
+    allowed_scopes_for_turn,
+    filter_l3_facts,
+)
 from .router import RouteTarget, classify_query, get_default_classifier, get_default_past_l2_detector, needs_past_l2
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore
 from .streaming import GeminiClient, GeminiModelRouter
@@ -108,6 +116,7 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki)", "secret": False, "editable": True},
     {"key": "ALFRED_RESIDENT_PHONES", "group": "bridges", "label": "Telefony domowników (Sejf vs HOUSEHOLD)", "secret": False, "editable": True},
     {"key": "ALFRED_HOUSEHOLD_CHAT_KEYWORDS", "group": "bridges", "label": "Słowa-klucze wspólnych grup (HOUSEHOLD)", "secret": False, "editable": True},
+    {"key": "ALFRED_BACKFILL_DAYS", "group": "bridges", "label": "Domyślna długość backfillu czatów (dni, 0=pełna)", "secret": False, "editable": True},
     {"key": "MATRIX_RO_URL", "group": "bridges", "label": "Bramka Matrix Hard Read-Only", "secret": False, "editable": False},
     {"key": "MATRIX_SYNC_ACCOUNTS", "group": "bridges", "label": "Tokeny sync Matrix (przemek/marta)", "secret": True, "editable": False},
 ]
@@ -304,6 +313,103 @@ class DockerUnixClient:
         if exit_code != 0:
             raise RuntimeError(f"run_weekly_qwen_flash.sh zakończył się kodem {exit_code}: {output[-500:]}")
         return {"exit_code": exit_code, "engine": "qwen-flash", "output_tail": output[-2000:]}
+
+    def configure_bridge_backfill(self, bridge: str, *, days_limit: int) -> dict[str, Any]:
+        """Safely update backfill & history_sync limits inside mautrix-whatsapp / mautrix-meta /data/config.yaml."""
+        b = (bridge or "").strip().lower()
+        if b == "whatsapp":
+            svc = "mautrix-whatsapp"
+        elif b == "messenger":
+            svc = "mautrix-meta"
+        else:
+            raise ValueError(f"Nieobsługiwany mostek do konfiguracji backfillu: {bridge!r}")
+
+        days = int(days_limit)
+        if days < 0 or days > 3650:
+            raise ValueError("days_limit musi być z zakresu 0..3650 (0 = pełna historia)")
+        wa_days = 1095 if days == 0 else max(1, min(days, 1095))
+        if days == 0 or days >= 365:
+            max_initial = 10000 if days == 0 else 6000
+        elif days >= 180:
+            max_initial = 4000
+        elif days >= 90:
+            max_initial = 2500
+        elif days >= 30:
+            max_initial = 1000
+        else:
+            max_initial = 300
+        max_catchup = max(1000, max_initial)
+
+        if not self.available():
+            return {
+                "bridge": b,
+                "service": svc,
+                "days_limit": wa_days,
+                "requested_days": days,
+                "max_initial_messages": max_initial,
+                "changed": False,
+                "restarted": False,
+                "skipped": "docker_socket_unavailable",
+            }
+
+        cname = f"alfred-{svc}-1"
+        awk_prog = (
+            f"BEGIN {{ in_bf=0; in_hs=0; }} "
+            f"/^[a-zA-Z0-9_]+:/ {{ in_bf=($0 ~ /^backfill:/); in_hs=0; }} "
+            f"/^    history_sync:/ {{ in_hs=1; }} "
+            f"/^    [a-zA-Z0-9_]+:/ && !/^    history_sync:/ {{ in_hs=0; }} "
+            f"in_hs && /^        request_full_sync:/ {{ print \"        request_full_sync: true\"; next; }} "
+            f"in_hs && /^            days_limit:/ {{ print \"            days_limit: {wa_days}\"; next; }} "
+            f"in_hs && /^        backwards_on_demand:/ {{ print \"        backwards_on_demand: true\"; next; }} "
+            f"in_bf && /^    enabled:/ {{ print \"    enabled: true\"; next; }} "
+            f"in_bf && /^    max_initial_messages:/ {{ print \"    max_initial_messages: {max_initial}\"; next; }} "
+            f"in_bf && /^    max_catchup_messages:/ {{ print \"    max_catchup_messages: {max_catchup}\"; next; }} "
+            f"{{ print; }}"
+        )
+        shell_cmd = (
+            f"awk '{awk_prog}' /data/config.yaml > /tmp/config.yaml.new && "
+            f"if cmp -s /data/config.yaml /tmp/config.yaml.new; then "
+            f"rm -f /tmp/config.yaml.new; echo UNCHANGED; "
+            f"else mv /tmp/config.yaml.new /data/config.yaml; echo CHANGED; fi"
+        )
+        exec_payload = json.dumps(
+            {"AttachStdout": True, "AttachStderr": True, "Tty": False, "Cmd": ["sh", "-c", shell_cmd]}
+        ).encode("utf-8")
+        st, raw = self._request(
+            "POST",
+            f"/containers/{urllib.parse.quote(cname)}/exec",
+            body=exec_payload,
+            headers={"Content-Type": "application/json"},
+            timeout=15.0,
+        )
+        if st not in (200, 201):
+            raise RuntimeError(f"Konfiguracja backfillu w {cname} nie powiodła się (HTTP {st})")
+        exec_id = json.loads(raw.decode("utf-8")).get("Id")
+        st2, out_raw = self._request(
+            "POST",
+            f"/exec/{urllib.parse.quote(exec_id)}/start",
+            body=json.dumps({"Detach": False, "Tty": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            timeout=20.0,
+        )
+        out_txt = self._demux_docker_logs(out_raw).strip()
+        if st2 != 200:
+            raise RuntimeError(f"Błąd uruchomienia aktualizacji backfillu w {cname}: {out_txt[:200]}")
+        changed = "CHANGED" in out_txt and "UNCHANGED" not in out_txt
+        restarted = False
+        if changed:
+            self.restart_service(svc)
+            restarted = True
+        return {
+            "bridge": b,
+            "service": svc,
+            "days_limit": wa_days,
+            "requested_days": days,
+            "max_initial_messages": max_initial,
+            "max_catchup_messages": max_catchup,
+            "changed": changed,
+            "restarted": restarted,
+        }
 
     @staticmethod
     def _demux_docker_logs(raw: bytes) -> str:
@@ -825,6 +931,23 @@ class AlfredAdminContext:
             "result": None,
             "error": None,
         }
+        self._backfill_lock = threading.Lock()
+        self._backfill_state: dict[str, Any] = {
+            "running": False,
+            "job_id": None,
+            "phase": "idle",
+            "status": "idle",
+            "lookback_days": None,
+            "force": False,
+            "platforms": [],
+            "progress": {},
+            "started_at": None,
+            "finished_at": None,
+            "started_mono": None,
+            "elapsed_s": 0.0,
+            "result": None,
+            "error": None,
+        }
         self.pg = pg or PostgresStore()
         self.redis_host = redis_host or os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
         self.redis_port = int(redis_port or os.environ.get("ALFRED_REDIS_PORT", "6379"))
@@ -1041,6 +1164,8 @@ class AlfredAdminContext:
             "debug_mode": self.debug_mode,
             "vaults_accessible": bool(self.debug_mode),
             "resident_phones": self._resident_phones(),
+            "default_backfill_days": self._default_backfill_days(),
+            "backfill_job": self._backfill_state_snapshot(),
             "chats": chats_list,
             "health": health,
             "whatsapp": _build_matrix_platform("whatsapp", "mautrix-whatsapp"),
@@ -1058,32 +1183,311 @@ class AlfredAdminContext:
             },
         }
 
-    def trigger_bridges_backfill(self, *, max_pages_per_room: int = 15) -> dict[str, Any]:
-        """Accept pending local Synapse portal invites, then run Read-Only backward history pagination."""
-        invites_res = self.bridges.accept_bridge_invites()
-        if self.matrix_ro_client is None:
-            raise RuntimeError("MATRIX_RO_URL nie jest skonfigurowany")
-        raw_acc = self.env_mgr._read_raw_map().get("MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
-        accounts = parse_matrix_sync_accounts(raw_acc)
-        if not accounts:
-            raise RuntimeError("Brak skonfigurowanych kont MATRIX_SYNC_ACCOUNTS w .env")
+    def _default_backfill_days(self) -> int:
+        raw = self.env_mgr._read_raw_map().get("ALFRED_BACKFILL_DAYS", os.environ.get("ALFRED_BACKFILL_DAYS", "90"))
+        try:
+            v = int(str(raw).strip() or "90")
+            return max(0, min(v, 3650))
+        except ValueError:
+            return 90
+
+    def _backfill_state_snapshot(self) -> dict[str, Any]:
+        with self._backfill_lock:
+            st = dict(self._backfill_state)
+        mono = st.pop("started_mono", None)
+        if st.get("running") and mono is not None:
+            st["elapsed_s"] = round(max(0.0, time.monotonic() - float(mono)), 1)
+        return st
+
+    def get_backfill_status(self) -> dict[str, Any]:
+        return {
+            "job": self._backfill_state_snapshot(),
+            "default_backfill_days": self._default_backfill_days(),
+        }
+
+    def configure_bridge_backfill_days(self, bridge: str, days: int) -> dict[str, Any]:
+        """Persist chosen backfill window and apply it to the selected bridge container (WA/Messenger) or Signal hint."""
+        b = (bridge or "all").strip().lower()
+        d = max(0, min(int(days), 3650))
+        try:
+            self.env_mgr.update({"ALFRED_BACKFILL_DAYS": str(d)})
+        except Exception as exc:
+            log.debug("Could not persist ALFRED_BACKFILL_DAYS in .env: %s", exc)
+        results: dict[str, Any] = {}
+        targets = ["whatsapp", "messenger"] if b == "all" else ([b] if b in ("whatsapp", "messenger") else [])
+        for t in targets:
+            try:
+                results[t] = self.docker.configure_bridge_backfill(t, days_limit=d)
+            except Exception as exc:
+                results[t] = {"bridge": t, "error": str(exc), "changed": False, "restarted": False}
+        if b in ("signal", "all"):
+            results["signal"] = {
+                "bridge": "signal",
+                "requested_days": d,
+                "note": "Signal Linked Device synchronizuje historię do ~45 dni podczas parowania QR (opcja 'Transfer message history' w telefonie); po sparowaniu wymuszony backfill pobiera zaległe wiadomości z kolejki signal-api bez duplikatów.",
+            }
+        return {"days": d, "results": results}
+
+    def _backfill_signal_queue(self, *, lookback_days: int | None = None) -> dict[str, Any]:
+        """Pull pending messages from signal-api and archive idempotently into messages_archive (0 duplicates)."""
+        sig_st = self.bridges.signal_status()
+        accounts = [str(a) for a in (sig_st.get("accounts") or []) if a]
+        if not sig_st.get("ok") or not accounts:
+            return {"ok": False, "reason": "no_paired_signal_account", "archived_new": 0, "duplicates_skipped": 0}
+        res_phones = self._resident_phones()
         res_ids = (
-            self.pg.load_resident_bridge_identifiers(self._resident_phones())
+            self.pg.load_resident_bridge_identifiers(res_phones)
             if hasattr(self.pg, "load_resident_bridge_identifiers")
             else None
         )
         override_fn = getattr(self.pg, "get_chat_scope_override", None)
-        ingestor = MatrixReadOnlyIngestor(
-            client=self.matrix_ro_client,
-            accounts=accounts,
-            store=self.pg,
-            llm=None,  # archive history cleanly without LLM triage flood
-            resident_identifiers=res_ids,
-            scope_override_lookup=override_fn,
+        cutoff_ts = (
+            dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(lookback_days))
+            if (lookback_days is not None and int(lookback_days) > 0)
+            else None
         )
-        res = ingestor.backfill_all_rooms(max_pages_per_room=max_pages_per_room)
+        saved_new = 0
+        dups = 0
+        for acc in accounts:
+            try:
+                conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=acc)
+                msgs = conn.receive_messages()
+            except Exception as exc:
+                log.debug("Signal backfill receive failed for %s: %s", acc, exc)
+                continue
+            for m in msgs:
+                src = str(m.get("source") or "").strip()
+                txt = str(m.get("text") or "").strip()
+                if not src or not txt:
+                    continue
+                ts_raw = m.get("timestamp")
+                sent_at = (
+                    dt.datetime.fromtimestamp(float(ts_raw) / 1000.0, tz=dt.timezone.utc)
+                    if ts_raw
+                    else dt.datetime.now(dt.timezone.utc)
+                )
+                if cutoff_ts is not None and sent_at < cutoff_ts:
+                    continue
+                # Determine owner & scope from resident phone numbers
+                src_digits = re.sub(r"\D+", "", src)
+                owner = "przemek"
+                for res_name, ph in res_phones.items():
+                    if src_digits and re.sub(r"\D+", "", ph).endswith(src_digits[-9:]):
+                        owner = res_name
+                        break
+                eid = f"signal:{src}:{ts_raw or int(sent_at.timestamp() * 1000)}"
+                ov = override_fn("signal", src) if override_fn else None
+                scope = resolve_chat_scope(
+                    owner_user_id=owner,
+                    member_ids=[f"@{owner}:alfred.local", src],
+                    chat_name=src,
+                    is_group=False,
+                    resident_identifiers=res_ids,
+                    override_scope=ov,
+                )
+                mid = self.pg.save_archived_message(
+                    platform="signal",
+                    external_event_id=eid,
+                    chat_id=src,
+                    chat_name=f"Signal {src}",
+                    is_group=False,
+                    sender_name=src,
+                    owner_user_id=owner,
+                    scope=scope,
+                    kind="text",
+                    content=txt,
+                    sent_at=sent_at,
+                )
+                if mid is not None:
+                    saved_new += 1
+                else:
+                    dups += 1
+        return {"ok": True, "accounts": len(accounts), "archived_new": saved_new, "duplicates_skipped": dups}
+
+    def trigger_bridges_backfill(
+        self,
+        *,
+        max_pages_per_room: int = 15,
+        lookback_days: int | None = None,
+        force: bool = False,
+        platforms: list[str] | None = None,
+        chat_filter: str = "",
+        apply_bridge_config: bool = False,
+        progress_cb: Any = None,
+    ) -> dict[str, Any]:
+        """Accept pending local Synapse portal invites, optionally update bridge limits, then run Read-Only backfill (0 duplicates)."""
+        selected_plats = [
+            str(p).strip().lower()
+            for p in (platforms or ["whatsapp", "messenger", "signal"])
+            if str(p).strip().lower() in ("whatsapp", "messenger", "signal")
+        ]
+        if not selected_plats:
+            selected_plats = ["whatsapp", "messenger", "signal"]
+
+        eff_days = self._default_backfill_days() if lookback_days is None else max(0, min(int(lookback_days), 3650))
+        cfg_applied: dict[str, Any] = {}
+        if apply_bridge_config:
+            for p in selected_plats:
+                if p in ("whatsapp", "messenger"):
+                    try:
+                        cfg_applied[p] = self.docker.configure_bridge_backfill(p, days_limit=eff_days)
+                    except Exception as exc:
+                        cfg_applied[p] = {"error": str(exc)}
+            if any(v.get("restarted") for v in cfg_applied.values() if isinstance(v, dict)):
+                time.sleep(2.5)
+
+        invites_res = self.bridges.accept_bridge_invites()
+        matrix_plats = [p for p in selected_plats if p in ("whatsapp", "messenger")]
+        res: dict[str, Any] = {
+            "total_rooms": 0,
+            "total_archived_new": 0,
+            "total_duplicates_skipped": 0,
+            "lookback_days": eff_days,
+            "force": bool(force),
+            "platforms": selected_plats,
+            "oldest_sent_at": None,
+            "by_owner": {},
+            "by_platform": {},
+        }
+
+        if matrix_plats:
+            if self.matrix_ro_client is None:
+                raise RuntimeError("MATRIX_RO_URL nie jest skonfigurowany")
+            raw_acc = self.env_mgr._read_raw_map().get("MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
+            accounts = parse_matrix_sync_accounts(raw_acc)
+            if not accounts:
+                raise RuntimeError("Brak skonfigurowanych kont MATRIX_SYNC_ACCOUNTS w .env")
+            res_ids = (
+                self.pg.load_resident_bridge_identifiers(self._resident_phones())
+                if hasattr(self.pg, "load_resident_bridge_identifiers")
+                else None
+            )
+            override_fn = getattr(self.pg, "get_chat_scope_override", None)
+            ingestor = MatrixReadOnlyIngestor(
+                client=self.matrix_ro_client,
+                accounts=accounts,
+                store=self.pg,
+                llm=None,  # archive history cleanly without LLM triage flood
+                resident_identifiers=res_ids,
+                scope_override_lookup=override_fn,
+            )
+            mres = ingestor.backfill_all_rooms(
+                max_pages_per_room=max_pages_per_room,
+                lookback_days=eff_days,
+                force=force,
+                platforms=matrix_plats,
+                chat_filter=chat_filter,
+                progress_cb=progress_cb,
+            )
+            res.update(mres)
+
+        if "signal" in selected_plats:
+            sres = self._backfill_signal_queue(lookback_days=eff_days)
+            res["signal"] = sres
+            res["total_archived_new"] = int(res.get("total_archived_new") or 0) + int(sres.get("archived_new") or 0)
+            res["total_duplicates_skipped"] = int(res.get("total_duplicates_skipped") or 0) + int(
+                sres.get("duplicates_skipped") or 0
+            )
+
         res["invites_accepted"] = invites_res
+        if cfg_applied:
+            res["bridge_config_applied"] = cfg_applied
+        res["zero_duplicates_guaranteed"] = True
         return res
+
+    def start_backfill_job(
+        self,
+        *,
+        lookback_days: int | None = None,
+        force: bool = False,
+        platforms: list[str] | None = None,
+        chat_filter: str = "",
+        max_pages_per_room: int = 20,
+        apply_bridge_config: bool = False,
+        sync: bool = False,
+    ) -> dict[str, Any]:
+        """Run bridge backfill asynchronously (with live progress polling) or synchronously for tests."""
+        eff_days = self._default_backfill_days() if lookback_days is None else max(0, min(int(lookback_days), 3650))
+        plats = [
+            str(p).strip().lower()
+            for p in (platforms or ["whatsapp", "messenger", "signal"])
+            if str(p).strip().lower() in ("whatsapp", "messenger", "signal")
+        ] or ["whatsapp", "messenger", "signal"]
+
+        with self._backfill_lock:
+            if self._backfill_state.get("running"):
+                raise RuntimeError("Backfill czatów już działa — poczekaj na zakończenie.")
+            job_id = f"bf-{uuid.uuid4().hex[:8]}"
+            self._backfill_state = {
+                "running": True,
+                "job_id": job_id,
+                "phase": f"Uruchamianie {'wymuszonego ' if force else ''}backfillu ({'pełna historia' if eff_days == 0 else f'{eff_days} dni'})…",
+                "status": "running",
+                "lookback_days": eff_days,
+                "force": bool(force),
+                "platforms": plats,
+                "progress": {},
+                "started_at": dt.datetime.now().astimezone().isoformat(),
+                "finished_at": None,
+                "started_mono": time.monotonic(),
+                "elapsed_s": 0.0,
+                "result": None,
+                "error": None,
+            }
+
+        def _on_progress(prog: dict[str, Any]) -> None:
+            with self._backfill_lock:
+                self._backfill_state["progress"] = dict(prog)
+                self._backfill_state["phase"] = (
+                    f"Skanuję ({prog.get('owner')}): {prog.get('current_room', '?')} "
+                    f"[{prog.get('room_index', 0)}/{prog.get('rooms_total_candidate', '?')}] • "
+                    f"nowe: {prog.get('total_archived_new', 0)} • duplikaty pominięte: {prog.get('total_duplicates_skipped', 0)}"
+                )
+
+        def _runner() -> None:
+            try:
+                res = self.trigger_bridges_backfill(
+                    max_pages_per_room=max_pages_per_room,
+                    lookback_days=eff_days,
+                    force=force,
+                    platforms=plats,
+                    chat_filter=chat_filter,
+                    apply_bridge_config=apply_bridge_config,
+                    progress_cb=_on_progress,
+                )
+                with self._backfill_lock:
+                    mono = self._backfill_state.get("started_mono")
+                    self._backfill_state.update(
+                        {
+                            "running": False,
+                            "phase": "Zakończono pomyślnie",
+                            "status": "done",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "result": res,
+                            "error": None,
+                        }
+                    )
+            except Exception as exc:
+                log.exception("Bridge backfill job %s failed", job_id)
+                with self._backfill_lock:
+                    mono = self._backfill_state.get("started_mono")
+                    self._backfill_state.update(
+                        {
+                            "running": False,
+                            "phase": f"Błąd: {exc}",
+                            "status": "error",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "error": str(exc),
+                        }
+                    )
+
+        if sync:
+            _runner()
+            return self.get_backfill_status()
+        threading.Thread(target=_runner, name="admin-bridge-backfill", daemon=True).start()
+        return self.get_backfill_status()
 
     def compress_chat_archives(
         self,
@@ -2191,10 +2595,18 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     limit = int((qs.get("limit") or ["80"])[0])
                     q = (qs.get("q") or [""])[0]
                     self._send_json({"debug_mode": True, "rows": ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)})
+                elif path == "/api/memory/visibility-presets":
+                    self._send_json(
+                        {
+                            "presets": list(VISIBILITY_PRESETS.values()),
+                            "flags": sorted(ALLOWED_PRIVACY_FLAGS),
+                            "debug_mode": ctx.debug_mode,
+                        }
+                    )
                 elif path == "/api/kg":
                     q = (qs.get("q") or [""])[0]
                     kind = (qs.get("kind") or [""])[0]
-                    limit = int((qs.get("limit") or ["200"])[0])
+                    limit = int((qs.get("limit") or ["400"])[0])
                     inc_v = (qs.get("include_vaults") or ["0"])[0].strip().lower() in ("1", "true", "yes")
                     eff_vaults = bool(inc_v and ctx.debug_mode)
                     kg_res = ctx.pg.admin_kg_list(query=q, kind=kind, limit=limit, include_vaults=eff_vaults)
@@ -2215,13 +2627,28 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.audio_status())
                 elif path == "/api/dreaming/status":
                     self._send_json(ctx.get_dreaming_status())
+                elif path == "/api/bridges/backfill/status":
+                    self._send_json(ctx.get_backfill_status())
                 elif path == "/api/bridges/accounts":
                     self._send_json(ctx.bridges_accounts_summary())
                 elif path == "/api/bridges/signal/status":
                     self._send_json(ctx.bridges.signal_status())
                 elif path == "/api/bridges/signal/qr":
                     dev = (qs.get("device_name") or ["alfred"])[0]
-                    self._send_json(ctx.bridges.signal_qr_data_url(device_name=dev))
+                    bf_days_q = (qs.get("backfill_days") or [""])[0].strip()
+                    if bf_days_q != "":
+                        try:
+                            ctx.configure_bridge_backfill_days("signal", int(bf_days_q))
+                        except Exception:
+                            pass
+                    out_qr = ctx.bridges.signal_qr_data_url(device_name=dev)
+                    out_qr["backfill_days"] = ctx._default_backfill_days()
+                    out_qr["history_transfer_hint"] = (
+                        "Po zeskanowaniu QR na telefonie zatwierdź opcję 'Przenieś historię wiadomości' "
+                        "(Signal obsługuje do ~45 dni wstecz dla Linked Device). "
+                        "Po sparowaniu możesz wymusić pobranie oczekujących wiadomości przyciskiem Backfill (0 duplikatów)."
+                    )
+                    self._send_json(out_qr)
                 elif path == "/api/bridges/matrix/poll":
                     bridge = (qs.get("bridge") or ["whatsapp"])[0]
                     user = (qs.get("user") or ["przemek"])[0]
@@ -2303,9 +2730,60 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             dry_run=False,
                         )
                     )
+                elif path == "/api/memory/reclassify":
+                    raw_id = body.get("item_id") if body.get("item_id") is not None else body.get("id")
+                    if raw_id is None or str(raw_id).strip() == "":
+                        raise ValueError("Wymagane pole item_id")
+                    res = ctx.pg.reclassify_memory_item(
+                        layer=str(body.get("layer") or "l3"),
+                        item_id=raw_id,
+                        preset=str(body.get("preset") or "") or None,
+                        scope=str(body.get("scope") or "") or None,
+                        flags=list(body["flags"]) if isinstance(body.get("flags"), list) else None,
+                        hidden_from=list(body["hidden_from"]) if isinstance(body.get("hidden_from"), list) else None,
+                        known_to=list(body["known_to"]) if isinstance(body.get("known_to"), list) else None,
+                        cascade=bool(body.get("cascade", True)),
+                        dry_run=bool(body.get("dry_run", False)),
+                        allow_vault_source=ctx.debug_mode,
+                    )
+                    self._send_json(res)
+                elif path == "/api/bridges/backfill-config":
+                    bridge = str(body.get("bridge") or "all").strip().lower()
+                    days = int(body.get("days") if body.get("days") is not None else 90)
+                    self._send_json(ctx.configure_bridge_backfill_days(bridge, days))
                 elif path == "/api/bridges/backfill":
-                    pages = max(1, min(int(body.get("max_pages_per_room") or 15), 50))
-                    self._send_json(ctx.trigger_bridges_backfill(max_pages_per_room=pages))
+                    pages = max(1, min(int(body.get("max_pages_per_room") or 20), 120))
+                    raw_days = body.get("lookback_days")
+                    lookback_days = int(raw_days) if raw_days is not None and str(raw_days).strip() != "" else None
+                    force = bool(body.get("force", False))
+                    platforms = list(body["platforms"]) if isinstance(body.get("platforms"), list) else None
+                    chat_filter = str(body.get("chat_filter") or "")
+                    apply_cfg = bool(body.get("apply_bridge_config", False))
+                    if body.get("async"):
+                        try:
+                            st = ctx.start_backfill_job(
+                                lookback_days=lookback_days,
+                                force=force,
+                                platforms=platforms,
+                                chat_filter=chat_filter,
+                                max_pages_per_room=pages,
+                                apply_bridge_config=apply_cfg,
+                                sync=bool(body.get("sync", False)),
+                            )
+                            self._send_json(st, status=200 if body.get("sync") else 202)
+                        except RuntimeError as conflict_exc:
+                            self._send_json({"error": str(conflict_exc), **ctx.get_backfill_status()}, status=409)
+                    else:
+                        self._send_json(
+                            ctx.trigger_bridges_backfill(
+                                max_pages_per_room=pages,
+                                lookback_days=lookback_days,
+                                force=force,
+                                platforms=platforms,
+                                chat_filter=chat_filter,
+                                apply_bridge_config=apply_cfg,
+                            )
+                        )
                 elif path == "/api/bridges/chat-scope":
                     res = ctx.pg.set_chat_scope_override(
                         platform=str(body.get("platform") or "").strip().lower(),
@@ -2488,12 +2966,26 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     svc = str(body.get("service") or "").strip()
                     self._send_json(ctx.docker.restart_service(svc))
                 elif path == "/api/bridges/matrix/action":
+                    br = str(body.get("bridge") or "whatsapp")
+                    act = str(body.get("action") or "list")
+                    bf_cfg = None
+                    if act.startswith("login_") and body.get("backfill_days") is not None and str(body.get("backfill_days")).strip() != "":
+                        bf_days = int(body.get("backfill_days"))
+                        bf_cfg = ctx.configure_bridge_backfill_days(br, bf_days)
+                        if any(
+                            v.get("restarted")
+                            for v in (bf_cfg.get("results") or {}).values()
+                            if isinstance(v, dict)
+                        ):
+                            time.sleep(3.0)
                     res = ctx.bridges.matrix_action(
-                        bridge=str(body.get("bridge") or "whatsapp"),
+                        bridge=br,
                         user=str(body.get("user") or "przemek"),
-                        action=str(body.get("action") or "list"),
+                        action=act,
                         payload=str(body.get("payload") or ""),
                     )
+                    if bf_cfg is not None:
+                        res["backfill_config"] = bf_cfg
                     self._send_json(res)
                 elif path == "/api/bridges/signal/test":
                     recipient = str(body.get("recipient") or "").strip()

@@ -2301,6 +2301,7 @@ class PostgresStore:
             if layer == "l1":
                 clauses = ["TRUE"]
                 params: list[Any] = []
+                _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
                 if z:
                     clauses.append("zone = %s")
                     params.append(z)
@@ -2311,7 +2312,8 @@ class PostgresStore:
                 cur.execute(
                     f"""
                     SELECT utterance_id, zone, speaker, text, text_refined, stt_model_fast, stt_model_refined,
-                           confidence, priority, node_id, audio_duration_ms, ts, session_id
+                           confidence, priority, node_id, audio_duration_ms, ts, session_id,
+                           scope, flags, hidden_from
                     FROM memory_l1
                     WHERE {' AND '.join(clauses)}
                     ORDER BY ts DESC LIMIT %s
@@ -2333,6 +2335,9 @@ class PostgresStore:
                         "duration_ms": int(r[10]) if r[10] is not None else None,
                         "ts": r[11].isoformat() if r[11] else None,
                         "session_id": r[12],
+                        "scope": str(r[13] or "HOUSEHOLD"),
+                        "flags": list(r[14] or []),
+                        "hidden_from": list(r[15] or []),
                     }
                     for r in cur.fetchall()
                 ]
@@ -2340,7 +2345,7 @@ class PostgresStore:
             if layer == "l2":
                 clauses = ["TRUE"]
                 params = []
-                _apply_scope_clause(clauses, params, col="m.scope")
+                _apply_scope_clause(clauses, params, col="m.scope", flags_col="m.flags")
                 if z:
                     clauses.append("m.zone = %s")
                     params.append(z)
@@ -2360,7 +2365,8 @@ class PostgresStore:
                            (SELECT COUNT(DISTINCT s.fact_id)
                             FROM memory_l3_sources s
                             JOIN memory_l3 f ON f.fact_id = s.fact_id
-                            WHERE s.l2_session_id = m.session_id {l3_priv_sql}) AS l3_count
+                            WHERE s.l2_session_id = m.session_id {l3_priv_sql}) AS l3_count,
+                           m.flags, m.hidden_from
                     FROM memory_l2 m
                     WHERE {' AND '.join(clauses)}
                     ORDER BY m.updated_at DESC LIMIT %s
@@ -2385,6 +2391,8 @@ class PostgresStore:
                         "l1_count": int(r[13] or 0),
                         "chat_msg_count": int(r[14] or 0),
                         "l3_count": int(r[15] or 0),
+                        "flags": list(r[16] or []),
+                        "hidden_from": list(r[17] or []),
                     }
                     for r in cur.fetchall()
                 ]
@@ -2602,9 +2610,15 @@ class PostgresStore:
 
         with self._tx() as cur:
             if "l1" in selected:
-                counts["l1"] = _exec(cur, "memory_l1", "ts", "zone = %s" if z else "", [z] if z else [])
+                l1_w = "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+                if z:
+                    l1_w = f"zone = %s AND {l1_w}"
+                counts["l1"] = _exec(cur, "memory_l1", "ts", l1_w, [z] if z else [])
             if "l2" in selected:
-                counts["l2"] = _exec(cur, "memory_l2", "updated_at", "zone = %s" if z else "", [z] if z else [])
+                l2_w = "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+                if z:
+                    l2_w = f"zone = %s AND {l2_w}"
+                counts["l2"] = _exec(cur, "memory_l2", "updated_at", l2_w, [z] if z else [])
             if "l3" in selected:
                 counts["l3"] = _exec(
                     cur,
@@ -2631,6 +2645,338 @@ class PostgresStore:
                 )
         counts["total"] = sum(counts.values())
         return counts
+
+    def reclassify_memory_item(
+        self,
+        *,
+        layer: str,
+        item_id: Any,
+        preset: str | None = None,
+        scope: str | None = None,
+        flags: Sequence[str] | None = None,
+        hidden_from: Sequence[str] | None = None,
+        known_to: Sequence[str] | None = None,
+        cascade: bool = True,
+        dry_run: bool = False,
+        allow_vault_source: bool = False,
+    ) -> dict[str, Any]:
+        """Reclassify an L3 fact, L2 thread, L1 utterance, or KG entity/relation with full lineage cascade.
+
+        When reclassifying an L3 fact with `cascade=True`:
+          L3 fact -> linked source `memory_l2` threads (`memory_l3_sources`)
+                  -> linked `memory_l1` utterances (`memory_l1.session_id`)
+                  -> linked `messages_archive` rows (`messages_archive.l2_session_id`).
+        """
+        from .privacy import resolve_visibility_spec, visibility_label_for  # noqa: PLC0415
+
+        lay = (layer or "").strip().lower()
+        if lay not in ("l3", "l2", "l1", "kg_entity", "kg_relation"):
+            raise ValueError(f"Nieobsługiwana warstwa przekwalifikowania: {layer!r}")
+
+        spec = resolve_visibility_spec(
+            preset=preset,
+            scope=scope,
+            flags=flags,
+            hidden_from=hidden_from,
+            known_to=known_to,
+        )
+        new_scope = str(spec["scope"])
+        new_owner = spec["owner_id"]
+        new_flags = list(spec["flags"])  # type: ignore[arg-type]
+        new_hidden = list(spec["hidden_from"])  # type: ignore[arg-type]
+        new_known = list(spec["known_to"])  # type: ignore[arg-type]
+
+        def _check_vault_perm(cur_scope: str, cur_flags: Sequence[str] = ()) -> None:
+            if not allow_vault_source and (
+                str(cur_scope).startswith("PRIVATE:") or "SECRET" in (cur_flags or ())
+            ):
+                raise PermissionError("Modyfikacja istniejącego wpisu w sejfie PRIVATE:* / SECRET wymaga trybu Debug.")
+
+        counts = {"l3": 0, "l2": 0, "l1": 0, "messages": 0, "kg_entities": 0, "kg_relations": 0}
+        affected: dict[str, Any] = {"l3": [], "l2": [], "l1": [], "messages": 0, "kg_relations": 0}
+
+        with self._tx() as cur:
+            if lay == "l3":
+                fid = int(item_id)
+                cur.execute(
+                    "SELECT fact_id, scope, flags, owner_id, content FROM memory_l3 WHERE fact_id = %s",
+                    (fid,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Fakt L3 #{fid} nie istnieje")
+                _check_vault_perm(str(row[1]), list(row[2] or []))
+                eff_owner = str(new_owner or row[3] or "przemek")
+                counts["l3"] = 1
+                affected["l3"] = [{"id": fid, "content": str(row[4])[:140], "old_scope": str(row[1])}]
+
+                l2_ids: list[str] = []
+                if cascade:
+                    l2_vault_guard = "" if allow_vault_source else " AND m.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(m.flags))"
+                    cur.execute(
+                        f"""
+                        SELECT DISTINCT m.session_id, m.zone, m.active_topic, m.scope
+                        FROM memory_l3_sources s
+                        JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                        WHERE s.fact_id = %s{l2_vault_guard}
+                        """,
+                        (fid,),
+                    )
+                    for r2 in cur.fetchall():
+                        l2_ids.append(str(r2[0]))
+                        affected["l2"].append(
+                            {"session_id": str(r2[0]), "zone": str(r2[1]), "topic": str(r2[2]), "old_scope": str(r2[3])}
+                        )
+                    counts["l2"] = len(l2_ids)
+                    if l2_ids:
+                        l1_vg = "" if allow_vault_source else " AND scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+                        cur.execute(
+                            f"SELECT utterance_id, zone, speaker, text FROM memory_l1 WHERE session_id = ANY(%s){l1_vg} ORDER BY ts ASC",
+                            (l2_ids,),
+                        )
+                        l1_rows = cur.fetchall()
+                        counts["l1"] = len(l1_rows)
+                        affected["l1"] = [
+                            {"id": int(x[0]), "zone": str(x[1]), "speaker": str(x[2]), "text": str(x[3])[:100]}
+                            for x in l1_rows[:20]
+                        ]
+                        cur.execute(
+                            f"SELECT COUNT(*) FROM messages_archive WHERE l2_session_id = ANY(%s){l1_vg}",
+                            (l2_ids,),
+                        )
+                        counts["messages"] = int(cur.fetchone()[0])
+                        affected["messages"] = counts["messages"]
+
+                if not dry_run:
+                    cur.execute(
+                        """
+                        UPDATE memory_l3
+                        SET scope = %s, owner_id = %s, flags = %s, hidden_from = %s, known_to = %s
+                        WHERE fact_id = %s
+                        """,
+                        (new_scope, eff_owner, new_flags, new_hidden, new_known, fid),
+                    )
+                    if cascade and l2_ids:
+                        l1_vg = "" if allow_vault_source else " AND scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+                        cur.execute(
+                            f"""
+                            UPDATE memory_l2
+                            SET scope = %s, flags = %s, hidden_from = %s
+                            WHERE session_id = ANY(%s){l1_vg}
+                            """,
+                            (new_scope, new_flags, new_hidden, l2_ids),
+                        )
+                        cur.execute(
+                            f"""
+                            UPDATE memory_l1
+                            SET scope = %s, flags = %s, hidden_from = %s
+                            WHERE session_id = ANY(%s){l1_vg}
+                            """,
+                            (new_scope, new_flags, new_hidden, l2_ids),
+                        )
+                        cur.execute(
+                            f"""
+                            UPDATE messages_archive
+                            SET scope = %s, flags = %s
+                            WHERE l2_session_id = ANY(%s){l1_vg}
+                            """,
+                            (new_scope, new_flags, l2_ids),
+                        )
+
+            elif lay == "l2":
+                sid = str(item_id).strip()
+                cur.execute(
+                    "SELECT session_id, zone, active_topic, scope, flags FROM memory_l2 WHERE session_id = %s",
+                    (sid,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Wątek L2 {sid!r} nie istnieje")
+                _check_vault_perm(str(row[3]), list(row[4] or []))
+                counts["l2"] = 1
+                affected["l2"] = [{"session_id": sid, "zone": str(row[1]), "topic": str(row[2]), "old_scope": str(row[3])}]
+
+                l3_ids: list[int] = []
+                l_vg = "" if allow_vault_source else " AND scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+                f_vg = "" if allow_vault_source else " AND f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))"
+                if cascade:
+                    cur.execute(f"SELECT utterance_id, zone, speaker, text FROM memory_l1 WHERE session_id = %s{l_vg} ORDER BY ts ASC", (sid,))
+                    l1_rows = cur.fetchall()
+                    counts["l1"] = len(l1_rows)
+                    affected["l1"] = [
+                        {"id": int(x[0]), "zone": str(x[1]), "speaker": str(x[2]), "text": str(x[3])[:100]}
+                        for x in l1_rows[:20]
+                    ]
+                    cur.execute(f"SELECT COUNT(*) FROM messages_archive WHERE l2_session_id = %s{l_vg}", (sid,))
+                    counts["messages"] = int(cur.fetchone()[0])
+                    affected["messages"] = counts["messages"]
+
+                    cur.execute(
+                        f"""
+                        SELECT DISTINCT f.fact_id, f.content, f.scope
+                        FROM memory_l3_sources s
+                        JOIN memory_l3 f ON f.fact_id = s.fact_id
+                        WHERE s.l2_session_id = %s{f_vg}
+                        """,
+                        (sid,),
+                    )
+                    for r3 in cur.fetchall():
+                        l3_ids.append(int(r3[0]))
+                        affected["l3"].append({"id": int(r3[0]), "content": str(r3[1])[:140], "old_scope": str(r3[2])})
+                    counts["l3"] = len(l3_ids)
+
+                if not dry_run:
+                    cur.execute(
+                        "UPDATE memory_l2 SET scope = %s, flags = %s, hidden_from = %s WHERE session_id = %s",
+                        (new_scope, new_flags, new_hidden, sid),
+                    )
+                    if cascade:
+                        cur.execute(
+                            f"UPDATE memory_l1 SET scope = %s, flags = %s, hidden_from = %s WHERE session_id = %s{l_vg}",
+                            (new_scope, new_flags, new_hidden, sid),
+                        )
+                        cur.execute(
+                            f"UPDATE messages_archive SET scope = %s, flags = %s WHERE l2_session_id = %s{l_vg}",
+                            (new_scope, new_flags, sid),
+                        )
+                        if l3_ids:
+                            if new_owner:
+                                cur.execute(
+                                    """
+                                    UPDATE memory_l3
+                                    SET scope = %s, owner_id = %s, flags = %s, hidden_from = %s, known_to = %s
+                                    WHERE fact_id = ANY(%s)
+                                    """,
+                                    (new_scope, str(new_owner), new_flags, new_hidden, new_known, l3_ids),
+                                )
+                            else:
+                                cur.execute(
+                                    """
+                                    UPDATE memory_l3
+                                    SET scope = %s, flags = %s, hidden_from = %s, known_to = %s
+                                    WHERE fact_id = ANY(%s)
+                                    """,
+                                    (new_scope, new_flags, new_hidden, new_known, l3_ids),
+                                )
+
+            elif lay == "l1":
+                uid = int(item_id)
+                cur.execute(
+                    "SELECT utterance_id, zone, speaker, text, session_id, scope, flags FROM memory_l1 WHERE utterance_id = %s",
+                    (uid,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Wypowiedź L1 #{uid} nie istnieje")
+                _check_vault_perm(str(row[5]), list(row[6] or []))
+                sid = str(row[4]) if row[4] else None
+                counts["l1"] = 1
+                affected["l1"] = [{"id": uid, "zone": str(row[1]), "speaker": str(row[2]), "text": str(row[3])[:100]}]
+
+                l3_ids = []
+                if cascade and sid:
+                    cur.execute("SELECT zone, active_topic, scope FROM memory_l2 WHERE session_id = %s", (sid,))
+                    r2 = cur.fetchone()
+                    if r2:
+                        counts["l2"] = 1
+                        affected["l2"] = [{"session_id": sid, "zone": str(r2[0]), "topic": str(r2[1]), "old_scope": str(r2[2])}]
+                    cur.execute(
+                        """
+                        SELECT DISTINCT f.fact_id, f.content, f.scope
+                        FROM memory_l3_sources s
+                        JOIN memory_l3 f ON f.fact_id = s.fact_id
+                        WHERE s.l2_session_id = %s
+                        """,
+                        (sid,),
+                    )
+                    for r3 in cur.fetchall():
+                        l3_ids.append(int(r3[0]))
+                        affected["l3"].append({"id": int(r3[0]), "content": str(r3[1])[:140], "old_scope": str(r3[2])})
+                    counts["l3"] = len(l3_ids)
+
+                if not dry_run:
+                    cur.execute(
+                        "UPDATE memory_l1 SET scope = %s, flags = %s, hidden_from = %s WHERE utterance_id = %s",
+                        (new_scope, new_flags, new_hidden, uid),
+                    )
+                    if cascade and sid:
+                        cur.execute(
+                            "UPDATE memory_l2 SET scope = %s, flags = %s, hidden_from = %s WHERE session_id = %s",
+                            (new_scope, new_flags, new_hidden, sid),
+                        )
+                        if l3_ids:
+                            if new_owner:
+                                cur.execute(
+                                    """
+                                    UPDATE memory_l3
+                                    SET scope = %s, owner_id = %s, flags = %s, hidden_from = %s, known_to = %s
+                                    WHERE fact_id = ANY(%s)
+                                    """,
+                                    (new_scope, str(new_owner), new_flags, new_hidden, new_known, l3_ids),
+                                )
+                            else:
+                                cur.execute(
+                                    """
+                                    UPDATE memory_l3
+                                    SET scope = %s, flags = %s, hidden_from = %s, known_to = %s
+                                    WHERE fact_id = ANY(%s)
+                                    """,
+                                    (new_scope, new_flags, new_hidden, new_known, l3_ids),
+                                )
+
+            elif lay == "kg_entity":
+                eid = int(item_id)
+                cur.execute("SELECT entity_id, name, scope FROM kg_entities WHERE entity_id = %s", (eid,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Encja KG #{eid} nie istnieje")
+                _check_vault_perm(str(row[2]))
+                ename = str(row[1])
+                counts["kg_entities"] = 1
+                kg_vg = "" if allow_vault_source else " AND scope NOT LIKE 'PRIVATE:%%'"
+                if cascade:
+                    cur.execute(
+                        f"SELECT COUNT(*) FROM kg_relations WHERE (subject_name = %s OR object_name = %s){kg_vg}",
+                        (ename, ename),
+                    )
+                    counts["kg_relations"] = int(cur.fetchone()[0])
+                    affected["kg_relations"] = counts["kg_relations"]
+                if not dry_run:
+                    cur.execute(
+                        "UPDATE kg_entities SET scope = %s, updated_at = NOW() WHERE entity_id = %s",
+                        (new_scope, eid),
+                    )
+                    if cascade:
+                        cur.execute(
+                            f"UPDATE kg_relations SET scope = %s WHERE (subject_name = %s OR object_name = %s){kg_vg}",
+                            (new_scope, ename, ename),
+                        )
+
+            else:  # kg_relation
+                rid = int(item_id)
+                cur.execute("SELECT relation_id, scope FROM kg_relations WHERE relation_id = %s", (rid,))
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Relacja KG #{rid} nie istnieje")
+                _check_vault_perm(str(row[1]))
+                counts["kg_relations"] = 1
+                affected["kg_relations"] = 1
+                if not dry_run:
+                    cur.execute("UPDATE kg_relations SET scope = %s WHERE relation_id = %s", (new_scope, rid))
+
+        return {
+            "dry_run": bool(dry_run),
+            "layer": lay,
+            "item_id": item_id,
+            "cascade": bool(cascade),
+            "target": {
+                **spec,
+                "label": visibility_label_for(new_scope, new_flags),
+            },
+            "counts": counts,
+            "total": sum(counts.values()),
+            "affected": affected,
+        }
 
     # --- Admin Knowledge Graph CRUD (strictly excludes PRIVATE:* scope!) ---
 

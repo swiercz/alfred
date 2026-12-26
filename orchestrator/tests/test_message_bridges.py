@@ -78,6 +78,9 @@ class _FakeMatrixROClient(MatrixReadOnlyClient):
     def get_room_state(self, room_id: str, *, token: str) -> list[dict[str, Any]]:
         return list(self._room_states.get(room_id, []))
 
+    def get_joined_rooms(self, *, token: str) -> list[str]:
+        return list(self._room_states.keys())
+
     def get_room_messages(
         self,
         room_id: str,
@@ -523,6 +526,122 @@ class TestMessageBridgesUnit(unittest.TestCase):
             ),
             "HOUSEHOLD",
         )
+
+    def test_backfill_lookback_cutoff_and_force_deep_scan_zero_duplicates(self) -> None:
+        """Force backfill digs past already-archived pages without creating duplicates, honoring lookback_days & platform/chat filters."""
+        now = dt.datetime(2026, 12, 26, 12, 0, tzinfo=dt.timezone.utc)
+        ts_1d = int((now - dt.timedelta(days=1)).timestamp() * 1000)
+        ts_20d = int((now - dt.timedelta(days=20)).timestamp() * 1000)
+        ts_120d = int((now - dt.timedelta(days=120)).timestamp() * 1000)
+
+        wa_rid = "!wa_deep:alfred.local"
+        fb_rid = "!fb_other:alfred.local"
+
+        def _make_pages() -> dict[str, list[dict[str, Any]]]:
+            # Page 1 has 10 recent messages (within 1 day) -> triggers early-stop on non-force re-run!
+            page1_chunk = [
+                {
+                    "type": "m.room.message",
+                    "event_id": f"$wa_p1_{i}",
+                    "sender": "@whatsapp_48111:alfred.local",
+                    "origin_server_ts": ts_1d - i * 1000,
+                    "content": {"msgtype": "m.text", "body": f"Nowsza wiadomość {i}"},
+                }
+                for i in range(10)
+            ]
+            # Page 2 has older messages: one 20 days old (inside 30d window), one 120 days old (outside 30d window, inside 180d)
+            page2_chunk = [
+                {
+                    "type": "m.room.message",
+                    "event_id": "$wa_p2_20d",
+                    "sender": "@whatsapp_48111:alfred.local",
+                    "origin_server_ts": ts_20d,
+                    "content": {"msgtype": "m.text", "body": "Wiadomość sprzed 20 dni"},
+                },
+                {
+                    "type": "m.room.message",
+                    "event_id": "$wa_p2_120d",
+                    "sender": "@whatsapp_48111:alfred.local",
+                    "origin_server_ts": ts_120d,
+                    "content": {"msgtype": "m.text", "body": "Stara wiadomość sprzed 120 dni"},
+                },
+            ]
+            return {
+                wa_rid: [
+                    {"chunk": page1_chunk, "end": "tok_p2"},
+                    {"chunk": page2_chunk, "end": "tok_p3"},
+                    {"chunk": [], "end": ""},
+                ],
+                fb_rid: [
+                    {
+                        "chunk": [
+                            {
+                                "type": "m.room.message",
+                                "event_id": "$fb_1",
+                                "sender": "@facebook_999:alfred.local",
+                                "origin_server_ts": ts_1d,
+                                "content": {"msgtype": "m.text", "body": "Wiadomość z Messengera"},
+                            }
+                        ],
+                        "end": "",
+                    }
+                ],
+            }
+
+        states = {
+            wa_rid: [
+                {"type": "m.room.name", "state_key": "", "content": {"name": "Tomek (WA)"}},
+                {"type": "m.bridge", "state_key": "wa", "content": {"protocol": {"id": "whatsapp"}}},
+                {"type": "m.room.member", "state_key": "@przemek:alfred.local", "content": {"membership": "join", "displayname": "Przemek"}},
+                {"type": "m.room.member", "state_key": "@whatsapp_48111:alfred.local", "content": {"membership": "join", "displayname": "Tomek"}},
+            ],
+            fb_rid: [
+                {"type": "m.room.name", "state_key": "", "content": {"name": "Babcia (FB)"}},
+                {"type": "m.bridge", "state_key": "fb", "content": {"protocol": {"id": "com.meta.messenger"}}},
+                {"type": "m.room.member", "state_key": "@przemek:alfred.local", "content": {"membership": "join", "displayname": "Przemek"}},
+                {"type": "m.room.member", "state_key": "@facebook_999:alfred.local", "content": {"membership": "join", "displayname": "Babcia"}},
+            ],
+        }
+        store = _FakeArchiveStore()
+        # Seed page 1 messages as ALREADY archived before backfill runs!
+        for i in range(10):
+            store.save_archived_message(
+                platform="whatsapp",
+                external_event_id=f"$wa_p1_{i}",
+                chat_id=wa_rid,
+                chat_name="Tomek (WA)",
+                content=f"Nowsza wiadomość {i}",
+            )
+        self.assertEqual(len(store.messages), 10)
+
+        # 1. Incremental backfill (force=False, lookback_days=30): stops after page 1 (all 10 duplicates), 0 new!
+        c1 = _FakeMatrixROClient(room_messages=_make_pages(), room_states=states)
+        ing1 = MatrixReadOnlyIngestor(client=c1, accounts=[("przemek", "tok_p")], store=store, llm=None)
+        r1 = ing1.backfill_all_rooms(lookback_days=30, force=False, platforms=["whatsapp"], now=now)
+        self.assertEqual(r1["total_rooms"], 1)  # messenger excluded by platforms=["whatsapp"]
+        self.assertEqual(r1["total_archived_new"], 0)
+        self.assertEqual(r1["total_duplicates_skipped"], 10)
+        self.assertEqual(len(store.messages), 10)
+
+        # 2. Force backfill (force=True, lookback_days=30): digs past page 1, saves 20d message, skips 120d message, 0 duplicates!
+        c2 = _FakeMatrixROClient(room_messages=_make_pages(), room_states=states)
+        ing2 = MatrixReadOnlyIngestor(client=c2, accounts=[("przemek", "tok_p")], store=store, llm=None)
+        r2 = ing2.backfill_all_rooms(lookback_days=30, force=True, platforms=["whatsapp"], chat_filter="Tomek", now=now)
+        self.assertEqual(r2["total_archived_new"], 1)
+        self.assertEqual(r2["total_duplicates_skipped"], 10)
+        self.assertIn("$wa_p2_20d", store.seen_events)
+        self.assertNotIn("$wa_p2_120d", store.seen_events)
+        self.assertEqual(len(store.messages), 11)
+
+        # 3. Force full-history backfill (force=True, lookback_days=0): retrieves 120d message + Messenger, STILL 0 duplicates!
+        c3 = _FakeMatrixROClient(room_messages=_make_pages(), room_states=states)
+        ing3 = MatrixReadOnlyIngestor(client=c3, accounts=[("przemek", "tok_p")], store=store, llm=None)
+        r3 = ing3.backfill_all_rooms(lookback_days=0, force=True, now=now)
+        self.assertEqual(r3["total_rooms"], 2)
+        self.assertEqual(r3["total_archived_new"], 2)  # $wa_p2_120d + $fb_1
+        self.assertEqual(r3["total_duplicates_skipped"], 11)  # 10 from page1 + $wa_p2_20d
+        self.assertEqual(len(store.messages), 13)
+        self.assertEqual(len({m["external_event_id"] for m in store.messages}), 13)  # 0 duplicates!
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL + Gemma message archive E2E")

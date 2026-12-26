@@ -749,9 +749,18 @@ class MatrixReadOnlyIngestor:
         from_token: str | None = None,
         max_pages: int = 10,
         page_size: int = 100,
+        lookback_days: int | None = None,
+        force: bool = False,
         now: dt.datetime | None = None,
+        stats_out: dict[str, Any] | None = None,
     ) -> list[ArchivedChatMessage]:
-        """Paginate backwards via GET /messages?dir=b to archive full bridged history beyond /sync's 10-event window."""
+        """Paginate backwards via GET /messages?dir=b to archive bridged history without duplicates.
+
+        - `lookback_days`: when > 0, stop once messages are older than `now - timedelta(days=lookback_days)`
+          (0 or None = fetch all available history up to `max_pages`).
+        - `force=True`: do NOT stop early when a page contains only already-archived events (duplicates);
+          continue paginating further back into history to fill older gaps (idempotent via UNIQUE event_id).
+        """
         if meta.is_space:
             return []
         member_ids = list(meta.members.keys())
@@ -760,9 +769,21 @@ class MatrixReadOnlyIngestor:
         if detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol) is None:
             return []
 
+        ref_now = now or dt.datetime.now(dt.timezone.utc)
+        cutoff_ts: dt.datetime | None = (
+            ref_now - dt.timedelta(days=int(lookback_days))
+            if (lookback_days is not None and int(lookback_days) > 0)
+            else None
+        )
+
         archived: list[ArchivedChatMessage] = []
+        dups_skipped = 0
+        older_skipped = 0
+        pages_fetched = 0
+        oldest_seen: dt.datetime | None = None
         cursor = from_token
         seen_tokens: set[str] = set()
+
         for _page in range(max(1, int(max_pages))):
             if cursor and cursor in seen_tokens:
                 break
@@ -775,24 +796,55 @@ class MatrixReadOnlyIngestor:
             except Exception as exc:
                 log.debug("Backfill pagination stopped for %s: %s", room_id, exc)
                 break
+            pages_fetched += 1
             chunk = page.get("chunk") or []
             if not chunk:
                 break
+
             page_new = 0
+            page_within_window = 0
+            reached_cutoff = False
             for ev in reversed(chunk):
+                ts_ms = ev.get("origin_server_ts")
+                ev_dt = (
+                    dt.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=dt.timezone.utc)
+                    if ts_ms
+                    else None
+                )
+                if ev_dt is not None and (oldest_seen is None or ev_dt < oldest_seen):
+                    oldest_seen = ev_dt
+                if cutoff_ts is not None and ev_dt is not None and ev_dt < cutoff_ts:
+                    older_skipped += 1
+                    reached_cutoff = True
+                    continue
+                page_within_window += 1
                 msg_id, msg = self._archive_single_event(
-                    owner=owner, token=token, room_id=room_id, meta=meta, ev=ev, now=now
+                    owner=owner, token=token, room_id=room_id, meta=meta, ev=ev, now=ref_now
                 )
                 if msg_id is not None and msg is not None:
                     archived.append(msg)
                     page_new += 1
+                elif msg is not None:
+                    # Valid bridged message that was already present in messages_archive (ON CONFLICT DO NOTHING)
+                    dups_skipped += 1
+
+            if cutoff_ts is not None and reached_cutoff and page_within_window == 0:
+                break
+
             next_tok = str(page.get("end") or "")
             if not next_tok or next_tok == cursor:
                 break
             cursor = next_tok
-            # If an entire older page was already archived (idempotent duplicate), stop early
-            if page_new == 0 and len(chunk) >= 10:
+            # Normal incremental mode stops once an entire page is already archived; force=True keeps digging deeper!
+            if not force and page_new == 0 and len(chunk) >= 10:
                 break
+
+        if stats_out is not None:
+            stats_out["saved_new"] = len(archived)
+            stats_out["duplicates_skipped"] = dups_skipped
+            stats_out["older_cutoff_skipped"] = older_skipped
+            stats_out["pages_fetched"] = pages_fetched
+            stats_out["oldest_ts"] = oldest_seen.isoformat() if oldest_seen else None
         return archived
 
     def backfill_all_rooms(
@@ -800,16 +852,35 @@ class MatrixReadOnlyIngestor:
         *,
         max_pages_per_room: int = 15,
         page_size: int = 100,
+        lookback_days: int | None = None,
+        force: bool = False,
+        platforms: Sequence[str] | None = None,
+        chat_filter: str = "",
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        now: dt.datetime | None = None,
     ) -> dict[str, Any]:
-        """On-demand Read-Only backfill across all joined WhatsApp/Messenger rooms for all resident accounts."""
+        """On-demand Read-Only backfill across joined WhatsApp/Messenger rooms (0 duplicates guaranteed)."""
+        plat_set = {str(p).strip().lower() for p in platforms if str(p).strip()} if platforms else None
+        cf = (chat_filter or "").strip().lower()
+        eff_pages = max(int(max_pages_per_room), 50 if (force or lookback_days == 0 or (lookback_days and lookback_days >= 180)) else 15)
+        eff_pages = min(eff_pages, 120)
+
         per_owner: dict[str, dict[str, int]] = {}
+        by_platform: dict[str, dict[str, int]] = {
+            "whatsapp": {"rooms": 0, "archived_new": 0, "duplicates_skipped": 0},
+            "messenger": {"rooms": 0, "archived_new": 0, "duplicates_skipped": 0},
+        }
         total_archived = 0
+        total_dups = 0
         total_rooms = 0
+        oldest_overall: str | None = None
+
         for owner, token in self.accounts:
             room_ids = self.client.get_joined_rooms(token=token)
             owner_rooms = 0
             owner_msgs = 0
-            for room_id in room_ids:
+            owner_dups = 0
+            for idx, room_id in enumerate(room_ids, start=1):
                 meta = self._rooms.setdefault(room_id, _RoomMeta())
                 meta.state_loaded = False
                 meta = self._ensure_room_meta(room_id, token, meta)
@@ -818,23 +889,72 @@ class MatrixReadOnlyIngestor:
                 member_ids = list(meta.members.keys())
                 if is_management_room(room_members=member_ids, bridge_protocol=meta.bridge_protocol, room_name=meta.name):
                     continue
-                if detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol) is None:
+                plat = detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol)
+                if plat is None:
                     continue
+                if plat_set is not None and plat not in plat_set:
+                    continue
+                if cf and cf not in (meta.name or "").lower() and cf not in room_id.lower():
+                    # Also match against human member display names for 1:1 chats without room name
+                    if not any(cf in str(dn).lower() for dn in meta.members.values()):
+                        continue
+
                 owner_rooms += 1
+                total_rooms += 1
+                rstats: dict[str, Any] = {}
                 older = self.backfill_room_history(
                     owner=owner,
                     token=token,
                     room_id=room_id,
                     meta=meta,
                     from_token=None,
-                    max_pages=max_pages_per_room,
+                    max_pages=eff_pages,
                     page_size=page_size,
+                    lookback_days=lookback_days,
+                    force=force,
+                    now=now,
+                    stats_out=rstats,
                 )
-                owner_msgs += len(older)
-            per_owner[owner] = {"rooms": owner_rooms, "archived_new": owner_msgs}
-            total_rooms += owner_rooms
-            total_archived += owner_msgs
-        return {"total_rooms": total_rooms, "total_archived_new": total_archived, "by_owner": per_owner}
+                n_new = len(older)
+                n_dup = int(rstats.get("duplicates_skipped") or 0)
+                owner_msgs += n_new
+                owner_dups += n_dup
+                total_archived += n_new
+                total_dups += n_dup
+                if plat in by_platform:
+                    by_platform[plat]["rooms"] += 1
+                    by_platform[plat]["archived_new"] += n_new
+                    by_platform[plat]["duplicates_skipped"] += n_dup
+                ots = rstats.get("oldest_ts")
+                if ots and (oldest_overall is None or ots < oldest_overall):
+                    oldest_overall = ots
+                if progress_cb is not None:
+                    try:
+                        progress_cb(
+                            {
+                                "owner": owner,
+                                "room_index": idx,
+                                "rooms_total_candidate": len(room_ids),
+                                "rooms_scanned": total_rooms,
+                                "current_room": meta.name or room_id,
+                                "total_archived_new": total_archived,
+                                "total_duplicates_skipped": total_dups,
+                            }
+                        )
+                    except Exception:
+                        pass
+            per_owner[owner] = {"rooms": owner_rooms, "archived_new": owner_msgs, "duplicates_skipped": owner_dups}
+
+        return {
+            "total_rooms": total_rooms,
+            "total_archived_new": total_archived,
+            "total_duplicates_skipped": total_dups,
+            "lookback_days": lookback_days,
+            "force": bool(force),
+            "oldest_sent_at": oldest_overall,
+            "by_owner": per_owner,
+            "by_platform": by_platform,
+        }
 
     def process_sync_response(
         self,

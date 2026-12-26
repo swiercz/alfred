@@ -23,8 +23,13 @@ let debugModeEnabled = false;
 let waPollTimer = null;
 let fbPollTimer = null;
 let dreamingPollTimer = null;
+let backfillPollTimer = null;
 let kgCache = { entities: [], relations: [] };
+let kgExplorer = null;
 let bridgeChatsCache = [];
+let visibilityPresetsCache = null;
+let browseRowsCache = {};
+let reclState = null;
 
 // ---------------------------------------------------------------------------
 // Voice Audio Queue (Gapless Web Audio API Piper TTS Playback + Barge-In Stop)
@@ -184,11 +189,16 @@ function switchTab(tab) {
 
 function scopePillHtml(scope, flags = []) {
   const sc = String(scope || "HOUSEHOLD");
-  const isSecret = Array.isArray(flags) && flags.includes("SECRET");
-  if (sc.startsWith("PRIVATE:") || isSecret) {
-    const lbl = isSecret && !sc.startsWith("PRIVATE:") ? `${sc} • SECRET` : sc;
-    return `<span class="pill pill-vault">🔐 ${esc(lbl)}</span>`;
+  const fl = Array.isArray(flags) ? flags.map((x) => String(x).toUpperCase()) : [];
+  if (sc.startsWith("PRIVATE:") || fl.includes("SECRET")) {
+    const icon = fl.includes("SECRET") ? "🗝️" : "🔐";
+    const lbl = fl.includes("SECRET") && !sc.startsWith("PRIVATE:") ? `${sc} • SECRET` : (fl.includes("SECRET") ? `${sc} • SECRET` : sc);
+    return `<span class="pill pill-vault">${icon} ${esc(lbl)}</span>`;
   }
+  if (fl.includes("PUBLIC")) return `<span class="pill pill-blue">🌍 Publiczny (GUESTS+)</span>`;
+  if (fl.includes("RELATIVES")) return `<span class="pill pill-purple">👴 Bliscy (RELATIVES)</span>`;
+  if (fl.includes("CARETAKER")) return `<span class="pill pill-blue">🧸 Opiekunka</span>`;
+  if (fl.includes("HIDE_FROM_CHILDREN")) return `<span class="pill pill-warn">🔞 Tylko dorośli</span>`;
   return `<span class="pill pill-ok">🏠 ${esc(sc)}</span>`;
 }
 
@@ -240,6 +250,7 @@ function stopBridgePolling() {
   if (waPollTimer) { clearInterval(waPollTimer); waPollTimer = null; }
   if (fbPollTimer) { clearInterval(fbPollTimer); fbPollTimer = null; }
   if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
+  if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
 }
 
 async function refreshActiveTab() {
@@ -1232,13 +1243,15 @@ async function loadMemoryBrowse() {
     `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&scope=${encodeURIComponent(scope)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}`
   );
   const rows = data.rows || [];
+  browseRowsCache = {};
+  for (const r of rows) browseRowsCache[String(r.id)] = r;
   const cntPill = $("#browse-count-pill");
   if (cntPill) cntPill.textContent = `${rows.length} wyników`;
   const head = $("#browse-thead");
   const body = $("#browse-tbody");
 
   if (layer === "l1") {
-    head.innerHTML = "<tr><th>Czas</th><th>Strefa / Węzeł</th><th>Mówca</th><th>Tekst fast / refined</th><th>Wątek L2 &amp; STT</th></tr>";
+    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Strefa</th><th>Mówca</th><th>Tekst fast / refined</th><th>Wątek L2 &amp; Akcje</th></tr>";
     body.innerHTML = rows.map((r) => {
       const refLine = r.text_refined && r.text_refined !== r.text
         ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
@@ -1247,10 +1260,11 @@ async function loadMemoryBrowse() {
         : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
         <td>${fmtTime(r.ts)}</td>
-        <td><code>${esc(r.zone)}</code><div class="muted-note">${esc(r.node_id || "—")}</div></td>
+        <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><code>${esc(r.zone)}</code></div><div class="muted-note">${esc(r.node_id || "—")}</div></td>
         <td>${esc(r.speaker)}</td>
         <td>${esc(r.text)}${refLine}</td>
-        <td>${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div></td>
+        <td>${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div>
+            <div class="mt-4"><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l1" data-recl-id="${esc(r.id)}">🏷️ Prywatność</button></div></td>
       </tr>`;
     }).join("") || '<tr><td colspan="5" class="muted-note">Brak wpisów L1</td></tr>';
   } else if (layer === "redis_l1") {
@@ -1260,12 +1274,12 @@ async function loadMemoryBrowse() {
       <td>${esc(r.speaker)}</td><td>${esc(r.text)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
-    head.innerHTML = "<tr><th>Aktualizacja</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Stanowiska L2</th></tr>";
+    head.innerHTML = "<tr><th>Aktualizacja</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Akcje</th></tr>";
     body.innerHTML = rows.map((r) => {
       let prettySum = r.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
       const badges = [
-        scopePillHtml(r.scope),
+        scopePillHtml(r.scope, r.flags),
         r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak vec</span>',
         r.consolidated_at ? '<span class="pill pill-ok">L3 ✓</span>' : '<span class="pill pill-warn">czeka L3</span>',
         r.deep_consolidated_at ? '<span class="pill pill-purple">90d ✓</span>' : '',
@@ -1277,33 +1291,36 @@ async function loadMemoryBrowse() {
       return `<tr>
         <td>${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
         <td><code>${esc(r.zone)}</code><div class="dbg-pills mt-4">${badges}</div>
-            <div class="muted-note mt-4">${l1Jump} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div></td>
+            <div class="muted-note mt-4">${l1Jump} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div>
+            <div class="mt-4"><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l2" data-recl-id="${esc(r.id)}">🏷️ Prywatność (L2+L1+L3)</button></div></td>
         <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
         <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
       </tr>`;
     }).join("") || '<tr><td colspan="4" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = "<tr><th>Data</th><th>Zakres &amp; Kategoria</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta</th></tr>";
+    head.innerHTML = "<tr><th>Data</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta &amp; Akcje</th></tr>";
     body.innerHTML = rows.map((r) => {
       const srcBadges = (r.source_l2 || []).map((s) =>
         `<span class="pill pill-blue pill-link" data-lineage-layer="l2" data-lineage-q="${esc(s.session_id)}" title="Kliknij, aby przejść do wątku L2: ${esc(s.session_id)}">🔗 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 36))} (${esc(s.relation_type)})</span>`
       ).join(" ");
       const flagsLine = (r.flags || []).length ? `<div class="mt-4">${r.flags.map((fl) => `<span class="pill pill-warn">${esc(fl)}</span>`).join(" ")}</div>` : "";
+      const hiddenLine = (r.hidden_from || []).length ? `<div class="muted-note mt-4">ukryte przed: ${esc(r.hidden_from.join(", "))}</div>` : "";
       return `<tr>
       <td>${fmtTime(r.ts)}</td>
-      <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${flagsLine}</td>
+      <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${flagsLine}${hiddenLine}</td>
       <td>${esc(r.content)}${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}</td>
       <td class="muted-note">${esc(r.source || "—")}</td>
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
-          <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div></td>
+          <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div>
+          <div class="mt-4"><button type="button" class="btn btn-primary btn-sm" data-recl-layer="l3" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności tego faktu oraz kaskadowo powiązanych L2 i L1">🏷️ Zmień poziom</button></div></td>
     </tr>`;
     }).join("") || '<tr><td colspan="5" class="muted-note">Brak faktów L3 dla wybranego filtra</td></tr>';
   } else if (layer === "kg") {
-    head.innerHTML = "<tr><th>Data</th><th>Zakres</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Źródło</th></tr>";
+    head.innerHTML = "<tr><th>Data</th><th>Zakres</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Akcje</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
       <td>${fmtTime(r.ts)}</td><td>${scopePillHtml(r.scope)}</td><td><strong>${esc(r.subject)}</strong></td>
       <td><code>${esc(r.predicate)}</code></td><td><strong>${esc(r.object)}</strong></td>
-      <td class="muted-note">${esc(r.created_by)}</td>
+      <td><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="kg_relation" data-recl-id="${esc(r.id)}">🏷️ Zakres</button></td>
     </tr>`).join("") || '<tr><td colspan="6" class="muted-note">Brak relacji w Grafie Wiedzy</td></tr>';
   } else if (layer === "router") {
     head.innerHTML = "<tr><th>Czas</th><th>Zapytanie</th><th>Etykieta</th><th>Źródło</th></tr>";
@@ -1380,10 +1397,126 @@ async function runWipeAll(dryRun) {
 }
 
 // ---------------------------------------------------------------------------
-// TAB 3B: KNOWLEDGE GRAPH (KG) — VIEW, SVG GRAPH, EDIT & DELETE
+// CASCADING PRIVACY RECLASSIFICATION MODAL (L3 -> L2 -> L1 & chats / L2 / L1 / KG)
 // ---------------------------------------------------------------------------
 
-const KG_KIND_COLORS = {
+async function ensureVisibilityPresets() {
+  if (visibilityPresetsCache) return visibilityPresetsCache;
+  try {
+    const res = await apiJson("/api/memory/visibility-presets");
+    visibilityPresetsCache = res.presets || [];
+  } catch {
+    visibilityPresetsCache = [
+      { id: "public", label: "🌍 Publiczny (Goście, Bliscy, Rodzina)", scope: "HOUSEHOLD", flags: ["PUBLIC", "RELATIVES", "CARETAKER"], hidden_from: [], description: "Widoczny przy gościach, bliskich i rodzinie." },
+      { id: "relatives", label: "👴 Bliscy (RELATIVES)", scope: "HOUSEHOLD", flags: ["RELATIVES", "CARETAKER"], hidden_from: [], description: "Widoczny przy dziadkach i rodzinie dalszej." },
+      { id: "caretaker", label: "🧸 Opiekunka (CARETAKER)", scope: "HOUSEHOLD", flags: ["CARETAKER"], hidden_from: [], description: "Widoczny przy opiekunce i domownikach." },
+      { id: "family", label: "👨‍👩‍👦 Rodzina (FAMILY / HOUSEHOLD)", scope: "HOUSEHOLD", flags: [], hidden_from: [], description: "Wspólne domowe (Przemek i Marta)." },
+      { id: "family_adults", label: "🔞 Tylko dorośli domownicy", scope: "HOUSEHOLD", flags: ["HIDE_FROM_CHILDREN"], hidden_from: ["romek"], description: "Ukryte przy CHILDREN_PRESENT." },
+      { id: "private_przemek", label: "🔐 Sejf Przemka (PRIVATE:przemek)", scope: "PRIVATE:przemek", flags: [], hidden_from: ["marta", "romek"], description: "Tylko SOLO_PRZEMEK lub Signal 1:1." },
+      { id: "secret_przemek", label: "🗝️ Tajny Sejf Przemka (SECRET)", scope: "PRIVATE:przemek", flags: ["SECRET", "HIDE_FROM_CHILDREN"], hidden_from: ["marta", "romek"], description: "Tajny sejf z flagą SECRET." },
+      { id: "private_marta", label: "🔐 Sejf Marty (PRIVATE:marta)", scope: "PRIVATE:marta", flags: [], hidden_from: ["przemek", "romek"], description: "Tylko SOLO_MARTA lub Signal 1:1." },
+      { id: "secret_marta", label: "🗝️ Tajny Sejf Marty (SECRET)", scope: "PRIVATE:marta", flags: ["SECRET", "HIDE_FROM_CHILDREN"], hidden_from: ["przemek", "romek"], description: "Tajny sejf z flagą SECRET." },
+    ];
+  }
+  return visibilityPresetsCache;
+}
+
+function getReclPayload(dryRun) {
+  if (!reclState) return null;
+  const scope = $("#recl-scope").value;
+  const flags = $$(".recl-flag:checked").map((el) => el.value);
+  const hidden_from = ($("#recl-hidden-from").value || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const known_to = ($("#recl-known-to").value || "").split(",").map((s) => s.trim()).filter(Boolean);
+  return {
+    layer: reclState.layer,
+    item_id: reclState.itemId,
+    preset: reclState.selectedPreset || null,
+    scope,
+    flags,
+    hidden_from,
+    known_to,
+    cascade: $("#recl-cascade").checked,
+    dry_run: !!dryRun,
+  };
+}
+
+async function refreshReclassifyPreview() {
+  const payload = getReclPayload(true);
+  if (!payload) return;
+  const box = $("#recl-impact-box");
+  box.innerHTML = '<div class="muted-note">Sprawdzam powiązane rekordy (L3 ↔ L2 ↔ L1 / KG)…</div>';
+  try {
+    const res = await apiJson("/api/memory/reclassify", { method: "POST", body: JSON.stringify(payload) });
+    const c = res.counts || {};
+    const parts = [
+      c.l3 ? `<strong>${c.l3}</strong> fakt(ów) L3` : null,
+      c.l2 ? `<strong>${c.l2}</strong> wątków L2` : null,
+      c.l1 ? `<strong>${c.l1}</strong> wypowiedzi L1` : null,
+      c.messages ? `<strong>${c.messages}</strong> wiadomości czatów` : null,
+      c.kg_entities ? `<strong>${c.kg_entities}</strong> encji KG` : null,
+      c.kg_relations ? `<strong>${c.kg_relations}</strong> relacji KG` : null,
+    ].filter(Boolean);
+    const l2List = (res.affected?.l2 || []).slice(0, 4).map((x) => `<li><code>${esc(x.zone)}</code> ${esc(x.topic || x.session_id)} <span class="muted-note">(było: ${esc(x.old_scope)})</span></li>`).join("");
+    const l3List = (res.affected?.l3 || []).slice(0, 3).map((x) => `<li>#${esc(x.id)}: ${esc(x.content)}</li>`).join("");
+    box.innerHTML = `<div class="alert alert-ok">
+      <strong>Podgląd kaskady → ${esc(res.target?.label || payload.scope)}:</strong><br/>
+      Zaktualizowanych rekordów: ${parts.join(" • ") || "0"} (razem: <strong>${res.total ?? 0}</strong>).
+      ${l2List ? `<ul style="margin:6px 0 0 18px;font-size:12px">${l2List}</ul>` : ""}
+      ${reclState.layer !== "l3" && l3List ? `<ul style="margin:6px 0 0 18px;font-size:12px">${l3List}</ul>` : ""}
+    </div>`;
+  } catch (err) {
+    box.innerHTML = `<div class="alert alert-err">Błąd podglądu: ${esc(err.message)}</div>`;
+  }
+}
+
+async function openReclassifyModal({ layer, itemId, label, scope = "HOUSEHOLD", flags = [], hidden_from = [], known_to = [] }) {
+  const presets = await ensureVisibilityPresets();
+  reclState = { layer, itemId, label, selectedPreset: null };
+
+  const layerNames = {
+    l3: "Fakt L3 (z kaskadą do L2, L1 i czatów)",
+    l2: "Wątek L2 (z kaskadą do L1, czatów i faktów L3)",
+    l1: "Wypowiedź L1 (z kaskadą do wątku L2 i faktów L3)",
+    kg_entity: "Encja Grafu Wiedzy (z kaskadą do jej relacji)",
+    kg_relation: "Relacja Grafu Wiedzy",
+  };
+  $("#recl-title").textContent = `🏷️ Przekwalifikuj: ${layerNames[layer] || layer}`;
+  $("#recl-subtitle").textContent = `ID: ${itemId} • Obecnie: ${scope}${(flags || []).length ? " [" + flags.join(", ") + "]" : ""}`;
+  $("#recl-item-preview").innerHTML = `${scopePillHtml(scope, flags)} <span style="margin-left:6px">${esc(label || "")}</span>`;
+
+  // KG only supports scope (HOUSEHOLD / PRIVATE:*), hide L3-specific presets softly or keep clear
+  const isKg = layer === "kg_entity" || layer === "kg_relation";
+  const listToShow = isKg
+    ? presets.filter((p) => ["family", "private_przemek", "private_marta"].includes(p.id))
+    : presets;
+
+  $("#recl-presets-grid").innerHTML = listToShow.map((p) => {
+    const isV = String(p.scope || "").startsWith("PRIVATE:");
+    return `<button type="button" class="recl-preset-btn ${isV ? "is-vault" : ""}" data-pick-preset="${esc(p.id)}">
+      <div class="recl-preset-title">${esc(p.label)}</div>
+      <div class="recl-preset-desc">${esc(p.description || "")}</div>
+    </button>`;
+  }).join("");
+
+  $("#recl-scope").value = scope || "HOUSEHOLD";
+  $$(".recl-flag").forEach((cb) => { cb.checked = (flags || []).includes(cb.value); });
+  $("#recl-hidden-from").value = (hidden_from || []).join(", ");
+  $("#recl-known-to").value = (known_to || []).join(", ");
+  $("#recl-cascade").checked = true;
+  $("#reclassify-modal").classList.remove("hidden");
+  await refreshReclassifyPreview();
+}
+
+function closeReclassifyModal() {
+  reclState = null;
+  $("#reclassify-modal").classList.add("hidden");
+}
+
+// ---------------------------------------------------------------------------
+// TAB 3B: KNOWLEDGE GRAPH (KG) — INTERACTIVE CANVAS2D + INSPECTOR + CRUD
+// ---------------------------------------------------------------------------
+
+const KG_COLORS = window.KG_KIND_COLORS || {
   person: "#38bdf8",
   place: "#10b981",
   event: "#f59e0b",
@@ -1392,75 +1525,113 @@ const KG_KIND_COLORS = {
   topic: "#94a3b8",
 };
 
-function renderKgSvg(entities, relations) {
-  const wrap = $("#kg-svg-wrap");
-  const nodeMap = new Map();
-  for (const e of entities) {
-    nodeMap.set(e.name, { name: e.name, kind: e.kind });
-  }
-  for (const r of relations) {
-    if (!nodeMap.has(r.subject_name)) nodeMap.set(r.subject_name, { name: r.subject_name, kind: "topic" });
-    if (!nodeMap.has(r.object_name)) nodeMap.set(r.object_name, { name: r.object_name, kind: "topic" });
-  }
-  const nodes = Array.from(nodeMap.values()).slice(0, 40);
-  if (!nodes.length) {
-    wrap.innerHTML = '<div class="muted-note" style="padding:24px">Graf Wiedzy jest pusty. Dodaj encje i relacje poniżej lub poczekaj na przetwarzanie Gemmy.</div>';
-    return;
-  }
+function renderKgLegend() {
+  const wrap = $("#kg-legend");
+  if (!wrap) return;
+  const hidden = kgExplorer ? kgExplorer.settings.hiddenKinds : new Set();
+  const labels = {
+    person: "Osoba",
+    place: "Miejsce",
+    event: "Wydarzenie",
+    object: "Obiekt",
+    organization: "Instytucja",
+    topic: "Temat",
+  };
+  wrap.innerHTML = Object.entries(KG_COLORS).map(([k, col]) => {
+    const off = hidden.has(k);
+    return `<span class="kg-legend-pill ${off ? "is-hidden" : ""}" data-kg-toggle-kind="${k}" style="color:${col};border-color:${col}55">
+      <span class="kg-legend-dot" style="background:${col}"></span>${labels[k] || k}
+    </span>`;
+  }).join("") + `<span class="kg-legend-pill" style="color:#fda4af;border-color:#f43f5e66;cursor:default" title="Czerwona przerywana obwódka oznacza węzeł/relację z prywatnego sejfu PRIVATE:*">🔐 Sejf</span>`;
+}
 
-  const W = 860;
-  const H = Math.max(250, Math.min(350, 220 + nodes.length * 4));
-  const cx = W / 2;
-  const cy = H / 2;
-  const rx = Math.min(W * 0.38, 290);
-  const ry = Math.min(H * 0.36, 120);
-  const pos = new Map();
-  nodes.forEach((n, i) => {
-    const angle = (2 * Math.PI * i) / Math.max(1, nodes.length) - Math.PI / 2;
-    const x = nodes.length === 1 ? cx : cx + rx * Math.cos(angle);
-    const y = nodes.length === 1 ? cy : cy + ry * Math.sin(angle);
-    pos.set(n.name, { x, y, kind: n.kind });
+function renderKgInspectorNode(node, neighbors, rels) {
+  const insp = $("#kg-inspector");
+  if (!insp) return;
+  const col = KG_COLORS[node.kind] || "#94a3b8";
+  const outRels = rels.filter((r) => r.source === node.id);
+  const inRels = rels.filter((r) => r.target === node.id);
+  const aliasesHtml = (node.aliases || []).length
+    ? `<div class="muted-note mt-4">Aliasy: ${esc(node.aliases.join(", "))}</div>`
+    : "";
+  const relRow = (r, isOut) => {
+    const other = isOut ? r.target : r.source;
+    const arrow = isOut ? `→ <code>${esc(r.predicate)}</code> → <strong>${esc(other)}</strong>` : `<strong>${esc(other)}</strong> → <code>${esc(r.predicate)}</code> →`;
+    return `<button type="button" class="kg-rel-chip" data-kg-flyto-node="${esc(other)}" title="Przeleć do sąsiada „${esc(other)}”">${arrow}</button>`;
+  };
+  insp.innerHTML = `
+    <div class="card-header" style="margin-bottom:4px">
+      <strong style="font-size:14.5px;color:#fff">${esc(node.name)}</strong>
+      <span class="pill" style="border:1px solid ${col};color:${col}">${esc(node.kind)}</span>
+    </div>
+    <div class="dbg-pills">${scopePillHtml(node.scope)} <span class="pill pill-muted">Połączeń: ${node.degree} (↗${node.outDegree} / ↙${node.inDegree})</span></div>
+    ${aliasesHtml}
+    <div class="btn-row mt-8">
+      <button type="button" class="btn btn-primary btn-sm" data-kg-ego-node="${esc(node.id)}">🎯 Ego-Graph</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-kg-pin-node="1">${node.pinned ? "📌 Odepnij" : "📌 Przypnij"}</button>
+      ${node.entity_id ? `<button type="button" class="btn btn-secondary btn-sm" data-kg-edit-entity="${node.entity_id}">✏️ Edytuj</button>` : ""}
+      ${node.entity_id ? `<button type="button" class="btn btn-secondary btn-sm" data-recl-layer="kg_entity" data-recl-id="${node.entity_id}">🏷️ Zakres</button>` : ""}
+      <button type="button" class="btn btn-secondary btn-sm" data-kg-filter-name="${esc(node.name)}">🔍 Tabele</button>
+    </div>
+    ${outRels.length ? `<div class="mt-8"><div class="kv-key">Wychodzące (${outRels.length}):</div>${outRels.map((r) => relRow(r, true)).join("")}</div>` : ""}
+    ${inRels.length ? `<div class="mt-8"><div class="kv-key">Przychodzące (${inRels.length}):</div>${inRels.map((r) => relRow(r, false)).join("")}</div>` : ""}
+    ${!rels.length ? '<div class="muted-note mt-8">Brak relacji (węzeł osierocony).</div>' : ""}
+  `;
+}
+
+function renderKgInspectorEdge(edge) {
+  const insp = $("#kg-inspector");
+  if (!insp) return;
+  insp.innerHTML = `
+    <div class="card-header" style="margin-bottom:4px">
+      <strong>🔗 Relacja KG</strong>
+      ${edge.confirmed ? '<span class="pill pill-ok">potw.</span>' : '<span class="pill pill-muted">kand.</span>'}
+    </div>
+    <div>${scopePillHtml(edge.scope)}</div>
+    <div class="dbg-item mt-4">
+      <button type="button" class="kg-rel-chip" data-kg-flyto-node="${esc(edge.source)}">Podmiot: <strong>${esc(edge.source)}</strong></button>
+      <div style="text-align:center;margin:4px 0"><span class="pill pill-blue">${esc(edge.predicate)}</span></div>
+      <button type="button" class="kg-rel-chip" data-kg-flyto-node="${esc(edge.target)}">Obiekt: <strong>${esc(edge.target)}</strong></button>
+    </div>
+    <div class="muted-note mt-4">Źródło: ${esc(edge.created_by || "—")} • ${fmtTime(edge.created_at)}</div>
+    ${edge.relation_id ? `<div class="btn-row mt-8">
+      <button type="button" class="btn btn-secondary btn-sm" data-kg-edit-rel="${edge.relation_id}">✏️ Edytuj</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="kg_relation" data-recl-id="${edge.relation_id}">🏷️ Zakres</button>
+      <button type="button" class="btn btn-danger btn-sm" data-kg-del-rel="${edge.relation_id}">🗑️ Usuń</button>
+    </div>` : ""}
+  `;
+}
+
+function renderKgInspectorEmpty(stats = null) {
+  const insp = $("#kg-inspector");
+  if (!insp) return;
+  const hubsHtml = stats && stats.topHubs && stats.topHubs.length
+    ? `<div class="mt-8"><div class="kv-key">Główne węzły (huby):</div><div class="quick-prompts mt-4">${stats.topHubs.map((h) => `<button type="button" class="chip" data-kg-flyto-node="${esc(h)}">${esc(h)}</button>`).join("")}</div></div>`
+    : "";
+  insp.innerHTML = `<div class="kg-inspector-empty">
+    <strong>Inspektor grafu</strong>
+    <p class="muted-note mt-4">Kliknij dowolny <strong>węzeł</strong> lub <strong>krawędź</strong> na grafie, aby zbadać jego sąsiedztwo, przejść do <em>Ego-Graph</em> lub zmienić zakres prywatności.</p>
+    ${hubsHtml}
+  </div>`;
+}
+
+function ensureKgExplorer() {
+  if (kgExplorer) return kgExplorer;
+  const canvas = $("#kg-canvas");
+  if (!canvas || typeof window.KnowledgeGraphExplorer !== "function") return null;
+  kgExplorer = new window.KnowledgeGraphExplorer(canvas, {
+    onSelectNode: (n, nbs, rels) => renderKgInspectorNode(n, nbs, rels),
+    onSelectEdge: (e) => renderKgInspectorEdge(e),
+    onClearSelection: () => renderKgInspectorEmpty(),
+    onStatsChange: (st) => {
+      const hud = $("#kg-hud");
+      if (hud) {
+        hud.textContent = `Widoczne: ${st.visibleNodes}/${st.totalNodes} węzłów • ${st.visibleEdges}/${st.totalEdges} relacji • Zoom: ${st.zoomPct}% | Mysz: pan/kółko/2×klik=pin • Dotyk: pinch-zoom`;
+      }
+    },
   });
-
-  const edgesSvg = relations
-    .filter((r) => pos.has(r.subject_name) && pos.has(r.object_name))
-    .slice(0, 60)
-    .map((r) => {
-      const a = pos.get(r.subject_name);
-      const b = pos.get(r.object_name);
-      const mx = (a.x + b.x) / 2;
-      const my = (a.y + b.y) / 2 - 6;
-      const stroke = r.confirmed ? "#38bdf8" : "#64748b";
-      return `<g>
-        <line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"
-              stroke="${stroke}" stroke-width="1.6" stroke-opacity="0.7" marker-end="url(#kg-arrow)" />
-        <text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="10">${esc(r.predicate)}</text>
-      </g>`;
-    })
-    .join("");
-
-  const nodesSvg = nodes
-    .map((n) => {
-      const p = pos.get(n.name);
-      const col = KG_KIND_COLORS[n.kind] || "#94a3b8";
-      const short = n.name.length > 22 ? n.name.slice(0, 21) + "…" : n.name;
-      return `<g class="kg-node" data-kg-focus="${esc(n.name)}">
-        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="15" fill="${col}" fill-opacity="0.24" stroke="${col}" stroke-width="2" />
-        <text x="${p.x.toFixed(1)}" y="${(p.y + 27).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="600">${esc(short)}</text>
-        <text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" fill="${col}" font-size="9">${esc(n.kind.slice(0, 3))}</text>
-      </g>`;
-    })
-    .join("");
-
-  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
-    <defs>
-      <marker id="kg-arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-        <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8" />
-      </marker>
-    </defs>
-    ${edgesSvg}
-    ${nodesSvg}
-  </svg>`;
+  renderKgLegend();
+  return kgExplorer;
 }
 
 function resetKgEntityForm() {
@@ -1487,25 +1658,32 @@ async function loadKG() {
   const q = $("#kg-filter-q").value.trim();
   const kind = $("#kg-filter-kind").value;
   const incVaults = debugModeEnabled && $("#kg-include-vaults")?.checked ? 1 : 0;
-  const data = await apiJson(`/api/kg?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&include_vaults=${incVaults}&limit=250`);
+  const data = await apiJson(`/api/kg?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&include_vaults=${incVaults}&limit=400`);
   const entities = data.entities || [];
   const relations = data.relations || [];
   kgCache = { entities, relations };
 
   $("#kg-stats-pill").textContent = `${entities.length} encji • ${relations.length} relacji${data.vaults_included ? " (+ sejfy)" : ""}`;
   $("#kg-entities-datalist").innerHTML = entities.map((e) => `<option value="${esc(e.name)}"></option>`).join("");
-  renderKgSvg(entities, relations);
+  const exp = ensureKgExplorer();
+  if (exp) {
+    exp.resize();
+    exp.setData(entities, relations);
+    const hubs = [...exp.nodes].sort((a, b) => b.degree - a.degree).slice(0, 5).map((n) => n.name);
+    if (!exp.selectedNode && !exp.selectedEdge) renderKgInspectorEmpty({ topHubs: hubs });
+  }
 
   $("#kg-entities-tbody").innerHTML = entities.map((e) => {
-    const col = KG_KIND_COLORS[e.kind] || "#94a3b8";
+    const col = KG_COLORS[e.kind] || "#94a3b8";
     const aliases = (e.aliases || []).length
       ? `<div class="muted-note">aliasy: ${esc(e.aliases.join(", "))}</div>`
       : "";
     const scBadge = String(e.scope || "HOUSEHOLD").startsWith("PRIVATE:") ? ` ${scopePillHtml(e.scope)}` : "";
     return `<tr>
       <td><span class="pill" style="border:1px solid ${col};color:${col};background:rgba(15,23,42,0.6)">${esc(e.kind)}</span></td>
-      <td><strong>${esc(e.name)}</strong>${scBadge}${aliases}</td>
+      <td><strong class="pill-link" data-kg-flyto-node="${esc(e.name)}" title="Centruj na grafie">${esc(e.name)}</strong>${scBadge}${aliases}</td>
       <td><div class="btn-row">
+        <button class="btn btn-secondary btn-sm" data-recl-layer="kg_entity" data-recl-id="${e.entity_id}" title="Zmień zakres (kaskadowo z relacjami)">🏷️</button>
         <button class="btn btn-secondary btn-sm" data-kg-edit-entity="${e.entity_id}">✏️</button>
         <button class="btn btn-danger btn-sm" data-kg-del-entity="${e.entity_id}" data-kg-name="${esc(e.name)}">🗑️</button>
       </div></td>
@@ -1521,6 +1699,7 @@ async function loadKG() {
         ${r.confirmed ? '<span class="pill pill-ok">potw.</span>' : '<span class="pill pill-muted">kand.</span>'}
     </button></td>
     <td><div class="btn-row">
+      <button class="btn btn-secondary btn-sm" data-recl-layer="kg_relation" data-recl-id="${r.relation_id}" title="Zmień zakres relacji">🏷️</button>
       <button class="btn btn-secondary btn-sm" data-kg-edit-rel="${r.relation_id}">✏️</button>
       <button class="btn btn-danger btn-sm" data-kg-del-rel="${r.relation_id}">🗑️</button>
     </div></td>
@@ -1617,6 +1796,19 @@ async function loadBridgesTab() {
   if (rpEl) {
     rpEl.textContent = `Przemek: ${rp.przemek || "—"} • Marta: ${rp.marta || "—"}`;
   }
+  if (data.default_backfill_days !== undefined && data.default_backfill_days !== null) {
+    const dStr = String(data.default_backfill_days);
+    ["#bf-days", "#wa-pair-backfill-days", "#fb-pair-backfill-days"].forEach((sel) => {
+      const el = $(sel);
+      if (el && Array.from(el.options).some((o) => o.value === dStr)) el.value = dStr;
+    });
+  }
+  if (data.backfill_job) {
+    renderBackfillStatus({ job: data.backfill_job });
+    if (data.backfill_job.running && !backfillPollTimer) {
+      backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+    }
+  }
   bridgeChatsCache = data.chats || [];
   renderBridgeChatScopesTable();
 
@@ -1695,21 +1887,95 @@ async function loadBridgesTab() {
   await Promise.all([pollMatrixBridge("whatsapp"), pollMatrixBridge("messenger")]);
 }
 
-async function runBridgesBackfill() {
+function renderBackfillStatus(data) {
+  const job = data.job || {};
+  const running = !!job.running;
+  const pill = $("#backfill-state-pill");
   const btn = $("#btn-bridges-backfill");
-  btn.disabled = true;
-  $("#bridges-backfill-result").innerHTML = '<div class="alert alert-info">Akceptuję oczekujące pokoje mostków i dociągam archiwalne wiadomości (GET-only)…</div>';
-  try {
-    const res = await apiJson("/api/bridges/backfill", { method: "POST", body: JSON.stringify({ max_pages_per_room: 15 }) });
-    const inv = res.invites_accepted?.joined_total ?? 0;
-    $("#bridges-backfill-result").innerHTML = `<div class="alert alert-ok">
-      Gotowe! Zaakceptowane pokoje mostków: <strong>${inv}</strong> • Przeskanowane czaty: <strong>${res.total_rooms ?? 0}</strong> • Nowe zarchiwizowane wiadomości: <strong>${res.total_archived_new ?? 0}</strong>.
-    </div>`;
-    showToast(`Zarchiwizowano ${res.total_archived_new ?? 0} nowych wiadomości z mostków`);
-    await loadBridgesTab();
-  } finally {
-    btn.disabled = false;
+  if (btn) btn.disabled = running;
+  if (pill) {
+    if (running) {
+      pill.textContent = `⏳ Backfill działa (${job.elapsed_s ?? 0} s)`;
+      pill.className = "pill pill-warn";
+    } else if (job.status === "done") {
+      pill.textContent = `✅ Backfill gotowy (${job.elapsed_s ?? 0} s)`;
+      pill.className = "pill pill-ok";
+    } else if (job.status === "error") {
+      pill.textContent = "❌ Błąd backfillu";
+      pill.className = "pill pill-err";
+    } else {
+      pill.textContent = "Backfill: gotowy";
+      pill.className = "pill pill-muted";
+    }
   }
+  const box = $("#bridges-backfill-result");
+  if (!box) return;
+  if (running) {
+    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Skanuję historię czatów…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
+  } else if (job.status === "done" && job.result) {
+    const r = job.result;
+    const inv = r.invites_accepted?.joined_total ?? 0;
+    const daysLbl = r.lookback_days === 0 ? "pełna historia" : `${r.lookback_days ?? "?"} dni`;
+    box.innerHTML = `<div class="alert alert-ok">
+      ✅ Zakończono ${r.force ? "wymuszony " : ""}backfill (okno: <strong>${esc(daysLbl)}</strong>, ${esc(job.elapsed_s ?? 0)} s)!<br/>
+      Przeskanowane czaty: <strong>${r.total_rooms ?? 0}</strong> • Nowe zarchiwizowane wiadomości: <strong>${r.total_archived_new ?? 0}</strong> • Pominięte duplikaty (0 powtórek): <strong>${r.total_duplicates_skipped ?? 0}</strong> • Nowe pokoje: <strong>${inv}</strong>${r.oldest_sent_at ? ` • Najstarsza wiadomość: ${fmtTime(r.oldest_sent_at)}` : ""}.
+    </div>`;
+  } else if (job.status === "error") {
+    box.innerHTML = `<div class="alert alert-err">❌ Błąd backfillu: ${esc(job.error || job.phase)}</div>`;
+  }
+}
+
+async function loadBackfillStatus() {
+  try {
+    const data = await apiJson("/api/bridges/backfill/status");
+    const wasRunning = !!backfillPollTimer;
+    renderBackfillStatus(data);
+    if (data.job?.running) {
+      if (!backfillPollTimer) {
+        backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+      }
+    } else if (wasRunning) {
+      clearInterval(backfillPollTimer);
+      backfillPollTimer = null;
+      if (data.job?.status === "done") {
+        showToast(`Backfill zakończony: +${data.job.result?.total_archived_new ?? 0} nowych, 0 duplikatów`);
+        if (activeTab === "bridges") await loadBridgesTab();
+      } else if (data.job?.status === "error") {
+        showToast(`Błąd backfillu: ${data.job.error}`, true);
+      }
+    }
+  } catch {
+    if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
+  }
+}
+
+async function runBridgesBackfill() {
+  const days = Number($("#bf-days")?.value ?? 90);
+  const force = !!$("#bf-force")?.checked;
+  const applyCfg = !!$("#bf-apply-cfg")?.checked;
+  const chatFilter = ($("#bf-chat-filter")?.value || "").trim();
+  const platforms = $$(".bf-platform:checked").map((el) => el.value);
+  if (!platforms.length) {
+    showToast("Zaznacz przynajmniej jedną platformę (WhatsApp / Messenger / Signal)", true);
+    return;
+  }
+  const data = await apiJson("/api/bridges/backfill", {
+    method: "POST",
+    body: JSON.stringify({
+      async: true,
+      lookback_days: days,
+      force,
+      platforms,
+      chat_filter: chatFilter,
+      apply_bridge_config: applyCfg,
+      max_pages_per_room: force || days === 0 || days >= 180 ? 60 : 20,
+    }),
+  });
+  renderBackfillStatus(data);
+  if (data.job?.running && !backfillPollTimer) {
+    backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+  }
+  showToast(`Uruchomiono ${force ? "wymuszony " : ""}backfill (${days === 0 ? "pełna historia" : days + " dni"})`);
 }
 
 async function runBridgesCompress() {
@@ -1805,11 +2071,17 @@ async function pollMatrixBridge(bridge) {
 async function triggerMatrixAction(bridge, action, payload = "") {
   const user = bridge === "whatsapp" ? $("#wa-user").value : $("#fb-user").value;
   const el = bridge === "whatsapp" ? $("#wa-console") : $("#fb-console");
-  el.textContent = `Wysyłam '${action}' do bota ${bridge} (${user})…`;
+  const bfSel = bridge === "whatsapp" ? $("#wa-pair-backfill-days") : $("#fb-pair-backfill-days");
+  const backfillDays = action.startsWith("login_") && bfSel ? Number(bfSel.value) : null;
+  el.textContent = backfillDays !== null
+    ? `Konfiguruję długość backfillu (${backfillDays === 0 ? "pełna historia" : backfillDays + " dni"}) i wysyłam '${action}' do bota ${bridge} (${user})…`
+    : `Wysyłam '${action}' do bota ${bridge} (${user})…`;
   try {
+    const body = { bridge, user, action, payload };
+    if (backfillDays !== null) body.backfill_days = backfillDays;
     const data = await apiJson("/api/bridges/matrix/action", {
       method: "POST",
-      body: JSON.stringify({ bridge, user, action, payload }),
+      body: JSON.stringify(body),
     });
     renderMatrixConsole(bridge, data);
     if (bridge === "whatsapp" && (action === "login_qr" || action === "login_phone")) {
@@ -2150,6 +2422,74 @@ document.addEventListener("DOMContentLoaded", () => {
       });
       showToast("Usunięto relację z Grafu Wiedzy");
       await loadKG();
+    } else if (t.dataset.reclLayer) {
+      const lay = t.dataset.reclLayer;
+      const id = t.dataset.reclId;
+      let label = `#${id}`;
+      let scope = "HOUSEHOLD";
+      let flags = [];
+      let hidden_from = [];
+      let known_to = [];
+      if (lay === "kg_entity") {
+        const ent = kgCache.entities.find((x) => String(x.entity_id) === String(id));
+        if (ent) { label = `${ent.kind}: ${ent.name}`; scope = ent.scope || "HOUSEHOLD"; }
+      } else if (lay === "kg_relation") {
+        const rel = kgCache.relations.find((x) => String(x.relation_id) === String(id)) || browseRowsCache[String(id)];
+        if (rel) {
+          label = `${rel.subject_name || rel.subject} → ${rel.predicate} → ${rel.object_name || rel.object}`;
+          scope = rel.scope || "HOUSEHOLD";
+        }
+      } else {
+        const row = browseRowsCache[String(id)];
+        if (row) {
+          label = row.content || row.topic || row.text || `#${id}`;
+          scope = row.scope || "HOUSEHOLD";
+          flags = row.flags || [];
+          hidden_from = row.hidden_from || [];
+          known_to = row.known_to || [];
+        }
+      }
+      await openReclassifyModal({ layer: lay, itemId: id, label, scope, flags, hidden_from, known_to });
+    } else if (t.closest && t.closest("[data-pick-preset]")) {
+      const btn = t.closest("[data-pick-preset]");
+      const pid = btn.getAttribute("data-pick-preset");
+      const presets = await ensureVisibilityPresets();
+      const pr = presets.find((x) => x.id === pid);
+      if (pr && reclState) {
+        reclState.selectedPreset = pr.id;
+        $$(".recl-preset-btn").forEach((b) => b.classList.toggle("selected", b.getAttribute("data-pick-preset") === pid));
+        $("#recl-scope").value = pr.scope || "HOUSEHOLD";
+        $$(".recl-flag").forEach((cb) => { cb.checked = (pr.flags || []).includes(cb.value); });
+        $("#recl-hidden-from").value = (pr.hidden_from || []).join(", ");
+        await refreshReclassifyPreview();
+      }
+    } else if (t.closest && t.closest("[data-kg-toggle-kind]")) {
+      const k = t.closest("[data-kg-toggle-kind]").getAttribute("data-kg-toggle-kind");
+      const exp = ensureKgExplorer();
+      if (exp && k) {
+        exp.setSetting("toggleKind", k);
+        renderKgLegend();
+      }
+    } else if (t.closest && t.closest("[data-kg-flyto-node]")) {
+      const nm = t.closest("[data-kg-flyto-node]").getAttribute("data-kg-flyto-node");
+      const exp = ensureKgExplorer();
+      if (exp && nm) exp.flyToNode(nm);
+    } else if (t.dataset.kgEgoNode) {
+      const exp = ensureKgExplorer();
+      if (exp) {
+        $("#kg-layout").value = "ego";
+        $("#btn-kg-physics")?.classList.remove("active");
+        exp.applyLayout("ego", t.dataset.kgEgoNode);
+      }
+    } else if (t.dataset.kgPinNode) {
+      const exp = ensureKgExplorer();
+      if (exp && exp.selectedNode) {
+        exp.togglePinSelected();
+        exp.selectNodeById(exp.selectedNode.id, true);
+      }
+    } else if (t.dataset.kgFilterName) {
+      $("#kg-filter-q").value = t.dataset.kgFilterName;
+      await loadKG();
     } else if (t.closest && t.closest("[data-kg-focus]")) {
       const nodeEl = t.closest("[data-kg-focus]");
       $("#kg-filter-q").value = nodeEl.getAttribute("data-kg-focus") || "";
@@ -2228,11 +2568,120 @@ document.addEventListener("DOMContentLoaded", () => {
     runWipeAll(false).catch((e) => showToast(e.message, true));
   });
 
-  // Knowledge Graph CRUD
+  // Reclassification Modal controls
+  $("#btn-recl-close")?.addEventListener("click", closeReclassifyModal);
+  $("#btn-recl-cancel")?.addEventListener("click", closeReclassifyModal);
+  $("#reclassify-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#reclassify-modal")) closeReclassifyModal();
+  });
+  ["#recl-scope", "#recl-cascade"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => {
+      if (sel === "#recl-scope" && reclState) reclState.selectedPreset = null;
+      refreshReclassifyPreview();
+    });
+  });
+  $$(".recl-flag").forEach((cb) => cb.addEventListener("change", () => {
+    if (reclState) reclState.selectedPreset = null;
+    refreshReclassifyPreview();
+  }));
+  ["#recl-hidden-from", "#recl-known-to"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => refreshReclassifyPreview());
+  });
+  $("#btn-recl-apply")?.addEventListener("click", async () => {
+    const payload = getReclPayload(false);
+    if (!payload) return;
+    const btn = $("#btn-recl-apply");
+    btn.disabled = true;
+    try {
+      const res = await apiJson("/api/memory/reclassify", { method: "POST", body: JSON.stringify(payload) });
+      const c = res.counts || {};
+      showToast(`Przekwalifikowano → ${res.target?.label || payload.scope} (L3:${c.l3}, L2:${c.l2}, L1:${c.l1}, czaty:${c.messages}, KG:${(c.kg_entities || 0) + (c.kg_relations || 0)})`);
+      const wasLayer = reclState?.layer;
+      closeReclassifyModal();
+      if (wasLayer === "kg_entity" || wasLayer === "kg_relation" || activeTab === "kg") {
+        await loadKG();
+      }
+      if (activeTab === "memory") {
+        await loadMemory();
+      }
+    } catch (err) {
+      showToast(`Błąd przekwalifikowania: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Knowledge Graph Interactive Explorer & CRUD
   $("#btn-kg-search").addEventListener("click", () => loadKG().catch((e) => showToast(e.message, true)));
+  $("#btn-kg-flyto")?.addEventListener("click", () => {
+    const q = ($("#kg-filter-q").value || "").trim().toLowerCase();
+    const exp = ensureKgExplorer();
+    if (!exp || !exp.nodes.length) return;
+    const hit = q
+      ? exp.nodes.find((n) => n.name.toLowerCase().includes(q) || (n.aliases || []).some((a) => a.toLowerCase().includes(q)))
+      : [...exp.nodes].sort((a, b) => b.degree - a.degree)[0];
+    if (hit) exp.flyToNode(hit.id);
+    else showToast("Nie znaleziono pasującego węzła na grafie", true);
+  });
+  $("#kg-layout")?.addEventListener("change", () => {
+    const exp = ensureKgExplorer();
+    if (!exp) return;
+    const mode = $("#kg-layout").value;
+    exp.setSetting("layout", mode);
+    $("#btn-kg-physics")?.classList.toggle("active", exp.settings.physics);
+  });
+  $("#kg-label-mode")?.addEventListener("change", () => {
+    ensureKgExplorer()?.setSetting("labelMode", $("#kg-label-mode").value);
+  });
+  $("#kg-hop-depth")?.addEventListener("change", () => {
+    ensureKgExplorer()?.setSetting("hopDepth", Number($("#kg-hop-depth").value || 1));
+  });
+  $("#kg-hide-orphans")?.addEventListener("change", () => {
+    ensureKgExplorer()?.setSetting("hideOrphans", $("#kg-hide-orphans").checked);
+  });
+  $("#kg-repulsion")?.addEventListener("input", () => {
+    ensureKgExplorer()?.setSetting("repulsion", Number($("#kg-repulsion").value || 5200));
+  });
+  $("#kg-link-dist")?.addEventListener("input", () => {
+    ensureKgExplorer()?.setSetting("linkDist", Number($("#kg-link-dist").value || 145));
+  });
+  $("#btn-kg-zoom-in")?.addEventListener("click", () => ensureKgExplorer()?.zoomByCenter(1.28));
+  $("#btn-kg-zoom-out")?.addEventListener("click", () => ensureKgExplorer()?.zoomByCenter(0.78));
+  $("#btn-kg-fit")?.addEventListener("click", () => ensureKgExplorer()?.fitToView(true));
+  $("#btn-kg-physics")?.addEventListener("click", () => {
+    const exp = ensureKgExplorer();
+    if (!exp) return;
+    const next = !exp.settings.physics;
+    exp.setSetting("physics", next);
+    const btn = $("#btn-kg-physics");
+    btn.classList.toggle("active", next);
+    btn.textContent = next ? "▶" : "⏸";
+  });
+  $("#btn-kg-unpin")?.addEventListener("click", () => {
+    ensureKgExplorer()?.unpinAll();
+    showToast("Odpięto wszystkie przypięte węzły");
+  });
+  $("#btn-kg-fullscreen")?.addEventListener("click", () => {
+    const ws = $("#kg-workspace");
+    if (!ws) return;
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else ws.requestFullscreen?.().catch(() => {});
+  });
+  $("#btn-kg-export-png")?.addEventListener("click", () => {
+    const exp = ensureKgExplorer();
+    if (!exp) return;
+    const a = document.createElement("a");
+    a.href = exp.exportPngDataUrl();
+    a.download = `alfred-knowledge-graph-${new Date().toISOString().slice(0, 10)}.png`;
+    a.click();
+  });
   $("#btn-kg-reset").addEventListener("click", () => {
     $("#kg-filter-q").value = "";
     $("#kg-filter-kind").value = "";
+    if (kgExplorer) {
+      kgExplorer.settings.hiddenKinds.clear();
+      renderKgLegend();
+    }
     loadKG().catch((e) => showToast(e.message, true));
   });
   $("#kg-filter-kind").addEventListener("change", () => loadKG().catch((e) => showToast(e.message, true)));
@@ -2258,8 +2707,32 @@ document.addEventListener("DOMContentLoaded", () => {
     runPurgeBridgeLogins().catch((e) => showToast(e.message, true));
   });
 
-  // Bridges & Per-Chat Scope Manager
+  // Bridges & Per-Chat Scope Manager & Backfill Config
   $("#btn-bridges-backfill").addEventListener("click", () => runBridgesBackfill().catch((e) => showToast(e.message, true)));
+  $("#btn-bf-save-default")?.addEventListener("click", async () => {
+    const days = Number($("#bf-days")?.value ?? 90);
+    const btn = $("#btn-bf-save-default");
+    btn.disabled = true;
+    try {
+      const r = await apiJson("/api/bridges/backfill-config", {
+        method: "POST",
+        body: JSON.stringify({ bridge: "all", days }),
+      });
+      const dStr = String(days);
+      ["#wa-pair-backfill-days", "#fb-pair-backfill-days"].forEach((sel) => {
+        const el = $(sel);
+        if (el && Array.from(el.options).some((o) => o.value === dStr)) el.value = dStr;
+      });
+      $("#bridges-backfill-result").innerHTML = `<div class="alert alert-ok">
+        Zapisano domyślną długość backfillu: <strong>${days === 0 ? "pełna historia" : days + " dni"}</strong> i zastosowano w konfiguracji mostków.
+      </div>`;
+      showToast(`Zapisano długość backfillu: ${days === 0 ? "pełna" : days + " dni"}`);
+    } catch (err) {
+      showToast(`Błąd zapisu długości backfillu: ${err.message}`, true);
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $("#btn-bridges-compress").addEventListener("click", () => runBridgesCompress().catch((e) => showToast(e.message, true)));
   if ($("#btn-reclassify-scopes")) {
     $("#btn-reclassify-scopes").addEventListener("click", async () => {
@@ -2326,10 +2799,13 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-signal-refresh").addEventListener("click", () => loadBridgesTab().catch((e) => showToast(e.message, true)));
   $("#btn-signal-qr").addEventListener("click", async () => {
     try {
-      const data = await apiJson("/api/bridges/signal/qr?device_name=alfred");
+      const bfDays = $("#signal-pair-backfill-days") ? $("#signal-pair-backfill-days").value : "45";
+      const data = await apiJson(`/api/bridges/signal/qr?device_name=alfred&backfill_days=${encodeURIComponent(bfDays)}`);
       const box = $("#signal-qr-box");
       box.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Zeskanuj w Signal → Urządzenia powiązane</span>`;
       box.classList.remove("hidden");
+      const hint = $("#signal-qr-hint");
+      if (hint && data.history_transfer_hint) hint.textContent = data.history_transfer_hint;
     } catch (e) {
       showToast(`Błąd QR Signal: ${e.message}`, true);
     }

@@ -385,6 +385,36 @@ class _FakePG:
             "chat_logins_preserved": True,
         }
 
+    def reclassify_memory_item(
+        self,
+        *,
+        layer: str,
+        item_id: Any,
+        preset: str | None = None,
+        scope: str | None = None,
+        flags: list[str] | None = None,
+        hidden_from: list[str] | None = None,
+        known_to: list[str] | None = None,
+        cascade: bool = True,
+        dry_run: bool = False,
+        allow_vault_source: bool = False,
+    ) -> dict[str, Any]:
+        from orchestrator.privacy import resolve_visibility_spec, visibility_label_for
+
+        spec = resolve_visibility_spec(preset=preset, scope=scope, flags=flags, hidden_from=hidden_from, known_to=known_to)
+        if layer == "l3" and int(item_id) == 2 and not allow_vault_source:
+            raise PermissionError("Wymaga trybu Debug")
+        return {
+            "dry_run": bool(dry_run),
+            "layer": layer,
+            "item_id": item_id,
+            "cascade": bool(cascade),
+            "target": {**spec, "label": visibility_label_for(str(spec["scope"]), list(spec["flags"]))},
+            "counts": {"l3": 1, "l2": 1 if cascade else 0, "l1": 2 if cascade else 0, "messages": 0, "kg_entities": 0, "kg_relations": 0},
+            "total": 4 if cascade else 1,
+            "affected": {"l3": [{"id": item_id}], "l2": [{"session_id": "l2:test"}] if cascade else [], "l1": [], "messages": 0, "kg_relations": 0},
+        }
+
     def admin_recent_audit(self, *, include_vault_log: bool = False, **_kw: Any) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = {"egress_log": [], "actions_log": [], "kb_jobs": [], "bridge_health": []}
         if include_vault_log:
@@ -400,6 +430,9 @@ class _FakeBridges:
 
     def signal_status(self) -> dict[str, Any]:
         return {"ok": True, "accounts": ["+48600111222"], "about": {"version": "0.102", "mode": "json-rpc"}}
+
+    def signal_qr_data_url(self, device_name: str = "alfred") -> dict[str, Any]:
+        return {"qr_data_url": "data:image/png;base64,iVBORw0KGgo=", "device_name": device_name}
 
     def accept_bridge_invites(self) -> dict[str, Any]:
         return {"joined_total": 0, "by_user": {}}
@@ -929,6 +962,62 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertIn("event: audio", sse_txt)
                 self.assertIn("event: done", sse_txt)
                 self.assertGreaterEqual(len(fake_tts.calls), 2)
+
+                # 11. Interactive KG script asset, Visibility Presets, Cascading Reclassify API, and Backfill Config/Status APIs
+                with urllib.request.urlopen(base + "/static/kg_graph.js", timeout=5) as js_r:
+                    js_body = js_r.read().decode("utf-8")
+                    self.assertEqual(js_r.status, 200)
+                    self.assertIn("KnowledgeGraphExplorer", js_body)
+
+                vpres = get_json("/api/memory/visibility-presets")
+                self.assertGreaterEqual(len(vpres["presets"]), 9)
+                self.assertIn("PUBLIC", vpres["flags"])
+
+                rc_prev = post_json("/api/memory/reclassify", {"layer": "l3", "id": 1, "preset": "relatives", "cascade": True, "dry_run": True})
+                self.assertTrue(rc_prev["dry_run"])
+                self.assertEqual(rc_prev["target"]["scope"], "HOUSEHOLD")
+                self.assertIn("RELATIVES", rc_prev["target"]["flags"])
+                self.assertEqual(rc_prev["counts"]["l2"], 1)
+                self.assertEqual(rc_prev["counts"]["l1"], 2)
+
+                # Reclassifying an existing vault item (#2) is blocked (403) in normal mode, allowed in debug mode!
+                ctx.debug_mode = False
+                with self.assertRaises(urllib.error.HTTPError) as rc_err:
+                    post_json("/api/memory/reclassify", {"layer": "l3", "id": 2, "preset": "family", "dry_run": False})
+                self.assertEqual(rc_err.exception.code, 403)
+                ctx.debug_mode = True
+                rc_ok = post_json("/api/memory/reclassify", {"layer": "l3", "id": 2, "preset": "family", "dry_run": False})
+                self.assertEqual(rc_ok["target"]["scope"], "HOUSEHOLD")
+                ctx.debug_mode = False
+
+                # Configurable backfill window + Signal QR hint + Backfill status + Force Backfill
+                bf_cfg = post_json("/api/bridges/backfill-config", {"days": 180, "bridge": "all"})
+                self.assertEqual(bf_cfg["days"], 180)
+                self.assertEqual(get_json("/api/bridges/backfill/status")["default_backfill_days"], 180)
+                sig_qr = get_json("/api/bridges/signal/qr?backfill_days=45")
+                self.assertTrue(sig_qr["qr_data_url"].startswith("data:image/png;base64,"))
+                self.assertEqual(sig_qr["backfill_days"], 45)
+                self.assertIn("history_transfer_hint", sig_qr)
+
+                with patch.object(
+                    ctx,
+                    "trigger_bridges_backfill",
+                    return_value={
+                        "total_rooms": 4,
+                        "total_archived_new": 12,
+                        "total_duplicates_skipped": 88,
+                        "lookback_days": 90,
+                        "force": True,
+                        "zero_duplicates_guaranteed": True,
+                    },
+                ):
+                    bf_sync = post_json(
+                        "/api/bridges/backfill",
+                        {"lookback_days": 90, "force": True, "platforms": ["whatsapp"], "async": False},
+                    )
+                    self.assertEqual(bf_sync["total_archived_new"], 12)
+                    self.assertEqual(bf_sync["total_duplicates_skipped"], 88)
+                    self.assertTrue(bf_sync["zero_duplicates_guaranteed"])
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -1210,6 +1299,150 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                 if fids:
                     cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (fids,))
                 cur.execute("DELETE FROM memory_l2 WHERE session_id IN (%s, %s)", (sid1, sid2))
+
+    def test_live_cascading_reclassify_l3_to_l2_l1_messages_and_kg(self) -> None:
+        pg = PostgresStore()
+        tag = "RECLASS_9944"
+        sid = f"l2:test:reclass_{tag}"
+        ext_uid = f"reclass_l1_{tag}"
+        ext_mid = f"reclass_msg_{tag}"
+        l1_id: int | None = None
+        msg_id: int | None = None
+        fid: int | None = None
+        ent_id: int | None = None
+        rel_pub_id: int | None = None
+        rel_priv_id: int | None = None
+        try:
+            # Build full linked chain: L1 utterance + archived chat message -> L2 thread -> L3 fact (via memory_l3_sources)
+            l1_id = pg.save_l1_utterance(zone="biuro", speaker="przemek", text=f"Rozmowa testowa {tag}", external_utterance_id=ext_uid)
+            pg.upsert_l2_state(
+                session_id=sid,
+                zone="biuro",
+                state={"participants": ["przemek"], "topic": f"Temat {tag}", "decisions": [f"Decyzja {tag}"], "tasks": [], "open_questions": [], "positions": []},
+            )
+            pg.link_l1_to_l2_session(sid, external_utterance_ids=[ext_uid])
+            msg_id = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=ext_mid,
+                chat_id=f"!reclass_{tag}:alfred.local",
+                chat_name=f"Chat {tag}",
+                is_group=True,
+                sender_name="Przemek",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                content=f"Wiadomość czatowa {tag}",
+            )
+            assert msg_id is not None
+            pg.mark_messages_compressed_to_l2([msg_id], sid)
+            fid = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD",
+                owner_id="przemek",
+                category="home",
+                content=f"Fakt do przekwalifikowania {tag}",
+                source=f"[test] {tag}",
+                confirmed=True,
+            )
+            pg.link_l3_to_l2_sources(fid, [sid], relation_type="extracted")
+
+            # 1. Dry-run preview shows exact linked counts without mutating DB
+            prev = pg.reclassify_memory_item(layer="l3", item_id=fid, preset="secret_przemek", cascade=True, dry_run=True)
+            self.assertTrue(prev["dry_run"])
+            self.assertEqual(prev["counts"]["l3"], 1)
+            self.assertEqual(prev["counts"]["l2"], 1)
+            self.assertEqual(prev["counts"]["l1"], 1)
+            self.assertEqual(prev["counts"]["messages"], 1)
+
+            # 2. Execute cascade HOUSEHOLD -> secret_przemek (PRIVATE:przemek + SECRET): all 4 tables MUST update!
+            res_sec = pg.reclassify_memory_item(layer="l3", item_id=fid, preset="secret_przemek", cascade=True, dry_run=False)
+            self.assertEqual(res_sec["target"]["scope"], "PRIVATE:przemek")
+            with pg._tx() as cur:
+                cur.execute("SELECT scope, flags, hidden_from FROM memory_l3 WHERE fact_id = %s", (fid,))
+                r3 = cur.fetchone()
+                self.assertEqual(r3[0], "PRIVATE:przemek")
+                self.assertIn("SECRET", r3[1])
+                self.assertIn("marta", r3[2])
+
+                cur.execute("SELECT scope, flags, hidden_from FROM memory_l2 WHERE session_id = %s", (sid,))
+                r2 = cur.fetchone()
+                self.assertEqual(r2[0], "PRIVATE:przemek")
+                self.assertIn("SECRET", r2[1])
+
+                cur.execute("SELECT scope, flags, hidden_from FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                r1 = cur.fetchone()
+                self.assertEqual(r1[0], "PRIVATE:przemek")
+                self.assertIn("SECRET", r1[1])
+
+                cur.execute("SELECT scope, flags FROM messages_archive WHERE msg_id = %s", (msg_id,))
+                rm = cur.fetchone()
+                self.assertEqual(rm[0], "PRIVATE:przemek")
+                self.assertIn("SECRET", rm[1])
+
+            # 3. Normal mode (allow_vault_source=False) MUST block modifying an existing vault item!
+            with self.assertRaises(PermissionError):
+                pg.reclassify_memory_item(layer="l3", item_id=fid, preset="public", cascade=True, dry_run=False, allow_vault_source=False)
+
+            # 4. Debug mode (allow_vault_source=True) can move it back to RELATIVES and PUBLIC across all 4 tables
+            pg.reclassify_memory_item(layer="l3", item_id=fid, preset="relatives", cascade=True, dry_run=False, allow_vault_source=True)
+            with pg._tx() as cur:
+                cur.execute("SELECT scope, flags FROM memory_l3 WHERE fact_id = %s", (fid,))
+                sc, fl = cur.fetchone()
+                self.assertEqual(sc, "HOUSEHOLD")
+                self.assertEqual(set(fl), {"RELATIVES", "CARETAKER"})
+                cur.execute("SELECT scope, flags FROM memory_l2 WHERE session_id = %s", (sid,))
+                sc, fl = cur.fetchone()
+                self.assertEqual(sc, "HOUSEHOLD")
+                self.assertEqual(set(fl), {"RELATIVES", "CARETAKER"})
+                cur.execute("SELECT scope, flags FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                sc, fl = cur.fetchone()
+                self.assertEqual(sc, "HOUSEHOLD")
+                self.assertEqual(set(fl), {"RELATIVES", "CARETAKER"})
+                cur.execute("SELECT scope, flags FROM messages_archive WHERE msg_id = %s", (msg_id,))
+                sc, fl = cur.fetchone()
+                self.assertEqual(sc, "HOUSEHOLD")
+                self.assertEqual(set(fl), {"RELATIVES", "CARETAKER"})
+
+            pg.reclassify_memory_item(layer="l3", item_id=fid, preset="public", cascade=True, dry_run=False, allow_vault_source=False)
+            with pg._tx() as cur:
+                cur.execute("SELECT flags FROM memory_l3 WHERE fact_id = %s", (fid,))
+                self.assertIn("PUBLIC", cur.fetchone()[0])
+                cur.execute("SELECT flags FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                self.assertIn("PUBLIC", cur.fetchone()[0])
+
+            # 5. KG entity cascade respects vault boundary in normal mode (leaves PRIVATE relation untouched!)
+            ent = pg.admin_kg_create_entity(kind="object", name=f"Obiekt_{tag}", aliases=[])
+            ent_id = ent["entity_id"]
+            rel_pub = pg.admin_kg_create_relation(subject_name="Romek", predicate=f"lubi_{tag}", object_name=f"Obiekt_{tag}", confirmed=True)
+            rel_pub_id = rel_pub["relation_id"]
+            with pg._tx() as cur:
+                cur.execute(
+                    "INSERT INTO kg_relations (subject_name, predicate, object_name, scope, created_by, confirmed) VALUES (%s, %s, %s, 'PRIVATE:przemek', 'test', true) RETURNING relation_id",
+                    ("Przemek", f"ukrywa_{tag}", f"Obiekt_{tag}"),
+                )
+                rel_priv_id = int(cur.fetchone()[0])
+
+            kg_res = pg.reclassify_memory_item(layer="kg_entity", item_id=ent_id, preset="private_marta", cascade=True, dry_run=False, allow_vault_source=False)
+            self.assertEqual(kg_res["counts"]["kg_relations"], 1)  # only the HOUSEHOLD relation, NOT PRIVATE:przemek!
+            with pg._tx() as cur:
+                cur.execute("SELECT scope FROM kg_entities WHERE entity_id = %s", (ent_id,))
+                self.assertEqual(cur.fetchone()[0], "PRIVATE:marta")
+                cur.execute("SELECT scope FROM kg_relations WHERE relation_id = %s", (rel_pub_id,))
+                self.assertEqual(cur.fetchone()[0], "PRIVATE:marta")
+                cur.execute("SELECT scope FROM kg_relations WHERE relation_id = %s", (rel_priv_id,))
+                self.assertEqual(cur.fetchone()[0], "PRIVATE:przemek")  # untouched!
+        finally:
+            with pg._tx() as cur:
+                if l1_id is not None:
+                    cur.execute("DELETE FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                if msg_id is not None:
+                    cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (msg_id,))
+                if fid is not None:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = %s", (fid,))
+                cur.execute("DELETE FROM memory_l2 WHERE session_id = %s", (sid,))
+                rids = [x for x in (rel_pub_id, rel_priv_id) if x is not None]
+                if rids:
+                    cur.execute("DELETE FROM kg_relations WHERE relation_id = ANY(%s)", (rids,))
+                if ent_id is not None:
+                    cur.execute("DELETE FROM kg_entities WHERE entity_id = %s", (ent_id,))
 
 
 if __name__ == "__main__":

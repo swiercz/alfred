@@ -6,12 +6,15 @@ import unittest
 
 from orchestrator.apartment import APARTMENT_ZONES, build_default_safety_policy
 from orchestrator.privacy import (
+    VISIBILITY_PRESETS,
     CallSignals,
     HouseMode,
     L3Fact,
     PresentPerson,
     filter_l3_facts,
     resolve_privacy_state,
+    resolve_visibility_spec,
+    visibility_label_for,
 )
 from orchestrator.safety import SecurityViolationError
 
@@ -121,6 +124,43 @@ class TestPrivacyAndModes(unittest.TestCase):
         policy.check_ha_call("light", "turn_off", "light.kuchnia")
         with self.assertRaises(SecurityViolationError):
             policy.check_ha_call("light", "turn_on", "light.garaz")
+
+    def test_visibility_presets_public_and_secret_filtering(self) -> None:
+        # All 9 visibility presets resolve cleanly and produce readable Polish labels
+        self.assertGreaterEqual(len(VISIBILITY_PRESETS), 9)
+        for pid in VISIBILITY_PRESETS:
+            spec = resolve_visibility_spec(preset=pid)
+            self.assertIn(spec["scope"], {"HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"})
+            lbl = visibility_label_for(str(spec["scope"]), list(spec["flags"]))
+            self.assertTrue(len(lbl) > 3)
+
+        # Vault consistency: PRIVATE:przemek strips PUBLIC/RELATIVES/CARETAKER and hides from Marta; invalid scope rejected
+        priv_spec = resolve_visibility_spec(scope="PRIVATE:przemek", flags=["PUBLIC", "RELATIVES", "SECRET"])
+        self.assertEqual(priv_spec["flags"], ["SECRET"])
+        self.assertIn("marta", priv_spec["hidden_from"])
+        with self.assertRaises(ValueError):
+            resolve_visibility_spec(scope="UNKNOWN_SCOPE")
+
+        # PUBLIC flag allows speaking fact even in GUESTS & RELATIVES modes; SECRET stays strictly out of FAMILY
+        pub_fact = L3Fact(10, "HOUSEHOLD", "Hasło do Wi-Fi gości to Dom123", "przemek", flags=frozenset({"PUBLIC"}))
+        rel_fact = L3Fact(11, "HOUSEHOLD", "Zupa dla dziadków stoi w lodówce", "marta", flags=frozenset({"RELATIVES"}))
+        sec_fact = L3Fact(12, "PRIVATE:przemek", "Niespodzianka dla Marty", "przemek", flags=frozenset({"SECRET"}))
+
+        st_guests = resolve_privacy_state([self.przemek, self.tomek])
+        al_g, _ = filter_l3_facts([pub_fact, rel_fact, sec_fact], st_guests, channel="public", requester_id="przemek")
+        self.assertEqual({f.fact_id for f in al_g}, {10})
+
+        st_rel = resolve_privacy_state([self.przemek, self.babcia])
+        al_r, _ = filter_l3_facts([pub_fact, rel_fact, sec_fact], st_rel, channel="public", requester_id="przemek")
+        self.assertEqual({f.fact_id for f in al_r}, {10, 11})
+
+        st_fam = resolve_privacy_state([self.przemek, self.marta])
+        al_f, _ = filter_l3_facts([pub_fact, rel_fact, sec_fact], st_fam, channel="public", requester_id="przemek")
+        self.assertEqual({f.fact_id for f in al_f}, {10, 11})
+
+        st_strangers = resolve_privacy_state([self.przemek, self.stranger])
+        al_s, _ = filter_l3_facts([pub_fact, rel_fact, sec_fact], st_strangers, channel="public", requester_id="przemek")
+        self.assertEqual(al_s, [])
 
 
 if __name__ == "__main__":

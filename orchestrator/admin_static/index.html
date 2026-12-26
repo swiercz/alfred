@@ -485,7 +485,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
         <div class="card">
           <div class="card-header">
-            <h2>🔍 Filtr i wizualizacja Grafu Wiedzy</h2>
+            <h2>🔍 Interaktywny Graf Wiedzy (Obsidian / Gephi / yFiles)</h2>
             <div class="inline-controls browse-toolbar">
               <span id="kg-stats-pill" class="pill pill-blue">0 encji • 0 relacji</span>
               <label id="kg-debug-vaults-wrap" class="chk chk-vault hidden" title="Wyświetl także encje i relacje z sejfów PRIVATE:* (tylko w trybie Debug)">
@@ -500,13 +500,74 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="organization">organization (instytucja)</option>
                 <option value="topic">topic (temat)</option>
               </select>
-              <input type="text" id="kg-filter-q" placeholder="Szukaj encji lub relacji…" style="width:200px" />
+              <input type="text" id="kg-filter-q" placeholder="Szukaj encji lub relacji…" style="width:190px" />
               <button type="button" id="btn-kg-search" class="btn btn-secondary btn-sm">Szukaj</button>
+              <button type="button" id="btn-kg-flyto" class="btn btn-primary btn-sm" title="Przeleć kamerą do pierwszej pasującej encji">🎯 Centruj</button>
               <button type="button" id="btn-kg-reset" class="btn btn-secondary btn-sm">Wyczyść</button>
             </div>
           </div>
-          <div id="kg-svg-wrap" class="kg-svg-box"></div>
-          <div class="muted-note mt-4">Wskazówka: kliknij dowolny węzeł na grafie, aby przefiltrować powiązane encje i relacje poniżej.</div>
+
+          <!-- Graph View Controls Bar (Layout, Labels, Hop Depth, Physics Sliders, Interactive Legend) -->
+          <div class="kg-toolbar">
+            <div class="kg-toolbar-group">
+              <label class="kg-mini-lbl">Układ
+                <select id="kg-layout" class="select-sm">
+                  <option value="force" selected>🧲 Force-Directed (Obsidian/Gephi)</option>
+                  <option value="ego">🎯 Ego-Graph Radialny (yFiles)</option>
+                  <option value="cluster">🧩 Klastry wg typu</option>
+                </select>
+              </label>
+              <label class="kg-mini-lbl">Etykiety
+                <select id="kg-label-mode" class="select-sm">
+                  <option value="auto" selected>Auto (Semantic Zoom)</option>
+                  <option value="always">Zawsze wszystkie</option>
+                  <option value="hover">Tylko przy najechaniu</option>
+                </select>
+              </label>
+              <label class="kg-mini-lbl">Sąsiedztwo
+                <select id="kg-hop-depth" class="select-sm">
+                  <option value="1" selected>1-hop</option>
+                  <option value="2">2-hop</option>
+                </select>
+              </label>
+              <label class="chk" title="Ukryj encje bez żadnych relacji">
+                <input type="checkbox" id="kg-hide-orphans" /> Ukryj osierocone
+              </label>
+            </div>
+            <div class="kg-toolbar-group">
+              <label class="kg-slider-lbl" title="Siła odpychania węzłów (Coulomb)">
+                Odpychanie <input type="range" id="kg-repulsion" min="1500" max="14000" step="300" value="5200" />
+              </label>
+              <label class="kg-slider-lbl" title="Docelowa długość krawędzi (sprężyna)">
+                Odległość <input type="range" id="kg-link-dist" min="70" max="280" step="10" value="145" />
+              </label>
+            </div>
+            <div id="kg-legend" class="kg-legend" title="Kliknij kategorię, aby ukryć/pokazać ją na grafie"></div>
+          </div>
+
+          <!-- Interactive Canvas + Side Node/Edge Inspector -->
+          <div id="kg-workspace" class="kg-workspace mt-8">
+            <div id="kg-canvas-wrap" class="kg-canvas-wrap">
+              <canvas id="kg-canvas"></canvas>
+              <div class="kg-floating-controls">
+                <button type="button" id="btn-kg-zoom-in" class="kg-fab" title="Przybliż (+)">＋</button>
+                <button type="button" id="btn-kg-zoom-out" class="kg-fab" title="Oddal (−)">−</button>
+                <button type="button" id="btn-kg-fit" class="kg-fab" title="Dopasuj graf do ekranu (lub 2× klik na tle)">⊡</button>
+                <button type="button" id="btn-kg-physics" class="kg-fab active" title="Włącz/zatrzymaj symulację fizyki">▶</button>
+                <button type="button" id="btn-kg-unpin" class="kg-fab" title="Odepnij wszystkie przypięte węzły">📌</button>
+                <button type="button" id="btn-kg-fullscreen" class="kg-fab" title="Pełny ekran">⛶</button>
+                <button type="button" id="btn-kg-export-png" class="kg-fab" title="Pobierz zrzut grafu jako PNG">📷</button>
+              </div>
+              <div id="kg-hud" class="kg-hud">Mysz: przeciągnij tło = pan • kółko = zoom • klik/hover = sąsiedztwo • 2× klik węzła = przypnij • Dotyk: 2 palce = pinch-zoom</div>
+            </div>
+
+            <aside id="kg-inspector" class="kg-inspector">
+              <div class="kg-inspector-empty">
+                <strong>Inspektor grafu</strong>
+                <p class="muted-note mt-4">Kliknij dowolny <strong>węzeł</strong> lub <strong>krawędź</strong> na grafie, aby zobaczyć sąsiedztwo, aliasy, relacje, przejść w tryb <em>Ego-Graph</em> lub zmienić zakres prywatności.</p>
+              </div>
+            </aside>
+          </div>
         </div>
 
         <div class="grid-2">
@@ -597,15 +658,55 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <section id="tab-bridges" class="tab-panel">
         <div class="card">
           <div class="card-header">
-            <h2>📡 Status mostków i synchronizacja archiwum</h2>
+            <h2>📡 Status mostków, długość backfillu i wymuszona synchronizacja (0 duplikatów)</h2>
             <div class="btn-row">
-              <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Dociągnij archiwum WA / Messenger</button>
+              <span id="backfill-state-pill" class="pill pill-muted">Backfill: gotowy</span>
               <button type="button" id="btn-bridges-compress" class="btn btn-secondary btn-sm" title="Skompresuj zarchiwizowane wiadomości czatów przez lokalną Gemmę do wątków L2 i faktów L3 (pgvector)">🧠 Kompresuj czaty → L2/L3</button>
               <button type="button" id="btn-signal-refresh" class="btn btn-secondary btn-sm">↻ Odśwież konta</button>
             </div>
           </div>
           <div class="grid-4" id="bridge-health-cards"></div>
-          <div id="bridges-backfill-result" class="mt-8"></div>
+
+          <!-- Configurable On-Demand & Force Backfill Panel (works after pairing too, 0 duplicates!) -->
+          <div class="subcard mt-12">
+            <div class="card-header">
+              <h2>📥 Dociąganie / Wymuszony Backfill historii czatów (także po sparowaniu)</h2>
+              <span class="pill pill-ok">Idempotentny • 0 duplikatów (UNIQUE event_id)</span>
+            </div>
+            <div class="controls-grid">
+              <label>Długość backfillu (okno wstecz)
+                <select id="bf-days">
+                  <option value="7">Ostatnie 7 dni</option>
+                  <option value="30">Ostatnie 30 dni</option>
+                  <option value="90" selected>Ostatnie 90 dni (3 mies.)</option>
+                  <option value="180">Ostatnie 180 dni (6 mies.)</option>
+                  <option value="365">Ostatni rok (365 dni)</option>
+                  <option value="1095">Ostatnie 3 lata (1095 dni)</option>
+                  <option value="0">Cała dostępna historia (bez limitu)</option>
+                </select>
+              </label>
+              <label>Filtr konkretnego czatu (opcjonalnie)
+                <input type="text" id="bf-chat-filter" placeholder="Puste = wszystkie czaty (np. Maple Bear)" />
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <strong style="font-size:12px;color:var(--text-muted)">Platformy:</strong>
+              <label class="chk"><input type="checkbox" class="bf-platform" value="whatsapp" checked /> WhatsApp</label>
+              <label class="chk"><input type="checkbox" class="bf-platform" value="messenger" checked /> Messenger</label>
+              <label class="chk"><input type="checkbox" class="bf-platform" value="signal" checked /> Signal</label>
+              <label class="chk chk-memory" title="Wymusza pełne przejście wstecz przez starsze strony historii nawet gdy nowsze wiadomości są już w bazie — uzupełnia luki bez tworzenia duplikatów">
+                <input type="checkbox" id="bf-force" checked /> 🔁 Wymuś pełny skan po sparowaniu
+              </label>
+              <label class="chk" title="Zaktualizuje też limity historii w config.yaml mostków mautrix-whatsapp i mautrix-meta (z restartem, jeśli wartość się zmieniła)">
+                <input type="checkbox" id="bf-apply-cfg" /> ⚙️ Zastosuj limity w kontenerach mostków
+              </label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Uruchom Backfill czatów</button>
+              <button type="button" id="btn-bf-save-default" class="btn btn-secondary btn-sm">💾 Zapisz długość jako domyślną dla parowania</button>
+            </div>
+            <div id="bridges-backfill-result" class="mt-8"></div>
+          </div>
         </div>
 
         <!-- Visual Paired Accounts Overview (WhatsApp RO, Messenger RO, Signal 1:1) -->
@@ -662,6 +763,18 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </select>
             </div>
             <p class="muted-note">Mostek <code>mautrix-whatsapp</code> (synchronizacja historii przy parowaniu QR + głosówki F25). Bramka Caddy <code>:8009</code> blokuje zapis (0 wysyłania, 0 read receipts).</p>
+            <div class="inline-controls mt-8">
+              <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
+              <select id="wa-pair-backfill-days" class="select-sm">
+                <option value="7">7 dni</option>
+                <option value="30">30 dni</option>
+                <option value="90" selected>90 dni</option>
+                <option value="180">180 dni</option>
+                <option value="365">1 rok (365 dni)</option>
+                <option value="1095">3 lata (1095 dni)</option>
+                <option value="0">Pełna historia</option>
+              </select>
+            </div>
             <div class="btn-row mt-8">
               <button class="btn btn-primary btn-sm" data-wa-action="login_qr">📷 Połącz przez QR</button>
               <button class="btn btn-secondary btn-sm" data-wa-action="login_phone">🔢 Połącz kodem SMS/tel</button>
@@ -690,6 +803,17 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </select>
             </div>
             <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25, wyłącznie odczyt przez Caddy <code>:8009</code>). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code>.</p>
+            <div class="inline-controls mt-8">
+              <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
+              <select id="fb-pair-backfill-days" class="select-sm">
+                <option value="7">7 dni</option>
+                <option value="30">30 dni</option>
+                <option value="90" selected>90 dni</option>
+                <option value="180">180 dni</option>
+                <option value="365">1 rok (365 dni)</option>
+                <option value="0">Pełna historia</option>
+              </select>
+            </div>
             <div class="btn-row mt-8">
               <button class="btn btn-primary btn-sm" data-fb-action="login_facebook">🍪 facebook.com (cookies/cURL)</button>
               <button class="btn btn-secondary btn-sm" data-fb-action="login_messenger">🍪 messenger.com</button>
@@ -719,10 +843,21 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <span class="pill pill-ok">↔️ KANAŁ 1:1 + SEJFY</span>
             </div>
             <div id="signal-status-box" class="kv-list"></div>
-            <div class="btn-row mt-12">
+            <div class="inline-controls mt-8">
+              <span class="muted-note">📅 Okno historii przy parowaniu/backfillu:</span>
+              <select id="signal-pair-backfill-days" class="select-sm">
+                <option value="7">7 dni</option>
+                <option value="30">30 dni</option>
+                <option value="45" selected>45 dni (limit Linked Device Signal)</option>
+                <option value="90">90 dni</option>
+                <option value="0">Cała dostępna kolejka</option>
+              </select>
+            </div>
+            <div class="btn-row mt-8">
               <button id="btn-signal-qr" class="btn btn-primary btn-sm">📷 Pokaż QR parowania (Linked Device)</button>
             </div>
             <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
+            <div id="signal-qr-hint" class="muted-note mt-4"></div>
             <div class="muted-note mt-12">Wyślij testową wiadomość 1:1 (wymaga <code>SIGNAL_SENDER_NUMBER</code> i sparowanego konta):</div>
             <div class="controls-grid mt-8">
               <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48665763670" /></label>
@@ -892,7 +1027,67 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </main>
   </div>
 
+  <!-- Modal: Cascading Privacy Reclassification (L3 -> L2 -> L1 & chats, or L2 / L1 / KG) -->
+  <div id="reclassify-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 id="recl-title">🏷️ Przekwalifikuj poziom prywatności</h2>
+          <div id="recl-subtitle" class="muted-note mt-4"></div>
+        </div>
+        <button type="button" id="btn-recl-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+
+      <div id="recl-item-preview" class="alert alert-info mt-4"></div>
+
+      <div class="mt-12">
+        <div class="kv-key" style="font-weight:700;margin-bottom:6px">Wybierz poziom widoczności (1 klik):</div>
+        <div id="recl-presets-grid" class="recl-presets-grid"></div>
+      </div>
+
+      <details id="recl-advanced-drawer" class="mt-12">
+        <summary class="drawer-summary">⚙️ Zaawansowane flagi (scope, PUBLIC / RELATIVES / CARETAKER / HIDE_FROM_CHILDREN / SECRET, hidden_from, known_to)</summary>
+        <div class="controls-grid mt-8">
+          <label>Zakres (scope)
+            <select id="recl-scope">
+              <option value="HOUSEHOLD">🏠 HOUSEHOLD (wspólne domowe)</option>
+              <option value="PRIVATE:przemek">🔐 PRIVATE:przemek (Sejf Przemka)</option>
+              <option value="PRIVATE:marta">🔐 PRIVATE:marta (Sejf Marty)</option>
+            </select>
+          </label>
+          <label>Ukryte przed (hidden_from, przecinki)
+            <input type="text" id="recl-hidden-from" placeholder="np. romek, marta" />
+          </label>
+          <label>Znane gościom (known_to, przecinki)
+            <input type="text" id="recl-known-to" placeholder="np. tomek, kasia" />
+          </label>
+        </div>
+        <div class="controls-toggles mt-8">
+          <label class="chk"><input type="checkbox" class="recl-flag" value="PUBLIC" /> 🌍 PUBLIC (goście+)</label>
+          <label class="chk"><input type="checkbox" class="recl-flag" value="RELATIVES" /> 👴 RELATIVES (bliscy)</label>
+          <label class="chk"><input type="checkbox" class="recl-flag" value="CARETAKER" /> 🧸 CARETAKER (opiekunka)</label>
+          <label class="chk"><input type="checkbox" class="recl-flag" value="HIDE_FROM_CHILDREN" /> 🔞 HIDE_FROM_CHILDREN</label>
+          <label class="chk"><input type="checkbox" class="recl-flag" value="SECRET" /> 🗝️ SECRET (tajny sejf)</label>
+        </div>
+      </details>
+
+      <div class="controls-toggles mt-12">
+        <label class="chk chk-memory">
+          <input type="checkbox" id="recl-cascade" checked /> 🔗 Propaguj kaskadowo na zależności (L3 ↔ źródłowe L2 ↔ źródłowe L1 i wiadomości / KG)
+        </label>
+      </div>
+
+      <div id="recl-impact-box" class="mt-12"></div>
+
+      <div class="btn-row mt-12" style="justify-content:flex-end">
+        <button type="button" id="btn-recl-cancel" class="btn btn-secondary">Anuluj</button>
+        <button type="button" id="btn-recl-apply" class="btn btn-primary">✅ Zapisz i przekwalifikuj</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
+  <script src="/static/kg_graph.js"></script>
   <script src="/static/app.js"></script>
 </body>
 </html>
