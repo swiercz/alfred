@@ -1173,6 +1173,56 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </div>
   </div>
 
+  <!-- Modal: Interactive Bridge Pairing (WhatsApp QR/Phone, Messenger cookies, Signal QR) -->
+  <div id="pair-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 id="pair-modal-title">📷 Parowanie komunikatora</h2>
+          <div id="pair-modal-sub" class="muted-note mt-4"></div>
+        </div>
+        <button type="button" id="btn-pair-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+
+      <div class="inline-controls mt-8" style="flex-wrap:wrap">
+        <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
+        <select id="pair-modal-days" class="select-sm">
+          <option value="7">7 dni</option>
+          <option value="30">30 dni</option>
+          <option value="90" selected>90 dni (3 mies.)</option>
+          <option value="180">180 dni (6 mies.)</option>
+          <option value="365">365 dni (12 mies.)</option>
+          <option value="1095">3 lata (1095 dni)</option>
+          <option value="0">Pełna historia</option>
+        </select>
+        <button type="button" id="btn-pair-regen" class="btn btn-primary btn-sm">🔄 Generuj / odśwież kod QR</button>
+        <button type="button" id="btn-pair-phone" class="btn btn-secondary btn-sm hidden">🔢 Kod na telefon</button>
+        <button type="button" id="btn-pair-cancel-flow" class="btn btn-danger btn-sm hidden">✖ Anuluj logowanie</button>
+      </div>
+
+      <div id="pair-modal-status" class="mt-12"></div>
+
+      <div id="pair-modal-qr-wrap" class="pair-qr-stage mt-12 hidden">
+        <div id="pair-modal-qr" class="qr-box"></div>
+        <div id="pair-modal-steps" class="muted-note mt-8" style="text-align:center;max-width:460px"></div>
+      </div>
+
+      <div id="pair-modal-reply-wrap" class="mt-12 hidden">
+        <label class="kv-key" id="pair-modal-reply-lbl" style="display:block;margin-bottom:4px">Odpowiedź do bota:</label>
+        <textarea id="pair-modal-reply-input" rows="3" placeholder="Wpisz numer telefonu (+48...) lub wklej JSON cookies / Copy as cURL…"></textarea>
+        <div class="btn-row mt-8">
+          <button type="button" id="btn-pair-send-reply" class="btn btn-primary btn-sm">📤 Wyślij do bota</button>
+          <button type="button" id="btn-pair-poll-now" class="btn btn-secondary btn-sm">↻ Odśwież odpowiedź</button>
+        </div>
+      </div>
+
+      <details id="pair-modal-log-drawer" class="mt-12">
+        <summary class="drawer-summary">📟 Podgląd komunikatów bota</summary>
+        <div id="pair-modal-console" class="bot-console mt-8">Oczekiwanie na odpowiedź bota…</div>
+      </details>
+    </div>
+  </div>
+
   <!-- Modal: Full Memory Lineage Explorer (L3 <-> L2 <-> L1 / Chat Messages / Digests) -->
   <div id="lineage-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
     <div class="modal-card modal-card-wide">

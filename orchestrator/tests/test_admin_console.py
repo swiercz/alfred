@@ -18,6 +18,7 @@ from audio.stt import MockSTTBackend
 from audio.tts import MockTTSBackend
 from orchestrator.admin_server import (
     AlfredAdminContext,
+    BridgePairingController,
     DockerUnixClient,
     EnvConfigManager,
     create_server,
@@ -1101,6 +1102,147 @@ class TestAdminConsoleUnit(unittest.TestCase):
             finally:
                 srv.shutdown()
                 srv.server_close()
+
+    def test_bridge_pairing_qr_unpacks_m_new_content_and_isolates_attempts(self) -> None:
+        ctrl = BridgePairingController(
+            synapse_url="http://synapse.local:8008",
+            accounts_provider=lambda: "przemek:tok_przemek",
+            signal_api_url="http://signal.local:8080",
+        )
+        # Matrix returns dir=b (newest first). Simulate:
+        #   1) old timed out attempt
+        #   2) fresh `!wa login qr`
+        #   3) initial QR image $e1 (mxc://old_qr)
+        #   4) m.replace edit $e2 with refreshed QR inside m.new_content (mxc://fresh_qr)
+        chunk_active_qr = [
+            {
+                "event_id": "$e2",
+                "type": "m.room.message",
+                "sender": "@whatsappbot:alfred.local",
+                "origin_server_ts": 1004,
+                "content": {
+                    "msgtype": "m.image",
+                    "body": "* qr.png",
+                    "url": "mxc://alfred.local/outer_stale",
+                    "m.new_content": {
+                        "msgtype": "m.image",
+                        "body": "qr.png",
+                        "url": "mxc://alfred.local/fresh_qr_v2",
+                    },
+                    "m.relates_to": {"rel_type": "m.replace", "event_id": "$e1"},
+                },
+            },
+            {
+                "event_id": "$e1",
+                "type": "m.room.message",
+                "sender": "@whatsappbot:alfred.local",
+                "origin_server_ts": 1003,
+                "content": {
+                    "msgtype": "m.image",
+                    "body": "qr.png",
+                    "url": "mxc://alfred.local/first_qr_v1",
+                },
+            },
+            {
+                "event_id": "$e0",
+                "type": "m.room.message",
+                "sender": "@przemek:alfred.local",
+                "origin_server_ts": 1002,
+                "content": {"msgtype": "m.text", "body": "!wa login qr"},
+            },
+            {
+                "event_id": "$e_old_timeout",
+                "type": "m.room.message",
+                "sender": "@whatsappbot:alfred.local",
+                "origin_server_ts": 900,
+                "content": {"msgtype": "m.notice", "body": "Login timed out"},
+            },
+        ]
+        downloaded: list[str] = []
+
+        def _fake_synapse(path: str, **_kw: Any) -> dict[str, Any]:
+            if path == "/_matrix/client/v3/joined_rooms":
+                return {"joined_rooms": ["!mgmt:alfred.local"]}
+            if path.endswith("/joined_members"):
+                return {"joined": {"@przemek:alfred.local": {}, "@whatsappbot:alfred.local": {}}}
+            if "/messages?" in path:
+                return {"chunk": current_chunk}
+            return {}
+
+        def _fake_download(mxc: str, **_kw: Any) -> str:
+            downloaded.append(mxc)
+            return f"data:image/png;base64,MOCK_{mxc.rsplit('/', 1)[-1]}"
+
+        current_chunk = chunk_active_qr
+        with (
+            patch.object(ctrl, "_synapse_json", side_effect=_fake_synapse),
+            patch.object(ctrl, "_download_mxc_data_url", side_effect=_fake_download),
+        ):
+            res_qr = ctrl.poll_management_room(bridge="whatsapp", user="przemek")
+            self.assertEqual(res_qr["state"], "qr")
+            self.assertEqual(res_qr["qr_data_url"], "data:image/png;base64,MOCK_fresh_qr_v2")
+            # Must download ONLY the single latest refreshed QR (never v1 or outer_stale!)
+            self.assertEqual(downloaded, ["mxc://alfred.local/fresh_qr_v2"])
+
+            # Subsequent m.replace edit completing login MUST clear QR and set state=logged_in
+            current_chunk = [
+                {
+                    "event_id": "$e3",
+                    "type": "m.room.message",
+                    "sender": "@whatsappbot:alfred.local",
+                    "origin_server_ts": 1005,
+                    "content": {
+                        "msgtype": "m.notice",
+                        "body": "* Successfully logged in as Przemek (+48600)",
+                        "url": "mxc://alfred.local/should_not_inherit",
+                        "m.new_content": {
+                            "msgtype": "m.notice",
+                            "body": "Successfully logged in as Przemek (+48600)",
+                        },
+                        "m.relates_to": {"rel_type": "m.replace", "event_id": "$e1"},
+                    },
+                },
+                *chunk_active_qr,
+            ]
+            res_ok = ctrl.poll_management_room(bridge="whatsapp", user="przemek")
+            self.assertEqual(res_ok["state"], "logged_in")
+            self.assertIsNone(res_ok["qr_data_url"])
+
+            # Timeout edit after login_qr MUST set state=timed_out and clear QR
+            current_chunk = [
+                {
+                    "event_id": "$e4",
+                    "type": "m.room.message",
+                    "sender": "@whatsappbot:alfred.local",
+                    "origin_server_ts": 1006,
+                    "content": {
+                        "msgtype": "m.notice",
+                        "body": "* Login timed out",
+                        "m.new_content": {"msgtype": "m.notice", "body": "Login timed out"},
+                    },
+                },
+                *chunk_active_qr,
+            ]
+            res_to = ctrl.poll_management_room(bridge="whatsapp", user="przemek")
+            self.assertEqual(res_to["state"], "timed_out")
+            self.assertIsNone(res_to["qr_data_url"])
+
+            # matrix_action(login_qr) must wait across empty initial polls until QR arrives
+            poll_seq = iter([
+                {"room_id": "!mgmt:alfred.local", "bot": "@whatsappbot:alfred.local", "messages": [], "qr_data_url": None, "state": "idle"},
+                {"room_id": "!mgmt:alfred.local", "bot": "@whatsappbot:alfred.local", "messages": [], "qr_data_url": "data:image/png;base64,READY", "state": "qr"},
+            ])
+            with (
+                patch.object(ctrl, "_get_or_create_mgmt_room", return_value="!mgmt:alfred.local"),
+                patch.object(ctrl, "_send_text") as mock_send,
+                patch.object(ctrl, "poll_management_room", side_effect=lambda **_k: next(poll_seq)),
+                patch("orchestrator.admin_server.time.sleep", return_value=None),
+            ):
+                act_res = ctrl.matrix_action(bridge="whatsapp", user="przemek", action="login_qr")
+                self.assertEqual(act_res["state"], "qr")
+                self.assertEqual(act_res["qr_data_url"], "data:image/png;base64,READY")
+                sent_cmds = [c.args[2] for c in mock_send.call_args_list]
+                self.assertEqual(sent_cmds, ["!wa cancel", "!wa login qr"])
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL vault-isolation & purge E2E")

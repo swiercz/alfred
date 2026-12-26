@@ -620,7 +620,7 @@ class BridgePairingController:
             body={"msgtype": "m.text", "body": body},
         )
 
-    def poll_management_room(self, *, bridge: str, user: str, limit: int = 12) -> dict[str, Any]:
+    def poll_management_room(self, *, bridge: str, user: str, limit: int = 20) -> dict[str, Any]:
         bot_mxid, _ = self._bot_meta(bridge)
         token = self._token_for(user)
         joined = self._synapse_json("/_matrix/client/v3/joined_rooms", token=token).get("joined_rooms", [])
@@ -633,23 +633,26 @@ class BridgePairingController:
                 rid = cand
                 break
         if not rid:
-            return {"room_id": None, "bot": bot_mxid, "messages": [], "qr_data_url": None}
+            return {"room_id": None, "bot": bot_mxid, "messages": [], "qr_data_url": None, "state": "idle"}
         data = self._synapse_json(
             f"/_matrix/client/v3/rooms/{urllib.parse.quote(rid)}/messages?dir=b&limit={int(limit)}",
             token=token,
         )
         msgs: list[dict[str, Any]] = []
-        latest_qr: str | None = None
+        # Walk chronologically and unpack Matrix m.replace (`m.new_content`) so refreshed QR images & statuses are always fresh!
+        last_login_idx = -1
         for ev in reversed(data.get("chunk", [])):
             if ev.get("type") != "m.room.message":
                 continue
             sender = str(ev.get("sender") or "")
-            c = ev.get("content") or {}
-            msgtype = str(c.get("msgtype") or "m.text")
-            body = str(c.get("body") or "")
-            # Redact raw user cookie payloads if previously sent
+            raw_c = ev.get("content") or {}
+            is_edit = isinstance(raw_c.get("m.new_content"), dict)
+            c = raw_c["m.new_content"] if is_edit else raw_c
+            msgtype = str(c.get("msgtype") or ("" if is_edit else raw_c.get("msgtype")) or "m.text")
+            body = str(c.get("body") or ("" if is_edit else raw_c.get("body")) or "")
             if sender != bot_mxid and ("c_user" in body or "curl " in body.lower() or "cookie" in body.lower()):
                 body = "[przekazano dane sesji / cookies — ukryte]"
+            mxc_url = str(c.get("url") or ("" if is_edit else raw_c.get("url")) or "")
             item: dict[str, Any] = {
                 "event_id": ev.get("event_id"),
                 "sender": sender,
@@ -658,22 +661,52 @@ class BridgePairingController:
                 "body": body,
                 "ts": ev.get("origin_server_ts"),
             }
-            if msgtype == "m.image" and sender == bot_mxid and str(c.get("url") or "").startswith("mxc://"):
-                try:
-                    qr_url = self._download_mxc_data_url(str(c["url"]), token=token)
-                    item["image_data_url"] = qr_url
-                    latest_qr = qr_url
-                except Exception as exc:
-                    item["image_error"] = str(exc)
+            if sender != bot_mxid and "login" in body.lower():
+                last_login_idx = len(msgs)
+            if msgtype == "m.image" and sender == bot_mxid and mxc_url.startswith("mxc://"):
+                item["mxc_url"] = mxc_url
             msgs.append(item)
-        # Clear QR once login finishes or cancels
-        if msgs:
-            last_bot = next((m for m in reversed(msgs) if m["is_bot"]), None)
-            if last_bot and any(
-                k in last_bot["body"].lower() for k in ("successfully logged in", "logged in as", "cancelled", "timed out")
-            ):
+
+        # Evaluate active QR & pairing state strictly from the latest login attempt onward!
+        recent = msgs[last_login_idx + 1 :] if last_login_idx >= 0 else msgs
+        latest_qr_mxc: str | None = None
+        state = "idle"
+        for m in recent:
+            if not m["is_bot"]:
+                continue
+            b_low = m["body"].lower()
+            if m.get("mxc_url"):
+                latest_qr_mxc = m["mxc_url"]
+                state = "qr"
+            if any(k in b_low for k in ("successfully logged in", "logged in as")):
+                latest_qr_mxc = None
+                state = "logged_in"
+            elif any(k in b_low for k in ("timed out", "expired")):
+                latest_qr_mxc = None
+                state = "timed_out"
+            elif "cancelled" in b_low or "canceled" in b_low:
+                latest_qr_mxc = None
+                state = "cancelled"
+
+        latest_qr: str | None = None
+        if latest_qr_mxc:
+            try:
+                latest_qr = self._download_mxc_data_url(latest_qr_mxc, token=token)
+            except Exception as exc:
+                log.warning("Failed to download bridge QR image %s: %s", latest_qr_mxc, exc)
                 latest_qr = None
-        return {"room_id": rid, "bot": bot_mxid, "messages": msgs, "qr_data_url": latest_qr}
+
+        # Strip internal mxc_url key before JSON output
+        for m in msgs:
+            m.pop("mxc_url", None)
+
+        return {
+            "room_id": rid,
+            "bot": bot_mxid,
+            "messages": msgs[-12:],
+            "qr_data_url": latest_qr,
+            "state": state,
+        }
 
     def matrix_action(self, *, bridge: str, user: str, action: str, payload: str = "") -> dict[str, Any]:
         bot_mxid, prefix = self._bot_meta(bridge)
@@ -707,7 +740,18 @@ class BridgePairingController:
         else:
             raise ValueError(f"Unsupported action: {action!r}")
 
-        time.sleep(1.8)
+        # For login_qr wait briefly until the fresh QR image actually arrives (up to ~8s) so UI shows it immediately!
+        if act == "login_qr":
+            deadline = time.monotonic() + 8.0
+            last_res: dict[str, Any] = {}
+            while time.monotonic() < deadline:
+                time.sleep(0.6)
+                last_res = self.poll_management_room(bridge=bridge, user=user)
+                if last_res.get("qr_data_url") or last_res.get("state") in ("logged_in", "timed_out"):
+                    return last_res
+            return last_res
+
+        time.sleep(1.5)
         return self.poll_management_room(bridge=bridge, user=user)
 
     def signal_status(self) -> dict[str, Any]:

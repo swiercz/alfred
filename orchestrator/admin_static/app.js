@@ -22,6 +22,8 @@ let activeTab = "chat";
 let debugModeEnabled = false;
 let waPollTimer = null;
 let fbPollTimer = null;
+let sigPollTimer = null;
+let pairModalState = null; // { platform: 'whatsapp'|'messenger'|'signal', user: 'przemek'|'marta', mode: 'qr'|'phone'|'cookies', initialSigCount: 0 }
 let dreamingPollTimer = null;
 let backfillPollTimer = null;
 let logAutoTailTimer = null;
@@ -443,6 +445,7 @@ function exportChatHistoryMarkdown() {
 function stopBridgePolling() {
   if (waPollTimer) { clearInterval(waPollTimer); waPollTimer = null; }
   if (fbPollTimer) { clearInterval(fbPollTimer); fbPollTimer = null; }
+  if (sigPollTimer) { clearInterval(sigPollTimer); sigPollTimer = null; }
   if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
   if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
   if (logAutoTailTimer) {
@@ -2790,7 +2793,8 @@ async function runWhatsAppImport(e) {
 function renderMatrixConsole(bridge, data) {
   const consoleEl = bridge === "whatsapp" ? $("#wa-console") : $("#fb-console");
   const lines = (data.messages || []).map((m) => `[${m.is_bot ? data.bot : "Ty"}]: ${m.body}`);
-  consoleEl.textContent = lines.length ? lines.join("\n\n") : "Brak jeszcze wiadomości z botem. Kliknij akcję powyżej.";
+  const txt = lines.length ? lines.join("\n\n") : "Brak jeszcze wiadomości z botem. Kliknij akcję powyżej.";
+  consoleEl.textContent = txt;
   consoleEl.scrollTop = consoleEl.scrollHeight;
 
   if (bridge === "whatsapp") {
@@ -2801,6 +2805,175 @@ function renderMatrixConsole(bridge, data) {
     } else {
       qrBox.classList.add("hidden");
       qrBox.innerHTML = "";
+    }
+  }
+
+  // Keep Pairing Modal synced in real time if currently open for this bridge!
+  if (pairModalState && pairModalState.platform === bridge) {
+    const mCons = $("#pair-modal-console");
+    if (mCons) { mCons.textContent = txt; mCons.scrollTop = mCons.scrollHeight; }
+    const stBox = $("#pair-modal-status");
+    const qrWrap = $("#pair-modal-qr-wrap");
+    const qrEl = $("#pair-modal-qr");
+    const stepsEl = $("#pair-modal-steps");
+
+    if (data.state === "logged_in") {
+      stopBridgePolling();
+      qrWrap.classList.add("hidden");
+      stBox.innerHTML = `<div class="alert alert-ok">✅ <strong>Sparowano pomyślnie (${esc(bridge)} / @${esc(pairModalState.user)})!</strong> Mostek synchronizuje czaty w tle. Możesz zamknąć okno lub od razu użyć Backfillu.</div>`;
+      showToast(`Sparowano ${bridge} (@${pairModalState.user})!`);
+      loadBridgesTab().catch(() => {});
+    } else if (data.state === "timed_out") {
+      stopBridgePolling();
+      qrWrap.classList.add("hidden");
+      stBox.innerHTML = `<div class="alert alert-warn">⏱️ Kod QR wygasł. Kliknij <strong>🔄 Generuj / odśwież kod QR</strong> powyżej, aby wygenerować nowy.</div>`;
+    } else if (bridge === "whatsapp" && data.qr_data_url) {
+      stBox.innerHTML = `<div class="alert alert-info">📱 Kod QR jest aktywny i odświeża się automatycznie co ~20 s. Zeskanuj go telefonem!</div>`;
+      qrEl.innerHTML = `<img src="${data.qr_data_url}" alt="WhatsApp QR" /><span>WhatsApp → Urządzenia powiązane → Połącz urządzenie</span>`;
+      stepsEl.textContent = "Na telefonie otwórz WhatsApp → Ustawienia → Urządzenia powiązane → Połącz urządzenie i zeskanuj powyższy kod. Po zeskanowaniu okno wykryje połączenie automatycznie.";
+      qrWrap.classList.remove("hidden");
+    } else if (bridge === "whatsapp" && pairModalState.mode === "phone") {
+      const lastBot = [...(data.messages || [])].reverse().find((m) => m.is_bot);
+      stBox.innerHTML = `<div class="alert alert-info">🔢 ${esc(lastBot ? lastBot.body : "Podaj numer telefonu w formacie +48... poniżej.")}</div>`;
+    } else if (bridge === "whatsapp" && !data.qr_data_url) {
+      const lastBot = [...(data.messages || [])].reverse().find((m) => m.is_bot);
+      if (lastBot && /already|error|failed|invalid|limit|błąd/i.test(lastBot.body || "")) {
+        stBox.innerHTML = `<div class="alert alert-warn">⚠️ Odpowiedź bota: ${esc(lastBot.body)}</div>`;
+      }
+    } else if (bridge === "messenger") {
+      const lastBot = [...(data.messages || [])].reverse().find((m) => m.is_bot);
+      stBox.innerHTML = `<div class="alert alert-info">💙 ${esc(lastBot ? lastBot.body : "Wklej cookies lub Copy as cURL z facebook.com / messenger.com poniżej.")}</div>`;
+    }
+  }
+}
+
+function closePairModal() {
+  pairModalState = null;
+  stopBridgePolling();
+  $("#pair-modal")?.classList.add("hidden");
+}
+
+async function openPairModal({ platform, user = "przemek", mode = "qr" }) {
+  const modal = $("#pair-modal");
+  if (!modal) return;
+  stopBridgePolling();
+  pairModalState = { platform, user, mode, initialSigCount: 0 };
+
+  const daysSel = $("#pair-modal-days");
+  const srcDays = platform === "whatsapp" ? $("#wa-pair-backfill-days")
+    : (platform === "messenger" ? $("#fb-pair-backfill-days") : $("#signal-pair-backfill-days"));
+  if (daysSel && srcDays && Array.from(daysSel.options).some((o) => o.value === srcDays.value)) {
+    daysSel.value = srcDays.value;
+  }
+
+  const qrWrap = $("#pair-modal-qr-wrap");
+  const replyWrap = $("#pair-modal-reply-wrap");
+  const phoneBtn = $("#btn-pair-phone");
+  const cancelBtn = $("#btn-pair-cancel-flow");
+  const regenBtn = $("#btn-pair-regen");
+  const logDrawer = $("#pair-modal-log-drawer");
+
+  qrWrap.classList.add("hidden");
+  replyWrap.classList.add("hidden");
+  phoneBtn.classList.toggle("hidden", platform !== "whatsapp");
+  cancelBtn.classList.toggle("hidden", platform === "signal");
+  logDrawer.classList.toggle("hidden", platform === "signal");
+  regenBtn.textContent = platform === "messenger" ? "🍪 Nowa sesja Facebook" : "🔄 Generuj / odśwież kod QR";
+
+  if (platform === "whatsapp") {
+    $("#wa-user").value = user;
+    $("#pair-modal-title").textContent = `💚 Parowanie WhatsApp — @${user}`;
+    $("#pair-modal-sub").textContent = "Tryb Hard Read-Only (0 wysyłania, 0 read receipts). Zeskanuj kod QR telefonem.";
+    if (mode === "phone") {
+      replyWrap.classList.remove("hidden");
+      $("#pair-modal-reply-lbl").textContent = "Wpisz swój numer telefonu (+48...) i wyślij do @whatsappbot:";
+      $("#pair-modal-reply-input").value = "";
+      $("#pair-modal-reply-input").rows = 2;
+    }
+    modal.classList.remove("hidden");
+    await startPairModalFlow();
+  } else if (platform === "messenger") {
+    $("#fb-user").value = user;
+    $("#pair-modal-title").textContent = `💙 Parowanie Facebook Messenger — @${user}`;
+    $("#pair-modal-sub").textContent = "Tryb Hard Read-Only E2EE. Wklej JSON cookies lub Copy as cURL (dane są maskowane).";
+    replyWrap.classList.remove("hidden");
+    $("#pair-modal-reply-lbl").textContent = "Wklej JSON z cookies lub Copy as cURL dla @facebookbot:";
+    $("#pair-modal-reply-input").value = "";
+    $("#pair-modal-reply-input").rows = 3;
+    logDrawer.open = true;
+    modal.classList.remove("hidden");
+    await startPairModalFlow();
+  } else if (platform === "signal") {
+    $("#pair-modal-title").textContent = "💬 Parowanie Signal 1:1 (Linked Device)";
+    $("#pair-modal-sub").textContent = "Dwukierunkowy czat 1:1 z Alfredem + dostęp do sejfów osobistych.";
+    modal.classList.remove("hidden");
+    await startPairModalFlow();
+  }
+}
+
+async function startPairModalFlow() {
+  if (!pairModalState) return;
+  const { platform, user, mode } = pairModalState;
+  const days = Number($("#pair-modal-days")?.value ?? 90);
+  const stBox = $("#pair-modal-status");
+  const qrWrap = $("#pair-modal-qr-wrap");
+  const qrEl = $("#pair-modal-qr");
+  const stepsEl = $("#pair-modal-steps");
+
+  if (platform === "whatsapp") {
+    if ($("#wa-pair-backfill-days") && Array.from($("#wa-pair-backfill-days").options).some((o) => o.value === String(days))) {
+      $("#wa-pair-backfill-days").value = String(days);
+    }
+    const act = mode === "phone" ? "login_phone" : "login_qr";
+    stBox.innerHTML = `<div class="alert alert-info">⏳ Generuję ${mode === "phone" ? "sesję parowania telefonem" : "świeży kod QR WhatsApp"} (okno historii: ${days === 0 ? "pełna" : days + " dni"})… Może to potrwać 3–8 sekund.</div>`;
+    qrWrap.classList.add("hidden");
+    const res = await triggerMatrixAction("whatsapp", act);
+    if (pairModalState && pairModalState.platform === "whatsapp" && res && res.state !== "logged_in" && res.state !== "timed_out") {
+      if (waPollTimer) clearInterval(waPollTimer);
+      waPollTimer = setInterval(() => pollMatrixBridge("whatsapp"), 2000);
+    }
+  } else if (platform === "messenger") {
+    if ($("#fb-pair-backfill-days") && Array.from($("#fb-pair-backfill-days").options).some((o) => o.value === String(days))) {
+      $("#fb-pair-backfill-days").value = String(days);
+    }
+    stBox.innerHTML = `<div class="alert alert-info">⏳ Inicjuję logowanie Messenger (@facebookbot)…</div>`;
+    const res = await triggerMatrixAction("messenger", mode === "messenger" ? "login_messenger" : "login_facebook");
+    if (pairModalState && pairModalState.platform === "messenger" && res && res.state !== "logged_in" && res.state !== "timed_out") {
+      if (fbPollTimer) clearInterval(fbPollTimer);
+      fbPollTimer = setInterval(() => pollMatrixBridge("messenger"), 3000);
+    }
+  } else if (platform === "signal") {
+    stBox.innerHTML = `<div class="alert alert-info">⏳ Generuję kod QR Signal Linked Device…</div>`;
+    qrWrap.classList.add("hidden");
+    try {
+      const pre = await apiJson("/api/bridges/signal/status").catch(() => ({ accounts: [] }));
+      pairModalState.initialSigCount = (pre.accounts || []).length;
+      const data = await apiJson(`/api/bridges/signal/qr?device_name=alfred&backfill_days=${encodeURIComponent(days)}`);
+      qrEl.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Signal → Ustawienia → Powiązane urządzenia → +</span>`;
+      stepsEl.textContent = data.history_transfer_hint || "Zeskanuj kod w aplikacji Signal na telefonie i zatwierdź transfer historii (~45 dni).";
+      qrWrap.classList.remove("hidden");
+      stBox.innerHTML = `<div class="alert alert-info">📱 Zeskanuj kod QR aplikacją Signal na telefonie. Okno automatycznie wykryje sparowane urządzenie.</div>`;
+      // Also mirror into inline box on the page
+      const box = $("#signal-qr-box");
+      if (box) {
+        box.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Zeskanuj w Signal → Urządzenia powiązane</span>`;
+        box.classList.remove("hidden");
+      }
+      if (sigPollTimer) clearInterval(sigPollTimer);
+      sigPollTimer = setInterval(async () => {
+        try {
+          const st = await apiJson("/api/bridges/signal/status");
+          if ((st.accounts || []).length > (pairModalState?.initialSigCount ?? 0)) {
+            stopBridgePolling();
+            qrWrap.classList.add("hidden");
+            stBox.innerHTML = `<div class="alert alert-ok">✅ <strong>Signal sparowany!</strong> Wykryto konto: <code>${esc((st.accounts || []).join(", "))}</code>.</div>`;
+            showToast("Signal sparowany pomyślnie!");
+            loadBridgesTab().catch(() => {});
+          }
+        } catch {}
+      }, 2500);
+    } catch (err) {
+      stBox.innerHTML = `<div class="alert alert-err">❌ Błąd generowania QR Signal: ${esc(err.message)}</div>`;
     }
   }
 }
@@ -2832,22 +3005,30 @@ async function triggerMatrixAction(bridge, action, payload = "") {
       body: JSON.stringify(body),
     });
     renderMatrixConsole(bridge, data);
-    if (bridge === "whatsapp" && (action === "login_qr" || action === "login_phone")) {
+    const terminal = data.state === "logged_in" || data.state === "timed_out" || data.state === "cancelled";
+    const modalClosedMidFlight = !pairModalState && action.startsWith("login_");
+    if (bridge === "whatsapp" && (action === "login_qr" || action === "login_phone") && !terminal && !modalClosedMidFlight) {
       const dr = $("#wa-console-drawer");
       if (dr) dr.open = true;
       if (waPollTimer) clearInterval(waPollTimer);
       waPollTimer = setInterval(() => pollMatrixBridge("whatsapp"), 3000);
     }
-    if (bridge === "messenger" && action.startsWith("login_")) {
+    if (bridge === "messenger" && action.startsWith("login_") && !terminal && !modalClosedMidFlight) {
       const dr = $("#fb-console-drawer");
       if (dr) dr.open = true;
       if (fbPollTimer) clearInterval(fbPollTimer);
       fbPollTimer = setInterval(() => pollMatrixBridge("messenger"), 4000);
     }
     if (action === "cancel" || action === "logout") stopBridgePolling();
+    return data;
   } catch (err) {
     el.textContent = `Błąd: ${err.message}`;
+    if (pairModalState && pairModalState.platform === bridge) {
+      const stBox = $("#pair-modal-status");
+      if (stBox) stBox.innerHTML = `<div class="alert alert-err">❌ Błąd połączenia z mostkiem (${esc(bridge)}): ${esc(err.message)}</div>`;
+    }
     showToast(err.message, true);
+    return null;
   }
 }
 
@@ -3167,6 +3348,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Escape") {
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
+      if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
       if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
       if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
       if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
@@ -3264,19 +3446,27 @@ document.addEventListener("DOMContentLoaded", () => {
         $("#memory-debug-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     } else if (t.dataset.waAction) {
-      await triggerMatrixAction("whatsapp", t.dataset.waAction);
+      const act = t.dataset.waAction;
+      const user = $("#wa-user").value;
+      if (act === "login_qr") {
+        await openPairModal({ platform: "whatsapp", user, mode: "qr" });
+      } else if (act === "login_phone") {
+        await openPairModal({ platform: "whatsapp", user, mode: "phone" });
+      } else {
+        await triggerMatrixAction("whatsapp", act);
+      }
     } else if (t.dataset.fbAction) {
-      await triggerMatrixAction("messenger", t.dataset.fbAction);
+      const act = t.dataset.fbAction;
+      const user = $("#fb-user").value;
+      if (act === "login_facebook" || act === "login_messenger") {
+        await openPairModal({ platform: "messenger", user, mode: act === "login_messenger" ? "messenger" : "facebook" });
+      } else {
+        await triggerMatrixAction("messenger", act);
+      }
     } else if (t.dataset.quickPair) {
       const plat = t.dataset.quickPair;
       const owner = t.dataset.owner || "przemek";
-      if (plat === "whatsapp") {
-        $("#wa-user").value = owner;
-        await triggerMatrixAction("whatsapp", "login_qr");
-      } else {
-        $("#fb-user").value = owner;
-        await triggerMatrixAction("messenger", "login_facebook");
-      }
+      await openPairModal({ platform: plat, user: owner, mode: plat === "whatsapp" ? "qr" : "facebook" });
     } else if (t.dataset.quickLogout) {
       const plat = t.dataset.quickLogout;
       const owner = t.dataset.owner || "przemek";
@@ -3307,7 +3497,7 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.dataset.quickBackfill) {
       await runBridgesBackfill();
     } else if (t.dataset.signalQrBtn) {
-      $("#btn-signal-qr").click();
+      await openPairModal({ platform: "signal", user: "przemek", mode: "qr" });
     } else if (t.dataset.pickDelChat) {
       const dd = $("#memory-danger-drawer");
       if (dd) dd.open = true;
@@ -3617,6 +3807,47 @@ document.addEventListener("DOMContentLoaded", () => {
     runWipeAll(false).catch((e) => showToast(e.message, true));
   });
 
+  // Pairing Modal controls
+  $("#btn-pair-close")?.addEventListener("click", closePairModal);
+  $("#pair-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#pair-modal")) closePairModal();
+  });
+  $("#btn-pair-regen")?.addEventListener("click", () => {
+    if (pairModalState) {
+      if (pairModalState.platform === "whatsapp") pairModalState.mode = "qr";
+      $("#pair-modal-reply-wrap")?.classList.toggle("hidden", pairModalState.platform !== "messenger");
+      startPairModalFlow().catch((e) => showToast(e.message, true));
+    }
+  });
+  $("#btn-pair-phone")?.addEventListener("click", () => {
+    if (pairModalState && pairModalState.platform === "whatsapp") {
+      pairModalState.mode = "phone";
+      $("#pair-modal-reply-wrap")?.classList.remove("hidden");
+      $("#pair-modal-reply-lbl").textContent = "Wpisz numer telefonu (+48...) i wyślij do @whatsappbot:";
+      $("#pair-modal-reply-input").value = "";
+      $("#pair-modal-reply-input").rows = 2;
+      startPairModalFlow().catch((e) => showToast(e.message, true));
+    }
+  });
+  $("#btn-pair-cancel-flow")?.addEventListener("click", async () => {
+    if (pairModalState && pairModalState.platform !== "signal") {
+      await triggerMatrixAction(pairModalState.platform, "cancel");
+    }
+    closePairModal();
+  });
+  $("#btn-pair-send-reply")?.addEventListener("click", async () => {
+    if (!pairModalState || pairModalState.platform === "signal") return;
+    const val = ($("#pair-modal-reply-input")?.value || "").trim();
+    if (!val) return;
+    $("#pair-modal-reply-input").value = "";
+    await triggerMatrixAction(pairModalState.platform, "reply", val);
+  });
+  $("#btn-pair-poll-now")?.addEventListener("click", () => {
+    if (pairModalState && pairModalState.platform !== "signal") {
+      pollMatrixBridge(pairModalState.platform);
+    }
+  });
+
   // Lineage Modal close handlers
   $("#btn-lineage-close")?.addEventListener("click", closeLineageModal);
   $("#lineage-modal")?.addEventListener("click", (e) => {
@@ -3913,18 +4144,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-fb-poll").addEventListener("click", () => pollMatrixBridge("messenger"));
   $("#btn-signal-refresh").addEventListener("click", () => loadBridgesTab().catch((e) => showToast(e.message, true)));
-  $("#btn-signal-qr").addEventListener("click", async () => {
-    try {
-      const bfDays = $("#signal-pair-backfill-days") ? $("#signal-pair-backfill-days").value : "45";
-      const data = await apiJson(`/api/bridges/signal/qr?device_name=alfred&backfill_days=${encodeURIComponent(bfDays)}`);
-      const box = $("#signal-qr-box");
-      box.innerHTML = `<img src="${data.qr_data_url}" alt="Signal QR" /><span>Zeskanuj w Signal → Urządzenia powiązane</span>`;
-      box.classList.remove("hidden");
-      const hint = $("#signal-qr-hint");
-      if (hint && data.history_transfer_hint) hint.textContent = data.history_transfer_hint;
-    } catch (e) {
-      showToast(`Błąd QR Signal: ${e.message}`, true);
-    }
+  $("#btn-signal-qr").addEventListener("click", () => {
+    openPairModal({ platform: "signal", user: "przemek", mode: "qr" }).catch((e) => showToast(e.message, true));
   });
   $("#btn-signal-test").addEventListener("click", async () => {
     try {
