@@ -19,6 +19,7 @@ import time
 from orchestrator.storage import RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 
 from .gateway import AudioGateway, NodeSource
+from .speaker_id import create_default_speaker_identifier
 from .stt import (
     DualPassPolicy,
     DualPassTranscriber,
@@ -187,6 +188,15 @@ def main() -> None:
         log.warning("Silero VAD ONNX not found at %s; falling back to AdaptiveEnergyVAD", silero_path)
         vad_factory = lambda: AdaptiveEnergyVAD()  # noqa: E731
 
+    speaker_resolver = None
+    try:
+        sid = create_default_speaker_identifier()
+        if sid is not None:
+            speaker_resolver = sid.as_gateway_resolver()
+            log.info("Speaker biometrics active in AudioGateway (%s, %d enrolled profiles)", sid.model_name, len(sid.profiles))
+    except Exception as exc:
+        log.warning("Speaker biometrics unavailable in AudioGateway: %s", exc)
+
     gw = AudioGateway(
         sources=sources,
         transcriber=transcriber,
@@ -194,6 +204,7 @@ def main() -> None:
         wake_stream=wake_stream,
         vad_factory=vad_factory,
         privacy_check=privacy_store.is_private,
+        speaker_resolver=speaker_resolver,
     )
     gw.start()
     tts_bus = RedisTtsBus(host=args.redis_host, port=args.redis_port)

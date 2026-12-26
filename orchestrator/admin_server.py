@@ -40,7 +40,16 @@ from pathlib import Path
 from typing import Any
 
 from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_ack, make_chime_confirm, make_chime_error
+from audio.speaker_id import (
+    DEFAULT_SPEAKER_MIN_MARGIN,
+    DEFAULT_SPEAKER_THRESHOLD,
+    MIN_IDENTIFY_PCM_BYTES,
+    SpeakerIdentifier,
+    create_default_speaker_identifier,
+    discover_speaker_model_path,
+)
 from audio.stt import PolishHouseDictionary, parse_wake_utterance
+from audio.vad import pcm16_rms
 from audio.tts import (
     DEFAULT_TTS_SPEED,
     StreamingTTSSynthesizer,
@@ -144,6 +153,8 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Węzły audio Wyse (node=zone=tcp://...)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
+    {"key": "ALFRED_SPEAKER_THRESHOLD", "group": "audio", "label": "Biometria głosu: próg dopasowania cosinusowego (0.30–0.95)", "secret": False, "editable": True},
+    {"key": "ALFRED_SPEAKER_MIN_MARGIN", "group": "audio", "label": "Biometria głosu: minimalna przewaga nad 2. osobą (0.00–0.30)", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_ENGINE", "group": "audio", "label": "Globalny silnik TTS (piper / wilga / supertonic-3 / pokka)", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_VOICE", "group": "audio", "label": "Globalny głos wybranego silnika TTS", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_SPEED", "group": "audio", "label": "Szybkość mówienia Alfreda (0.50–2.00×, bez zmiany barwy)", "secret": False, "editable": True},
@@ -1110,6 +1121,7 @@ class AlfredAdminContext:
         bridges: BridgePairingController | None = None,
         tts_backend: Any = None,
         stt_backend: Any = None,
+        speaker_identifier: SpeakerIdentifier | None = None,
         enable_embedder: bool = True,
         debug_mode: bool | None = None,
     ) -> None:
@@ -1125,6 +1137,10 @@ class AlfredAdminContext:
         self.filler_delay_s: float = max(0.0, float(os.environ.get("ALFRED_FILLER_DELAY_S", "0.75")))
         self._stt_lock = threading.Lock()
         self._stt_backend = stt_backend
+        self._speaker_lock = threading.Lock()
+        self._speaker_override = speaker_identifier
+        self._speaker_id: SpeakerIdentifier | None = speaker_identifier
+        self._speaker_init_attempted: bool = speaker_identifier is not None
         self._house_dict = PolishHouseDictionary()
         self._dreaming_lock = threading.Lock()
         self._dreaming_state: dict[str, Any] = {
@@ -2734,13 +2750,242 @@ class AlfredAdminContext:
         with self._stt_lock:
             self._stt_backend = None
 
+    def get_speaker_identifier(self) -> SpeakerIdentifier | None:
+        """Lazily load local CPU ONNX voice biometrics (CAM++_LM) + local voiceprint profiles."""
+        if self._speaker_override is not None:
+            return self._speaker_override
+        with self._speaker_lock:
+            if not self._speaker_init_attempted:
+                self._speaker_init_attempted = True
+                try:
+                    raw_env = self.env_mgr._read_raw_map()
+                    th_raw = raw_env.get("ALFRED_SPEAKER_THRESHOLD") or os.environ.get("ALFRED_SPEAKER_THRESHOLD")
+                    mg_raw = raw_env.get("ALFRED_SPEAKER_MIN_MARGIN") or os.environ.get("ALFRED_SPEAKER_MIN_MARGIN")
+                    th = float(th_raw) if th_raw else DEFAULT_SPEAKER_THRESHOLD
+                    mg = float(mg_raw) if mg_raw else DEFAULT_SPEAKER_MIN_MARGIN
+                    self._speaker_id = create_default_speaker_identifier(threshold=th, min_margin=mg)
+                except Exception as exc:
+                    log.warning("Could not initialize local speaker biometrics: %s", exc)
+                    self._speaker_id = None
+            elif self._speaker_id is not None:
+                self._speaker_id.reload_if_changed()
+            return self._speaker_id
+
+    def _bump_biometrics_version(self) -> None:
+        try:
+            self.privacy_store._r.incr("alfred:biometrics:version")
+        except Exception:
+            pass
+
+    def _display_name_for_speaker(self, person_id: str) -> str:
+        pid = (person_id or "").strip().lower()
+        if not pid or pid == "unknown":
+            return "Nieznany głos"
+        prof = self.hps.registry.get(pid)
+        return prof.display_name if prof is not None else pid
+
+    def identify_speaker_pcm(self, pcm16: bytes) -> dict[str, Any]:
+        """Run 100% local voice biometrics on 16 kHz mono PCM16 (never leaks embeddings)."""
+        sid = self.get_speaker_identifier()
+        if sid is None:
+            return {
+                "available": False,
+                "model": None,
+                "enrolled_count": 0,
+                "enrolled_persons": [],
+                "detected_speaker": "unknown",
+                "detected_name": "Nieznany głos",
+                "score": 0.0,
+                "margin": 0.0,
+                "confident": False,
+                "threshold": DEFAULT_SPEAKER_THRESHOLD,
+                "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
+                "scores": {},
+                "latency_ms": 0.0,
+                "reason": "model_unavailable",
+            }
+        enrolled_ids = sorted(sid.profiles.keys())
+        base: dict[str, Any] = {
+            "available": True,
+            "model": sid.model_name,
+            "enrolled_count": len(enrolled_ids),
+            "enrolled_persons": enrolled_ids,
+            "threshold": round(float(sid.threshold), 3),
+            "min_margin": round(float(sid.min_margin), 3),
+        }
+        if not enrolled_ids:
+            return {
+                **base,
+                "detected_speaker": "unknown",
+                "detected_name": "Brak wzorców głosu",
+                "score": 0.0,
+                "margin": 0.0,
+                "confident": False,
+                "scores": {},
+                "latency_ms": 0.0,
+                "reason": "no_profiles_enrolled",
+            }
+        if len(pcm16) < MIN_IDENTIFY_PCM_BYTES:
+            return {
+                **base,
+                "detected_speaker": "unknown",
+                "detected_name": "Za krótkie nagranie",
+                "score": 0.0,
+                "margin": 0.0,
+                "confident": False,
+                "scores": {},
+                "latency_ms": 0.0,
+                "reason": "audio_too_short",
+            }
+        match = sid.identify(pcm16)
+        det_id = match.person_id
+        return {
+            **base,
+            "detected_speaker": det_id,
+            "detected_name": self._display_name_for_speaker(det_id),
+            "score": round(float(match.score), 4),
+            "margin": round(float(match.margin), 4),
+            "second_best_id": match.second_best_id,
+            "confident": bool(match.confident),
+            "scores": dict(match.scores),
+            "latency_ms": round(float(match.latency_ms), 1),
+            "reason": match.reason,
+        }
+
+    def biometrics_status(self) -> dict[str, Any]:
+        """Return safe voice biometrics status and per-person sample counts (ZERO raw float vectors)."""
+        sid = self.get_speaker_identifier()
+        model_path = discover_speaker_model_path()
+        if sid is None:
+            return {
+                "available": False,
+                "model": model_path.stem if model_path else None,
+                "model_path": str(model_path) if model_path else None,
+                "threshold": DEFAULT_SPEAKER_THRESHOLD,
+                "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
+                "enrolled_count": 0,
+                "profiles": [],
+                "profiles_by_id": {},
+                "storage": "local_file_only (STRICT_LOCAL, never in PostgreSQL)",
+            }
+        summary = sid.profile_summary()
+        for item in summary:
+            item["display_name"] = self._display_name_for_speaker(item["person_id"])
+            prof = self.hps.registry.get(item["person_id"])
+            item["voice_access"] = prof.voice_access if prof else "none"
+        return {
+            "available": True,
+            "model": sid.model_name,
+            "model_path": str(model_path) if model_path else sid.model_name,
+            "threshold": round(float(sid.threshold), 3),
+            "min_margin": round(float(sid.min_margin), 3),
+            "enrolled_count": len(summary),
+            "profiles": summary,
+            "profiles_by_id": {item["person_id"]: item for item in summary},
+            "storage": str(sid.profiles_path or "memory"),
+        }
+
+    def enroll_speaker_audio(self, person_id: str, raw_bytes: bytes) -> dict[str, Any]:
+        """Enroll one speech sample into local voiceprint centroid for `person_id` (STRICT_LOCAL file)."""
+        pid = (person_id or "").strip().lower()
+        if not pid or pid in ("auto", "unknown"):
+            raise ValueError("Wybierz konkretną osobę z katalogu do rejestracji wzoru głosu")
+        if not raw_bytes:
+            raise ValueError("Nagranie audio jest puste")
+        if len(raw_bytes) > 12 * 1024 * 1024:
+            raise ValueError("Nagranie przekracza limit 12 MiB")
+        sid = self.get_speaker_identifier()
+        if sid is None:
+            raise RuntimeError("Model biometrii głosu (CAM++_LM ONNX) nie jest dostępny")
+        pcm16 = decode_audio_bytes_to_pcm16(raw_bytes, timeout_s=20.0)
+        audio_ms = int(len(pcm16) / 32)
+        if audio_ms < 700:
+            raise ValueError(f"Nagranie jest za krótkie ({audio_ms} ms) — mów wyraźnie przez min. 1–2 sekundy")
+        rms = pcm16_rms(pcm16)
+        if rms < 120.0:
+            raise ValueError("W nagraniu wykryto ciszę — sprawdź mikrofon i powiedz zdanie wyraźniej")
+
+        # Measure consistency with previous centroid before merging (if already enrolled)
+        prev_score: float | None = None
+        if pid in sid.profiles:
+            pre_m = sid.identify(pcm16)
+            prev_score = round(float(pre_m.scores.get(pid, 0.0)), 4)
+
+        vec = sid.enroll(pid, pcm16)
+        if sid.profiles_path is not None:
+            sid.save_profiles()
+        self._bump_biometrics_version()
+        st = self.biometrics_status()
+        prof_meta = st["profiles_by_id"].get(pid, {"person_id": pid, "samples_count": 1, "dim": len(vec)})
+        return {
+            "ok": True,
+            "person_id": pid,
+            "display_name": self._display_name_for_speaker(pid),
+            "audio_ms": audio_ms,
+            "rms": round(rms, 1),
+            "samples_count": prof_meta.get("samples_count", 1),
+            "dim": len(vec),
+            "consistency_with_previous": prev_score,
+            "biometrics": st,
+        }
+
+    def verify_speaker_audio(self, raw_bytes: bytes) -> dict[str, Any]:
+        """Test live voice biometrics against all enrolled profiles (returns per-person cosine scores)."""
+        if not raw_bytes:
+            raise ValueError("Nagranie audio jest puste")
+        pcm16 = decode_audio_bytes_to_pcm16(raw_bytes, timeout_s=20.0)
+        bio = self.identify_speaker_pcm(pcm16)
+        bio["audio_ms"] = int(len(pcm16) / 32)
+        bio["rms"] = round(pcm16_rms(pcm16), 1)
+        return bio
+
+    def delete_speaker_voiceprint(self, *, person_id: str | None = None, delete_all: bool = False) -> dict[str, Any]:
+        sid = self.get_speaker_identifier()
+        if sid is None:
+            return {"ok": True, "deleted": 0, "biometrics": self.biometrics_status()}
+        if delete_all:
+            n = sid.clear_profiles()
+        else:
+            pid = (person_id or "").strip().lower()
+            if not pid:
+                raise ValueError("Wymagane person_id lub all=true")
+            n = 1 if sid.remove_profile(pid) else 0
+        if sid.profiles_path is not None:
+            sid.save_profiles()
+        self._bump_biometrics_version()
+        return {"ok": True, "deleted": n, "biometrics": self.biometrics_status()}
+
+    def update_biometrics_config(self, *, threshold: float | None = None, min_margin: float | None = None) -> dict[str, Any]:
+        updates: dict[str, str] = {}
+        sid = self.get_speaker_identifier()
+        if threshold is not None:
+            th = float(threshold)
+            if not (0.30 <= th <= 0.95):
+                raise ValueError("Próg biometrii musi być w zakresie 0.30–0.95")
+            updates["ALFRED_SPEAKER_THRESHOLD"] = f"{th:.2f}"
+            if sid is not None:
+                sid.threshold = th
+        if min_margin is not None:
+            mg = float(min_margin)
+            if not (0.0 <= mg <= 0.30):
+                raise ValueError("Minimalna przewaga (margin) musi być w zakresie 0.00–0.30")
+            updates["ALFRED_SPEAKER_MIN_MARGIN"] = f"{mg:.2f}"
+            if sid is not None:
+                sid.min_margin = mg
+        if updates:
+            try:
+                self.env_mgr.update(updates)
+            except Exception as exc:
+                log.debug("Could not persist speaker thresholds to .env: %s", exc)
+        return {"ok": True, "updated": sorted(updates.keys()), "biometrics": self.biometrics_status()}
+
     def transcribe_audio_bytes(self, raw_bytes: bytes) -> dict[str, Any]:
         if not raw_bytes:
             raise ValueError("Nagranie audio jest puste")
         if len(raw_bytes) > 12 * 1024 * 1024:
             raise ValueError("Nagranie przekracza limit 12 MiB")
         t0 = time.monotonic()
-        # Accept raw 16kHz WAV/WebM/Opus/MP4/OGG and decode cleanly in RAM via ffmpeg pipes (0 temp files)
+        # Accept raw 16kHz WAV (0.1 ms fast-path) or WebM/Opus/MP4/OGG via ffmpeg pipes (0 temp files)
         pcm16 = decode_audio_bytes_to_pcm16(raw_bytes, timeout_s=20.0)
         t_dec = time.monotonic()
         if len(pcm16) < 640:  # < 20 ms of 16 kHz mono PCM16
@@ -2754,10 +2999,26 @@ class AlfredAdminContext:
                 "decode_ms": round((t_dec - t0) * 1000, 1),
                 "stt_ms": 0.0,
                 "audio_ms": int(len(pcm16) / 32),
+                "biometrics": self.identify_speaker_pcm(pcm16),
             }
+        # Run local Polish STT and local voice biometrics IN PARALLEL (0 extra wall-clock latency!)
+        bio_holder: dict[str, Any] = {}
+
+        def _run_bio() -> None:
+            try:
+                bio_holder["res"] = self.identify_speaker_pcm(pcm16)
+            except Exception as exc:
+                log.debug("Parallel speaker biometrics failed: %s", exc)
+                bio_holder["res"] = {"available": False, "detected_speaker": "unknown", "confident": False, "reason": "error"}
+
+        bio_thread = threading.Thread(target=_run_bio, name="admin-speaker-bio", daemon=True)
+        bio_thread.start()
         stt = self.get_stt_backend()
         res = stt.transcribe(pcm16, language="pl")
         t_stt = time.monotonic()
+        bio_thread.join(timeout=5.0)
+        bio = bio_holder.get("res") or self.identify_speaker_pcm(b"")
+
         text = self._house_dict.normalize(res.text or "")
         if getattr(res, "is_hallucination", False):
             text = ""
@@ -2772,6 +3033,7 @@ class AlfredAdminContext:
             "decode_ms": round((t_dec - t0) * 1000, 1),
             "stt_ms": round((t_stt - t_dec) * 1000, 1),
             "audio_ms": int(len(pcm16) / 32),  # 16000 Hz * 2 B = 32 B/ms
+            "biometrics": bio,
         }
 
     def process_continuous_audio_bytes(
@@ -2790,19 +3052,51 @@ class AlfredAdminContext:
         """Process one browser-VAD speech segment identically to home `AudioGateway` + `VoiceWorker` wake rules.
 
         Flow:
-        1. Local Polish-guarded STT (zero-subprocess 16 kHz WAV fast-path -> Parakeet + Whisper-PL fallback)
-        2. Wake-word & voice-stop detection (`Alfred`, `Hej Alfred`, `Alfred?`, `Alfred, stop`)
-        3. Resident-Only Wake authorization (`PersonRegistry` — child/guest ignored with 0 chime & 0 reply)
-        4. Ambient speech without wake word: never speaks aloud; if `save_to_memory=True` and recording is
-           allowed (respecting DESIGN.md 1.2 private_mode & remote_audience), archives to L1 (`memory_l1` + Redis).
+        1. Local Polish-guarded STT + local voice biometrics (CAM++_LM) IN PARALLEL
+        2. When `speaker='auto'`, attributes the utterance to the biometrically detected person (or 'unknown')
+        3. Wake-word & voice-stop detection (`Alfred`, `Hej Alfred`, `Alfred?`, `Alfred, stop`)
+        4. Resident-Only Wake authorization (`PersonRegistry` — child/guest/unknown ignored with 0 chime & 0 reply)
+        5. Ambient speech without wake word: never speaks aloud; if `save_to_memory=True` and recording is
+           allowed (respecting DESIGN.md 1.2 private_mode & remote_audience), archives to L1 under the resolved speaker.
         """
         stt = self.transcribe_audio_bytes(raw_bytes)
         text = str(stt.get("text") or "").strip()
-        sp_key = (speaker or "przemek").strip().lower()
-        profile = self.hps.registry.get(sp_key)
+        bio = stt.get("biometrics") or {}
+        req_sp = (speaker or "przemek").strip().lower()
+        auto_mode = req_sp == "auto"
+
+        if auto_mode:
+            det_id = str(bio.get("detected_speaker") or "unknown").strip().lower()
+            sp_key = det_id if det_id else "unknown"
+        else:
+            sp_key = req_sp
+
+        profile = self.hps.registry.get(sp_key) if sp_key != "unknown" else None
         voice_access = profile.voice_access if profile is not None else "none"
-        speaker_name = profile.display_name if profile is not None else (speaker.strip() or "Gość")
-        requester_id = profile.person_id if profile is not None else (sp_key or "guest")
+        if profile is not None:
+            speaker_name = profile.display_name
+            requester_id = profile.person_id
+        elif sp_key == "unknown":
+            speaker_name = "Nieznany głos"
+            requester_id = "unknown"
+        else:
+            speaker_name = speaker.strip() or "Gość"
+            requester_id = sp_key or "guest"
+
+        def _deny_reason_text() -> str:
+            if auto_mode and requester_id == "unknown":
+                r = str(bio.get("reason") or "")
+                sc = round(float(bio.get("score") or 0.0) * 100)
+                th = round(float(bio.get("threshold") or DEFAULT_SPEAKER_THRESHOLD) * 100)
+                if r == "no_profiles_enrolled":
+                    return "Biometria (Auto): brak nagranych wzorców głosu — nagraj głos domowników w zakładce 👥 Osoby."
+                if r == "ambiguous_margin":
+                    return f"Biometria (Auto): niejednoznaczny głos ({sc}%, zbyt mała różnica między osobami) — zignorowano."
+                return f"Resident-Only Wake (biometria Auto): nierozpoznany głos ({sc}% < próg {th}%) — zignorowano."
+            if auto_mode:
+                sc = round(float(bio.get("score") or 0.0) * 100)
+                return f"Resident-Only Wake (biometria Auto): rozpoznano {speaker_name} ({sc}%), ale voice_access='none' — zignorowano."
+            return f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
 
         try:
             mode_enum = HouseMode(house_mode)
@@ -2820,6 +3114,8 @@ class AlfredAdminContext:
             **stt,
             "speaker": requester_id,
             "speaker_name": speaker_name,
+            "speaker_mode": "auto" if auto_mode else "manual",
+            "biometric_attributed": auto_mode,
             "voice_access": voice_access,
             "zone": zone,
             "allow_recording": bool(privacy.allow_recording),
@@ -2848,7 +3144,7 @@ class AlfredAdminContext:
         if parsed.is_stop and (parsed.is_wake or armed):
             if voice_access == "none":
                 base_out["action"] = "wake_denied"
-                base_out["deny_reason"] = f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
+                base_out["deny_reason"] = _deny_reason_text()
                 return base_out
             base_out["action"] = "stop_speaking"
             base_out["command"] = parsed.command
@@ -2859,7 +3155,7 @@ class AlfredAdminContext:
         if parsed.is_wake and parsed.wake_only:
             if voice_access == "none":
                 base_out["action"] = "wake_denied"
-                base_out["deny_reason"] = f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
+                base_out["deny_reason"] = _deny_reason_text()
                 return base_out
             base_out["action"] = "wake_armed"
             base_out["triggered_by"] = "wake_word"
@@ -2870,7 +3166,7 @@ class AlfredAdminContext:
         if parsed.is_wake or (armed and not barge_in_only):
             if voice_access == "none":
                 base_out["action"] = "wake_denied"
-                base_out["deny_reason"] = f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
+                base_out["deny_reason"] = _deny_reason_text()
                 return base_out
             cmd = parsed.command if parsed.is_wake else text
             base_out["action"] = "command"
@@ -2905,6 +3201,7 @@ class AlfredAdminContext:
         voices = self.list_tts_voices()
         stt_root = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"))
         stt_ok = (self._stt_backend is not None) or (stt_root / "parakeet-tdt-0.6b-v3").is_dir() or (stt_root / "small").is_dir()
+        bio_st = self.biometrics_status()
         return {
             "tts_available": bool(tts_cfg.get("active_installed")) or len(voices) > 0,
             "tts_engine": tts_cfg["engine"],
@@ -2916,6 +3213,9 @@ class AlfredAdminContext:
             "stt_available": stt_ok,
             "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
             "stt_model": getattr(self._stt_backend, "model_name", "polish-guarded(parakeet+whisper-pl)") if stt_ok else None,
+            "biometrics_available": bool(bio_st.get("available")),
+            "biometrics_model": bio_st.get("model"),
+            "biometrics_enrolled_count": int(bio_st.get("enrolled_count") or 0),
         }
 
     def debug_redis_l1_dump(
@@ -3324,6 +3624,7 @@ print(json.dumps(tokens))
         private_mode: bool = False,
         save_to_memory: bool = False,
         chat_mode: str = "auto",  # 'auto' | 'mediator' | 'research'
+        biometrics: dict[str, Any] | None = None,
         on_sentence: Any = None,
     ) -> dict[str, Any]:
         """Execute the COMPLETE Alfred production pipeline (respecting mode-based vault access!).
@@ -3352,10 +3653,12 @@ print(json.dumps(tokens))
 
         # 1. Resident-Only Wake authorization check (exact production PersonRegistry rules)
         sp_key = speaker.strip().lower()
-        profile = self.hps.registry.get(sp_key)
+        if sp_key == "auto":
+            sp_key = str((biometrics or {}).get("detected_speaker") or "unknown").strip().lower() or "unknown"
+        profile = self.hps.registry.get(sp_key) if sp_key != "unknown" else None
         if profile is None:
             voice_access = "none"
-            speaker_name = speaker.strip() or "Gość"
+            speaker_name = "Nieznany głos" if sp_key == "unknown" else (speaker.strip() or "Gość")
             requester_id = sp_key or "guest"
         else:
             voice_access = profile.voice_access
@@ -3370,6 +3673,9 @@ print(json.dumps(tokens))
                 "deny_reason": f"Resident-Only Wake: mówca {speaker_name!r} ma voice_access={voice_access!r} (ignorowany — 0 reakcji głosowej, DESIGN.md 1.6).",
                 "route": "WAKE_DENIED",
                 "backend": "policy_block",
+                "speaker": requester_id,
+                "speaker_name": speaker_name,
+                "biometrics": biometrics,
                 "ttft_ms": round((time.monotonic() - t0) * 1000, 1),
                 "total_ms": round((time.monotonic() - t0) * 1000, 1),
                 "pii_masked": [],
@@ -3605,6 +3911,9 @@ print(json.dumps(tokens))
             "vault_used": vault_used,
             "vault_withheld": vault_withheld,
             "channel": ch,
+            "speaker": requester_id,
+            "speaker_name": speaker_name,
+            "biometrics": biometrics,
             "tool_results": res.tool_results,
             "blocked_tools": res.blocked_tools,
             "signal_details": res.signal_details,
@@ -3648,6 +3957,7 @@ print(json.dumps(tokens))
                 household_roster=household_roster if res.route != RouteTarget.LOCAL_HA else "",
             )
             out["debug_context"] = {
+                "biometrics": biometrics,
                 # Legacy flat fields preserved for compatibility
                 "router_target": pre_decision.target.value,
                 "router_confidence": round(pre_decision.confidence, 3),
@@ -4018,6 +4328,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/audio/chime":
                     kind = (qs.get("kind") or ["ack"])[0]
                     self._send_json(ctx.synthesize_chime_wav(kind))
+                elif path == "/api/audio/biometrics":
+                    self._send_json(ctx.biometrics_status())
                 elif path == "/api/audio/tts/config":
                     self._send_json(ctx.get_tts_config())
                 elif path == "/api/dreaming/status":
@@ -4759,6 +5071,33 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             barge_in_only=bool(body.get("barge_in_only", False)),
                         )
                     )
+                elif path == "/api/audio/biometrics/enroll":
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    b64 = str(body.get("audio_b64") or "")
+                    if not b64:
+                        raise ValueError("Brak danych audio (audio_b64)")
+                    self._send_json(ctx.enroll_speaker_audio(pid, base64.b64decode(b64)))
+                elif path == "/api/audio/biometrics/verify":
+                    b64 = str(body.get("audio_b64") or "")
+                    if not b64:
+                        raise ValueError("Brak danych audio (audio_b64)")
+                    self._send_json(ctx.verify_speaker_audio(base64.b64decode(b64)))
+                elif path == "/api/audio/biometrics/delete":
+                    self._send_json(
+                        ctx.delete_speaker_voiceprint(
+                            person_id=str(body.get("person_id") or "") or None,
+                            delete_all=bool(body.get("all", False)),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/config":
+                    th_raw = body.get("threshold")
+                    mg_raw = body.get("min_margin")
+                    self._send_json(
+                        ctx.update_biometrics_config(
+                            threshold=float(th_raw) if th_raw not in (None, "") else None,
+                            min_margin=float(mg_raw) if mg_raw not in (None, "") else None,
+                        )
+                    )
                 elif path == "/api/chat":
                     res = ctx.run_full_flow_chat(
                         question=str(body.get("question") or ""),
@@ -4771,6 +5110,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         private_mode=bool(body.get("private_mode", False)),
                         save_to_memory=bool(body.get("save_to_memory", False)),
                         chat_mode=str(body.get("chat_mode") or "auto"),
+                        biometrics=body.get("biometrics") if isinstance(body.get("biometrics"), dict) else None,
                     )
                     self._send_json(res)
                 elif path == "/api/chat/stream":
@@ -4847,8 +5187,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             filler_timer: threading.Timer | None = None
 
             # Respect Resident-Only Wake: never speak/emit a filler to an unauthorized speaker (e.g. guest/child)
+            raw_bio = body.get("biometrics") if isinstance(body.get("biometrics"), dict) else None
             sp_key = str(body.get("speaker") or "przemek").strip().lower()
-            sp_profile = ctx.hps.registry.get(sp_key)
+            if sp_key == "auto":
+                sp_key = str((raw_bio or {}).get("detected_speaker") or "unknown").strip().lower() or "unknown"
+            sp_profile = ctx.hps.registry.get(sp_key) if sp_key != "unknown" else None
             speaker_wake_allowed = sp_profile is not None and sp_profile.voice_access != "none"
 
             if enable_fillers and filler_delay_s > 0 and speaker_wake_allowed:
@@ -4904,6 +5247,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     private_mode=bool(body.get("private_mode", False)),
                     save_to_memory=bool(body.get("save_to_memory", False)),
                     chat_mode=str(body.get("chat_mode") or "auto"),
+                    biometrics=raw_bio,
                     on_sentence=_on_sentence,
                 )
                 with filler_state_lock:
@@ -4987,6 +5331,10 @@ def main() -> None:
             ctx.get_stt_backend()
         except Exception as exc:
             log.debug("Admin voice STT warmup skipped: %s", exc)
+        try:
+            ctx.get_speaker_identifier()
+        except Exception as exc:
+            log.debug("Admin speaker biometrics warmup skipped: %s", exc)
 
     threading.Thread(target=_warmup_voice_models, name="admin-voice-warmup", daemon=True).start()
     log.info(

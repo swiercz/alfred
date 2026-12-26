@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from audio.speaker_id import SpeakerIdentifier
 from audio.stt import MockSTTBackend
 from audio.tts import MockTTSBackend
 from orchestrator.admin_server import (
@@ -1191,6 +1192,113 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 r_den = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "romek", "zone": "salon"})
                 self.assertEqual(r_den["action"], "wake_denied")
                 self.assertIsNone(r_den["ack_wav_b64"])
+
+                # 10d. Voice Biometrics (/api/audio/biometrics/*) + Auto Speaker Attribution in /api/audio/stt & /api/audio/listen!
+                vp_file = Path(td) / "voiceprints.json"
+
+                def _make_voice_wav_b64(amp: int, duration_ms: int = 900) -> str:
+                    buf = io.BytesIO()
+                    n_s = int(16000 * duration_ms / 1000)
+                    # Distinct DC-free square-ish amplitude signature so mock extractor distinguishes voices deterministically
+                    samples = (amp if (i % 4 < 2) else -amp for i in range(n_s))
+                    import struct
+                    raw_pcm = struct.pack(f"<{n_s}h", *samples)
+                    with wave.open(buf, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(16000)
+                        wf.writeframes(raw_pcm)
+                    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+                def _fake_voice_ext(pcm: bytes) -> list[float]:
+                    import struct
+                    if len(pcm) < 640:
+                        return []
+                    peak = max(abs(x) for x in struct.unpack("<64h", pcm[:128]))
+                    if peak < 1500:
+                        return [1.0, 0.0, 0.0, 0.0]  # przemek
+                    if peak < 4500:
+                        return [0.0, 1.0, 0.0, 0.0]  # marta
+                    if peak < 8500:
+                        return [0.0, 0.0, 1.0, 0.0]  # romek
+                    return [0.0, 0.0, 0.0, 1.0]      # unknown stranger
+
+                mock_sid = SpeakerIdentifier(
+                    extractor=_fake_voice_ext,
+                    threshold=0.60,
+                    min_margin=0.06,
+                    model_name="mock-campplus",
+                    profiles_path=vp_file,
+                )
+                ctx._speaker_override = mock_sid
+                ctx._speaker_id = mock_sid
+
+                wav_przemek = _make_voice_wav_b64(1000)
+                wav_marta = _make_voice_wav_b64(3000)
+                wav_romek = _make_voice_wav_b64(7000)
+                wav_stranger = _make_voice_wav_b64(12000)
+
+                # Enroll przemek (2 samples), marta (1 sample), romek (1 sample)
+                e_p1 = post_json("/api/audio/biometrics/enroll", {"person_id": "przemek", "audio_b64": wav_przemek})
+                self.assertEqual(e_p1["samples_count"], 1)
+                e_p2 = post_json("/api/audio/biometrics/enroll", {"person_id": "przemek", "audio_b64": wav_przemek})
+                self.assertEqual(e_p2["samples_count"], 2)
+                self.assertGreater(e_p2["consistency_with_previous"], 0.99)
+                post_json("/api/audio/biometrics/enroll", {"person_id": "marta", "audio_b64": wav_marta})
+                post_json("/api/audio/biometrics/enroll", {"person_id": "romek", "audio_b64": wav_romek})
+                self.assertTrue(vp_file.is_file())
+
+                # GET /api/audio/biometrics exposes metadata only (NEVER raw embedding vectors!)
+                bio_st = get_json("/api/audio/biometrics")
+                self.assertTrue(bio_st["available"])
+                self.assertEqual(bio_st["enrolled_count"], 3)
+                self.assertNotIn("[1.0", json.dumps(bio_st))
+
+                # Verify live test endpoint
+                ver_m = post_json("/api/audio/biometrics/verify", {"audio_b64": wav_marta})
+                self.assertTrue(ver_m["confident"])
+                self.assertEqual(ver_m["detected_speaker"], "marta")
+                self.assertGreater(ver_m["score"], 0.95)
+
+                # /api/audio/stt includes parallel biometrics attribution
+                stt_reply[0] = "Jaka jest dzisiaj pogoda?"
+                stt_p = post_json("/api/audio/stt", {"audio_b64": wav_przemek})
+                self.assertEqual(stt_p["biometrics"]["detected_speaker"], "przemek")
+                self.assertTrue(stt_p["biometrics"]["confident"])
+
+                # /api/audio/listen with speaker="auto":
+                #  - Przemek says "Alfred, jaka jest pogoda?" -> attributed to przemek + action=command
+                stt_reply[0] = "Alfred, jaka jest pogoda?"
+                a_p = post_json("/api/audio/listen", {"audio_b64": wav_przemek, "speaker": "auto", "zone": "biuro"})
+                self.assertEqual(a_p["action"], "command")
+                self.assertEqual(a_p["speaker"], "przemek")
+                self.assertTrue(a_p["biometric_attributed"])
+
+                #  - Marta speaks ambiently with save_to_memory=True -> saved to L1 under speaker="marta"!
+                stt_reply[0] = "Kupmy jutro owoce dla Romka."
+                a_m = post_json("/api/audio/listen", {"audio_b64": wav_marta, "speaker": "auto", "zone": "kuchnia", "save_to_memory": True})
+                self.assertEqual(a_m["action"], "ambient_recorded")
+                self.assertEqual(a_m["speaker"], "marta")
+                self.assertEqual(fake_pg.saved_l1[-1]["speaker"], "marta")
+
+                #  - Romek speaks wake word in Auto mode -> Resident-Only Wake DENIES cleanly!
+                stt_reply[0] = "Alfred, włącz bajki."
+                a_r = post_json("/api/audio/listen", {"audio_b64": wav_romek, "speaker": "auto", "zone": "salon"})
+                self.assertEqual(a_r["action"], "wake_denied")
+                self.assertEqual(a_r["speaker"], "romek")
+                self.assertIsNone(a_r["ack_wav_b64"])
+
+                #  - Unknown stranger voice in Auto mode -> attributed to 'unknown' + wake_denied!
+                a_u = post_json("/api/audio/listen", {"audio_b64": wav_stranger, "speaker": "auto", "zone": "salon"})
+                self.assertEqual(a_u["action"], "wake_denied")
+                self.assertEqual(a_u["speaker"], "unknown")
+
+                # Config update + delete voiceprint
+                cfg_b = post_json("/api/audio/biometrics/config", {"threshold": 0.62, "min_margin": 0.07})
+                self.assertAlmostEqual(cfg_b["biometrics"]["threshold"], 0.62)
+                del_b = post_json("/api/audio/biometrics/delete", {"person_id": "romek"})
+                self.assertEqual(del_b["deleted"], 1)
+                self.assertEqual(del_b["biometrics"]["enrolled_count"], 2)
 
                 # 11. Interactive KG v2 (constant screen-space font + 4-level LOD), node-context, entity merge, Visibility Presets, Batch Cascading Reclassify, Backfill APIs
                 with urllib.request.urlopen(base + "/static/kg_graph.js", timeout=5) as js_r:

@@ -46,6 +46,11 @@ let editItemState = null;
 let cleanupActiveSubtab = "selective";
 let personsCache = [];
 let contactsCache = [];
+let biometricsCache = null;
+let lastBiometricSpeaker = null; // last confident biometric person_id (e.g. 'przemek')
+let pendingVoiceBiometrics = null; // { text, speaker, biometrics } from push-to-talk when autosend is off
+let vpModalState = null; // { personId, displayName, phraseIdx }
+let vpActiveRec = null; // active 16 kHz recorder handle for modal enroll or verify
 
 // ---------------------------------------------------------------------------
 // Voice Audio Queue (Gapless Web Audio API Piper TTS Playback + Barge-In Stop)
@@ -284,10 +289,24 @@ function updateChatContextSummary() {
   el.textContent = `${zone} • ${ch} • ${mode}${flags.length ? " • " + flags.join(" ") : ""}`;
   el.className = "pill " + ($("#chat-private")?.checked ? "pill-warn" : "pill-muted");
 
-  // Live vault-access indicator so user immediately sees whether personal vault unlocks in current simulation settings
+  // Live vault-access / speaker indicator so user immediately sees whether personal vault unlocks in current simulation settings
   const vPill = $("#chat-vault-live-pill");
   if (vPill) {
-    if (!["przemek", "marta"].includes(speaker)) {
+    vPill.style.cursor = "";
+    if (speaker === "auto") {
+      const cnt = biometricsCache ? Number(biometricsCache.enrolled_count || 0) : null;
+      const thPct = biometricsCache ? Math.round(Number(biometricsCache.threshold || 0.58) * 100) : 58;
+      if (cnt === 0) {
+        vPill.textContent = "⚠️ Auto: brak wzorców głosu (nagraj w 👥 Osoby)";
+        vPill.className = "pill pill-warn";
+        vPill.style.cursor = "pointer";
+      } else {
+        const lastInfo = lastBiometricSpeaker ? ` • ost.: ${lastBiometricSpeaker}` : "";
+        const cntLabel = cnt !== null ? `${cnt} wzorc.` : "ładowanie…";
+        vPill.textContent = `🧬 Auto: biometria (${cntLabel}, próg ${thPct}%${lastInfo})`;
+        vPill.className = "pill pill-blue";
+      }
+    } else if (!["przemek", "marta"].includes(speaker)) {
       vPill.textContent = "🚫 Blokada wake (nie-domownik)";
       vPill.className = "pill pill-err";
     } else if (remote && chVal !== "private") {
@@ -354,6 +373,9 @@ function buildChatExportObject() {
         private_channel_note: r.private_channel_note || null,
         chime_confirm: !!r.chime_confirm,
         has_more: !!r.has_more,
+        speaker: r.speaker || null,
+        speaker_name: r.speaker_name || null,
+        biometrics: r.biometrics || null,
         filler_played: !!r.filler_played,
         filler_text: r.filler_text || null,
         filler_delay_ms: r.filler_delay_ms ?? null,
@@ -820,6 +842,15 @@ function renderAlfredDone(row, res) {
     pills.push(`<span class="pill pill-warn">PII zamaskowane: ${esc(res.pii_masked.join(", "))}</span>`);
   }
   if (res.chime_confirm) pills.push(`<span class="pill pill-ok">🔔 CHIME_CONFIRM</span>`);
+  if (res.biometrics && res.biometrics.available) {
+    const bio = res.biometrics;
+    const pct = Math.round(Number(bio.score || 0) * 100);
+    const bCls = bio.confident ? "pill-ok" : "pill-warn";
+    const bLbl = bio.confident
+      ? `🧬 ${bio.detected_name || bio.detected_speaker} (${pct}%)`
+      : `🧬 ${bio.detected_name || "nieznany"} (${pct}%)`;
+    pills.push(`<span class="pill ${bCls}" title="Lokalna biometria głosu (${esc(bio.model || "CAM++")})">${esc(bLbl)}</span>`);
+  }
   if (res.filler_played) {
     const fMs = res.filler_delay_ms != null ? ` (${res.filler_delay_ms} ms)` : "";
     pills.push(`<span class="pill pill-muted" title="Anti-silence filler z pamięci RAM">💬 Filler: „${esc(res.filler_text || "Już sprawdzam.")}”${esc(fMs)}</span>`);
@@ -873,9 +904,37 @@ async function sendChatMessage(question, opts = {}) {
   }
   const abortCtrl = new AbortController();
   currentChatAbort = abortCtrl;
+  const rawSpeakerSel = $("#chat-speaker").value;
+  let effectiveSpeaker = rawSpeakerSel;
+  let effBiometrics = opts.biometrics || null;
+  let speakerSourceTag = "";
+
+  if (opts.resolvedSpeaker) {
+    effectiveSpeaker = opts.resolvedSpeaker;
+  } else if (pendingVoiceBiometrics && pendingVoiceBiometrics.text === q) {
+    if (rawSpeakerSel === "auto") effectiveSpeaker = pendingVoiceBiometrics.speaker;
+    if (!effBiometrics) effBiometrics = pendingVoiceBiometrics.biometrics;
+    pendingVoiceBiometrics = null;
+  } else if (rawSpeakerSel === "auto") {
+    // Typed manually on keyboard while Auto is selected (no voice audio) -> graceful fallback
+    effectiveSpeaker = lastBiometricSpeaker || "przemek";
+    speakerSourceTag = `⌨️ klawiatura → ${effectiveSpeaker}`;
+  }
+
+  if (effBiometrics && effBiometrics.available) {
+    const pct = Math.round(Number(effBiometrics.score || 0) * 100);
+    if (rawSpeakerSel === "auto") {
+      speakerSourceTag = effBiometrics.confident
+        ? `🧬 Auto → ${effBiometrics.detected_name || effectiveSpeaker} (${pct}%)`
+        : `🧬 Auto → ${effBiometrics.detected_name || "Nieznany"} (${pct}%)`;
+    } else if (effBiometrics.confident) {
+      speakerSourceTag = `🧬 głos: ${effBiometrics.detected_name || effBiometrics.detected_speaker} (${pct}%)`;
+    }
+  }
+
   const payload = {
     question: q,
-    speaker: $("#chat-speaker").value,
+    speaker: effectiveSpeaker,
     zone: $("#chat-zone").value,
     house_mode: $("#chat-house-mode").value,
     channel: $("#chat-channel").value,
@@ -886,6 +945,7 @@ async function sendChatMessage(question, opts = {}) {
     save_to_memory: $("#chat-save-memory").checked,
     voice_reply: $("#chat-voice-reply").checked,
     enable_fillers: $("#chat-voice-fillers") ? $("#chat-voice-fillers").checked : true,
+    biometrics: effBiometrics,
   };
   audioQueue.unlock();
   if (!opts.keepQueue) audioQueue.stop();
@@ -893,7 +953,8 @@ async function sendChatMessage(question, opts = {}) {
   const chTag = payload.channel === "private" ? " • 🔒 1:1" : "";
   const vTag = payload.voice_reply ? " • 🔊 głos" : "";
   const wakeTag = opts.wakeTag ? ` • ${opts.wakeTag}` : "";
-  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}${vTag}${wakeTag}`;
+  const bioTag = speakerSourceTag ? ` • ${speakerSourceTag}` : "";
+  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}${vTag}${bioTag}${wakeTag}`;
   appendUserBubble(q, ctxLabel);
   const hist = loadChatHistory();
   hist.push({ role: "user", text: q, ctxLabel, request: payload, ts: Date.now() });
@@ -1099,11 +1160,28 @@ async function toggleMicRecording(cancelOnly = false) {
       }
       $("#chat-input").value = recognized;
       const rescueTag = res.fallback_used ? " • 🛡️ Whisper PL" : "";
-      showToast(`Rozpoznano (${res.stt_ms} ms${rescueTag}): „${recognized.slice(0, 60)}”`);
+      const bio = res.biometrics || null;
+      let bioToast = "";
+      let resolvedSp = null;
+      if (bio && bio.available) {
+        const pct = Math.round(Number(bio.score || 0) * 100);
+        if (bio.confident && bio.detected_speaker && bio.detected_speaker !== "unknown") {
+          lastBiometricSpeaker = bio.detected_speaker;
+          bioToast = ` • 🧬 ${bio.detected_name || bio.detected_speaker} (${pct}%)`;
+        } else if ($("#chat-speaker").value === "auto") {
+          bioToast = ` • 🧬 ${bio.detected_name || "Nieznany głos"} (${pct}%)`;
+        }
+        if ($("#chat-speaker").value === "auto") {
+          resolvedSp = bio.detected_speaker || "unknown";
+          updateChatContextSummary();
+        }
+      }
+      showToast(`Rozpoznano (${res.stt_ms} ms${rescueTag}${bioToast}): „${recognized.slice(0, 60)}”`);
       if ($("#chat-voice-autosend").checked) {
         $("#chat-input").value = "";
-        await sendChatMessage(recognized);
+        await sendChatMessage(recognized, { resolvedSpeaker: resolvedSp, biometrics: bio });
       } else {
+        pendingVoiceBiometrics = { text: recognized, speaker: resolvedSp || $("#chat-speaker").value, biometrics: bio };
         $("#chat-input").focus();
       }
     } catch (err) {
@@ -1727,6 +1805,16 @@ const homeListener = {
     const act = res.action || "ignore";
     const timeStr = new Date().toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     const sttMs = res.stt_ms ?? 0;
+    const bio = res.biometrics || null;
+    if (bio && bio.confident && bio.detected_speaker && bio.detected_speaker !== "unknown") {
+      lastBiometricSpeaker = bio.detected_speaker;
+      if ($("#chat-speaker")?.value === "auto") updateChatContextSummary();
+    }
+    const spLabel = res.speaker_name || res.speaker || "unknown";
+    const bioPct = bio && bio.available ? Math.round(Number(bio.score || 0) * 100) : null;
+    const whoPrefix = res.speaker_mode === "auto"
+      ? (bio && bio.confident ? `🧬 ${spLabel} (${bioPct}%)` : `❓ ${spLabel}${bioPct !== null ? ` (${bioPct}%)` : ""}`)
+      : (bio && bio.confident ? `${spLabel} [🧬 ${bio.detected_name} ${bioPct}%]` : spLabel);
 
     if (act === "ignore") return;
 
@@ -1738,9 +1826,9 @@ const homeListener = {
         time: timeStr,
         badge: "⏹️ Stop",
         pillClass: "pill-warn",
-        text: res.text || "stop",
+        text: `${whoPrefix}: ${res.text || "stop"}`,
         sttMs,
-        summaryHtml: `⏹️ Przerwano głosem: <strong>„${esc(res.text)}”</strong> (${esc(sttMs)} ms)`,
+        summaryHtml: `⏹️ Przerwano głosem (<strong>${esc(whoPrefix)}</strong>): <strong>„${esc(res.text)}”</strong> (${esc(sttMs)} ms)`,
       });
       showToast("⏹️ Przerwano mowę Alfreda");
       return;
@@ -1752,9 +1840,9 @@ const homeListener = {
         time: timeStr,
         badge: "🚫 Wake blok",
         pillClass: "pill-err",
-        text: `${res.speaker_name || res.speaker}: ${res.text}`,
+        text: `${whoPrefix}: ${res.text}`,
         sttMs,
-        summaryHtml: `🚫 <strong>Resident-Only Wake:</strong> „${esc(res.text)}” — mówca <code>${esc(res.speaker)}</code> zignorowany (0 dźwięku, DESIGN.md 1.6)`,
+        summaryHtml: `🚫 <strong>${esc(res.deny_reason || "Resident-Only Wake")}</strong> • „${esc(res.text)}”`,
       });
       return;
     }
@@ -1767,9 +1855,9 @@ const homeListener = {
         time: timeStr,
         badge: "🔔 Wake",
         pillClass: "pill-warn",
-        text: res.text,
+        text: `${whoPrefix}: ${res.text}`,
         sttMs,
-        summaryHtml: `🔔 Wybudzono słowem <strong>„${esc(res.text)}”</strong> — powiedz polecenie w ciągu 8 s…`,
+        summaryHtml: `🔔 Wybudzono (<strong>${esc(whoPrefix)}</strong>): <strong>„${esc(res.text)}”</strong> — powiedz polecenie w ciągu 8 s…`,
       });
       this.armWindow(8000, true);
       return;
@@ -1792,11 +1880,16 @@ const homeListener = {
         time: timeStr,
         badge: res.triggered_by === "wake_word" ? "🔔 Polecenie" : "🔁 Kontynuacja",
         pillClass: "pill-ok",
-        text: res.text,
+        text: `${whoPrefix}: ${res.text}`,
         sttMs,
-        summaryHtml: `🔔 Rozpoznano polecenie (${esc(sttMs)} ms): <strong>„${esc(cmd)}”</strong>`,
+        summaryHtml: `🔔 Polecenie od <strong>${esc(whoPrefix)}</strong> (${esc(sttMs)} ms): <strong>„${esc(cmd)}”</strong>`,
       });
-      await sendChatMessage(cmd, { keepQueue: true, wakeTag });
+      await sendChatMessage(cmd, {
+        keepQueue: true,
+        wakeTag,
+        resolvedSpeaker: res.speaker,
+        biometrics: bio,
+      });
       return;
     }
 
@@ -1805,9 +1898,9 @@ const homeListener = {
         time: timeStr,
         badge: "💾 Tło → L1",
         pillClass: "pill-blue",
-        text: res.text,
+        text: `${whoPrefix}: ${res.text}`,
         sttMs,
-        summaryHtml: `💾 <strong>Tło zapisane w L1</strong> (bez wake word, ${esc(sttMs)} ms): „${esc(res.text)}”`,
+        summaryHtml: `💾 <strong>Tło zapisane w L1</strong> [<strong>${esc(whoPrefix)}</strong>, ${esc(sttMs)} ms]: „${esc(res.text)}”`,
       });
       return;
     }
@@ -1817,9 +1910,9 @@ const homeListener = {
         time: timeStr,
         badge: "🔕 Prywatne",
         pillClass: "pill-warn",
-        text: res.text,
+        text: `${whoPrefix}: ${res.text}`,
         sttMs,
-        summaryHtml: `🔕 <strong>Tryb prywatny / zdalny</strong> — wypowiedź bez wake word odrzucona (0 zapisu): „${esc(res.text)}”`,
+        summaryHtml: `🔕 <strong>Tryb prywatny / zdalny</strong> [${esc(whoPrefix)}] — wypowiedź odrzucona (0 zapisu): „${esc(res.text)}”`,
       });
       return;
     }
@@ -1829,9 +1922,9 @@ const homeListener = {
       time: timeStr,
       badge: "👂 Tło",
       pillClass: "pill-muted",
-      text: res.text,
+      text: `${whoPrefix}: ${res.text}`,
       sttMs,
-      summaryHtml: `👂 <strong>Tło</strong> (brak „Alfred”, ${esc(sttMs)} ms — pominięto): „${esc(res.text)}”`,
+      summaryHtml: `👂 <strong>Tło</strong> [<strong>${esc(whoPrefix)}</strong>, brak „Alfred”, ${esc(sttMs)} ms]: „${esc(res.text)}”`,
     });
   },
 };
@@ -4038,20 +4131,24 @@ function personLinkPillHtml(personOrStr, opts = {}) {
 
 function syncPersonSelectorsAcrossUI() {
   if (!personsCache.length) return;
-  // 1. Chat speaker dropdown (#chat-speaker)
+  // 1. Chat speaker dropdown (#chat-speaker) — always preserve 🧬 Auto (biometria głosu) at top!
   const spSel = $("#chat-speaker");
   if (spSel) {
     const cur = spSel.value || "przemek";
-    const opts = personsCache.map((p) => {
+    const opts = ['<option value="auto">🧬 Auto (biometria głosu)</option>'];
+    for (const p of personsCache) {
       const icon = p.voice_access === "full" ? "👤" : (p.voice_access === "basic" ? "🗣️" : "🚫");
       const tag = p.voice_access === "none" ? " (blokada)" : (p.voice_access === "basic" ? " (basic)" : "");
-      return `<option value="${esc(p.person_id)}">${icon} ${esc(p.display_name)}${tag}</option>`;
-    });
+      const hasVp = !!(biometricsCache?.profiles_by_id?.[p.person_id]);
+      const vpDot = hasVp ? " 🧬" : "";
+      opts.push(`<option value="${esc(p.person_id)}">${icon} ${esc(p.display_name)}${tag}${vpDot}</option>`);
+    }
     if (!personsCache.some((p) => p.person_id === "gosc")) {
       opts.push('<option value="gosc">🚫 Gość (blokada)</option>');
     }
     spSel.innerHTML = opts.join("");
     if (Array.from(spSel.options).some((o) => o.value === cur)) spSel.value = cur;
+    updateChatContextSummary();
   }
   // 2. Proactive recipient dropdowns (#pro-rem-recipient, #pro-sim-recipient)
   for (const selId of ["#pro-rem-recipient", "#pro-sim-recipient"]) {
@@ -4244,14 +4341,19 @@ function renderPersonsTable() {
           ? `<button type="button" class="pill pill-purple pill-link" data-open-person-kg="${esc(p.person_id)}" title="Skocz do węzła „${esc(p.kg_entity_name || p.display_name)}” w Grafie Wiedzy">🕸️ KG</button>`
           : `<span class="pill pill-muted" title="Zapisz osobę z opcją synchronizacji KG">KG: brak</span>`;
         const vaCls = p.voice_access === "full" ? "pill-ok" : (p.voice_access === "basic" ? "pill-blue" : "pill-muted");
+        const vpMeta = biometricsCache?.profiles_by_id?.[p.person_id] || null;
+        const vpPill = vpMeta
+          ? `<button type="button" class="pill pill-ok pill-link" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Kliknij, aby dograć próbkę głosu lub usunąć wzór biometryczny">🧬 ${vpMeta.samples_count} prób.</button>`
+          : `<button type="button" class="pill pill-muted pill-link" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Brak wzoru głosu — kliknij, aby nagrać próbki biometryczne">⚪ Nagraj głos</button>`;
         return `<tr data-person-row="${esc(p.person_id)}">
           <td><strong>${esc(p.display_name)}</strong> <code class="muted-note">${esc(p.person_id)}</code>
               <div class="mt-4"><span class="pill ${isOwner ? "pill-ok" : "pill-muted"}">${esc(p.relation)}</span>${p.notes ? ` <span class="muted-note">• ${esc(p.notes)}</span>` : ""}</div></td>
-          <td><span class="pill ${vaCls}">${esc(p.voice_access)}</span><div class="muted-note mt-4">${esc(p.address_form)} (${esc(p.grammatical_gender)})${p.notify_service ? ` • 🔔 ${esc(p.notify_service)}` : ""}</div></td>
+          <td><div class="btn-row"><span class="pill ${vaCls}">${esc(p.voice_access)}</span>${vpPill}</div><div class="muted-note mt-4">${esc(p.address_form)} (${esc(p.grammatical_gender)})${p.notify_service ? ` • 🔔 ${esc(p.notify_service)}` : ""}</div></td>
           <td>${phones}${sigPart}${waPart}</td>
           <td>${fbIds || fbNames ? `${fbIds}${fbNames}` : '<span class="muted-note">niezmapowane</span>'}${aliases}</td>
           <td><div class="btn-row">${msgBtn}${kgBtn}</div>${msgBreakdown}</td>
           <td><div class="btn-row">
+            <button type="button" class="btn btn-secondary btn-sm" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Nagraj / zarządzaj biometrią głosu tej osoby">🧬 Głos</button>
             <button type="button" class="btn btn-secondary btn-sm" data-person-edit="${esc(p.person_id)}" title="Edytuj profil osoby">✏️ Edytuj</button>
             <button type="button" class="btn btn-secondary btn-sm" data-chat-as-person="${esc(p.person_id)}" title="Testuj czat Alfreda jako ta osoba">💬</button>
             ${!isOwner ? `<button type="button" class="btn btn-danger btn-sm" data-person-del="${esc(p.person_id)}" data-person-name="${esc(p.display_name)}" title="Usuń z katalogu">🗑️</button>` : ""}
@@ -4262,7 +4364,10 @@ function renderPersonsTable() {
 }
 
 async function loadPersonsTab() {
-  const data = await apiJson("/api/persons");
+  const [data] = await Promise.all([
+    apiJson("/api/persons"),
+    loadBiometricsStatus({ silent: true }),
+  ]);
   personsCache = data.persons || [];
   syncPersonSelectorsAcrossUI();
   const s = data.summary || {};
@@ -4271,6 +4376,7 @@ async function loadPersonsTab() {
   if (pills) {
     pills.innerHTML = [
       `<span class="pill pill-blue">👥 Osób: ${s.total ?? personsCache.length}</span>`,
+      `<span class="pill ${biometricsCache?.enrolled_count ? "pill-ok" : "pill-warn"}">🧬 Wzorców głosu: ${biometricsCache?.enrolled_count ?? 0}</span>`,
       `<span class="pill pill-ok">📱 Z numerem tel. (WA/Signal): ${s.with_phone ?? 0}</span>`,
       `<span class="pill pill-purple">💙 Zmapowane na Messenger: ${s.with_messenger ?? 0}</span>`,
       `<span class="pill pill-muted">💬 Zmapowane wiadomości: ${s.mapped_messages ?? 0}</span>`,
@@ -4278,7 +4384,319 @@ async function loadPersonsTab() {
   }
 
   renderPersonsTable();
+  renderBiometricsCard();
   await loadBridgeContactsDiscovery();
+}
+
+// ---------------------------------------------------------------------------
+// Local Voice Biometrics Management (CAM++_LM 512-dim, STRICT_LOCAL)
+// ---------------------------------------------------------------------------
+
+const VOICE_ENROLL_PHRASES = [
+  "Hej Alfred, włącz światło w salonie i sprawdź jutrzejszą pogodę.",
+  "Alfred, co mamy dzisiaj w kalendarzu i na liście zakupów?",
+  "Cześć Alfred, sprawdzam rozpoznawanie mojego głosu w mieszkaniu.",
+  "Alfred, ustaw temperaturę w biurze na dwadzieścia jeden stopni.",
+];
+
+async function loadBiometricsStatus({ silent = false } = {}) {
+  try {
+    const data = await apiJson("/api/audio/biometrics");
+    biometricsCache = data;
+    syncPersonSelectorsAcrossUI();
+    updateChatContextSummary();
+    if (activeTab === "persons") {
+      renderBiometricsCard();
+      renderPersonsTable();
+    }
+    return data;
+  } catch (err) {
+    if (!silent) showToast(`Błąd biometrii: ${err.message}`, true);
+    return null;
+  }
+}
+
+function renderBiometricsCard() {
+  const st = biometricsCache;
+  const pillsEl = $("#bio-status-pills");
+  if (!pillsEl || !st) return;
+  const enrolledPills = (st.profiles || []).map(
+    (p) => `<span class="pill pill-ok">🧬 ${esc(p.display_name || p.person_id)} (${p.samples_count} prób.)</span>`
+  );
+  pillsEl.innerHTML = [
+    `<span class="pill ${st.available ? "pill-ok" : "pill-err"}">${st.available ? `✅ Model: ${esc(st.model)}` : "❌ Model niedostępny"}</span>`,
+    `<span class="pill pill-blue">👥 Zarejestrowane głosy: ${st.enrolled_count ?? 0}</span>`,
+    ...enrolledPills,
+    ...(st.enrolled_count ? [] : ['<span class="pill pill-warn">Nagraj min. 2 próbki dla domowników poniżej (przycisk 🧬 Głos)</span>']),
+  ].join("");
+
+  const thRange = $("#bio-thresh-range");
+  const thVal = $("#bio-thresh-val");
+  const mgRange = $("#bio-margin-range");
+  const mgVal = $("#bio-margin-val");
+  if (thRange && thVal && st.threshold != null) {
+    thRange.value = Number(st.threshold).toFixed(2);
+    thVal.textContent = Number(st.threshold).toFixed(2);
+  }
+  if (mgRange && mgVal && st.min_margin != null) {
+    mgRange.value = Number(st.min_margin).toFixed(2);
+    mgVal.textContent = Number(st.min_margin).toFixed(2);
+  }
+}
+
+function startManual16kWavRecorder({ maxMs = 6000, vuSelector = null, timerSelector = null, onStop }) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showToast("Przeglądarka wymaga HTTPS (https://172.23.0.7:8444) do nagrywania głosu", true);
+    return Promise.resolve(null);
+  }
+  if (homeListener.active) homeListener.stop();
+  if (micRecorder && micRecorder.state === "recording") { micCancelled = true; micRecorder.stop(); }
+
+  return navigator.mediaDevices.getUserMedia({
+    audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+  }).then(async (stream) => {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    const ac = new AC();
+    if (ac.state === "suspended") await ac.resume().catch(() => {});
+    const src = ac.createMediaStreamSource(stream);
+    const hp = ac.createBiquadFilter();
+    hp.type = "highpass";
+    hp.frequency.value = 85;
+    src.connect(hp);
+
+    const chunks = [];
+    let pos = 0;
+    let tail = null;
+    const ratio = ac.sampleRate / 16000;
+    let stopped = false;
+
+    const ingest = (samples) => {
+      if (stopped) return;
+      let sArr = samples;
+      if (tail !== null) {
+        const merged = new Float32Array(samples.length + 1);
+        merged[0] = tail;
+        merged.set(samples, 1);
+        sArr = merged;
+      }
+      const out = [];
+      while (pos + 1 < sArr.length) {
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const v = Math.max(-1, Math.min(1, sArr[idx] + (sArr[idx + 1] - sArr[idx]) * frac));
+        out.push(v < 0 ? Math.round(v * 32768) : Math.round(v * 32767));
+        pos += ratio;
+      }
+      tail = sArr[sArr.length - 1];
+      pos -= (sArr.length - 1);
+      if (out.length) {
+        const i16 = new Int16Array(out);
+        chunks.push(i16);
+        if (vuSelector) {
+          let acc = 0;
+          for (let i = 0; i < i16.length; i++) { const f = i16[i] / 32768; acc += f * f; }
+          const rms = Math.sqrt(acc / i16.length);
+          const el = $(vuSelector);
+          if (el) el.style.width = `${Math.min(100, Math.max(3, Math.round(rms * 650)))}%`;
+        }
+      }
+    };
+
+    let workletNode = null;
+    let workletUrl = null;
+    let procNode = null;
+    let usedWorklet = false;
+    if (ac.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        const code = `class VpProc extends AudioWorkletProcessor { process(inputs) { const i = inputs[0]; if (i && i[0] && i[0].length) this.port.postMessage(i[0].slice(0)); return true; } } registerProcessor("alfred-vp-proc", VpProc);`;
+        workletUrl = URL.createObjectURL(new Blob([code], { type: "application/javascript" }));
+        await ac.audioWorklet.addModule(workletUrl);
+        workletNode = new AudioWorkletNode(ac, "alfred-vp-proc", { numberOfInputs: 1, numberOfOutputs: 0 });
+        workletNode.port.onmessage = (ev) => { if (ev.data) ingest(ev.data); };
+        hp.connect(workletNode);
+        usedWorklet = true;
+      } catch {
+        usedWorklet = false;
+      }
+    }
+    if (!usedWorklet) {
+      procNode = ac.createScriptProcessor(2048, 1, 1);
+      procNode.onaudioprocess = (ev) => ingest(ev.inputBuffer.getChannelData(0));
+      const g = ac.createGain();
+      g.gain.value = 0;
+      hp.connect(procNode);
+      procNode.connect(g);
+      g.connect(ac.destination);
+    }
+
+    const t0 = Date.now();
+    const tick = setInterval(() => {
+      const elapsed = Date.now() - t0;
+      if (timerSelector && $(timerSelector)) {
+        $(timerSelector).textContent = `${(elapsed / 1000).toFixed(1)} s`;
+      }
+      if (elapsed >= maxMs) handle.stop(false);
+    }, 100);
+
+    const handle = {
+      stop(cancelled = false) {
+        if (stopped) return;
+        stopped = true;
+        clearInterval(tick);
+        try { if (workletNode) workletNode.disconnect(); } catch {}
+        try { if (procNode) procNode.disconnect(); } catch {}
+        try { hp.disconnect(); src.disconnect(); } catch {}
+        if (workletUrl) { try { URL.revokeObjectURL(workletUrl); } catch {} }
+        try { ac.close(); } catch {}
+        stream.getTracks().forEach((tr) => tr.stop());
+        if (vuSelector && $(vuSelector)) $(vuSelector).style.width = "3%";
+        if (timerSelector && $(timerSelector)) $(timerSelector).textContent = "";
+        const wavB64 = cancelled || !chunks.length ? "" : encodePcm16MonoWavBase64(chunks, 16000);
+        if (typeof onStop === "function") onStop(wavB64, cancelled);
+      },
+    };
+    return handle;
+  }).catch((err) => {
+    showToast(`Brak dostępu do mikrofonu: ${err.message}`, true);
+    return null;
+  });
+}
+
+function openVoiceprintModal(personId, displayName) {
+  const pid = String(personId || "").trim().toLowerCase();
+  const prof = findPersonInCache(pid);
+  const name = displayName || prof?.display_name || pid;
+  vpModalState = { personId: pid, displayName: name, phraseIdx: 0 };
+  $("#vp-modal-title").textContent = `🧬 Wzór głosu — ${name}`;
+  $("#vp-phrase-text").textContent = `„${VOICE_ENROLL_PHRASES[0]}”`;
+  $("#vp-feedback").innerHTML = "";
+  refreshVoiceprintModalStatus();
+  $("#voiceprint-modal").classList.remove("hidden");
+}
+
+function refreshVoiceprintModalStatus() {
+  if (!vpModalState) return;
+  const meta = biometricsCache?.profiles_by_id?.[vpModalState.personId] || null;
+  const pills = $("#vp-status-pills");
+  if (pills) {
+    pills.innerHTML = meta
+      ? `<span class="pill pill-ok">✅ Zarejestrowany wzór: ${meta.samples_count} prób. (${meta.dim}-dim)</span>` +
+        (meta.samples_count < 3 ? `<span class="pill pill-blue">Zalecane: min. 3 próbki (jeszcze ${3 - meta.samples_count})</span>` : `<span class="pill pill-ok">Gotowy do trybu „Auto”</span>`)
+      : `<span class="pill pill-warn">⚪ Brak wzoru głosu — nagraj pierwszą próbkę</span>`;
+  }
+  $("#btn-vp-delete")?.classList.toggle("hidden", !meta);
+}
+
+function closeVoiceprintModal() {
+  if (vpActiveRec) { vpActiveRec.stop(true); vpActiveRec = null; }
+  const recBtn = $("#btn-vp-record");
+  if (recBtn) { recBtn.classList.remove("recording"); recBtn.textContent = "🎙️ Nagraj próbkę (kliknij aby zacząć / zakończyć)"; }
+  $("#voiceprint-modal")?.classList.add("hidden");
+  vpModalState = null;
+}
+
+async function toggleVoiceprintEnrollmentRecording() {
+  if (!vpModalState) return;
+  const recBtn = $("#btn-vp-record");
+  if (vpActiveRec) {
+    vpActiveRec.stop(false);
+    vpActiveRec = null;
+    return;
+  }
+  recBtn.classList.add("recording");
+  recBtn.textContent = "⏹️ Nagrywam… kliknij aby zapisać próbkę";
+  $("#vp-feedback").innerHTML = '<div class="muted-note">🎙️ Mów wyraźnie do mikrofonu (2–5 s)…</div>';
+
+  vpActiveRec = await startManual16kWavRecorder({
+    maxMs: 6500,
+    vuSelector: "#vp-vu-fill",
+    timerSelector: "#vp-rec-timer",
+    onStop: async (wavB64, cancelled) => {
+      vpActiveRec = null;
+      recBtn.classList.remove("recording");
+      recBtn.textContent = "🎙️ Nagraj kolejną próbkę (kliknij aby zacząć / zakończyć)";
+      if (cancelled || !wavB64 || !vpModalState) return;
+      $("#vp-feedback").innerHTML = '<div class="muted-note">🧬 Wyznaczam wektor głosu CAM++_LM…</div>';
+      try {
+        const res = await apiJson("/api/audio/biometrics/enroll", {
+          method: "POST",
+          body: JSON.stringify({ person_id: vpModalState.personId, audio_b64: wavB64 }),
+        });
+        biometricsCache = res.biometrics || biometricsCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        renderPersonsTable();
+        refreshVoiceprintModalStatus();
+        vpModalState.phraseIdx = (vpModalState.phraseIdx + 1) % VOICE_ENROLL_PHRASES.length;
+        $("#vp-phrase-text").textContent = `„${VOICE_ENROLL_PHRASES[vpModalState.phraseIdx]}”`;
+        const consTag = res.consistency_with_previous != null
+          ? ` • zgodność z poprzednimi: <strong>${Math.round(res.consistency_with_previous * 100)}%</strong>`
+          : "";
+        $("#vp-feedback").innerHTML = `<div class="alert alert-ok">✅ Zapisano próbkę #${res.samples_count} (${(res.audio_ms / 1000).toFixed(1)} s${consTag}). Wzorzec zaktualizowany lokalnie i natychmiast aktywny w trybie „Auto” oraz domowym <code>audio-gateway</code>.</div>`;
+        showToast(`🧬 Zapisano próbkę głosu #${res.samples_count} dla ${res.display_name}`);
+      } catch (err) {
+        $("#vp-feedback").innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    },
+  });
+  if (!vpActiveRec) {
+    recBtn.classList.remove("recording");
+    recBtn.textContent = "🎙️ Nagraj próbkę (kliknij aby zacząć / zakończyć)";
+  }
+}
+
+async function runBiometricsVerifyTest() {
+  const btn = $("#btn-bio-verify");
+  const box = $("#bio-verify-box");
+  if (vpActiveRec) {
+    vpActiveRec.stop(false);
+    vpActiveRec = null;
+    return;
+  }
+  btn.classList.add("recording");
+  btn.textContent = "⏹️ Mów przez 2–3 s (kliknij aby sprawdzić)";
+  box.innerHTML = '<div class="alert alert-info">🎙️ Nagrywam próbkę testową (maks. 4 s)… powiedz dowolne zdanie po polsku.</div>';
+  vpActiveRec = await startManual16kWavRecorder({
+    maxMs: 4000,
+    onStop: async (wavB64, cancelled) => {
+      vpActiveRec = null;
+      btn.classList.remove("recording");
+      btn.textContent = "🧪 Testuj rozpoznawanie głosu";
+      if (cancelled || !wavB64) { box.innerHTML = ""; return; }
+      box.innerHTML = '<div class="muted-note">🧬 Porównuję głos z zapisanymi wzorcami…</div>';
+      try {
+        const r = await apiJson("/api/audio/biometrics/verify", {
+          method: "POST",
+          body: JSON.stringify({ audio_b64: wavB64 }),
+        });
+        const pct = Math.round(Number(r.score || 0) * 100);
+        const thPct = Math.round(Number(r.threshold || 0.58) * 100);
+        const rows = Object.entries(r.scores || {})
+          .sort((a, b) => Number(b[1]) - Number(a[1]))
+          .map(([pid, sc]) => {
+            const pPct = Math.max(0, Math.min(100, Math.round(Number(sc) * 100)));
+            const isWin = r.confident && pid === r.detected_speaker;
+            const prof = findPersonInCache(pid);
+            const lbl = prof ? prof.display_name : pid;
+            return `<div class="bio-score-row">
+              <strong>${esc(lbl)}</strong>
+              <div class="bio-score-bar"><div class="bio-score-fill ${isWin ? "is-match" : ""}" style="width:${pPct}%"></div></div>
+              <span>${pPct}%</span>
+            </div>`;
+          }).join("");
+        const head = r.confident
+          ? `<div class="alert alert-ok">✅ Rozpoznano: <strong>${esc(r.detected_name)}</strong> (${pct}% ≥ próg ${thPct}% • ${r.latency_ms} ms)</div>`
+          : `<div class="alert alert-warn">⚠️ Wynik: <strong>${esc(r.detected_name || "Nieznany głos")}</strong> (${pct}%, powód: <code>${esc(r.reason)}</code> • ${r.latency_ms} ms)</div>`;
+        box.innerHTML = `${head}${rows ? `<div class="bio-score-list">${rows}</div>` : ""}`;
+      } catch (err) {
+        box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    },
+  });
+  if (!vpActiveRec) {
+    btn.classList.remove("recording");
+    btn.textContent = "🧪 Testuj rozpoznawanie głosu";
+  }
 }
 
 async function loadBridgeContactsDiscovery() {
@@ -5666,6 +6084,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initHeaderLinks();
   restoreChatPrefsAndHistory();
   loadPersonsDirectorySilent();
+  loadBiometricsStatus({ silent: true });
   loadGlobalTtsConfig({ silent: true });
 
   const initialTab = (window.location.hash || "").replace(/^#/, "");
@@ -5785,6 +6204,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
       if (!$("#media-lightbox-modal")?.classList.contains("hidden")) { closeMediaLightbox(); return; }
       if (!$("#person-modal")?.classList.contains("hidden")) { closePersonModal(); return; }
+      if (!$("#voiceprint-modal")?.classList.contains("hidden")) { closeVoiceprintModal(); return; }
       if (!$("#quick-link-person-modal")?.classList.contains("hidden")) { closeQuickLinkModal(); return; }
       if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
       if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
@@ -5807,6 +6227,59 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#chat-global-tts-pill")?.addEventListener("click", () => {
     switchTab("config");
     setTimeout(() => $("#tts-global-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
+  });
+  $("#chat-vault-live-pill")?.addEventListener("click", () => {
+    if ($("#chat-speaker")?.value === "auto" && (!biometricsCache || !biometricsCache.enrolled_count)) {
+      switchTab("persons");
+      setTimeout(() => $("#biometrics-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
+    }
+  });
+  $("#btn-bio-verify")?.addEventListener("click", () => runBiometricsVerifyTest());
+  $("#btn-bio-refresh")?.addEventListener("click", () => loadBiometricsStatus());
+  $("#bio-thresh-range")?.addEventListener("input", (e) => {
+    if ($("#bio-thresh-val")) $("#bio-thresh-val").textContent = Number(e.target.value).toFixed(2);
+  });
+  $("#bio-margin-range")?.addEventListener("input", (e) => {
+    if ($("#bio-margin-val")) $("#bio-margin-val").textContent = Number(e.target.value).toFixed(2);
+  });
+  $("#btn-bio-save-cfg")?.addEventListener("click", async () => {
+    try {
+      const th = Number($("#bio-thresh-range")?.value || 0.58);
+      const mg = Number($("#bio-margin-range")?.value || 0.06);
+      const r = await apiJson("/api/audio/biometrics/config", {
+        method: "POST",
+        body: JSON.stringify({ threshold: th, min_margin: mg }),
+      });
+      biometricsCache = r.biometrics || biometricsCache;
+      renderBiometricsCard();
+      updateChatContextSummary();
+      showToast(`💾 Zapisano progi biometrii (próg ${th.toFixed(2)}, margin ${mg.toFixed(2)})`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("#btn-vp-close")?.addEventListener("click", closeVoiceprintModal);
+  $("#btn-vp-done")?.addEventListener("click", closeVoiceprintModal);
+  $("#voiceprint-modal")?.addEventListener("click", (e) => { if (e.target.id === "voiceprint-modal") closeVoiceprintModal(); });
+  $("#btn-vp-record")?.addEventListener("click", () => toggleVoiceprintEnrollmentRecording());
+  $("#btn-vp-delete")?.addEventListener("click", async () => {
+    if (!vpModalState) return;
+    if (!confirm(`Usunąć zapisany wzór głosu dla „${vpModalState.displayName}”?`)) return;
+    try {
+      const r = await apiJson("/api/audio/biometrics/delete", {
+        method: "POST",
+        body: JSON.stringify({ person_id: vpModalState.personId }),
+      });
+      biometricsCache = r.biometrics || biometricsCache;
+      syncPersonSelectorsAcrossUI();
+      renderBiometricsCard();
+      renderPersonsTable();
+      refreshVoiceprintModalStatus();
+      $("#vp-feedback").innerHTML = '<div class="alert alert-info">🗑️ Usunięto wzór głosu.</div>';
+      showToast(`Usunięto wzór głosu: ${vpModalState.displayName}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
   });
   $("#tts-global-engine")?.addEventListener("change", () => {
     const eng = $("#tts-global-engine").value;
@@ -6023,6 +6496,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.closest && t.closest("[data-open-person-kg]")) {
       const pid = t.closest("[data-open-person-kg]").getAttribute("data-open-person-kg");
       await openPersonInKg(pid);
+    } else if (t.closest && t.closest("[data-vp-open]")) {
+      const el = t.closest("[data-vp-open]");
+      openVoiceprintModal(el.getAttribute("data-vp-open"), el.getAttribute("data-vp-name"));
     } else if (t.closest && t.closest("[data-chat-as-person]")) {
       const pid = t.closest("[data-chat-as-person]").getAttribute("data-chat-as-person");
       switchTab("chat");

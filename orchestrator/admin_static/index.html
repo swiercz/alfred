@@ -70,7 +70,8 @@
       <section id="tab-chat" class="tab-panel active">
         <div class="card chat-controls-compact">
           <div class="chat-quickbar">
-            <select id="chat-speaker" class="select-sm" title="Mówca (Resident-Only Wake — lista z Katalogu osób)">
+            <select id="chat-speaker" class="select-sm" title="Mówca (Auto = lokalna biometria głosu CAM++_LM jak w domu, albo ręczna symulacja osoby z Katalogu osób)">
+              <option value="auto">🧬 Auto (biometria głosu)</option>
               <option value="przemek" selected>👤 Przemek</option>
               <option value="marta">👤 Marta</option>
               <option value="romek">🚫 Romek (blokada)</option>
@@ -745,6 +746,30 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <tbody id="persons-tbody"></tbody>
             </table>
           </div>
+        </div>
+
+        <div id="biometrics-card" class="card mt-12">
+          <div class="card-header">
+            <div>
+              <h2>🧬 Biometria głosu (rozpoznawanie mówcy w trybie „Auto” i w domu)</h2>
+              <div class="muted-note mt-4">100% lokalny model <strong>CAM++_LM (512-dim ONNX)</strong> współdzielony między panelem admina i domowym <code>audio-gateway</code>. Wzorce głosowe zapisywane są wyłącznie w lokalnym wolumenie (<code>STRICT_LOCAL</code> — nigdy w bazie PostgreSQL ani w chmurze). Nagraj 2–3 krótkie próbki dla każdego domownika, a następnie w Czacie wybierz <strong>🧬 Auto (biometria głosu)</strong>.</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-bio-verify" class="btn btn-primary btn-sm" title="Nagraj 3 sekundy głosu i sprawdź, kogo rozpoznaje biometria">🧪 Testuj rozpoznawanie głosu</button>
+              <button type="button" id="btn-bio-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+            </div>
+          </div>
+          <div id="bio-status-pills" class="dbg-pills mt-8"></div>
+          <div class="inline-controls mt-8" style="flex-wrap:wrap;gap:12px">
+            <label class="muted-note">Próg dopasowania: <strong id="bio-thresh-val">0.58</strong>
+              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:130px;vertical-align:middle" />
+            </label>
+            <label class="muted-note">Min. przewaga (margin): <strong id="bio-margin-val">0.06</strong>
+              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:110px;vertical-align:middle" />
+            </label>
+            <button type="button" id="btn-bio-save-cfg" class="btn btn-secondary btn-sm">💾 Zapisz progi</button>
+          </div>
+          <div id="bio-verify-box" class="mt-8"></div>
         </div>
 
         <div class="card mt-12">
@@ -1826,6 +1851,34 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <div id="lineage-item-box" class="mt-4"></div>
       <div id="lineage-jumps-bar" class="quick-prompts mt-8"></div>
       <div id="lineage-body" class="lineage-body mt-12"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Voice Biometrics Enrollment for a Person -->
+  <div id="voiceprint-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:540px">
+      <div class="card-header">
+        <div>
+          <h2 id="vp-modal-title">🧬 Wzór głosu (biometria lokalna)</h2>
+          <div id="vp-modal-sub" class="muted-note mt-4">Nagraj 2–3 naturalne zdania (po 2–5 s każde), aby Alfred bezbłędnie rozpoznawał tę osobę w trybie „Auto” i w domu.</div>
+        </div>
+        <button type="button" id="btn-vp-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <div id="vp-status-pills" class="dbg-pills mt-8"></div>
+      <div class="bio-phrase-box mt-12">
+        <div class="muted-note">Przeczytaj naturalnym głosem (przykładowe zdanie):</div>
+        <div id="vp-phrase-text" class="bio-phrase-text">„Hej Alfred, włącz światło w salonie i sprawdź jutrzejszą pogodę.”</div>
+      </div>
+      <div class="mt-12" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <button type="button" id="btn-vp-record" class="btn btn-primary">🎙️ Nagraj próbkę (kliknij aby zacząć / zakończyć)</button>
+        <div class="cont-vu-wrap" style="width:140px"><div id="vp-vu-fill" class="cont-vu-fill"></div></div>
+        <span id="vp-rec-timer" class="muted-note"></span>
+      </div>
+      <div id="vp-feedback" class="mt-8"></div>
+      <div class="btn-row mt-12" style="justify-content:space-between">
+        <button type="button" id="btn-vp-delete" class="btn btn-danger btn-sm hidden">🗑️ Usuń wzór głosu</button>
+        <button type="button" id="btn-vp-done" class="btn btn-secondary btn-sm" style="margin-left:auto">Gotowe</button>
+      </div>
     </div>
   </div>
 
