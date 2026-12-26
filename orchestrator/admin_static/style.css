@@ -1195,6 +1195,67 @@ input[type="file"] {
   border-color: rgba(16, 185, 129, 0.45);
   background: rgba(16, 185, 129, 0.06);
 }
+.bio-cluster-card {
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid var(--border);
+  border-left: 4px solid var(--cl-accent, #2dd4bf);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: box-shadow 0.25s ease, border-color 0.25s ease;
+}
+.bio-cluster-card.is-cluster-flash {
+  box-shadow: 0 0 0 2px var(--cl-accent, #2dd4bf), 0 0 18px rgba(45, 212, 191, 0.35);
+}
+.bio-cluster-quote {
+  font-size: 12.5px;
+  color: #e2e8f0;
+  background: rgba(15, 23, 42, 0.55);
+  border-radius: 6px;
+  padding: 6px 8px;
+  border-left: 2px solid rgba(148, 163, 184, 0.4);
+}
+.bio-cluster-samples {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.bio-cluster-sample-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.5);
+  font-size: 11.5px;
+}
+.bio-cluster-promote-box {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.person-link-pill.is-cluster {
+  border-color: var(--cl-accent, #2dd4bf);
+  background: rgba(45, 212, 191, 0.12);
+  color: #f8fafc;
+}
+.tr-cluster-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: underline dotted rgba(226, 232, 240, 0.45);
+}
+.tr-cluster-link:hover {
+  text-decoration: underline solid;
+}
 .bio-inbox-item {
   border: 1px solid var(--border);
   border-radius: 10px;

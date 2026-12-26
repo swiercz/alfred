@@ -828,10 +828,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
           <div class="inline-controls mt-8" style="flex-wrap:wrap;gap:14px">
             <label class="muted-note">Próg dopasowania: <strong id="bio-thresh-val">0.58</strong>
-              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:140px;vertical-align:middle" />
+              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:130px;vertical-align:middle" />
             </label>
             <label class="muted-note">Min. przewaga (margin): <strong id="bio-margin-val">0.06</strong>
-              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:120px;vertical-align:middle" />
+              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:110px;vertical-align:middle" />
+            </label>
+            <label class="muted-note" title="Próg podobieństwa cosinusowego do łączenia wypowiedzi tego samego nieznanego mówcy w jeden profil Osoba#N">Grupowanie Osoba#: <strong id="bio-cluster-thresh-val">0.48</strong>
+              <input type="range" id="bio-cluster-thresh-range" min="0.30" max="0.90" step="0.01" value="0.48" style="width:120px;vertical-align:middle" />
             </label>
             <button type="button" id="btn-bio-save-cfg" class="btn btn-secondary btn-sm">💾 Zapisz progi</button>
             <div style="margin-left:auto" class="inline-controls">
@@ -843,8 +846,26 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
           <div class="subtab-bar mt-12" id="bio-subtabs">
             <button type="button" class="subtab-btn active" data-bio-subtab="profiles">👥 Wzorce osób i próbki WAV</button>
+            <button type="button" class="subtab-btn" data-bio-subtab="clusters">🔍 Nieznani mówcy (Osoba#) <span id="bio-clusters-badge" class="pill pill-muted" style="margin-left:4px">0</span></button>
             <button type="button" class="subtab-btn" data-bio-subtab="inbox">📥 Przypisywanie post factum (nagrania) <span id="bio-inbox-badge" class="pill pill-muted" style="margin-left:4px">0</span></button>
             <button type="button" class="subtab-btn" data-bio-subtab="l1">🎙️ Przypisywanie mówcy w pamięci L1</button>
+          </div>
+        </div>
+
+        <!-- SUBTAB 1B: Continuous Unknown-Speaker Clusters (Osoba#1, Osoba#2, ...) -->
+        <div id="bio-panel-clusters" class="bio-panel mt-12">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔍 Automatycznie wykryci nieznani mówcy (<code>Osoba#1</code>, <code>Osoba#2</code>, …)</h2>
+                <div class="muted-note mt-4">Alfred rozpoznaje i grupuje głosy nieznanych osób <strong>cały czas z normalnej rozmowy</strong> (częściowa biometria pasywna, <code>STRICT_LOCAL</code> — bez dostępu do wybudzania <em>Resident-Only Wake</em> ani sejfów). Gdy przypiszesz <strong>Osoba#N</strong> do konkretnej osoby z Katalogu (lub utworzysz nową), pasywne próbki głosu stworzą jej wzorzec, a cała historia w <strong>L1, L2, L3, Grafie wiedzy i buforze Redis</strong> zaktualizuje się wstecz.</div>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-bio-clusters-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+                <button type="button" id="btn-bio-clusters-clear" class="btn btn-danger btn-sm">🗑️ Wyczyść klastry</button>
+              </div>
+            </div>
+            <div id="bio-clusters-list" class="grid-2 mt-12"></div>
           </div>
         </div>
 

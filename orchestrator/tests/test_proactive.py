@@ -544,7 +544,10 @@ class TestProactiveUnit(unittest.TestCase):
                     "dry_run": True,
                 })
                 self.assertEqual(sim_guests["delivery"]["channel"], "signal")
-                self.assertEqual(sim_guests["delivery"]["fallback_reason"], "guests_present")
+                if is_in_quiet_hours(dt.datetime.now()):
+                    self.assertIn(sim_guests["delivery"]["fallback_reason"], ("guests_present", "quiet_hours"))
+                else:
+                    self.assertEqual(sim_guests["delivery"]["fallback_reason"], "guests_present")
                 self.assertEqual(sim_guests["travel"]["minutes"], 20)
 
                 sim_voice = post_json("/api/proactive/test", {

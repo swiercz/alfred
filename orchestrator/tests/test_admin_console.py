@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
 import os
@@ -11,6 +12,7 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -1288,10 +1290,13 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(a_r["speaker"], "romek")
                 self.assertIsNone(a_r["ack_wav_b64"])
 
-                #  - Unknown stranger voice in Auto mode -> attributed to 'unknown' + wake_denied!
+                #  - Unknown stranger voice in Auto mode -> auto-clustered as speaker_1 (Osoba#1) + wake_denied!
                 a_u = post_json("/api/audio/listen", {"audio_b64": wav_stranger, "speaker": "auto", "zone": "salon"})
                 self.assertEqual(a_u["action"], "wake_denied")
-                self.assertEqual(a_u["speaker"], "unknown")
+                self.assertEqual(a_u["speaker"], "speaker_1")
+                self.assertEqual(a_u["speaker_name"], "Osoba#1")
+                self.assertEqual(a_u["voice_access"], "none")
+                self.assertTrue(a_u["biometrics"]["is_unknown_cluster"])
 
                 # Config update + WAV sample download + single-sample delete & rebuild + full rebuild + delete voiceprint
                 cfg_b = post_json("/api/audio/biometrics/config", {"threshold": 0.62, "min_margin": 0.07})
@@ -2568,6 +2573,395 @@ class TestAdminUnifiedAudioGatewayProxy(unittest.TestCase):
             finally:
                 http_srv.stop()
                 gw.stop()
+
+
+class TestUnknownSpeakerClustersAndRetroactivePromotion(unittest.TestCase):
+    def test_unknown_cluster_wake_block_promote_to_person_and_subsequent_wake_allowed_via_http(self) -> None:
+        """Full HTTP E2E: unknown speaker -> Osoba#1 (Resident-Only Wake BLOCKED!) -> passive WAVs
+        -> POST /clusters/promote -> voiceprint created + retroactive rewrite -> next wake ALLOWED!"""
+        from audio.edge_streamer import pcm16_to_wav_bytes
+        from audio.gateway import AudioGateway, AudioGatewayHTTPServer
+        from audio.speaker_id import SpeakerIdentifier
+        from audio.stt import DualPassPolicy, DualPassTranscriber, MockSTTBackend
+
+        class _MemStream:
+            def __init__(self) -> None:
+                self.events: list[dict] = []
+
+            def publish(self, **kw) -> str:
+                self.events.append(kw)
+                return f"{len(self.events)}-0"
+
+            def publish_refined(self, **kw) -> str:
+                return self.publish(event="utterance_refined", **kw)
+
+        class _RetroPG(_FakePG):
+            def __init__(self) -> None:
+                super().__init__()
+                self.promote_calls: list[tuple[str, str, str, bool]] = []
+
+            def admin_promote_speaker_cluster(
+                self, cluster_id: str, target_person_id: str, target_display_name: str, *, allow_vaults: bool = False
+            ) -> dict:
+                self.promote_calls.append((cluster_id, target_person_id, target_display_name, allow_vaults))
+                l1_cnt = 0
+                for row in self.saved_l1:
+                    if str(row.get("speaker") or "").lower() == cluster_id:
+                        row["speaker"] = target_person_id
+                        l1_cnt += 1
+                return {
+                    "ok": True,
+                    "cluster_id": cluster_id,
+                    "target_person_id": target_person_id,
+                    "target_display_name": target_display_name,
+                    "l1_updated": l1_cnt,
+                    "l2_updated": 1,
+                    "l2_marked_recompress": 1,
+                    "l3_updated": 1,
+                    "kg_entities_updated": 1,
+                    "kg_relations_updated": 1,
+                }
+
+        def _make_wav(marker: int, ms: int = 1200) -> bytes:
+            n = int(16000 * ms / 1000)
+            first = int(marker).to_bytes(2, "little", signed=True)
+            rest = b"".join(
+                (2200 if (i % 2 == 0) else -2200).to_bytes(2, "little", signed=True)
+                for i in range(n - 1)
+            )
+            return pcm16_to_wav_bytes(first + rest)
+
+        def _fake_extract(pcm: bytes) -> list[float]:
+            if len(pcm) < 640:
+                return []
+            s0 = int.from_bytes(pcm[:2], "little", signed=True)
+            if s0 == 1111:
+                return [0.99, 0.05, 0.0, 0.0]  # Speaker A (will be promoted -> marta)
+            if s0 == 2222:
+                return [0.05, 0.99, 0.0, 0.0]  # Speaker B (stays unknown -> merged/deleted)
+            return [0.0, 0.0, 1.0, 0.0]
+
+        stt_text = {"val": "Alfred, włącz światło w salonie."}
+        fast = MockSTTBackend("parakeet", lambda _p: (stt_text["val"], 0.92))
+        transcriber = DualPassTranscriber(fast=fast, accurate=None, policy=DualPassPolicy(mode="never"))
+
+        with tempfile.TemporaryDirectory() as td:
+            vp_path = Path(td) / "profiles.json"
+            gw_sid = SpeakerIdentifier(
+                extractor=_fake_extract,
+                threshold=0.60,
+                min_margin=0.06,
+                cluster_threshold=0.48,
+                model_name="mock-cam++",
+                profiles_path=vp_path,
+            )
+            admin_sid = SpeakerIdentifier(
+                extractor=_fake_extract,
+                threshold=0.60,
+                min_margin=0.06,
+                cluster_threshold=0.48,
+                model_name="mock-cam++",
+                profiles_path=vp_path,
+            )
+            gw = AudioGateway(
+                sources=[],
+                transcriber=transcriber,
+                l1_stream=_MemStream(),
+                speaker_identifier=gw_sid,
+            )
+            gw.start()
+            gw_http = AudioGatewayHTTPServer(gw, host="127.0.0.1", port=0)
+            gw_http.start()
+
+            fake_pg = _RetroPG()
+            fake_r = _FakeRedis()
+            env_file = Path(td) / ".env"
+            env_file.write_text("ALFRED_SPEAKER_THRESHOLD=0.60\nALFRED_CLUSTER_THRESHOLD=0.48\n", encoding="utf-8")
+
+            ctx = AlfredAdminContext(
+                pg=fake_pg,  # type: ignore[arg-type]
+                env_path=env_file,
+                docker=DockerUnixClient("/nonexistent/docker.sock"),
+                gemini=_FakeGemini(),  # type: ignore[arg-type]
+                bridges=_FakeBridges(),  # type: ignore[arg-type]
+                speaker_identifier=admin_sid,
+                audio_gateway_url=f"http://127.0.0.1:{gw_http.bound_port}",
+                enable_embedder=False,
+            )
+            ctx.privacy_store._r = fake_r
+            ctx.redis_l1._r = fake_r
+            ctx.l1_stream = _MemStream()  # type: ignore[assignment]
+            srv = create_server(ctx, host="127.0.0.1", port=0)
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{srv.server_address[1]}"
+
+            def _req(path: str, method: str = "GET", payload: dict | None = None):
+                data = json.dumps(payload).encode("utf-8") if payload is not None else None
+                req = urllib.request.Request(
+                    f"{base}{path}",
+                    data=data,
+                    headers={"Content-Type": "application/json"} if data else {},
+                    method=method,
+                )
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, resp.read()
+
+            try:
+                wav_a = _make_wav(1111, 1200)
+                wav_b = _make_wav(2222, 1200)
+
+                # 1. Unknown Speaker A tries wake word -> labeled Osoba#1, Resident-Only Wake MUST DENY!
+                st, raw = _req(
+                    "/api/audio/listen",
+                    "POST",
+                    {
+                        "audio_b64": base64.b64encode(wav_a).decode("ascii"),
+                        "speaker": "auto",
+                        "zone": "salon",
+                        "house_mode": "FAMILY",
+                        "save_to_memory": True,
+                    },
+                )
+                self.assertEqual(st, 200)
+                r1 = json.loads(raw)
+                self.assertEqual(r1["action"], "wake_denied")
+                self.assertEqual(r1["speaker"], "speaker_1")
+                self.assertEqual(r1["speaker_name"], "Osoba#1")
+                self.assertEqual(r1["voice_access"], "none")
+                self.assertTrue(r1["biometrics"]["is_unknown_cluster"])
+                self.assertIn("Osoba#1", r1["deny_reason"])
+
+                # 2. Unknown Speaker A speaks ambient phrase -> saved to L1 under speaker_1 + 2nd passive WAV
+                stt_text["val"] = "Pamiętaj żeby jutro kupić mleko."
+                st, raw = _req(
+                    "/api/audio/listen",
+                    "POST",
+                    {
+                        "audio_b64": base64.b64encode(wav_a).decode("ascii"),
+                        "speaker": "auto",
+                        "zone": "kuchnia",
+                        "house_mode": "FAMILY",
+                        "save_to_memory": True,
+                    },
+                )
+                self.assertEqual(st, 200)
+                r2 = json.loads(raw)
+                self.assertEqual(r2["action"], "ambient_recorded")
+                self.assertEqual(r2["speaker"], "speaker_1")
+                self.assertEqual(r2["speaker_name"], "Osoba#1")
+                self.assertEqual(r2["biometrics"]["cluster_samples"], 2)
+                self.assertEqual(fake_pg.saved_l1[-1]["speaker"], "speaker_1")
+
+                # 3. Unknown Speaker B speaks -> creates Osoba#2
+                stt_text["val"] = "Dzień dobry wszystkim."
+                st, raw = _req(
+                    "/api/audio/listen",
+                    "POST",
+                    {
+                        "audio_b64": base64.b64encode(wav_b).decode("ascii"),
+                        "speaker": "auto",
+                        "zone": "salon",
+                        "house_mode": "FAMILY",
+                        "save_to_memory": True,
+                    },
+                )
+                self.assertEqual(st, 200)
+                r3 = json.loads(raw)
+                self.assertEqual(r3["speaker"], "speaker_2")
+                self.assertEqual(r3["speaker_name"], "Osoba#2")
+
+                # 4. GET /api/audio/biometrics/clusters returns both clusters with ZERO float vectors + playable WAV
+                st, raw = _req("/api/audio/biometrics/clusters")
+                self.assertEqual(st, 200)
+                cls = json.loads(raw)["clusters"]
+                self.assertEqual({c["cluster_id"] for c in cls}, {"speaker_1", "speaker_2"})
+                c1 = next(c for c in cls if c["cluster_id"] == "speaker_1")
+                self.assertNotIn("centroid", c1)
+                self.assertEqual(c1["samples_count"], 2)
+                st_wav, wav_data = _req(
+                    f"/api/audio/biometrics/clusters/sample?cluster_id=speaker_1&sample_id={c1['samples'][0]['sample_id']}"
+                )
+                self.assertEqual(st_wav, 200)
+                self.assertTrue(wav_data.startswith(b"RIFF"))
+
+                # 5. Promote speaker_1 (Osoba#1) -> marta: transfers 2 passive WAVs, builds voiceprint, rewrites DB!
+                st, raw = _req(
+                    "/api/audio/biometrics/clusters/promote",
+                    "POST",
+                    {
+                        "cluster_id": "speaker_1",
+                        "person_id": "marta",
+                        "add_voice_samples": True,
+                        "retroactive": True,
+                    },
+                )
+                self.assertEqual(st, 200)
+                prom = json.loads(raw)
+                self.assertTrue(prom["ok"])
+                self.assertEqual(prom["person_id"], "marta")
+                self.assertEqual(prom["display_name"], "Marta")
+                self.assertEqual(prom["wav_samples_transferred"], 2)
+                self.assertEqual(prom["voiceprint_samples_count"], 2)
+                self.assertEqual(prom["retroactive"]["l1_updated"], 1)
+                self.assertEqual(fake_pg.saved_l1[0]["speaker"], "marta")  # retroactively updated!
+                self.assertEqual(prom["biometrics"]["unknown_clusters_count"], 1)  # only speaker_2 left
+
+                # 6. Next wake command from Speaker A -> AudioGateway hot-reloads profiles.json -> Marta ALLOWED!
+                stt_text["val"] = "Alfred, włącz światło w salonie."
+                st, raw = _req(
+                    "/api/audio/listen",
+                    "POST",
+                    {
+                        "audio_b64": base64.b64encode(wav_a).decode("ascii"),
+                        "speaker": "auto",
+                        "zone": "salon",
+                        "house_mode": "FAMILY",
+                        "save_to_memory": False,
+                    },
+                )
+                self.assertEqual(st, 200)
+                r_after = json.loads(raw)
+                self.assertEqual(r_after["action"], "command")
+                self.assertEqual(r_after["speaker"], "marta")
+                self.assertEqual(r_after["speaker_name"], "Marta")
+                self.assertEqual(r_after["voice_access"], "full")
+                self.assertTrue(r_after["biometrics"]["confident"])
+
+                # 7. Update cluster_threshold via /api/audio/biometrics/config & delete remaining cluster
+                st, raw = _req("/api/audio/biometrics/config", "POST", {"cluster_threshold": 0.52})
+                self.assertEqual(st, 200)
+                self.assertAlmostEqual(json.loads(raw)["biometrics"]["cluster_threshold"], 0.52, places=2)
+
+                st, raw = _req("/api/audio/biometrics/clusters/delete", "POST", {"cluster_id": "speaker_2"})
+                self.assertEqual(st, 200)
+                self.assertEqual(json.loads(raw)["biometrics"]["unknown_clusters_count"], 0)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                gw_http.stop()
+                gw.stop()
+
+    @unittest.skipUnless(
+        os.environ.get("ALFRED_RUN_LIVE_PG_TESTS") == "1" or Path("/.dockerenv").is_file(),
+        "Live PostgreSQL retroactive speaker promotion test runs inside container or with ALFRED_RUN_LIVE_PG_TESTS=1",
+    )
+    def test_live_postgres_admin_promote_speaker_cluster_retroactive_and_no_prefix_collision(self) -> None:
+        """Verify real PostgreSQL retroactive rewrite across L1, L2, L3, KG (entity merge + relations)
+        AND confirm `speaker_1`/`Osoba#1` NEVER mangles `speaker_10`/`Osoba#10`!"""
+        pg = PostgresStore()
+        tag = f"CLPROM_{uuid.uuid4().hex[:6]}"
+        sid1 = f"l2:test:{tag}_1"
+        sid10 = f"l2:test:{tag}_10"
+        l1_ids: list[int] = []
+        l3_ids: list[int] = []
+        ent_ids: list[int] = []
+        try:
+            u1 = pg.save_l1_utterance(zone="salon", speaker="speaker_1", text=f"Test speaker_1 {tag}", external_utterance_id=f"{tag}_u1")
+            u10 = pg.save_l1_utterance(zone="salon", speaker="speaker_10", text=f"Test speaker_10 {tag}", external_utterance_id=f"{tag}_u10")
+            assert u1 is not None and u10 is not None
+            l1_ids.extend([u1, u10])
+
+            pg.upsert_l2_state(
+                session_id=sid1,
+                zone="salon",
+                state={
+                    "participants": ["speaker_1", "przemek"],
+                    "topic": f"Rozmowa z Osoba#1 o wakacjach {tag}",
+                    "decisions": [f"Osoba#1 rezerwuje hotel {tag}"],
+                    "tasks": [],
+                    "open_questions": [],
+                    "positions": [{"speaker": "speaker_1", "stance": "Osoba#1 woli góry"}],
+                },
+            )
+            pg.link_l1_to_l2_session(sid1, external_utterance_ids=[f"{tag}_u1"])
+            pg.upsert_l2_state(
+                session_id=sid10,
+                zone="salon",
+                state={
+                    "participants": ["speaker_10", "przemek"],
+                    "topic": f"Rozmowa z Osoba#10 o rowerze {tag}",
+                    "decisions": [f"Osoba#10 naprawia rower {tag}"],
+                    "tasks": [],
+                    "open_questions": [],
+                    "positions": [],
+                },
+            )
+            pg.link_l1_to_l2_session(sid10, external_utterance_ids=[f"{tag}_u10"])
+
+            f1 = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD",
+                owner_id="speaker_1",
+                category="preference",
+                content=f"Osoba#1 lubi kawę bez mleka ({tag}).",
+                source=f"voice:speaker_1:{tag}",
+                confirmed=True,
+            )
+            f10 = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD",
+                owner_id="speaker_10",
+                category="preference",
+                content=f"Osoba#10 jeździ na rowerze ({tag}).",
+                source=f"voice:speaker_10:{tag}",
+                confirmed=True,
+            )
+            l3_ids.extend([f1, f10])
+
+            e1 = pg.admin_kg_create_entity(kind="person", name="Osoba#1", aliases=[])
+            ent_ids.append(e1["entity_id"])
+            pg.admin_kg_create_relation(subject_name="Osoba#1", predicate=f"lubi_{tag}", object_name=f"Kawa_{tag}", confirmed=True)
+            pg.admin_kg_create_relation(subject_name="Osoba#10", predicate=f"ma_{tag}", object_name=f"Rower_{tag}", confirmed=True)
+
+            res = pg.admin_promote_speaker_cluster("speaker_1", "marta", "Marta", allow_vaults=True)
+            self.assertEqual(res["l1_updated"], 1)
+            self.assertGreaterEqual(res["l2_updated"], 1)
+            self.assertEqual(res["l3_updated"], 1)
+            self.assertGreaterEqual(res["kg_entities_updated"], 1)
+            self.assertGreaterEqual(res["kg_relations_updated"], 1)
+
+            with pg._tx() as cur:
+                cur.execute("SELECT speaker FROM memory_l1 WHERE utterance_id = %s", (u1,))
+                self.assertEqual(cur.fetchone()[0], "marta")
+                cur.execute("SELECT speaker FROM memory_l1 WHERE utterance_id = %s", (u10,))
+                self.assertEqual(cur.fetchone()[0], "speaker_10")  # NOT mangled!
+
+                cur.execute("SELECT active_topic, participants, rolling_summary, needs_recompress FROM memory_l2 WHERE session_id = %s", (sid1,))
+                r2 = cur.fetchone()
+                self.assertIn("Marta", r2[0])
+                self.assertIn("marta", r2[1])
+                self.assertNotIn("speaker_1", r2[1])
+                self.assertIn("Marta", r2[2])
+                self.assertTrue(r2[3])
+
+                cur.execute("SELECT active_topic, participants FROM memory_l2 WHERE session_id = %s", (sid10,))
+                r2_10 = cur.fetchone()
+                self.assertIn("Osoba#10", r2_10[0])
+                self.assertIn("speaker_10", r2_10[1])
+
+                cur.execute("SELECT owner_id, source, content FROM memory_l3 WHERE fact_id = %s", (f1,))
+                r3 = cur.fetchone()
+                self.assertEqual(r3[0], "marta")
+                self.assertIn("marta", r3[1])
+                self.assertIn("Marta lubi kawę", r3[2])
+
+                cur.execute("SELECT owner_id, content FROM memory_l3 WHERE fact_id = %s", (f10,))
+                r3_10 = cur.fetchone()
+                self.assertEqual(r3_10[0], "speaker_10")
+                self.assertIn("Osoba#10", r3_10[1])
+
+                cur.execute("SELECT subject_name FROM kg_relations WHERE predicate = %s", (f"lubi_{tag}",))
+                self.assertEqual(cur.fetchone()[0], "Marta")
+                cur.execute("SELECT subject_name FROM kg_relations WHERE predicate = %s", (f"ma_{tag}",))
+                self.assertEqual(cur.fetchone()[0], "Osoba#10")
+        finally:
+            with pg._tx() as cur:
+                cur.execute("DELETE FROM kg_relations WHERE predicate IN (%s, %s)", (f"lubi_{tag}", f"ma_{tag}"))
+                cur.execute("DELETE FROM kg_entities WHERE name = 'Osoba#1'")
+                if l1_ids:
+                    cur.execute("DELETE FROM memory_l1 WHERE utterance_id = ANY(%s)", (l1_ids,))
+                if l3_ids:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (l3_ids,))
+                cur.execute("DELETE FROM memory_l2 WHERE session_id = ANY(%s)", ([sid1, sid10],))
 
 
 if __name__ == "__main__":

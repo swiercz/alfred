@@ -192,6 +192,7 @@ services:
       ALFRED_VOICEPRINTS_FILE: /data/voiceprints/profiles.json
       ALFRED_SPEAKER_THRESHOLD: ${ALFRED_SPEAKER_THRESHOLD:-0.58}
       ALFRED_SPEAKER_MIN_MARGIN: ${ALFRED_SPEAKER_MIN_MARGIN:-0.06}
+      ALFRED_CLUSTER_THRESHOLD: ${ALFRED_CLUSTER_THRESHOLD:-0.48}
       ALFRED_STT_BACKEND: ${ALFRED_STT_BACKEND:-hybrid}
       ALFRED_STT_GUARD_MODE: ${ALFRED_STT_GUARD_MODE:-guarded}
       ALFRED_STT_FAST_MODEL: ${ALFRED_STT_FAST_MODEL:-small}
@@ -208,7 +209,7 @@ services:
     volumes:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
-      - voiceprints_data:/data/voiceprints:ro
+      - voiceprints_data:/data/voiceprints
       - ./.env:/config/.env:ro
     depends_on:
       redis:
@@ -290,7 +291,7 @@ services:
     volumes:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
-      - voiceprints_data:/data/voiceprints:ro
+      - voiceprints_data:/data/voiceprints
       - ./.env:/config/.env:ro
     depends_on:
       redis:
@@ -389,6 +390,7 @@ services:
       ALFRED_VOICEPRINTS_FILE: /data/voiceprints/profiles.json
       ALFRED_SPEAKER_THRESHOLD: ${ALFRED_SPEAKER_THRESHOLD:-0.58}
       ALFRED_SPEAKER_MIN_MARGIN: ${ALFRED_SPEAKER_MIN_MARGIN:-0.06}
+      ALFRED_CLUSTER_THRESHOLD: ${ALFRED_CLUSTER_THRESHOLD:-0.48}
       ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-darkman-medium}
       RAYON_NUM_THREADS: "2"
       OMP_NUM_THREADS: "2"

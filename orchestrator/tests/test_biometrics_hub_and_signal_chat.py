@@ -194,9 +194,12 @@ class _FakePG:
     ) -> list[dict[str, Any]]:
         out = []
         for r in self.l1_rows:
-            if speaker_filter == "unknown" and r["speaker"].lower() not in ("unknown", "guest", "gosc"):
+            sp_l = r["speaker"].lower()
+            if speaker_filter == "unknown" and not (sp_l in ("unknown", "guest", "gosc") or sp_l.startswith("speaker_")):
                 continue
-            if speaker_filter not in ("unknown", "all") and r["speaker"].lower() != speaker_filter.lower():
+            if speaker_filter == "clusters" and not sp_l.startswith("speaker_"):
+                continue
+            if speaker_filter not in ("unknown", "clusters", "all") and sp_l != speaker_filter.lower():
                 continue
             if query and query.lower() not in r["text"].lower():
                 continue
@@ -392,7 +395,9 @@ class BiometricsHubAndCleanupTests(unittest.TestCase):
                 "save_to_memory": True,
             },
         )
-        self.assertEqual(listen_res["speaker"], "unknown")
+        self.assertEqual(listen_res["speaker"], "speaker_1")
+        self.assertEqual(listen_res["speaker_name"], "Osoba#1")
+        self.assertTrue(listen_res["biometrics"]["is_unknown_cluster"])
         self.assertTrue(listen_res["saved_to_memory"])
         clip_id = listen_res["inbox_clip_id"]
         l1_uid = listen_res["memory_save"]["utterance_id"]

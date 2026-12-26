@@ -696,12 +696,31 @@ function clearChatHistory() {
   `;
 }
 
+function isUnknownClusterId(speakerId) {
+  return /^speaker_([1-9]\d*)$/.test(String(speakerId || "").trim().toLowerCase());
+}
+
+function unknownClusterNumber(speakerId) {
+  const m = /^speaker_([1-9]\d*)$/.exec(String(speakerId || "").trim().toLowerCase());
+  return m ? Number(m[1]) : null;
+}
+
+function formatClusterLabel(speakerId) {
+  const n = unknownClusterNumber(speakerId);
+  return n != null ? `Osoba#${n}` : String(speakerId || "").trim();
+}
+
 function speakerAccentColor(speakerId) {
   const sid = String(speakerId || "unknown").trim().toLowerCase();
   if (sid === "przemek") return "#38bdf8";
   if (sid === "marta") return "#c084fc";
   if (sid === "romek") return "#f59e0b";
   if (!sid || sid === "unknown" || sid === "guest" || sid === "gosc") return "#94a3b8";
+  const clNum = unknownClusterNumber(sid);
+  if (clNum != null) {
+    const clPalette = ["#2dd4bf", "#fb7185", "#a3e635", "#fb923c", "#60a5fa", "#f472b6", "#34d399", "#facc15"];
+    return clPalette[(clNum - 1) % clPalette.length];
+  }
   const palette = ["#34d399", "#fb7185", "#60a5fa", "#a78bfa", "#2dd4bf", "#facc15", "#f472b6"];
   let h = 0;
   for (let i = 0; i < sid.length; i++) h = (h * 31 + sid.charCodeAt(i)) >>> 0;
@@ -717,17 +736,26 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   wrap.querySelector(".msg-row.transcript-live")?.remove();
 
   const spId = String(entry.speaker || "unknown").trim().toLowerCase();
-  const spName = entry.speaker_name || spId || "Nieznany głos";
+  const isCluster = isUnknownClusterId(spId);
+  const spName = isCluster ? formatClusterLabel(spId) : (entry.speaker_name || spId || "Nieznany głos");
   const color = speakerAccentColor(spId);
   const timeStr = entry.time || (entry.ts ? new Date(entry.ts).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
   const bioPct = entry.bio_score != null ? Math.round(Number(entry.bio_score) * 100) : null;
+  const clSamples = entry.cluster_samples != null ? Number(entry.cluster_samples) : null;
   let bioTag = "";
-  if (entry.speaker_mode === "auto") {
+  if (isCluster) {
+    const smpPart = clSamples != null ? ` • ${clSamples} prób.` : "";
+    bioTag = entry.cluster_new
+      ? `<span class="tr-bio-score">🔍 nowy${smpPart}</span>`
+      : `<span class="tr-bio-score">🔍 ${bioPct != null ? `${bioPct}%` : ""}${smpPart}</span>`;
+  } else if (entry.speaker_mode === "auto") {
     bioTag = entry.bio_confident
       ? `<span class="tr-bio-score">🧬 ${bioPct ?? "?"}%</span>`
       : `<span class="tr-bio-score">❓${bioPct != null ? ` ${bioPct}%` : ""}</span>`;
   } else if (entry.bio_confident && entry.bio_detected_name) {
     bioTag = `<span class="tr-bio-score">🧬 ${esc(entry.bio_detected_name)} ${bioPct ?? "?"}%</span>`;
+  } else if (entry.bio_is_cluster && entry.bio_detected_name) {
+    bioTag = `<span class="tr-bio-score">🔍 ${esc(entry.bio_detected_name)}${bioPct != null ? ` ${bioPct}%` : ""}</span>`;
   }
 
   const extraCls = entry.action === "wake_armed" || entry.action === "stop_speaking"
@@ -739,9 +767,13 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   if (entry.ts) row.dataset.trTs = String(entry.ts);
   if (entry.inbox_clip_id) row.dataset.trClipId = String(entry.inbox_clip_id);
   if (entry.l1_utterance_id != null) row.dataset.trL1Id = String(entry.l1_utterance_id);
+  if (isCluster) row.dataset.trClusterId = spId;
 
   let assignHtml = "";
-  if (entry.inbox_clip_id || entry.l1_utterance_id != null) {
+  if (isCluster) {
+    const opts = _personSelectOptionsHtml({ placeholder: `🔍 Przypisz ${spName} → …` });
+    assignHtml = `<select class="tr-assign-sel" data-tr-assign="1" title="Przypisz cały klaster ${esc(spName)} do osoby z Katalogu (przeniesie pasywne próbki głosu i zaktualizuje wstecz L1/L2/L3/KG i ten czat)">${opts}</select>`;
+  } else if (entry.inbox_clip_id || entry.l1_utterance_id != null) {
     const opts = _personSelectOptionsHtml({ placeholder: "🧬 Przypisz…" });
     assignHtml = `<select class="tr-assign-sel" data-tr-assign="1" title="Przypisz tę wypowiedź post factum do właściwej osoby (doda próbkę głosu i poprawi mówcę w L1)">${opts}</select>`;
   }
@@ -762,10 +794,14 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
     refineBadgeHtml = `<span class="pill ${cls} tr-refine-pill" title="${esc(titleAttr)}">${icon} ${esc(shortAccModel)}</span>`;
   }
 
+  const spNameEl = isCluster
+    ? `<button type="button" class="tr-speaker-name tr-cluster-link" data-open-cluster="${esc(spId)}" title="Otwórz profil ${esc(spName)} w Biometrii głosu (odsłuch pasywnych próbek i przypisanie wstecz)">${esc(spName)}</button>`
+    : `<span class="tr-speaker-name">${esc(spName)}</span>`;
+
   row.innerHTML = `
     <div class="tr-line">
       <span class="tr-time">${esc(timeStr)}</span>
-      <span class="tr-speaker"><span class="tr-speaker-dot"></span><span class="tr-speaker-name">${esc(spName)}</span> ${bioTag}</span>
+      <span class="tr-speaker"><span class="tr-speaker-dot"></span>${spNameEl} ${bioTag}</span>
       <span class="tr-text">${esc(entry.text || "")}</span>
       <span class="tr-meta-right">
         ${refineBadgeHtml}
@@ -794,7 +830,10 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
       speaker_mode: entry.speaker_mode || "auto",
       bio_score: entry.bio_score ?? null,
       bio_confident: !!entry.bio_confident,
+      bio_is_cluster: !!(isCluster || entry.bio_is_cluster),
       bio_detected_name: entry.bio_detected_name || null,
+      cluster_new: !!entry.cluster_new,
+      cluster_samples: clSamples,
       text: entry.text || "",
       text_fast: entry.text_fast || null,
       refined: !!entry.refined,
@@ -811,6 +850,39 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
     saveChatHistory(hist);
   }
   return row;
+}
+
+function applyRetroactiveClusterRenameInChat(clusterId, targetPersonId, targetDisplayName) {
+  const cid = String(clusterId || "").trim().toLowerCase();
+  if (!cid) return;
+  const color = speakerAccentColor(targetPersonId);
+  $$(`#chat-messages .msg-row.transcript[data-tr-cluster-id="${CSS.escape(cid)}"]`).forEach((row) => {
+    delete row.dataset.trClusterId;
+    row.style.setProperty("--tr-accent", color);
+    const nameEl = row.querySelector(".tr-speaker-name");
+    if (nameEl) {
+      const spSpan = document.createElement("span");
+      spSpan.className = "tr-speaker-name";
+      spSpan.textContent = targetDisplayName;
+      nameEl.replaceWith(spSpan);
+    }
+    const bioEl = row.querySelector(".tr-bio-score");
+    if (bioEl) bioEl.textContent = "🧬 przypisano wstecz";
+    const selEl = row.querySelector("[data-tr-assign]");
+    if (selEl) selEl.remove();
+  });
+  const hist = loadChatHistory();
+  let changed = false;
+  for (const h of hist) {
+    if (h.role === "transcript" && String(h.speaker || "").trim().toLowerCase() === cid) {
+      h.speaker = targetPersonId;
+      h.speaker_name = targetDisplayName;
+      h.bio_confident = true;
+      h.bio_is_cluster = false;
+      changed = true;
+    }
+  }
+  if (changed) saveChatHistory(hist);
 }
 
 function trackSttRefinement(jobId, meta) {
@@ -2104,9 +2176,14 @@ const homeListener = {
     }
     const spLabel = res.speaker_name || res.speaker || "unknown";
     const bioPct = bio && bio.available ? Math.round(Number(bio.score || 0) * 100) : null;
+    const isCl = !!(bio && bio.is_unknown_cluster) || isUnknownClusterId(res.speaker);
     const whoPrefix = res.speaker_mode === "auto"
-      ? (bio && bio.confident ? `🧬 ${spLabel} (${bioPct}%)` : `❓ ${spLabel}${bioPct !== null ? ` (${bioPct}%)` : ""}`)
-      : (bio && bio.confident ? `${spLabel} [🧬 ${bio.detected_name} ${bioPct}%]` : spLabel);
+      ? (bio && bio.confident
+        ? `🧬 ${spLabel} (${bioPct}%)`
+        : (isCl ? `🔍 ${spLabel}${bioPct !== null ? ` (${bioPct}%)` : ""}` : `❓ ${spLabel}${bioPct !== null ? ` (${bioPct}%)` : ""}`))
+      : (bio && bio.confident
+        ? `${spLabel} [🧬 ${bio.detected_name} ${bioPct}%]`
+        : (bio && bio.is_unknown_cluster ? `${spLabel} [🔍 ${bio.detected_name}${bioPct !== null ? ` ${bioPct}%` : ""}]` : spLabel));
 
     const emitChatTranscript = (badge, pillClass, extraText = "") => {
       if (!this._liveTranscriptEnabled()) return;
@@ -2117,9 +2194,12 @@ const homeListener = {
           speaker: res.speaker || "unknown",
           speaker_name: spLabel,
           speaker_mode: res.speaker_mode || "auto",
-          bio_score: bio && bio.available ? Number(bio.score || 0) : null,
+          bio_score: bio && bio.available ? Number(bio.cluster_score ?? bio.score ?? 0) : null,
           bio_confident: !!(bio && bio.confident),
+          bio_is_cluster: isCl,
           bio_detected_name: bio && bio.detected_name ? bio.detected_name : null,
+          cluster_new: !!(bio && bio.cluster_new),
+          cluster_samples: bio && bio.cluster_samples != null ? Number(bio.cluster_samples) : null,
           text: extraText || res.text || "",
           action: act,
           badge,
@@ -2684,7 +2764,7 @@ async function loadCleanupTab() {
   setText("#sel-cnt-proactive", `${proRemCnt} przypomnień • ${proNotifCnt} powiadomień`);
   setText("#sel-cnt-router", `${st.router_training?.examples ?? 0} przykładów • ${st.router_training?.pending_queue ?? 0} w kolejce`);
   setText("#sel-cnt-kb_jobs", "Historia uruchomień hourly / nightly / weekly");
-  setText("#sel-cnt-biometrics", `${bioSt.profiles ?? 0} wzorców • ${bioSt.wav_samples ?? 0} próbek WAV • ${bioSt.inbox_clips ?? 0} w kolejce (${fmtBytesShort(bioSt.size_bytes)})`);
+  setText("#sel-cnt-biometrics", `${bioSt.profiles ?? 0} wzorców • ${bioSt.wav_samples ?? 0} WAV • ${bioSt.unknown_clusters ?? 0} klastrów Osoba# (${bioSt.cluster_wav_samples ?? 0} WAV) • ${bioSt.inbox_clips ?? 0} w kolejce (${fmtBytesShort(bioSt.size_bytes)})`);
 
   const kpi = $("#cleanup-kpi-bar");
   if (kpi) {
@@ -2694,7 +2774,7 @@ async function loadCleanupTab() {
       `<span class="pill pill-blue">L3: ${st.l3?.total ?? 0}</span>`,
       `<span class="pill pill-purple">KG: ${(st.kg?.entities ?? 0) + (st.kg?.relations ?? 0)}</span>`,
       `<span class="pill pill-purple">Czaty: ${msgTot}</span>`,
-      `<span class="pill pill-ok">🧬 Biometria: ${bioSt.profiles ?? 0} wz. / ${bioSt.wav_samples ?? 0} WAV / ${bioSt.inbox_clips ?? 0} inbox</span>`,
+      `<span class="pill pill-ok">🧬 Biometria: ${bioSt.profiles ?? 0} wz. / ${bioSt.unknown_clusters ?? 0} Osoba# / ${(bioSt.wav_samples ?? 0) + (bioSt.cluster_wav_samples ?? 0)} WAV</span>`,
       `<span class="pill pill-muted">Streszczenia: ${digTot}</span>`,
       `<span class="pill pill-muted">Powiadomienia: ${proNotifCnt}</span>`,
     ].join("");
@@ -3606,8 +3686,8 @@ function renderAllDatabasesCards(data) {
     ]),
     card("🧬 Biometria głosu (STRICT_LOCAL)", fmtBytesShort(bio.size_bytes), (bio.total_items || 0) > 0 ? "pill-ok" : "pill-muted", [
       `Wzorce osób: <strong>${bio.profiles ?? 0}</strong> • Próbki WAV: <strong>${bio.wav_samples ?? 0}</strong>`,
-      `Kolejka post factum: <strong>${bio.inbox_clips ?? 0}</strong> klipów`,
-      `Tylko lokalny wolumen /data/voiceprints`,
+      `Nieznani mówcy (Osoba#): <strong>${bio.unknown_clusters ?? 0}</strong> (${bio.cluster_wav_samples ?? 0} WAV)`,
+      `Kolejka post factum: <strong>${bio.inbox_clips ?? 0}</strong> klipów (/data/voiceprints)`,
     ]),
   ].join("");
 }
@@ -3653,7 +3733,7 @@ async function runWipeAllDatabases(dryRun) {
     if (payload.wipe_bridges_db) selectedLabels.push(`synapse + mautrix_whatsapp + mautrix_meta`);
     if (payload.wipe_redis) selectedLabels.push(`Redis (${res.redis?.total_keys ?? 0} kluczy)`);
     if (payload.wipe_signal) selectedLabels.push(`Signal (${res.signal?.accounts_count ?? 0} kont)`);
-    if (payload.wipe_biometrics) selectedLabels.push(`Biometria (${res.biometrics?.profiles ?? 0} wz. / ${res.biometrics?.wav_samples ?? 0} WAV / ${res.biometrics?.inbox_clips ?? 0} inbox)`);
+    if (payload.wipe_biometrics) selectedLabels.push(`Biometria (${res.biometrics?.profiles ?? 0} wz. / ${res.biometrics?.unknown_clusters ?? 0} Osoba# / ${(res.biometrics?.wav_samples ?? 0) + (res.biometrics?.cluster_wav_samples ?? 0)} WAV / ${res.biometrics?.inbox_clips ?? 0} inbox)`);
     if (payload.reset_persons) selectedLabels.push(`reset katalogu osób do domyślnych`);
     $("#nuke-result").innerHTML = `<div class="alert alert-info">
       Podgląd Factory Reset: wybrane cele — <strong>${esc(selectedLabels.join(" • ") || "brak")}</strong>.<br/>
@@ -4338,6 +4418,12 @@ function findPersonInCache(query) {
 function personLinkPillHtml(personOrStr, opts = {}) {
   const raw = typeof personOrStr === "object" && personOrStr ? (personOrStr.display_name || personOrStr.person_id || "") : String(personOrStr || "").trim();
   if (!raw) return '<span class="muted-note">—</span>';
+  if (isUnknownClusterId(raw)) {
+    const cid = raw.toLowerCase();
+    const disp = formatClusterLabel(cid);
+    const col = speakerAccentColor(cid);
+    return `<button type="button" class="person-link-pill is-cluster" style="--cl-accent:${col}" data-open-cluster="${esc(cid)}" title="Wykryty nieznany mówca (${esc(cid)}) — kliknij, aby odsłuchać pasywne próbki i przypisać wstecz w 🧬 Biometrii głosu">🔍 ${esc(disp)}</button>`;
+  }
   const prof = findPersonInCache(personOrStr);
   if (prof) {
     const lbl = opts.label || prof.display_name;
@@ -4348,6 +4434,26 @@ function personLinkPillHtml(personOrStr, opts = {}) {
     return `<button type="button" class="person-link-pill is-subtle" data-quick-link-plat="${esc(opts.platform || "whatsapp")}" data-quick-link-sid="${esc(opts.senderId || "")}" data-quick-link-name="${esc(raw)}" title="Nieznana osoba — kliknij, aby przypisać do Katalogu osób">🔗 ${esc(raw)}</button>`;
   }
   return opts.plainStrong ? `<strong>${esc(raw)}</strong>` : esc(raw);
+}
+
+async function openUnknownClusterInBiometrics(clusterId) {
+  const cid = String(clusterId || "").trim().toLowerCase();
+  closeMediaLightbox();
+  closeLineageModal();
+  closeQuickLinkModal();
+  switchTab("biometrics");
+  await loadBiometricsTab();
+  switchBioSubtab("clusters");
+  if (cid) {
+    setTimeout(() => {
+      const card = document.querySelector(`.bio-cluster-card[data-cluster-id="${CSS.escape(cid)}"]`);
+      if (card) {
+        card.scrollIntoView({ behavior: "smooth", block: "center" });
+        card.classList.add("is-cluster-flash");
+        setTimeout(() => card.classList.remove("is-cluster-flash"), 1600);
+      }
+    }, 80);
+  }
 }
 
 function syncPersonSelectorsAcrossUI() {
@@ -4645,24 +4751,34 @@ function renderBiometricsCard() {
   const pPill = $("#persons-bio-pill");
   if (pPill && st) {
     const ss = st.storage_summary || {};
+    const clCnt = Number(st.unknown_clusters_count ?? ss.unknown_clusters ?? 0);
     pPill.textContent = st.available
-      ? `🧬 ${st.enrolled_count ?? 0} wzorców • ${ss.wav_samples ?? 0} WAV • ${ss.unassigned_inbox_clips ?? 0} do przypisania`
+      ? `🧬 ${st.enrolled_count ?? 0} wzorców • ${ss.wav_samples ?? 0} WAV${clCnt > 0 ? ` • 🔍 ${clCnt} Osoba#` : ""} • ${ss.unassigned_inbox_clips ?? 0} do przypisania`
       : "❌ Model niedostępny";
     pPill.className = `pill ${st.enrolled_count ? "pill-ok" : "pill-warn"}`;
   }
   const pillsEl = $("#bio-status-pills");
   if (!pillsEl || !st) return;
   const ss = st.storage_summary || {};
+  const clCnt = Number(st.unknown_clusters_count ?? ss.unknown_clusters ?? 0);
+  const clWavs = Number(ss.cluster_wav_samples ?? 0);
   const enrolledPills = (st.profiles || []).map(
     (p) => `<span class="pill pill-ok">🧬 ${esc(p.display_name || p.person_id)} (${p.samples_count} prób.)</span>`
   );
   pillsEl.innerHTML = [
     `<span class="pill ${st.available ? "pill-ok" : "pill-err"}">${st.available ? `✅ Model: ${esc(st.model)}` : "❌ Model niedostępny"}</span>`,
     `<span class="pill pill-blue">👥 Wzorce: ${st.enrolled_count ?? 0}</span>`,
+    `<span class="pill ${clCnt > 0 ? "pill-warn" : "pill-muted"}">🔍 Nieznani (Osoba#): ${clCnt} (${clWavs} WAV)</span>`,
     `<span class="pill pill-purple">🎵 Próbki WAV: ${ss.wav_samples ?? 0} (${fmtBytesShort(ss.size_bytes)})</span>`,
     `<span class="pill ${(ss.unassigned_inbox_clips || 0) > 0 ? "pill-warn" : "pill-muted"}">📥 Post factum: ${ss.unassigned_inbox_clips ?? 0} nieprzypisanych / ${ss.inbox_clips ?? 0}</span>`,
     ...enrolledPills,
   ].join("");
+
+  const clBadge = $("#bio-clusters-badge");
+  if (clBadge) {
+    clBadge.textContent = String(clCnt);
+    clBadge.className = `pill ${clCnt > 0 ? "pill-warn" : "pill-muted"}`;
+  }
 
   const badge = $("#bio-inbox-badge");
   if (badge) {
@@ -4675,6 +4791,8 @@ function renderBiometricsCard() {
   const thVal = $("#bio-thresh-val");
   const mgRange = $("#bio-margin-range");
   const mgVal = $("#bio-margin-val");
+  const clRange = $("#bio-cluster-thresh-range");
+  const clVal = $("#bio-cluster-thresh-val");
   if (thRange && thVal && st.threshold != null) {
     thRange.value = Number(st.threshold).toFixed(2);
     thVal.textContent = Number(st.threshold).toFixed(2);
@@ -4682,6 +4800,10 @@ function renderBiometricsCard() {
   if (mgRange && mgVal && st.min_margin != null) {
     mgRange.value = Number(st.min_margin).toFixed(2);
     mgVal.textContent = Number(st.min_margin).toFixed(2);
+  }
+  if (clRange && clVal && st.cluster_threshold != null) {
+    clRange.value = Number(st.cluster_threshold).toFixed(2);
+    clVal.textContent = Number(st.cluster_threshold).toFixed(2);
   }
 }
 
@@ -4691,6 +4813,7 @@ function switchBioSubtab(sub) {
   $$(".bio-panel").forEach((p) => p.classList.toggle("active", p.id === `bio-panel-${bioActiveSubtab}`));
   if (bioActiveSubtab === "inbox") loadBiometricsInbox().catch(() => {});
   else if (bioActiveSubtab === "l1") loadBiometricsL1Attribution().catch(() => {});
+  else if (bioActiveSubtab === "clusters") renderBiometricsClusters();
   else renderBiometricsHub();
 }
 
@@ -4750,14 +4873,103 @@ function renderBiometricsHub() {
   const l1Filter = $("#bio-l1-speaker-filter");
   if (l1Filter) {
     const prevLF = l1Filter.value || "unknown";
+    const clOpts = (biometricsCache?.unknown_clusters || [])
+      .map((c) => `<option value="${esc(c.cluster_id)}">🔍 ${esc(c.display_name || formatClusterLabel(c.cluster_id))} (${c.utterance_count || 1} wyp.)</option>`)
+      .join("");
     l1Filter.innerHTML =
-      `<option value="unknown">❓ Tylko nierozpoznane (unknown / gość)</option>` +
+      `<option value="unknown">❓ Wszystkie nieprzypisane (unknown + Osoba#)</option>` +
+      `<option value="clusters">🔍 Tylko klastry nieznanych mówców (Osoba#)</option>` +
       `<option value="all">🌐 Wszyscy mówcy</option>` +
+      clOpts +
       _personSelectOptionsHtml();
     if (Array.from(l1Filter.options).some((o) => o.value === prevLF)) l1Filter.value = prevLF;
   }
   renderBiometricsProfilesGrid();
   renderBiometricsSamplesTable();
+  renderBiometricsClusters();
+}
+
+function renderBiometricsClusters() {
+  const wrap = $("#bio-clusters-list");
+  if (!wrap) return;
+  const clusters = biometricsCache?.unknown_clusters || [];
+  if (!clusters.length) {
+    wrap.innerHTML = '<div class="muted-note">Brak wykrytych nieznanych mówców. Gdy ktokolwiek bez wzorca głosu odezwie się przy włączonym nasłuchu (domowym lub w Czacie), Alfred automatycznie utworzy profil <strong>Osoba#1</strong>, <strong>Osoba#2</strong>, … i zbierze pasywne próbki głosu do późniejszego przypisania wstecz.</div>';
+    return;
+  }
+  wrap.innerHTML = clusters.map((c) => {
+    const cid = c.cluster_id;
+    const disp = c.display_name || formatClusterLabel(cid);
+    const col = speakerAccentColor(cid);
+    const samples = c.samples || [];
+    const samplesHtml = samples.length
+      ? samples.map((sp) => {
+          const playUrl = `/api/audio/biometrics/clusters/sample?cluster_id=${encodeURIComponent(cid)}&sample_id=${encodeURIComponent(sp.sample_id)}`;
+          const dlUrl = `${playUrl}&download=1`;
+          const durSec = ((sp.duration_ms || 0) / 1000).toFixed(1);
+          const quote = sp.text ? ` <span class="muted-note">„${esc(sp.text.slice(0, 80))}${sp.text.length > 80 ? "…" : ""}”</span>` : "";
+          return `<div class="bio-cluster-sample-row">
+            <span><strong>${durSec} s</strong>${sp.zone ? ` • ${esc(sp.zone)}` : ""} • ${esc(fmtTime(sp.created_at))}${quote}</span>
+            <span class="btn-row">
+              <button type="button" class="btn btn-secondary btn-xs" data-vp-play-url="${esc(playUrl)}">▶️</button>
+              <a class="btn btn-secondary btn-xs" href="${esc(dlUrl)}" download title="Pobierz WAV">⬇️</a>
+            </span>
+          </div>`;
+        }).join("")
+      : '<div class="muted-note">Brak zapisanych plików WAV (zapisany sam wektor głosu).</div>';
+
+    const mergeOptions = clusters
+      .filter((o) => o.cluster_id !== cid)
+      .map((o) => `<option value="${esc(o.cluster_id)}">🔍 ${esc(o.display_name || formatClusterLabel(o.cluster_id))} (${o.utterance_count || 1} wyp.)</option>`)
+      .join("");
+    const mergeRow = mergeOptions
+      ? `<div class="inline-controls mt-4">
+          <select class="select-sm" style="flex:1;font-size:11.5px" data-bio-cl-merge-sel="${esc(cid)}">
+            <option value="">🔀 Scal z innym nieznanym mówcą…</option>
+            ${mergeOptions}
+          </select>
+          <button type="button" class="btn btn-secondary btn-xs" data-bio-cl-merge-btn="${esc(cid)}">Scal</button>
+        </div>`
+      : "";
+
+    return `<div class="bio-cluster-card" data-cluster-id="${esc(cid)}" style="--cl-accent:${col}">
+      <div class="card-header">
+        <div>
+          <span class="tr-speaker-dot" style="display:inline-block;background:${col};margin-right:6px"></span>
+          <strong>${esc(disp)}</strong> <code class="muted-note">${esc(cid)}</code>
+          <div class="muted-note mt-4">
+            ${c.utterance_count || 1} wypowiedzi • ${c.embedding_count || 1} wekt. • ${samples.length} WAV (${fmtBytesShort(c.size_bytes || 0)})
+            ${c.last_zone ? ` • @ ${esc(c.last_zone)}` : ""}
+          </div>
+        </div>
+        <div class="btn-row">
+          <span class="pill pill-warn">🔒 voice_access: none</span>
+          <button type="button" class="btn btn-danger btn-xs" data-bio-cl-del="${esc(cid)}" data-bio-cl-name="${esc(disp)}" title="Usuń klaster i jego próbki WAV (np. głos z TV)">🗑️</button>
+        </div>
+      </div>
+      ${c.last_text ? `<div class="bio-cluster-quote">„${esc(c.last_text)}”</div>` : ""}
+      <div class="muted-note" style="font-size:11px">Pierwszy raz: ${esc(fmtTime(c.first_seen_at))} • Ostatnio: ${esc(fmtTime(c.last_seen_at))}</div>
+      <div class="bio-cluster-samples">${samplesHtml}</div>
+      <div class="bio-cluster-promote-box">
+        <div class="inline-controls" style="flex-wrap:wrap;gap:6px">
+          <select class="select-sm" style="flex:1;min-width:170px" data-bio-cl-person-sel="${esc(cid)}">
+            ${_personSelectOptionsHtml({ placeholder: "Wybierz osobę z Katalogu…" })}
+            <option value="__new__">➕ Utwórz nową osobę w Katalogu…</option>
+          </select>
+          <button type="button" class="btn btn-primary btn-xs" data-bio-cl-promote="${esc(cid)}">✅ Przypisz wstecz</button>
+        </div>
+        <div class="inline-controls mt-4 hidden" data-bio-cl-new-box="${esc(cid)}" style="flex-wrap:wrap;gap:6px">
+          <input type="text" class="select-sm" style="flex:1;min-width:130px" placeholder="Imię / nazwa nowej osoby…" data-bio-cl-new-name="${esc(cid)}" />
+          <input type="text" class="select-sm" style="width:120px" value="znajomy" placeholder="Relacja (np. babcia)" data-bio-cl-new-rel="${esc(cid)}" />
+        </div>
+        <div class="inline-controls mt-4" style="flex-wrap:wrap;gap:10px">
+          <label class="chk" style="font-size:11.5px"><input type="checkbox" data-bio-cl-add-wavs="${esc(cid)}" checked /> 🧬 Utwórz / uzupełnij wzorzec głosu</label>
+          <label class="chk" style="font-size:11.5px"><input type="checkbox" data-bio-cl-retro="${esc(cid)}" checked /> 🔄 Zaktualizuj wstecz (L1/L2/L3/KG/Redis)</label>
+        </div>
+      </div>
+      ${mergeRow}
+    </div>`;
+  }).join("");
 }
 
 function renderBiometricsProfilesGrid() {
@@ -4845,7 +5057,7 @@ function renderBiometricsSamplesTable() {
     tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak zapisanych próbek WAV pasujących do filtra.</td></tr>';
     return;
   }
-  const srcLabel = (s) => (s === "upload" ? "📁 plik" : (s === "continuous" ? "🏠 nasłuch" : (s === "post_factum" ? "📥 post factum" : "🎙️ mikrofon")));
+  const srcLabel = (s) => (s === "upload" ? "📁 plik" : (s === "continuous" ? "🏠 nasłuch" : (s === "post_factum" ? "📥 post factum" : (s === "passive_cluster" ? "🔍 z Osoba#" : "🎙️ mikrofon"))));
   tbody.innerHTML = rows.map(({ prof, sp }) => {
     const pid = prof.person_id;
     const pidQ = encodeURIComponent(pid);
@@ -4988,7 +5200,7 @@ function renderBiometricsL1Table() {
   tbody.innerHTML = bioL1Cache.map((r) => `<tr>
     <td><input type="checkbox" class="bio-l1-chk" value="${r.utterance_id}" /></td>
     <td><div>${esc(fmtTime(r.ts))}</div><div class="muted-note">${esc(r.zone)} • #${r.utterance_id}</div></td>
-    <td><span class="pill ${["unknown", "guest", "gosc", ""].includes(String(r.speaker || "").toLowerCase()) ? "pill-warn" : "pill-blue"}">${esc(r.speaker || "unknown")}</span></td>
+    <td>${isUnknownClusterId(r.speaker) ? personLinkPillHtml(r.speaker) : `<span class="pill ${["unknown", "guest", "gosc", ""].includes(String(r.speaker || "").toLowerCase()) ? "pill-warn" : "pill-blue"}">${esc(r.speaker_display_name || r.speaker || "unknown")}</span>`}</td>
     <td>${esc(r.text || "")}</td>
     <td>
       <div class="inline-controls">
@@ -5017,10 +5229,23 @@ function renderBiometricsVerifyResult(r) {
         <span>${pPct}%</span>
       </div>`;
     }).join("");
+  const clRows = Object.entries(r.cluster_scores || {})
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .map(([cid, sc]) => {
+      const pPct = Math.max(0, Math.min(100, Math.round(Number(sc) * 100)));
+      const isWin = r.is_unknown_cluster && cid === r.detected_speaker;
+      return `<div class="bio-score-row">
+        <strong>🔍 ${esc(formatClusterLabel(cid))}</strong>
+        <div class="bio-score-bar"><div class="bio-score-fill ${isWin ? "is-match" : ""}" style="width:${pPct}%"></div></div>
+        <span>${pPct}%</span>
+      </div>`;
+    }).join("");
   const head = r.confident
     ? `<div class="alert alert-ok">✅ Rozpoznano: <strong>${esc(r.detected_name)}</strong> (${pct}% ≥ próg ${thPct}% • ${r.latency_ms} ms)</div>`
-    : `<div class="alert alert-warn">⚠️ Wynik: <strong>${esc(r.detected_name || "Nieznany głos")}</strong> (${pct}%, powód: <code>${esc(r.reason)}</code> • ${r.latency_ms} ms) — klip trafił też do zakładki <strong>📥 Post factum</strong></div>`;
-  box.innerHTML = `${head}${rows ? `<div class="bio-score-list">${rows}</div>` : ""}`;
+    : (r.is_unknown_cluster
+      ? `<div class="alert alert-warn">🔍 Dopasowano do nieznanego mówcy: <strong>${esc(r.detected_name)}</strong> (${pct}% • ${r.cluster_samples || 0} próbek pasywnych • ${r.latency_ms} ms) — możesz przypisać go w zakładce <strong>🔍 Nieznani mówcy</strong></div>`
+      : `<div class="alert alert-warn">⚠️ Wynik: <strong>${esc(r.detected_name || "Nieznany głos")}</strong> (${pct}%, powód: <code>${esc(r.reason)}</code> • ${r.latency_ms} ms) — klip trafił też do zakładki <strong>📥 Post factum</strong></div>`);
+  box.innerHTML = `${head}${(rows || clRows) ? `<div class="bio-score-list">${rows}${clRows}</div>` : ""}`;
 }
 
 async function runBiometricsVerifyFile(file) {
@@ -7015,12 +7240,40 @@ document.addEventListener("DOMContentLoaded", () => {
     const pid = sel.value;
     if (!pid) return;
     const row = sel.closest(".msg-row.transcript");
+    const clusterId = row?.dataset.trClusterId || "";
     const clipId = row?.dataset.trClipId || "";
     const l1Id = row?.dataset.trL1Id ? Number(row.dataset.trL1Id) : null;
     const trTs = row?.dataset.trTs ? Number(row.dataset.trTs) : null;
     sel.disabled = true;
     try {
       let displayName = findPersonInCache(pid)?.display_name || pid;
+      if (clusterId && isUnknownClusterId(clusterId)) {
+        const r = await apiJson("/api/audio/biometrics/clusters/promote", {
+          method: "POST",
+          body: JSON.stringify({
+            cluster_id: clusterId,
+            person_id: pid,
+            add_voice_samples: true,
+            retroactive: true,
+          }),
+        });
+        displayName = r.display_name || displayName;
+        biometricsCache = r.biometrics || biometricsCache;
+        bioInboxCache = r.inbox || bioInboxCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        updateChatContextSummary();
+        applyRetroactiveClusterRenameInChat(clusterId, pid, displayName);
+        const rt = r.retroactive || {};
+        const retroParts = [
+          r.wav_samples_transferred ? `${r.wav_samples_transferred} próbek WAV` : "",
+          rt.l1_updated ? `L1: ${rt.l1_updated}` : "",
+          rt.l2_updated ? `L2: ${rt.l2_updated}` : "",
+          rt.l3_updated ? `L3: ${rt.l3_updated}` : "",
+        ].filter(Boolean).join(", ");
+        showToast(`✅ Przypisano wstecz ${formatClusterLabel(clusterId)} → ${displayName}${retroParts ? ` (${retroParts})` : ""}`);
+        return;
+      }
       if (clipId) {
         const r = await apiJson("/api/audio/biometrics/inbox/assign", {
           method: "POST",
@@ -7105,6 +7358,26 @@ document.addEventListener("DOMContentLoaded", () => {
     } catch (err) {
       showToast(err.message, true);
     }
+  });
+  $("#btn-bio-clusters-refresh")?.addEventListener("click", () => loadBiometricsTab().catch((e) => showToast(e.message, true)));
+  $("#btn-bio-clusters-clear")?.addEventListener("click", async () => {
+    if (!confirm("Usunąć wszystkie klastry nieznanych mówców (Osoba#) oraz ich pasywne próbki WAV?")) return;
+    try {
+      const r = await apiJson("/api/audio/biometrics/clusters/delete", { method: "POST", body: JSON.stringify({ all: true }) });
+      biometricsCache = r.biometrics || biometricsCache;
+      renderBiometricsCard();
+      renderBiometricsHub();
+      showToast(`🗑️ Usunięto wszystkie klastry nieznanych mówców (${r.deleted} klastrów, ${r.wav_samples_deleted} WAV)`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("#bio-clusters-list")?.addEventListener("change", (e) => {
+    const sel = e.target.closest?.("[data-bio-cl-person-sel]");
+    if (!sel) return;
+    const cid = sel.dataset.bioClPersonSel;
+    const box = document.querySelector(`[data-bio-cl-new-box="${CSS.escape(cid)}"]`);
+    if (box) box.classList.toggle("hidden", sel.value !== "__new__");
   });
   $("#btn-bio-l1-refresh")?.addEventListener("click", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
   $("#bio-l1-speaker-filter")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
@@ -7230,6 +7503,77 @@ document.addEventListener("DOMContentLoaded", () => {
         renderBiometricsInbox();
         await loadBiometricsStatus({ silent: true });
         showToast("🗑️ Usunięto klip z kolejki");
+      } else if (t.dataset.bioClPromote) {
+        const cid = t.dataset.bioClPromote;
+        const sel = document.querySelector(`[data-bio-cl-person-sel="${CSS.escape(cid)}"]`);
+        const chosen = sel?.value || "";
+        if (!chosen) { showToast("Wybierz osobę z Katalogu lub utwórz nową", true); return; }
+        let createPerson = null;
+        if (chosen === "__new__") {
+          const newName = (document.querySelector(`[data-bio-cl-new-name="${CSS.escape(cid)}"]`)?.value || "").trim();
+          const newRel = (document.querySelector(`[data-bio-cl-new-rel="${CSS.escape(cid)}"]`)?.value || "znajomy").trim();
+          if (!newName) { showToast("Podaj imię / nazwę nowej osoby", true); return; }
+          createPerson = { display_name: newName, relation: newRel || "znajomy", voice_access: "none" };
+        }
+        const addWavs = !!document.querySelector(`[data-bio-cl-add-wavs="${CSS.escape(cid)}"]`)?.checked;
+        const retro = !!document.querySelector(`[data-bio-cl-retro="${CSS.escape(cid)}"]`)?.checked;
+        t.disabled = true;
+        try {
+          const r = await apiJson("/api/audio/biometrics/clusters/promote", {
+            method: "POST",
+            body: JSON.stringify({
+              cluster_id: cid,
+              person_id: chosen === "__new__" ? "" : chosen,
+              create_person: createPerson,
+              add_voice_samples: addWavs,
+              retroactive: retro,
+            }),
+          });
+          biometricsCache = r.biometrics || biometricsCache;
+          bioInboxCache = r.inbox || bioInboxCache;
+          if (r.person_created) {
+            await loadPersonsDirectorySilent();
+          }
+          syncPersonSelectorsAcrossUI();
+          renderBiometricsCard();
+          renderBiometricsHub();
+          renderBiometricsInbox();
+          applyRetroactiveClusterRenameInChat(cid, r.person_id, r.display_name);
+          const rt = r.retroactive || {};
+          showToast(
+            `✅ Przypisano wstecz ${r.cluster_display_name} → ${r.display_name} ` +
+            `(WAV: ${r.wav_samples_transferred}, L1: ${rt.l1_updated || 0}, L2: ${rt.l2_updated || 0}, L3: ${rt.l3_updated || 0}, KG: ${(rt.kg_entities_updated || 0) + (rt.kg_relations_updated || 0)})`
+          );
+        } finally {
+          t.disabled = false;
+        }
+      } else if (t.dataset.bioClMergeBtn) {
+        const src = t.dataset.bioClMergeBtn;
+        const sel = document.querySelector(`[data-bio-cl-merge-sel="${CSS.escape(src)}"]`);
+        const dst = sel?.value || "";
+        if (!dst) { showToast("Wybierz docelowy klaster Osoba#", true); return; }
+        if (!confirm(`Scalić ${formatClusterLabel(src)} do ${formatClusterLabel(dst)} (próbki głosu + historia L1/L2/L3)?`)) return;
+        const r = await apiJson("/api/audio/biometrics/clusters/merge", {
+          method: "POST",
+          body: JSON.stringify({ source_cluster_id: src, target_cluster_id: dst, retroactive: true }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        renderBiometricsCard();
+        renderBiometricsHub();
+        applyRetroactiveClusterRenameInChat(src, dst, r.target_display_name || formatClusterLabel(dst));
+        showToast(`🔀 Scalono ${formatClusterLabel(src)} → ${r.target_display_name} (WAV: +${r.moved_wavs})`);
+      } else if (t.dataset.bioClDel) {
+        const cid = t.dataset.bioClDel;
+        const nm = t.dataset.bioClName || formatClusterLabel(cid);
+        if (!confirm(`Usunąć wykrytego mówcę „${nm}” (${cid}) i jego pasywne próbki WAV?`)) return;
+        const r = await apiJson("/api/audio/biometrics/clusters/delete", {
+          method: "POST",
+          body: JSON.stringify({ cluster_id: cid }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        renderBiometricsCard();
+        renderBiometricsHub();
+        showToast(`🗑️ Usunięto klaster ${nm}`);
       } else if (t.dataset.bioL1RowBtn) {
         const uid = Number(t.dataset.bioL1RowBtn);
         const sel = document.querySelector(`[data-bio-l1-row-sel="${uid}"]`);
@@ -7299,18 +7643,22 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#bio-margin-range")?.addEventListener("input", (e) => {
     if ($("#bio-margin-val")) $("#bio-margin-val").textContent = Number(e.target.value).toFixed(2);
   });
+  $("#bio-cluster-thresh-range")?.addEventListener("input", (e) => {
+    if ($("#bio-cluster-thresh-val")) $("#bio-cluster-thresh-val").textContent = Number(e.target.value).toFixed(2);
+  });
   $("#btn-bio-save-cfg")?.addEventListener("click", async () => {
     try {
       const th = Number($("#bio-thresh-range")?.value || 0.58);
       const mg = Number($("#bio-margin-range")?.value || 0.06);
+      const cth = Number($("#bio-cluster-thresh-range")?.value || 0.48);
       const r = await apiJson("/api/audio/biometrics/config", {
         method: "POST",
-        body: JSON.stringify({ threshold: th, min_margin: mg }),
+        body: JSON.stringify({ threshold: th, min_margin: mg, cluster_threshold: cth }),
       });
       biometricsCache = r.biometrics || biometricsCache;
       renderBiometricsCard();
       updateChatContextSummary();
-      showToast(`💾 Zapisano progi biometrii (próg ${th.toFixed(2)}, margin ${mg.toFixed(2)})`);
+      showToast(`💾 Zapisano progi biometrii (próg ${th.toFixed(2)}, margin ${mg.toFixed(2)}, Osoba# ${cth.toFixed(2)})`);
     } catch (err) {
       showToast(err.message, true);
     }
@@ -7542,6 +7890,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.closest && t.closest("[data-goto-tab]")) {
       const tb = t.closest("[data-goto-tab]").getAttribute("data-goto-tab");
       if (tb) switchTab(tb);
+    } else if (t.closest && t.closest("[data-open-cluster]")) {
+      const cid = t.closest("[data-open-cluster]").getAttribute("data-open-cluster");
+      await openUnknownClusterInBiometrics(cid);
     } else if (t.closest && t.closest("[data-open-person]")) {
       const pid = t.closest("[data-open-person]").getAttribute("data-open-person");
       await openPersonInDirectory(pid, { edit: false });

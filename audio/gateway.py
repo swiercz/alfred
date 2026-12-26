@@ -51,7 +51,14 @@ from .protocol import (
     encode_tts_stop_frame,
     read_frame,
 )
-from .speaker_id import DEFAULT_SPEAKER_MIN_MARGIN, DEFAULT_SPEAKER_THRESHOLD, SpeakerIdentifier
+from .speaker_id import (
+    DEFAULT_CLUSTER_THRESHOLD,
+    DEFAULT_SPEAKER_MIN_MARGIN,
+    DEFAULT_SPEAKER_THRESHOLD,
+    SpeakerIdentifier,
+    format_cluster_display_name,
+    is_unknown_cluster_id,
+)
 from .stt import DualPassTranscriber, apply_thread_cpu_affinity, parse_wake_utterance
 from .vad import FrameVAD, SpeechSegmenter, UtteranceSegment, pcm16_rms
 
@@ -158,6 +165,7 @@ class _RefineTask:
     speaker: str
     fast_text: str
     publish_l1: bool = True
+    cluster_sample_id: str | None = None
 
 
 class AudioGateway:
@@ -556,52 +564,79 @@ class AudioGateway:
                     self.speaker_identifier.threshold = float(data["threshold"])
                 if "min_margin" in data and data["min_margin"] is not None:
                     self.speaker_identifier.min_margin = float(data["min_margin"])
+                if "cluster_threshold" in data and data["cluster_threshold"] is not None:
+                    self.speaker_identifier.cluster_threshold = float(data["cluster_threshold"])
         except Exception:
             pass
 
-    def _identify_speaker_payload(self, pcm16: bytes, seg: UtteranceSegment) -> dict[str, Any]:
+    def _identify_speaker_payload(
+        self,
+        pcm16: bytes,
+        seg: UtteranceSegment,
+        *,
+        allow_cluster: bool = False,
+        text_preview: str = "",
+    ) -> tuple[dict[str, Any], list[float]]:
         if self.speaker_identifier is not None:
             self._sync_biometrics_config()
-            return self.speaker_identifier.identify_dict(pcm16)
+            bio, vec = self.speaker_identifier.identify_with_embedding(pcm16)
+            if allow_cluster and vec and not bio.get("confident"):
+                bio = self.speaker_identifier.apply_unknown_clustering(
+                    bio, vec, pcm16, zone=seg.zone, text_preview=text_preview
+                )
+            return bio, vec
         if self.speaker_resolver is not None:
             t0 = time.monotonic()
             sp = str(self.speaker_resolver(seg) or "unknown").strip().lower()
             dt_ms = round((time.monotonic() - t0) * 1000, 1)
-            conf = sp != "unknown"
-            return {
-                "available": True,
-                "model": "custom-resolver",
-                "enrolled_count": 1 if conf else 0,
-                "enrolled_persons": [sp] if conf else [],
-                "detected_speaker": sp,
-                "detected_name": sp.capitalize() if conf else "Nieznany głos",
-                "score": 1.0 if conf else 0.0,
-                "margin": 1.0 if conf else 0.0,
+            is_cl = is_unknown_cluster_id(sp)
+            conf = sp != "unknown" and not is_cl
+            det_name = format_cluster_display_name(sp) if is_cl else (sp.capitalize() if conf else "Nieznany głos")
+            return (
+                {
+                    "available": True,
+                    "model": "custom-resolver",
+                    "enrolled_count": 1 if conf else 0,
+                    "enrolled_persons": [sp] if conf else [],
+                    "detected_speaker": sp,
+                    "detected_name": det_name,
+                    "score": 1.0 if (conf or is_cl) else 0.0,
+                    "margin": 1.0 if conf else 0.0,
+                    "second_best": None,
+                    "confident": conf,
+                    "is_unknown_cluster": is_cl,
+                    "cluster_id": sp if is_cl else None,
+                    "threshold": DEFAULT_SPEAKER_THRESHOLD,
+                    "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
+                    "cluster_threshold": DEFAULT_CLUSTER_THRESHOLD,
+                    "scores": {sp: 1.0} if conf else {},
+                    "latency_ms": dt_ms,
+                    "reason": "unknown_cluster_matched" if is_cl else ("matched" if conf else "unknown"),
+                },
+                [],
+            )
+        return (
+            {
+                "available": False,
+                "model": None,
+                "enrolled_count": 0,
+                "enrolled_persons": [],
+                "detected_speaker": "unknown",
+                "detected_name": "Nieznany głos",
+                "score": 0.0,
+                "margin": 0.0,
                 "second_best": None,
-                "confident": conf,
+                "confident": False,
+                "is_unknown_cluster": False,
                 "threshold": DEFAULT_SPEAKER_THRESHOLD,
                 "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
-                "scores": {sp: 1.0} if conf else {},
-                "latency_ms": dt_ms,
-                "reason": "matched" if conf else "unknown",
-            }
-        return {
-            "available": False,
-            "model": None,
-            "enrolled_count": 0,
-            "enrolled_persons": [],
-            "detected_speaker": "unknown",
-            "detected_name": "Nieznany głos",
-            "score": 0.0,
-            "margin": 0.0,
-            "second_best": None,
-            "confident": False,
-            "threshold": DEFAULT_SPEAKER_THRESHOLD,
-            "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
-            "scores": {},
-            "latency_ms": 0.0,
-            "reason": "model_unavailable",
-        }
+                "cluster_threshold": DEFAULT_CLUSTER_THRESHOLD,
+                "scores": {},
+                "latency_ms": 0.0,
+                "reason": "model_unavailable",
+            },
+            [],
+        )
 
     def _is_single_node_isolated_zone(self, zone: str) -> bool:
         if self._dedup_explicit:
@@ -777,7 +812,7 @@ class AudioGateway:
                 "stt_ms": 0.0,
                 "audio_ms": audio_ms,
                 "speaker": "unknown",
-                "biometrics": self._identify_speaker_payload(b"", seg) if self.speaker_identifier else None,
+                "biometrics": self._identify_speaker_payload(b"", seg)[0] if self.speaker_identifier else None,
                 "is_wake": False,
                 "wake_only": False,
                 "is_stop": False,
@@ -790,7 +825,7 @@ class AudioGateway:
             }
 
         if len(pcm16) < 640:
-            bio_short = self._identify_speaker_payload(pcm16, seg)
+            bio_short, _ = self._identify_speaker_payload(pcm16, seg)
             return {
                 "ok": True,
                 "dropped": True,
@@ -818,12 +853,15 @@ class AudioGateway:
                 "refine_model": None,
             }
 
-        # Run Pass 1 Fast STT and local Voice Biometrics IN PARALLEL (0 extra wall-clock latency!)
+        # Run Pass 1 Fast STT and local Voice Biometrics (ONNX embedding + known profiles) IN PARALLEL!
+        # Unknown-speaker clustering (`Osoba#N`) commits ONLY after speech is validated non-hallucination & non-private!
         bio_holder: dict[str, Any] = {}
 
         def _run_bio() -> None:
             try:
-                bio_holder["res"] = self._identify_speaker_payload(pcm16, seg)
+                bio_res, bio_vec = self._identify_speaker_payload(pcm16, seg, allow_cluster=False)
+                bio_holder["res"] = bio_res
+                bio_holder["vec"] = bio_vec
             except Exception as exc:
                 log.debug("Parallel speaker biometrics failed: %s", exc)
                 bio_holder["res"] = {
@@ -836,10 +874,12 @@ class AudioGateway:
                     "score": 0.0,
                     "margin": 0.0,
                     "confident": False,
+                    "is_unknown_cluster": False,
                     "scores": {},
                     "latency_ms": 0.0,
                     "reason": "error",
                 }
+                bio_holder["vec"] = []
 
         bio_thread = threading.Thread(target=_run_bio, name="gw-speaker-bio", daemon=True)
         bio_thread.start()
@@ -847,7 +887,8 @@ class AudioGateway:
         fast_res = self.transcriber.transcribe_fast(pcm16, language="pl")
         stt_ms = round((time.monotonic() - t_stt0) * 1000, 1)
         bio_thread.join(timeout=5.0)
-        bio = bio_holder.get("res") or self._identify_speaker_payload(b"", seg)
+        bio = bio_holder.get("res") or self._identify_speaker_payload(b"", seg)[0]
+        bio_vec: list[float] = list(bio_holder.get("vec") or [])
 
         if fast_res.is_hallucination or not fast_res.text.strip():
             self._inc("dropped_hallucinations")
@@ -907,6 +948,21 @@ class AudioGateway:
                 "refine_pending": False,
                 "refine_model": None,
             }
+
+        # Commit continuous unknown-speaker clustering (`Osoba#N` + passive WAV sampling) ONLY on validated, non-private speech!
+        if self.speaker_identifier is not None and bio_vec and not bio.get("confident"):
+            try:
+                bio = self.speaker_identifier.apply_unknown_clustering(
+                    bio,
+                    bio_vec,
+                    pcm16,
+                    zone=zone,
+                    text_preview=fast_res.text,
+                    allow_create=True,
+                    allow_mutate=True,
+                )
+            except Exception as exc:
+                log.warning("Unknown-speaker clustering failed: %s", exc)
 
         ov = (speaker_override or "").strip().lower()
         if ov and ov != "auto":
@@ -997,6 +1053,7 @@ class AudioGateway:
                         speaker=speaker,
                         fast_text=fast_res.text,
                         publish_l1=l1_published,
+                        cluster_sample_id=bio.get("cluster_sample_id"),
                     )
                 )
                 refine_job_id = cand_id
@@ -1278,6 +1335,20 @@ class AudioGateway:
                         self._publish_refinement_l1(rec_ref)
                     elif snapshot:
                         self._persist_refine_redis(jid, snapshot)
+                    if (
+                        is_valid
+                        and is_unknown_cluster_id(task.speaker)
+                        and self.speaker_identifier is not None
+                        and self.speaker_identifier.cluster_store is not None
+                    ):
+                        try:
+                            self.speaker_identifier.cluster_store.update_text_preview(
+                                task.speaker,
+                                eff_text,
+                                sample_id=task.cluster_sample_id,
+                            )
+                        except Exception:
+                            pass
             except Exception as exc:
                 log.warning("Accurate STT failed for batch (%d items): %s", len(batch), exc)
                 for task in batch:
@@ -1311,6 +1382,10 @@ class AudioGateway:
             "biometrics_available": sid is not None or self.speaker_resolver is not None,
             "biometrics_model": getattr(sid, "model_name", None) if sid is not None else None,
             "biometrics_enrolled_count": len(sid.profiles) if sid is not None else 0,
+            "biometrics_unknown_clusters_count": (
+                len(sid.cluster_store.list_clusters()) if (sid is not None and sid.cluster_store is not None) else 0
+            ),
+            "biometrics_cluster_threshold": round(float(sid.cluster_threshold), 3) if sid is not None else DEFAULT_CLUSTER_THRESHOLD,
             "pull_sources_count": len(self.sources),
             "fast_cpus": self.fast_cpus or None,
             "accurate_cpus": self.accurate_cpus or None,

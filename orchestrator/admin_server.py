@@ -41,12 +41,16 @@ from typing import Any
 
 from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_ack, make_chime_confirm, make_chime_error
 from audio.speaker_id import (
+    DEFAULT_CLUSTER_THRESHOLD,
     DEFAULT_SPEAKER_MIN_MARGIN,
     DEFAULT_SPEAKER_THRESHOLD,
     MIN_IDENTIFY_PCM_BYTES,
     SpeakerIdentifier,
+    UnknownSpeakerClusterStore,
     create_default_speaker_identifier,
     discover_speaker_model_path,
+    format_cluster_display_name,
+    is_unknown_cluster_id,
 )
 from audio.stt import (
     DualPassPolicy,
@@ -168,6 +172,7 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_THRESHOLD", "group": "audio", "label": "Biometria głosu: próg dopasowania cosinusowego (0.30–0.95)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_MIN_MARGIN", "group": "audio", "label": "Biometria głosu: minimalna przewaga nad 2. osobą (0.00–0.30)", "secret": False, "editable": True},
+    {"key": "ALFRED_CLUSTER_THRESHOLD", "group": "audio", "label": "Biometria ciągła: próg grupowania nieznanych mówców Osoba# (0.30–0.90)", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_ENGINE", "group": "audio", "label": "Globalny silnik TTS (piper / wilga / supertonic-3 / pokka)", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_VOICE", "group": "audio", "label": "Globalny głos wybranego silnika TTS", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_SPEED", "group": "audio", "label": "Szybkość mówienia Alfreda (0.50–2.00×, bez zmiany barwy)", "secret": False, "editable": True},
@@ -3197,10 +3202,18 @@ class AlfredAdminContext:
     def _enrich_biometrics_names(self, bio: dict[str, Any]) -> dict[str, Any]:
         out = dict(bio or {})
         det = str(out.get("detected_speaker") or "unknown").strip().lower()
-        if det and det != "unknown":
+        if is_unknown_cluster_id(det):
+            out["detected_name"] = format_cluster_display_name(det)
+            out["is_unknown_cluster"] = True
+            out["cluster_id"] = det
+            out["confident"] = False
+        elif det and det != "unknown":
             prof = self.hps.registry.get(det)
             if prof is not None:
                 out["detected_name"] = prof.display_name
+            out.setdefault("is_unknown_cluster", False)
+        else:
+            out.setdefault("is_unknown_cluster", False)
         return out
 
     def link_stt_refinement_l1(
@@ -3297,9 +3310,15 @@ class AlfredAdminContext:
                     raw_env = self.env_mgr._read_raw_map()
                     th_raw = raw_env.get("ALFRED_SPEAKER_THRESHOLD") or os.environ.get("ALFRED_SPEAKER_THRESHOLD")
                     mg_raw = raw_env.get("ALFRED_SPEAKER_MIN_MARGIN") or os.environ.get("ALFRED_SPEAKER_MIN_MARGIN")
+                    cl_raw = raw_env.get("ALFRED_CLUSTER_THRESHOLD") or os.environ.get("ALFRED_CLUSTER_THRESHOLD")
                     th = float(th_raw) if th_raw else DEFAULT_SPEAKER_THRESHOLD
                     mg = float(mg_raw) if mg_raw else DEFAULT_SPEAKER_MIN_MARGIN
-                    self._speaker_id = create_default_speaker_identifier(threshold=th, min_margin=mg)
+                    cl_th = float(cl_raw) if cl_raw else DEFAULT_CLUSTER_THRESHOLD
+                    self._speaker_id = create_default_speaker_identifier(
+                        threshold=th,
+                        min_margin=mg,
+                        cluster_threshold=cl_th,
+                    )
                 except Exception as exc:
                     log.warning("Could not initialize local speaker biometrics: %s", exc)
                     self._speaker_id = None
@@ -3317,11 +3336,31 @@ class AlfredAdminContext:
         pid = (person_id or "").strip().lower()
         if not pid or pid == "unknown":
             return "Nieznany głos"
+        if is_unknown_cluster_id(pid):
+            return format_cluster_display_name(pid)
         prof = self.hps.registry.get(pid)
         return prof.display_name if prof is not None else pid
 
-    def identify_speaker_pcm(self, pcm16: bytes) -> dict[str, Any]:
-        """Run 100% local voice biometrics on 16 kHz mono PCM16 (never leaks embeddings)."""
+    def _get_unknown_cluster_store(self) -> UnknownSpeakerClusterStore | None:
+        sid = self.get_speaker_identifier()
+        if sid is not None and sid.cluster_store is not None:
+            return sid.cluster_store
+        sroot = self._voiceprint_samples_root()
+        if sroot is not None:
+            return UnknownSpeakerClusterStore(sroot.parent)
+        return None
+
+    def identify_speaker_pcm(
+        self,
+        pcm16: bytes,
+        *,
+        allow_cluster: bool = True,
+        allow_create: bool = True,
+        allow_mutate: bool = True,
+        zone: str = "",
+        text_preview: str = "",
+    ) -> dict[str, Any]:
+        """Run 100% local voice biometrics + optional continuous unknown clustering (never leaks embeddings)."""
         sid = self.get_speaker_identifier()
         if sid is None:
             return {
@@ -3334,59 +3373,24 @@ class AlfredAdminContext:
                 "score": 0.0,
                 "margin": 0.0,
                 "confident": False,
+                "is_unknown_cluster": False,
                 "threshold": DEFAULT_SPEAKER_THRESHOLD,
                 "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
+                "cluster_threshold": DEFAULT_CLUSTER_THRESHOLD,
                 "scores": {},
                 "latency_ms": 0.0,
                 "reason": "model_unavailable",
             }
-        enrolled_ids = sorted(sid.profiles.keys())
-        base: dict[str, Any] = {
-            "available": True,
-            "model": sid.model_name,
-            "enrolled_count": len(enrolled_ids),
-            "enrolled_persons": enrolled_ids,
-            "threshold": round(float(sid.threshold), 3),
-            "min_margin": round(float(sid.min_margin), 3),
-        }
-        if not enrolled_ids:
-            return {
-                **base,
-                "detected_speaker": "unknown",
-                "detected_name": "Brak wzorców głosu",
-                "score": 0.0,
-                "margin": 0.0,
-                "confident": False,
-                "scores": {},
-                "latency_ms": 0.0,
-                "reason": "no_profiles_enrolled",
-            }
-        if len(pcm16) < MIN_IDENTIFY_PCM_BYTES:
-            return {
-                **base,
-                "detected_speaker": "unknown",
-                "detected_name": "Za krótkie nagranie",
-                "score": 0.0,
-                "margin": 0.0,
-                "confident": False,
-                "scores": {},
-                "latency_ms": 0.0,
-                "reason": "audio_too_short",
-            }
-        match = sid.identify(pcm16)
-        det_id = match.person_id
-        return {
-            **base,
-            "detected_speaker": det_id,
-            "detected_name": self._display_name_for_speaker(det_id),
-            "score": round(float(match.score), 4),
-            "margin": round(float(match.margin), 4),
-            "second_best_id": match.second_best_id,
-            "confident": bool(match.confident),
-            "scores": dict(match.scores),
-            "latency_ms": round(float(match.latency_ms), 1),
-            "reason": match.reason,
-        }
+        res = sid.identify_dict(
+            pcm16,
+            zone=zone,
+            text_preview=text_preview,
+            allow_cluster=allow_cluster,
+            allow_create=allow_create,
+            allow_mutate=allow_mutate,
+        )
+        res["second_best_id"] = res.get("second_best")
+        return self._enrich_biometrics_names(res)
 
     def _voiceprint_samples_root(self) -> Path | None:
         sid = self.get_speaker_identifier()
@@ -3803,28 +3807,278 @@ class AlfredAdminContext:
         inbox_items = self.list_biometrics_inbox(limit=100)
         unassigned = sum(1 for x in inbox_items if not x.get("assigned_person_id"))
         size_bytes += sum(int(x.get("size_bytes") or 0) for x in inbox_items)
+        cl_store = self._get_unknown_cluster_store()
+        cl_sum = cl_store.storage_summary() if cl_store is not None else {"clusters": 0, "wav_samples": 0, "size_bytes": 0}
+        size_bytes += int(cl_sum.get("size_bytes") or 0)
         return {
             "profiles": profiles_cnt,
             "wav_samples": wav_samples,
             "inbox_clips": len(inbox_items),
             "unassigned_inbox_clips": unassigned,
+            "unknown_clusters": int(cl_sum.get("clusters") or 0),
+            "cluster_wav_samples": int(cl_sum.get("wav_samples") or 0),
             "size_bytes": size_bytes,
-            "total_items": profiles_cnt + wav_samples + len(inbox_items),
+            "total_items": profiles_cnt + wav_samples + len(inbox_items) + int(cl_sum.get("clusters") or 0) + int(cl_sum.get("wav_samples") or 0),
         }
 
     def wipe_all_biometrics(self) -> dict[str, Any]:
-        """Delete ALL voiceprint centroids, ALL WAV samples, and ALL post-factum inbox clips (STRICT_LOCAL)."""
+        """Delete ALL voiceprint centroids, ALL WAV samples, ALL unknown speaker clusters, and ALL inbox clips (STRICT_LOCAL)."""
         del_vp = self.delete_speaker_voiceprint(delete_all=True)
         del_inbox = self.delete_biometrics_inbox_clip(delete_all=True)
+        del_cl = self.delete_unknown_speaker_cluster(delete_all=True)
         return {
             "ok": True,
             "profiles_deleted": int(del_vp.get("deleted") or 0),
             "wav_samples_deleted": int(del_vp.get("wav_samples_deleted") or 0),
             "inbox_clips_deleted": int(del_inbox.get("deleted") or 0),
+            "clusters_deleted": int(del_cl.get("deleted") or 0),
+            "cluster_wav_samples_deleted": int(del_cl.get("wav_samples_deleted") or 0),
             "total_deleted": int(del_vp.get("deleted") or 0)
             + int(del_vp.get("wav_samples_deleted") or 0)
-            + int(del_inbox.get("deleted") or 0),
+            + int(del_inbox.get("deleted") or 0)
+            + int(del_cl.get("deleted") or 0)
+            + int(del_cl.get("wav_samples_deleted") or 0),
         }
+
+    # ------------------------------------------------------------------
+    # Continuous Unknown-Speaker Clusters (`Osoba#1`, `Osoba#2`, ...) & Retroactive Promotion
+    # ------------------------------------------------------------------
+
+    def list_unknown_speaker_clusters(self) -> list[dict[str, Any]]:
+        store = self._get_unknown_cluster_store()
+        if store is None:
+            return []
+        return store.list_clusters()
+
+    def get_unknown_cluster_sample_wav(self, cluster_id: str, sample_id: str) -> tuple[bytes, str]:
+        store = self._get_unknown_cluster_store()
+        if store is None:
+            raise FileNotFoundError("Magazyn klastrów nieznanych mówców jest niedostępny")
+        return store.get_cluster_sample_wav(cluster_id, sample_id)
+
+    def _rewrite_inbox_cluster_speaker(self, cluster_id: str, target_person_id: str, *, mark_assigned: bool) -> int:
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None or not inbox.is_dir():
+            return 0
+        cid = cluster_id.strip().lower()
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        updated = 0
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+            for it in items:
+                if str(it.get("detected_speaker") or "").strip().lower() == cid:
+                    if mark_assigned:
+                        it["assigned_person_id"] = target_person_id
+                        it["assigned_at"] = now_iso
+                    else:
+                        it["detected_speaker"] = target_person_id
+                        it["detected_name"] = self._display_name_for_speaker(target_person_id)
+                    updated += 1
+            if updated:
+                self._write_inbox_meta(inbox, items)
+        return updated
+
+    def promote_unknown_speaker_cluster(
+        self,
+        cluster_id: str,
+        person_id: str = "",
+        *,
+        create_person: dict[str, Any] | None = None,
+        add_voice_samples: bool = True,
+        retroactive: bool = True,
+    ) -> dict[str, Any]:
+        """Promote `Osoba#N` (`speaker_N`) to a real person: transfer passive WAVs + voiceprint AND rewrite L1/L2/L3/KG/Redis."""
+        cid = (cluster_id or "").strip().lower()
+        if not is_unknown_cluster_id(cid):
+            raise ValueError(f"Nieprawidłowy identyfikator klastra nieznanego mówcy: {cluster_id!r}")
+        store = self._get_unknown_cluster_store()
+        if store is None:
+            raise RuntimeError("Magazyn klastrów nieznanych mówców jest niedostępny")
+        cluster = store.get_cluster_for_promotion(cid)
+        if cluster is None:
+            raise FileNotFoundError(f"Nie znaleziono klastra {format_cluster_display_name(cid)} ({cid})")
+
+        created_person_info: dict[str, Any] | None = None
+        if isinstance(create_person, dict) and str(create_person.get("display_name") or "").strip():
+            created_person_info = self.save_person_from_payload(create_person)
+            pid = str(created_person_info["person"]["person_id"]).strip().lower()
+        else:
+            pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        if pid in ("auto", "unknown") or is_unknown_cluster_id(pid):
+            raise ValueError("Wybierz konkretną osobę z Katalogu osób (lub podaj dane nowej osoby)")
+        display_name = self._display_name_for_speaker(pid)
+        cluster_disp = str(cluster.get("display_name") or format_cluster_display_name(cid))
+
+        # 1. Transfer passive conversational WAV clips + rebuild/merge target voiceprint profile
+        wavs_transferred = 0
+        sid = self.get_speaker_identifier()
+        if add_voice_samples:
+            wav_items = list(cluster.get("wav_items") or [])
+            for wi in wav_items:
+                wp: Path = wi["wav_path"]
+                if not wp.is_file():
+                    continue
+                try:
+                    pcm = decode_audio_bytes_to_pcm16(wp.read_bytes(), timeout_s=15.0)
+                    if len(pcm) < MIN_IDENTIFY_PCM_BYTES:
+                        continue
+                    dur_ms = int(wi.get("duration_ms") or int(len(pcm) / 32))
+                    rms_val = float(wi.get("rms") or pcm16_rms(pcm))
+                    q_txt = str(wi.get("text") or "").strip()
+                    lbl = f"Z {cluster_disp}: {q_txt}" if q_txt else f"Pasywna próbka z {cluster_disp}"
+                    self._save_person_sample_wav(
+                        pid,
+                        pcm,
+                        duration_ms=dur_ms,
+                        rms=rms_val,
+                        source="passive_cluster",
+                        label=lbl,
+                    )
+                    wavs_transferred += 1
+                except Exception as exc:
+                    log.debug("Could not transfer passive WAV %s from %s: %s", wp, cid, exc)
+
+            if sid is not None:
+                root = self._voiceprint_samples_root()
+                pdir = (root / pid) if root is not None else None
+                if pdir is not None and pdir.is_dir() and list(pdir.glob("*.wav")):
+                    pcms = [decode_audio_bytes_to_pcm16(wf.read_bytes(), timeout_s=15.0) for wf in sorted(pdir.glob("*.wav"))]
+                    sid.rebuild_profile_from_pcms(pid, pcms)
+                elif cluster.get("centroid"):
+                    sid.merge_embedding(pid, cluster["centroid"], weight=int(cluster.get("embedding_count") or 1))
+                if sid.profiles_path is not None:
+                    sid.save_profiles()
+                self._bump_biometrics_version()
+
+        # 2. Remove promoted unknown cluster from local cluster store
+        store.delete_cluster(cid)
+
+        # 3. Retroactive rewrite across PostgreSQL (L1/L2/L3/KG), Redis L1 buffer, Inbox, and HotMemoryCache
+        retro: dict[str, Any] = {
+            "applied": False,
+            "l1_updated": 0,
+            "l2_updated": 0,
+            "l2_marked_recompress": 0,
+            "l3_updated": 0,
+            "kg_entities_updated": 0,
+            "kg_relations_updated": 0,
+            "redis_l1_updated": 0,
+            "inbox_updated": 0,
+        }
+        if retroactive:
+            if hasattr(self.pg, "admin_promote_speaker_cluster"):
+                pg_res = self.pg.admin_promote_speaker_cluster(
+                    cid,
+                    pid,
+                    display_name,
+                    allow_vaults=self.debug_mode,
+                )
+                retro.update(
+                    {
+                        "applied": True,
+                        "l1_updated": int(pg_res.get("l1_updated") or 0),
+                        "l2_updated": int(pg_res.get("l2_updated") or 0),
+                        "l2_marked_recompress": int(pg_res.get("l2_marked_recompress") or 0),
+                        "l3_updated": int(pg_res.get("l3_updated") or 0),
+                        "kg_entities_updated": int(pg_res.get("kg_entities_updated") or 0),
+                        "kg_relations_updated": int(pg_res.get("kg_relations_updated") or 0),
+                    }
+                )
+            if hasattr(self.redis_l1, "rename_speaker"):
+                try:
+                    retro["redis_l1_updated"] = int(self.redis_l1.rename_speaker(cid, pid))
+                except Exception as exc:
+                    log.debug("Redis L1 rename_speaker skipped: %s", exc)
+            retro["inbox_updated"] = self._rewrite_inbox_cluster_speaker(cid, pid, mark_assigned=True)
+            try:
+                self.hot_cache.invalidate_all()
+            except Exception:
+                pass
+
+        bio_st = self.biometrics_status()
+        vp_cnt = int((bio_st.get("profiles_by_id") or {}).get(pid, {}).get("samples_count") or 0)
+        return {
+            "ok": True,
+            "cluster_id": cid,
+            "cluster_display_name": cluster_disp,
+            "person_id": pid,
+            "display_name": display_name,
+            "person_created": created_person_info is not None,
+            "wav_samples_transferred": wavs_transferred,
+            "voiceprint_samples_count": vp_cnt,
+            "retroactive": retro,
+            "biometrics": bio_st,
+            "inbox": self.list_biometrics_inbox(),
+        }
+
+    def merge_unknown_speaker_clusters(
+        self,
+        source_cluster_id: str,
+        target_cluster_id: str,
+        *,
+        retroactive: bool = True,
+    ) -> dict[str, Any]:
+        """Merge two unknown speaker clusters (`Osoba#A -> Osoba#B`) including passive WAVs + DB/Redis history."""
+        store = self._get_unknown_cluster_store()
+        if store is None:
+            raise RuntimeError("Magazyn klastrów nieznanych mówców jest niedostępny")
+        src = (source_cluster_id or "").strip().lower()
+        dst = (target_cluster_id or "").strip().lower()
+        merged = store.merge_clusters(src, dst)
+        dst_disp = str(merged.get("target_display_name") or format_cluster_display_name(dst))
+        retro: dict[str, Any] = {
+            "l1_updated": 0,
+            "l2_updated": 0,
+            "l3_updated": 0,
+            "kg_entities_updated": 0,
+            "kg_relations_updated": 0,
+            "redis_l1_updated": 0,
+            "inbox_updated": 0,
+        }
+        if retroactive:
+            if hasattr(self.pg, "admin_promote_speaker_cluster"):
+                pg_res = self.pg.admin_promote_speaker_cluster(src, dst, dst_disp, allow_vaults=self.debug_mode)
+                retro.update(
+                    {
+                        "l1_updated": int(pg_res.get("l1_updated") or 0),
+                        "l2_updated": int(pg_res.get("l2_updated") or 0),
+                        "l3_updated": int(pg_res.get("l3_updated") or 0),
+                        "kg_entities_updated": int(pg_res.get("kg_entities_updated") or 0),
+                        "kg_relations_updated": int(pg_res.get("kg_relations_updated") or 0),
+                    }
+                )
+            if hasattr(self.redis_l1, "rename_speaker"):
+                try:
+                    retro["redis_l1_updated"] = int(self.redis_l1.rename_speaker(src, dst))
+                except Exception:
+                    pass
+            retro["inbox_updated"] = self._rewrite_inbox_cluster_speaker(src, dst, mark_assigned=False)
+            try:
+                self.hot_cache.invalidate_all()
+            except Exception:
+                pass
+        return {
+            **merged,
+            "retroactive": retro,
+            "biometrics": self.biometrics_status(),
+        }
+
+    def delete_unknown_speaker_cluster(
+        self,
+        *,
+        cluster_id: str | None = None,
+        delete_all: bool = False,
+    ) -> dict[str, Any]:
+        store = self._get_unknown_cluster_store()
+        if store is None:
+            return {"ok": True, "deleted": 0, "wav_samples_deleted": 0, "biometrics": self.biometrics_status()}
+        if delete_all:
+            res = store.clear_all()
+        else:
+            if not cluster_id:
+                raise ValueError("Wymagane cluster_id lub all=true")
+            res = store.delete_cluster(cluster_id)
+        return {**res, "biometrics": self.biometrics_status()}
 
     @staticmethod
     def _sanitize_biometric_token(raw: str, *, field_name: str = "id") -> str:
@@ -4058,9 +4312,10 @@ class AlfredAdminContext:
         }
 
     def biometrics_status(self) -> dict[str, Any]:
-        """Return safe voice biometrics status and per-person sample counts + WAV metadata (ZERO raw float vectors)."""
+        """Return safe voice biometrics status, enrolled profiles, and unknown clusters (ZERO raw float vectors)."""
         sid = self.get_speaker_identifier()
         model_path = discover_speaker_model_path()
+        unknown_clusters = self.list_unknown_speaker_clusters()
         if sid is None:
             return {
                 "available": False,
@@ -4068,9 +4323,12 @@ class AlfredAdminContext:
                 "model_path": str(model_path) if model_path else None,
                 "threshold": DEFAULT_SPEAKER_THRESHOLD,
                 "min_margin": DEFAULT_SPEAKER_MIN_MARGIN,
+                "cluster_threshold": DEFAULT_CLUSTER_THRESHOLD,
                 "enrolled_count": 0,
                 "profiles": [],
                 "profiles_by_id": {},
+                "unknown_clusters_count": len(unknown_clusters),
+                "unknown_clusters": unknown_clusters,
                 "storage": "local_file_only (STRICT_LOCAL, never in PostgreSQL)",
             }
         summary = sid.profile_summary()
@@ -4085,9 +4343,12 @@ class AlfredAdminContext:
             "model_path": str(model_path) if model_path else sid.model_name,
             "threshold": round(float(sid.threshold), 3),
             "min_margin": round(float(sid.min_margin), 3),
+            "cluster_threshold": round(float(sid.cluster_threshold), 3),
             "enrolled_count": len(summary),
             "profiles": summary,
             "profiles_by_id": {item["person_id"]: item for item in summary},
+            "unknown_clusters_count": len(unknown_clusters),
+            "unknown_clusters": unknown_clusters,
             "storage": str(sid.profiles_path or "memory"),
             "storage_summary": self.biometrics_storage_summary(),
         }
@@ -4153,11 +4414,11 @@ class AlfredAdminContext:
         }
 
     def verify_speaker_audio(self, raw_bytes: bytes, *, capture_inbox: bool = True) -> dict[str, Any]:
-        """Test live voice biometrics against all enrolled profiles (returns per-person cosine scores)."""
+        """Test live voice biometrics against enrolled profiles + existing unknown clusters (read-only: never spawns test clusters)."""
         if not raw_bytes:
             raise ValueError("Nagranie audio jest puste")
         pcm16 = decode_audio_bytes_to_pcm16(raw_bytes, timeout_s=20.0)
-        bio = self.identify_speaker_pcm(pcm16)
+        bio = self.identify_speaker_pcm(pcm16, allow_cluster=True, allow_create=False, allow_mutate=False)
         bio["audio_ms"] = int(len(pcm16) / 32)
         bio["rms"] = round(pcm16_rms(pcm16), 1)
         if capture_inbox:
@@ -4189,7 +4450,13 @@ class AlfredAdminContext:
         self._bump_biometrics_version()
         return {"ok": True, "deleted": n, "wav_samples_deleted": wav_deleted, "biometrics": self.biometrics_status()}
 
-    def update_biometrics_config(self, *, threshold: float | None = None, min_margin: float | None = None) -> dict[str, Any]:
+    def update_biometrics_config(
+        self,
+        *,
+        threshold: float | None = None,
+        min_margin: float | None = None,
+        cluster_threshold: float | None = None,
+    ) -> dict[str, Any]:
         updates: dict[str, str] = {}
         sid = self.get_speaker_identifier()
         if threshold is not None:
@@ -4206,16 +4473,24 @@ class AlfredAdminContext:
             updates["ALFRED_SPEAKER_MIN_MARGIN"] = f"{mg:.2f}"
             if sid is not None:
                 sid.min_margin = mg
+        if cluster_threshold is not None:
+            cth = float(cluster_threshold)
+            if not (0.30 <= cth <= 0.90):
+                raise ValueError("Próg grupowania nieznanych mówców (Osoba#) musi być w zakresie 0.30–0.90")
+            updates["ALFRED_CLUSTER_THRESHOLD"] = f"{cth:.2f}"
+            if sid is not None:
+                sid.cluster_threshold = cth
         if updates:
             try:
                 self.env_mgr.update(updates)
             except Exception as exc:
                 log.debug("Could not persist speaker thresholds to .env: %s", exc)
-            # Sync live threshold/margin to unified AudioGateway via Redis
+            # Sync live threshold/margin/cluster_threshold to unified AudioGateway via Redis
             try:
                 cfg_payload = {
                     "threshold": float(sid.threshold) if sid is not None else float(updates.get("ALFRED_SPEAKER_THRESHOLD", DEFAULT_SPEAKER_THRESHOLD)),
                     "min_margin": float(sid.min_margin) if sid is not None else float(updates.get("ALFRED_SPEAKER_MIN_MARGIN", DEFAULT_SPEAKER_MIN_MARGIN)),
+                    "cluster_threshold": float(sid.cluster_threshold) if sid is not None else float(updates.get("ALFRED_CLUSTER_THRESHOLD", DEFAULT_CLUSTER_THRESHOLD)),
                 }
                 self.privacy_store._r.set("alfred:biometrics:config", json.dumps(cfg_payload))
             except Exception:
@@ -4314,13 +4589,21 @@ class AlfredAdminContext:
             }
         # Local in-process fallback (only when ALFRED_AUDIO_GATEWAY_URL is unset or mocked in unit tests)
         bio_holder: dict[str, Any] = {}
+        sid_local = self.get_speaker_identifier()
 
         def _run_bio() -> None:
             try:
-                bio_holder["res"] = self.identify_speaker_pcm(pcm16)
+                if sid_local is not None:
+                    b_res, b_vec = sid_local.identify_with_embedding(pcm16)
+                    bio_holder["res"] = self._enrich_biometrics_names(b_res)
+                    bio_holder["vec"] = b_vec
+                else:
+                    bio_holder["res"] = self.identify_speaker_pcm(pcm16, allow_cluster=False)
+                    bio_holder["vec"] = []
             except Exception as exc:
                 log.debug("Parallel speaker biometrics failed: %s", exc)
-                bio_holder["res"] = {"available": False, "detected_speaker": "unknown", "confident": False, "reason": "error"}
+                bio_holder["res"] = {"available": False, "detected_speaker": "unknown", "confident": False, "is_unknown_cluster": False, "reason": "error"}
+                bio_holder["vec"] = []
 
         bio_thread = threading.Thread(target=_run_bio, name="admin-speaker-bio", daemon=True)
         bio_thread.start()
@@ -4328,11 +4611,28 @@ class AlfredAdminContext:
         res = stt.transcribe(pcm16, language="pl")
         t_stt = time.monotonic()
         bio_thread.join(timeout=5.0)
-        bio = bio_holder.get("res") or self.identify_speaker_pcm(b"")
+        bio = bio_holder.get("res") or self.identify_speaker_pcm(b"", allow_cluster=False)
+        bio_vec: list[float] = list(bio_holder.get("vec") or [])
 
         text = self._house_dict.normalize(res.text or "")
         if getattr(res, "is_hallucination", False):
             text = ""
+        # Commit continuous unknown-speaker clustering (`Osoba#N`) ONLY on validated speech (identical to AudioGateway)
+        if text and sid_local is not None and bio_vec and not bio.get("confident"):
+            try:
+                bio = self._enrich_biometrics_names(
+                    sid_local.apply_unknown_clustering(
+                        bio,
+                        bio_vec,
+                        pcm16,
+                        zone=capture_zone,
+                        text_preview=text,
+                        allow_create=True,
+                        allow_mutate=True,
+                    )
+                )
+            except Exception as exc:
+                log.debug("Local unknown-speaker clustering skipped: %s", exc)
         inbox_clip_id: str | None = None
         if text or (bio.get("available") and not bio.get("confident")):
             try:
@@ -4416,11 +4716,14 @@ class AlfredAdminContext:
         else:
             sp_key = req_sp
 
-        profile = self.hps.registry.get(sp_key) if sp_key != "unknown" else None
+        profile = self.hps.registry.get(sp_key) if sp_key != "unknown" and not is_unknown_cluster_id(sp_key) else None
         voice_access = profile.voice_access if profile is not None else "none"
         if profile is not None:
             speaker_name = profile.display_name
             requester_id = profile.person_id
+        elif is_unknown_cluster_id(sp_key):
+            speaker_name = format_cluster_display_name(sp_key)
+            requester_id = sp_key
         elif sp_key == "unknown":
             speaker_name = "Nieznany głos"
             requester_id = "unknown"
@@ -4429,6 +4732,13 @@ class AlfredAdminContext:
             requester_id = sp_key or "guest"
 
         def _deny_reason_text() -> str:
+            if auto_mode and is_unknown_cluster_id(requester_id):
+                sc = round(float(bio.get("cluster_score") or bio.get("score") or 0.0) * 100)
+                smp = int(bio.get("cluster_samples") or 1)
+                return (
+                    f"Resident-Only Wake (biometria Auto): wykryto nieznanego mówcę {speaker_name} "
+                    f"({sc}% • {smp} prób.) — przypisz go w zakładce 🧬 Biometria głosu, jeśli to domownik."
+                )
             if auto_mode and requester_id == "unknown":
                 r = str(bio.get("reason") or "")
                 sc = round(float(bio.get("score") or 0.0) * 100)
@@ -5786,6 +6096,21 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.synthesize_chime_wav(kind))
                 elif path == "/api/audio/biometrics":
                     self._send_json(ctx.biometrics_status())
+                elif path == "/api/audio/biometrics/clusters":
+                    self._send_json({"clusters": ctx.list_unknown_speaker_clusters()})
+                elif path == "/api/audio/biometrics/clusters/sample":
+                    cid = (qs.get("cluster_id") or [""])[0]
+                    sid_tok = (qs.get("sample_id") or [""])[0]
+                    dl = ((qs.get("download") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    wav_bytes, fname = ctx.get_unknown_cluster_sample_wav(cid, sid_tok)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    if dl:
+                        self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.end_headers()
+                    self.wfile.write(wav_bytes)
                 elif path == "/api/audio/biometrics/inbox":
                     only_un = ((qs.get("only_unassigned") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
                     lim = int((qs.get("limit") or ["30"])[0])
@@ -6712,13 +7037,40 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             delete_all=bool(body.get("all", False)),
                         )
                     )
+                elif path == "/api/audio/biometrics/clusters/promote":
+                    self._send_json(
+                        ctx.promote_unknown_speaker_cluster(
+                            str(body.get("cluster_id") or ""),
+                            str(body.get("person_id") or ""),
+                            create_person=body.get("create_person") if isinstance(body.get("create_person"), dict) else None,
+                            add_voice_samples=bool(body.get("add_voice_samples", True)),
+                            retroactive=bool(body.get("retroactive", True)),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/clusters/merge":
+                    self._send_json(
+                        ctx.merge_unknown_speaker_clusters(
+                            str(body.get("source_cluster_id") or ""),
+                            str(body.get("target_cluster_id") or ""),
+                            retroactive=bool(body.get("retroactive", True)),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/clusters/delete":
+                    self._send_json(
+                        ctx.delete_unknown_speaker_cluster(
+                            cluster_id=str(body.get("cluster_id") or "") or None,
+                            delete_all=bool(body.get("all", False)),
+                        )
+                    )
                 elif path == "/api/audio/biometrics/config":
                     th_raw = body.get("threshold")
                     mg_raw = body.get("min_margin")
+                    cl_raw = body.get("cluster_threshold")
                     self._send_json(
                         ctx.update_biometrics_config(
                             threshold=float(th_raw) if th_raw not in (None, "") else None,
                             min_margin=float(mg_raw) if mg_raw not in (None, "") else None,
+                            cluster_threshold=float(cl_raw) if cl_raw not in (None, "") else None,
                         )
                     )
                 elif path == "/api/chat":

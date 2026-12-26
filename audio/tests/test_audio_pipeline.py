@@ -5,10 +5,12 @@ from __future__ import annotations
 import array
 import math
 import os
+import tempfile
 import threading
 import time
 import unittest
 import uuid
+from pathlib import Path
 
 from audio.archiver import L1Archiver
 from audio.dedup import MultiNodeDeduplicator
@@ -660,6 +662,172 @@ class TestAudioLiveRedisPostgres(unittest.TestCase):
             # Clean up test row & stream
             cur.execute("DELETE FROM memory_l1 WHERE external_utterance_id = %s", (uid,))
         l1_stream._r.delete(stream_key)
+
+
+class TestUnknownSpeakerClusteringAndPassiveBiometrics(unittest.TestCase):
+    def test_continuous_unknown_clustering_multi_speaker_passive_wavs_and_short_blip(self) -> None:
+        from audio.speaker_id import (
+            SpeakerIdentifier,
+            format_cluster_display_name,
+            is_unknown_cluster_id,
+        )
+
+        # Deterministic synthetic 4-dim voice embeddings keyed by frequency/amplitude signature
+        def _fake_extract(pcm: bytes) -> list[float]:
+            if len(pcm) < 640:
+                return []
+            # Distinguish speakers by their first 16-bit sample value
+            s0 = int.from_bytes(pcm[:2], "little", signed=True)
+            if s0 == 1000:
+                return [1.0, 0.05, 0.0, 0.0]  # Speaker A
+            if s0 == 1020:
+                return [0.97, 0.12, 0.02, 0.0]  # Speaker A (slightly varied conversational clip)
+            if s0 == 2000:
+                return [0.0, 1.0, 0.05, 0.0]  # Speaker B
+            return [0.0, 0.0, 1.0, 0.0]  # Speaker C
+
+        def _pcm_for(marker: int, ms: int) -> bytes:
+            n = int(16000 * ms / 1000)
+            # Alternating +/- amplitude with marker in first sample so RMS >> 150
+            first = int(marker).to_bytes(2, "little", signed=True)
+            rest = b"".join(
+                (2000 if (i % 2 == 0) else -2000).to_bytes(2, "little", signed=True)
+                for i in range(n - 1)
+            )
+            return first + rest
+
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td) / "profiles.json"
+            sid = SpeakerIdentifier(
+                extractor=_fake_extract,
+                threshold=0.60,
+                min_margin=0.06,
+                cluster_threshold=0.48,
+                model_name="mock-cam++",
+                profiles_path=vp,
+            )
+            self.assertIsNotNone(sid.cluster_store)
+            assert sid.cluster_store is not None
+
+            # 1. Zero enrolled profiles: Speaker A -> auto-creates speaker_1 (Osoba#1) with passive WAV
+            r1 = sid.identify_dict(_pcm_for(1000, 1200), zone="salon", text_preview="Hej, co na obiad?")
+            self.assertEqual(r1["detected_speaker"], "speaker_1")
+            self.assertEqual(r1["detected_name"], "Osoba#1")
+            self.assertFalse(r1["confident"])
+            self.assertTrue(r1["is_unknown_cluster"])
+            self.assertTrue(r1["cluster_new"])
+            self.assertEqual(r1["cluster_samples"], 1)
+            self.assertTrue(is_unknown_cluster_id("speaker_1"))
+            self.assertEqual(format_cluster_display_name("speaker_1"), "Osoba#1")
+
+            # 2. Speaker B (orthogonal) -> auto-creates speaker_2 (Osoba#2)
+            r2 = sid.identify_dict(_pcm_for(2000, 1200), zone="kuchnia", text_preview="Zrobię makaron")
+            self.assertEqual(r2["detected_speaker"], "speaker_2")
+            self.assertEqual(r2["detected_name"], "Osoba#2")
+            self.assertTrue(r2["cluster_new"])
+
+            # 3. Speaker A speaks again -> matches speaker_1, accumulates 2nd passive WAV & updates centroid
+            r3 = sid.identify_dict(_pcm_for(1020, 1300), zone="salon", text_preview="Super pomysł!")
+            self.assertEqual(r3["detected_speaker"], "speaker_1")
+            self.assertEqual(r3["detected_name"], "Osoba#1")
+            self.assertFalse(r3["cluster_new"])
+            self.assertEqual(r3["cluster_utterances"], 2)
+            self.assertEqual(r3["cluster_samples"], 2)
+            self.assertGreater(r3["cluster_score"], 0.90)
+
+            # 4. Short 500 ms blip from new Speaker C -> must NOT create a junk Osoba#3 cluster
+            r_short_c = sid.identify_dict(_pcm_for(3000, 500), zone="salon", text_preview="hm")
+            self.assertEqual(r_short_c["detected_speaker"], "unknown")
+            self.assertFalse(r_short_c["is_unknown_cluster"])
+
+            # 5. Short 500 ms blip from Speaker A -> attributes to speaker_1 without creating extra WAV
+            r_short_a = sid.identify_dict(_pcm_for(1000, 500), zone="salon", text_preview="tak")
+            self.assertEqual(r_short_a["detected_speaker"], "speaker_1")
+            self.assertEqual(r_short_a["cluster_samples"], 2)
+
+            # 6. Read-only verify mode (allow_create=False, allow_mutate=False) matches speaker_1 without mutating
+            r_ver = sid.identify_dict(_pcm_for(3000, 1200), allow_create=False, allow_mutate=False)
+            self.assertEqual(r_ver["detected_speaker"], "unknown")
+            r_ver_a = sid.identify_dict(_pcm_for(1000, 1200), allow_create=False, allow_mutate=False)
+            self.assertEqual(r_ver_a["detected_speaker"], "speaker_1")
+            self.assertEqual(r_ver_a["cluster_utterances"], 3)  # unchanged from step 5
+
+            # 7. Listing never leaks raw float vectors; WAV clip is readable on disk with 0600 perms
+            clusters = sid.cluster_store.list_clusters()
+            self.assertEqual(len(clusters), 2)
+            for c in clusters:
+                self.assertNotIn("centroid", c)
+            c1 = next(c for c in clusters if c["cluster_id"] == "speaker_1")
+            wav_bytes, fname = sid.cluster_store.get_cluster_sample_wav("speaker_1", c1["samples"][0]["sample_id"])
+            self.assertTrue(wav_bytes.startswith(b"RIFF"))
+            self.assertIn("speaker_1", fname)
+
+            # 8. Merge speaker_2 -> speaker_1 combines WAVs and removes speaker_2
+            mg = sid.cluster_store.merge_clusters("speaker_2", "speaker_1")
+            self.assertEqual(mg["target_cluster_id"], "speaker_1")
+            self.assertEqual(mg["moved_wavs"], 1)
+            self.assertEqual(len(sid.cluster_store.list_clusters()), 1)
+
+    def test_gateway_skips_clustering_on_hallucination_or_private_mode_and_updates_preview_on_pass2(self) -> None:
+        from audio.speaker_id import SpeakerIdentifier
+
+        class _MemStream:
+            def __init__(self) -> None:
+                self.events: list[dict] = []
+
+            def publish(self, **kw) -> str:
+                self.events.append(kw)
+                return f"{len(self.events)}-0"
+
+            def publish_refined(self, **kw) -> str:
+                return self.publish(event="utterance_refined", **kw)
+
+        with tempfile.TemporaryDirectory() as td:
+            vp = Path(td) / "profiles.json"
+            sid = SpeakerIdentifier(
+                extractor=lambda pcm: [0.6, 0.8, 0.0] if len(pcm) >= 640 else [],
+                threshold=0.60,
+                cluster_threshold=0.48,
+                model_name="mock-cam++",
+                profiles_path=vp,
+            )
+            assert sid.cluster_store is not None
+            state = {"fast_text": "Napisy stworzone przez społeczność Amara.org"}
+            fast = MockSTTBackend("parakeet", lambda _p: (state["fast_text"], 0.85))
+            acc = MockSTTBackend("whisper-turbo", lambda _p: ("Kupimy jutro świeży chleb w piekarni.", 0.96))
+            gw = AudioGateway(
+                sources=[],
+                transcriber=DualPassTranscriber(fast=fast, accurate=acc, policy=DualPassPolicy(mode="always", min_refine_ms=200)),
+                l1_stream=_MemStream(),
+                speaker_identifier=sid,
+            )
+            gw.start()
+            try:
+                pcm = _tone_pcm(1200)
+                # 1. Hallucination must NOT spawn any Osoba# cluster!
+                r_hal = gw.ingest_utterance(pcm, zone="salon", source_type="edge")
+                self.assertTrue(r_hal["dropped"])
+                self.assertEqual(len(sid.cluster_store.list_clusters()), 0)
+
+                # 2. Private-mode ambient speech must NOT spawn any Osoba# cluster!
+                state["fast_text"] = "Tajna rozmowa w trybie prywatnym"
+                r_priv = gw.ingest_utterance(pcm, zone="salon", source_type="edge", respect_privacy=True, private_mode_override=True)
+                self.assertTrue(r_priv["dropped"])
+                self.assertEqual(len(sid.cluster_store.list_clusters()), 0)
+
+                # 3. Valid non-private utterance spawns speaker_1 (Osoba#1), and Pass 2 updates preview quote!
+                state["fast_text"] = "Kupimy jutro chleb w piekarni"
+                r_ok = gw.ingest_utterance(pcm, zone="salon", source_type="edge", respect_privacy=True, private_mode_override=False)
+                self.assertFalse(r_ok["dropped"])
+                self.assertEqual(r_ok["speaker"], "speaker_1")
+                self.assertEqual(r_ok["biometrics"]["detected_name"], "Osoba#1")
+                self.assertTrue(r_ok["biometrics"]["is_unknown_cluster"])
+            finally:
+                gw.stop(drain_refine=True)
+
+            clusters = sid.cluster_store.list_clusters()
+            self.assertEqual(len(clusters), 1)
+            self.assertEqual(clusters[0]["last_text"], "Kupimy jutro świeży chleb w piekarni.")
 
 
 if __name__ == "__main__":

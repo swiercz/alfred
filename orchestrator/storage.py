@@ -7710,8 +7710,10 @@ class PostgresStore:
             conds.append("scope NOT LIKE 'PRIVATE:%%'")
         if sp_f == "unknown":
             conds.append(
-                "(speaker IS NULL OR TRIM(speaker) = '' OR LOWER(speaker) IN ('unknown', 'nieznany', 'guest', 'gosc', 'gość'))"
+                "(speaker IS NULL OR TRIM(speaker) = '' OR LOWER(speaker) IN ('unknown', 'nieznany', 'guest', 'gosc', 'gość') OR LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\')"
             )
+        elif sp_f == "clusters":
+            conds.append("LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\'")
         elif sp_f and sp_f != "all":
             conds.append("LOWER(speaker) = %s")
             params.append(sp_f)
@@ -7738,6 +7740,11 @@ class PostgresStore:
                     "utterance_id": int(r[0]),
                     "zone": str(r[1] or ""),
                     "speaker": str(r[2] or "unknown"),
+                    "speaker_display_name": (
+                        f"Osoba#{m.group(1)}"
+                        if (m := re.match(r"^speaker_([1-9]\d*)$", str(r[2] or "").strip().lower()))
+                        else str(r[2] or "unknown")
+                    ),
                     "text": str(r[3] or ""),
                     "ts": r[4].isoformat() if r[4] else None,
                     "session_id": r[5],
@@ -7800,6 +7807,257 @@ class PostgresStore:
             "updated": len(updated_rows),
             "utterance_ids": [int(r[0]) for r in updated_rows],
             "l2_marked_recompress": len(sess_ids),
+        }
+
+    def admin_promote_speaker_cluster(
+        self,
+        cluster_id: str,
+        target_person_id: str,
+        target_display_name: str,
+        *,
+        allow_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Retroactively rewrite an unknown speaker cluster (`speaker_N` / `Osoba#N`) across L1, L2, L3, and KG.
+
+        Works both for promoting `Osoba#N` -> known catalog person (`marta` / `Marta`) AND for
+        merging `Osoba#A` -> `Osoba#B` (`speaker_3` -> `speaker_1` / `Osoba#1`).
+        """
+        cid = (cluster_id or "").strip().lower()
+        m_cid = re.match(r"^speaker_([1-9]\d*)$", cid)
+        if not m_cid:
+            raise ValueError(f"Nieprawidłowy identyfikator klastra: {cluster_id!r}")
+        pid = (target_person_id or "").strip().lower()
+        if not pid or pid in ("auto", "unknown") or pid == cid:
+            raise ValueError(f"Nieprawidłowy docelowy person_id: {target_person_id!r}")
+        disp = (target_display_name or "").strip() or pid
+        display_alias = f"Osoba#{m_cid.group(1)}"
+        alias_lower = display_alias.lower()
+        # Exact non-prefix token matcher so `speaker_1`/`Osoba#1` NEVER mangles `speaker_10`/`Osoba#10`!
+        token_re = re.compile(
+            rf"(?<![A-Za-z0-9_])(?:{re.escape(cid)}|{re.escape(display_alias)})(?![0-9])",
+            re.IGNORECASE,
+        )
+
+        def _replace_prose(text: str | None) -> tuple[str | None, bool]:
+            if not text:
+                return text, False
+            new_t = token_re.sub(disp, text)
+            return new_t, new_t != text
+
+        def _replace_json_recursive(val: Any) -> tuple[Any, bool]:
+            if isinstance(val, str):
+                low = val.strip().lower()
+                if low == cid:
+                    return pid, True
+                if low == alias_lower:
+                    return disp, True
+                new_s = token_re.sub(disp, val)
+                return new_s, new_s != val
+            if isinstance(val, list):
+                changed_any = False
+                out_list = []
+                for item in val:
+                    nv, ch = _replace_json_recursive(item)
+                    if ch:
+                        changed_any = True
+                    out_list.append(nv)
+                return out_list, changed_any
+            if isinstance(val, dict):
+                changed_any = False
+                out_dict: dict[str, Any] = {}
+                for k, v in val.items():
+                    nk = pid if str(k).strip().lower() == cid else (disp if str(k).strip().lower() == alias_lower else k)
+                    if nk != k:
+                        changed_any = True
+                    nv, ch = _replace_json_recursive(v)
+                    if ch:
+                        changed_any = True
+                    out_dict[nk] = nv
+                return out_dict, changed_any
+            return val, False
+
+        l1_updated = 0
+        l2_updated = 0
+        l2_recompress_ids: set[str] = set()
+        l3_updated = 0
+        kg_entities_updated = 0
+        kg_relations_updated = 0
+
+        scope_clause = "" if allow_vaults else " AND scope NOT LIKE 'PRIVATE:%%'"
+        like_cid = f"%{cid}%"
+        like_alias = f"%{display_alias}%"
+
+        with self._tx() as cur:
+            # 1. memory_l1: exact speaker rewrite + mark parent L2 sessions for recompress
+            cur.execute(
+                f"""
+                UPDATE memory_l1
+                SET speaker = %s
+                WHERE LOWER(speaker) = %s{scope_clause}
+                RETURNING utterance_id, session_id
+                """,
+                (pid, cid),
+            )
+            l1_rows = cur.fetchall()
+            l1_updated = len(l1_rows)
+            for _uid, sid in l1_rows:
+                if sid:
+                    l2_recompress_ids.add(str(sid))
+
+            # 2. memory_l2: participants, positions, active_topic, rolling_summary
+            cur.execute(
+                f"""
+                SELECT session_id, active_topic, participants, positions, rolling_summary
+                FROM memory_l2
+                WHERE (
+                    participants::text ILIKE %s OR participants::text ILIKE %s
+                    OR positions::text ILIKE %s OR positions::text ILIKE %s
+                    OR COALESCE(active_topic, '') ILIKE %s OR COALESCE(active_topic, '') ILIKE %s
+                    OR COALESCE(rolling_summary, '') ILIKE %s OR COALESCE(rolling_summary, '') ILIKE %s
+                ){scope_clause}
+                """,
+                (like_cid, like_alias, like_cid, like_alias, like_cid, like_alias, like_cid, like_alias),
+            )
+            for sid, topic, parts, positions, summary in cur.fetchall():
+                new_topic, ch_topic = _replace_prose(topic)
+                new_summary, ch_sum = _replace_prose(summary)
+                new_parts_raw, ch_parts = _replace_json_recursive(parts if isinstance(parts, list) else [])
+                # Deduplicate participants preserving order
+                dedup_parts: list[Any] = []
+                seen_p: set[str] = set()
+                for item in new_parts_raw:
+                    key = str(item).strip().lower()
+                    if key and key in seen_p:
+                        ch_parts = True
+                        continue
+                    if key:
+                        seen_p.add(key)
+                    dedup_parts.append(item)
+                new_pos, ch_pos = _replace_json_recursive(positions)
+                if ch_topic or ch_sum or ch_parts or ch_pos:
+                    cur.execute(
+                        """
+                        UPDATE memory_l2
+                        SET active_topic = %s,
+                            participants = %s::jsonb,
+                            positions = %s::jsonb,
+                            rolling_summary = %s,
+                            needs_recompress = TRUE,
+                            updated_at = NOW()
+                        WHERE session_id = %s
+                        """,
+                        (
+                            new_topic,
+                            json.dumps(dedup_parts, ensure_ascii=False),
+                            json.dumps(new_pos, ensure_ascii=False),
+                            new_summary,
+                            str(sid),
+                        ),
+                    )
+                    l2_updated += 1
+                    l2_recompress_ids.add(str(sid))
+
+            if l2_recompress_ids:
+                cur.execute(
+                    "UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = ANY(%s)",
+                    (sorted(l2_recompress_ids),),
+                )
+
+            # 3. memory_l3: owner_id, source, content
+            cur.execute(
+                f"""
+                SELECT fact_id, owner_id, source, content
+                FROM memory_l3
+                WHERE (
+                    LOWER(owner_id) = %s
+                    OR source ILIKE %s OR source ILIKE %s
+                    OR content ILIKE %s OR content ILIKE %s
+                ){scope_clause}
+                """,
+                (cid, like_cid, like_alias, like_cid, like_alias),
+            )
+            for fid, owner_id, src_str, content in cur.fetchall():
+                new_owner = pid if str(owner_id or "").strip().lower() in (cid, alias_lower) else owner_id
+                new_src = token_re.sub(pid, str(src_str or ""))
+                new_content, ch_c = _replace_prose(content)
+                if new_owner != owner_id or new_src != (src_str or "") or ch_c:
+                    cur.execute(
+                        "UPDATE memory_l3 SET owner_id = %s, source = %s, content = %s WHERE fact_id = %s",
+                        (new_owner, new_src, new_content, int(fid)),
+                    )
+                    l3_updated += 1
+
+            # 4. Knowledge Graph entities & links (rename or merge safely on UNIQUE (kind, name))
+            cur.execute(
+                f"""
+                SELECT entity_id, kind, name
+                FROM kg_entities
+                WHERE LOWER(name) IN (%s, %s){scope_clause}
+                """,
+                (cid, alias_lower),
+            )
+            for eid, kind, _ename in cur.fetchall():
+                cur.execute(
+                    "SELECT entity_id FROM kg_entities WHERE kind = %s AND LOWER(name) = LOWER(%s) LIMIT 1",
+                    (kind, disp),
+                )
+                existing = cur.fetchone()
+                if existing and int(existing[0]) != int(eid):
+                    target_eid = int(existing[0])
+                    cur.execute(
+                        """
+                        INSERT INTO kg_entity_links (entity_id, target_type, target_id, scope)
+                        SELECT %s, target_type, target_id, scope
+                        FROM kg_entity_links
+                        WHERE entity_id = %s
+                        ON CONFLICT (entity_id, target_type, target_id) DO NOTHING
+                        """,
+                        (target_eid, int(eid)),
+                    )
+                    cur.execute("DELETE FROM kg_entities WHERE entity_id = %s", (int(eid),))
+                else:
+                    cur.execute(
+                        "UPDATE kg_entities SET name = %s, updated_at = NOW() WHERE entity_id = %s",
+                        (disp, int(eid)),
+                    )
+                kg_entities_updated += 1
+
+            # 5. Knowledge Graph relations (merge safely on UNIQUE (subject_name, predicate, object_name))
+            cur.execute(
+                f"""
+                SELECT relation_id, subject_name, predicate, object_name, scope, created_by, confirmed
+                FROM kg_relations
+                WHERE (LOWER(subject_name) IN (%s, %s) OR LOWER(object_name) IN (%s, %s)){scope_clause}
+                """,
+                (cid, alias_lower, cid, alias_lower),
+            )
+            for rel_id, subj, pred, obj, r_scope, created_by, confirmed in cur.fetchall():
+                new_subj = disp if str(subj or "").strip().lower() in (cid, alias_lower) else subj
+                new_obj = disp if str(obj or "").strip().lower() in (cid, alias_lower) else obj
+                cur.execute("DELETE FROM kg_relations WHERE relation_id = %s", (int(rel_id),))
+                if str(new_subj or "").strip().lower() != str(new_obj or "").strip().lower():
+                    cur.execute(
+                        """
+                        INSERT INTO kg_relations (subject_name, predicate, object_name, scope, created_by, confirmed)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (subject_name, predicate, object_name) DO NOTHING
+                        """,
+                        (new_subj, pred, new_obj, r_scope, created_by, bool(confirmed)),
+                    )
+                kg_relations_updated += 1
+
+        return {
+            "ok": True,
+            "cluster_id": cid,
+            "display_alias": display_alias,
+            "target_person_id": pid,
+            "target_display_name": disp,
+            "l1_updated": l1_updated,
+            "l2_updated": l2_updated,
+            "l2_marked_recompress": len(l2_recompress_ids),
+            "l3_updated": l3_updated,
+            "kg_entities_updated": kg_entities_updated,
+            "kg_relations_updated": kg_relations_updated,
         }
 
     def admin_update_memory_item(
@@ -8183,6 +8441,36 @@ class RedisL1Buffer:
 
     def clear_zone(self, zone: str) -> None:
         self._r.delete(f"l1:{zone}")
+
+    def rename_speaker(self, old_speaker: str, new_speaker: str) -> int:
+        """Retroactively rewrite `speaker` across all live RAM L1 sorted sets (`l1:*`)."""
+        old_l = (old_speaker or "").strip().lower()
+        new_s = (new_speaker or "").strip().lower()
+        if not old_l or not new_s or old_l == new_s:
+            return 0
+        updated = 0
+        for key in self._r.scan_iter(match="l1:*"):
+            rows = self._r.zrange(key, 0, -1, withscores=True)
+            if not rows:
+                continue
+            pipe = self._r.pipeline()
+            key_changed = False
+            for raw_member, score in rows:
+                try:
+                    obj = json.loads(raw_member)
+                except Exception:
+                    continue
+                if isinstance(obj, dict) and str(obj.get("speaker") or "").strip().lower() == old_l:
+                    obj["speaker"] = new_s
+                    new_member = json.dumps(obj, ensure_ascii=False)
+                    pipe.zrem(key, raw_member)
+                    pipe.zadd(key, {new_member: score})
+                    updated += 1
+                    key_changed = True
+            if key_changed:
+                pipe.expire(key, self.ttl_seconds)
+                pipe.execute()
+        return updated
 
 
 class RedisTtsBus:
