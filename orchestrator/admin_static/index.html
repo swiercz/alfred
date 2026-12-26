@@ -93,7 +93,14 @@
             <span id="chat-vault-live-pill" class="pill pill-vault" title="Pokazuje na żywo, czy obecna kombinacja Mówcy, Trybu domu i Kanału odblokowuje sejf osobisty (zawsze lokalnie przez Bociana)">🔐 Sejf Przemka</span>
             <span id="chat-ctx-summary" class="pill pill-muted">biuro • public • auto</span>
             <div class="btn-row" style="margin-left:auto">
-              <button type="button" id="btn-chat-export" class="btn btn-secondary btn-sm" title="Pobierz rozmowę jako plik Markdown (.md)">⬇️ Eksport</button>
+              <details class="archive-dd">
+                <summary class="btn btn-secondary btn-sm" id="btn-chat-export" title="Pobierz lub skopiuj pełną historię czatu ze wszystkimi informacjami debugowymi">⬇️ Eksport ▾</summary>
+                <div class="archive-dd-menu">
+                  <button type="button" class="archive-dd-item" id="btn-chat-export-json">{} Pobierz pełny JSON (z debug)</button>
+                  <button type="button" class="archive-dd-item" id="btn-chat-export-md">📝 Pobierz Markdown + JSON debug</button>
+                  <button type="button" class="archive-dd-item" id="btn-chat-copy-json">📋 Kopiuj pełny JSON do schowka</button>
+                </div>
+              </details>
               <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm" title="Wyczyść historię czatu w tej przeglądarce">🗑️ Wyczyść</button>
             </div>
           </div>

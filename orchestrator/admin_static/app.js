@@ -279,27 +279,165 @@ function updateChatContextSummary() {
   }
 }
 
-function exportChatHistoryMarkdown() {
+function buildChatExportObject() {
   const entries = loadChatHistory();
-  if (!entries.length) {
+  const messages = entries.map((e, idx) => {
+    const tsIso = e.ts ? new Date(e.ts).toISOString() : null;
+    if (e.role === "user") {
+      return {
+        index: idx + 1,
+        role: "user",
+        ts: e.ts || null,
+        ts_iso: tsIso,
+        text: e.text || "",
+        ctx_label: e.ctxLabel || "",
+        request: e.request || null,
+      };
+    }
+    if (e.role === "alfred") {
+      const r = e.res || {};
+      return {
+        index: idx + 1,
+        role: "alfred",
+        ts: e.ts || null,
+        ts_iso: tsIso,
+        text: r.text ?? e.text ?? "",
+        denied: !!r.denied,
+        deny_reason: r.deny_reason || null,
+        route: r.route || null,
+        backend: r.backend || null,
+        model_used: r.model_used || null,
+        ttft_ms: r.ttft_ms ?? null,
+        total_ms: r.total_ms ?? null,
+        channel: r.channel || null,
+        vault_used: !!r.vault_used,
+        vault_withheld: !!r.vault_withheld,
+        sensitive_context_downgrade: !!r.sensitive_context_downgrade,
+        pii_masked: r.pii_masked || [],
+        l3_used: r.l3_used ?? 0,
+        historical_l2_used: r.historical_l2_used ?? 0,
+        messages_used: r.messages_used ?? 0,
+        digests_used: r.digests_used ?? 0,
+        saved_to_memory: !!r.saved_to_memory,
+        memory_save: r.memory_save || null,
+        tool_results: r.tool_results || [],
+        blocked_tools: r.blocked_tools || [],
+        signal_details: r.signal_details || null,
+        private_channel_note: r.private_channel_note || null,
+        chime_confirm: !!r.chime_confirm,
+        has_more: !!r.has_more,
+        debug_context: r.debug_context || null,
+        raw_response: r,
+      };
+    }
+    return {
+      index: idx + 1,
+      role: e.role || "error",
+      ts: e.ts || null,
+      ts_iso: tsIso,
+      text: e.text || "",
+    };
+  });
+  return {
+    schema: "alfred-admin-chat-export-v2",
+    exported_at: new Date().toISOString(),
+    debug_mode: !!debugModeEnabled,
+    entries_count: messages.length,
+    current_ui_prefs: {
+      speaker: $("#chat-speaker")?.value || null,
+      zone: $("#chat-zone")?.value || null,
+      house_mode: $("#chat-house-mode")?.value || null,
+      channel: $("#chat-channel")?.value || null,
+      chat_mode: $("#chat-mode")?.value || null,
+      children_present: !!$("#chat-children")?.checked,
+      remote_audience: !!$("#chat-remote")?.checked,
+      private_mode: !!$("#chat-private")?.checked,
+      save_to_memory: !!$("#chat-save-memory")?.checked,
+    },
+    messages,
+  };
+}
+
+function _chatExportStamp() {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}-${pad(d.getMinutes())}`;
+}
+
+function exportChatHistoryJson() {
+  const payload = buildChatExportObject();
+  if (!payload.messages.length) {
     showToast("Historia czatu jest pusta", true);
     return;
   }
-  const lines = [`# Historia czatu Alfreda (${new Date().toLocaleString("pl-PL")})`, ""];
-  for (const e of entries) {
-    const who = e.role === "user" ? `**${e.speaker || "Użytkownik"}** (${e.zone || "?"} • ${e.house_mode || "?"})` : `**Alfred** (${e.backend || "?"} / ${e.route || "?"})`;
-    lines.push(`### ${who}`);
-    lines.push(String(e.text || ""));
-    if (e.signal_details) lines.push("", `> Signal: ${e.signal_details}`);
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `alfred-chat-debug-${_chatExportStamp()}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  showToast(`Pobrano pełną historię czatu z debugiem (.json, ${payload.messages.length} wpisów)`);
+}
+
+async function copyChatHistoryJson() {
+  const payload = buildChatExportObject();
+  if (!payload.messages.length) {
+    showToast("Historia czatu jest pusta", true);
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(JSON.stringify(payload, null, 2));
+    showToast(`Skopiowano pełny JSON historii czatu (${payload.messages.length} wpisów)`);
+  } catch {
+    showToast("Nie udało się skopiować do schowka", true);
+  }
+}
+
+function exportChatHistoryMarkdown() {
+  const payload = buildChatExportObject();
+  if (!payload.messages.length) {
+    showToast("Historia czatu jest pusta", true);
+    return;
+  }
+  const lines = [
+    `# Historia czatu Alfreda (${new Date().toLocaleString("pl-PL")})`,
+    `- Tryb Debug: \`${payload.debug_mode ? "ON" : "OFF"}\` • Wpisów: **${payload.messages.length}**`,
+    "",
+  ];
+  for (const m of payload.messages) {
+    const timeStr = m.ts_iso ? fmtTime(m.ts_iso) : "—";
+    if (m.role === "user") {
+      lines.push(`### 👤 Użytkownik (${m.ctx_label || "—"}) • ${timeStr}`);
+      lines.push(m.text);
+      if (m.request) {
+        lines.push("", "```json", JSON.stringify({ request: m.request }, null, 2), "```");
+      }
+    } else if (m.role === "alfred") {
+      const modelTag = m.model_used && m.model_used !== m.backend ? ` (${m.model_used})` : "";
+      lines.push(`### 🤖 Alfred — \`${m.route || "?"}\` • \`${(m.backend || "?") + modelTag}\` • TTFT ${m.ttft_ms ?? "?"} ms / Razem ${m.total_ms ?? "?"} ms • ${timeStr}`);
+      lines.push(m.denied ? `🚫 ${m.deny_reason}` : m.text);
+      if (m.signal_details) lines.push("", `> 📱 Signal: ${m.signal_details}`);
+      if (m.private_channel_note) lines.push("", `> 🛡️ Prywatność: ${m.private_channel_note}`);
+      if (m.tool_results && m.tool_results.length) {
+        lines.push("", "**HA tool_calls:**", "```json", JSON.stringify(m.tool_results, null, 2), "```");
+      }
+      if (m.debug_context) {
+        lines.push("", "**Debug Context (pełny JSON):**", "```json", JSON.stringify(m.debug_context, null, 2), "```");
+      } else {
+        lines.push("", "**Metadane odpowiedzi (JSON):**", "```json", JSON.stringify(m.raw_response, null, 2), "```");
+      }
+    } else {
+      lines.push(`### ⚠️ Błąd • ${timeStr}`, m.text);
+    }
     lines.push("");
   }
   const blob = new Blob([lines.join("\n")], { type: "text/markdown;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `alfred-chat-${new Date().toISOString().slice(0, 10)}.md`;
+  a.download = `alfred-chat-debug-${_chatExportStamp()}.md`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
-  showToast("Wyeksportowano historię czatu (.md)");
+  showToast(`Pobrano historię czatu z blokami debug JSON (.md, ${payload.messages.length} wpisów)`);
 }
 
 function stopBridgePolling() {
@@ -696,7 +834,7 @@ async function sendChatMessage(question) {
   const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}${vTag}`;
   appendUserBubble(q, ctxLabel);
   const hist = loadChatHistory();
-  hist.push({ role: "user", text: q, ctxLabel, ts: Date.now() });
+  hist.push({ role: "user", text: q, ctxLabel, request: payload, ts: Date.now() });
   saveChatHistory(hist);
 
   const row = createAlfredBubble();
@@ -2997,7 +3135,21 @@ document.addEventListener("DOMContentLoaded", () => {
     sendChatMessage(val);
   });
   $("#btn-chat-clear").addEventListener("click", clearChatHistory);
-  $("#btn-chat-export")?.addEventListener("click", exportChatHistoryMarkdown);
+  $("#btn-chat-export-json")?.addEventListener("click", () => {
+    const dd = $("#btn-chat-export-json").closest("details.archive-dd");
+    if (dd) dd.open = false;
+    exportChatHistoryJson();
+  });
+  $("#btn-chat-export-md")?.addEventListener("click", () => {
+    const dd = $("#btn-chat-export-md").closest("details.archive-dd");
+    if (dd) dd.open = false;
+    exportChatHistoryMarkdown();
+  });
+  $("#btn-chat-copy-json")?.addEventListener("click", () => {
+    const dd = $("#btn-chat-copy-json").closest("details.archive-dd");
+    if (dd) dd.open = false;
+    copyChatHistoryJson();
+  });
   $("#btn-chat-mic").addEventListener("click", () => toggleMicRecording(false));
   $("#btn-chat-stop-audio").addEventListener("click", () => audioQueue.stop());
   document.addEventListener("keydown", (e) => {
