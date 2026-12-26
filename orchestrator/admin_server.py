@@ -548,6 +548,107 @@ class BridgePairingController:
             b64 = base64.b64encode(r.read(2 * 1024 * 1024)).decode("ascii")
             return {"qr_data_url": f"data:image/png;base64,{b64}", "device_name": device_name}
 
+    def signal_remove_account(self, number: str) -> dict[str, Any]:
+        """Delete local linked-device Signal session data on signal-api (never unregisters phone!)."""
+        num = (number or "").strip()
+        if not num:
+            raise ValueError("Missing Signal account number")
+        url = f"{self.signal_api_url}/v1/devices/{urllib.parse.quote(num, safe='')}/local-data"
+        req = urllib.request.Request(
+            url,
+            data=json.dumps({"ignore_registered": True}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="DELETE",
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return {"account": num, "status": "removed", "http": r.status}
+
+    def _find_existing_mgmt_room(self, token: str, bot_mxid: str) -> str | None:
+        joined = self._synapse_json("/_matrix/client/v3/joined_rooms", token=token).get("joined_rooms", [])
+        for rid in joined:
+            members = self._synapse_json(
+                f"/_matrix/client/v3/rooms/{urllib.parse.quote(rid)}/joined_members", token=token
+            ).get("joined", {})
+            if bot_mxid in members and len(members) <= 2:
+                return rid
+        return None
+
+    def purge_chat_logins(
+        self,
+        *,
+        platforms: list[str],
+        users: list[str] | None = None,
+        redis_client: Any = None,
+        clear_sync_tokens: bool = True,
+    ) -> dict[str, Any]:
+        """Log out and clear saved chat app sessions (WhatsApp, Messenger, Signal) without touching Alfred memory."""
+        allowed_platforms = {"whatsapp", "messenger", "signal"}
+        selected = [p.strip().lower() for p in platforms if p and p.strip().lower() in allowed_platforms]
+        if not selected:
+            raise ValueError("Wybierz przynajmniej jedną platformę: whatsapp, messenger, signal")
+
+        target_users = [u.strip().lower() for u in (users or ["przemek", "marta"]) if u.strip().lower() in ("przemek", "marta")]
+        if not target_users:
+            target_users = ["przemek", "marta"]
+
+        results: dict[str, Any] = {}
+        tokens = self._tokens()
+
+        for bridge in ("whatsapp", "messenger"):
+            if bridge not in selected:
+                continue
+            bot_mxid, prefix = self._bot_meta(bridge)
+            bridge_res: dict[str, Any] = {}
+            for u in target_users:
+                tok = tokens.get(u)
+                if not tok:
+                    bridge_res[u] = {"status": "no_token"}
+                    continue
+                try:
+                    rid = self._find_existing_mgmt_room(tok, bot_mxid)
+                    if not rid:
+                        bridge_res[u] = {"status": "no_session"}
+                        continue
+                    self._send_text(tok, rid, f"{prefix} cancel")
+                    time.sleep(0.3)
+                    self._send_text(tok, rid, f"{prefix} logout all")
+                    bridge_res[u] = {"status": "logout_sent", "room_id": rid}
+                except Exception as exc:
+                    bridge_res[u] = {"status": "error", "error": str(exc)}
+            results[bridge] = bridge_res
+
+        if "signal" in selected:
+            sig_res: list[dict[str, Any]] = []
+            st = self.signal_status()
+            if not st.get("ok"):
+                results["signal"] = {"status": "offline", "error": st.get("error", "signal-api offline"), "removed": []}
+            else:
+                for acc in st.get("accounts") or []:
+                    try:
+                        sig_res.append(self.signal_remove_account(str(acc)))
+                    except Exception as exc:
+                        sig_res.append({"account": str(acc), "status": "error", "error": str(exc)})
+                results["signal"] = {
+                    "status": "cleared" if sig_res else "no_accounts",
+                    "removed": sig_res,
+                }
+
+        sync_tokens_cleared = 0
+        if clear_sync_tokens and redis_client is not None and any(p in selected for p in ("whatsapp", "messenger")):
+            for u in target_users:
+                try:
+                    sync_tokens_cleared += int(redis_client.delete(f"alfred:matrix:sync_token:{u}"))
+                except Exception:
+                    pass
+
+        return {
+            "platforms": selected,
+            "users": target_users,
+            "results": results,
+            "sync_tokens_cleared": sync_tokens_cleared,
+            "memory_preserved": True,
+        }
+
 
 # ---------------------------------------------------------------------------
 # Central Admin Context (Wires Postgres, Redis, TurnHandler, Router, Docker, Bridges)
@@ -766,6 +867,42 @@ class AlfredAdminContext:
                 )
         rows.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
         return rows[: int(limit)]
+
+    def wipe_all_memory(self, *, dry_run: bool = True, include_vaults: bool = False) -> dict[str, Any]:
+        """Preview or wipe ALL memory (L1/L2/L3/KG/messages/digests/router/jobs/Redis) preserving chat logins."""
+        res = self.pg.admin_wipe_all_memory(dry_run=dry_run, include_vaults=include_vaults)
+        if dry_run:
+            return res
+
+        redis_l1_flushed = False
+        streams_trimmed: list[str] = []
+        orchestrator_restarted = False
+
+        try:
+            self.redis_l1._r.flushdb()
+            redis_l1_flushed = True
+        except Exception as exc:
+            log.warning("Could not flush redis-l1 during wipe-all: %s", exc)
+
+        r = self.privacy_store._r
+        for skey in ("stream:l1_transcripts", "stream:wake_commands"):
+            try:
+                r.xtrim(skey, maxlen=0)
+                streams_trimmed.append(skey)
+            except Exception:
+                pass
+
+        # Restart orchestrator so in-RAM L2 ZoneSessions & classifier reset cleanly
+        try:
+            self.docker.restart_service("orchestrator")
+            orchestrator_restarted = True
+        except Exception as exc:
+            log.debug("Orchestrator restart skipped after wipe-all: %s", exc)
+
+        res["redis_l1_flushed"] = redis_l1_flushed
+        res["streams_trimmed"] = streams_trimmed
+        res["orchestrator_restarted"] = orchestrator_restarted
+        return res
 
     def _record_chat_to_memory(self, *, zone: str, speaker: str, text: str) -> dict[str, Any]:
         """Persist a Web Chat user utterance into permanent L1 (PG) and feed stream:l1_transcripts (L2/L3)."""
@@ -1139,6 +1276,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     limit = int((qs.get("limit") or ["80"])[0])
                     q = (qs.get("q") or [""])[0]
                     self._send_json({"debug_mode": True, "rows": ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)})
+                elif path == "/api/kg":
+                    q = (qs.get("q") or [""])[0]
+                    kind = (qs.get("kind") or [""])[0]
+                    limit = int((qs.get("limit") or ["200"])[0])
+                    self._send_json(ctx.pg.admin_kg_list(query=q, kind=kind, limit=limit))
                 elif path == "/api/audit":
                     limit = int((qs.get("limit") or ["40"])[0])
                     self._send_json(ctx.pg.admin_recent_audit(limit=limit))
@@ -1210,6 +1352,92 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             "deleted": deleted,
                             "redis_l1_flushed": redis_flushed,
                         }
+                    )
+                elif path == "/api/memory/wipe-all/preview":
+                    self._send_json(
+                        ctx.wipe_all_memory(
+                            dry_run=True,
+                            include_vaults=bool(body.get("include_vaults", False)),
+                        )
+                    )
+                elif path == "/api/memory/wipe-all":
+                    if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "USUN":
+                        raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'USUN'")
+                    self._send_json(
+                        ctx.wipe_all_memory(
+                            dry_run=False,
+                            include_vaults=bool(body.get("include_vaults", False)),
+                        )
+                    )
+                elif path == "/api/kg/entity/save":
+                    eid = body.get("entity_id")
+                    aliases_raw = body.get("aliases")
+                    if isinstance(aliases_raw, str):
+                        aliases = [a.strip() for a in aliases_raw.split(",") if a.strip()]
+                    elif isinstance(aliases_raw, list):
+                        aliases = [str(a).strip() for a in aliases_raw if str(a).strip()]
+                    else:
+                        aliases = []
+                    if eid not in (None, ""):
+                        out = ctx.pg.admin_kg_update_entity(
+                            int(eid),
+                            kind=str(body.get("kind") or ""),
+                            name=str(body.get("name") or ""),
+                            aliases=aliases,
+                            rename_relations=bool(body.get("rename_relations", True)),
+                        )
+                    else:
+                        out = ctx.pg.admin_kg_create_entity(
+                            kind=str(body.get("kind") or ""),
+                            name=str(body.get("name") or ""),
+                            aliases=aliases,
+                        )
+                    self._send_json({"entity": out})
+                elif path == "/api/kg/entity/delete":
+                    eid = body.get("entity_id")
+                    if eid in (None, ""):
+                        raise ValueError("Wymagane entity_id")
+                    out = ctx.pg.admin_kg_delete_entity(
+                        int(eid),
+                        delete_relations=bool(body.get("delete_relations", False)),
+                    )
+                    self._send_json(out)
+                elif path == "/api/kg/relation/save":
+                    rid = body.get("relation_id")
+                    if rid not in (None, ""):
+                        out = ctx.pg.admin_kg_update_relation(
+                            int(rid),
+                            subject_name=str(body.get("subject_name") or ""),
+                            predicate=str(body.get("predicate") or ""),
+                            object_name=str(body.get("object_name") or ""),
+                            confirmed=bool(body.get("confirmed", True)),
+                        )
+                    else:
+                        out = ctx.pg.admin_kg_create_relation(
+                            subject_name=str(body.get("subject_name") or ""),
+                            predicate=str(body.get("predicate") or ""),
+                            object_name=str(body.get("object_name") or ""),
+                            confirmed=bool(body.get("confirmed", True)),
+                        )
+                    self._send_json({"relation": out})
+                elif path == "/api/kg/relation/delete":
+                    rid = body.get("relation_id")
+                    if rid in (None, ""):
+                        raise ValueError("Wymagane relation_id")
+                    self._send_json({"deleted": ctx.pg.admin_kg_delete_relation(int(rid))})
+                elif path == "/api/bridges/logins/purge":
+                    if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "WYLOGUJ":
+                        raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'WYLOGUJ'")
+                    platforms = list(body.get("platforms") or ["whatsapp", "messenger", "signal"])
+                    users = list(body.get("users") or ["przemek", "marta"])
+                    clear_sync = bool(body.get("clear_sync_tokens", True))
+                    self._send_json(
+                        ctx.bridges.purge_chat_logins(
+                            platforms=platforms,
+                            users=users,
+                            redis_client=ctx.privacy_store._r,
+                            clear_sync_tokens=clear_sync,
+                        )
                     )
                 elif path == "/api/config":
                     updated = ctx.env_mgr.update(body.get("updates") or {})

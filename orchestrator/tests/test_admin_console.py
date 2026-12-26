@@ -87,6 +87,13 @@ class _FakeRedis:
         self.stream_entries.append((k, dict(fields)))
         return f"1700000000-{len(self.stream_entries)}"
 
+    def xtrim(self, k: str, maxlen: int = 0) -> int:
+        if maxlen == 0:
+            n = sum(1 for sk, _ in self.stream_entries if sk == k)
+            self.stream_entries = [(sk, f) for sk, f in self.stream_entries if sk != k]
+            return n
+        return 0
+
     def info(self, _section: str) -> dict[str, Any]:
         return {"used_memory_human": "1.2M"}
 
@@ -152,8 +159,66 @@ class _FakePG:
         self.purge_calls.append(kwargs)
         return {"l1": 5, "l2": 2, "total": 7}
 
+    def admin_kg_list(self, **_kw: Any) -> dict[str, Any]:
+        return {
+            "entities": getattr(self, "kg_entities", [{"entity_id": 1, "kind": "person", "name": "Romek", "aliases": ["syn"], "scope": "HOUSEHOLD"}]),
+            "relations": getattr(self, "kg_relations", [{"relation_id": 1, "subject_name": "Romek", "predicate": "lubi", "object_name": "Lego", "scope": "HOUSEHOLD", "created_by": "gemma", "confirmed": False}]),
+            "vaults_excluded": True,
+        }
+
+    def admin_kg_create_entity(self, *, kind: str, name: str, aliases: list[str] | None = None) -> dict[str, Any]:
+        ent = {"entity_id": 2, "kind": kind, "name": name, "aliases": aliases or [], "scope": "HOUSEHOLD"}
+        self.kg_entities = list(self.admin_kg_list()["entities"]) + [ent]
+        return ent
+
+    def admin_kg_update_entity(self, entity_id: int, *, kind: str, name: str, aliases: list[str] | None = None, rename_relations: bool = True) -> dict[str, Any]:
+        return {"entity_id": entity_id, "kind": kind, "name": name, "aliases": aliases or [], "scope": "HOUSEHOLD", "relations_updated": 1 if rename_relations else 0}
+
+    def admin_kg_delete_entity(self, entity_id: int, *, delete_relations: bool = False) -> dict[str, Any]:
+        return {"deleted": True, "entity_id": entity_id, "relations_deleted": 1 if delete_relations else 0}
+
+    def admin_kg_create_relation(self, *, subject_name: str, predicate: str, object_name: str, confirmed: bool = True) -> dict[str, Any]:
+        return {"relation_id": 2, "subject_name": subject_name, "predicate": predicate, "object_name": object_name, "scope": "HOUSEHOLD", "created_by": "admin", "confirmed": confirmed}
+
+    def admin_kg_update_relation(self, relation_id: int, *, subject_name: str, predicate: str, object_name: str, confirmed: bool = True) -> dict[str, Any]:
+        return {"relation_id": relation_id, "subject_name": subject_name, "predicate": predicate, "object_name": object_name, "scope": "HOUSEHOLD", "created_by": "admin", "confirmed": confirmed}
+
+    def admin_kg_delete_relation(self, relation_id: int) -> bool:
+        return relation_id > 0
+
+    def admin_wipe_all_memory(self, *, dry_run: bool = True, include_vaults: bool = False) -> dict[str, Any]:
+        self.last_wipe = {"dry_run": dry_run, "include_vaults": include_vaults}
+        return {
+            "dry_run": dry_run,
+            "counts": {"l1": 12, "l2": 3, "l3_public": 1, "kg_entities": 2, "kg_relations": 1, "messages": 0, "digests": 0, "router_queue": 0, "router_examples": 0, "kb_jobs": 0, "total": 19},
+            "vaults_wiped": bool(include_vaults and not dry_run),
+            "vaults_untouched": not bool(include_vaults),
+            "persons_preserved": True,
+            "chat_logins_preserved": True,
+        }
+
     def admin_recent_audit(self, **_kw: Any) -> dict[str, list[dict[str, Any]]]:
         return {"egress_log": [], "actions_log": [], "kb_jobs": [], "bridge_health": []}
+
+
+class _FakeBridges:
+    def __init__(self) -> None:
+        self.purge_calls: list[dict[str, Any]] = []
+
+    def purge_chat_logins(self, **kwargs: Any) -> dict[str, Any]:
+        self.purge_calls.append(kwargs)
+        r = kwargs.get("redis_client")
+        cleared = 0
+        if r is not None and kwargs.get("clear_sync_tokens"):
+            for u in kwargs.get("users", []):
+                cleared += int(r.delete(f"alfred:matrix:sync_token:{u}"))
+        return {
+            "platforms": kwargs.get("platforms", []),
+            "users": kwargs.get("users", []),
+            "results": {p: {"status": "logout_sent"} for p in kwargs.get("platforms", [])},
+            "sync_tokens_cleared": cleared,
+            "memory_preserved": True,
+        }
 
 
 class _FakeGemini:
@@ -224,12 +289,15 @@ class TestAdminConsoleUnit(unittest.TestCase):
             fake_pg = _FakePG()
             fake_gem = _FakeGemini()
             fake_r = _FakeRedis()
+            fake_r.kv["alfred:matrix:sync_token:przemek"] = "s123_tok"
+            fake_bridges = _FakeBridges()
 
             ctx = AlfredAdminContext(
                 pg=fake_pg,  # type: ignore[arg-type]
                 env_path=env_p,
                 docker=DockerUnixClient("/nonexistent/docker.sock"),
                 gemini=fake_gem,  # type: ignore[arg-type]
+                bridges=fake_bridges,  # type: ignore[arg-type]
                 enable_embedder=False,
             )
             ctx.privacy_store._r = fake_r
@@ -390,6 +458,55 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 # 5. Cooldown reset
                 cd_res = post_json("/api/gemini/reset-cooldowns", {})
                 self.assertEqual(cd_res["cleared"], 1)
+
+                # 6. Knowledge Graph CRUD (available in normal mode too, strictly vault-free)
+                kg = get_json("/api/kg")
+                self.assertTrue(kg["vaults_excluded"])
+                self.assertEqual(len(kg["entities"]), 1)
+                ent_c = post_json("/api/kg/entity/save", {"kind": "person", "name": "dr Kaczmarek", "aliases": "okulista, lekarz"})
+                self.assertEqual(ent_c["entity"]["aliases"], ["okulista", "lekarz"])
+                ent_u = post_json("/api/kg/entity/save", {"entity_id": 2, "kind": "person", "name": "dr Jan Kaczmarek", "aliases": ["okulista"], "rename_relations": True})
+                self.assertEqual(ent_u["entity"]["relations_updated"], 1)
+                rel_c = post_json("/api/kg/relation/save", {"subject_name": "Romek", "predicate": "ma wizytę u", "object_name": "dr Jan Kaczmarek", "confirmed": True})
+                self.assertTrue(rel_c["relation"]["confirmed"])
+                rel_u = post_json("/api/kg/relation/save", {"relation_id": 2, "subject_name": "Romek", "predicate": "leczy się u", "object_name": "dr Jan Kaczmarek", "confirmed": False})
+                self.assertFalse(rel_u["relation"]["confirmed"])
+                self.assertTrue(post_json("/api/kg/relation/delete", {"relation_id": 2})["deleted"])
+                self.assertTrue(post_json("/api/kg/entity/delete", {"entity_id": 2, "delete_relations": True})["deleted"])
+
+                # 7. Wipe ALL memory (preserves chat logins & persons, requires confirm_phrase="USUN")
+                w_prev = post_json("/api/memory/wipe-all/preview", {})
+                self.assertTrue(w_prev["dry_run"])
+                self.assertTrue(w_prev["chat_logins_preserved"])
+                self.assertEqual(w_prev["counts"]["total"], 19)
+
+                with self.assertRaises(urllib.error.HTTPError) as w_err:
+                    post_json("/api/memory/wipe-all", {"confirm": True, "confirm_phrase": "WRONG"})
+                self.assertEqual(w_err.exception.code, 400)
+
+                w_exec = post_json("/api/memory/wipe-all", {"confirm": True, "confirm_phrase": "USUN"})
+                self.assertFalse(w_exec["dry_run"])
+                self.assertTrue(w_exec["chat_logins_preserved"])
+                self.assertTrue(w_exec["persons_preserved"])
+                self.assertTrue(w_exec["vaults_untouched"])
+                self.assertTrue(w_exec["redis_l1_flushed"])
+                self.assertEqual(len(fake_r.stream_entries), 0)
+                # Sync token for Matrix bridge MUST still exist after memory wipe!
+                self.assertIn("alfred:matrix:sync_token:przemek", fake_r.kv)
+
+                # 8. Separate Chat App Logins Purge (requires confirm_phrase="WYLOGUJ", preserves memory)
+                with self.assertRaises(urllib.error.HTTPError) as l_err:
+                    post_json("/api/bridges/logins/purge", {"confirm": True, "confirm_phrase": "NOPE"})
+                self.assertEqual(l_err.exception.code, 400)
+
+                l_exec = post_json(
+                    "/api/bridges/logins/purge",
+                    {"platforms": ["whatsapp", "messenger", "signal"], "users": ["przemek"], "confirm": True, "confirm_phrase": "WYLOGUJ"},
+                )
+                self.assertTrue(l_exec["memory_preserved"])
+                self.assertEqual(l_exec["sync_tokens_cleared"], 1)
+                self.assertNotIn("alfred:matrix:sync_token:przemek", fake_r.kv)
+                self.assertEqual(len(fake_bridges.purge_calls), 1)
             finally:
                 srv.shutdown()
                 srv.server_close()
@@ -449,6 +566,69 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
             with pg._tx() as cur:
                 cur.execute("DELETE FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
                 cur.execute("DELETE FROM memory_l3 WHERE fact_id IN (%s, %s)", (pub_l3_id, vault_l3_id))
+
+    def test_live_kg_crud_rename_propagation_vault_isolation_and_wipe_preview(self) -> None:
+        pg = PostgresStore()
+        e1_name = "Test_Dr_Kaczmarek_Old_8844"
+        e1_new = "Test_Dr_Kaczmarek_New_8844"
+        priv_name = "Test_Private_Vault_Entity_8844"
+        created_e_ids: list[int] = []
+        created_r_ids: list[int] = []
+        priv_e_id: int | None = None
+
+        try:
+            # Seed a private KG entity directly to prove Admin KG endpoints NEVER expose/modify it
+            with pg._tx() as cur:
+                cur.execute(
+                    "INSERT INTO kg_entities (kind, name, scope) VALUES ('person', %s, 'PRIVATE:przemek') RETURNING entity_id",
+                    (priv_name,),
+                )
+                priv_e_id = int(cur.fetchone()[0])
+
+            # 1. Create public entity + relation via Admin KG CRUD
+            e1 = pg.admin_kg_create_entity(kind="person", name=e1_name, aliases=["okulista"])
+            created_e_ids.append(e1["entity_id"])
+            r1 = pg.admin_kg_create_relation(subject_name="Romek", predicate="test_wizyta_8844", object_name=e1_name, confirmed=False)
+            created_r_ids.append(r1["relation_id"])
+
+            # 2. List must include public entity & relation, NEVER PRIVATE:przemek entity!
+            kg = pg.admin_kg_list(query="8844")
+            e_names = [x["name"] for x in kg["entities"]]
+            self.assertIn(e1_name, e_names)
+            self.assertNotIn(priv_name, e_names)
+
+            # 3. Attempting to update or delete PRIVATE:przemek entity MUST raise PermissionError
+            with self.assertRaises(PermissionError):
+                pg.admin_kg_update_entity(priv_e_id, kind="person", name="Hacked", aliases=[])
+            with self.assertRaises(PermissionError):
+                pg.admin_kg_delete_entity(priv_e_id)
+
+            # 4. Renaming entity MUST propagate to kg_relations cleanly
+            upd = pg.admin_kg_update_entity(e1["entity_id"], kind="person", name=e1_new, aliases=["okulista", "specjalista"], rename_relations=True)
+            self.assertEqual(upd["relations_updated"], 1)
+            kg2 = pg.admin_kg_list(query="8844")
+            self.assertEqual(kg2["relations"][0]["object_name"], e1_new)
+
+            # 5. Update relation confirmed flag & delete entity with cascade relations
+            upd_r = pg.admin_kg_update_relation(r1["relation_id"], subject_name="Romek", predicate="test_wizyta_8844", object_name=e1_new, confirmed=True)
+            self.assertTrue(upd_r["confirmed"])
+            del_res = pg.admin_kg_delete_entity(e1["entity_id"], delete_relations=True)
+            self.assertTrue(del_res["deleted"])
+            self.assertEqual(del_res["relations_deleted"], 1)
+
+            # 6. Wipe-all preview runs cleanly against live PG without modifying any data
+            wprev = pg.admin_wipe_all_memory(dry_run=True)
+            self.assertTrue(wprev["dry_run"])
+            self.assertTrue(wprev["chat_logins_preserved"])
+            self.assertIn("kg_entities", wprev["counts"])
+        finally:
+            with pg._tx() as cur:
+                if created_r_ids:
+                    cur.execute("DELETE FROM kg_relations WHERE relation_id = ANY(%s)", (created_r_ids,))
+                cur.execute("DELETE FROM kg_relations WHERE predicate = 'test_wizyta_8844'")
+                all_e = created_e_ids + ([priv_e_id] if priv_e_id is not None else [])
+                if all_e:
+                    cur.execute("DELETE FROM kg_entities WHERE entity_id = ANY(%s)", (all_e,))
 
 
 if __name__ == "__main__":

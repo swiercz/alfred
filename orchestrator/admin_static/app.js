@@ -8,6 +8,7 @@ const TAB_TITLES = {
   chat: "Czat Alfreda — Pełny Flow Produkcyjny",
   overview: "Status Systemu, Kontenery Docker i Router Gemini",
   memory: "Pamięć L1 / L2 / L3 & Kasowanie z Okresu (Bez Sejfów)",
+  kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
   bridges: "Integracje z Aplikacjami Czatowymi (WhatsApp RO, Messenger RO, Signal)",
   config: "Tokeny, Klucze API i Konfiguracja (.env)",
   audit: "Dzienniki Audytu i Logi Kontenerów",
@@ -21,6 +22,7 @@ let activeTab = "chat";
 let debugModeEnabled = false;
 let waPollTimer = null;
 let fbPollTimer = null;
+let kgCache = { entities: [], relations: [] };
 
 function esc(s) {
   return String(s ?? "")
@@ -103,6 +105,7 @@ async function refreshActiveTab() {
   try {
     if (activeTab === "overview") await loadOverview();
     else if (activeTab === "memory") await loadMemory();
+    else if (activeTab === "kg") await loadKG();
     else if (activeTab === "bridges") await loadBridgesTab();
     else if (activeTab === "config") await loadConfig();
     else if (activeTab === "audit") await loadAudit();
@@ -631,6 +634,231 @@ async function loadMemoryBrowse() {
   }
 }
 
+async function runWipeAll(dryRun) {
+  const includeVaults = $("#wipe-include-vaults").checked;
+  const phrase = ($("#wipe-confirm-phrase").value || "").trim();
+  const endpoint = dryRun ? "/api/memory/wipe-all/preview" : "/api/memory/wipe-all";
+  const body = dryRun
+    ? { include_vaults: includeVaults }
+    : { confirm: true, confirm_phrase: phrase, include_vaults: includeVaults };
+
+  const res = await apiJson(endpoint, { method: "POST", body: JSON.stringify(body) });
+  const c = res.counts || {};
+  const breakdown = [
+    `L1: ${c.l1 ?? 0}`,
+    `L2: ${c.l2 ?? 0}`,
+    `L3 jawne: ${c.l3_public ?? 0}`,
+    `KG encje: ${c.kg_entities ?? 0}`,
+    `KG relacje: ${c.kg_relations ?? 0}`,
+    `Wiadomości: ${c.messages ?? 0}`,
+    `Streszczenia: ${c.digests ?? 0}`,
+    `Router: ${(c.router_queue ?? 0) + (c.router_examples ?? 0)}`,
+    `Dreaming jobs: ${c.kb_jobs ?? 0}`,
+  ].join(" • ");
+
+  if (dryRun) {
+    const vaultNote = includeVaults
+      ? "Sejfy PRIVATE:* zostaną dodatkowo wyczyszczone na ślepo (0 podglądu)."
+      : "Sejfy PRIVATE:* pozostaną nietknięte.";
+    $("#wipe-result").innerHTML = `<div class="alert alert-info">
+      Podgląd pełnego czyszczenia: <strong>${c.total ?? 0}</strong> jawnych rekordów (${esc(breakdown)}) + bufor RAM Redis L1 + strumienie Redis + historia czatu w przeglądarce.<br/>
+      ${esc(vaultNote)} <strong>Loginy WhatsApp / Messenger / Signal i lista domowników pozostają zachowane.</strong>
+    </div>`;
+  } else {
+    clearChatHistory();
+    $("#wipe-confirm-phrase").value = "";
+    $("#btn-wipe-exec").disabled = true;
+    const extra = [
+      `Redis L1: ${res.redis_l1_flushed ? "wyczyszczony" : "—"}`,
+      `Orchestrator: ${res.orchestrator_restarted ? "zrestartowany (sesje RAM wyczyszczone)" : "bez restartu"}`,
+      res.vaults_wiped ? "Sejfy PRIVATE:* wyczyszczone na ślepo" : "Sejfy PRIVATE:* nietknięte",
+      "Loginy czatów: ZACHOWANE",
+    ].join(" • ");
+    $("#wipe-result").innerHTML = `<div class="alert alert-ok">
+      Wyczyszczono całą pamięć Alfreda (${c.total ?? 0} rekordów: ${esc(breakdown)}).<br/>${esc(extra)}
+    </div>`;
+    showToast("Cała pamięć Alfreda została usunięta (loginy czatów zachowane)");
+    await loadMemory();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// TAB 3B: KNOWLEDGE GRAPH (KG) — VIEW, SVG GRAPH, EDIT & DELETE
+// ---------------------------------------------------------------------------
+
+const KG_KIND_COLORS = {
+  person: "#38bdf8",
+  place: "#10b981",
+  event: "#f59e0b",
+  object: "#a78bfa",
+  organization: "#14b8a6",
+  topic: "#94a3b8",
+};
+
+function renderKgSvg(entities, relations) {
+  const wrap = $("#kg-svg-wrap");
+  const nodeMap = new Map();
+  for (const e of entities) {
+    nodeMap.set(e.name, { name: e.name, kind: e.kind });
+  }
+  for (const r of relations) {
+    if (!nodeMap.has(r.subject_name)) nodeMap.set(r.subject_name, { name: r.subject_name, kind: "topic" });
+    if (!nodeMap.has(r.object_name)) nodeMap.set(r.object_name, { name: r.object_name, kind: "topic" });
+  }
+  const nodes = Array.from(nodeMap.values()).slice(0, 40);
+  if (!nodes.length) {
+    wrap.innerHTML = '<div class="muted-note" style="padding:24px">Graf Wiedzy jest pusty. Dodaj encje i relacje poniżej lub poczekaj na przetwarzanie Gemmy.</div>';
+    return;
+  }
+
+  const W = 860;
+  const H = Math.max(250, Math.min(350, 220 + nodes.length * 4));
+  const cx = W / 2;
+  const cy = H / 2;
+  const rx = Math.min(W * 0.38, 290);
+  const ry = Math.min(H * 0.36, 120);
+  const pos = new Map();
+  nodes.forEach((n, i) => {
+    const angle = (2 * Math.PI * i) / Math.max(1, nodes.length) - Math.PI / 2;
+    const x = nodes.length === 1 ? cx : cx + rx * Math.cos(angle);
+    const y = nodes.length === 1 ? cy : cy + ry * Math.sin(angle);
+    pos.set(n.name, { x, y, kind: n.kind });
+  });
+
+  const edgesSvg = relations
+    .filter((r) => pos.has(r.subject_name) && pos.has(r.object_name))
+    .slice(0, 60)
+    .map((r) => {
+      const a = pos.get(r.subject_name);
+      const b = pos.get(r.object_name);
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2 - 6;
+      const stroke = r.confirmed ? "#38bdf8" : "#64748b";
+      return `<g>
+        <line x1="${a.x.toFixed(1)}" y1="${a.y.toFixed(1)}" x2="${b.x.toFixed(1)}" y2="${b.y.toFixed(1)}"
+              stroke="${stroke}" stroke-width="1.6" stroke-opacity="0.7" marker-end="url(#kg-arrow)" />
+        <text x="${mx.toFixed(1)}" y="${my.toFixed(1)}" text-anchor="middle" fill="#cbd5e1" font-size="10">${esc(r.predicate)}</text>
+      </g>`;
+    })
+    .join("");
+
+  const nodesSvg = nodes
+    .map((n) => {
+      const p = pos.get(n.name);
+      const col = KG_KIND_COLORS[n.kind] || "#94a3b8";
+      const short = n.name.length > 22 ? n.name.slice(0, 21) + "…" : n.name;
+      return `<g class="kg-node" data-kg-focus="${esc(n.name)}">
+        <circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="15" fill="${col}" fill-opacity="0.24" stroke="${col}" stroke-width="2" />
+        <text x="${p.x.toFixed(1)}" y="${(p.y + 27).toFixed(1)}" text-anchor="middle" fill="#e2e8f0" font-size="11" font-weight="600">${esc(short)}</text>
+        <text x="${p.x.toFixed(1)}" y="${(p.y + 4).toFixed(1)}" text-anchor="middle" fill="${col}" font-size="9">${esc(n.kind.slice(0, 3))}</text>
+      </g>`;
+    })
+    .join("");
+
+  wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <marker id="kg-arrow" viewBox="0 0 10 10" refX="22" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+        <path d="M 0 0 L 10 5 L 0 10 z" fill="#38bdf8" />
+      </marker>
+    </defs>
+    ${edgesSvg}
+    ${nodesSvg}
+  </svg>`;
+}
+
+function resetKgEntityForm() {
+  $("#kg-entity-id").value = "";
+  $("#kg-entity-kind").value = "person";
+  $("#kg-entity-name").value = "";
+  $("#kg-entity-aliases").value = "";
+  $("#kg-entity-rename-rels").checked = true;
+  $("#btn-kg-entity-save").textContent = "💾 Dodaj encję";
+  $("#btn-kg-entity-cancel").classList.add("hidden");
+}
+
+function resetKgRelForm() {
+  $("#kg-rel-id").value = "";
+  $("#kg-rel-subject").value = "";
+  $("#kg-rel-predicate").value = "";
+  $("#kg-rel-object").value = "";
+  $("#kg-rel-confirmed").checked = true;
+  $("#btn-kg-rel-save").textContent = "💾 Dodaj relację";
+  $("#btn-kg-rel-cancel").classList.add("hidden");
+}
+
+async function loadKG() {
+  const q = $("#kg-filter-q").value.trim();
+  const kind = $("#kg-filter-kind").value;
+  const data = await apiJson(`/api/kg?q=${encodeURIComponent(q)}&kind=${encodeURIComponent(kind)}&limit=250`);
+  const entities = data.entities || [];
+  const relations = data.relations || [];
+  kgCache = { entities, relations };
+
+  $("#kg-stats-pill").textContent = `${entities.length} encji • ${relations.length} relacji`;
+  $("#kg-entities-datalist").innerHTML = entities.map((e) => `<option value="${esc(e.name)}"></option>`).join("");
+  renderKgSvg(entities, relations);
+
+  $("#kg-entities-tbody").innerHTML = entities.map((e) => {
+    const col = KG_KIND_COLORS[e.kind] || "#94a3b8";
+    const aliases = (e.aliases || []).length
+      ? `<div class="muted-note">aliasy: ${esc(e.aliases.join(", "))}</div>`
+      : "";
+    return `<tr>
+      <td><span class="pill" style="border:1px solid ${col};color:${col};background:rgba(15,23,42,0.6)">${esc(e.kind)}</span></td>
+      <td><strong>${esc(e.name)}</strong>${aliases}</td>
+      <td><div class="btn-row">
+        <button class="btn btn-secondary btn-sm" data-kg-edit-entity="${e.entity_id}">✏️</button>
+        <button class="btn btn-danger btn-sm" data-kg-del-entity="${e.entity_id}" data-kg-name="${esc(e.name)}">🗑️</button>
+      </div></td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="3" class="muted-note">Brak encji KG</td></tr>';
+
+  $("#kg-relations-tbody").innerHTML = relations.map((r) => `<tr>
+    <td><strong>${esc(r.subject_name)}</strong> <span class="pill pill-blue">${esc(r.predicate)}</span> <strong>${esc(r.object_name)}</strong>
+        <div class="muted-note">${esc(r.created_by)} • ${fmtTime(r.created_at)}</div></td>
+    <td><button class="btn btn-sm btn-secondary" data-kg-toggle-rel="${r.relation_id}" title="Przełącz potwierdzenie">
+        ${r.confirmed ? '<span class="pill pill-ok">potw.</span>' : '<span class="pill pill-muted">kand.</span>'}
+    </button></td>
+    <td><div class="btn-row">
+      <button class="btn btn-secondary btn-sm" data-kg-edit-rel="${r.relation_id}">✏️</button>
+      <button class="btn btn-danger btn-sm" data-kg-del-rel="${r.relation_id}">🗑️</button>
+    </div></td>
+  </tr>`).join("") || '<tr><td colspan="3" class="muted-note">Brak relacji KG</td></tr>';
+}
+
+async function saveKgEntity(e) {
+  e.preventDefault();
+  const entityId = $("#kg-entity-id").value;
+  const payload = {
+    entity_id: entityId ? Number(entityId) : null,
+    kind: $("#kg-entity-kind").value,
+    name: $("#kg-entity-name").value.trim(),
+    aliases: $("#kg-entity-aliases").value,
+    rename_relations: $("#kg-entity-rename-rels").checked,
+  };
+  const r = await apiJson("/api/kg/entity/save", { method: "POST", body: JSON.stringify(payload) });
+  const extra = r.entity?.relations_updated ? ` (zaktualizowano relacje: ${r.entity.relations_updated})` : "";
+  showToast(`Zapisano encję „${r.entity?.name}”${extra}`);
+  resetKgEntityForm();
+  await loadKG();
+}
+
+async function saveKgRelation(e) {
+  e.preventDefault();
+  const relId = $("#kg-rel-id").value;
+  const payload = {
+    relation_id: relId ? Number(relId) : null,
+    subject_name: $("#kg-rel-subject").value.trim(),
+    predicate: $("#kg-rel-predicate").value.trim(),
+    object_name: $("#kg-rel-object").value.trim(),
+    confirmed: $("#kg-rel-confirmed").checked,
+  };
+  await apiJson("/api/kg/relation/save", { method: "POST", body: JSON.stringify(payload) });
+  showToast("Zapisano relację w Grafie Wiedzy");
+  resetKgRelForm();
+  await loadKG();
+}
+
 // ---------------------------------------------------------------------------
 // TAB 4: CHAT INTEGRATIONS (WHATSAPP, MESSENGER, SIGNAL)
 // ---------------------------------------------------------------------------
@@ -710,6 +938,34 @@ async function triggerMatrixAction(bridge, action, payload = "") {
     el.textContent = `Błąd: ${err.message}`;
     showToast(err.message, true);
   }
+}
+
+async function runPurgeBridgeLogins() {
+  const platforms = $$(".purge-login-platform:checked").map((el) => el.value);
+  const users = $$(".purge-login-user:checked").map((el) => el.value);
+  const clearSync = $("#purge-login-sync-tokens").checked;
+  const phrase = ($("#purge-logins-phrase").value || "").trim();
+  if (!platforms.length) { showToast("Wybierz przynajmniej jedną platformę", true); return; }
+  if (phrase.toUpperCase() !== "WYLOGUJ") { showToast("Wpisz WYLOGUJ aby potwierdzić", true); return; }
+
+  const res = await apiJson("/api/bridges/logins/purge", {
+    method: "POST",
+    body: JSON.stringify({
+      platforms,
+      users,
+      clear_sync_tokens: clearSync,
+      confirm: true,
+      confirm_phrase: phrase,
+    }),
+  });
+  $("#purge-logins-phrase").value = "";
+  $("#btn-purge-logins").disabled = true;
+  $("#purge-logins-result").innerHTML = `<div class="alert alert-ok">
+    Zakończono usuwanie loginów (${esc(platforms.join(", "))}). Wyczyszczone tokeny sync Redis: ${res.sync_tokens_cleared ?? 0}. Pamięć Alfreda pozostała nietknięta.
+    <pre class="log-pre mt-8">${esc(JSON.stringify(res.results, null, 2))}</pre>
+  </div>`;
+  showToast("Usunięto wybrane loginy aplikacji czatowych");
+  await loadBridgesTab();
 }
 
 // ---------------------------------------------------------------------------
@@ -842,7 +1098,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   document.body.addEventListener("click", async (e) => {
     const t = e.target;
-    if (t.dataset.toggleZone) {
+    try {
+      if (t.dataset.toggleZone) {
       await apiJson("/api/privacy/zone", {
         method: "POST",
         body: JSON.stringify({ zone: t.dataset.toggleZone, private: t.dataset.next === "true" }),
@@ -862,6 +1119,70 @@ document.addEventListener("DOMContentLoaded", () => {
       await triggerMatrixAction("whatsapp", t.dataset.waAction);
     } else if (t.dataset.fbAction) {
       await triggerMatrixAction("messenger", t.dataset.fbAction);
+    } else if (t.dataset.kgEditEntity) {
+      const ent = kgCache.entities.find((x) => String(x.entity_id) === t.dataset.kgEditEntity);
+      if (ent) {
+        $("#kg-entity-id").value = ent.entity_id;
+        $("#kg-entity-kind").value = ent.kind;
+        $("#kg-entity-name").value = ent.name;
+        $("#kg-entity-aliases").value = (ent.aliases || []).join(", ");
+        $("#btn-kg-entity-save").textContent = "💾 Zaktualizuj encję";
+        $("#btn-kg-entity-cancel").classList.remove("hidden");
+        $("#kg-entity-name").focus();
+      }
+    } else if (t.dataset.kgDelEntity) {
+      const nm = t.dataset.kgName || "#" + t.dataset.kgDelEntity;
+      if (!confirm(`Usunąć encję „${nm}” z Grafu Wiedzy?`)) return;
+      const delRels = confirm(`Usunąć również relacje powiązane z „${nm}”? (Anuluj = usuń samą encję)`);
+      const r = await apiJson("/api/kg/entity/delete", {
+        method: "POST",
+        body: JSON.stringify({ entity_id: Number(t.dataset.kgDelEntity), delete_relations: delRels }),
+      });
+      showToast(`Usunięto encję „${nm}” (usunięte relacje: ${r.relations_deleted ?? 0})`);
+      await loadKG();
+    } else if (t.dataset.kgEditRel) {
+      const rel = kgCache.relations.find((x) => String(x.relation_id) === t.dataset.kgEditRel);
+      if (rel) {
+        $("#kg-rel-id").value = rel.relation_id;
+        $("#kg-rel-subject").value = rel.subject_name;
+        $("#kg-rel-predicate").value = rel.predicate;
+        $("#kg-rel-object").value = rel.object_name;
+        $("#kg-rel-confirmed").checked = !!rel.confirmed;
+        $("#btn-kg-rel-save").textContent = "💾 Zaktualizuj relację";
+        $("#btn-kg-rel-cancel").classList.remove("hidden");
+        $("#kg-rel-predicate").focus();
+      }
+    } else if (t.dataset.kgToggleRel || (t.closest && t.closest("[data-kg-toggle-rel]"))) {
+      const btn = t.dataset.kgToggleRel ? t : t.closest("[data-kg-toggle-rel]");
+      const rel = kgCache.relations.find((x) => String(x.relation_id) === btn.dataset.kgToggleRel);
+      if (rel) {
+        await apiJson("/api/kg/relation/save", {
+          method: "POST",
+          body: JSON.stringify({
+            relation_id: rel.relation_id,
+            subject_name: rel.subject_name,
+            predicate: rel.predicate,
+            object_name: rel.object_name,
+            confirmed: !rel.confirmed,
+          }),
+        });
+        await loadKG();
+      }
+    } else if (t.dataset.kgDelRel) {
+      if (!confirm("Usunąć tę relację z Grafu Wiedzy?")) return;
+      await apiJson("/api/kg/relation/delete", {
+        method: "POST",
+        body: JSON.stringify({ relation_id: Number(t.dataset.kgDelRel) }),
+      });
+      showToast("Usunięto relację z Grafu Wiedzy");
+      await loadKG();
+    } else if (t.closest && t.closest("[data-kg-focus]")) {
+      const nodeEl = t.closest("[data-kg-focus]");
+      $("#kg-filter-q").value = nodeEl.getAttribute("data-kg-focus") || "";
+      await loadKG();
+    }
+    } catch (err) {
+      showToast(err.message || "Błąd operacji", true);
     }
   });
 
@@ -880,6 +1201,44 @@ document.addEventListener("DOMContentLoaded", () => {
       e.preventDefault();
       loadMemoryBrowse().catch((err) => showToast(err.message, true));
     }
+  });
+
+  // Full Memory Wipe (preserving chat logins)
+  $("#btn-goto-bridge-logins").addEventListener("click", () => switchTab("bridges"));
+  $("#btn-wipe-preview").addEventListener("click", () => runWipeAll(true).catch((e) => showToast(e.message, true)));
+  $("#wipe-confirm-phrase").addEventListener("input", () => {
+    $("#btn-wipe-exec").disabled = $("#wipe-confirm-phrase").value.trim().toUpperCase() !== "USUN";
+  });
+  $("#btn-wipe-exec").addEventListener("click", () => {
+    if (!confirm("UWAGA: Trwale usunąć CAŁĄ pamięć Alfreda (L1, L2, L3, KG, czaty, Redis)? Loginy aplikacji czatowych pozostaną zachowane.")) return;
+    runWipeAll(false).catch((e) => showToast(e.message, true));
+  });
+
+  // Knowledge Graph CRUD
+  $("#btn-kg-search").addEventListener("click", () => loadKG().catch((e) => showToast(e.message, true)));
+  $("#btn-kg-reset").addEventListener("click", () => {
+    $("#kg-filter-q").value = "";
+    $("#kg-filter-kind").value = "";
+    loadKG().catch((e) => showToast(e.message, true));
+  });
+  $("#kg-filter-kind").addEventListener("change", () => loadKG().catch((e) => showToast(e.message, true)));
+  $("#kg-filter-q").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); loadKG().catch((err) => showToast(err.message, true)); }
+  });
+  $("#btn-kg-entity-new").addEventListener("click", () => { resetKgEntityForm(); $("#kg-entity-name").focus(); });
+  $("#btn-kg-entity-cancel").addEventListener("click", resetKgEntityForm);
+  $("#kg-entity-form").addEventListener("submit", (e) => saveKgEntity(e).catch((err) => showToast(err.message, true)));
+  $("#btn-kg-rel-new").addEventListener("click", () => { resetKgRelForm(); $("#kg-rel-subject").focus(); });
+  $("#btn-kg-rel-cancel").addEventListener("click", resetKgRelForm);
+  $("#kg-rel-form").addEventListener("submit", (e) => saveKgRelation(e).catch((err) => showToast(err.message, true)));
+
+  // Separate Chat App Logins Purge
+  $("#purge-logins-phrase").addEventListener("input", () => {
+    $("#btn-purge-logins").disabled = $("#purge-logins-phrase").value.trim().toUpperCase() !== "WYLOGUJ";
+  });
+  $("#btn-purge-logins").addEventListener("click", () => {
+    if (!confirm("Wylogować wybrane aplikacje czatowe (WhatsApp / Messenger / Signal)? Pamięć Alfreda pozostanie nienaruszona.")) return;
+    runPurgeBridgeLogins().catch((e) => showToast(e.message, true));
   });
 
   // Bridges

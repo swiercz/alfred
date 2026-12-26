@@ -440,6 +440,39 @@ code {
 .mt-12 { margin-top: 12px; }
 .hidden { display: none !important; }
 
+.wipe-confirm-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+
+.kg-svg-box {
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  min-height: 240px;
+  max-height: 360px;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.kg-svg-box svg {
+  width: 100%;
+  height: auto;
+  min-height: 240px;
+  display: block;
+}
+.kg-node { cursor: pointer; }
+.kg-node:hover circle { stroke-width: 3; filter: brightness(1.15); }
+.kg-form {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px;
+}
+
 .toast {
   position: fixed;
   right: 20px;

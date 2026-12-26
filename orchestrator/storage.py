@@ -1304,6 +1304,399 @@ class PostgresStore:
         counts["total"] = sum(counts.values())
         return counts
 
+    # --- Admin Knowledge Graph CRUD (strictly excludes PRIVATE:* scope!) ---
+
+    _KG_VALID_KINDS = frozenset({"person", "place", "event", "object", "organization", "topic"})
+
+    def admin_kg_list(
+        self,
+        *,
+        query: str = "",
+        kind: str = "",
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """List non-private KG entities and relations for Admin Console browsing & editing."""
+        lim = max(1, min(int(limit), 500))
+        q = (query or "").strip()
+        k = (kind or "").strip().lower()
+        with self._tx() as cur:
+            e_clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+            e_params: list[Any] = []
+            if k:
+                e_clauses.append("kind = %s")
+                e_params.append(k)
+            if q:
+                e_clauses.append(
+                    "(name ILIKE %s OR kind ILIKE %s OR EXISTS (SELECT 1 FROM unnest(aliases) a WHERE a ILIKE %s))"
+                )
+                e_params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+            e_params.append(lim)
+            cur.execute(
+                f"""
+                SELECT entity_id, kind, name, aliases, scope, created_at, updated_at
+                FROM kg_entities
+                WHERE {' AND '.join(e_clauses)}
+                ORDER BY updated_at DESC, entity_id DESC
+                LIMIT %s
+                """,
+                tuple(e_params),
+            )
+            entities = [
+                {
+                    "entity_id": int(r[0]),
+                    "kind": r[1],
+                    "name": r[2],
+                    "aliases": list(r[3] or []),
+                    "scope": r[4],
+                    "created_at": r[5].isoformat() if r[5] else None,
+                    "updated_at": r[6].isoformat() if r[6] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            r_clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+            r_params: list[Any] = []
+            if q:
+                r_clauses.append("(subject_name ILIKE %s OR predicate ILIKE %s OR object_name ILIKE %s)")
+                r_params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+            r_params.append(lim)
+            cur.execute(
+                f"""
+                SELECT relation_id, subject_name, predicate, object_name, scope, created_by, confirmed, created_at
+                FROM kg_relations
+                WHERE {' AND '.join(r_clauses)}
+                ORDER BY created_at DESC, relation_id DESC
+                LIMIT %s
+                """,
+                tuple(r_params),
+            )
+            relations = [
+                {
+                    "relation_id": int(r[0]),
+                    "subject_name": r[1],
+                    "predicate": r[2],
+                    "object_name": r[3],
+                    "scope": r[4],
+                    "created_by": r[5],
+                    "confirmed": bool(r[6]),
+                    "created_at": r[7].isoformat() if r[7] else None,
+                }
+                for r in cur.fetchall()
+            ]
+        return {"entities": entities, "relations": relations, "vaults_excluded": True}
+
+    def admin_kg_create_entity(
+        self,
+        *,
+        kind: str,
+        name: str,
+        aliases: list[str] | None = None,
+    ) -> dict[str, Any]:
+        k = (kind or "").strip().lower()
+        n = (name or "").strip()
+        if k not in self._KG_VALID_KINDS:
+            raise ValueError(f"Dozwolone typy encji KG: {', '.join(sorted(self._KG_VALID_KINDS))}")
+        if not n:
+            raise ValueError("Nazwa encji KG nie może być pusta")
+        clean_aliases = sorted({a.strip() for a in (aliases or []) if a and a.strip() and a.strip() != n})
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO kg_entities (kind, name, aliases, scope)
+                VALUES (%s, %s, %s, 'HOUSEHOLD')
+                ON CONFLICT (kind, name) DO UPDATE SET
+                    aliases = EXCLUDED.aliases,
+                    updated_at = NOW()
+                WHERE kg_entities.scope NOT LIKE 'PRIVATE:%%'
+                RETURNING entity_id, kind, name, aliases, scope, created_at, updated_at
+                """,
+                (k, n, clean_aliases),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise PermissionError("Nie można zmodyfikować encji z prywatnego zakresu.")
+            return {
+                "entity_id": int(row[0]),
+                "kind": row[1],
+                "name": row[2],
+                "aliases": list(row[3] or []),
+                "scope": row[4],
+                "created_at": row[5].isoformat() if row[5] else None,
+                "updated_at": row[6].isoformat() if row[6] else None,
+            }
+
+    def admin_kg_update_entity(
+        self,
+        entity_id: int,
+        *,
+        kind: str,
+        name: str,
+        aliases: list[str] | None = None,
+        rename_relations: bool = True,
+    ) -> dict[str, Any]:
+        k = (kind or "").strip().lower()
+        n = (name or "").strip()
+        if k not in self._KG_VALID_KINDS:
+            raise ValueError(f"Dozwolone typy encji KG: {', '.join(sorted(self._KG_VALID_KINDS))}")
+        if not n:
+            raise ValueError("Nazwa encji KG nie może być pusta")
+        clean_aliases = sorted({a.strip() for a in (aliases or []) if a and a.strip() and a.strip() != n})
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT name, scope FROM kg_entities WHERE entity_id = %s",
+                (int(entity_id),),
+            )
+            existing = cur.fetchone()
+            if not existing:
+                raise ValueError(f"Encja KG #{entity_id} nie istnieje")
+            old_name, scope = str(existing[0]), str(existing[1])
+            if scope.startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do encji z zakresu PRIVATE:*")
+
+            cur.execute(
+                "SELECT entity_id FROM kg_entities WHERE kind = %s AND name = %s AND entity_id <> %s",
+                (k, n, int(entity_id)),
+            )
+            if cur.fetchone():
+                raise ValueError(f"Encja ({k}, {n!r}) już istnieje — usuń duplikat zamiast nadpisywać")
+
+            cur.execute(
+                """
+                UPDATE kg_entities
+                SET kind = %s, name = %s, aliases = %s, updated_at = NOW()
+                WHERE entity_id = %s AND scope NOT LIKE 'PRIVATE:%%'
+                RETURNING entity_id, kind, name, aliases, scope, created_at, updated_at
+                """,
+                (k, n, clean_aliases, int(entity_id)),
+            )
+            row = cur.fetchone()
+            relations_updated = 0
+            if rename_relations and old_name != n:
+                # Deduplicate any non-private relations that would collide after rename
+                cur.execute(
+                    """
+                    DELETE FROM kg_relations r
+                    WHERE r.scope NOT LIKE 'PRIVATE:%%'
+                      AND (r.subject_name = %s OR r.object_name = %s)
+                      AND EXISTS (
+                          SELECT 1 FROM kg_relations dup
+                          WHERE dup.relation_id <> r.relation_id
+                            AND dup.subject_name = CASE WHEN r.subject_name = %s THEN %s ELSE r.subject_name END
+                            AND dup.predicate = r.predicate
+                            AND dup.object_name = CASE WHEN r.object_name = %s THEN %s ELSE r.object_name END
+                      )
+                    """,
+                    (old_name, old_name, old_name, n, old_name, n),
+                )
+                cur.execute(
+                    """
+                    UPDATE kg_relations
+                    SET subject_name = CASE WHEN subject_name = %s THEN %s ELSE subject_name END,
+                        object_name = CASE WHEN object_name = %s THEN %s ELSE object_name END
+                    WHERE scope NOT LIKE 'PRIVATE:%%' AND (subject_name = %s OR object_name = %s)
+                    """,
+                    (old_name, n, old_name, n, old_name, old_name),
+                )
+                relations_updated = int(cur.rowcount)
+            return {
+                "entity_id": int(row[0]),
+                "kind": row[1],
+                "name": row[2],
+                "aliases": list(row[3] or []),
+                "scope": row[4],
+                "created_at": row[5].isoformat() if row[5] else None,
+                "updated_at": row[6].isoformat() if row[6] else None,
+                "relations_updated": relations_updated,
+            }
+
+    def admin_kg_delete_entity(
+        self,
+        entity_id: int,
+        *,
+        delete_relations: bool = False,
+    ) -> dict[str, Any]:
+        with self._tx() as cur:
+            cur.execute("SELECT name, scope FROM kg_entities WHERE entity_id = %s", (int(entity_id),))
+            existing = cur.fetchone()
+            if not existing:
+                return {"deleted": False, "relations_deleted": 0}
+            name, scope = str(existing[0]), str(existing[1])
+            if scope.startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do encji z zakresu PRIVATE:*")
+            cur.execute(
+                "DELETE FROM kg_entities WHERE entity_id = %s AND scope NOT LIKE 'PRIVATE:%%'",
+                (int(entity_id),),
+            )
+            deleted = cur.rowcount > 0
+            rel_del = 0
+            if deleted and delete_relations:
+                cur.execute(
+                    """
+                    DELETE FROM kg_relations
+                    WHERE scope NOT LIKE 'PRIVATE:%%' AND (subject_name = %s OR object_name = %s)
+                    """,
+                    (name, name),
+                )
+                rel_del = int(cur.rowcount)
+        return {"deleted": deleted, "name": name, "relations_deleted": rel_del}
+
+    def admin_kg_create_relation(
+        self,
+        *,
+        subject_name: str,
+        predicate: str,
+        object_name: str,
+        confirmed: bool = True,
+    ) -> dict[str, Any]:
+        s = (subject_name or "").strip()
+        p = (predicate or "").strip()
+        o = (object_name or "").strip()
+        if not s or not p or not o:
+            raise ValueError("Podmiot, relacja i obiekt nie mogą być puste")
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO kg_relations (subject_name, predicate, object_name, scope, created_by, confirmed)
+                VALUES (%s, %s, %s, 'HOUSEHOLD', 'admin', %s)
+                ON CONFLICT (subject_name, predicate, object_name) DO UPDATE SET
+                    confirmed = EXCLUDED.confirmed
+                WHERE kg_relations.scope NOT LIKE 'PRIVATE:%%'
+                RETURNING relation_id, subject_name, predicate, object_name, scope, created_by, confirmed, created_at
+                """,
+                (s, p, o, bool(confirmed)),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise PermissionError("Nie można zmodyfikować relacji z prywatnego zakresu.")
+            return {
+                "relation_id": int(row[0]),
+                "subject_name": row[1],
+                "predicate": row[2],
+                "object_name": row[3],
+                "scope": row[4],
+                "created_by": row[5],
+                "confirmed": bool(row[6]),
+                "created_at": row[7].isoformat() if row[7] else None,
+            }
+
+    def admin_kg_update_relation(
+        self,
+        relation_id: int,
+        *,
+        subject_name: str,
+        predicate: str,
+        object_name: str,
+        confirmed: bool = True,
+    ) -> dict[str, Any]:
+        s = (subject_name or "").strip()
+        p = (predicate or "").strip()
+        o = (object_name or "").strip()
+        if not s or not p or not o:
+            raise ValueError("Podmiot, relacja i obiekt nie mogą być puste")
+        with self._tx() as cur:
+            cur.execute("SELECT scope FROM kg_relations WHERE relation_id = %s", (int(relation_id),))
+            existing = cur.fetchone()
+            if not existing:
+                raise ValueError(f"Relacja KG #{relation_id} nie istnieje")
+            if str(existing[0]).startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do relacji z zakresu PRIVATE:*")
+            cur.execute(
+                """
+                SELECT relation_id FROM kg_relations
+                WHERE subject_name = %s AND predicate = %s AND object_name = %s AND relation_id <> %s
+                """,
+                (s, p, o, int(relation_id)),
+            )
+            if cur.fetchone():
+                raise ValueError("Taka relacja KG już istnieje")
+            cur.execute(
+                """
+                UPDATE kg_relations
+                SET subject_name = %s, predicate = %s, object_name = %s, confirmed = %s
+                WHERE relation_id = %s AND scope NOT LIKE 'PRIVATE:%%'
+                RETURNING relation_id, subject_name, predicate, object_name, scope, created_by, confirmed, created_at
+                """,
+                (s, p, o, bool(confirmed), int(relation_id)),
+            )
+            row = cur.fetchone()
+            return {
+                "relation_id": int(row[0]),
+                "subject_name": row[1],
+                "predicate": row[2],
+                "object_name": row[3],
+                "scope": row[4],
+                "created_by": row[5],
+                "confirmed": bool(row[6]),
+                "created_at": row[7].isoformat() if row[7] else None,
+            }
+
+    def admin_kg_delete_relation(self, relation_id: int) -> bool:
+        with self._tx() as cur:
+            cur.execute("SELECT scope FROM kg_relations WHERE relation_id = %s", (int(relation_id),))
+            existing = cur.fetchone()
+            if not existing:
+                return False
+            if str(existing[0]).startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do relacji z zakresu PRIVATE:*")
+            cur.execute(
+                "DELETE FROM kg_relations WHERE relation_id = %s AND scope NOT LIKE 'PRIVATE:%%'",
+                (int(relation_id),),
+            )
+            return cur.rowcount > 0
+
+    def admin_wipe_all_memory(
+        self,
+        *,
+        dry_run: bool = True,
+        include_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Preview (`dry_run=True`) or wipe (`dry_run=False`) ALL Alfred memory, KG, chats, and dreaming state.
+
+        Strictly preserves `persons` (household registry), `.env`, and chat app bridge logins.
+        When `include_vaults=True` and `dry_run=False`, performs a BLIND wipe of private rows
+        (never returning their count or content to avoid side-channel leaks).
+        """
+        counts: dict[str, int] = {}
+
+        def _count_or_delete(cur: Any, table: str, where_public: str = "TRUE") -> int:
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {where_public}")
+                return int(cur.fetchone()[0])
+            # Count visible (public) rows first so we never expose private row counts
+            cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {where_public}")
+            pub_n = int(cur.fetchone()[0])
+            if include_vaults:
+                cur.execute(f"DELETE FROM {table}")
+            else:
+                cur.execute(f"DELETE FROM {table} WHERE {where_public}")
+            return pub_n
+
+        with self._tx() as cur:
+            counts["l1"] = _count_or_delete(cur, "memory_l1")
+            counts["l2"] = _count_or_delete(cur, "memory_l2")
+            counts["l3_public"] = _count_or_delete(
+                cur, "memory_l3", "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+            )
+            counts["kg_entities"] = _count_or_delete(cur, "kg_entities", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["kg_relations"] = _count_or_delete(cur, "kg_relations", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["messages"] = _count_or_delete(cur, "messages_archive", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["digests"] = _count_or_delete(cur, "message_digests", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["router_queue"] = _count_or_delete(cur, "router_training_queue")
+            counts["router_examples"] = _count_or_delete(cur, "router_training_examples")
+            counts["kb_jobs"] = _count_or_delete(cur, "kb_jobs")
+            if include_vaults and not dry_run:
+                cur.execute("DELETE FROM vault_access_log")
+
+        counts["total"] = sum(counts.values())
+        return {
+            "dry_run": dry_run,
+            "counts": counts,
+            "vaults_wiped": bool(include_vaults and not dry_run),
+            "vaults_untouched": not bool(include_vaults),
+            "persons_preserved": True,
+            "chat_logins_preserved": True,
+        }
+
     def admin_recent_audit(self, *, limit: int = 40) -> dict[str, list[dict[str, Any]]]:
         """Return recent cloud egress, HA actions, dreaming jobs, and bridge health (NO vault_access_log!)."""
         lim = max(1, min(int(limit), 200))

@@ -31,6 +31,7 @@
         <button class="nav-btn active" data-tab="chat">💬 Czat (Pełny Flow)</button>
         <button class="nav-btn" data-tab="overview">📊 Status i System</button>
         <button class="nav-btn" data-tab="memory">🧠 Pamięć L1/L2/L3 &amp; Kasowanie</button>
+        <button class="nav-btn" data-tab="kg">🕸️ Graf Wiedzy (KG)</button>
         <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
         <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
         <button class="nav-btn" data-tab="audit">📜 Audyt i Logi</button>
@@ -287,6 +288,142 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </table>
           </div>
         </div>
+
+        <div class="card card-danger">
+          <div class="card-header">
+            <h2>☢️ Usuń całą pamięć Alfreda (L1, L2, L3, Graf Wiedzy, czaty)</h2>
+            <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
+          </div>
+          <p class="muted-note">
+            Trwale czyści <strong>wszystkie warstwy pamięci</strong>: <code>L1</code>, <code>L2</code>, <code>L3</code>, <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>)</strong>, archiwum wiadomości i streszczeń (WA/Messenger/Signal), dane douczania routera, historię <em>dreaming</em>, bufor RAM <code>redis-l1</code>, kolejki Redis oraz lokalną historię tego czatu.
+            <strong>Zachowuje:</strong> listę domowników (<code>persons</code>), plik <code>.env</code> oraz <strong>wszystkie loginy aplikacji czatowych</strong> (WhatsApp, Messenger, Signal).
+          </p>
+          <div class="controls-toggles mt-8">
+            <label class="chk" title="Ślepe kasowanie — panel nadal nigdy nie pokazuje treści ani liczby wpisów w sejfach PRIVATE:*">
+              <input type="checkbox" id="wipe-include-vaults" /> Wyczyść także sejfy osobiste <code>PRIVATE:*</code> (ślepe kasowanie, 0 podglądu)
+            </label>
+            <button type="button" id="btn-goto-bridge-logins" class="btn btn-secondary btn-sm" style="margin-left:auto">🔓 Usuwanie loginów czatów →</button>
+          </div>
+          <div class="wipe-confirm-row mt-12">
+            <button type="button" id="btn-wipe-preview" class="btn btn-secondary">🔍 Podgląd zakresu usunięcia</button>
+            <input type="text" id="wipe-confirm-phrase" placeholder="Wpisz USUN aby odblokować" style="max-width:220px" autocomplete="off" />
+            <button type="button" id="btn-wipe-exec" class="btn btn-danger" disabled>☢️ Usuń całą pamięć</button>
+          </div>
+          <div id="wipe-result" class="mt-8"></div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3B: KNOWLEDGE GRAPH (KG) VIEW, EDIT & DELETE
+           ================================================================= -->
+      <section id="tab-kg" class="tab-panel">
+        <div class="alert alert-info">
+          🕸️ <strong>Graf Wiedzy (<code>kg_entities</code> + <code>kg_relations</code>):</strong> Przeglądaj, dodawaj, poprawiaj (np. scalaj literówki) i usuwaj encje oraz relacje. Encje i relacje z prywatnych sejfów <code>PRIVATE:*</code> pozostają twardo wykluczone.
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>🔍 Filtr i wizualizacja Grafu Wiedzy</h2>
+            <div class="inline-controls">
+              <span id="kg-stats-pill" class="pill pill-blue">0 encji • 0 relacji</span>
+              <select id="kg-filter-kind" class="select-sm">
+                <option value="">Wszystkie typy</option>
+                <option value="person">person (osoba)</option>
+                <option value="place">place (miejsce)</option>
+                <option value="event">event (wydarzenie)</option>
+                <option value="object">object (obiekt)</option>
+                <option value="organization">organization (instytucja)</option>
+                <option value="topic">topic (temat)</option>
+              </select>
+              <input type="text" id="kg-filter-q" placeholder="Szukaj encji lub relacji…" style="width:220px" />
+              <button type="button" id="btn-kg-search" class="btn btn-secondary btn-sm">Szukaj</button>
+              <button type="button" id="btn-kg-reset" class="btn btn-secondary btn-sm">Wyczyść</button>
+            </div>
+          </div>
+          <div id="kg-svg-wrap" class="kg-svg-box"></div>
+          <div class="muted-note mt-4">Wskazówka: kliknij dowolny węzeł na grafie, aby przefiltrować powiązane encje i relacje poniżej.</div>
+        </div>
+
+        <div class="grid-2">
+          <!-- KG Entities CRUD -->
+          <div class="card">
+            <div class="card-header">
+              <h2>🏷️ Encje (<code>kg_entities</code>)</h2>
+              <button type="button" id="btn-kg-entity-new" class="btn btn-secondary btn-sm">+ Nowa encja</button>
+            </div>
+            <form id="kg-entity-form" class="kg-form">
+              <input type="hidden" id="kg-entity-id" />
+              <div class="controls-grid">
+                <label>Typ
+                  <select id="kg-entity-kind">
+                    <option value="person">person</option>
+                    <option value="place">place</option>
+                    <option value="event">event</option>
+                    <option value="object">object</option>
+                    <option value="organization">organization</option>
+                    <option value="topic">topic</option>
+                  </select>
+                </label>
+                <label>Nazwa główna
+                  <input type="text" id="kg-entity-name" placeholder="np. dr Kaczmarek" required />
+                </label>
+              </div>
+              <label class="mt-8" style="display:block;font-size:11.5px;color:var(--text-muted);font-weight:600">
+                Aliasy (oddzielone przecinkami)
+                <input type="text" id="kg-entity-aliases" placeholder="np. okulista, lekarz Romka" />
+              </label>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="kg-entity-rename-rels" checked /> Przy zmianie nazwy zaktualizuj relacje</label>
+                <div class="btn-row" style="margin-left:auto">
+                  <button type="submit" id="btn-kg-entity-save" class="btn btn-primary btn-sm">💾 Zapisz encję</button>
+                  <button type="button" id="btn-kg-entity-cancel" class="btn btn-secondary btn-sm hidden">Anuluj edycję</button>
+                </div>
+              </div>
+            </form>
+            <div class="table-wrap mt-12">
+              <table class="data-table">
+                <thead><tr><th>Typ</th><th>Nazwa i aliasy</th><th>Akcje</th></tr></thead>
+                <tbody id="kg-entities-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- KG Relations CRUD -->
+          <div class="card">
+            <div class="card-header">
+              <h2>🔗 Relacje (<code>kg_relations</code>)</h2>
+              <button type="button" id="btn-kg-rel-new" class="btn btn-secondary btn-sm">+ Nowa relacja</button>
+            </div>
+            <datalist id="kg-entities-datalist"></datalist>
+            <form id="kg-rel-form" class="kg-form">
+              <input type="hidden" id="kg-rel-id" />
+              <div class="controls-grid">
+                <label>Podmiot (Subject)
+                  <input type="text" id="kg-rel-subject" list="kg-entities-datalist" placeholder="np. Romek" required />
+                </label>
+                <label>Relacja (Predicate)
+                  <input type="text" id="kg-rel-predicate" placeholder="np. ma wizytę u" required />
+                </label>
+                <label>Obiekt (Object)
+                  <input type="text" id="kg-rel-object" list="kg-entities-datalist" placeholder="np. dr Kaczmarek" required />
+                </label>
+              </div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="kg-rel-confirmed" checked /> Potwierdzona (<code>confirmed</code>)</label>
+                <div class="btn-row" style="margin-left:auto">
+                  <button type="submit" id="btn-kg-rel-save" class="btn btn-primary btn-sm">💾 Zapisz relację</button>
+                  <button type="button" id="btn-kg-rel-cancel" class="btn btn-secondary btn-sm hidden">Anuluj edycję</button>
+                </div>
+              </div>
+            </form>
+            <div class="table-wrap mt-12">
+              <table class="data-table">
+                <thead><tr><th>Trójka (Podmiot → Relacja → Obiekt)</th><th>Status</th><th>Akcje</th></tr></thead>
+                <tbody id="kg-relations-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- =================================================================
@@ -373,6 +510,34 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <div id="signal-test-result" class="mt-8"></div>
             </div>
           </div>
+        </div>
+
+        <!-- Dedicated Chat App Logins Purge (separate from Memory Wipe) -->
+        <div class="card card-danger">
+          <div class="card-header">
+            <h2>🔓 Usuwanie loginów i sesji aplikacji czatowych</h2>
+            <span class="pill pill-ok">Pamięć L1/L2/L3/KG: ZACHOWANA</span>
+          </div>
+          <p class="muted-note">
+            Osobna operacja wylogowania mostków i usunięcia zapisanych sesji aplikacji czatowych (<code>!wa logout all</code>, <code>!fb logout all</code>, usunięcie lokalnej sesji urządzenia Signal bez wyrejestrowania numeru z telefonu oraz wyczyszczenie tokenów synchronizacji Matrix w Redis). <strong>Nie usuwa</strong> pamięci Alfreda ani zarchiwizowanych rozmów.
+          </p>
+          <div class="controls-toggles mt-8">
+            <strong style="font-size:12px;color:var(--text-muted)">Platformy:</strong>
+            <label class="chk"><input type="checkbox" class="purge-login-platform" value="whatsapp" checked /> WhatsApp</label>
+            <label class="chk"><input type="checkbox" class="purge-login-platform" value="messenger" checked /> Facebook Messenger</label>
+            <label class="chk"><input type="checkbox" class="purge-login-platform" value="signal" checked /> Signal 1:1</label>
+          </div>
+          <div class="controls-toggles mt-8">
+            <strong style="font-size:12px;color:var(--text-muted)">Konta domowników (WA/Messenger):</strong>
+            <label class="chk"><input type="checkbox" class="purge-login-user" value="przemek" checked /> @przemek</label>
+            <label class="chk"><input type="checkbox" class="purge-login-user" value="marta" checked /> @marta</label>
+            <label class="chk"><input type="checkbox" id="purge-login-sync-tokens" checked /> Wyczyść tokeny sync Matrix (Redis)</label>
+          </div>
+          <div class="wipe-confirm-row mt-12">
+            <input type="text" id="purge-logins-phrase" placeholder="Wpisz WYLOGUJ aby potwierdzić" style="max-width:250px" autocomplete="off" />
+            <button type="button" id="btn-purge-logins" class="btn btn-danger" disabled>🔓 Usuń wybrane loginy aplikacji czatowych</button>
+          </div>
+          <div id="purge-logins-result" class="mt-8"></div>
         </div>
       </section>
 
