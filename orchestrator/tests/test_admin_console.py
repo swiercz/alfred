@@ -14,6 +14,8 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from audio.stt import MockSTTBackend
+from audio.tts import MockTTSBackend
 from orchestrator.admin_server import (
     AlfredAdminContext,
     DockerUnixClient,
@@ -345,12 +347,17 @@ class TestAdminConsoleUnit(unittest.TestCase):
             fake_r.kv["alfred:matrix:sync_token:przemek"] = "s123_tok"
             fake_bridges = _FakeBridges()
 
+            fake_tts = MockTTSBackend()
+            fake_stt = MockSTTBackend(model_name="mock-parakeet", fn=lambda _pcm: ("Włącz światło w biurze.", 0.96))
+
             ctx = AlfredAdminContext(
                 pg=fake_pg,  # type: ignore[arg-type]
                 env_path=env_p,
                 docker=DockerUnixClient("/nonexistent/docker.sock"),
                 gemini=fake_gem,  # type: ignore[arg-type]
                 bridges=fake_bridges,  # type: ignore[arg-type]
+                tts_backend=fake_tts,
+                stt_backend=fake_stt,
                 enable_embedder=False,
             )
             ctx.privacy_store._r = fake_r
@@ -637,6 +644,40 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 del_exec = post_json("/api/memory/messages/delete", {"platform": "whatsapp", "confirm": True})
                 self.assertEqual(del_exec["messages"], 2)
                 self.assertTrue(del_exec["chat_logins_preserved"])
+
+                # 10. Local Polish Voice I/O: /api/audio/status, /api/audio/tts, /api/audio/stt, and SSE voice_reply
+                import base64
+                ast = get_json("/api/audio/status")
+                self.assertTrue(ast["tts_available"])
+                self.assertTrue(ast["stt_available"])
+
+                tts_res = post_json("/api/audio/tts", {"text": "Cześć Przemek, wszystko działa."})
+                wav_raw = base64.b64decode(tts_res["wav_b64"])
+                self.assertTrue(wav_raw.startswith(b"RIFF") and b"WAVE" in wav_raw[:16])
+
+                with patch("orchestrator.admin_server.decode_audio_bytes_to_pcm16", return_value=b"\x01\x00" * 1600):
+                    stt_res = post_json("/api/audio/stt", {"audio_b64": base64.b64encode(wav_raw).decode("ascii")})
+                self.assertEqual(stt_res["text"], "Włącz światło w biurze.")
+                self.assertGreater(stt_res["confidence"], 0.9)
+
+                # SSE streaming chat with voice_reply=True emits sentence + audio (base64 WAV) + done events!
+                sse_req = urllib.request.Request(
+                    base + "/api/chat/stream",
+                    data=json.dumps({
+                        "question": "Jaka jest stolica Australii?",
+                        "speaker": "przemek",
+                        "zone": "biuro",
+                        "voice_reply": True,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(sse_req, timeout=10) as sr:
+                    sse_txt = sr.read().decode("utf-8")
+                self.assertIn("event: sentence", sse_txt)
+                self.assertIn("event: audio", sse_txt)
+                self.assertIn("event: done", sse_txt)
+                self.assertGreaterEqual(len(fake_tts.calls), 2)
             finally:
                 srv.shutdown()
                 srv.server_close()

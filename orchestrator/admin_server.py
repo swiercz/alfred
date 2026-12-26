@@ -23,6 +23,7 @@ import json
 import logging
 import mimetypes
 import os
+import queue
 import re
 import signal
 import socket
@@ -37,6 +38,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
+from audio.chimes import make_chime_confirm
+from audio.stt import PolishHouseDictionary
+from audio.tts import PiperTTSBackend, default_piper_model_path
+
 from .apartment import build_default_safety_policy
 from .connectors import SignalConnector
 from .egress import EgressGuard
@@ -48,6 +53,8 @@ from .message_bridges import (
     BridgeHealthMonitor,
     MatrixReadOnlyClient,
     MatrixReadOnlyIngestor,
+    build_local_voice_note_stt,
+    decode_audio_bytes_to_pcm16,
     import_whatsapp_export,
     parse_matrix_sync_accounts,
 )
@@ -722,12 +729,20 @@ class AlfredAdminContext:
         llm: LocalLLMClient | None = None,
         gemini: GeminiClient | None = None,
         bridges: BridgePairingController | None = None,
+        tts_backend: Any = None,
+        stt_backend: Any = None,
         enable_embedder: bool = True,
         debug_mode: bool | None = None,
     ) -> None:
         if debug_mode is None:
             debug_mode = os.environ.get("ALFRED_ADMIN_DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
         self.debug_mode = bool(debug_mode)
+        self._tts_lock = threading.Lock()
+        self._tts_override = tts_backend
+        self._tts_cache: dict[str, Any] = {}
+        self._stt_lock = threading.Lock()
+        self._stt_backend = stt_backend
+        self._house_dict = PolishHouseDictionary()
         self.pg = pg or PostgresStore()
         self.redis_host = redis_host or os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
         self.redis_port = int(redis_port or os.environ.get("ALFRED_REDIS_PORT", "6379"))
@@ -961,6 +976,156 @@ class AlfredAdminContext:
         res = ingestor.backfill_all_rooms(max_pages_per_room=max_pages_per_room)
         res["invites_accepted"] = invites_res
         return res
+
+    # --- Local Polish Voice I/O (Piper PL TTS + Parakeet INT8 STT, 100% offline on Newton) ---
+
+    def _tts_models_dir(self) -> Path:
+        raw = os.environ.get("ALFRED_TTS_MODELS_DIR", "").strip()
+        if raw and Path(raw).is_dir():
+            return Path(raw)
+        for cand in (Path("/models/tts"), Path("/srv/models/tts")):
+            if cand.is_dir():
+                return cand
+        return Path("/models/tts")
+
+    def list_tts_voices(self) -> list[dict[str, str]]:
+        """List available local Piper Polish ONNX voices."""
+        if self._tts_override is not None:
+            return [{"id": getattr(self._tts_override, "model_name", "mock"), "label": "Test TTS"}]
+        tdir = self._tts_models_dir()
+        labels = {
+            "pl_PL-darkman-medium": "Alfred (męski — darkman)",
+            "pl_PL-gosia-medium": "Gosia (żeński — gosia)",
+        }
+        voices: list[dict[str, str]] = []
+        if tdir.is_dir():
+            for p in sorted(tdir.glob("*.onnx")):
+                vid = p.stem
+                voices.append({"id": vid, "label": labels.get(vid, vid)})
+        return voices
+
+    def default_tts_voice_id(self) -> str:
+        env_v = os.environ.get("ALFRED_PIPER_VOICE", "").strip()
+        if env_v:
+            return Path(env_v).stem
+        voices = self.list_tts_voices()
+        for pref in ("pl_PL-darkman-medium", "pl_PL-gosia-medium"):
+            if any(v["id"] == pref for v in voices):
+                return pref
+        return voices[0]["id"] if voices else "pl_PL-darkman-medium"
+
+    def get_tts_backend(self, voice: str | None = None) -> Any:
+        if self._tts_override is not None:
+            return self._tts_override
+        vid = (voice or "").strip() or self.default_tts_voice_id()
+        # Sanitize voice ID (no path traversal)
+        vid = re.sub(r"[^A-Za-z0-9_.-]", "", vid)
+        if not vid:
+            vid = self.default_tts_voice_id()
+        with self._tts_lock:
+            if vid in self._tts_cache:
+                return self._tts_cache[vid]
+            tdir = self._tts_models_dir()
+            model_path = tdir / f"{vid}.onnx"
+            if not model_path.is_file():
+                fallback = default_piper_model_path()
+                if fallback.is_file():
+                    model_path = fallback
+                    vid = fallback.stem
+                else:
+                    all_onnx = sorted(tdir.glob("*.onnx")) if tdir.is_dir() else []
+                    if not all_onnx:
+                        raise RuntimeError(f"Brak modelu Piper TTS w {tdir}")
+                    model_path = all_onnx[0]
+                    vid = model_path.stem
+            backend = PiperTTSBackend(model_path, num_threads=2)
+            self._tts_cache[vid] = backend
+            log.info("Loaded local Piper TTS voice %s (%d Hz)", vid, backend.sample_rate)
+            return backend
+
+    def synthesize_tts_wav(self, text: str, *, voice: str | None = None) -> dict[str, Any]:
+        cleaned = " ".join((text or "").split())
+        if not cleaned:
+            raise ValueError("Tekst do syntezy mowy nie może być pusty")
+        backend = self.get_tts_backend(voice)
+        res = backend.synthesize(cleaned)
+        wav_bytes = res.to_wav_bytes()
+        return {
+            "wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+            "sample_rate": res.sample_rate,
+            "duration_ms": res.duration_ms,
+            "latency_ms": round(res.latency_ms, 1),
+            "model": res.model,
+            "text": res.text,
+        }
+
+    def synthesize_chime_wav(self) -> dict[str, Any]:
+        ch = make_chime_confirm(sample_rate=22050)
+        return {
+            "wav_b64": base64.b64encode(ch.to_wav_bytes()).decode("ascii"),
+            "sample_rate": ch.sample_rate,
+            "duration_ms": ch.duration_ms,
+            "latency_ms": 0.0,
+            "model": ch.model,
+            "text": "",
+            "is_chime": True,
+        }
+
+    def get_stt_backend(self) -> Any:
+        if self._stt_backend is not None:
+            return self._stt_backend
+        with self._stt_lock:
+            if self._stt_backend is None:
+                stt = build_local_voice_note_stt()
+                if stt is None:
+                    raise RuntimeError("Lokalny model STT Parakeet INT8 jest niedostępny")
+                self._stt_backend = stt
+        return self._stt_backend
+
+    def transcribe_audio_bytes(self, raw_bytes: bytes) -> dict[str, Any]:
+        if not raw_bytes:
+            raise ValueError("Nagranie audio jest puste")
+        if len(raw_bytes) > 12 * 1024 * 1024:
+            raise ValueError("Nagranie przekracza limit 12 MiB")
+        t0 = time.monotonic()
+        # Accept raw 16kHz WAV/WebM/Opus/MP4/OGG and decode cleanly in RAM via ffmpeg pipes (0 temp files)
+        pcm16 = decode_audio_bytes_to_pcm16(raw_bytes, timeout_s=20.0)
+        t_dec = time.monotonic()
+        if len(pcm16) < 640:  # < 20 ms of 16 kHz mono PCM16
+            return {
+                "text": "",
+                "confidence": 0.0,
+                "model": "none",
+                "decode_ms": round((t_dec - t0) * 1000, 1),
+                "stt_ms": 0.0,
+                "audio_ms": int(len(pcm16) / 32),
+            }
+        stt = self.get_stt_backend()
+        res = stt.transcribe(pcm16, language="pl")
+        t_stt = time.monotonic()
+        text = self._house_dict.normalize(res.text or "")
+        if getattr(res, "is_hallucination", False):
+            text = ""
+        return {
+            "text": text,
+            "confidence": round(float(getattr(res, "confidence", 1.0)), 3),
+            "model": getattr(stt, "model_name", "parakeet-tdt-0.6b-v3"),
+            "decode_ms": round((t_dec - t0) * 1000, 1),
+            "stt_ms": round((t_stt - t_dec) * 1000, 1),
+            "audio_ms": int(len(pcm16) / 32),  # 16000 Hz * 2 B = 32 B/ms
+        }
+
+    def audio_status(self) -> dict[str, Any]:
+        voices = self.list_tts_voices()
+        stt_dir = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt")) / "parakeet-tdt-0.6b-v3"
+        stt_ok = (self._stt_backend is not None) or stt_dir.is_dir()
+        return {
+            "tts_available": len(voices) > 0,
+            "tts_voices": voices,
+            "default_voice": self.default_tts_voice_id(),
+            "stt_available": stt_ok,
+            "stt_model": getattr(self._stt_backend, "model_name", "parakeet-tdt-0.6b-v3") if stt_ok else None,
+        }
 
     def debug_redis_l1_dump(
         self,
@@ -1493,6 +1658,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     svc = (qs.get("service") or ["orchestrator"])[0]
                     tail = int((qs.get("tail") or ["80"])[0])
                     self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
+                elif path == "/api/audio/status":
+                    self._send_json(ctx.audio_status())
                 elif path == "/api/bridges/accounts":
                     self._send_json(ctx.bridges_accounts_summary())
                 elif path == "/api/bridges/signal/status":
@@ -1518,7 +1685,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
-                max_len = 36 * 1024 * 1024 if path == "/api/bridges/whatsapp/import" else 2 * 1024 * 1024
+                max_len = (
+                    36 * 1024 * 1024
+                    if path == "/api/bridges/whatsapp/import"
+                    else (16 * 1024 * 1024 if path == "/api/audio/stt" else 2 * 1024 * 1024)
+                )
                 body = self._read_json(max_bytes=max_len)
 
                 if path == "/api/memory/purge/preview":
@@ -1735,6 +1906,19 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise ValueError("Podaj numer odbiorcy (np. +48...)")
                     conn = SignalConnector()
                     self._send_json(conn.send_message(recipient, message))
+                elif path == "/api/audio/tts":
+                    self._send_json(
+                        ctx.synthesize_tts_wav(
+                            str(body.get("text") or ""),
+                            voice=str(body.get("voice") or "") or None,
+                        )
+                    )
+                elif path == "/api/audio/stt":
+                    b64 = str(body.get("audio_b64") or "")
+                    if not b64:
+                        raise ValueError("Brak danych audio (audio_b64)")
+                    raw_audio = base64.b64decode(b64)
+                    self._send_json(ctx.transcribe_audio_bytes(raw_audio))
                 elif path == "/api/chat":
                     res = ctx.run_full_flow_chat(
                         question=str(body.get("question") or ""),
@@ -1770,10 +1954,44 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.close_connection = True
 
+            emit_lock = threading.Lock()
+
             def _emit(event: str, payload: dict[str, Any]) -> None:
                 chunk = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode("utf-8")
-                self.wfile.write(chunk)
-                self.wfile.flush()
+                with emit_lock:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+
+            voice_reply = bool(body.get("voice_reply", False))
+            voice_id = str(body.get("voice") or "").strip() or None
+            tts_q: queue.Queue[str | None] | None = queue.Queue() if voice_reply else None
+            tts_thread: threading.Thread | None = None
+            audio_sent = 0
+
+            if voice_reply and tts_q is not None:
+                def _tts_worker() -> None:
+                    nonlocal audio_sent
+                    while True:
+                        sent_text = tts_q.get()
+                        if sent_text is None:
+                            tts_q.task_done()
+                            break
+                        try:
+                            wav_payload = ctx.synthesize_tts_wav(sent_text, voice=voice_id)
+                            audio_sent += 1
+                            _emit("audio", wav_payload)
+                        except Exception as exc:
+                            log.warning("Admin chat TTS failed: %s", exc)
+                        finally:
+                            tts_q.task_done()
+
+                tts_thread = threading.Thread(target=_tts_worker, name="admin-chat-tts", daemon=True)
+                tts_thread.start()
+
+            def _on_sentence(s: str) -> None:
+                _emit("sentence", {"sentence": s})
+                if tts_q is not None:
+                    tts_q.put(s)
 
             try:
                 res = ctx.run_full_flow_chat(
@@ -1787,10 +2005,20 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     private_mode=bool(body.get("private_mode", False)),
                     save_to_memory=bool(body.get("save_to_memory", False)),
                     chat_mode=str(body.get("chat_mode") or "auto"),
-                    on_sentence=lambda s: _emit("sentence", {"sentence": s}),
+                    on_sentence=_on_sentence,
                 )
+                if tts_q is not None and tts_thread is not None:
+                    tts_q.put(None)
+                    tts_thread.join(timeout=20.0)
+                    if res.get("chime_confirm") and audio_sent == 0:
+                        try:
+                            _emit("audio", ctx.synthesize_chime_wav())
+                        except Exception as exc:
+                            log.warning("Admin chat chime synthesis failed: %s", exc)
                 _emit("done", res)
             except Exception as exc:
+                if tts_q is not None:
+                    tts_q.put(None)
                 _emit("error", {"error": str(exc)})
 
     return AdminHTTPHandler
@@ -1829,6 +2057,18 @@ def main() -> None:
             stop_bg.wait(30.0)
 
     threading.Thread(target=_bridge_invite_loop, name="bridge-invite-autojoin", daemon=True).start()
+
+    def _warmup_voice_models() -> None:
+        try:
+            ctx.get_tts_backend()
+        except Exception as exc:
+            log.debug("Admin voice TTS warmup skipped: %s", exc)
+        try:
+            ctx.get_stt_backend()
+        except Exception as exc:
+            log.debug("Admin voice STT warmup skipped: %s", exc)
+
+    threading.Thread(target=_warmup_voice_models, name="admin-voice-warmup", daemon=True).start()
     log.info(
         "Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (vaults=DISABLED, debug_memory_browser=%s)",
         args.host,

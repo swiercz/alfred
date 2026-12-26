@@ -24,6 +24,100 @@ let waPollTimer = null;
 let fbPollTimer = null;
 let kgCache = { entities: [], relations: [] };
 
+// ---------------------------------------------------------------------------
+// Voice Audio Queue (Gapless Web Audio API Piper TTS Playback + Barge-In Stop)
+// ---------------------------------------------------------------------------
+const audioQueue = {
+  items: [],
+  playing: false,
+  ctx: null,
+  currentSrc: null,
+  unlock() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!this.ctx) this.ctx = new AC();
+      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+    } catch {}
+  },
+  enqueueBase64Wav(wavB64) {
+    if (!wavB64) return;
+    this.items.push(wavB64);
+    if (!this.playing) this._next();
+  },
+  async _next() {
+    if (!this.items.length) {
+      this.playing = false;
+      const stopBtn = $("#btn-chat-stop-audio");
+      if (stopBtn) stopBtn.classList.add("hidden");
+      return;
+    }
+    this.playing = true;
+    const stopBtn = $("#btn-chat-stop-audio");
+    if (stopBtn) stopBtn.classList.remove("hidden");
+    const b64 = this.items.shift();
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+
+      this.unlock();
+      if (this.ctx) {
+        if (this.ctx.state === "suspended") await this.ctx.resume().catch(() => {});
+        const audioBuf = await this.ctx.decodeAudioData(bytes.buffer.slice(0));
+        if (!this.playing) return;
+        const src = this.ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(this.ctx.destination);
+        this.currentSrc = src;
+        src.onended = () => {
+          if (this.currentSrc === src) this.currentSrc = null;
+          if (this.playing) this._next();
+        };
+        src.start(0);
+      } else {
+        const url = URL.createObjectURL(new Blob([bytes], { type: "audio/wav" }));
+        const el = new Audio(url);
+        this.currentSrc = el;
+        const done = () => {
+          URL.revokeObjectURL(url);
+          if (this.currentSrc === el) this.currentSrc = null;
+          if (this.playing) this._next();
+        };
+        el.onended = done;
+        el.onerror = done;
+        await el.play();
+      }
+    } catch (err) {
+      showToast(`Błąd odtwarzania audio: ${err.message}`, true);
+      if (this.playing) this._next();
+    }
+  },
+  stop() {
+    this.items = [];
+    this.playing = false;
+    if (this.currentSrc) {
+      try {
+        if (typeof this.currentSrc.stop === "function") this.currentSrc.stop();
+        else if (typeof this.currentSrc.pause === "function") this.currentSrc.pause();
+      } catch {}
+      this.currentSrc = null;
+    }
+    const stopBtn = $("#btn-chat-stop-audio");
+    if (stopBtn) stopBtn.classList.add("hidden");
+  },
+};
+
+// Microphone Recorder State (MediaRecorder -> local Parakeet PL STT)
+let micRecorder = null;
+let micStream = null;
+let micChunks = [];
+let micTimer = null;
+let micStartMs = 0;
+let micAudioCtx = null;
+let micRafId = null;
+let micCancelled = false;
+
 function esc(s) {
   return String(s ?? "")
     .replace(/&/g, "&amp;")
@@ -168,6 +262,9 @@ function saveChatPrefs() {
         remote_audience: $("#chat-remote").checked,
         private_mode: $("#chat-private").checked,
         save_to_memory: $("#chat-save-memory").checked,
+        voice_reply: $("#chat-voice-reply").checked,
+        voice_name: $("#chat-voice-name").value,
+        voice_autosend: $("#chat-voice-autosend").checked,
       })
     );
   } catch {
@@ -188,6 +285,9 @@ function restoreChatPrefsAndHistory() {
       $("#chat-remote").checked = !!prefs.remote_audience;
       $("#chat-private").checked = !!prefs.private_mode;
       $("#chat-save-memory").checked = !!prefs.save_to_memory;
+      $("#chat-voice-reply").checked = !!prefs.voice_reply;
+      if (prefs.voice_name) $("#chat-voice-name").value = prefs.voice_name;
+      if (typeof prefs.voice_autosend === "boolean") $("#chat-voice-autosend").checked = prefs.voice_autosend;
     }
   } catch {
     // ignore
@@ -288,6 +388,9 @@ function renderAlfredDone(row, res) {
   if (res.blocked_tools && res.blocked_tools.length) {
     pills.push(`<span class="pill pill-err">🛑 HARD BLOCK U19: ${esc(res.blocked_tools.join(", "))}</span>`);
   }
+  if (!res.denied && res.text) {
+    pills.push(`<button type="button" class="btn-speak-msg" data-speak-text="${esc(res.text)}" title="Odsłuchaj przez lokalny Piper PL">🔊 Odsłuchaj</button>`);
+  }
   meta.innerHTML = pills.join("");
 
   const extras = [];
@@ -322,10 +425,15 @@ async function sendChatMessage(question) {
     remote_audience: $("#chat-remote").checked,
     private_mode: $("#chat-private").checked,
     save_to_memory: $("#chat-save-memory").checked,
+    voice_reply: $("#chat-voice-reply").checked,
+    voice: $("#chat-voice-name").value,
   };
+  audioQueue.unlock();
+  audioQueue.stop();
   const memTag = payload.save_to_memory ? " • 💾 pamięć ON" : "";
   const chTag = payload.channel === "private" ? " • 🔒 1:1" : "";
-  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}`;
+  const vTag = payload.voice_reply ? " • 🔊 głos" : "";
+  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}${vTag}`;
   appendUserBubble(q, ctxLabel);
   const hist = loadChatHistory();
   hist.push({ role: "user", text: q, ctxLabel, ts: Date.now() });
@@ -369,6 +477,8 @@ async function sendChatMessage(question) {
           streamed.push(parsed.sentence);
           bubble.textContent = streamed.join(" ");
           $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+        } else if (evName === "audio") {
+          if (parsed.wav_b64) audioQueue.enqueueBase64Wav(parsed.wav_b64);
         } else if (evName === "done") {
           renderAlfredDone(row, parsed);
           const h2 = loadChatHistory();
@@ -392,6 +502,178 @@ async function sendChatMessage(question) {
   } finally {
     sendBtn.disabled = false;
   }
+}
+
+async function speakTextNow(text) {
+  const clean = (text || "").trim();
+  if (!clean) return;
+  audioQueue.unlock();
+  audioQueue.stop();
+  try {
+    const res = await apiJson("/api/audio/tts", {
+      method: "POST",
+      body: JSON.stringify({ text: clean, voice: $("#chat-voice-name").value }),
+    });
+    if (res.wav_b64) audioQueue.enqueueBase64Wav(res.wav_b64);
+  } catch (err) {
+    showToast(`Błąd syntezy Piper TTS: ${err.message}`, true);
+  }
+}
+
+function cleanupMicResources() {
+  if (micTimer) { clearInterval(micTimer); micTimer = null; }
+  if (micRafId) { cancelAnimationFrame(micRafId); micRafId = null; }
+  if (micAudioCtx) { try { micAudioCtx.close(); } catch {} micAudioCtx = null; }
+  if (micStream) {
+    micStream.getTracks().forEach((tr) => tr.stop());
+    micStream = null;
+  }
+  micRecorder = null;
+  const btn = $("#btn-chat-mic");
+  if (btn) {
+    btn.classList.remove("recording");
+    btn.textContent = "🎙️ Mów";
+  }
+  const bar = $("#mic-status-bar");
+  if (bar) bar.classList.add("hidden");
+  const fill = $("#mic-vu-fill");
+  if (fill) fill.style.width = "4%";
+}
+
+async function toggleMicRecording(cancelOnly = false) {
+  if (micRecorder && micRecorder.state === "recording") {
+    micCancelled = !!cancelOnly;
+    micRecorder.stop();
+    return;
+  }
+  if (cancelOnly) return;
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    showToast("Przeglądarka wymaga HTTPS (https://172.23.0.7:8444) do obsługi mikrofonu", true);
+    return;
+  }
+  audioQueue.unlock();
+  // Barge-in: immediately stop Alfred if currently speaking
+  audioQueue.stop();
+  micCancelled = false;
+
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (err) {
+    showToast(`Brak dostępu do mikrofonu: ${err.message}`, true);
+    return;
+  }
+
+  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"].find(
+    (m) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)
+  ) || "";
+  micChunks = [];
+  micRecorder = mime ? new MediaRecorder(micStream, { mimeType: mime }) : new MediaRecorder(micStream);
+  micRecorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) micChunks.push(ev.data);
+  };
+  micRecorder.onstop = async () => {
+    const wasCancelled = micCancelled;
+    const blob = new Blob(micChunks, { type: micRecorder?.mimeType || "audio/webm" });
+    cleanupMicResources();
+    if (wasCancelled || blob.size < 400) {
+      if (wasCancelled) showToast("Nagrywanie anulowane");
+      return;
+    }
+    const bar = $("#mic-status-bar");
+    const txtEl = $("#mic-status-text");
+    if (bar && txtEl) {
+      bar.classList.remove("hidden");
+      txtEl.textContent = "🎙️ Rozpoznawanie mowy (lokalny Parakeet PL)…";
+    }
+    try {
+      const b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const s = String(reader.result || "");
+          const idx = s.indexOf(",");
+          resolve(idx >= 0 ? s.slice(idx + 1) : s);
+        };
+        reader.onerror = () => reject(new Error("Błąd odczytu nagrania"));
+        reader.readAsDataURL(blob);
+      });
+      const res = await apiJson("/api/audio/stt", {
+        method: "POST",
+        body: JSON.stringify({ audio_b64: b64, mime: blob.type }),
+      });
+      if (bar) bar.classList.add("hidden");
+      const recognized = (res.text || "").trim();
+      if (!recognized) {
+        showToast("Nie wykryto mowy w nagraniu — spróbuj ponownie", true);
+        return;
+      }
+      $("#chat-input").value = recognized;
+      showToast(`Rozpoznano (${res.stt_ms} ms): „${recognized.slice(0, 60)}”`);
+      if ($("#chat-voice-autosend").checked) {
+        $("#chat-input").value = "";
+        await sendChatMessage(recognized);
+      } else {
+        $("#chat-input").focus();
+      }
+    } catch (err) {
+      if (bar) bar.classList.add("hidden");
+      showToast(`Błąd STT: ${err.message}`, true);
+    }
+  };
+
+  // Live VU level bar via Web Audio AnalyserNode
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtx) {
+      micAudioCtx = new AudioCtx();
+      const src = micAudioCtx.createMediaStreamSource(micStream);
+      const analyser = micAudioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      src.connect(analyser);
+      const dataArr = new Uint8Array(analyser.frequencyBinCount);
+      const tickVu = () => {
+        if (!micRecorder || micRecorder.state !== "recording") return;
+        analyser.getByteTimeDomainData(dataArr);
+        let sum = 0;
+        for (let i = 0; i < dataArr.length; i++) {
+          const v = (dataArr[i] - 128) / 128;
+          sum += v * v;
+        }
+        const rms = Math.sqrt(sum / dataArr.length);
+        const pct = Math.min(100, Math.max(4, Math.round(rms * 420)));
+        const fill = $("#mic-vu-fill");
+        if (fill) fill.style.width = `${pct}%`;
+        micRafId = requestAnimationFrame(tickVu);
+      };
+      micRafId = requestAnimationFrame(tickVu);
+    }
+  } catch {
+    // VU meter is optional visual polish
+  }
+
+  micStartMs = Date.now();
+  const btn = $("#btn-chat-mic");
+  const bar = $("#mic-status-bar");
+  const txtEl = $("#mic-status-text");
+  btn.classList.add("recording");
+  btn.textContent = "⏹️ 0:00";
+  if (bar && txtEl) {
+    bar.classList.remove("hidden");
+    txtEl.textContent = "🎙️ Nagrywam… mów do mikrofonu (kliknij ⏹️ aby wysłać, Esc aby anulować)";
+  }
+  micTimer = setInterval(() => {
+    const sec = Math.floor((Date.now() - micStartMs) / 1000);
+    const mm = Math.floor(sec / 60);
+    const ss = String(sec % 60).padStart(2, "0");
+    btn.textContent = `⏹️ ${mm}:${ss}`;
+    if (sec >= 45 && micRecorder && micRecorder.state === "recording") {
+      micRecorder.stop();
+    }
+  }, 250);
+
+  micRecorder.start(250);
 }
 
 // ---------------------------------------------------------------------------
@@ -1273,7 +1555,15 @@ document.addEventListener("DOMContentLoaded", () => {
     sendChatMessage(val);
   });
   $("#btn-chat-clear").addEventListener("click", clearChatHistory);
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory"].forEach((s) =>
+  $("#btn-chat-mic").addEventListener("click", () => toggleMicRecording(false));
+  $("#btn-chat-stop-audio").addEventListener("click", () => audioQueue.stop());
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && micRecorder && micRecorder.state === "recording") {
+      e.preventDefault();
+      toggleMicRecording(true);
+    }
+  });
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-name", "#chat-voice-autosend"].forEach((s) =>
     $(s).addEventListener("change", saveChatPrefs)
   );
   $$(".chip[data-prompt]").forEach((btn) =>
@@ -1309,6 +1599,8 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.dataset.viewLog) {
       switchTab("audit");
       await loadDockerLogs(t.dataset.viewLog);
+    } else if (t.dataset.speakText) {
+      await speakTextNow(t.dataset.speakText);
     } else if (t.dataset.waAction) {
       await triggerMatrixAction("whatsapp", t.dataset.waAction);
     } else if (t.dataset.fbAction) {

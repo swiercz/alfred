@@ -331,6 +331,9 @@ services:
       ALFRED_REDIS_L1_HOST: redis-l1
       ALFRED_REDIS_L1_PORT: "6379"
       ALFRED_EMBEDDER_DIR: ${ALFRED_EMBEDDER_DIR:-/models/embeddings/multilingual-e5-large}
+      ALFRED_TTS_MODELS_DIR: /models/tts
+      ALFRED_STT_MODELS_DIR: /models/stt
+      ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-darkman-medium}
       ALFRED_ENV_FILE: /config/.env
       ALFRED_ADMIN_DEBUG: ${ALFRED_ADMIN_DEBUG:-0}
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}

@@ -116,6 +116,16 @@
             <label class="chk chk-memory" title="Gdy zaznaczone, wysłane wiadomości z czatu trafiają do pamięci L1 (PostgreSQL + stream:l1_transcripts) i przechodzą przez Gemmę do L2/L3 (z poszanowaniem trybu prywatnego i komend F16)">
               <input type="checkbox" id="chat-save-memory" /> 💾 Dodawaj do pamięci (L1→L2→L3)
             </label>
+            <label class="chk chk-voice" title="Alfred od razu mówi odpowiedź zdanie po zdaniu lokalnym syntezatorem Piper PL (oraz odtwarza dźwięk potwierdzenia dla komend HA)">
+              <input type="checkbox" id="chat-voice-reply" /> 🔊 Odpowiedź głosowa
+            </label>
+            <select id="chat-voice-name" class="select-sm" title="Wybierz lokalny głos Piper PL">
+              <option value="pl_PL-darkman-medium" selected>Alfred (męski)</option>
+              <option value="pl_PL-gosia-medium">Gosia (żeński)</option>
+            </select>
+            <label class="chk" title="Po zakończeniu nagrywania mikrofonem automatycznie rozpoznaj mowę (Parakeet PL) i wyślij do Alfreda">
+              <input type="checkbox" id="chat-voice-autosend" checked /> 🎙️ Auto-wyślij
+            </label>
             <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm" style="margin-left:auto">🗑️ Wyczyść czat</button>
           </div>
           <div class="quick-prompts">
@@ -136,8 +146,14 @@
               Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → Hybrydowy Router E5 → <code>filter_l3_facts</code> (z sejfami w SOLO_* / kanale prywatnym 1:1) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
             </div>
           </div>
+          <div id="mic-status-bar" class="mic-status-bar hidden">
+            <span id="mic-status-text">🎙️ Nagrywam… mów do mikrofonu (kliknij ⏹️ aby zakończyć, Esc aby anulować)</span>
+            <div class="mic-vu-wrap"><div id="mic-vu-fill" class="mic-vu-fill"></div></div>
+          </div>
           <form id="chat-form" class="chat-input-bar">
-            <input id="chat-input" type="text" placeholder="Napisz do Alfreda (np. 'Włącz światło w biurze' albo pytanie do Gemini)..." autocomplete="off" />
+            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Mów do Alfreda (lokalny Parakeet PL STT — kliknij aby zacząć/zakończyć nagrywanie)">🎙️ Mów</button>
+            <input id="chat-input" type="text" placeholder="Napisz albo kliknij 🎙️ Mów do Alfreda..." autocomplete="off" />
+            <button type="button" id="btn-chat-stop-audio" class="btn btn-danger btn-sm hidden" title="Przerwij mowę Alfreda (barge-in)">⏹️ Cisza</button>
             <button id="chat-send" type="submit" class="btn btn-primary">Wyślij</button>
           </form>
         </div>
