@@ -1,9 +1,12 @@
-"""Household person profiles, Polish name declensions, and voice_access invariants (DESIGN.md 4.2)."""
+"""Household person profiles, Polish name declensions, contact identity mapping (WhatsApp/Signal/Messenger),
+and voice_access invariants (DESIGN.md 4.2)."""
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Any, Literal, Mapping, Sequence
 
 VoiceAccess = Literal["none", "basic", "full"]
 GrammaticalGender = Literal["m", "f"]
@@ -12,10 +15,96 @@ AddressForm = Literal["ty", "pan", "pani"]
 # Only primary adult household owners may hold voice_access='full' (DESIGN.md 4.2)
 FULL_ACCESS_OWNERS = frozenset({"przemek", "marta"})
 
+_BRIDGE_SUFFIX_RE = re.compile(r"\s*\((?:WA|FB|Messenger|Signal|WhatsApp)\)\s*$", re.IGNORECASE)
+_PHONE_LIKE_RE = re.compile(r"(?:\+|00)?\d[\d\s\-().]{6,18}\d")
+_MXID_WA_RE = re.compile(r"^@?whatsapp_(?:lid-)?([a-z0-9_.-]+)(?::.*)?$", re.IGNORECASE)
+_MXID_FB_RE = re.compile(r"^@?(?:facebook|meta)_([a-z0-9_.-]+)(?::.*)?$", re.IGNORECASE)
+
+
+def _fold_name(text: str) -> str:
+    raw = strip_bridge_suffix(text or "").strip().lower().replace("ł", "l")
+    decomposed = unicodedata.normalize("NFKD", raw)
+    cleaned = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return " ".join(cleaned.split())
+
+
+def strip_bridge_suffix(name: str) -> str:
+    """Remove trailing `(WA)`, `(FB)`, `(Messenger)`, `(Signal)` bridge tags from display names."""
+    return _BRIDGE_SUFFIX_RE.sub("", (name or "").strip()).strip()
+
+
+def phone_digits(raw: str | None) -> str:
+    """Extract digits only from a phone number string."""
+    return re.sub(r"\D+", "", str(raw or ""))
+
+
+def normalize_phone(raw: str | None, *, default_country: str = "48") -> str:
+    """Normalize phone strings into canonical E.164 (`+48665763670`).
+
+    - `+48 665-763-670` -> `+48665763670`
+    - `0048 665 763 670` -> `+48665763670`
+    - `665 763 670` (9 digits, Polish local) -> `+48665763670`
+    - Returns `""` if input does not look like a valid phone number (<7 digits).
+    """
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    if s.startswith("00"):
+        s = "+" + s[2:]
+    digits = re.sub(r"\D+", "", s)
+    if len(digits) < 7 or len(digits) > 15:
+        return ""
+    if s.startswith("+"):
+        return f"+{digits}"
+    if len(digits) == 9 and default_country:
+        return f"+{default_country}{digits}"
+    return f"+{digits}"
+
+
+def normalize_messenger_id(raw: str | None) -> str:
+    """Extract canonical Messenger/Facebook identifier (numeric ID or handle) from raw input or Matrix MXID."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    m = _MXID_FB_RE.match(s)
+    if m:
+        return m.group(1).strip().lower()
+    # Strip facebook.com/ or m.me/ profile URLs if user pasted a link
+    s = re.sub(r"^https?://(?:www\.|m\.)?(?:facebook\.com|fb\.com|messenger\.com|m\.me)/(?:t/|messages/t/|profile\.php\?id=)?", "", s, flags=re.IGNORECASE)
+    s = s.split("?", 1)[0].strip("/@ ")
+    return s.lower()
+
+
+def normalize_whatsapp_id(raw: str | None) -> str:
+    """Normalize a WhatsApp LID/JID/MXID to bare identifier (e.g. `lid-86526696402944` or `48665763670`)."""
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    low = s.lower()
+    if low.startswith("@whatsapp_"):
+        low = low[len("@whatsapp_") :].split(":", 1)[0]
+    if "@" in low:
+        low = low.split("@", 1)[0]
+    return low.strip()
+
+
+def _dedup_clean(items: Sequence[str] | None, normalizer=None) -> tuple[str, ...]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in items or ():
+        val = normalizer(raw) if normalizer is not None else str(raw or "").strip()
+        if not val:
+            continue
+        key = val.lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(val)
+    return tuple(out)
+
 
 @dataclass(frozen=True)
 class PersonProfile:
-    """Alfred's profile for a person (biometrics live exclusively in HPS)."""
+    """Alfred's profile & messaging identity map for a person (biometrics live exclusively in HPS)."""
 
     person_id: str
     display_name: str
@@ -26,6 +115,14 @@ class PersonProfile:
     address_form: AddressForm = "ty"
     greet_by_name: bool = True
     notify_service: str | None = None
+    phone_number: str | None = None
+    phone_numbers: tuple[str, ...] = ()
+    signal_id: str | None = None
+    whatsapp_ids: tuple[str, ...] = ()
+    messenger_ids: tuple[str, ...] = ()
+    messenger_names: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
+    notes: str = ""
 
     def __post_init__(self) -> None:
         if self.voice_access == "full" and self.person_id not in FULL_ACCESS_OWNERS:
@@ -37,14 +134,63 @@ class PersonProfile:
         if self.grammatical_gender not in ("m", "f"):
             raise ValueError(f"invalid grammatical_gender: {self.grammatical_gender!r}")
 
+        # Normalize phones & messenger/whatsapp collections cleanly
+        prim_phone = normalize_phone(self.phone_number) or None
+        raw_phones = ([prim_phone] if prim_phone else []) + list(self.phone_numbers or ())
+        norm_phones = _dedup_clean(raw_phones, normalize_phone)
+        if not prim_phone and norm_phones:
+            prim_phone = norm_phones[0]
+        object.__setattr__(self, "phone_number", prim_phone)
+        object.__setattr__(self, "phone_numbers", norm_phones)
+
+        sig_raw = (self.signal_id or "").strip()
+        sig_norm = normalize_phone(sig_raw) if sig_raw and not re.match(r"^[0-9a-f-]{32,}$", sig_raw.lower()) else sig_raw
+        object.__setattr__(self, "signal_id", sig_norm or prim_phone or None)
+        object.__setattr__(self, "whatsapp_ids", _dedup_clean(self.whatsapp_ids, normalize_whatsapp_id))
+        object.__setattr__(self, "messenger_ids", _dedup_clean(self.messenger_ids, normalize_messenger_id))
+        object.__setattr__(self, "messenger_names", _dedup_clean(self.messenger_names, strip_bridge_suffix))
+        object.__setattr__(self, "aliases", _dedup_clean(self.aliases, strip_bridge_suffix))
+
     def form(self, case: str) -> str:
         """Return Polish grammatical case form (D, C, B, N, Ms, W), falling back to display_name."""
         return self.name_forms.get(case, self.display_name)
 
+    def all_phones(self) -> tuple[str, ...]:
+        return self.phone_numbers
+
+    def primary_signal_recipient(self) -> str | None:
+        """Best Signal recipient address (Signal phone/UUID -> primary phone -> notify_service)."""
+        if self.signal_id:
+            return self.signal_id
+        if self.phone_number:
+            return self.phone_number
+        return self.notify_service
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "person_id": self.person_id,
+            "display_name": self.display_name,
+            "voice_access": self.voice_access,
+            "relation": self.relation,
+            "grammatical_gender": self.grammatical_gender,
+            "name_forms": dict(self.name_forms),
+            "address_form": self.address_form,
+            "greet_by_name": self.greet_by_name,
+            "notify_service": self.notify_service,
+            "phone_number": self.phone_number or "",
+            "phone_numbers": list(self.phone_numbers),
+            "signal_id": self.signal_id or "",
+            "whatsapp_ids": list(self.whatsapp_ids),
+            "messenger_ids": list(self.messenger_ids),
+            "messenger_names": list(self.messenger_names),
+            "aliases": list(self.aliases),
+            "notes": self.notes,
+        }
+
 
 @dataclass
 class PersonRegistry:
-    """In-memory registry of household and known person profiles (backed by PostgreSQL in Etap 1+)."""
+    """In-memory directory of household & known person profiles with WhatsApp/Signal/Messenger lookup."""
 
     _profiles: dict[str, PersonProfile] = field(default_factory=dict)
 
@@ -60,6 +206,135 @@ class PersonRegistry:
     def all(self) -> list[PersonProfile]:
         return list(self._profiles.values())
 
+    def resident_phones_map(self) -> dict[str, str]:
+        """Return `{person_id: primary_phone}` for owners/residents who have a phone configured."""
+        out: dict[str, str] = {}
+        for p in self._profiles.values():
+            if p.phone_number:
+                out[p.person_id] = p.phone_number
+        return out
+
+    def resolve_by_phone(self, raw_phone: str | None) -> PersonProfile | None:
+        """Resolve a person by full E.164 phone digits or unambiguous last-9-digit suffix."""
+        digits = phone_digits(raw_phone)
+        if len(digits) < 7:
+            return None
+        tail9 = digits[-9:] if len(digits) >= 9 else ""
+        tail_matches: list[PersonProfile] = []
+        for p in self._profiles.values():
+            for ph in p.phone_numbers:
+                pd = phone_digits(ph)
+                if not pd:
+                    continue
+                if pd == digits:
+                    return p
+                if tail9 and len(pd) >= 9 and pd[-9:] == tail9:
+                    if p not in tail_matches:
+                        tail_matches.append(p)
+        return tail_matches[0] if len(tail_matches) == 1 else None
+
+    def resolve_contact(
+        self,
+        *,
+        platform: str = "",
+        sender_id: str = "",
+        sender_name: str = "",
+        phone: str = "",
+        lid_to_phone: Mapping[str, str] | None = None,
+    ) -> PersonProfile | None:
+        """Resolve an incoming WhatsApp / Signal / Messenger contact to a canonical `PersonProfile`.
+
+        Lookup order (strict, deterministic, never fuzzy-guesses ambiguous first names):
+        1. Explicit local Matrix owner MXID (`@przemek:...`, `@marta:...`).
+        2. Direct phone match (`phone` argument, phone embedded in `sender_id` or `sender_name`,
+           or WhatsApp LID -> phone via `lid_to_phone`).
+        3. Explicit platform ID match (`whatsapp_ids`, `signal_id`, `messenger_ids`).
+        4. Exact case/accent-folded match against `messenger_names` (for Messenger) or unambiguous
+           `display_name` / `aliases`.
+        """
+        plat = (platform or "").strip().lower()
+        sid = (sender_id or "").strip()
+        sname = strip_bridge_suffix(sender_name or "")
+
+        # 1. Local Matrix resident MXID (`@przemek:alfred.local`, `@marta:alfred.local`)
+        if sid.startswith("@") and ":" in sid:
+            localpart = sid[1:].split(":", 1)[0].strip().lower()
+            if localpart in self._profiles:
+                return self._profiles[localpart]
+
+        # 2. Direct phone resolution (explicit phone arg, Signal sender_id, WA MXID digits, LID map, or phone-like sender_name)
+        if phone:
+            hit = self.resolve_by_phone(phone)
+            if hit is not None:
+                return hit
+
+        if plat == "signal" and sid:
+            sid_low = sid.lower()
+            for p in self._profiles.values():
+                if p.signal_id and p.signal_id.lower() == sid_low:
+                    return p
+            hit = self.resolve_by_phone(sid)
+            if hit is not None:
+                return hit
+
+        if plat in ("whatsapp", "") and sid:
+            wa_norm = normalize_whatsapp_id(sid)
+            wa_bare = wa_norm[4:] if wa_norm.startswith("lid-") else wa_norm
+            for p in self._profiles.values():
+                for wid in p.whatsapp_ids:
+                    wb = wid[4:] if wid.startswith("lid-") else wid
+                    if wa_norm == wid or (wa_bare and wa_bare == wb):
+                        return p
+            if lid_to_phone:
+                mapped_pn = lid_to_phone.get(wa_norm) or lid_to_phone.get(wa_bare)
+                if mapped_pn:
+                    hit = self.resolve_by_phone(mapped_pn)
+                    if hit is not None:
+                        return hit
+            # WhatsApp non-LID numeric JID/MXID (`@whatsapp_48665763670:...`)
+            if wa_norm.isdigit() and 9 <= len(wa_norm) <= 15:
+                hit = self.resolve_by_phone(wa_norm)
+                if hit is not None:
+                    return hit
+
+        if plat in ("messenger", ""):
+            if sid:
+                fb_norm = normalize_messenger_id(sid)
+                if fb_norm:
+                    for p in self._profiles.values():
+                        if fb_norm in p.messenger_ids:
+                            return p
+            if sname:
+                folded_s = _fold_name(sname)
+                fb_name_hits = [
+                    p for p in self._profiles.values()
+                    if any(_fold_name(mn) == folded_s for mn in p.messenger_names)
+                ]
+                if len(fb_name_hits) == 1:
+                    return fb_name_hits[0]
+
+        # Phone number embedded directly in sender_name (e.g. `+48665763670 (WA)` or `+48 517 459 221`)
+        if sname:
+            pm = _PHONE_LIKE_RE.search(sname)
+            if pm:
+                hit = self.resolve_by_phone(pm.group(0))
+                if hit is not None:
+                    return hit
+
+        # 4. Exact unambiguous match against display_name or aliases (never fuzzy!)
+        if sname:
+            folded = _fold_name(sname)
+            if folded and len(folded) >= 2:
+                exact_hits: list[PersonProfile] = []
+                for p in self._profiles.values():
+                    candidates = [_fold_name(p.display_name)] + [_fold_name(a) for a in p.aliases] + [_fold_name(m) for m in p.messenger_names]
+                    if folded in candidates:
+                        exact_hits.append(p)
+                if len(exact_hits) == 1:
+                    return exact_hits[0]
+
+        return None
+
 
 def default_household_registry() -> PersonRegistry:
     """Default synthetic/household profiles matching DESIGN.md 4.2."""
@@ -73,6 +348,8 @@ def default_household_registry() -> PersonRegistry:
             grammatical_gender="m",
             name_forms={"D": "Przemka", "C": "Przemkowi", "B": "Przemka", "N": "Przemkiem", "Ms": "Przemku", "W": "Przemku"},
             notify_service="signal:przemek",
+            phone_number="+48665763670",
+            signal_id="+48665763670",
         )
     )
     reg.add(
@@ -84,6 +361,8 @@ def default_household_registry() -> PersonRegistry:
             grammatical_gender="f",
             name_forms={"D": "Marty", "C": "Marcie", "B": "Martę", "N": "Martą", "Ms": "Marcie", "W": "Marto"},
             notify_service="signal:marta",
+            phone_number="+48517459221",
+            signal_id="+48517459221",
         )
     )
     reg.add(

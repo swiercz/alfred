@@ -33,6 +33,7 @@
         <button class="nav-btn" data-tab="proactive">🔔 Proaktywność</button>
         <button class="nav-btn" data-tab="memory">🧠 Pamięć &amp; Dreaming</button>
         <button class="nav-btn" data-tab="kg">🕸️ Graf Wiedzy (KG)</button>
+        <button class="nav-btn" data-tab="persons">👥 Katalog osób</button>
         <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
         <button class="nav-btn nav-btn-danger" data-tab="cleanup">🗑️ Usuwanie danych</button>
         <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
@@ -632,6 +633,78 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
           <div id="kg-subpanel-analytics" class="kg-subpanel">
             <div id="kg-analytics-box" class="grid-3 mt-8"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3C: PERSONS DIRECTORY & WHATSAPP / SIGNAL / MESSENGER MAPPING
+           ================================================================= -->
+      <section id="tab-persons" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>👥 Katalog osób Alfreda — telefony (WhatsApp / Signal) i mapowanie Messenger</h2>
+              <div class="muted-note mt-4">Jedno źródło prawdy o domownikach, rodzinie i kontaktach. Numery telefonów mapują automatycznie wiadomości <strong>WhatsApp</strong> (w tym <code>whatsmeow_lid_map</code>) i <strong>Signal</strong>, a ID/nazwy z <strong>Messengera</strong> łączą rozmowy z Facebooka z właściwą osobą (w tym rozpoznawanie wspólnych czatów <code>HOUSEHOLD</code>).</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-person-add" class="btn btn-primary btn-sm">+ Dodaj osobę</button>
+              <button type="button" id="btn-persons-remap" class="btn btn-secondary btn-sm">🔄 Przelicz mapowanie wiadomości</button>
+            </div>
+          </div>
+          <div id="persons-summary-pills" class="dbg-pills mt-8"></div>
+          <div id="persons-action-result" class="mt-8"></div>
+
+          <div class="table-wrap mt-12">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Osoba / Relacja</th>
+                  <th>Głos / Forma</th>
+                  <th>📱 Telefony (WA / Signal)</th>
+                  <th>💙 Messenger &amp; Aliasy</th>
+                  <th>Zmapowane wiad.</th>
+                  <th>Akcje</th>
+                </tr>
+              </thead>
+              <tbody id="persons-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card mt-12">
+          <div class="card-header">
+            <div>
+              <h2>🔎 Wykryte kontakty z WhatsApp, Messenger i Signal (mapowanie 1 kliknięciem)</h2>
+              <div class="muted-note mt-4">Lista kontaktów odczytana bezpośrednio z mostków (<code>mautrix_whatsapp</code> + numery z <code>whatsmeow_lid_map</code>, <code>mautrix_meta</code> + ID Facebooka) oraz archiwum wiadomości. Przypisz kontakt do osoby z katalogu albo utwórz nową osobę jednym kliknięciem.</div>
+            </div>
+            <span id="contacts-count-pill" class="pill pill-blue">0 kontaktów</span>
+          </div>
+          <div class="inline-controls browse-toolbar mt-8">
+            <select id="contacts-platform-filter" class="select-sm">
+              <option value="">Wszystkie platformy</option>
+              <option value="whatsapp">💚 WhatsApp</option>
+              <option value="messenger">💙 Messenger</option>
+              <option value="signal">💬 Signal</option>
+            </select>
+            <input type="text" id="contacts-search" placeholder="Szukaj imienia, numeru tel. lub ID Facebook…" style="max-width:280px" />
+            <label class="chk"><input type="checkbox" id="contacts-only-unmapped" /> Tylko niezmapowane</label>
+            <button type="button" id="btn-contacts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież kontakty</button>
+          </div>
+          <div class="table-wrap mt-8" style="max-height:420px;overflow-y:auto">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Platforma</th>
+                  <th>Kontakt z komunikatora</th>
+                  <th>Telefon / ID mostka</th>
+                  <th>Wiad.</th>
+                  <th>Status w katalogu</th>
+                  <th>Mapuj (1 klik)</th>
+                </tr>
+              </thead>
+              <tbody id="contacts-discovery-tbody"></tbody>
+            </table>
           </div>
         </div>
       </section>
@@ -1558,6 +1631,135 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <div id="lineage-item-box" class="mt-4"></div>
       <div id="lineage-jumps-bar" class="quick-prompts mt-8"></div>
       <div id="lineage-body" class="lineage-body mt-12"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Add / Edit Person in Alfred Directory -->
+  <div id="person-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 id="person-modal-title">👤 Edycja osoby w katalogu</h2>
+          <div id="person-modal-sub" class="muted-note mt-4">Mapowanie numeru telefonu (WhatsApp / Signal) i konta Messenger</div>
+        </div>
+        <button type="button" id="btn-person-modal-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <form id="person-form" class="mt-8">
+        <div class="grid-2" style="gap:8px">
+          <div class="edit-field-row">
+            <label>Imię / nazwa wyświetlana *</label>
+            <input type="text" id="pf-display-name" required placeholder="np. Babcia Basia, Marta, Tomek" />
+          </div>
+          <div class="edit-field-row">
+            <label>Identyfikator (person_id — puste = auto)</label>
+            <input type="text" id="pf-person-id" placeholder="np. babcia_basia" />
+          </div>
+        </div>
+        <div class="grid-3 mt-4" style="gap:8px">
+          <div class="edit-field-row">
+            <label>Relacja</label>
+            <input type="text" id="pf-relation" list="pf-relation-list" value="znajomy" />
+            <datalist id="pf-relation-list">
+              <option value="domownik"></option>
+              <option value="syn"></option>
+              <option value="rodzina"></option>
+              <option value="opiekunka"></option>
+              <option value="gość"></option>
+              <option value="znajomy"></option>
+              <option value="przedszkole"></option>
+              <option value="lekarz"></option>
+            </datalist>
+          </div>
+          <div class="edit-field-row">
+            <label>Płeć gramatyczna</label>
+            <select id="pf-gender">
+              <option value="m">Męska (m)</option>
+              <option value="f">Żeńska (f)</option>
+            </select>
+          </div>
+          <div class="edit-field-row">
+            <label>Dostęp głosowy (wake)</label>
+            <select id="pf-voice-access">
+              <option value="none">none (brak wywołania)</option>
+              <option value="basic">basic (podstawowy)</option>
+              <option value="full">full (tylko Przemek / Marta)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="subcard mt-8">
+          <strong>📱 Telefony — mapowanie WhatsApp &amp; Signal</strong>
+          <div class="grid-2 mt-8" style="gap:8px">
+            <div class="edit-field-row">
+              <label>Główny numer telefonu (E.164, np. +48601234567)</label>
+              <input type="text" id="pf-phone" placeholder="+48..." />
+            </div>
+            <div class="edit-field-row">
+              <label>Dodatkowe numery telefonu (po przecinku)</label>
+              <input type="text" id="pf-phones-extra" placeholder="+48..., +48..." />
+            </div>
+          </div>
+          <div class="grid-2" style="gap:8px">
+            <div class="edit-field-row">
+              <label>Signal ID / numer (puste = główny telefon)</label>
+              <input type="text" id="pf-signal-id" placeholder="auto z numeru telefonu lub UUID" />
+            </div>
+            <div class="edit-field-row">
+              <label>WhatsApp LID / ID (opcjonalnie, auto z telefonu)</label>
+              <input type="text" id="pf-whatsapp-ids" placeholder="np. lid-252969345892513" />
+            </div>
+          </div>
+        </div>
+
+        <div class="subcard mt-8">
+          <strong>💙 Facebook Messenger &amp; Aliasy</strong>
+          <div class="grid-2 mt-8" style="gap:8px">
+            <div class="edit-field-row">
+              <label>Messenger / Facebook ID lub link (po przecinku)</label>
+              <input type="text" id="pf-messenger-ids" placeholder="np. 100001234567890, @facebook_1000..." />
+            </div>
+            <div class="edit-field-row">
+              <label>Nazwa wyświetlana w Messengerze (po przecinku)</label>
+              <input type="text" id="pf-messenger-names" placeholder="np. Marta Świercz" />
+            </div>
+          </div>
+          <div class="edit-field-row">
+            <label>Aliasy / ksywki (po przecinku — używane też w Grafie Wiedzy)</label>
+            <input type="text" id="pf-aliases" placeholder="np. Mama, Żona, Babcia" />
+          </div>
+        </div>
+
+        <details class="mt-8">
+          <summary class="drawer-summary">📝 Odmiany imienia (przypadki PL), forma zwracania i notatka</summary>
+          <div class="grid-3 mt-8" style="gap:6px">
+            <div class="edit-field-row"><label>Dopełniacz (kogo?)</label><input type="text" id="pf-nf-D" placeholder="np. Marty" /></div>
+            <div class="edit-field-row"><label>Celownik (komu?)</label><input type="text" id="pf-nf-C" placeholder="np. Marcie" /></div>
+            <div class="edit-field-row"><label>Biernik (kogo?)</label><input type="text" id="pf-nf-B" placeholder="np. Martę" /></div>
+            <div class="edit-field-row"><label>Narzędnik (z kim?)</label><input type="text" id="pf-nf-N" placeholder="np. Martą" /></div>
+            <div class="edit-field-row"><label>Miejscownik (o kim?)</label><input type="text" id="pf-nf-Ms" placeholder="np. Marcie" /></div>
+            <div class="edit-field-row"><label>Wołacz (hej!)</label><input type="text" id="pf-nf-W" placeholder="np. Marto" /></div>
+          </div>
+          <div class="grid-2" style="gap:8px">
+            <div class="edit-field-row">
+              <label>Forma zwracania się</label>
+              <select id="pf-address-form">
+                <option value="ty">na „ty”</option>
+                <option value="pan">Pan</option>
+                <option value="pani">Pani</option>
+              </select>
+            </div>
+            <div class="edit-field-row">
+              <label>Notatka</label>
+              <input type="text" id="pf-notes" placeholder="np. mama Marty, odbiera Romka w środy" />
+            </div>
+          </div>
+        </details>
+
+        <div class="btn-row mt-12" style="justify-content:flex-end">
+          <button type="button" id="btn-person-modal-cancel" class="btn btn-secondary">Anuluj</button>
+          <button type="submit" id="btn-person-modal-save" class="btn btn-primary">💾 Zapisz i przemapuj wiadomości</button>
+        </div>
+      </form>
     </div>
   </div>
 

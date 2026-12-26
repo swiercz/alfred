@@ -10,6 +10,7 @@ const TAB_TITLES = {
   proactive: "Proaktywność — Spotkania (+Dojazd), Przypomnienia & Fallback Signal",
   memory: "Pamięć L1 / L2 / L3, Dreaming & Przeglądarka",
   kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
+  persons: "Katalog Osób — Telefony (WhatsApp / Signal) i Mapowanie Messenger",
   bridges: "Integracje z Aplikacjami Czatowymi i Zakresy Sejfów",
   cleanup: "Usuwanie Danych — Wybrane Kategorie, Zakres Dat, Reset i Loginy",
   config: "Tokeny, Klucze API i Konfiguracja (.env)",
@@ -43,6 +44,8 @@ let browseRowsCache = {};
 let reclState = null;
 let editItemState = null;
 let cleanupActiveSubtab = "selective";
+let personsCache = [];
+let contactsCache = [];
 
 // ---------------------------------------------------------------------------
 // Voice Audio Queue (Gapless Web Audio API Piper TTS Playback + Barge-In Stop)
@@ -468,6 +471,7 @@ async function refreshActiveTab() {
     else if (activeTab === "proactive") await loadProactiveTab(false);
     else if (activeTab === "memory") await loadMemory();
     else if (activeTab === "kg") await loadKG();
+    else if (activeTab === "persons") await loadPersonsTab();
     else if (activeTab === "bridges") await loadBridgesTab();
     else if (activeTab === "cleanup") await loadCleanupTab();
     else if (activeTab === "config") await loadConfig();
@@ -2125,7 +2129,7 @@ async function loadMemoryBrowse() {
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
-      <td><strong>${esc(r.chat_name)}</strong><div class="muted-note">${esc(r.sender_name)}</div></td>
+      <td><strong>${esc(r.chat_name)}</strong><div class="muted-note">${esc(r.sender_name)}${r.sender_person_id ? ` <span class="pill pill-ok" title="Zmapowano na katalog osób">👤 ${esc(r.sender_person_id)}</span>` : ""}</div></td>
       <td><code>${esc(r.kind)}</code>${l2Link}</td>
       <td><div>${esc(r.content)}</div>
         <div class="btn-row mt-4">
@@ -2720,6 +2724,183 @@ async function saveKgRelation(e) {
   showToast("Zapisano relację w Grafie Wiedzy");
   resetKgRelForm();
   await loadKG();
+}
+
+// ---------------------------------------------------------------------------
+// TAB 3C: PERSONS DIRECTORY (PHONES FOR WHATSAPP/SIGNAL + MESSENGER MAPPING)
+// ---------------------------------------------------------------------------
+
+async function loadPersonsTab() {
+  const data = await apiJson("/api/persons");
+  personsCache = data.persons || [];
+  const s = data.summary || {};
+
+  const pills = $("#persons-summary-pills");
+  if (pills) {
+    pills.innerHTML = [
+      `<span class="pill pill-blue">👥 Osób: ${s.total ?? personsCache.length}</span>`,
+      `<span class="pill pill-ok">📱 Z numerem tel. (WA/Signal): ${s.with_phone ?? 0}</span>`,
+      `<span class="pill pill-purple">💙 Zmapowane na Messenger: ${s.with_messenger ?? 0}</span>`,
+      `<span class="pill pill-muted">💬 Zmapowane wiadomości: ${s.mapped_messages ?? 0}</span>`,
+    ].join("");
+  }
+
+  const tbody = $("#persons-tbody");
+  if (tbody) {
+    tbody.innerHTML = personsCache.length
+      ? personsCache.map((p) => {
+          const isOwner = p.person_id === "przemek" || p.person_id === "marta";
+          const phones = (p.phone_numbers || []).length
+            ? p.phone_numbers.map((ph) => `<code>${esc(ph)}</code>`).join(" ")
+            : '<span class="muted-note">brak numeru</span>';
+          const waPart = (p.whatsapp_ids || []).length
+            ? `<div class="muted-note mt-4">WA ID: ${p.whatsapp_ids.map((x) => `<code>${esc(x)}</code>`).join(", ")}</div>`
+            : "";
+          const sigPart = p.signal_id && p.signal_id !== p.phone_number
+            ? `<div class="muted-note">Signal: <code>${esc(p.signal_id)}</code></div>`
+            : "";
+          const fbIds = (p.messenger_ids || []).map((x) => `<span class="pill pill-blue">FB: ${esc(x)}</span>`).join(" ");
+          const fbNames = (p.messenger_names || []).map((x) => `<span class="pill pill-purple">${esc(x)}</span>`).join(" ");
+          const aliases = (p.aliases || []).length
+            ? `<div class="muted-note mt-4">Aliasy: ${esc(p.aliases.join(", "))}</div>`
+            : "";
+          const mc = p.message_counts || {};
+          const msgInfo = (mc.total || 0) > 0
+            ? `<span class="pill pill-ok">${mc.total}</span><div class="muted-note mt-4">WA:${mc.whatsapp || 0} • Msg:${mc.messenger || 0} • Sig:${mc.signal || 0}</div>`
+            : '<span class="muted-note">0</span>';
+          const vaCls = p.voice_access === "full" ? "pill-ok" : (p.voice_access === "basic" ? "pill-blue" : "pill-muted");
+          return `<tr>
+            <td><strong>${esc(p.display_name)}</strong> <code class="muted-note">${esc(p.person_id)}</code>
+                <div class="mt-4"><span class="pill ${isOwner ? "pill-ok" : "pill-muted"}">${esc(p.relation)}</span>${p.notes ? ` <span class="muted-note">• ${esc(p.notes)}</span>` : ""}</div></td>
+            <td><span class="pill ${vaCls}">${esc(p.voice_access)}</span><div class="muted-note mt-4">${esc(p.address_form)} (${esc(p.grammatical_gender)})</div></td>
+            <td>${phones}${sigPart}${waPart}</td>
+            <td>${fbIds || fbNames ? `${fbIds} ${fbNames}` : '<span class="muted-note">niezmapowane</span>'}${aliases}</td>
+            <td>${msgInfo}</td>
+            <td><div class="btn-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-person-edit="${esc(p.person_id)}">✏️ Edytuj</button>
+              ${!isOwner ? `<button type="button" class="btn btn-danger btn-sm" data-person-del="${esc(p.person_id)}" data-person-name="${esc(p.display_name)}">🗑️</button>` : ""}
+            </div></td>
+          </tr>`;
+        }).join("")
+      : '<tr><td colspan="6" class="muted-note">Katalog osób jest pusty.</td></tr>';
+  }
+  await loadBridgeContactsDiscovery();
+}
+
+async function loadBridgeContactsDiscovery() {
+  const plat = $("#contacts-platform-filter")?.value || "";
+  const q = ($("#contacts-search")?.value || "").trim();
+  const unm = $("#contacts-only-unmapped")?.checked ? "1" : "0";
+  const data = await apiJson(
+    `/api/persons/contacts?platform=${encodeURIComponent(plat)}&q=${encodeURIComponent(q)}&only_unmapped=${unm}&limit=120`
+  );
+  contactsCache = data.contacts || [];
+  if ($("#contacts-count-pill")) $("#contacts-count-pill").textContent = `${contactsCache.length} kontaktów`;
+
+  const personOpts = personsCache
+    .map((p) => `<option value="${esc(p.person_id)}">${esc(p.display_name)} (${esc(p.relation)})</option>`)
+    .join("");
+
+  const tbody = $("#contacts-discovery-tbody");
+  if (!tbody) return;
+  tbody.innerHTML = contactsCache.length
+    ? contactsCache.map((c, idx) => {
+        const platIcon = c.platform === "whatsapp" ? "💚 WhatsApp" : (c.platform === "messenger" ? "💙 Messenger" : "💬 Signal");
+        const statusHtml = c.mapped_person_id
+          ? `<span class="pill pill-ok">✅ ${esc(c.mapped_person_name)}</span>`
+          : `<span class="pill pill-warn">○ Niezmapowany</span>`;
+        const idParts = [
+          c.phone ? `<code>${esc(c.phone)}</code>` : "",
+          c.contact_id ? `<div class="muted-note"><code>${esc(c.contact_id)}</code></div>` : "",
+        ].filter(Boolean).join("");
+        return `<tr>
+          <td><span class="pill pill-purple">${platIcon}</span></td>
+          <td><strong>${esc(c.display_name || "—")}</strong><div class="muted-note">${esc(c.source || "")}</div></td>
+          <td>${idParts || '<span class="muted-note">—</span>'}</td>
+          <td><strong>${c.msg_count ?? 0}</strong></td>
+          <td>${statusHtml}</td>
+          <td>
+            <div class="inline-controls">
+              <select class="select-sm contact-link-select" data-contact-idx="${idx}" style="max-width:170px">
+                <option value="">Wybierz osobę…</option>
+                ${personOpts}
+              </select>
+              <button type="button" class="btn btn-primary btn-sm" data-link-contact-idx="${idx}" title="Przypisz ten kontakt do wybranej osoby">🔗 Przypisz</button>
+              ${!c.mapped_person_id ? `<button type="button" class="btn btn-secondary btn-sm" data-create-person-contact-idx="${idx}" title="Utwórz nową osobę z tego kontaktu">+ Nowa</button>` : ""}
+            </div>
+          </td>
+        </tr>`;
+      }).join("")
+    : '<tr><td colspan="6" class="muted-note">Brak kontaktów pasujących do filtra.</td></tr>';
+}
+
+function openPersonModal(person = null) {
+  const modal = $("#person-modal");
+  if (!modal) return;
+  const isNew = !person;
+  const isOwner = person && (person.person_id === "przemek" || person.person_id === "marta");
+  $("#person-modal-title").textContent = isNew ? "👤 Dodaj nową osobę do katalogu" : `👤 Edycja: ${person.display_name}`;
+  $("#pf-display-name").value = person ? person.display_name : "";
+  $("#pf-person-id").value = person ? person.person_id : "";
+  $("#pf-person-id").disabled = !isNew;
+  $("#pf-relation").value = person ? person.relation : "znajomy";
+  $("#pf-gender").value = person ? person.grammatical_gender : "m";
+  $("#pf-voice-access").value = person ? person.voice_access : "none";
+  $("#pf-voice-access").disabled = !!isOwner;
+  $("#pf-phone").value = person ? (person.phone_number || "") : "";
+  const extraPhones = person ? (person.phone_numbers || []).filter((x) => x !== person.phone_number) : [];
+  $("#pf-phones-extra").value = extraPhones.join(", ");
+  $("#pf-signal-id").value = person ? (person.signal_id || "") : "";
+  $("#pf-whatsapp-ids").value = person ? (person.whatsapp_ids || []).join(", ") : "";
+  $("#pf-messenger-ids").value = person ? (person.messenger_ids || []).join(", ") : "";
+  $("#pf-messenger-names").value = person ? (person.messenger_names || []).join(", ") : "";
+  $("#pf-aliases").value = person ? (person.aliases || []).join(", ") : "";
+  $("#pf-address-form").value = person ? (person.address_form || "ty") : "ty";
+  $("#pf-notes").value = person ? (person.notes || "") : "";
+  const nf = (person && person.name_forms) || {};
+  for (const k of ["D", "C", "B", "N", "Ms", "W"]) {
+    const el = $(`#pf-nf-${k}`);
+    if (el) el.value = nf[k] || "";
+  }
+  modal.classList.remove("hidden");
+  $("#pf-display-name").focus();
+}
+
+function closePersonModal() {
+  $("#person-modal")?.classList.add("hidden");
+}
+
+async function savePersonForm(e) {
+  e.preventDefault();
+  const nf = {};
+  for (const k of ["D", "C", "B", "N", "Ms", "W"]) {
+    const v = ($(`#pf-nf-${k}`)?.value || "").trim();
+    if (v) nf[k] = v;
+  }
+  const payload = {
+    person_id: ($("#pf-person-id").value || "").trim(),
+    display_name: ($("#pf-display-name").value || "").trim(),
+    relation: ($("#pf-relation").value || "znajomy").trim(),
+    grammatical_gender: $("#pf-gender").value,
+    voice_access: $("#pf-voice-access").value,
+    phone_number: ($("#pf-phone").value || "").trim(),
+    phone_numbers: ($("#pf-phones-extra").value || "").trim(),
+    signal_id: ($("#pf-signal-id").value || "").trim(),
+    whatsapp_ids: ($("#pf-whatsapp-ids").value || "").trim(),
+    messenger_ids: ($("#pf-messenger-ids").value || "").trim(),
+    messenger_names: ($("#pf-messenger-names").value || "").trim(),
+    aliases: ($("#pf-aliases").value || "").trim(),
+    address_form: $("#pf-address-form").value,
+    notes: ($("#pf-notes").value || "").trim(),
+    name_forms: nf,
+    sync_kg: true,
+    remap_messages: true,
+  };
+  const res = await apiJson("/api/persons/save", { method: "POST", body: JSON.stringify(payload) });
+  closePersonModal();
+  const rm = res.remap || {};
+  showToast(`Zapisano ${res.person.display_name} • zmapowanych wiad.: ${rm.mapped ?? 0}`);
+  await loadPersonsTab();
 }
 
 // ---------------------------------------------------------------------------
@@ -3707,8 +3888,9 @@ function buildCommandPaletteItems(query) {
     { icon: "📊", title: "Status i System", sub: "Zakładka 2 • Kontenery, Gemini, Redis", run: () => switchTab("overview") },
     { icon: "🔔", title: "Proaktywność i Dojazd", sub: "Zakładka 3 • Spotkania, Przypomnienia, Fallback Signal", run: () => switchTab("proactive") },
     { icon: "🧠", title: "Pamięć & Dreaming", sub: "Zakładka 4 • L1/L2/L3, Sejfy, Kasowanie", run: () => switchTab("memory") },
-    { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Zakładka 4 • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
-    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 6 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
+    { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Zakładka 5 • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
+    { icon: "👥", title: "Katalog osób i kontaktów", sub: "Zakładka 6 • Telefony WA/Signal, mapowanie Messenger", run: () => switchTab("persons") },
+    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 7 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
     { icon: "🗑️", title: "Usuwanie danych", sub: "Zakładka 7 • Wybrane kategorie, Zakres dat, Pełny reset, Loginy", run: () => switchTab("cleanup") },
     { icon: "🔑", title: "Tokeny i Konfiguracja", sub: "Zakładka 8 • .env, Home Assistant", run: () => switchTab("config") },
     { icon: "📜", title: "Audyt i Logi", sub: "Zakładka 7 • Logi Docker, Egress, Sejfy", run: () => switchTab("audit") },
@@ -3867,6 +4049,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
+      if (!$("#person-modal")?.classList.contains("hidden")) { closePersonModal(); return; }
       if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
       if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
       if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
@@ -4041,6 +4224,56 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(t.dataset.digestAct === "done" ? "Oznaczono jako zrobione ✓" : (t.dataset.digestAct === "snooze" ? "Przełożono na jutro (+24h) 💤" : "Zaktualizowano zadanie"));
       if (activeTab === "proactive") await loadProactiveTab(false);
       else if (activeTab === "memory") await loadMemoryBrowse();
+    } else if (t.dataset.personEdit) {
+      const p = personsCache.find((x) => x.person_id === t.dataset.personEdit);
+      if (p) openPersonModal(p);
+    } else if (t.dataset.personDel) {
+      const pid = t.dataset.personDel;
+      const pname = t.dataset.personName || pid;
+      if (!confirm(`Usunąć „${pname}” (${pid}) z katalogu osób?`)) return;
+      await apiJson("/api/persons/delete", { method: "POST", body: JSON.stringify({ person_id: pid }) });
+      showToast(`Usunięto osobę: ${pname}`);
+      await loadPersonsTab();
+    } else if (t.dataset.linkContactIdx !== undefined) {
+      const idx = Number(t.dataset.linkContactIdx);
+      const c = contactsCache[idx];
+      const sel = document.querySelector(`.contact-link-select[data-contact-idx="${idx}"]`);
+      const targetPid = sel ? sel.value : "";
+      if (!c || !targetPid) { showToast("Wybierz najpierw osobę z listy obok kontaktu", true); return; }
+      const r = await apiJson("/api/persons/link-contact", {
+        method: "POST",
+        body: JSON.stringify({
+          person_id: targetPid,
+          platform: c.platform,
+          contact_id: c.contact_id,
+          contact_name: c.display_name,
+          phone: c.phone,
+        }),
+      });
+      showToast(`Przypisano „${c.display_name}” → ${r.person.display_name} (zmapowano ${r.remap?.mapped ?? 0} wiad.)`);
+      await loadPersonsTab();
+    } else if (t.dataset.createPersonContactIdx !== undefined) {
+      const idx = Number(t.dataset.createPersonContactIdx);
+      const c = contactsCache[idx];
+      if (!c) return;
+      openPersonModal({
+        person_id: "",
+        display_name: c.display_name || c.phone || c.contact_id,
+        relation: "znajomy",
+        grammatical_gender: "m",
+        voice_access: "none",
+        phone_number: c.phone || "",
+        phone_numbers: c.phone ? [c.phone] : [],
+        signal_id: c.phone || (c.platform === "signal" ? c.contact_id : ""),
+        whatsapp_ids: c.platform === "whatsapp" && c.contact_id ? [c.contact_id] : [],
+        messenger_ids: c.platform === "messenger" && c.contact_id ? [c.contact_id] : [],
+        messenger_names: c.platform === "messenger" && c.display_name ? [c.display_name] : [],
+        aliases: [],
+        name_forms: {},
+        address_form: "ty",
+        notes: "",
+      });
+      $("#pf-person-id").disabled = false;
     } else if (t.dataset.kgEditEntity) {
       const ent = kgCache.entities.find((x) => String(x.entity_id) === t.dataset.kgEditEntity);
       if (ent) {
@@ -4313,6 +4546,35 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     showToast(`Oznaczono ${ids.length} spraw jako zrobione ✓`);
     await loadMemoryBrowse();
+  });
+
+  // Persons Directory & Contact Mapping Modal controls
+  $("#btn-person-add")?.addEventListener("click", () => openPersonModal(null));
+  $("#btn-person-modal-close")?.addEventListener("click", closePersonModal);
+  $("#btn-person-modal-cancel")?.addEventListener("click", closePersonModal);
+  $("#person-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#person-modal")) closePersonModal();
+  });
+  $("#person-form")?.addEventListener("submit", (e) => savePersonForm(e).catch((err) => showToast(err.message, true)));
+  $("#btn-persons-remap")?.addEventListener("click", async () => {
+    try {
+      const r = await apiJson("/api/persons/remap-messages", { method: "POST", body: JSON.stringify({ normalize_sender_names: true, reclassify_scopes: true }) });
+      const rm = r.remap || {};
+      $("#persons-action-result").innerHTML = `<div class="alert alert-ok">
+        ✅ Przemapowano archiwum wiadomości: sprawdzono <strong>${rm.checked ?? 0}</strong>, dopasowano do osób <strong>${rm.mapped ?? 0}</strong>, ujednolicono nazw nadawców: <strong>${rm.display_names_cleaned ?? 0}</strong>.
+      </div>`;
+      showToast(`Zmapowano ${rm.mapped ?? 0} wiadomości do katalogu osób`);
+      await loadPersonsTab();
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  $("#btn-contacts-refresh")?.addEventListener("click", () => loadBridgeContactsDiscovery().catch((e) => showToast(e.message, true)));
+  $("#contacts-platform-filter")?.addEventListener("change", () => loadBridgeContactsDiscovery().catch(() => {}));
+  $("#contacts-only-unmapped")?.addEventListener("change", () => loadBridgeContactsDiscovery().catch(() => {}));
+  $("#contacts-search")?.addEventListener("input", () => {
+    clearTimeout(browseSearchTimer);
+    browseSearchTimer = setTimeout(() => loadBridgeContactsDiscovery().catch(() => {}), 220);
   });
 
   // Edit Item Modal handlers

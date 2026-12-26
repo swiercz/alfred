@@ -18,22 +18,34 @@ CREATE TABLE IF NOT EXISTS persons (
     address_form TEXT NOT NULL DEFAULT 'ty' CHECK (address_form IN ('ty', 'pan', 'pani')),
     greet_by_name BOOLEAN NOT NULL DEFAULT TRUE,
     notify_service TEXT,
+    phone_number TEXT,
+    phone_numbers TEXT[] NOT NULL DEFAULT '{}',
+    signal_id TEXT,
+    whatsapp_ids TEXT[] NOT NULL DEFAULT '{}',
+    messenger_ids TEXT[] NOT NULL DEFAULT '{}',
+    messenger_names TEXT[] NOT NULL DEFAULT '{}',
+    aliases TEXT[] NOT NULL DEFAULT '{}',
+    notes TEXT NOT NULL DEFAULT '',
     CONSTRAINT persons_full_access_owners CHECK (
         voice_access <> 'full' OR person_id IN ('przemek', 'marta')
     )
 );
 
-INSERT INTO persons (person_id, display_name, voice_access, relation, grammatical_gender, name_forms, address_form, greet_by_name, notify_service)
+INSERT INTO persons (
+    person_id, display_name, voice_access, relation, grammatical_gender,
+    name_forms, address_form, greet_by_name, notify_service,
+    phone_number, phone_numbers, signal_id
+)
 VALUES
     ('przemek', 'Przemek', 'full', 'domownik', 'm',
      '{"D":"Przemka","C":"Przemkowi","B":"Przemka","N":"Przemkiem","Ms":"Przemku","W":"Przemku"}'::jsonb,
-     'ty', TRUE, 'signal:przemek'),
+     'ty', TRUE, 'signal:przemek', '+48665763670', ARRAY['+48665763670'], '+48665763670'),
     ('marta', 'Marta', 'full', 'domownik', 'f',
      '{"D":"Marty","C":"Marcie","B":"Martę","N":"Martą","Ms":"Marcie","W":"Marto"}'::jsonb,
-     'ty', TRUE, 'signal:marta'),
+     'ty', TRUE, 'signal:marta', '+48517459221', ARRAY['+48517459221'], '+48517459221'),
     ('romek', 'Romek', 'none', 'syn', 'm',
      '{"D":"Romka","C":"Romkowi","B":"Romka","N":"Romkiem","Ms":"Romku","W":"Romku"}'::jsonb,
-     'ty', TRUE, NULL)
+     'ty', TRUE, NULL, NULL, '{}', NULL)
 ON CONFLICT (person_id) DO NOTHING;
 
 -- ============================================================================
@@ -254,6 +266,8 @@ CREATE TABLE IF NOT EXISTS messages_archive (
     chat_name TEXT NOT NULL DEFAULT '',
     is_group BOOLEAN NOT NULL DEFAULT FALSE,
     sender_name TEXT NOT NULL DEFAULT '',
+    sender_id TEXT,
+    sender_person_id TEXT REFERENCES persons(person_id) ON DELETE SET NULL,
     owner_user_id TEXT NOT NULL DEFAULT 'przemek',
     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
     flags TEXT[] NOT NULL DEFAULT '{}',
@@ -271,6 +285,7 @@ CREATE TABLE IF NOT EXISTS messages_archive (
 CREATE INDEX IF NOT EXISTS idx_messages_archive_tsv ON messages_archive USING GIN (search_tsv);
 CREATE INDEX IF NOT EXISTS idx_messages_archive_chat_time ON messages_archive (platform, chat_id, sent_at DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_archive_owner_time ON messages_archive (owner_user_id, sent_at DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_archive_sender_person ON messages_archive (sender_person_id) WHERE sender_person_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_archive_uncompressed
     ON messages_archive (platform, chat_id, sent_at) WHERE NOT compressed_to_l2;
 

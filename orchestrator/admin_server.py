@@ -62,6 +62,7 @@ from .message_bridges import (
     parse_resident_phones,
     resolve_chat_scope,
 )
+from .persons import PersonProfile, normalize_phone
 from .pii import PolishPiiScrubber
 from .privacy import (
     ALLOWED_PRIVACY_FLAGS,
@@ -1336,7 +1337,120 @@ class AlfredAdminContext:
 
     def _resident_phones(self) -> dict[str, str]:
         raw = self.env_mgr._read_raw_map().get("ALFRED_RESIDENT_PHONES", os.environ.get("ALFRED_RESIDENT_PHONES", ""))
-        return parse_resident_phones(raw)
+        merged = dict(parse_resident_phones(raw))
+        if hasattr(self.pg, "load_persons"):
+            try:
+                reg = self.pg.load_persons()
+                for owner in ("przemek", "marta"):
+                    p = reg.get(owner)
+                    if p is not None and p.phone_number:
+                        merged[owner] = p.phone_number
+            except Exception:
+                pass
+        return merged
+
+    def _split_csv_list(self, val: Any) -> tuple[str, ...]:
+        if isinstance(val, list):
+            return tuple(str(x).strip() for x in val if str(x).strip())
+        if isinstance(val, str):
+            return tuple(x.strip() for x in re.split(r"[\n,;]+", val) if x.strip())
+        return ()
+
+    def list_persons_overview(self) -> dict[str, Any]:
+        rows = self.pg.list_persons_with_stats() if hasattr(self.pg, "list_persons_with_stats") else []
+        with_phone = sum(1 for r in rows if r.get("phone_number"))
+        with_msg = sum(1 for r in rows if (r.get("messenger_ids") or r.get("messenger_names")))
+        mapped_msgs = sum(int((r.get("message_counts") or {}).get("total") or 0) for r in rows)
+        return {
+            "persons": rows,
+            "summary": {
+                "total": len(rows),
+                "with_phone": with_phone,
+                "with_messenger": with_msg,
+                "mapped_messages": mapped_msgs,
+            },
+        }
+
+    def save_person_from_payload(self, body: dict[str, Any]) -> dict[str, Any]:
+        import unicodedata  # noqa: PLC0415
+
+        display_name = str(body.get("display_name") or "").strip()
+        if not display_name:
+            raise ValueError("Imię / nazwa wyświetlana nie może być pusta")
+        raw_pid = str(body.get("person_id") or "").strip().lower()
+        if not raw_pid:
+            folded = unicodedata.normalize("NFKD", display_name.lower().replace("ł", "l"))
+            folded = "".join(ch for ch in folded if not unicodedata.combining(ch))
+            raw_pid = re.sub(r"[^a-z0-9_]+", "_", folded).strip("_")[:40]
+        if not raw_pid or not re.match(r"^[a-z0-9][a-z0-9_-]{0,47}$", raw_pid):
+            raise ValueError("Nieprawidłowy identyfikator person_id (dozwolone: małe litery, cyfry, _ i -)")
+
+        voice_access = str(body.get("voice_access") or ("full" if raw_pid in ("przemek", "marta") else "none")).strip().lower()
+        if raw_pid not in ("przemek", "marta") and voice_access == "full":
+            voice_access = "basic"
+        relation = str(body.get("relation") or "znajomy").strip()
+        gender = str(body.get("grammatical_gender") or "m").strip().lower()
+        if gender not in ("m", "f"):
+            gender = "m"
+        addr_form = str(body.get("address_form") or "ty").strip().lower()
+        if addr_form not in ("ty", "pan", "pani"):
+            addr_form = "ty"
+
+        name_forms_in = body.get("name_forms")
+        name_forms: dict[str, str] = {}
+        if isinstance(name_forms_in, dict):
+            for k in ("D", "C", "B", "N", "Ms", "W"):
+                v = str(name_forms_in.get(k) or "").strip()
+                if v:
+                    name_forms[k] = v
+
+        prim_phone = normalize_phone(body.get("phone_number")) or None
+        extra_phones = self._split_csv_list(body.get("phone_numbers"))
+        wa_ids = self._split_csv_list(body.get("whatsapp_ids"))
+        fb_ids = self._split_csv_list(body.get("messenger_ids"))
+        fb_names = self._split_csv_list(body.get("messenger_names"))
+        aliases = self._split_csv_list(body.get("aliases"))
+        sig_id = str(body.get("signal_id") or "").strip() or prim_phone
+        notify_svc = str(body.get("notify_service") or "").strip() or (f"signal:{raw_pid}" if raw_pid in ("przemek", "marta") else None)
+
+        prof = PersonProfile(
+            person_id=raw_pid,
+            display_name=display_name,
+            voice_access=voice_access,  # type: ignore[arg-type]
+            relation=relation,
+            grammatical_gender=gender,  # type: ignore[arg-type]
+            name_forms=name_forms,
+            address_form=addr_form,  # type: ignore[arg-type]
+            greet_by_name=bool(body.get("greet_by_name", True)),
+            notify_service=notify_svc,
+            phone_number=prim_phone,
+            phone_numbers=extra_phones,
+            signal_id=sig_id,
+            whatsapp_ids=wa_ids,
+            messenger_ids=fb_ids,
+            messenger_names=fb_names,
+            aliases=aliases,
+            notes=str(body.get("notes") or "").strip()[:500],
+        )
+        self.pg.upsert_person(prof)
+        try:
+            self.hps.registry = self.pg.load_persons()
+        except Exception:
+            pass
+        # Optional KG entity sync for person aliases (non-fatal)
+        if bool(body.get("sync_kg", True)) and hasattr(self.pg, "upsert_kg_entity"):
+            try:
+                kg_aliases = list(dict.fromkeys([*prof.aliases, *prof.messenger_names]))
+                self.pg.upsert_kg_entity(kind="person", name=prof.display_name, aliases=kg_aliases, scope="HOUSEHOLD")
+            except Exception:
+                pass
+        remap_res = None
+        if bool(body.get("remap_messages", True)) and hasattr(self.pg, "remap_archived_messages_to_persons"):
+            try:
+                remap_res = self.pg.remap_archived_messages_to_persons()
+            except Exception as exc:
+                log.debug("Auto remap after person save failed: %s", exc)
+        return {"person": prof.to_dict(), "remap": remap_res}
 
     def overview(self) -> dict[str, Any]:
         return {
@@ -1507,6 +1621,7 @@ class AlfredAdminContext:
         )
         saved_new = 0
         dups = 0
+        reg_persons = self.pg.load_persons() if hasattr(self.pg, "load_persons") else None
         for acc in accounts:
             try:
                 conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=acc)
@@ -1527,19 +1642,25 @@ class AlfredAdminContext:
                 )
                 if cutoff_ts is not None and sent_at < cutoff_ts:
                     continue
+                resolved_p = (
+                    reg_persons.resolve_contact(platform="signal", sender_id=src, phone=src)
+                    if reg_persons is not None
+                    else None
+                )
                 # Determine owner & scope from resident phone numbers
                 src_digits = re.sub(r"\D+", "", src)
-                owner = "przemek"
-                for res_name, ph in res_phones.items():
-                    if src_digits and re.sub(r"\D+", "", ph).endswith(src_digits[-9:]):
-                        owner = res_name
-                        break
+                owner = resolved_p.person_id if (resolved_p and resolved_p.person_id in ("przemek", "marta")) else "przemek"
+                if owner == "przemek":
+                    for res_name, ph in res_phones.items():
+                        if src_digits and re.sub(r"\D+", "", ph).endswith(src_digits[-9:]):
+                            owner = res_name
+                            break
                 eid = f"signal:{src}:{ts_raw or int(sent_at.timestamp() * 1000)}"
                 ov = override_fn("signal", src) if override_fn else None
                 scope = resolve_chat_scope(
                     owner_user_id=owner,
                     member_ids=[f"@{owner}:alfred.local", src],
-                    chat_name=src,
+                    chat_name=resolved_p.display_name if resolved_p else src,
                     is_group=False,
                     resident_identifiers=res_ids,
                     override_scope=ov,
@@ -1548,9 +1669,11 @@ class AlfredAdminContext:
                     platform="signal",
                     external_event_id=eid,
                     chat_id=src,
-                    chat_name=f"Signal {src}",
+                    chat_name=f"Signal: {resolved_p.display_name}" if resolved_p else f"Signal {src}",
                     is_group=False,
-                    sender_name=src,
+                    sender_name=resolved_p.display_name if resolved_p else src,
+                    sender_id=src,
+                    sender_person_id=resolved_p.person_id if resolved_p else None,
                     owner_user_id=owner,
                     scope=scope,
                     kind="text",
@@ -1650,6 +1773,8 @@ class AlfredAdminContext:
                 llm=None,  # archive history cleanly without LLM triage flood
                 resident_identifiers=res_ids,
                 scope_override_lookup=override_fn,
+                person_registry_provider=self.pg.load_persons if hasattr(self.pg, "load_persons") else None,
+                lid_map_provider=self.pg.load_whatsapp_lid_map if hasattr(self.pg, "load_whatsapp_lid_map") else None,
             )
             mres = ingestor.backfill_all_rooms(
                 max_pages_per_room=max_pages_per_room,
@@ -2975,6 +3100,19 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/proactive/overview":
                     refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
                     self._send_json(ctx.proactive_overview(force_refresh_calendar=refresh))
+                elif path == "/api/persons":
+                    self._send_json(ctx.list_persons_overview())
+                elif path == "/api/persons/contacts":
+                    plat = (qs.get("platform") or [""])[0]
+                    q_s = (qs.get("q") or [""])[0]
+                    only_unm = (qs.get("only_unmapped") or ["0"])[0] in ("1", "true", "yes")
+                    lim = int((qs.get("limit") or ["120"])[0])
+                    contacts = (
+                        ctx.pg.discover_bridge_contacts(platform=plat, query=q_s, only_unmapped=only_unm, limit=lim)
+                        if hasattr(ctx.pg, "discover_bridge_contacts")
+                        else []
+                    )
+                    self._send_json({"contacts": contacts})
                 else:
                     self._send_json({"error": f"Unknown endpoint: {path}"}, 404)
             except PermissionError as exc:
@@ -3451,6 +3589,61 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.run_proactive_check_now())
                 elif path == "/api/proactive/test":
                     self._send_json(ctx.simulate_or_send_proactive_test(body))
+                elif path == "/api/persons/save":
+                    self._send_json(ctx.save_person_from_payload(body))
+                elif path == "/api/persons/delete":
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    if not pid:
+                        raise ValueError("Wymagane person_id")
+                    deleted = ctx.pg.delete_person(pid)
+                    try:
+                        ctx.hps.registry = ctx.pg.load_persons()
+                    except Exception:
+                        pass
+                    self._send_json({"deleted": deleted, "person_id": pid})
+                elif path == "/api/persons/link-contact":
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    plat = str(body.get("platform") or "whatsapp").strip().lower()
+                    cid = str(body.get("contact_id") or "").strip()
+                    cname = str(body.get("contact_name") or "").strip()
+                    phone = str(body.get("phone") or "").strip()
+                    if not pid:
+                        # Create a brand-new person directly from the discovered contact!
+                        new_payload: dict[str, Any] = {
+                            "display_name": cname or phone or cid,
+                            "relation": str(body.get("relation") or "znajomy"),
+                            "grammatical_gender": str(body.get("grammatical_gender") or "m"),
+                            "voice_access": "none",
+                            "phone_number": phone,
+                            "whatsapp_ids": [cid] if (plat == "whatsapp" and cid) else [],
+                            "messenger_ids": [cid] if (plat == "messenger" and cid) else [],
+                            "messenger_names": [cname] if (plat == "messenger" and cname) else [],
+                            "signal_id": phone or (cid if plat == "signal" else ""),
+                            "remap_messages": True,
+                        }
+                        self._send_json(ctx.save_person_from_payload(new_payload))
+                    else:
+                        self._send_json(
+                            ctx.pg.link_contact_to_person(
+                                person_id=pid,
+                                platform=plat,
+                                contact_id=cid,
+                                contact_name=cname,
+                                phone=phone,
+                                remap_messages=bool(body.get("remap_messages", True)),
+                            )
+                        )
+                elif path == "/api/persons/remap-messages":
+                    remap = ctx.pg.remap_archived_messages_to_persons(
+                        normalize_sender_names=bool(body.get("normalize_sender_names", True))
+                    )
+                    reclass = None
+                    if bool(body.get("reclassify_scopes", True)) and hasattr(ctx.pg, "reclassify_archived_chat_scopes"):
+                        try:
+                            reclass = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
+                        except Exception as exc:
+                            log.debug("Scope reclassify during remap failed: %s", exc)
+                    self._send_json({"remap": remap, "scopes": reclass})
                 elif path == "/api/docker/restart":
                     svc = str(body.get("service") or "").strip()
                     self._send_json(ctx.docker.restart_service(svc))

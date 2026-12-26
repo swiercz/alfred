@@ -13,7 +13,15 @@ from typing import Any, Iterator, Mapping, Sequence
 
 from .egress import EgressRecord
 from .embeddings import format_pgvector
-from .persons import PersonProfile, PersonRegistry
+from .persons import (
+    PersonProfile,
+    PersonRegistry,
+    normalize_messenger_id,
+    normalize_phone,
+    normalize_whatsapp_id,
+    phone_digits,
+    strip_bridge_suffix,
+)
 from .privacy import L3Fact
 
 log = logging.getLogger("alfred.storage")
@@ -113,15 +121,19 @@ class PostgresStore:
             conn.close()
 
     def load_persons(self) -> PersonRegistry:
-        """Load all person profiles from PostgreSQL into a PersonRegistry."""
+        """Load all person profiles & messaging identity mappings from PostgreSQL into a PersonRegistry."""
         reg = PersonRegistry()
         with self._tx() as cur:
             cur.execute(
                 """
                 SELECT person_id, display_name, voice_access, relation, grammatical_gender,
-                       name_forms, address_form, greet_by_name, notify_service
+                       name_forms, address_form, greet_by_name, notify_service,
+                       phone_number, phone_numbers, signal_id, whatsapp_ids,
+                       messenger_ids, messenger_names, aliases, notes
                 FROM persons
-                ORDER BY person_id
+                ORDER BY
+                    CASE WHEN person_id IN ('przemek', 'marta') THEN 0 WHEN relation IN ('syn', 'dziecko', 'child') THEN 1 ELSE 2 END,
+                    display_name ASC
                 """
             )
             for row in cur.fetchall():
@@ -136,9 +148,43 @@ class PostgresStore:
                         address_form=row[6],
                         greet_by_name=bool(row[7]),
                         notify_service=row[8],
+                        phone_number=row[9],
+                        phone_numbers=tuple(row[10] or ()),
+                        signal_id=row[11],
+                        whatsapp_ids=tuple(row[12] or ()),
+                        messenger_ids=tuple(row[13] or ()),
+                        messenger_names=tuple(row[14] or ()),
+                        aliases=tuple(row[15] or ()),
+                        notes=str(row[16] or ""),
                     )
                 )
         return reg
+
+    def list_persons_with_stats(self) -> list[dict[str, Any]]:
+        """List all persons in directory enriched with mapped message counts per platform."""
+        reg = self.load_persons()
+        counts_by_person: dict[str, dict[str, int]] = {}
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT sender_person_id, platform, COUNT(*)
+                FROM messages_archive
+                WHERE sender_person_id IS NOT NULL
+                GROUP BY sender_person_id, platform
+                """
+            )
+            for pid, plat, cnt in cur.fetchall():
+                d = counts_by_person.setdefault(str(pid), {"whatsapp": 0, "messenger": 0, "signal": 0, "total": 0})
+                d[str(plat)] = int(cnt)
+                d["total"] += int(cnt)
+        out: list[dict[str, Any]] = []
+        for p in reg.all():
+            item = p.to_dict()
+            item["message_counts"] = counts_by_person.get(
+                p.person_id, {"whatsapp": 0, "messenger": 0, "signal": 0, "total": 0}
+            )
+            out.append(item)
+        return out
 
     def upsert_person(self, profile: PersonProfile) -> None:
         with self._tx() as cur:
@@ -146,8 +192,13 @@ class PostgresStore:
                 """
                 INSERT INTO persons (
                     person_id, display_name, voice_access, relation, grammatical_gender,
-                    name_forms, address_form, greet_by_name, notify_service
-                ) VALUES (%s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s)
+                    name_forms, address_form, greet_by_name, notify_service,
+                    phone_number, phone_numbers, signal_id, whatsapp_ids,
+                    messenger_ids, messenger_names, aliases, notes
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s::jsonb, %s, %s, %s,
+                    %s, %s, %s, %s, %s, %s, %s, %s
+                )
                 ON CONFLICT (person_id) DO UPDATE SET
                     display_name = EXCLUDED.display_name,
                     voice_access = EXCLUDED.voice_access,
@@ -156,7 +207,15 @@ class PostgresStore:
                     name_forms = EXCLUDED.name_forms,
                     address_form = EXCLUDED.address_form,
                     greet_by_name = EXCLUDED.greet_by_name,
-                    notify_service = EXCLUDED.notify_service
+                    notify_service = EXCLUDED.notify_service,
+                    phone_number = EXCLUDED.phone_number,
+                    phone_numbers = EXCLUDED.phone_numbers,
+                    signal_id = EXCLUDED.signal_id,
+                    whatsapp_ids = EXCLUDED.whatsapp_ids,
+                    messenger_ids = EXCLUDED.messenger_ids,
+                    messenger_names = EXCLUDED.messenger_names,
+                    aliases = EXCLUDED.aliases,
+                    notes = EXCLUDED.notes
                 """,
                 (
                     profile.person_id,
@@ -168,8 +227,418 @@ class PostgresStore:
                     profile.address_form,
                     profile.greet_by_name,
                     profile.notify_service,
+                    profile.phone_number,
+                    list(profile.phone_numbers),
+                    profile.signal_id,
+                    list(profile.whatsapp_ids),
+                    list(profile.messenger_ids),
+                    list(profile.messenger_names),
+                    list(profile.aliases),
+                    profile.notes,
                 ),
             )
+
+    def delete_person(self, person_id: str) -> bool:
+        pid = (person_id or "").strip().lower()
+        if pid in ("przemek", "marta"):
+            raise PermissionError("Nie można usunąć głównych domowników (przemek / marta)")
+        with self._tx() as cur:
+            cur.execute("DELETE FROM persons WHERE person_id = %s", (pid,))
+            return cur.rowcount > 0
+
+    def load_whatsapp_lid_map(self) -> dict[str, str]:
+        """Return `{lid: pn, 'lid-<lid>': pn}` from `mautrix_whatsapp.whatsmeow_lid_map` (read-only)."""
+        out: dict[str, str] = {}
+        conn = None
+        try:
+            conn = self._connect_sibling_db("mautrix_whatsapp")
+            with conn.cursor() as cur:
+                cur.execute("SELECT lid, pn FROM whatsmeow_lid_map WHERE lid IS NOT NULL AND pn IS NOT NULL")
+                for lid, pn in cur.fetchall():
+                    l_s = str(lid or "").strip()
+                    p_s = str(pn or "").strip()
+                    if l_s and p_s:
+                        out[l_s] = p_s
+                        out[f"lid-{l_s}"] = p_s
+        except Exception as exc:
+            log.debug("Could not read whatsmeow_lid_map: %s", exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        return out
+
+    def discover_bridge_contacts(
+        self,
+        *,
+        query: str = "",
+        platform: str = "",
+        only_unmapped: bool = False,
+        limit: int = 120,
+    ) -> list[dict[str, Any]]:
+        """Discover real contacts from WhatsApp (`mautrix_whatsapp`), Messenger (`mautrix_meta`),
+        and `messages_archive` (Signal/WA/Msg), matched against `persons` for 1-click linking."""
+        reg = self.load_persons()
+        lid_map = self.load_whatsapp_lid_map()
+        plat_f = (platform or "").strip().lower()
+        q_low = (query or "").strip().lower()
+
+        # Gather message counts by (platform, cleaned sender_name / sender_id) from messages_archive
+        msg_counts_by_name: dict[tuple[str, str], int] = {}
+        msg_counts_by_sid: dict[tuple[str, str], int] = {}
+        archive_senders: list[tuple[str, str, str, int]] = []
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT platform, COALESCE(sender_id, ''), sender_name, COUNT(*)
+                FROM messages_archive
+                GROUP BY platform, COALESCE(sender_id, ''), sender_name
+                ORDER BY COUNT(*) DESC
+                LIMIT 300
+                """
+            )
+            for pl, sid, sname, cnt in cur.fetchall():
+                pl_s = str(pl)
+                sid_s = str(sid or "").strip()
+                sn_s = str(sname or "").strip()
+                n = int(cnt)
+                clean_sn = strip_bridge_suffix(sn_s).lower()
+                if clean_sn:
+                    msg_counts_by_name[(pl_s, clean_sn)] = msg_counts_by_name.get((pl_s, clean_sn), 0) + n
+                if sid_s:
+                    msg_counts_by_sid[(pl_s, sid_s.lower())] = msg_counts_by_sid.get((pl_s, sid_s.lower()), 0) + n
+                archive_senders.append((pl_s, sid_s, sn_s, n))
+
+        contacts: dict[tuple[str, str], dict[str, Any]] = {}
+        by_name_key: dict[tuple[str, str], tuple[str, str]] = {}
+        by_person_key: dict[tuple[str, str], tuple[str, str]] = {}
+
+        def _is_human_name(val: str) -> bool:
+            v = (val or "").strip()
+            if not v:
+                return False
+            if v.lower().startswith("lid-"):
+                return False
+            if normalize_phone(v):
+                return False
+            return True
+
+        def _add_contact(pl: str, cid: str, name: str, phone: str, msgs: int, source: str) -> None:
+            if plat_f and pl != plat_f:
+                return
+            norm_phone = normalize_phone(phone) if phone else ""
+            if not norm_phone and cid and pl == "whatsapp":
+                lid_pn = lid_map.get(cid) or lid_map.get(cid.removeprefix("lid-")) or ""
+                if lid_pn:
+                    norm_phone = normalize_phone(lid_pn)
+            clean_name = strip_bridge_suffix(name)
+            person = reg.resolve_contact(
+                platform=pl,
+                sender_id=cid,
+                sender_name=clean_name,
+                phone=norm_phone,
+                lid_to_phone=lid_map,
+            )
+            # Deduplicate: phone-first (collapses WA LID + phone ghost + archive sender into 1 clean row),
+            # then fall back to contact_id or already-seen (platform, mapped_person_id) / (platform, display_name).
+            key_id = norm_phone or cid.lower() or clean_name.lower()
+            if not key_id:
+                return
+            k: tuple[str, str] | None = (pl, key_id)
+            if k not in contacts and person is not None and (pl, person.person_id) in by_person_key:
+                k = by_person_key[(pl, person.person_id)]
+            elif k not in contacts and not norm_phone and not cid and clean_name and (pl, clean_name.lower()) in by_name_key:
+                k = by_name_key[(pl, clean_name.lower())]
+
+            prev = contacts.get(k)
+            if prev is not None:
+                prev["msg_count"] = max(prev["msg_count"], msgs)
+                if not prev["phone"] and norm_phone:
+                    prev["phone"] = norm_phone
+                if cid and (not prev["contact_id"] or (cid.startswith("lid-") and not prev["contact_id"].startswith("lid-"))):
+                    prev["contact_id"] = cid
+                if _is_human_name(clean_name) and not _is_human_name(prev["display_name"]):
+                    prev["display_name"] = clean_name
+                if not prev["mapped_person_id"] and person is not None:
+                    prev["mapped_person_id"] = person.person_id
+                    prev["mapped_person_name"] = person.display_name
+                    by_person_key.setdefault((pl, person.person_id), k)
+                if clean_name:
+                    by_name_key.setdefault((pl, clean_name.lower()), k)
+                return
+            contacts[k] = {
+                "platform": pl,
+                "contact_id": cid,
+                "display_name": clean_name or norm_phone or cid,
+                "phone": norm_phone,
+                "msg_count": msgs,
+                "source": source,
+                "mapped_person_id": person.person_id if person is not None else None,
+                "mapped_person_name": person.display_name if person is not None else None,
+            }
+            if clean_name:
+                by_name_key.setdefault((pl, clean_name.lower()), k)
+            if person is not None:
+                by_person_key.setdefault((pl, person.person_id), k)
+
+        # 1. WhatsApp ghosts joined with whatsmeow_lid_map (gives real phone numbers!)
+        if not plat_f or plat_f == "whatsapp":
+            conn = None
+            try:
+                conn = self._connect_sibling_db("mautrix_whatsapp")
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT g.id, g.name, lm.pn
+                        FROM ghost g
+                        LEFT JOIN whatsmeow_lid_map lm ON g.id = 'lid-' || lm.lid OR g.id = lm.lid
+                        WHERE COALESCE(g.is_bot, FALSE) = FALSE
+                        LIMIT 600
+                        """
+                    )
+                    for gid, gname, pn in cur.fetchall():
+                        gid_s = str(gid or "").strip()
+                        gn_s = str(gname or "").strip()
+                        pn_s = str(pn or "").strip()
+                        if not pn_s and gid_s.isdigit() and len(gid_s) >= 9:
+                            pn_s = gid_s
+                        clean_gn = strip_bridge_suffix(gn_s).lower()
+                        mc = max(
+                            msg_counts_by_name.get(("whatsapp", clean_gn), 0),
+                            msg_counts_by_sid.get(("whatsapp", f"@whatsapp_{gid_s}:alfred.local".lower()), 0),
+                        )
+                        _add_contact("whatsapp", gid_s, gn_s, pn_s, mc, "mautrix_whatsapp")
+            except Exception as exc:
+                log.debug("Could not inspect mautrix_whatsapp.ghost: %s", exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        # 2. Messenger ghosts from mautrix_meta (gives Facebook numeric IDs & real names!)
+        if not plat_f or plat_f == "messenger":
+            conn = None
+            try:
+                conn = self._connect_sibling_db("mautrix_meta")
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT id, name
+                        FROM ghost
+                        WHERE COALESCE(is_bot, FALSE) = FALSE
+                        LIMIT 600
+                        """
+                    )
+                    for gid, gname in cur.fetchall():
+                        gid_s = str(gid or "").strip()
+                        gn_s = str(gname or "").strip()
+                        clean_gn = strip_bridge_suffix(gn_s).lower()
+                        mc = max(
+                            msg_counts_by_name.get(("messenger", clean_gn), 0),
+                            msg_counts_by_sid.get(("messenger", f"@facebook_{gid_s}:alfred.local".lower()), 0),
+                        )
+                        _add_contact("messenger", gid_s, gn_s, "", mc, "mautrix_meta")
+            except Exception as exc:
+                log.debug("Could not inspect mautrix_meta.ghost: %s", exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        # 3. Archived message senders (covers Signal + WhatsApp/Messenger exports without ghost entry)
+        for pl, sid, sname, cnt in archive_senders:
+            clean_sn = strip_bridge_suffix(sname)
+            phone_cand = normalize_phone(sid) or normalize_phone(clean_sn)
+            cid = normalize_whatsapp_id(sid) if pl == "whatsapp" else (normalize_messenger_id(sid) if pl == "messenger" else sid)
+            _add_contact(pl, cid, clean_sn, phone_cand, cnt, "messages_archive")
+
+        rows = list(contacts.values())
+        if only_unmapped:
+            rows = [r for r in rows if not r["mapped_person_id"]]
+        if q_low:
+            rows = [
+                r
+                for r in rows
+                if q_low in (r["display_name"] or "").lower()
+                or q_low in (r["phone"] or "").lower()
+                or q_low in (r["contact_id"] or "").lower()
+                or q_low in (r["mapped_person_name"] or "").lower()
+            ]
+        # Sort: highest message activity first, then unmapped before mapped, then alphabetical
+        rows.sort(key=lambda r: (-int(r["msg_count"] or 0), 1 if r["mapped_person_id"] else 0, (r["display_name"] or "").lower()))
+        return rows[: max(1, min(int(limit), 300))]
+
+    def link_contact_to_person(
+        self,
+        *,
+        person_id: str,
+        platform: str,
+        contact_id: str = "",
+        contact_name: str = "",
+        phone: str = "",
+        remap_messages: bool = True,
+    ) -> dict[str, Any]:
+        """Bind a discovered WhatsApp / Signal / Messenger contact onto an existing person profile."""
+        reg = self.load_persons()
+        prof = reg.get(person_id)
+        if prof is None:
+            raise ValueError(f"Nie znaleziono osoby: {person_id!r}")
+        pl = (platform or "").strip().lower()
+        phones = list(prof.phone_numbers)
+        wa_ids = list(prof.whatsapp_ids)
+        fb_ids = list(prof.messenger_ids)
+        fb_names = list(prof.messenger_names)
+        aliases = list(prof.aliases)
+        sig_id = prof.signal_id
+
+        norm_ph = normalize_phone(phone)
+        if norm_ph:
+            phones.append(norm_ph)
+            if not sig_id:
+                sig_id = norm_ph
+
+        clean_name = strip_bridge_suffix(contact_name)
+        if pl == "whatsapp":
+            wid = normalize_whatsapp_id(contact_id)
+            if wid:
+                wa_ids.append(wid)
+            if clean_name and not normalize_phone(clean_name) and clean_name.lower() != prof.display_name.lower():
+                aliases.append(clean_name)
+        elif pl == "messenger":
+            fid = normalize_messenger_id(contact_id)
+            if fid:
+                fb_ids.append(fid)
+            if clean_name:
+                fb_names.append(clean_name)
+        elif pl == "signal":
+            if contact_id and not sig_id:
+                sig_id = normalize_phone(contact_id) or contact_id.strip()
+            if clean_name and not normalize_phone(clean_name) and clean_name.lower() != prof.display_name.lower():
+                aliases.append(clean_name)
+
+        updated = PersonProfile(
+            person_id=prof.person_id,
+            display_name=prof.display_name,
+            voice_access=prof.voice_access,
+            relation=prof.relation,
+            grammatical_gender=prof.grammatical_gender,
+            name_forms=dict(prof.name_forms),
+            address_form=prof.address_form,
+            greet_by_name=prof.greet_by_name,
+            notify_service=prof.notify_service,
+            phone_number=prof.phone_number or norm_ph or None,
+            phone_numbers=tuple(phones),
+            signal_id=sig_id,
+            whatsapp_ids=tuple(wa_ids),
+            messenger_ids=tuple(fb_ids),
+            messenger_names=tuple(fb_names),
+            aliases=tuple(aliases),
+            notes=prof.notes,
+        )
+        self.upsert_person(updated)
+        remap_stats = self.remap_archived_messages_to_persons() if remap_messages else {}
+        return {"person": updated.to_dict(), "remap": remap_stats}
+
+    def remap_archived_messages_to_persons(self, *, normalize_sender_names: bool = True) -> dict[str, Any]:
+        """Retroactively map existing `messages_archive` rows to canonical `persons.person_id` & display names."""
+        reg = self.load_persons()
+        lid_map = self.load_whatsapp_lid_map()
+
+        # Build ghost display_name -> (contact_id, phone) lookup so older rows without sender_id still map!
+        wa_name_lookup: dict[str, tuple[str, str]] = {}
+        fb_name_lookup: dict[str, str] = {}
+        for dbname in ("mautrix_whatsapp", "mautrix_meta"):
+            conn = None
+            try:
+                conn = self._connect_sibling_db(dbname)
+                with conn.cursor() as cur:
+                    if dbname == "mautrix_whatsapp":
+                        cur.execute(
+                            """
+                            SELECT g.id, g.name, lm.pn
+                            FROM ghost g
+                            LEFT JOIN whatsmeow_lid_map lm ON g.id = 'lid-' || lm.lid OR g.id = lm.lid
+                            """
+                        )
+                        for gid, gname, pn in cur.fetchall():
+                            k = strip_bridge_suffix(str(gname or "")).lower()
+                            if k:
+                                wa_name_lookup[k] = (str(gid or ""), str(pn or ""))
+                    else:
+                        cur.execute("SELECT id, name FROM ghost")
+                        for gid, gname in cur.fetchall():
+                            k = strip_bridge_suffix(str(gname or "")).lower()
+                            if k:
+                                fb_name_lookup[k] = str(gid or "")
+            except Exception:
+                pass
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        checked = 0
+        mapped = 0
+        renamed = 0
+        by_person: dict[str, int] = {}
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT msg_id, platform, COALESCE(sender_id, ''), sender_name, sender_person_id
+                FROM messages_archive
+                """
+            )
+            rows = cur.fetchall()
+            checked = len(rows)
+            for mid, pl, sid, sname, cur_pid in rows:
+                pl_s = str(pl)
+                sid_s = str(sid or "").strip()
+                sn_s = str(sname or "").strip()
+                clean_sn = strip_bridge_suffix(sn_s)
+                extra_phone = ""
+                eff_sid = sid_s
+                if pl_s == "whatsapp" and not eff_sid and clean_sn.lower() in wa_name_lookup:
+                    g_id, g_pn = wa_name_lookup[clean_sn.lower()]
+                    eff_sid = g_id
+                    extra_phone = g_pn
+                elif pl_s == "messenger" and not eff_sid and clean_sn.lower() in fb_name_lookup:
+                    eff_sid = fb_name_lookup[clean_sn.lower()]
+
+                person = reg.resolve_contact(
+                    platform=pl_s,
+                    sender_id=eff_sid,
+                    sender_name=sn_s,
+                    phone=extra_phone,
+                    lid_to_phone=lid_map,
+                )
+                if person is None:
+                    continue
+                new_name = person.display_name if normalize_sender_names else sn_s
+                need_update = (cur_pid != person.person_id) or (eff_sid and eff_sid != sid_s) or (new_name != sn_s)
+                if need_update:
+                    cur.execute(
+                        """
+                        UPDATE messages_archive
+                        SET sender_person_id = %s,
+                            sender_id = COALESCE(NULLIF(%s, ''), sender_id),
+                            sender_name = %s
+                        WHERE msg_id = %s
+                        """,
+                        (person.person_id, eff_sid, new_name, int(mid)),
+                    )
+                    if new_name != sn_s:
+                        renamed += 1
+                mapped += 1
+                by_person[person.person_id] = by_person.get(person.person_id, 0) + 1
+        return {"checked": checked, "mapped": mapped, "display_names_cleaned": renamed, "by_person": by_person}
 
     def log_egress(self, rec: EgressRecord) -> None:
         """EgressGuard log_sink: persists metadata-only egress records (no payload content)."""
@@ -1275,6 +1744,8 @@ class PostgresStore:
         scope: str = "HOUSEHOLD",
         asr_confidence: float | None = None,
         sent_at: dt.datetime | None = None,
+        sender_id: str | None = None,
+        sender_person_id: str | None = None,
     ) -> int | None:
         """Persist an incoming message idempotently (returns msg_id or None if already archived)."""
         with self._tx() as cur:
@@ -1282,8 +1753,9 @@ class PostgresStore:
                 """
                 INSERT INTO messages_archive (
                     platform, external_event_id, chat_id, chat_name, is_group,
-                    sender_name, owner_user_id, scope, kind, content, asr_confidence, sent_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
+                    sender_name, sender_id, sender_person_id,
+                    owner_user_id, scope, kind, content, asr_confidence, sent_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
                 ON CONFLICT (external_event_id) DO NOTHING
                 RETURNING msg_id
                 """,
@@ -1294,6 +1766,8 @@ class PostgresStore:
                     chat_name,
                     bool(is_group),
                     sender_name,
+                    sender_id,
+                    sender_person_id,
                     owner_user_id,
                     scope,
                     kind,
@@ -1514,16 +1988,49 @@ class PostgresStore:
         return conn
 
     def load_resident_bridge_identifiers(self, resident_phones: Mapping[str, str]) -> dict[str, set[str]]:
-        """Map Przemek/Marta phone numbers -> all Matrix/WhatsApp identifiers (including `whatsmeow_lid_map` LIDs)."""
+        """Map Przemek/Marta phones, WhatsApp LIDs, AND Messenger IDs/names from `persons` + `.env`."""
         out: dict[str, set[str]] = {"przemek": {"@przemek:"}, "marta": {"@marta:"}}
         pn_to_owner: dict[str, str] = {}
+
+        # 1. Start from env fallback
         for owner in ("przemek", "marta"):
-            digits = re.sub(r"\D+", "", str(resident_phones.get(owner) or ""))
+            digits = phone_digits(resident_phones.get(owner))
             if digits:
                 out[owner].add(digits)
                 pn_to_owner[digits] = owner
                 if len(digits) > 9:
                     out[owner].add(digits[-9:])
+
+        # 2. Enrich with canonical `persons` directory (phones, whatsapp_ids, messenger_ids, messenger_names!)
+        try:
+            reg = self.load_persons()
+            for owner in ("przemek", "marta"):
+                p = reg.get(owner)
+                if p is None:
+                    continue
+                for ph in p.all_phones():
+                    digits = phone_digits(ph)
+                    if digits:
+                        out[owner].add(digits)
+                        pn_to_owner[digits] = owner
+                        if len(digits) > 9:
+                            out[owner].add(digits[-9:])
+                for wid in p.whatsapp_ids:
+                    out[owner].add(wid)
+                    if wid.startswith("lid-"):
+                        out[owner].add(wid[4:])
+                    else:
+                        out[owner].add(f"lid-{wid}")
+                for fid in p.messenger_ids:
+                    out[owner].add(fid)
+                    out[owner].add(f"facebook_{fid}")
+                    out[owner].add(f"@facebook_{fid}:")
+                for mname in p.messenger_names:
+                    if mname:
+                        out[owner].add(mname.lower())
+        except Exception as exc:
+            log.debug("Could not enrich resident bridge identifiers from persons table: %s", exc)
+
         if not pn_to_owner:
             return out
 
@@ -2666,7 +3173,7 @@ class PostgresStore:
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id
                     FROM messages_archive
                     WHERE {' AND '.join(clauses)}
                     ORDER BY sent_at DESC LIMIT %s
@@ -2687,6 +3194,8 @@ class PostgresStore:
                         "ts": r[9].isoformat() if r[9] else None,
                         "l2_session_id": r[10],
                         "flags": list(r[11] or []),
+                        "sender_id": r[12],
+                        "sender_person_id": r[13],
                     }
                     for r in cur.fetchall()
                 ]

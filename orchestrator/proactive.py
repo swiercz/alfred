@@ -666,12 +666,26 @@ class NotificationBroker:
 
     def _resolve_signal_address(self, person_id: str) -> str:
         pid = (person_id or "").strip().lower()
+        # 1. Canonical persons directory in PostgreSQL (live phone_number / signal_id!)
+        if self.pg is not None and hasattr(self.pg, "load_persons"):
+            try:
+                prof_db = self.pg.load_persons().get(pid)
+                if prof_db is not None:
+                    addr = prof_db.primary_signal_recipient()
+                    if addr and not addr.startswith("signal:"):
+                        return addr
+            except Exception:
+                pass
+        # 2. Fallback to ALFRED_RESIDENT_PHONES env
         phones = self.resident_phones_provider() or {}
         if pid in phones and phones[pid]:
             return phones[pid]
+        # 3. Fallback to in-memory PersonRegistry
         prof = self.person_registry.get(pid) if self.person_registry is not None else None
-        if prof is not None and prof.notify_service:
-            return prof.notify_service
+        if prof is not None:
+            addr = prof.primary_signal_recipient()
+            if addr:
+                return addr
         return pid
 
     def _synthesize_with_chime(self, text: str, *, strict_local: bool = True) -> SynthesisResult | None:

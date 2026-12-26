@@ -152,6 +152,12 @@ def run_daemon(
         on_private_change=privacy_store.set_private,
         on_presence_change=privacy_store.set_presence_snapshot,
     )
+    try:
+        db_persons = pg.load_persons()
+        if db_persons.all():
+            hps.registry = db_persons
+    except Exception as exc:
+        log.warning("Could not load persons directory from PostgreSQL on startup: %s", exc)
     for z in privacy_store.list_private_zones():
         hps.set_private_mode(z, True)
     saved_zones = privacy_store.get_presence_snapshot()
@@ -236,6 +242,8 @@ def run_daemon(
             resident_identifiers=res_ids,
             scope_override_lookup=pg.get_chat_scope_override,
             on_urgent_digest=proactive_monitor.notify_urgent_digest,
+            person_registry_provider=pg.load_persons,
+            lid_map_provider=pg.load_whatsapp_lid_map,
         )
     bridge_monitor = BridgeHealthMonitor(
         matrix_client=matrix_client,

@@ -41,6 +41,7 @@ from audio.stt import PolishHouseDictionary, STTBackend
 
 from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
+from .persons import PersonRegistry, strip_bridge_suffix
 
 log = logging.getLogger("alfred.message_bridges")
 
@@ -188,10 +189,16 @@ def resolve_chat_scope(
             for tok in tokens:
                 if tok and tok.lower() in m:
                     return True
-        # Also match 1:1 chat name containing the spouse's exact phone digits
+        # Also match 1:1 chat name containing the spouse's phone digits or mapped Messenger display name
         if cname_digits:
             for tok in tokens:
                 if tok.isdigit() and len(tok) >= 9 and tok in cname_digits:
+                    return True
+        if not is_group and cname_low:
+            cname_clean = strip_bridge_suffix(cname_low).lower()
+            for tok in tokens:
+                tl = tok.lower()
+                if len(tl) >= 4 and not tl.startswith("@") and not tl.isdigit() and tl == cname_clean:
                     return True
         return False
 
@@ -540,6 +547,8 @@ class MatrixReadOnlyIngestor:
         house_dict: PolishHouseDictionary | None = None,
         resident_identifiers: dict[str, set[str]] | None = None,
         scope_override_lookup: Callable[[str, str], str | None] | None = None,
+        person_registry_provider: Callable[[], PersonRegistry] | None = None,
+        lid_map_provider: Callable[[], dict[str, str]] | None = None,
     ) -> None:
         self.client = client
         self.accounts = list(accounts)
@@ -555,6 +564,9 @@ class MatrixReadOnlyIngestor:
         self.house_dict = house_dict or PolishHouseDictionary()
         self.resident_identifiers = resident_identifiers or _default_resident_identifiers()
         self.scope_override_lookup = scope_override_lookup
+        self._person_registry_provider = person_registry_provider
+        self._lid_map_provider = lid_map_provider
+        self._persons_cache: tuple[float, PersonRegistry | None, dict[str, str]] = (0.0, None, {})
 
         self._since: dict[str, str] = {}
         self._rooms: dict[str, _RoomMeta] = {}
@@ -614,6 +626,21 @@ class MatrixReadOnlyIngestor:
             except Exception as exc:
                 log.debug("Could not fetch full room state for %s: %s", room_id, exc)
         return meta
+
+    def _get_person_directory(self) -> tuple[PersonRegistry | None, dict[str, str]]:
+        now_m = time.monotonic()
+        ts, reg, lids = self._persons_cache
+        if reg is not None and (now_m - ts) < 60.0:
+            return reg, lids
+        if self._person_registry_provider is None:
+            return None, {}
+        try:
+            reg = self._person_registry_provider()
+            lids = self._lid_map_provider() if self._lid_map_provider is not None else {}
+            self._persons_cache = (now_m, reg, lids)
+            return reg, lids
+        except Exception:
+            return reg, lids
 
     def _transcribe_voice_note(self, mxc_url: str, *, token: str) -> tuple[str, float | None]:
         stt = self._get_stt()
@@ -699,7 +726,20 @@ class MatrixReadOnlyIngestor:
             return None, None
 
         safe_text = sanitize_untrusted(raw_text)
-        sender_name = sanitize_untrusted(meta.members.get(sender) or sender.split(":", 1)[0].lstrip("@"))
+        raw_sender_name = sanitize_untrusted(meta.members.get(sender) or sender.split(":", 1)[0].lstrip("@"))
+        sender_person_id: str | None = None
+        sender_name = raw_sender_name
+        reg, lid_map = self._get_person_directory()
+        if reg is not None:
+            resolved = reg.resolve_contact(
+                platform=platform,
+                sender_id=sender,
+                sender_name=raw_sender_name,
+                lid_to_phone=lid_map,
+            )
+            if resolved is not None:
+                sender_person_id = resolved.person_id
+                sender_name = resolved.display_name
         human_members = {
             uid: name
             for uid, name in meta.members.items()
@@ -734,6 +774,8 @@ class MatrixReadOnlyIngestor:
             chat_name=chat_name,
             is_group=is_group,
             sender_name=sender_name,
+            sender_id=sender,
+            sender_person_id=sender_person_id,
             owner_user_id=owner,
             scope=scope,
             kind=kind,
