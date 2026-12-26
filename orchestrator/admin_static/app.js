@@ -390,6 +390,27 @@ function buildChatExportObject() {
         raw_response: r,
       };
     }
+    if (e.role === "transcript") {
+      return {
+        index: idx + 1,
+        role: "transcript",
+        ts: e.ts || null,
+        ts_iso: tsIso,
+        time: e.time || "",
+        speaker: e.speaker || "unknown",
+        speaker_name: e.speaker_name || e.speaker || "Nieznany głos",
+        speaker_mode: e.speaker_mode || "auto",
+        bio_score: e.bio_score ?? null,
+        bio_confident: !!e.bio_confident,
+        text: e.text || "",
+        action: e.action || "ambient_ignored",
+        badge: e.badge || "👂 Tło",
+        zone: e.zone || "",
+        stt_ms: e.stt_ms ?? null,
+        inbox_clip_id: e.inbox_clip_id || null,
+        l1_utterance_id: e.l1_utterance_id ?? null,
+      };
+    }
     return {
       index: idx + 1,
       role: e.role || "error",
@@ -488,6 +509,9 @@ function exportChatHistoryMarkdown() {
       } else {
         lines.push("", "**Metadane odpowiedzi (JSON):**", "```json", JSON.stringify(m.raw_response, null, 2), "```");
       }
+    } else if (m.role === "transcript") {
+      const bioStr = m.bio_score != null ? ` (🧬 ${Math.round(Number(m.bio_score) * 100)}%)` : "";
+      lines.push(`- \`${m.time || timeStr}\` **${m.speaker_name || m.speaker}**${bioStr} _[${m.badge || m.action}]_: ${m.text}`);
     } else {
       lines.push(`### ⚠️ Błąd • ${timeStr}`, m.text);
     }
@@ -594,6 +618,7 @@ function saveChatPrefs() {
         vad_sensitivity: $("#chat-vad-sensitivity") ? $("#chat-vad-sensitivity").value : "normal",
         continuous_followup: !!$("#chat-continuous-followup")?.checked,
         continuous_bargein: !!$("#chat-continuous-bargein")?.checked,
+        continuous_transcript: $("#chat-continuous-transcript") ? !!$("#chat-continuous-transcript").checked : true,
       })
     );
   } catch {
@@ -628,6 +653,9 @@ function restoreChatPrefsAndHistory() {
       if (typeof prefs.continuous_bargein === "boolean" && $("#chat-continuous-bargein")) {
         $("#chat-continuous-bargein").checked = prefs.continuous_bargein;
       }
+      if (typeof prefs.continuous_transcript === "boolean" && $("#chat-continuous-transcript")) {
+        $("#chat-continuous-transcript").checked = prefs.continuous_transcript;
+      }
     }
   } catch {
     // ignore
@@ -642,6 +670,8 @@ function restoreChatPrefsAndHistory() {
     } else if (item.role === "alfred" && item.res) {
       const row = createAlfredBubble();
       renderAlfredDone(row, item.res);
+    } else if (item.role === "transcript") {
+      appendTranscriptLine(item, { persist: false });
     } else if (item.role === "error") {
       const row = createAlfredBubble();
       row.classList.add("denied");
@@ -660,10 +690,107 @@ function clearChatHistory() {
   `;
 }
 
+function speakerAccentColor(speakerId) {
+  const sid = String(speakerId || "unknown").trim().toLowerCase();
+  if (sid === "przemek") return "#38bdf8";
+  if (sid === "marta") return "#c084fc";
+  if (sid === "romek") return "#f59e0b";
+  if (!sid || sid === "unknown" || sid === "guest" || sid === "gosc") return "#94a3b8";
+  const palette = ["#34d399", "#fb7185", "#60a5fa", "#a78bfa", "#2dd4bf", "#facc15", "#f472b6"];
+  let h = 0;
+  for (let i = 0; i < sid.length; i++) h = (h * 31 + sid.charCodeAt(i)) >>> 0;
+  return palette[h % palette.length];
+}
+
+function appendTranscriptLine(entry, { persist = false } = {}) {
+  const wrap = $("#chat-messages");
+  if (!wrap) return null;
+  const empty = wrap.querySelector(".chat-empty");
+  if (empty) empty.remove();
+  // Remove transient live listening indicator before appending finalized line
+  wrap.querySelector(".msg-row.transcript-live")?.remove();
+
+  const spId = String(entry.speaker || "unknown").trim().toLowerCase();
+  const spName = entry.speaker_name || spId || "Nieznany głos";
+  const color = speakerAccentColor(spId);
+  const timeStr = entry.time || (entry.ts ? new Date(entry.ts).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
+  const bioPct = entry.bio_score != null ? Math.round(Number(entry.bio_score) * 100) : null;
+  let bioTag = "";
+  if (entry.speaker_mode === "auto") {
+    bioTag = entry.bio_confident
+      ? `<span class="tr-bio-score">🧬 ${bioPct ?? "?"}%</span>`
+      : `<span class="tr-bio-score">❓${bioPct != null ? ` ${bioPct}%` : ""}</span>`;
+  } else if (entry.bio_confident && entry.bio_detected_name) {
+    bioTag = `<span class="tr-bio-score">🧬 ${esc(entry.bio_detected_name)} ${bioPct ?? "?"}%</span>`;
+  }
+
+  const extraCls = entry.action === "wake_armed" || entry.action === "stop_speaking"
+    ? " is-wake-event"
+    : (entry.action === "wake_denied" ? " is-denied-event" : "");
+  const row = document.createElement("div");
+  row.className = `msg-row transcript${extraCls}`;
+  row.style.setProperty("--tr-accent", color);
+  if (entry.ts) row.dataset.trTs = String(entry.ts);
+  if (entry.inbox_clip_id) row.dataset.trClipId = String(entry.inbox_clip_id);
+  if (entry.l1_utterance_id != null) row.dataset.trL1Id = String(entry.l1_utterance_id);
+
+  let assignHtml = "";
+  if (entry.inbox_clip_id || entry.l1_utterance_id != null) {
+    const opts = _personSelectOptionsHtml({ placeholder: "🧬 Przypisz…" });
+    assignHtml = `<select class="tr-assign-sel" data-tr-assign="1" title="Przypisz tę wypowiedź post factum do właściwej osoby (doda próbkę głosu i poprawi mówcę w L1)">${opts}</select>`;
+  }
+
+  const l1Tag = entry.l1_utterance_id != null ? ` <span class="pill pill-blue">L1 #${entry.l1_utterance_id}</span>` : "";
+  const sttTag = entry.stt_ms != null ? `<span class="muted-note" style="font-size:11px">${esc(entry.stt_ms)} ms</span>` : "";
+  const zoneTag = entry.zone ? `<span class="muted-note" style="font-size:11px">@ ${esc(entry.zone)}</span>` : "";
+
+  row.innerHTML = `
+    <div class="tr-line">
+      <span class="tr-time">${esc(timeStr)}</span>
+      <span class="tr-speaker"><span class="tr-speaker-dot"></span><span class="tr-speaker-name">${esc(spName)}</span> ${bioTag}</span>
+      <span class="tr-text">${esc(entry.text || "")}</span>
+      <span class="tr-meta-right">
+        <span class="pill ${esc(entry.pill_class || "pill-muted")}">${esc(entry.badge || "👂 Tło")}</span>${l1Tag}
+        ${zoneTag}
+        ${sttTag}
+        ${assignHtml}
+      </span>
+    </div>
+  `;
+  wrap.appendChild(row);
+  wrap.scrollTop = wrap.scrollHeight;
+
+  if (persist) {
+    const hist = loadChatHistory();
+    hist.push({
+      role: "transcript",
+      ts: entry.ts || Date.now(),
+      time: timeStr,
+      speaker: spId,
+      speaker_name: spName,
+      speaker_mode: entry.speaker_mode || "auto",
+      bio_score: entry.bio_score ?? null,
+      bio_confident: !!entry.bio_confident,
+      bio_detected_name: entry.bio_detected_name || null,
+      text: entry.text || "",
+      action: entry.action || "ambient_ignored",
+      badge: entry.badge || "👂 Tło",
+      pill_class: entry.pill_class || "pill-muted",
+      zone: entry.zone || "",
+      stt_ms: entry.stt_ms ?? null,
+      inbox_clip_id: entry.inbox_clip_id || null,
+      l1_utterance_id: entry.l1_utterance_id ?? null,
+    });
+    saveChatHistory(hist);
+  }
+  return row;
+}
+
 function appendUserBubble(text, ctxLabel) {
   const wrap = $("#chat-messages");
   const empty = wrap.querySelector(".chat-empty");
   if (empty) empty.remove();
+  wrap.querySelector(".msg-row.transcript-live")?.remove();
   const row = document.createElement("div");
   row.className = "msg-row user";
   row.innerHTML = `<div class="msg-bubble">${esc(text)}</div><div class="msg-meta"><span class="pill pill-muted">${esc(ctxLabel)}</span></div>`;
@@ -1352,6 +1479,33 @@ const homeListener = {
     return !!$("#chat-continuous-followup")?.checked;
   },
 
+  _liveTranscriptEnabled() {
+    const el = $("#chat-continuous-transcript");
+    return el ? !!el.checked : true;
+  },
+
+  _showLivePending(phase) {
+    if (!this._liveTranscriptEnabled() || activeTab !== "chat") return;
+    const wrap = $("#chat-messages");
+    if (!wrap) return;
+    let el = wrap.querySelector(".msg-row.transcript-live");
+    if (!el) {
+      wrap.querySelector(".chat-empty")?.remove();
+      el = document.createElement("div");
+      el.className = "msg-row transcript-live";
+      wrap.appendChild(el);
+    }
+    const timeStr = new Date().toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    el.innerHTML = phase === "stt"
+      ? `<span class="tr-time">${esc(timeStr)}</span><span>🧠 Transkrybuję wypowiedź (Polski STT + biometria głosu)…</span>`
+      : `<span class="tr-time">${esc(timeStr)}</span><span>🎙️ Wykryto mowę — słucham wypowiedzi…</span>`;
+    wrap.scrollTop = wrap.scrollHeight;
+  },
+
+  _clearLivePending() {
+    $("#chat-messages .msg-row.transcript-live")?.remove();
+  },
+
   isArmed() {
     return this.armedUntilMs > Date.now();
   },
@@ -1655,6 +1809,7 @@ const homeListener = {
     this.sourceNode = null;
     $("#continuous-hud")?.classList.add("hidden");
     $("#continuous-topbar-pill")?.classList.add("hidden");
+    this._clearLivePending();
     const btn = $("#btn-chat-continuous");
     if (btn) {
       btn.classList.remove("active", "armed");
@@ -1746,7 +1901,10 @@ const homeListener = {
         this.preRoll = [];
         this.speechFrames = this.onsetStreak;
         this.silenceFrames = 0;
-        if (!bargeInMode) this.setState("speech");
+        if (!bargeInMode) {
+          this.setState("speech");
+          this._showLivePending("speech");
+        }
       } else {
         this.activeFrames.push(frame);
         this.speechFrames++;
@@ -1768,6 +1926,7 @@ const homeListener = {
     const spFrames = this.speechFrames;
     this._resetCapture();
     if (spFrames < this.minSpeechFrames) {
+      this._clearLivePending();
       if (!isSpeakingOrBusy) this.setState(this.isArmed() ? "armed" : "idle");
       return;
     }
@@ -1793,6 +1952,7 @@ const homeListener = {
       this.sttInFlight++;
       if (!seg.bargeInOnly && !this.chatInFlight && !audioQueue.playing) {
         this.setState("stt");
+        this._showLivePending("stt");
       }
       try {
         const res = await apiJson("/api/audio/listen", {
@@ -1839,12 +1999,41 @@ const homeListener = {
       ? (bio && bio.confident ? `🧬 ${spLabel} (${bioPct}%)` : `❓ ${spLabel}${bioPct !== null ? ` (${bioPct}%)` : ""}`)
       : (bio && bio.confident ? `${spLabel} [🧬 ${bio.detected_name} ${bioPct}%]` : spLabel);
 
-    if (act === "ignore") return;
+    const emitChatTranscript = (badge, pillClass, extraText = "") => {
+      if (!this._liveTranscriptEnabled()) return;
+      appendTranscriptLine(
+        {
+          ts: Date.now(),
+          time: timeStr,
+          speaker: res.speaker || "unknown",
+          speaker_name: spLabel,
+          speaker_mode: res.speaker_mode || "auto",
+          bio_score: bio && bio.available ? Number(bio.score || 0) : null,
+          bio_confident: !!(bio && bio.confident),
+          bio_detected_name: bio && bio.detected_name ? bio.detected_name : null,
+          text: extraText || res.text || "",
+          action: act,
+          badge,
+          pill_class: pillClass,
+          zone: res.zone || $("#chat-zone")?.value || "",
+          stt_ms: sttMs,
+          inbox_clip_id: res.inbox_clip_id || null,
+          l1_utterance_id: res.memory_save?.utterance_id ?? null,
+        },
+        { persist: true }
+      );
+    };
+
+    if (act === "ignore") {
+      this._clearLivePending();
+      return;
+    }
 
     if (act === "stop_speaking") {
       if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
       audioQueue.stop();
       this.disarmWindow();
+      emitChatTranscript("⏹️ Stop", "pill-warn", res.text || "stop");
       this.addAmbientEntry({
         time: timeStr,
         badge: "⏹️ Stop",
@@ -1859,6 +2048,7 @@ const homeListener = {
 
     if (act === "wake_denied") {
       this.disarmWindow();
+      emitChatTranscript("🚫 Wake blok", "pill-err");
       this.addAmbientEntry({
         time: timeStr,
         badge: "🚫 Wake blok",
@@ -1876,6 +2066,7 @@ const homeListener = {
       if (res.ack_wav_b64) this.ackWavB64 = res.ack_wav_b64;
       if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
       audioQueue.stop();
+      emitChatTranscript("🔔 Wybudzenie", "pill-warn");
       this.addAmbientEntry({
         time: timeStr,
         badge: "🔔 Wake",
@@ -1889,6 +2080,7 @@ const homeListener = {
     }
 
     if (act === "command") {
+      this._clearLivePending();
       if (res.ack_wav_b64) this.ackWavB64 = res.ack_wav_b64;
       this.disarmWindow();
       if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
@@ -1921,6 +2113,7 @@ const homeListener = {
     }
 
     if (act === "ambient_recorded") {
+      emitChatTranscript("💾 Tło → L1", "pill-blue");
       this.addAmbientEntry({
         time: timeStr,
         badge: "💾 Tło → L1",
@@ -1935,6 +2128,7 @@ const homeListener = {
     }
 
     if (act === "ambient_private_dropped") {
+      emitChatTranscript("🔕 Prywatne", "pill-warn");
       this.addAmbientEntry({
         time: timeStr,
         badge: "🔕 Prywatne",
@@ -1949,6 +2143,7 @@ const homeListener = {
     }
 
     // ambient_ignored (save_to_memory OFF, no wake word)
+    emitChatTranscript("👂 Tło", "pill-muted");
     this.addAmbientEntry({
       time: timeStr,
       badge: "👂 Tło",
@@ -6694,9 +6889,64 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (e.key === " ") { e.preventDefault(); $("#btn-kg-physics")?.click(); }
     }
   });
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend", "#chat-voice-fillers", "#chat-vad-sensitivity", "#chat-continuous-followup", "#chat-continuous-bargein"].forEach((s) =>
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend", "#chat-voice-fillers", "#chat-vad-sensitivity", "#chat-continuous-followup", "#chat-continuous-bargein", "#chat-continuous-transcript"].forEach((s) =>
     $(s)?.addEventListener("change", saveChatPrefs)
   );
+  $("#chat-continuous-transcript")?.addEventListener("change", () => {
+    if (!$("#chat-continuous-transcript").checked) homeListener._clearLivePending();
+  });
+  $("#chat-messages")?.addEventListener("change", async (e) => {
+    const sel = e.target.closest?.("[data-tr-assign]");
+    if (!sel) return;
+    const pid = sel.value;
+    if (!pid) return;
+    const row = sel.closest(".msg-row.transcript");
+    const clipId = row?.dataset.trClipId || "";
+    const l1Id = row?.dataset.trL1Id ? Number(row.dataset.trL1Id) : null;
+    const trTs = row?.dataset.trTs ? Number(row.dataset.trTs) : null;
+    sel.disabled = true;
+    try {
+      let displayName = findPersonInCache(pid)?.display_name || pid;
+      if (clipId) {
+        const r = await apiJson("/api/audio/biometrics/inbox/assign", {
+          method: "POST",
+          body: JSON.stringify({ clip_id: clipId, person_id: pid, enroll_sample: true, update_l1: true }),
+        });
+        displayName = r.display_name || displayName;
+        biometricsCache = r.biometrics || biometricsCache;
+        syncPersonSelectorsAcrossUI();
+        updateChatContextSummary();
+      } else if (l1Id != null) {
+        await apiJson("/api/audio/biometrics/l1/reassign", {
+          method: "POST",
+          body: JSON.stringify({ utterance_ids: [l1Id], person_id: pid }),
+        });
+      }
+      if (row) {
+        row.style.setProperty("--tr-accent", speakerAccentColor(pid));
+        const nameEl = row.querySelector(".tr-speaker-name");
+        if (nameEl) nameEl.textContent = displayName;
+        const bioEl = row.querySelector(".tr-bio-score");
+        if (bioEl) bioEl.textContent = "🧬 przypisano";
+      }
+      if (trTs) {
+        const hist = loadChatHistory();
+        const hit = hist.find((h) => h.role === "transcript" && h.ts === trTs);
+        if (hit) {
+          hit.speaker = pid;
+          hit.speaker_name = displayName;
+          hit.bio_confident = true;
+          saveChatHistory(hist);
+        }
+      }
+      sel.value = "";
+      showToast(`🧬 Przypisano wypowiedź → ${displayName}${clipId ? " (+dodano próbkę głosu)" : ""}`);
+    } catch (err) {
+      showToast(`Błąd przypisania mówcy: ${err.message}`, true);
+    } finally {
+      sel.disabled = false;
+    }
+  });
   $("#chat-global-tts-pill")?.addEventListener("click", () => {
     switchTab("config");
     setTimeout(() => $("#tts-global-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 120);
