@@ -920,10 +920,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="card-header">
               <div>
                 <h2>📥 Kolejka nagrań do przypisania post factum (STRICT_LOCAL)</h2>
-                <div class="muted-note mt-4">Domyślnie wyświetlane są <strong>tylko nagrania nierozpoznane i jeszcze nieprzypisane</strong> (maks. 30 ostatnich klipów lokalnie, nigdy w PostgreSQL). Po przypisaniu klip znika z kolejki. Odznacz filtr obok, jeśli chcesz zajrzeć również do nagrań już rozpoznanych lub przypisanych (np. aby skorygować błędne dopasowanie).</div>
+                <div class="muted-note mt-4">Domyślnie wyświetlane są <strong>tylko nagrania nierozpoznane i jeszcze nieprzypisane</strong> (maks. 30 ostatnich klipów lokalnie, nigdy w PostgreSQL). Po przypisaniu klip znika z kolejki. Użyj filtrów obok, jeśli chcesz dodatkowo wyświetlić nagrania już rozpoznane automatycznie albo ręcznie przypisane.</div>
               </div>
               <div class="btn-row">
-                <label class="chk"><input type="checkbox" id="bio-inbox-only-unassigned" checked /> Tylko nieprzypisane i nierozpoznane</label>
+                <label class="chk" title="Dołącz wypowiedzi pewnie rozpoznane przez biometrię (np. aby poprawić błędne dopasowanie)"><input type="checkbox" id="bio-inbox-show-recognized" /> Pokaż rozpoznane</label>
+                <label class="chk" title="Dołącz nagrania już wcześniej przypisane ręcznie"><input type="checkbox" id="bio-inbox-show-assigned" /> Pokaż przypisane</label>
                 <button type="button" id="btn-bio-inbox-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
                 <button type="button" id="btn-bio-inbox-clear" class="btn btn-danger btn-sm">🗑️ Wyczyść kolejkę</button>
               </div>
@@ -1053,9 +1054,21 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-reclassify-scopes" class="btn btn-primary btn-sm">🔄 Przeklasyfikuj czaty wg numerów Przemka i Marty</button>
             </div>
           </div>
-          <div class="inline-controls mt-8 browse-toolbar">
-            <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" style="max-width:260px" />
-            <select id="chat-scopes-scope-filter" class="select-sm">
+          <div class="inline-controls mt-8 browse-toolbar" style="flex-wrap:wrap">
+            <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" style="max-width:240px" />
+            <select id="chat-scopes-platform-filter" class="select-sm" title="Filtruj po źródle (komunikatorze)">
+              <option value="">🌐 Wszystkie źródła</option>
+              <option value="whatsapp">💚 WhatsApp</option>
+              <option value="messenger">💙 Messenger</option>
+              <option value="signal">💬 Signal</option>
+            </select>
+            <select id="chat-scopes-owner-filter" class="select-sm" title="Filtruj po osobie, która sparowała konto">
+              <option value="">👤 Wszystkie parowania</option>
+              <option value="przemek">👤 Sparował: Przemek</option>
+              <option value="marta">👤 Sparowała: Marta</option>
+              <option value="shared">👥 Wspólne (oboje)</option>
+            </select>
+            <select id="chat-scopes-scope-filter" class="select-sm" title="Filtruj po zakresie pamięci">
               <option value="">Wszystkie widoczne zakresy</option>
               <option value="HOUSEHOLD">🏠 Tylko HOUSEHOLD</option>
               <option value="PRIVATE:przemek">🔐 Tylko PRIVATE:przemek</option>

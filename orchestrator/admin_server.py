@@ -3558,10 +3558,19 @@ class AlfredAdminContext:
         """True only for clips that actually need post-factum review (neither manually assigned nor confidently recognized)."""
         return not bool(item.get("assigned_person_id")) and not bool(item.get("confident", False))
 
-    def list_biometrics_inbox(self, *, only_unassigned: bool = False, limit: int = 30) -> list[dict[str, Any]]:
+    def list_biometrics_inbox(
+        self,
+        *,
+        only_unassigned: bool = False,
+        include_recognized: bool | None = None,
+        include_assigned: bool | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
         inbox = self._voiceprint_inbox_root()
         if inbox is None or not inbox.is_dir():
             return []
+        eff_rec = (not only_unassigned) if include_recognized is None else bool(include_recognized)
+        eff_asg = (not only_unassigned) if include_assigned is None else bool(include_assigned)
         with self._speaker_lock:
             items = self._read_inbox_meta(inbox)
         out: list[dict[str, Any]] = []
@@ -3569,7 +3578,11 @@ class AlfredAdminContext:
             cid = str(it.get("clip_id") or "")
             if not cid or not (inbox / f"{cid}.wav").is_file():
                 continue
-            if only_unassigned and not self._is_inbox_clip_unassigned(it):
+            is_assigned = bool(it.get("assigned_person_id"))
+            is_recognized = (not is_assigned) and bool(it.get("confident", False))
+            if is_assigned and not eff_asg:
+                continue
+            if is_recognized and not eff_rec:
                 continue
             row = dict(it)
             ap = row.get("assigned_person_id")
@@ -6170,8 +6183,21 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self.wfile.write(wav_bytes)
                 elif path == "/api/audio/biometrics/inbox":
                     only_un = ((qs.get("only_unassigned") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    inc_rec_raw = qs.get("include_recognized")
+                    inc_asg_raw = qs.get("include_assigned")
+                    inc_rec = (inc_rec_raw[0].strip().lower() in ("1", "true", "yes")) if inc_rec_raw else None
+                    inc_asg = (inc_asg_raw[0].strip().lower() in ("1", "true", "yes")) if inc_asg_raw else None
                     lim = int((qs.get("limit") or ["30"])[0])
-                    self._send_json({"clips": ctx.list_biometrics_inbox(only_unassigned=only_un, limit=lim)})
+                    self._send_json(
+                        {
+                            "clips": ctx.list_biometrics_inbox(
+                                only_unassigned=only_un,
+                                include_recognized=inc_rec,
+                                include_assigned=inc_asg,
+                                limit=lim,
+                            )
+                        }
+                    )
                 elif path == "/api/audio/biometrics/inbox/audio":
                     cid = (qs.get("clip_id") or [""])[0]
                     dl = ((qs.get("download") or ["0"])[0]).strip().lower() in ("1", "true", "yes")

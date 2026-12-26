@@ -5101,9 +5101,11 @@ function renderBiometricsSamplesTable() {
 
 async function loadBiometricsInbox({ silent = false } = {}) {
   try {
-    const chkEl = $("#bio-inbox-only-unassigned");
-    const onlyUn = chkEl ? !!chkEl.checked : true;
-    const data = await apiJson(`/api/audio/biometrics/inbox?only_unassigned=${onlyUn ? 1 : 0}&limit=40`);
+    const showRec = !!$("#bio-inbox-show-recognized")?.checked;
+    const showAsg = !!$("#bio-inbox-show-assigned")?.checked;
+    const data = await apiJson(
+      `/api/audio/biometrics/inbox?include_recognized=${showRec ? 1 : 0}&include_assigned=${showAsg ? 1 : 0}&limit=40`
+    );
     bioInboxCache = data.clips || [];
     renderBiometricsInbox();
     const unassigned = bioInboxCache.filter((c) => !c.assigned_person_id && !c.confident).length;
@@ -5122,11 +5124,12 @@ async function loadBiometricsInbox({ silent = false } = {}) {
 function renderBiometricsInbox() {
   const wrap = $("#bio-inbox-list");
   if (!wrap) return;
-  const onlyUn = $("#bio-inbox-only-unassigned") ? !!$("#bio-inbox-only-unassigned").checked : true;
+  const showRec = !!$("#bio-inbox-show-recognized")?.checked;
+  const showAsg = !!$("#bio-inbox-show-assigned")?.checked;
   if (!bioInboxCache.length) {
-    wrap.innerHTML = onlyUn
-      ? '<div class="muted-note">✅ Brak nieprzypisanych nagrań — wszystkie ostatnie wypowiedzi zostały rozpoznane lub przypisane. Odznacz „Tylko nieprzypisane i nierozpoznane”, aby podejrzeć pełną historię ostatnich 30 klipów.</div>'
-      : '<div class="muted-note">Brak nagrań w kolejce post factum.</div>';
+    wrap.innerHTML = (!showRec && !showAsg)
+      ? '<div class="muted-note">✅ Brak nieprzypisanych nagrań — wszystkie ostatnie wypowiedzi zostały rozpoznane lub przypisane. Zaznacz „Pokaż rozpoznane” lub „Pokaż przypisane”, aby podejrzeć historię ostatnich 30 klipów.</div>'
+      : '<div class="muted-note">Brak nagrań spełniających wybrane filtry w kolejce post factum.</div>';
     return;
   }
   const srcLbl = (s) => (s === "continuous" ? "🏠 Nasłuch" : (s === "verify" ? "🧪 Test" : "🎙️ Czat"));
@@ -5733,13 +5736,26 @@ function renderBridgeChatScopesTable() {
   if (!tbody) return;
   const q = ($("#chat-scopes-filter")?.value || "").trim().toLowerCase();
   const scFilter = $("#chat-scopes-scope-filter")?.value || "";
+  const platFilter = ($("#chat-scopes-platform-filter")?.value || "").trim().toLowerCase();
+  const ownerFilter = ($("#chat-scopes-owner-filter")?.value || "").trim().toLowerCase();
   const filtered = (bridgeChatsCache || []).filter((c) => {
     if (scFilter && c.scope !== scFilter) return false;
+    if (platFilter && String(c.platform || "").trim().toLowerCase() !== platFilter) return false;
+    if (ownerFilter) {
+      const owners = (Array.isArray(c.seen_by_owners) && c.seen_by_owners.length ? c.seen_by_owners : [c.owner_user_id])
+        .filter(Boolean)
+        .map((o) => String(o).trim().toLowerCase());
+      if (ownerFilter === "shared") {
+        if (owners.length < 2) return false;
+      } else if (!owners.includes(ownerFilter)) {
+        return false;
+      }
+    }
     if (q && !String(c.chat_name || "").toLowerCase().includes(q) && !String(c.chat_id || "").toLowerCase().includes(q)) return false;
     return true;
   });
-  const hhCnt = (bridgeChatsCache || []).filter((c) => c.scope === "HOUSEHOLD").length;
-  const vCnt = (bridgeChatsCache || []).filter((c) => String(c.scope || "").startsWith("PRIVATE:")).length;
+  const hhCnt = filtered.filter((c) => c.scope === "HOUSEHOLD").length;
+  const vCnt = filtered.filter((c) => String(c.scope || "").startsWith("PRIVATE:")).length;
   const sumEl = $("#chat-scopes-summary");
   if (sumEl) {
     sumEl.textContent = `${filtered.length} z ${bridgeChatsCache.length} czatów (🏠 HOUSEHOLD: ${hhCnt}${debugModeEnabled ? ` • 🔐 Sejfy: ${vCnt}` : ""})`;
@@ -5800,6 +5816,31 @@ async function loadBridgesTab() {
     }
   }
   bridgeChatsCache = data.chats || [];
+  // Populate any extra paired owner names dynamically in #chat-scopes-owner-filter while preserving selection
+  const ownerSel = $("#chat-scopes-owner-filter");
+  if (ownerSel) {
+    const prevO = ownerSel.value || "";
+    const extraOwners = new Set();
+    for (const c of bridgeChatsCache) {
+      const list = Array.isArray(c.seen_by_owners) && c.seen_by_owners.length ? c.seen_by_owners : [c.owner_user_id];
+      for (const o of list) {
+        const low = String(o || "").trim().toLowerCase();
+        if (low && low !== "przemek" && low !== "marta") extraOwners.add(low);
+      }
+    }
+    const baseOpts = [
+      '<option value="">👤 Wszystkie parowania</option>',
+      '<option value="przemek">👤 Sparował: Przemek</option>',
+      '<option value="marta">👤 Sparowała: Marta</option>',
+      '<option value="shared">👥 Wspólne (oboje)</option>',
+    ];
+    for (const eo of Array.from(extraOwners).sort()) {
+      const disp = findPersonInCache(eo)?.display_name || eo;
+      baseOpts.push(`<option value="${esc(eo)}">👤 Sparował(a): ${esc(disp)}</option>`);
+    }
+    ownerSel.innerHTML = baseOpts.join("");
+    if (Array.from(ownerSel.options).some((o) => o.value === prevO)) ownerSel.value = prevO;
+  }
   renderBridgeChatScopesTable();
 
   // Populate #bf-account dynamically with all paired accounts (or all)
@@ -7351,7 +7392,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#bio-samples-person-filter")?.addEventListener("change", renderBiometricsSamplesTable);
   $("#bio-samples-search")?.addEventListener("input", renderBiometricsSamplesTable);
-  $("#bio-inbox-only-unassigned")?.addEventListener("change", () => loadBiometricsInbox());
+  $("#bio-inbox-show-recognized")?.addEventListener("change", () => loadBiometricsInbox());
+  $("#bio-inbox-show-assigned")?.addEventListener("change", () => loadBiometricsInbox());
   $("#btn-bio-inbox-refresh")?.addEventListener("click", () => loadBiometricsInbox());
   $("#btn-bio-inbox-clear")?.addEventListener("click", async () => {
     if (!confirm("Wyczyścić całą lokalną kolejkę nagrań post factum?")) return;
@@ -8806,6 +8848,12 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   if ($("#chat-scopes-filter")) {
     $("#chat-scopes-filter").addEventListener("input", renderBridgeChatScopesTable);
+  }
+  if ($("#chat-scopes-platform-filter")) {
+    $("#chat-scopes-platform-filter").addEventListener("change", renderBridgeChatScopesTable);
+  }
+  if ($("#chat-scopes-owner-filter")) {
+    $("#chat-scopes-owner-filter").addEventListener("change", renderBridgeChatScopesTable);
   }
   if ($("#chat-scopes-scope-filter")) {
     $("#chat-scopes-scope-filter").addEventListener("change", renderBridgeChatScopesTable);

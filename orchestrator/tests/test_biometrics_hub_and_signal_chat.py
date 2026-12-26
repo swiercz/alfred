@@ -450,6 +450,16 @@ class BiometricsHubAndCleanupTests(unittest.TestCase):
         inbox_un_conf = self._req("/api/audio/biometrics/inbox?only_unassigned=1")
         self.assertEqual(inbox_un_conf["clips"], [])
         self.assertEqual(self._req("/api/audio/biometrics")["storage_summary"]["unassigned_inbox_clips"], 0)
+        # Independent 2-checkbox inbox filters: include_recognized vs include_assigned!
+        only_rec = self._req("/api/audio/biometrics/inbox?include_recognized=1&include_assigned=0")["clips"]
+        self.assertEqual(len(only_rec), 1)
+        self.assertTrue(only_rec[0]["confident"])
+        self.assertIsNone(only_rec[0]["assigned_person_id"])
+        only_asg = self._req("/api/audio/biometrics/inbox?include_recognized=0&include_assigned=1")["clips"]
+        self.assertEqual(len(only_asg), 1)
+        self.assertEqual(only_asg[0]["assigned_person_id"], "marta")
+        both = self._req("/api/audio/biometrics/inbox?include_recognized=1&include_assigned=1")["clips"]
+        self.assertEqual(len(both), 2)
 
     def test_cleanup_center_includes_biometrics_selective_wipe_and_factory_reset(self) -> None:
         wav_low = base64.b64encode(_make_tone_wav(180.0)).decode("ascii")
