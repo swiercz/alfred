@@ -91,7 +91,11 @@ sh tools/cache-test.sh                 # test pamięci podręcznej KV (2,1k tok:
 
 ### 6. Czat i API w przeglądarce
 
-- **https://172.23.0.7:8444** — **Panel Administracyjny Alfreda i Czat Full-Flow** (bez dostępu do sejfów `PRIVATE:*`: statystyki i kasowanie L1/L2/L3, parowanie WhatsApp/Messenger/Signal, maskowane tokeny `.env`, logi Docker i pełny czat SSE przez `TurnHandler`);
+- **https://172.23.0.7:8444** — **Panel Administracyjny Alfreda i Czat Full-Flow** (bez dostępu do sejfów `PRIVATE:*`: trwała historia czatu, statystyki i kasowanie L1/L2/L3, parowanie WhatsApp/Messenger/Signal, maskowane tokeny `.env`, logi Docker i pełny czat SSE przez `TurnHandler`). Przeglądanie surowej pamięci L1 (PG + Redis RAM), L2, jawnego L3 i KG włącza się trybem debug:
+  ```bash
+  bash tools/admin_debug.sh on     # włącz podgląd pamięci L1/L2/L3 (sejfy PRIVATE:* nadal zablokowane)
+  bash tools/admin_debug.sh off    # wróć do trybu normalnego (tylko statystyki i kasowanie)
+  ```
 - **https://172.23.0.7:8443** — Bocian S 1.01 (24/7, API `/v1`);
 - **https://172.23.0.7:8445** — Gemma-4-12B (24/7, wizja + zadania L1/L2/L3);
 - **https://172.23.0.7:8447** — Qwen3.8-Flash-Next (tylko podczas niedzielnego przebiegu `--profile night`);

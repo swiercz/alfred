@@ -30,6 +30,11 @@ class _FakeRedis:
     def __init__(self) -> None:
         self.sets: dict[str, set[str]] = {}
         self.kv: dict[str, str] = {"alfred:gemini:cooldown:gemini-3-flash-preview": "daily_quota"}
+        self.zsets: dict[str, list[tuple[float, str]]] = {
+            "l1:biuro": [
+                (1700000001.0, json.dumps({"ts": 1700000001.0, "speaker": "przemek", "text": "Sprawdź kalendarz na jutro"})),
+            ]
+        }
         self.flushed = False
 
     def sadd(self, k: str, v: str) -> None:
@@ -46,7 +51,13 @@ class _FakeRedis:
 
     def keys(self, pat: str) -> list[str]:
         pfx = pat.rstrip("*")
-        return [k for k in self.kv if k.startswith(pfx)]
+        all_keys = set(self.kv) | set(self.zsets)
+        return sorted(k for k in all_keys if k.startswith(pfx))
+
+    def zrevrange(self, k: str, start: int, end: int) -> list[str]:
+        items = sorted(self.zsets.get(k, []), key=lambda x: x[0], reverse=True)
+        slice_end = None if end < 0 else end + 1
+        return [val for _score, val in items[start:slice_end]]
 
     def ttl(self, k: str) -> int:
         return 120 if k in self.kv else -2
@@ -228,11 +239,37 @@ class TestAdminConsoleUnit(unittest.TestCase):
                     with urllib.request.urlopen(req, timeout=10) as r:
                         return json.loads(r.read().decode("utf-8"))
 
-                # 1. Health & Memory stats report vaults_accessible=False
-                self.assertFalse(get_json("/health")["vaults_accessible"])
+                # 1. Health & Memory stats report vaults_accessible=False, debug_mode=False
+                h = get_json("/health")
+                self.assertFalse(h["vaults_accessible"])
+                self.assertFalse(h["debug_mode"])
                 self.assertFalse(get_json("/api/memory/stats")["vaults_accessible"])
 
+                # 1b. In normal mode (debug_mode=False), raw memory browsing MUST be blocked (HTTP 403)
+                for dbg_path in ("/api/memory/browse?layer=l1", "/api/debug/memory/browse?layer=l3", "/api/debug/redis-l1"):
+                    with self.assertRaises(urllib.error.HTTPError) as dbg_err:
+                        get_json(dbg_path)
+                    self.assertEqual(dbg_err.exception.code, 403)
+
+                # 1c. Enabling debug_mode unlocks L1/L2/public-L3/Redis-L1 browsing while keeping vaults excluded!
+                ctx.debug_mode = True
+                self.assertTrue(get_json("/health")["debug_mode"])
+                l3_dbg = get_json("/api/debug/memory/browse?layer=l3")
+                self.assertTrue(l3_dbg["debug_mode"])
+                self.assertTrue(l3_dbg["vaults_excluded"])
+                self.assertEqual(len(l3_dbg["rows"]), 1)
+                self.assertNotIn("TAJNY", json.dumps(l3_dbg))
+                rl1_dbg = get_json("/api/debug/redis-l1")
+                self.assertTrue(rl1_dbg["debug_mode"])
+                self.assertEqual(len(rl1_dbg["rows"]), 1)
+                self.assertEqual(rl1_dbg["rows"][0]["zone"], "biuro")
+                self.assertIn("kalendarz", rl1_dbg["rows"][0]["text"])
+                rl1_via_browse = get_json("/api/debug/memory/browse?layer=redis_l1&q=kalendarz")
+                self.assertEqual(len(rl1_via_browse["rows"]), 1)
+                ctx.debug_mode = False
+
                 # 2. Full-Flow Chat through mocked Gemini: vault PRIVATE:przemek & SECRET MUST NEVER leak!
+                ctx.debug_mode = True
                 chat_res = post_json(
                     "/api/chat",
                     {
@@ -246,6 +283,9 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(chat_res["model_used"], "gemini-3.1-flash-lite")
                 self.assertTrue(chat_res["vaults_excluded"])
                 self.assertEqual(chat_res["l3_used"], 1)  # ONLY the 1 HOUSEHOLD fact, NEVER PRIVATE:* or SECRET!
+                self.assertIn("debug_context", chat_res)
+                self.assertEqual(len(chat_res["debug_context"]["l3_facts"]), 1)
+                ctx.debug_mode = False
                 self.assertIn("<PHONE_1>", chat_res["pii_masked"])
                 self.assertIn("Canberra", chat_res["text"])
                 for sent_payload in fake_gem.received_prompts:

@@ -570,7 +570,11 @@ class AlfredAdminContext:
         gemini: GeminiClient | None = None,
         bridges: BridgePairingController | None = None,
         enable_embedder: bool = True,
+        debug_mode: bool | None = None,
     ) -> None:
+        if debug_mode is None:
+            debug_mode = os.environ.get("ALFRED_ADMIN_DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
+        self.debug_mode = bool(debug_mode)
         self.pg = pg or PostgresStore()
         self.redis_host = redis_host or os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
         self.redis_port = int(redis_port or os.environ.get("ALFRED_REDIS_PORT", "6379"))
@@ -703,6 +707,7 @@ class AlfredAdminContext:
         return {
             "timestamp": dt.datetime.now().astimezone().isoformat(),
             "vaults_accessible": False,
+            "debug_mode": self.debug_mode,
             "containers": self.docker.list_alfred_containers(),
             "llms": self.probe_llms(),
             "redis": self.redis_stats(),
@@ -716,6 +721,47 @@ class AlfredAdminContext:
             },
             "bridges": self.bridge_monitor.check_all(),
         }
+
+    def debug_redis_l1_dump(
+        self,
+        *,
+        zone: str | None = None,
+        limit: int = 80,
+        query: str = "",
+    ) -> list[dict[str, Any]]:
+        """Read current RAM-only Redis L1 sorted-set buffer entries (available ONLY in debug_mode)."""
+        if not self.debug_mode:
+            raise PermissionError("Podgląd bufora RAM Redis L1 wymaga trybu debug (--debug / ALFRED_ADMIN_DEBUG=1).")
+        rl1 = self.redis_l1._r
+        zones = [zone] if zone else sorted(
+            {k.split("l1:", 1)[1] for k in rl1.keys("l1:*") if k.startswith("l1:")}
+        )
+        q_low = query.strip().lower()
+        rows: list[dict[str, Any]] = []
+        for z in zones:
+            try:
+                items = rl1.zrevrange(f"l1:{z}", 0, max(1, int(limit)) - 1)
+            except Exception:
+                continue
+            for raw in items:
+                try:
+                    parsed = json.loads(raw) if isinstance(raw, str) else {}
+                except ValueError:
+                    parsed = {"text": str(raw)}
+                text = str(parsed.get("text", ""))
+                speaker = str(parsed.get("speaker", "?"))
+                if q_low and q_low not in text.lower() and q_low not in speaker.lower():
+                    continue
+                rows.append(
+                    {
+                        "zone": z,
+                        "speaker": speaker,
+                        "text": text,
+                        "ts": parsed.get("ts"),
+                    }
+                )
+        rows.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
+        return rows[: int(limit)]
 
     def run_full_flow_chat(
         self,
@@ -878,7 +924,7 @@ class AlfredAdminContext:
             )
 
         total_ms = round((time.monotonic() - t0) * 1000, 1)
-        return {
+        out: dict[str, Any] = {
             "text": res.text,
             "sentences": res.sentences,
             "denied": False,
@@ -904,6 +950,18 @@ class AlfredAdminContext:
             "chime_confirm": res.chime_confirm,
             "has_more": res.has_more,
         }
+        if self.debug_mode:
+            out["debug_context"] = {
+                "router_target": pre_decision.target.value,
+                "router_confidence": round(pre_decision.confidence, 3),
+                "router_reason": pre_decision.reason,
+                "l2_summary": l2_summary or "(brak bieżącej sesji L2 w strefie)",
+                "l3_facts": [
+                    {"id": f.fact_id, "scope": f.scope, "category": f.category, "content": f.content}
+                    for f in public_l3
+                ],
+            }
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -953,7 +1011,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-store, must-revalidate")
             self.end_headers()
             self.wfile.write(data)
 
@@ -963,7 +1021,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             qs = urllib.parse.parse_qs(parsed.query)
             try:
                 if path == "/health":
-                    self._send_json({"status": "ok", "vaults_accessible": False})
+                    self._send_json({"status": "ok", "vaults_accessible": False, "debug_mode": ctx.debug_mode})
                 elif path in ("/", "/index.html"):
                     self._serve_static("index.html")
                 elif path.startswith("/static/"):
@@ -973,14 +1031,41 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/memory/stats":
                     stats = ctx.pg.admin_memory_stats()
                     stats["redis"] = ctx.redis_stats()
+                    stats["debug_mode"] = ctx.debug_mode
                     self._send_json(stats)
-                elif path == "/api/memory/browse":
+                elif path in ("/api/memory/browse", "/api/debug/memory/browse"):
+                    if not ctx.debug_mode:
+                        self._send_json(
+                            {
+                                "error": "Przeglądanie surowej pamięci L1/L2/L3 wymaga trybu debug (uruchom z --debug lub ALFRED_ADMIN_DEBUG=1).",
+                                "debug_required": True,
+                            },
+                            403,
+                        )
+                        return
                     layer = (qs.get("layer") or ["l1"])[0]
                     limit = int((qs.get("limit") or ["50"])[0])
                     zone = (qs.get("zone") or [""])[0]
                     q = (qs.get("q") or [""])[0]
-                    rows = ctx.pg.admin_browse_memory(layer, limit=limit, zone=zone or None, query=q)
-                    self._send_json({"layer": layer, "vaults_excluded": True, "rows": rows})
+                    if layer == "redis_l1":
+                        rows = ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)
+                    else:
+                        rows = ctx.pg.admin_browse_memory(layer, limit=limit, zone=zone or None, query=q)
+                    self._send_json({"layer": layer, "debug_mode": True, "vaults_excluded": True, "rows": rows})
+                elif path == "/api/debug/redis-l1":
+                    if not ctx.debug_mode:
+                        self._send_json(
+                            {
+                                "error": "Podgląd bufora RAM Redis L1 wymaga trybu debug (--debug lub ALFRED_ADMIN_DEBUG=1).",
+                                "debug_required": True,
+                            },
+                            403,
+                        )
+                        return
+                    zone = (qs.get("zone") or [""])[0]
+                    limit = int((qs.get("limit") or ["80"])[0])
+                    q = (qs.get("q") or [""])[0]
+                    self._send_json({"debug_mode": True, "rows": ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)})
                 elif path == "/api/audit":
                     limit = int((qs.get("limit") or ["40"])[0])
                     self._send_json(ctx.pg.admin_recent_audit(limit=limit))
@@ -1132,7 +1217,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
         def _handle_chat_sse(self, body: dict[str, Any]) -> None:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Cache-Control", "no-store, must-revalidate")
             self.send_header("X-Accel-Buffering", "no")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -1172,11 +1257,22 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Alfred Web Administration Console & Full-Flow Chat")
     parser.add_argument("--host", default=os.environ.get("ALFRED_ADMIN_HOST", "0.0.0.0"))
     parser.add_argument("--port", type=int, default=int(os.environ.get("ALFRED_ADMIN_PORT", "8090")))
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        default=os.environ.get("ALFRED_ADMIN_DEBUG", "").strip().lower() in ("1", "true", "yes", "on"),
+        help="Enable debug memory browser for L1 (PG + Redis RAM), L2, public L3, KG, and chat context inspector (vaults PRIVATE:* remain strictly disabled).",
+    )
     args = parser.parse_args()
 
-    ctx = AlfredAdminContext()
+    ctx = AlfredAdminContext(debug_mode=args.debug)
     srv = create_server(ctx, host=args.host, port=args.port)
-    log.info("Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (vaults=DISABLED)", args.host, args.port)
+    log.info(
+        "Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (vaults=DISABLED, debug_memory_browser=%s)",
+        args.host,
+        args.port,
+        "ENABLED" if ctx.debug_mode else "DISABLED",
+    )
 
     def _shutdown(_sig: int, _frame: Any) -> None:
         threading.Thread(target=srv.shutdown, daemon=True).start()

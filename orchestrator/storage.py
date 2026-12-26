@@ -1017,12 +1017,13 @@ class PostgresStore:
                     clauses.append("zone = %s")
                     params.append(z)
                 if q:
-                    clauses.append("(text ILIKE %s OR speaker ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%"])
+                    clauses.append("(text ILIKE %s OR coalesce(text_refined, '') ILIKE %s OR speaker ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT utterance_id, zone, speaker, text, text_refined, stt_model_fast, stt_model_refined, ts
+                    SELECT utterance_id, zone, speaker, text, text_refined, stt_model_fast, stt_model_refined,
+                           confidence, priority, node_id, audio_duration_ms, ts
                     FROM memory_l1
                     WHERE {' AND '.join(clauses)}
                     ORDER BY ts DESC LIMIT %s
@@ -1038,7 +1039,11 @@ class PostgresStore:
                         "text_refined": r[4],
                         "stt_fast": r[5],
                         "stt_refined": r[6],
-                        "ts": r[7].isoformat() if r[7] else None,
+                        "confidence": float(r[7]) if r[7] is not None else None,
+                        "priority": r[8],
+                        "node_id": r[9],
+                        "duration_ms": int(r[10]) if r[10] is not None else None,
+                        "ts": r[11].isoformat() if r[11] else None,
                     }
                     for r in cur.fetchall()
                 ]
@@ -1055,7 +1060,7 @@ class PostgresStore:
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT session_id, zone, active_topic, participants, rolling_summary, started_at, updated_at
+                    SELECT session_id, zone, active_topic, participants, positions, rolling_summary, started_at, updated_at
                     FROM memory_l2
                     WHERE {' AND '.join(clauses)}
                     ORDER BY updated_at DESC LIMIT %s
@@ -1068,15 +1073,16 @@ class PostgresStore:
                         "zone": r[1],
                         "topic": r[2],
                         "participants": r[3] or [],
-                        "summary": r[4],
-                        "started_at": r[5].isoformat() if r[5] else None,
-                        "updated_at": r[6].isoformat() if r[6] else None,
+                        "positions": r[4] or [],
+                        "summary": r[5],
+                        "started_at": r[6].isoformat() if r[6] else None,
+                        "updated_at": r[7].isoformat() if r[7] else None,
                     }
                     for r in cur.fetchall()
                 ]
 
             if layer == "l3":
-                # HARD VAULT ISOLATION: never return PRIVATE:* or SECRET rows
+                # HARD VAULT ISOLATION: never return PRIVATE:* or SECRET rows (even in debug mode!)
                 clauses = ["scope NOT LIKE 'PRIVATE:%%'", "NOT ('SECRET' = ANY(flags))"]
                 params = []
                 if q:
@@ -1085,8 +1091,8 @@ class PostgresStore:
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT fact_id, scope, category, owner_id, content, source, confirmed,
-                           (embedding IS NOT NULL) AS has_embedding, created_at
+                    SELECT fact_id, scope, category, owner_id, content, source, confidence, confirmed,
+                           flags, known_to, hidden_from, (embedding IS NOT NULL) AS has_embedding, created_at
                     FROM memory_l3
                     WHERE {' AND '.join(clauses)}
                     ORDER BY created_at DESC LIMIT %s
@@ -1101,9 +1107,70 @@ class PostgresStore:
                         "owner_id": r[3],
                         "content": r[4],
                         "source": r[5],
+                        "confidence": float(r[6]) if r[6] is not None else 1.0,
+                        "confirmed": bool(r[7]),
+                        "flags": list(r[8] or []),
+                        "known_to": list(r[9] or []),
+                        "hidden_from": list(r[10] or []),
+                        "has_embedding": bool(r[11]),
+                        "ts": r[12].isoformat() if r[12] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            if layer == "kg":
+                clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+                params = []
+                if q:
+                    clauses.append("(subject_name ILIKE %s OR predicate ILIKE %s OR object_name ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT relation_id, subject_name, predicate, object_name, scope, created_by, confirmed, created_at
+                    FROM kg_relations
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY created_at DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": int(r[0]),
+                        "subject": r[1],
+                        "predicate": r[2],
+                        "object": r[3],
+                        "scope": r[4],
+                        "created_by": r[5],
                         "confirmed": bool(r[6]),
-                        "has_embedding": bool(r[7]),
-                        "ts": r[8].isoformat() if r[8] else None,
+                        "ts": r[7].isoformat() if r[7] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+            if layer == "router":
+                clauses = ["TRUE"]
+                params = []
+                if q:
+                    clauses.append("(query_text ILIKE %s OR label ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%"])
+                params.append(lim)
+                cur.execute(
+                    f"""
+                    SELECT id, query_text, label, source, ts
+                    FROM router_training_examples
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY ts DESC LIMIT %s
+                    """,
+                    tuple(params),
+                )
+                return [
+                    {
+                        "id": int(r[0]),
+                        "query": r[1],
+                        "label": r[2],
+                        "source": r[3],
+                        "ts": r[4].isoformat() if r[4] else None,
                     }
                     for r in cur.fetchall()
                 ]

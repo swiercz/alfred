@@ -13,7 +13,12 @@ const TAB_TITLES = {
   audit: "Dzienniki Audytu i Logi Kontenerów",
 };
 
+const CHAT_HISTORY_KEY = "alfred_admin_chat_history_v1";
+const CHAT_PREFS_KEY = "alfred_admin_chat_prefs_v1";
+const CHAT_HISTORY_LIMIT = 100;
+
 let activeTab = "chat";
+let debugModeEnabled = false;
 let waPollTimer = null;
 let fbPollTimer = null;
 
@@ -69,11 +74,24 @@ function initHeaderLinks() {
 
 function switchTab(tab) {
   activeTab = tab;
+  if (window.location.hash !== `#${tab}`) {
+    history.replaceState(null, "", `#${tab}`);
+  }
   $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
   $("#page-title").textContent = TAB_TITLES[tab] || tab;
   stopBridgePolling();
   refreshActiveTab();
+}
+
+function setDebugModeUI(enabled) {
+  debugModeEnabled = !!enabled;
+  const badge = $("#debug-badge");
+  if (badge) badge.classList.toggle("hidden", !debugModeEnabled);
+  const locked = $("#memory-debug-locked");
+  const browser = $("#memory-debug-browser");
+  if (locked) locked.classList.toggle("hidden", debugModeEnabled);
+  if (browser) browser.classList.toggle("hidden", !debugModeEnabled);
 }
 
 function stopBridgePolling() {
@@ -97,10 +115,12 @@ async function refreshActiveTab() {
 async function pingHeaderStatus() {
   try {
     const ov = await apiJson("/api/overview");
+    setDebugModeUI(ov.debug_mode);
     const up = (ov.containers || []).filter((c) => c.state === "running").length;
     const tot = (ov.containers || []).length;
     const pill = $("#live-status-pill");
-    pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}`;
+    const dbg = ov.debug_mode ? " • 🐛 DEBUG" : "";
+    pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}${dbg}`;
     pill.className = "pill " + (ov.llms?.bocian?.ok && ov.llms?.gemma?.ok ? "pill-ok" : "pill-warn");
   } catch {
     const pill = $("#live-status-pill");
@@ -110,8 +130,87 @@ async function pingHeaderStatus() {
 }
 
 // ---------------------------------------------------------------------------
-// TAB 1: FULL-FLOW WEB CHAT (SSE)
+// TAB 1: FULL-FLOW WEB CHAT (SSE + localStorage persistence across reloads)
 // ---------------------------------------------------------------------------
+
+function loadChatHistory() {
+  try {
+    const raw = localStorage.getItem(CHAT_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveChatHistory(entries) {
+  try {
+    localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(entries.slice(-CHAT_HISTORY_LIMIT)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function saveChatPrefs() {
+  try {
+    localStorage.setItem(
+      CHAT_PREFS_KEY,
+      JSON.stringify({
+        speaker: $("#chat-speaker").value,
+        zone: $("#chat-zone").value,
+        house_mode: $("#chat-house-mode").value,
+        chat_mode: $("#chat-mode").value,
+        children_present: $("#chat-children").checked,
+        remote_audience: $("#chat-remote").checked,
+        private_mode: $("#chat-private").checked,
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function restoreChatPrefsAndHistory() {
+  try {
+    const prefs = JSON.parse(localStorage.getItem(CHAT_PREFS_KEY) || "null");
+    if (prefs && typeof prefs === "object") {
+      if (prefs.speaker) $("#chat-speaker").value = prefs.speaker;
+      if (prefs.zone) $("#chat-zone").value = prefs.zone;
+      if (prefs.house_mode) $("#chat-house-mode").value = prefs.house_mode;
+      if (prefs.chat_mode) $("#chat-mode").value = prefs.chat_mode;
+      $("#chat-children").checked = !!prefs.children_present;
+      $("#chat-remote").checked = !!prefs.remote_audience;
+      $("#chat-private").checked = !!prefs.private_mode;
+    }
+  } catch {
+    // ignore
+  }
+
+  const history = loadChatHistory();
+  if (!history.length) return;
+  for (const item of history) {
+    if (item.role === "user") {
+      appendUserBubble(item.text, item.ctxLabel || "");
+    } else if (item.role === "alfred" && item.res) {
+      const row = createAlfredBubble();
+      renderAlfredDone(row, item.res);
+    } else if (item.role === "error") {
+      const row = createAlfredBubble();
+      row.classList.add("denied");
+      row.querySelector(".msg-bubble").textContent = item.text || "Błąd";
+    }
+  }
+}
+
+function clearChatHistory() {
+  localStorage.removeItem(CHAT_HISTORY_KEY);
+  $("#chat-messages").innerHTML = `
+    <div class="chat-empty">
+      Historia czatu została wyczyszczona.<br />
+      Wpisz polecenie lub kliknij jeden z szybkich testów powyżej.
+    </div>
+  `;
+}
 
 function appendUserBubble(text, ctxLabel) {
   const wrap = $("#chat-messages");
@@ -178,6 +277,9 @@ function renderAlfredDone(row, res) {
   if (res.private_channel_note) {
     extras.push(`<div class="muted-note">Nota trybu prywatności: ${esc(res.private_channel_note)}</div>`);
   }
+  if (res.debug_context) {
+    extras.push(`<details class="debug-card"><summary>🐛 Debug: kontekst L2/L3 i klasyfikator L1</summary><pre>${esc(JSON.stringify(res.debug_context, null, 2))}</pre></details>`);
+  }
   extra.innerHTML = extras.join("");
   $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
 }
@@ -185,6 +287,7 @@ function renderAlfredDone(row, res) {
 async function sendChatMessage(question) {
   const q = question.trim();
   if (!q) return;
+  saveChatPrefs();
   const payload = {
     question: q,
     speaker: $("#chat-speaker").value,
@@ -195,7 +298,12 @@ async function sendChatMessage(question) {
     remote_audience: $("#chat-remote").checked,
     private_mode: $("#chat-private").checked,
   };
-  appendUserBubble(q, `${payload.speaker} @ ${payload.zone} • ${payload.house_mode} • ${payload.chat_mode}`);
+  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode} • ${payload.chat_mode}`;
+  appendUserBubble(q, ctxLabel);
+  const hist = loadChatHistory();
+  hist.push({ role: "user", text: q, ctxLabel, ts: Date.now() });
+  saveChatHistory(hist);
+
   const row = createAlfredBubble();
   const bubble = row.querySelector(".msg-bubble");
   const sendBtn = $("#chat-send");
@@ -214,7 +322,6 @@ async function sendChatMessage(question) {
     const dec = new TextDecoder();
     let buf = "";
     let streamed = [];
-    let currentEvent = "message";
 
     while (true) {
       const { value, done } = await reader.read();
@@ -237,15 +344,24 @@ async function sendChatMessage(question) {
           $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
         } else if (evName === "done") {
           renderAlfredDone(row, parsed);
+          const h2 = loadChatHistory();
+          h2.push({ role: "alfred", res: parsed, ts: Date.now() });
+          saveChatHistory(h2);
         } else if (evName === "error") {
           row.classList.add("denied");
           bubble.textContent = `Błąd: ${parsed.error}`;
+          const h2 = loadChatHistory();
+          h2.push({ role: "error", text: `Błąd: ${parsed.error}`, ts: Date.now() });
+          saveChatHistory(h2);
         }
       }
     }
   } catch (err) {
     row.classList.add("denied");
     bubble.textContent = `Błąd połączenia: ${err.message}`;
+    const h2 = loadChatHistory();
+    h2.push({ role: "error", text: `Błąd połączenia: ${err.message}`, ts: Date.now() });
+    saveChatHistory(h2);
   } finally {
     sendBtn.disabled = false;
   }
@@ -257,9 +373,11 @@ async function sendChatMessage(question) {
 
 async function loadOverview() {
   const ov = await apiJson("/api/overview");
+  setDebugModeUI(ov.debug_mode);
   const up = (ov.containers || []).filter((c) => c.state === "running").length;
   const pill = $("#live-status-pill");
-  pill.textContent = `● ${up}/${ov.containers.length} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}`;
+  const dbg = ov.debug_mode ? " • 🐛 DEBUG" : "";
+  pill.textContent = `● ${up}/${ov.containers.length} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}${dbg}`;
   pill.className = "pill " + (ov.llms?.bocian?.ok && ov.llms?.gemma?.ok ? "pill-ok" : "pill-warn");
 
   // LLM cards
@@ -353,6 +471,7 @@ function setPresetRange(mins) {
 
 async function loadMemory() {
   const st = await apiJson("/api/memory/stats");
+  setDebugModeUI(st.debug_mode);
   $("#memory-kpi-cards").innerHTML = [
     ["L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
     ["L2 — Sesje rozmów", st.l2.total, `Ostatnia: ${fmtTime(st.l2.latest)}`],
@@ -374,7 +493,9 @@ async function loadMemory() {
   `;
 
   if (!$("#purge-start").value) setPresetRange(60);
-  await loadMemoryBrowse();
+  if (st.debug_mode) {
+    await loadMemoryBrowse();
+  }
 }
 
 function selectedPurgeLayers() {
@@ -412,32 +533,71 @@ async function runPurge(dryRun) {
 }
 
 async function loadMemoryBrowse() {
+  if (!debugModeEnabled) return;
   const layer = $("#browse-layer").value;
+  const zone = $("#browse-zone").value;
   const q = $("#browse-q").value.trim();
-  const data = await apiJson(`/api/memory/browse?layer=${encodeURIComponent(layer)}&limit=50&q=${encodeURIComponent(q)}`);
+  const data = await apiJson(
+    `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}`
+  );
   const rows = data.rows || [];
   const head = $("#browse-thead");
   const body = $("#browse-tbody");
 
   if (layer === "l1") {
-    head.innerHTML = "<tr><th>Czas</th><th>Strefa</th><th>Mówca</th><th>Tekst (fast / refined)</th></tr>";
+    head.innerHTML = "<tr><th>Czas</th><th>Strefa / Węzeł</th><th>Mówca</th><th>Tekst fast / refined</th><th>STT / Pewność</th></tr>";
+    body.innerHTML = rows.map((r) => {
+      const refLine = r.text_refined && r.text_refined !== r.text
+        ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
+      return `<tr>
+        <td>${fmtTime(r.ts)}</td>
+        <td><code>${esc(r.zone)}</code><div class="muted-note">${esc(r.node_id || "—")}</div></td>
+        <td>${esc(r.speaker)}</td>
+        <td>${esc(r.text)}${refLine}</td>
+        <td class="muted-note">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")}<br/>conf: ${r.confidence ?? "—"}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="5" class="muted-note">Brak wpisów L1</td></tr>';
+  } else if (layer === "redis_l1") {
+    head.innerHTML = "<tr><th>Czas</th><th>Strefa</th><th>Mówca</th><th>Bufor RAM (redis-l1)</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.ts)}</td><td><code>${esc(r.zone)}</code></td><td>${esc(r.speaker)}</td>
-      <td>${esc(r.text_refined || r.text)}</td>
-    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak wpisów L1</td></tr>';
+      <td>${r.ts ? fmtTime(r.ts * 1000) : "—"}</td><td><code>${esc(r.zone)}</code></td>
+      <td>${esc(r.speaker)}</td><td>${esc(r.text)}</td>
+    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
-    head.innerHTML = "<tr><th>Aktualizacja</th><th>Strefa</th><th>Temat</th><th>Streszczenie L2</th></tr>";
-    body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.updated_at)}</td><td><code>${esc(r.zone)}</code></td><td><strong>${esc(r.topic)}</strong></td>
-      <td>${esc(r.summary)}</td>
-    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak sesji L2</td></tr>';
+    head.innerHTML = "<tr><th>Aktualizacja</th><th>Strefa</th><th>Temat / Uczestnicy</th><th>Streszczenie i Stanowiska L2</th></tr>";
+    body.innerHTML = rows.map((r) => {
+      let prettySum = r.summary || "";
+      try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
+      return `<tr>
+        <td>${fmtTime(r.updated_at)}</td><td><code>${esc(r.zone)}</code></td>
+        <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
+        <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="4" class="muted-note">Brak sesji L2</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = "<tr><th>Data</th><th>Kategoria</th><th>Zakres</th><th>Treść faktu (wyłącznie jawne)</th><th>Wektor</th></tr>";
+    head.innerHTML = "<tr><th>Data</th><th>Kategoria / Zakres</th><th>Treść faktu (wyłącznie jawne)</th><th>Źródło</th><th>Meta</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
-      <td>${fmtTime(r.ts)}</td><td><span class="pill pill-blue">${esc(r.category)}</span></td>
-      <td><code>${esc(r.scope)}</code></td><td>${esc(r.content)}</td>
-      <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}</td>
+      <td>${fmtTime(r.ts)}</td>
+      <td><span class="pill pill-blue">${esc(r.category)}</span><div class="mt-4"><code>${esc(r.scope)}</code></div></td>
+      <td>${esc(r.content)}</td>
+      <td class="muted-note">${esc(r.source || "—")}</td>
+      <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
+          <div class="muted-note mt-4">conf: ${r.confidence ?? 1} • ${r.confirmed ? "potw." : "kand."}</div></td>
     </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak jawnych faktów L3</td></tr>';
+  } else if (layer === "kg") {
+    head.innerHTML = "<tr><th>Data</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Źródło</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td><td><strong>${esc(r.subject)}</strong></td>
+      <td><code>${esc(r.predicate)}</code></td><td><strong>${esc(r.object)}</strong></td>
+      <td class="muted-note">${esc(r.created_by)}</td>
+    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak relacji w Grafie Wiedzy</td></tr>';
+  } else if (layer === "router") {
+    head.innerHTML = "<tr><th>Czas</th><th>Zapytanie</th><th>Etykieta</th><th>Źródło</th></tr>";
+    body.innerHTML = rows.map((r) => `<tr>
+      <td>${fmtTime(r.ts)}</td><td>${esc(r.query)}</td>
+      <td><span class="pill pill-purple">${esc(r.label)}</span></td>
+      <td class="muted-note">${esc(r.source)}</td>
+    </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak przykładów douczania routera</td></tr>';
   } else if (layer === "messages") {
     head.innerHTML = "<tr><th>Czas</th><th>Platforma</th><th>Czat / Nadawca</th><th>Typ</th><th>Treść</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
@@ -628,7 +788,14 @@ async function loadDockerLogs(svc) {
 
 document.addEventListener("DOMContentLoaded", () => {
   initHeaderLinks();
-  pingHeaderStatus();
+  restoreChatPrefsAndHistory();
+
+  const initialTab = (window.location.hash || "").replace(/^#/, "");
+  if (initialTab && TAB_TITLES[initialTab]) {
+    switchTab(initialTab);
+  } else {
+    pingHeaderStatus();
+  }
 
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   $("#btn-refresh").addEventListener("click", refreshActiveTab);
@@ -640,6 +807,10 @@ document.addEventListener("DOMContentLoaded", () => {
     $("#chat-input").value = "";
     sendChatMessage(val);
   });
+  $("#btn-chat-clear").addEventListener("click", clearChatHistory);
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private"].forEach((s) =>
+    $(s).addEventListener("change", saveChatPrefs)
+  );
   $$(".chip[data-prompt]").forEach((btn) =>
     btn.addEventListener("click", () => {
       $("#chat-input").value = btn.dataset.prompt;
@@ -687,6 +858,13 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-browse").addEventListener("click", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
   $("#browse-layer").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+  $("#browse-zone").addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+  $("#browse-q").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      loadMemoryBrowse().catch((err) => showToast(err.message, true));
+    }
+  });
 
   // Bridges
   $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));

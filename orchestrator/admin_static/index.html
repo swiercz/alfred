@@ -22,6 +22,11 @@
         <div class="vault-shield-sub">Zero dostępu do danych PRIVATE:*</div>
       </div>
 
+      <div id="debug-badge" class="debug-shield hidden" title="Uruchomiono z ALFRED_ADMIN_DEBUG=1 / --debug">
+        🐛 TRYB DEBUG: <strong>AKTYWNY</strong>
+        <div class="debug-shield-sub">Podgląd pamięci L1 / L2 / L3 (jawne)</div>
+      </div>
+
       <nav class="nav">
         <button class="nav-btn active" data-tab="chat">💬 Czat (Pełny Flow)</button>
         <button class="nav-btn" data-tab="overview">📊 Status i System</button>
@@ -100,7 +105,8 @@
             <label class="chk"><input type="checkbox" id="chat-children" /> CHILDREN_PRESENT</label>
             <label class="chk"><input type="checkbox" id="chat-remote" /> REMOTE_AUDIENCE</label>
             <label class="chk"><input type="checkbox" id="chat-private" /> PRIVATE_MODE (0 chmury)</label>
-            <span class="muted-note">🛡️ Pełny <code>TurnHandler</code> (bez dostępu do sejfów <code>PRIVATE:*</code>)</span>
+            <span class="muted-note">🛡️ Pełny <code>TurnHandler</code> (historia czatu zapisuje się lokalnie w przeglądarce)</span>
+            <button type="button" id="btn-chat-clear" class="btn btn-secondary btn-sm" style="margin-left:auto">🗑️ Wyczyść czat</button>
           </div>
           <div class="quick-prompts">
             <span class="muted-note">Szybkie testy flow:</span>
@@ -231,16 +237,42 @@
           </div>
         </div>
 
-        <div class="card">
+        <div id="memory-debug-locked" class="card">
           <div class="card-header">
-            <h2>🔎 Przeglądarka pamięci (wyłącznie jawne wpisy)</h2>
+            <h2>🐛 Przeglądarka surowej pamięci L1 / L2 / L3 (wymaga trybu Debug)</h2>
+            <span class="pill pill-muted">TRYB NORMALNY</span>
+          </div>
+          <p class="muted-note">
+            W trybie normalnym panel pokazuje wyłącznie statystyki oraz kasowanie z wybranego zakresu dat.
+            Aby włączyć pełny podgląd zawartości <strong>L1 (PG + Redis RAM), L2, jawnego L3, Grafu Wiedzy KG i kontekstu czatu</strong> (nadal bez dostępu do sejfów <code>PRIVATE:*</code>), uruchom panel w trybie debug:
+          </p>
+          <pre class="log-pre mt-8">bash deploy/alfred-vm/tools/admin_debug.sh on
+# lub bezpośrednio:
+ALFRED_ADMIN_DEBUG=1 docker compose -f deploy/alfred-vm/compose.yaml up -d admin-ui
+# powrót do trybu normalnego:
+bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
+        </div>
+
+        <div id="memory-debug-browser" class="card hidden">
+          <div class="card-header">
+            <h2>🐛 Debug Przeglądarka Pamięci L1 / L2 / L3 (wyłącznie jawne — 0 sejfów)</h2>
             <div class="inline-controls">
               <select id="browse-layer">
-                <option value="l1">L1 — Transkrypcje</option>
-                <option value="l2">L2 — Sesje rozmów</option>
-                <option value="l3">L3 — Fakty jawne</option>
+                <option value="l1">L1 — Transkrypcje (PostgreSQL)</option>
+                <option value="redis_l1">L1 — Bufor podręczny (Redis RAM)</option>
+                <option value="l2">L2 — Sesje rozmów (PG)</option>
+                <option value="l3">L3 — Fakty jawne (PG + pgvector)</option>
+                <option value="kg">KG — Graf Wiedzy (relacje)</option>
+                <option value="router">Router — Przykłady douczania (Gemma)</option>
                 <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
-                <option value="digests">Streszczenia (Gemma)</option>
+                <option value="digests">Streszczenia czatów (Gemma)</option>
+              </select>
+              <select id="browse-zone">
+                <option value="">Wszystkie strefy</option>
+                <option value="biuro">biuro</option>
+                <option value="salon">salon</option>
+                <option value="kuchnia">kuchnia</option>
+                <option value="sypialnia">sypialnia</option>
               </select>
               <input type="text" id="browse-q" placeholder="Filtruj tekst…" />
               <button id="btn-browse" class="btn btn-secondary btn-sm">Szukaj</button>

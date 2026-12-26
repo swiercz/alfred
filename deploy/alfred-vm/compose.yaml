@@ -332,6 +332,7 @@ services:
       ALFRED_REDIS_L1_PORT: "6379"
       ALFRED_EMBEDDER_DIR: ${ALFRED_EMBEDDER_DIR:-/models/embeddings/multilingual-e5-large}
       ALFRED_ENV_FILE: /config/.env
+      ALFRED_ADMIN_DEBUG: ${ALFRED_ADMIN_DEBUG:-0}
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
       BOCIAN_URL: http://bocian:8080
       GEMMA_URL: http://gemma:8080
