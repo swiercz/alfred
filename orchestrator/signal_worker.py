@@ -1,0 +1,873 @@
+"""Real-time two-way Signal Chat Worker (1:1 Private, Note-to-Self, and Signal Group Chats).
+
+Supports both deployment topologies seamlessly:
+1. **Linked Device on a resident's own Signal phone** (e.g. Przemek's `+48665763670`):
+   - **1:1 Private Chat**: Resident writes in Signal's **Note to Self („Notatka dla siebie”)** —
+     Alfred responds with `🤖 Alfred:` prefix (`channel="private"`, unlocks requester's vault locally on Bocian,
+     0 cloud leakage, multi-layer anti-loop protection so Alfred never replies to his own messages).
+   - **1:1 DM with another resident (e.g. Marta ↔ Przemek)**: Silent by default unless explicitly called
+     with `"Alfred, ..."` / `"@Alfred ..."` / `"/alfred ..."` (configurable via `dm_mention_enabled`).
+   - **Signal Group Chat** (e.g. dedicated **„Dom (Alfred)”** group with Przemek + Marta, or any opted-in group):
+     Per-group mode in Redis (`always` | `mention` | `archive_only` | `off`, default `off` for external groups!).
+2. **Dedicated Signal phone number for Alfred**:
+   - **1:1 Private Chat**: Przemek & Marta DM Alfred directly -> each gets their own `channel="private"` vault session!
+   - **Signal Group Chat**: Add Alfred's number to any household group -> obeys per-group mode (`always`/`mention`/`off`).
+
+Privacy & Security Invariants:
+- Only authorized household residents (`voice_access == "full"`, i.e. Przemek & Marta) may trigger Alfred.
+- Group chats ALWAYS run on `channel="public"` (`HouseMode.FAMILY` for residents-only groups, `HouseMode.GUESTS`
+  if non-residents are members) — personal vaults (`PRIVATE:*`) are NEVER leaked into a group chat!
+- If a resident asks a vault-gated question in a group chat, Alfred answers privately via 1:1 Signal DM/Note-to-Self.
+- Voice notes are transcribed 100% locally (Parakeet/Whisper-PL) and receipt images are parsed 100% locally (Gemma-4-12B).
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import json
+import logging
+import re
+import threading
+import time
+from collections import deque
+from typing import Any, Callable
+
+from audio.stt import parse_wake_utterance
+
+from .connectors import CalendarConnector, SignalConnector, encode_signal_api_group_id
+from .fast_retrieval import FastMemoryRetriever
+from .message_bridges import decode_audio_bytes_to_pcm16, epoch_to_utc, parse_resident_phones, resolve_chat_scope
+from .persons import PersonProfile, PersonRegistry, default_household_registry
+from .privacy import HouseMode, PrivacyState
+from .turn_handler import TurnHandler
+
+log = logging.getLogger("alfred.signal_worker")
+
+SIGNAL_CONFIG_REDIS_KEY = "alfred:signal:chat_config"
+SIGNAL_STATUS_REDIS_KEY = "alfred:signal:worker_status"
+DEFAULT_REPLY_PREFIX = "🤖 Alfred:\n"
+_BOT_SELF_PREFIXES = ("🤖 alfred:", "🤖 alfred ", "🔔 ")
+_MENTION_RE = re.compile(
+    r"^\s*(?:@?alfred(?:zie|ku)?|/alfred|hej\s+alfred(?:zie)?|cześć\s+alfred(?:zie)?|czesc\s+alfred(?:zie)?)\b[\s,:;!?.\-]*",
+    re.IGNORECASE,
+)
+_RECEIPT_RE = re.compile(r"\b(paragon|rachunek|faktur|zakupy|sklep|receipt)\w*", re.IGNORECASE)
+
+VALID_GROUP_MODES = frozenset({"off", "archive_only", "mention", "always"})
+
+
+def default_signal_chat_config() -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "note_to_self_enabled": True,
+        "dm_mention_enabled": True,
+        "archive_incoming": True,
+        "reply_prefix": DEFAULT_REPLY_PREFIX,
+        "group_modes": {},  # group_id (or internal_id) -> 'off' | 'archive_only' | 'mention' | 'always'
+    }
+
+
+def load_signal_chat_config(redis_client: Any) -> dict[str, Any]:
+    cfg = default_signal_chat_config()
+    if redis_client is None:
+        return cfg
+    try:
+        raw = redis_client.get(SIGNAL_CONFIG_REDIS_KEY)
+        if raw:
+            parsed = json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
+            if isinstance(parsed, dict):
+                cfg["enabled"] = bool(parsed.get("enabled", True))
+                cfg["note_to_self_enabled"] = bool(parsed.get("note_to_self_enabled", True))
+                cfg["dm_mention_enabled"] = bool(parsed.get("dm_mention_enabled", True))
+                cfg["archive_incoming"] = bool(parsed.get("archive_incoming", True))
+                if isinstance(parsed.get("reply_prefix"), str):
+                    cfg["reply_prefix"] = parsed["reply_prefix"]
+                gm = parsed.get("group_modes")
+                if isinstance(gm, dict):
+                    clean_gm: dict[str, str] = {}
+                    for k, v in gm.items():
+                        mode = str(v or "off").strip().lower()
+                        if str(k).strip() and mode in VALID_GROUP_MODES:
+                            clean_gm[str(k).strip()] = mode
+                    cfg["group_modes"] = clean_gm
+    except Exception as exc:
+        log.debug("Could not load Signal chat config from Redis: %s", exc)
+    return cfg
+
+
+def save_signal_chat_config(redis_client: Any, updates: dict[str, Any]) -> dict[str, Any]:
+    cfg = load_signal_chat_config(redis_client)
+    for bool_key in ("enabled", "note_to_self_enabled", "dm_mention_enabled", "archive_incoming"):
+        if bool_key in updates and updates[bool_key] is not None:
+            cfg[bool_key] = bool(updates[bool_key])
+    if "reply_prefix" in updates and isinstance(updates["reply_prefix"], str):
+        cfg["reply_prefix"] = updates["reply_prefix"][:40]
+    if isinstance(updates.get("group_modes"), dict):
+        gm = dict(cfg.get("group_modes") or {})
+        for gid, mode_raw in updates["group_modes"].items():
+            gkey = str(gid or "").strip()
+            mode = str(mode_raw or "off").strip().lower()
+            if not gkey:
+                continue
+            if mode not in VALID_GROUP_MODES:
+                raise ValueError(f"Nieprawidłowy tryb grupy Signal: {mode_raw!r} (dozwolone: off, archive_only, mention, always)")
+            gm[gkey] = mode
+        cfg["group_modes"] = gm
+    if redis_client is not None:
+        redis_client.set(SIGNAL_CONFIG_REDIS_KEY, json.dumps(cfg, ensure_ascii=False))
+    return cfg
+
+
+def strip_signal_mention(text: str) -> tuple[bool, str]:
+    """Detect explicit Signal callout (`Alfred, ...`, `@Alfred ...`, `/alfred ...`, `Hej Alfred ...`)."""
+    s = (text or "").strip()
+    if not s:
+        return False, ""
+    m = _MENTION_RE.match(s)
+    if m:
+        return True, s[m.end() :].strip()
+    parsed = parse_wake_utterance(s)
+    if parsed.is_wake:
+        return True, parsed.command.strip()
+    return False, s
+
+
+def _digits_tail9(val: str) -> str:
+    d = re.sub(r"\D+", "", val or "")
+    return d[-9:] if len(d) >= 9 else d
+
+
+class SignalChatWorker:
+    """Listens on `signal-cli-rest-api` (WebSocket json-rpc or REST fallback) and handles 1:1 & Group chats."""
+
+    def __init__(
+        self,
+        *,
+        signal_connector: SignalConnector,
+        turn_handler: TurnHandler,
+        retriever: FastMemoryRetriever,
+        pg: Any,
+        redis_client: Any = None,
+        person_registry_provider: Callable[[], PersonRegistry] | None = None,
+        calendar_connector: CalendarConnector | None = None,
+        stt_factory: Callable[[], Any] | None = None,
+        max_message_age_s: float = 180.0,
+    ) -> None:
+        self.signal = signal_connector
+        self.turn_handler = turn_handler
+        self.retriever = retriever
+        self.pg = pg
+        self.redis = redis_client
+        self._registry_provider = person_registry_provider
+        self.calendar = calendar_connector
+        self._stt_factory = stt_factory
+        self._stt_backend: Any = None
+        self.max_message_age_s = float(max_message_age_s)
+
+        self._lock = threading.Lock()
+        self._sent_ts: deque[int] = deque(maxlen=256)
+        self._sent_hashes: deque[str] = deque(maxlen=256)
+        self._seen_keys: deque[str] = deque(maxlen=512)
+        self._stats: dict[str, Any] = {
+            "connected": False,
+            "account": "",
+            "topology": "unpaired",
+            "owner_person_id": None,
+            "messages_seen": 0,
+            "replies_sent": 0,
+            "last_event_at": None,
+            "last_reply_at": None,
+            "last_error": None,
+        }
+
+    def _get_registry(self) -> PersonRegistry:
+        if self._registry_provider is not None:
+            try:
+                reg = self._registry_provider()
+                if reg and reg.all():
+                    return reg
+            except Exception:
+                pass
+        if hasattr(self.pg, "load_persons"):
+            try:
+                reg = self.pg.load_persons()
+                if reg and reg.all():
+                    return reg
+            except Exception:
+                pass
+        return default_household_registry()
+
+    def _account_owner(self, reg: PersonRegistry, account_number: str) -> PersonProfile | None:
+        if not account_number:
+            return None
+        p = reg.resolve_contact(platform="signal", sender_id=account_number, phone=account_number)
+        if p is not None and p.voice_access == "full":
+            return p
+        return None
+
+    def _resolve_sender(self, reg: PersonRegistry, msg: dict[str, Any], own_owner: PersonProfile | None) -> PersonProfile | None:
+        src = str(msg.get("source") or "").strip()
+        src_uuid = str(msg.get("source_uuid") or "").strip()
+        src_name = str(msg.get("source_name") or "").strip()
+        own_num = self.signal.sender_number
+        if own_owner is not None and (
+            msg.get("is_sync_sent")
+            or (_digits_tail9(src) and _digits_tail9(src) == _digits_tail9(own_num))
+            or (self.signal.account_aci and src_uuid.lower() == self.signal.account_aci.lower())
+        ):
+            return own_owner
+        return reg.resolve_contact(
+            platform="signal",
+            sender_id=src or src_uuid,
+            phone=src if src.startswith("+") or len(_digits_tail9(src)) >= 9 else "",
+            sender_name=src_name,
+        )
+
+    @staticmethod
+    def _msg_hash(target: str, text: str) -> str:
+        norm = " ".join((text or "").strip().lower().split())[:240]
+        return hashlib.sha256(f"{target.strip().lower()}|{norm}".encode("utf-8")).hexdigest()[:24]
+
+    def _mark_sent(self, target: str, text: str, timestamp: int | None) -> None:
+        h = self._msg_hash(target, text)
+        with self._lock:
+            self._sent_hashes.append(h)
+            if timestamp is not None:
+                self._sent_ts.append(int(timestamp))
+        if self.redis is not None:
+            try:
+                self.redis.setex(f"alfred:signal:sent_hash:{h}", 180, "1")
+                if timestamp is not None:
+                    self.redis.setex(f"alfred:signal:sent_ts:{int(timestamp)}", 3600, "1")
+            except Exception:
+                pass
+
+    def _is_own_bot_echo(self, target: str, text: str, timestamp: Any) -> bool:
+        low = (text or "").lstrip().lower()
+        if any(low.startswith(pfx) for pfx in _BOT_SELF_PREFIXES):
+            return True
+        ts_int: int | None = None
+        if isinstance(timestamp, (int, float)) and timestamp > 0:
+            ts_int = int(timestamp)
+        h = self._msg_hash(target, text)
+        with self._lock:
+            if ts_int is not None and ts_int in self._sent_ts:
+                return True
+            if h in self._sent_hashes:
+                return True
+        if self.redis is not None:
+            try:
+                if ts_int is not None and self.redis.exists(f"alfred:signal:sent_ts:{ts_int}"):
+                    return True
+                if self.redis.exists(f"alfred:signal:sent_hash:{h}"):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _mark_and_check_seen(self, msg: dict[str, Any]) -> bool:
+        """Return True if this exact Signal message was already processed."""
+        key = f"{msg.get('source') or ''}:{msg.get('group_id') or msg.get('destination') or ''}:{msg.get('timestamp') or ''}"
+        with self._lock:
+            if key in self._seen_keys:
+                return True
+            self._seen_keys.append(key)
+        if self.redis is not None:
+            try:
+                was_new = self.redis.set(f"alfred:signal:seen:{hashlib.sha1(key.encode()).hexdigest()[:20]}", "1", nx=True, ex=86400)
+                if not was_new:
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _publish_status(self) -> None:
+        if self.redis is None:
+            return
+        try:
+            snap = dict(self._stats)
+            snap["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            self.redis.setex(SIGNAL_STATUS_REDIS_KEY, 180, json.dumps(snap, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def _group_mode_for(self, cfg: dict[str, Any], group_id: str, api_group_id: str) -> str:
+        gm = cfg.get("group_modes") or {}
+        for k in (api_group_id, group_id):
+            if k and k in gm:
+                return str(gm[k]).strip().lower()
+        return "off"
+
+    def _lookup_group_info(self, group_id: str) -> dict[str, Any] | None:
+        if not group_id:
+            return None
+        api_gid = encode_signal_api_group_id(group_id)
+        try:
+            for g in self.signal.list_groups():
+                if g.get("internal_id") == group_id or g.get("id") == group_id or g.get("id") == api_gid:
+                    return g
+        except Exception:
+            pass
+        return None
+
+    def _transcribe_voice_attachment(self, att: dict[str, Any]) -> str:
+        att_id = str(att.get("id") or "").strip()
+        if not att_id:
+            return ""
+        try:
+            raw = self.signal.download_attachment(att_id)
+            pcm16 = decode_audio_bytes_to_pcm16(raw, timeout_s=20.0)
+            if len(pcm16) < 640:
+                return ""
+            if self._stt_backend is None and self._stt_factory is not None:
+                self._stt_backend = self._stt_factory()
+            if self._stt_backend is None:
+                return ""
+            res = self._stt_backend.transcribe(pcm16, language="pl")
+            return "" if getattr(res, "is_hallucination", False) else str(getattr(res, "text", "") or "").strip()
+        except Exception as exc:
+            log.warning("Signal voice attachment %s transcription failed: %s", att_id, exc)
+            return ""
+
+    def _handle_receipt_attachment(self, att: dict[str, Any]) -> str | None:
+        att_id = str(att.get("id") or "").strip()
+        ctype = str(att.get("contentType") or "image/jpeg").split(";", 1)[0].strip().lower()
+        if not att_id or not ctype.startswith("image/"):
+            return None
+        try:
+            raw = self.signal.download_attachment(att_id)
+            b64 = base64.b64encode(raw).decode("ascii")
+            parsed = SignalConnector.parse_receipt_locally(self.turn_handler.local_llm, b64, mime=ctype)
+            if not isinstance(parsed, dict) or not parsed:
+                return None
+            store = parsed.get("store") or parsed.get("merchant") or "Sklep"
+            total = parsed.get("total") or parsed.get("total_amount") or "?"
+            date_str = parsed.get("date") or ""
+            items = parsed.get("items") or []
+            lines = [f"🧾 Paragon odczytany lokalnie (Gemma-4-12B): {store} — suma: {total} {parsed.get('currency', 'PLN')}".strip()]
+            if date_str:
+                lines.append(f"Data: {date_str}")
+            if isinstance(items, list) and items:
+                preview = ", ".join(
+                    f"{it.get('name', '?')} ({it.get('price', '?')})" if isinstance(it, dict) else str(it)
+                    for it in items[:8]
+                )
+                lines.append(f"Pozycje: {preview}")
+            return "\n".join(lines)
+        except Exception as exc:
+            log.warning("Local receipt parsing for Signal attachment %s failed: %s", att_id, exc)
+            return None
+
+    def _archive_message(
+        self,
+        *,
+        msg: dict[str, Any],
+        sender: PersonProfile | None,
+        owner_id: str,
+        reg: PersonRegistry,
+        group_info: dict[str, Any] | None,
+        text: str,
+        kind: str = "text",
+    ) -> None:
+        if not hasattr(self.pg, "save_archived_message") or not text.strip():
+            return
+        try:
+            ts_raw = msg.get("timestamp")
+            sent_at = epoch_to_utc(ts_raw) or dt.datetime.now(dt.timezone.utc)
+            ts_ms = int(ts_raw) if isinstance(ts_raw, (int, float)) else int(sent_at.timestamp() * 1000)
+            src = str(msg.get("source") or "").strip()
+            dest = str(msg.get("destination") or "").strip()
+            gid = str(msg.get("group_id") or "").strip()
+            is_group = bool(gid)
+            gname = (group_info.get("name") if group_info else "") or str(msg.get("group_name") or "") or gid
+
+            res_phones = parse_resident_phones()
+            for r_id in ("przemek", "marta"):
+                rp = reg.get(r_id)
+                if rp and rp.phone_number:
+                    res_phones[r_id] = rp.phone_number
+            res_ids = (
+                self.pg.load_resident_bridge_identifiers(res_phones)
+                if hasattr(self.pg, "load_resident_bridge_identifiers")
+                else None
+            )
+            members = list(group_info.get("members") or []) if group_info else [src, dest]
+            members = [m for m in members if m]
+            if is_group:
+                raw_chat_id = encode_signal_api_group_id(gid)
+                canonical_chat_id = f"signal:group:{gid}"
+                chat_label = f"Signal: {gname}"
+            elif msg.get("is_note_to_self"):
+                raw_chat_id = f"note_to_self:{owner_id}"
+                canonical_chat_id = f"dm:signal:{owner_id}:self"
+                chat_label = f"Signal: Notatka dla siebie ({owner_id})"
+            else:
+                peer = dest if msg.get("is_sync_sent") and dest else src
+                peer_p = reg.resolve_contact(platform="signal", sender_id=peer, phone=peer)
+                raw_chat_id = peer
+                canonical_chat_id = f"dm:signal:{owner_id}:{_digits_tail9(peer) or peer}"
+                chat_label = f"Signal: {peer_p.display_name if peer_p else peer}"
+
+            ov = None
+            if hasattr(self.pg, "get_chat_scope_override"):
+                ov = self.pg.get_chat_scope_override("signal", canonical_chat_id) or self.pg.get_chat_scope_override("signal", raw_chat_id)
+            if msg.get("is_note_to_self"):
+                scope = f"PRIVATE:{owner_id}" if owner_id in ("przemek", "marta") else "HOUSEHOLD"
+            else:
+                scope = resolve_chat_scope(
+                    owner_user_id=owner_id,
+                    member_ids=members,
+                    chat_name=gname if is_group else chat_label,
+                    is_group=is_group,
+                    resident_identifiers=res_ids,
+                    override_scope=ov,
+                )
+            self.pg.save_archived_message(
+                platform="signal",
+                external_event_id=f"signal:{owner_id}:{src}:{ts_ms}",
+                chat_id=raw_chat_id,
+                canonical_chat_id=canonical_chat_id,
+                remote_msg_id=f"sig:{_digits_tail9(src) or src}:{ts_ms}",
+                chat_name=chat_label,
+                is_group=is_group,
+                sender_name=sender.display_name if sender else (msg.get("source_name") or src),
+                sender_id=src,
+                sender_person_id=sender.person_id if sender else None,
+                owner_user_id=owner_id,
+                scope=scope,
+                kind=kind,
+                content=text,
+                sent_at=sent_at,
+            )
+        except Exception as exc:
+            log.debug("Signal message archive skipped: %s", exc)
+
+    def _send_reply(
+        self,
+        *,
+        target: str,
+        text: str,
+        is_group: bool,
+        use_prefix: bool,
+        prefix: str,
+    ) -> dict[str, Any]:
+        clean = (text or "").strip()
+        if not clean:
+            return {"status": "empty"}
+        body = f"{prefix}{clean}" if (use_prefix and prefix) else clean
+        # Pre-record hash BEFORE sending so an ultra-fast syncMessage echo is always caught!
+        self._mark_sent(target, body, None)
+        res = self.signal.send_message(target, body, is_group=is_group)
+        self._mark_sent(target, body, res.get("timestamp"))
+        self._stats["replies_sent"] = int(self._stats.get("replies_sent") or 0) + 1
+        self._stats["last_reply_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        self._publish_status()
+        return res
+
+    def handle_message(self, msg: dict[str, Any]) -> dict[str, Any]:
+        """Process one incoming Signal message (1:1 DM, Note-to-Self, or Signal Group)."""
+        cfg = load_signal_chat_config(self.redis)
+        if not cfg.get("enabled", True):
+            return {"action": "disabled"}
+
+        reg = self._get_registry()
+        own_num = self.signal.ensure_sender_number()
+        own_owner = self._account_owner(reg, own_num)
+        is_linked_resident_phone = own_owner is not None
+        owner_id = own_owner.person_id if own_owner is not None else "przemek"
+        self._stats["account"] = own_num
+        self._stats["topology"] = "linked_device" if is_linked_resident_phone else "dedicated_number"
+        self._stats["owner_person_id"] = own_owner.person_id if own_owner else None
+
+        gid = str(msg.get("group_id") or "").strip()
+        is_group = bool(gid)
+        api_gid = self.signal.resolve_send_group_id(gid) if is_group else ""
+        is_nts = bool(msg.get("is_note_to_self"))
+        is_sync = bool(msg.get("is_sync_sent"))
+        raw_text = str(msg.get("text") or "").strip()
+        attachments = list(msg.get("attachments") or [])
+
+        # Determine logical reply target for anti-loop checks
+        if is_group:
+            reply_target = api_gid
+        elif is_nts:
+            reply_target = own_num
+        elif is_sync:
+            reply_target = str(msg.get("destination") or "").strip()
+        else:
+            reply_target = str(msg.get("source") or "").strip()
+
+        # 1. Anti-loop & deduplication checks (MUST run first!)
+        if self._is_own_bot_echo(reply_target, raw_text, msg.get("timestamp")):
+            return {"action": "ignored_self_echo"}
+        if self._mark_and_check_seen(msg):
+            return {"action": "ignored_duplicate"}
+
+        self._stats["messages_seen"] = int(self._stats.get("messages_seen") or 0) + 1
+        self._stats["last_event_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+
+        sender = self._resolve_sender(reg, msg, own_owner)
+        group_info = self._lookup_group_info(gid) if is_group else None
+
+        # 2. Age guard (never reply to stale history sync messages older than max_message_age_s)
+        sent_at = epoch_to_utc(msg.get("timestamp"))
+        if sent_at is not None:
+            age_s = (dt.datetime.now(dt.timezone.utc) - sent_at).total_seconds()
+            if age_s > self.max_message_age_s:
+                if cfg.get("archive_incoming", True) and raw_text:
+                    self._archive_message(msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=group_info, text=raw_text)
+                return {"action": "archived_stale", "age_s": round(age_s, 1)}
+
+        # 3. Handle audio/image attachments locally if present
+        eff_text = raw_text
+        msg_kind = "text"
+        receipt_reply: str | None = None
+        for att in attachments:
+            if not isinstance(att, dict):
+                continue
+            ct = str(att.get("contentType") or "").lower()
+            if ct.startswith("audio/") and not eff_text:
+                transcribed = self._transcribe_voice_attachment(att)
+                if transcribed:
+                    eff_text = transcribed
+                    msg_kind = "voice"
+            elif ct.startswith("image/"):
+                msg_kind = "image"
+                # Only auto-parse receipt in 1:1 private chat or when text mentions receipt/paragon
+                if is_nts or (not is_group and not is_linked_resident_phone) or _RECEIPT_RE.search(eff_text):
+                    receipt_reply = self._handle_receipt_attachment(att)
+
+        if not eff_text and not receipt_reply:
+            return {"action": "ignored_empty"}
+
+        # 4. Determine channel, trigger rules, and privacy mode
+        prefix = str(cfg.get("reply_prefix", DEFAULT_REPLY_PREFIX))
+        should_reply = False
+        question = eff_text
+        channel = "private"
+        privacy: PrivacyState | None = None
+        use_prefix = is_linked_resident_phone  # distinguish Alfred's replies when sharing Przemek's Signal account
+
+        if is_group:
+            gmode = self._group_mode_for(cfg, gid, api_gid)
+            if gmode == "off":
+                return {"action": "ignored_group_off", "group_id": api_gid}
+            if cfg.get("archive_incoming", True):
+                self._archive_message(
+                    msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=group_info, text=eff_text, kind=msg_kind
+                )
+            if gmode == "archive_only":
+                return {"action": "archived_only", "group_id": api_gid}
+            # Only household residents can invoke Alfred in groups
+            if sender is None or sender.voice_access != "full":
+                return {"action": "ignored_non_resident_in_group", "group_id": api_gid}
+            mentioned, stripped = strip_signal_mention(eff_text)
+            if gmode == "mention":
+                if not mentioned:
+                    return {"action": "ignored_group_no_mention", "group_id": api_gid}
+                question = stripped or eff_text
+            else:  # always
+                question = stripped if (mentioned and stripped) else eff_text
+
+            # Privacy mode in group: NEVER expose personal vaults!
+            # FAMILY if every group member is a known resident (Przemek/Marta), otherwise GUESTS.
+            res_tails = {
+                _digits_tail9(p.phone_number or "")
+                for p in reg.all()
+                if p.voice_access == "full" and p.phone_number
+            }
+            members = list((group_info or {}).get("members") or [])
+            non_residents = [m for m in members if _digits_tail9(m) and _digits_tail9(m) not in res_tails]
+            channel = "public"
+            if non_residents:
+                privacy = PrivacyState(
+                    mode=HouseMode.GUESTS,
+                    present_ids=frozenset({sender.person_id, "guest"}),
+                    children_present=False,
+                    remote_audience=False,
+                    private_mode=False,
+                )
+            else:
+                privacy = PrivacyState(
+                    mode=HouseMode.FAMILY,
+                    present_ids=frozenset({"przemek", "marta"}),
+                    children_present=False,
+                    remote_audience=False,
+                    private_mode=False,
+                )
+            should_reply = True
+
+        elif is_nts:
+            # Note-to-Self on a linked resident device -> 1:1 PRIVATE channel with requester's vault!
+            if not cfg.get("note_to_self_enabled", True):
+                return {"action": "ignored_nts_disabled"}
+            if sender is None or sender.voice_access != "full":
+                return {"action": "ignored_non_resident"}
+            if cfg.get("archive_incoming", True):
+                self._archive_message(
+                    msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=None, text=eff_text, kind=msg_kind
+                )
+            mentioned, stripped = strip_signal_mention(eff_text)
+            question = stripped if (mentioned and stripped) else eff_text
+            channel = "private"
+            mode = HouseMode.SOLO_PRZEMEK if sender.person_id == "przemek" else HouseMode.SOLO_MARTA
+            privacy = PrivacyState(mode=mode, present_ids=frozenset({sender.person_id}))
+            should_reply = True
+            use_prefix = True
+
+        else:
+            # Standard 1:1 DM (either dedicated Alfred number OR linked device DM with another person like Marta)
+            if is_linked_resident_phone:
+                # Linked to Przemek's own phone -> NEVER interrupt normal 1:1 chats unless explicitly invoked with "Alfred, ..."!
+                if cfg.get("archive_incoming", True):
+                    self._archive_message(
+                        msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=None, text=eff_text, kind=msg_kind
+                    )
+                if not cfg.get("dm_mention_enabled", True):
+                    return {"action": "archived_dm_only"}
+                if sender is None or sender.voice_access != "full":
+                    return {"action": "ignored_non_resident_dm"}
+                # Only allow mention-trigger in 1:1 DMs between residents (Przemek <-> Marta), NOT with strangers!
+                peer_num = str(msg.get("destination") or "") if is_sync else str(msg.get("source") or "")
+                peer_p = reg.resolve_contact(platform="signal", sender_id=peer_num, phone=peer_num)
+                if peer_p is None or peer_p.voice_access != "full":
+                    return {"action": "ignored_external_dm"}
+                mentioned, stripped = strip_signal_mention(eff_text)
+                if not mentioned or not stripped:
+                    return {"action": "ignored_dm_no_mention"}
+                question = stripped
+                # Shared DM between Przemek & Marta -> treat as FAMILY public (no cross-vault leak!)
+                channel = "public"
+                privacy = PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"}))
+                should_reply = True
+                use_prefix = True
+            else:
+                # Dedicated Alfred SIM/number -> every DM from Przemek or Marta is their personal 1:1 private chat!
+                if is_sync:
+                    return {"action": "ignored_own_outbound_dm"}
+                if sender is None or sender.voice_access != "full":
+                    return {"action": "ignored_non_resident_dm"}
+                if cfg.get("archive_incoming", True):
+                    self._archive_message(
+                        msg=msg, sender=sender, owner_id=sender.person_id, reg=reg, group_info=None, text=eff_text, kind=msg_kind
+                    )
+                mentioned, stripped = strip_signal_mention(eff_text)
+                question = stripped if (mentioned and stripped) else eff_text
+                channel = "private"
+                mode = HouseMode.SOLO_PRZEMEK if sender.person_id == "przemek" else HouseMode.SOLO_MARTA
+                privacy = PrivacyState(mode=mode, present_ids=frozenset({sender.person_id}))
+                should_reply = True
+                use_prefix = False
+
+        if not should_reply or sender is None or privacy is None:
+            return {"action": "ignored"}
+
+        # 5. Fast-path local receipt photo result (0 cloud egress)
+        if receipt_reply and not question:
+            send_res = self._send_reply(
+                target=reply_target,
+                text=receipt_reply,
+                is_group=is_group,
+                use_prefix=use_prefix,
+                prefix=prefix,
+            )
+            return {"action": "replied_receipt", "recipient": reply_target, "send": send_res}
+
+        # 6. Run full production FastMemoryRetriever + TurnHandler pipeline!
+        cloud_ok = bool(self.turn_handler.gemini is not None and getattr(self.turn_handler.gemini, "api_key", ""))
+        bundle = self.retriever.retrieve(
+            question=question,
+            zone="signal",
+            requester_id=sender.person_id,
+            channel=channel,
+            privacy=privacy,
+            cloud_available=cloud_ok,
+            person_registry=reg,
+            calendar=self.calendar,
+        )
+        now_label = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M")
+        presence_label = f"{sender.display_name} ({privacy.mode.value} / Signal {'grupa' if is_group else '1:1'})"
+        res = self.turn_handler.handle_turn(
+            question=question,
+            requester_id=sender.person_id,
+            speaker_name=sender.display_name,
+            zone="signal",
+            channel=channel,
+            privacy=privacy,
+            voice_access=sender.voice_access,
+            now_label=now_label,
+            presence_label=presence_label,
+            l3_candidates=bundle.raw_l3,
+            l2_summary=bundle.l2_summary,
+            historical_l2=bundle.historical_l2,
+            chat_messages=bundle.chat_messages,
+            message_digests=bundle.message_digests,
+            agenda_items=bundle.agenda_items,
+            kg_relations=bundle.kg_relations,
+            daily_agenda_query=bundle.daily_agenda_query,
+            household_roster=bundle.household_roster,
+            pre_decision=bundle.pre_decision,
+            query_embedding=bundle.query_embedding,
+        )
+
+        # Combine voice answer + Signal overflow details cleanly into one chat reply
+        reply_parts: list[str] = []
+        if receipt_reply:
+            reply_parts.append(receipt_reply)
+        if res.text:
+            reply_parts.append(res.text.strip())
+        if res.signal_details:
+            reply_parts.append(res.signal_details.strip())
+        if not reply_parts and res.chime_confirm and res.tool_results:
+            done_tools = ", ".join(str(t.get("tool") or "akcja") for t in res.tool_results)
+            reply_parts.append(f"✅ Wykonano ({done_tools}).")
+
+        # If personal vault was withheld inside a group chat, send private answer via 1:1 DM (or Note-to-Self)
+        private_redirect_sent = False
+        if is_group and bundle.vault_withheld:
+            priv_target = sender.signal_id or sender.phone_number or ""
+            if priv_target:
+                try:
+                    priv_mode = HouseMode.SOLO_PRZEMEK if sender.person_id == "przemek" else HouseMode.SOLO_MARTA
+                    priv_state = PrivacyState(mode=priv_mode, present_ids=frozenset({sender.person_id}))
+                    priv_bundle = self.retriever.retrieve(
+                        question=question,
+                        zone="signal",
+                        requester_id=sender.person_id,
+                        channel="private",
+                        privacy=priv_state,
+                        cloud_available=cloud_ok,
+                        person_registry=reg,
+                        calendar=self.calendar,
+                    )
+                    priv_res = self.turn_handler.handle_turn(
+                        question=question,
+                        requester_id=sender.person_id,
+                        speaker_name=sender.display_name,
+                        zone="signal",
+                        channel="private",
+                        privacy=priv_state,
+                        voice_access=sender.voice_access,
+                        now_label=now_label,
+                        presence_label=f"{sender.display_name} (Signal 1:1 sejf)",
+                        l3_candidates=priv_bundle.raw_l3,
+                        l2_summary=priv_bundle.l2_summary,
+                        historical_l2=priv_bundle.historical_l2,
+                        chat_messages=priv_bundle.chat_messages,
+                        message_digests=priv_bundle.message_digests,
+                        agenda_items=priv_bundle.agenda_items,
+                        kg_relations=priv_bundle.kg_relations,
+                        daily_agenda_query=priv_bundle.daily_agenda_query,
+                        household_roster=priv_bundle.household_roster,
+                        pre_decision=priv_bundle.pre_decision,
+                        query_embedding=priv_bundle.query_embedding,
+                    )
+                    priv_text = "\n\n".join(p for p in (priv_res.text.strip(), (priv_res.signal_details or "").strip()) if p)
+                    if priv_text:
+                        self._send_reply(
+                            target=priv_target,
+                            text=f"🔐 (Prywatna odpowiedź z sejfu na pytanie z grupy):\n{priv_text}",
+                            is_group=False,
+                            use_prefix=is_linked_resident_phone,
+                            prefix=prefix,
+                        )
+                        private_redirect_sent = True
+                        reply_parts = ["🔐 Odpowiedź zawiera dane z Twojego sejfu osobistego — wysłałem ją prywatnie 1:1."]
+                except Exception as exc:
+                    log.warning("Private vault redirect from Signal group failed: %s", exc)
+
+        final_reply = "\n\n".join(reply_parts).strip()
+        if not final_reply:
+            return {"action": "no_reply_text", "route": res.route.value}
+
+        send_res = self._send_reply(
+            target=reply_target,
+            text=final_reply,
+            is_group=is_group,
+            use_prefix=use_prefix,
+            prefix=prefix,
+        )
+        return {
+            "action": "replied",
+            "is_group": is_group,
+            "is_note_to_self": is_nts,
+            "requester": sender.person_id,
+            "channel": channel,
+            "route": res.route.value,
+            "backend": res.backend,
+            "recipient": reply_target,
+            "private_redirect_sent": private_redirect_sent,
+            "reply_preview": final_reply[:160],
+            "send": send_res,
+        }
+
+    def run_forever(self, stop_event: threading.Event) -> None:
+        """Main daemon loop: discovers paired account, listens in real-time via WebSocket (or REST fallback)."""
+        while not stop_event.is_set():
+            try:
+                num = self.signal.ensure_sender_number(force=not bool(self.signal.sender_number))
+                if not num or self.signal.dry_run:
+                    self._stats["connected"] = False
+                    self._stats["account"] = ""
+                    self._stats["topology"] = "unpaired"
+                    self._stats["last_error"] = "Brak sparowanego konta Signal"
+                    self._publish_status()
+                    stop_event.wait(10.0)
+                    continue
+
+                about = self.signal.get_about()
+                mode = str(about.get("mode") or "")
+                reg = self._get_registry()
+                own_owner = self._account_owner(reg, num)
+                self._stats["account"] = num
+                self._stats["topology"] = "linked_device" if own_owner else "dedicated_number"
+                self._stats["owner_person_id"] = own_owner.person_id if own_owner else None
+                self._stats["last_error"] = None
+
+                if mode == "json-rpc":
+                    self._stats["connected"] = True
+                    self._publish_status()
+                    log.info(
+                        "SignalChatWorker connected via WebSocket (account=%s, topology=%s)",
+                        num,
+                        self._stats["topology"],
+                    )
+                    last_hb = time.monotonic()
+                    for msg in self.signal.iter_messages_ws(stop_event=stop_event, read_timeout=2.0):
+                        try:
+                            out = self.handle_message(msg)
+                            if out.get("action") in ("replied", "replied_receipt"):
+                                log.info(
+                                    "SignalChatWorker replied (%s, route=%s, group=%s, requester=%s)",
+                                    out.get("action"),
+                                    out.get("route"),
+                                    out.get("is_group"),
+                                    out.get("requester"),
+                                )
+                        except Exception as exc:
+                            log.error("SignalChatWorker message handling error: %s", exc)
+                            self._stats["last_error"] = str(exc)[:160]
+                        if (time.monotonic() - last_hb) >= 30.0:
+                            self._publish_status()
+                            last_hb = time.monotonic()
+                else:
+                    # REST polling fallback for `normal` / `native` mode
+                    self._stats["connected"] = True
+                    self._publish_status()
+                    msgs = self.signal.receive_messages()
+                    for msg in msgs:
+                        if stop_event.is_set():
+                            break
+                        try:
+                            self.handle_message(msg)
+                        except Exception as exc:
+                            log.error("SignalChatWorker message error: %s", exc)
+                    stop_event.wait(2.0)
+            except Exception as exc:
+                self._stats["connected"] = False
+                self._stats["last_error"] = str(exc)[:180]
+                self._publish_status()
+                log.warning("SignalChatWorker reconnecting after error: %s", exc)
+                stop_event.wait(4.0)

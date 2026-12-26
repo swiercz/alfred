@@ -11,6 +11,7 @@ const TAB_TITLES = {
   memory: "Pamięć L1 / L2 / L3, Dreaming & Przeglądarka",
   kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
   persons: "Katalog Osób — Telefony (WhatsApp / Signal) i Mapowanie Messenger",
+  biometrics: "Biometria Głosu — Wzorce, Próbki WAV i Przypisywanie Post Factum",
   bridges: "Integracje z Aplikacjami Czatowymi i Zakresy Sejfów",
   cleanup: "Usuwanie Danych — Wybrane Kategorie, Zakres Dat, Reset i Loginy",
   config: "Tokeny, Klucze API i Konfiguracja (.env)",
@@ -47,6 +48,10 @@ let cleanupActiveSubtab = "selective";
 let personsCache = [];
 let contactsCache = [];
 let biometricsCache = null;
+let bioActiveSubtab = "profiles";
+let bioInboxCache = [];
+let bioL1Cache = [];
+let signalChatOverviewCache = null;
 let lastBiometricSpeaker = null; // last confident biometric person_id (e.g. 'przemek')
 let pendingVoiceBiometrics = null; // { text, speaker, biometrics } from push-to-talk when autosend is off
 let vpModalState = null; // { personId, displayName, phraseIdx }
@@ -518,6 +523,7 @@ async function refreshActiveTab() {
     else if (activeTab === "memory") await loadMemory();
     else if (activeTab === "kg") await loadKG();
     else if (activeTab === "persons") await loadPersonsTab();
+    else if (activeTab === "biometrics") await loadBiometricsTab();
     else if (activeTab === "bridges") await loadBridgesTab();
     else if (activeTab === "cleanup") await loadCleanupTab();
     else if (activeTab === "config") await loadConfig();
@@ -2358,6 +2364,7 @@ async function loadCleanupTab() {
   const proRemCnt = (pro.upcoming || []).filter((x) => x.kind === "reminder").length;
   const proNotifCnt = (pro.notifications || []).length;
 
+  const bioSt = st.biometrics || {};
   const setText = (sel, txt) => { const el = $(sel); if (el) el.textContent = txt; };
   setText("#sel-cnt-l1", `${st.l1?.total ?? 0} wypowiedzi + bufor RAM`);
   setText("#sel-cnt-l2", `${st.l2?.total ?? 0} wątków rozmów`);
@@ -2368,6 +2375,7 @@ async function loadCleanupTab() {
   setText("#sel-cnt-proactive", `${proRemCnt} przypomnień • ${proNotifCnt} powiadomień`);
   setText("#sel-cnt-router", `${st.router_training?.examples ?? 0} przykładów • ${st.router_training?.pending_queue ?? 0} w kolejce`);
   setText("#sel-cnt-kb_jobs", "Historia uruchomień hourly / nightly / weekly");
+  setText("#sel-cnt-biometrics", `${bioSt.profiles ?? 0} wzorców • ${bioSt.wav_samples ?? 0} próbek WAV • ${bioSt.inbox_clips ?? 0} w kolejce (${fmtBytesShort(bioSt.size_bytes)})`);
 
   const kpi = $("#cleanup-kpi-bar");
   if (kpi) {
@@ -2377,6 +2385,7 @@ async function loadCleanupTab() {
       `<span class="pill pill-blue">L3: ${st.l3?.total ?? 0}</span>`,
       `<span class="pill pill-purple">KG: ${(st.kg?.entities ?? 0) + (st.kg?.relations ?? 0)}</span>`,
       `<span class="pill pill-purple">Czaty: ${msgTot}</span>`,
+      `<span class="pill pill-ok">🧬 Biometria: ${bioSt.profiles ?? 0} wz. / ${bioSt.wav_samples ?? 0} WAV / ${bioSt.inbox_clips ?? 0} inbox</span>`,
       `<span class="pill pill-muted">Streszczenia: ${digTot}</span>`,
       `<span class="pill pill-muted">Powiadomienia: ${proNotifCnt}</span>`,
     ].join("");
@@ -2437,6 +2446,7 @@ async function runSelectiveWipe(dryRun) {
     $("#btn-sel-wipe-exec").disabled = true;
     showToast(`Usunięto ${c.total ?? 0} rekordów z wybranych kategorii`);
     await loadCleanupTab();
+    if (cats.includes("biometrics")) await loadBiometricsStatus({ silent: true });
   }
 }
 
@@ -2472,154 +2482,6 @@ async function runPurge(dryRun) {
     showToast(`Usunięto ${counts.total} rekordów z wybranego okresu`);
     await loadMemory();
   }
-}
-
-function fmtBytesShort(bytes) {
-  const n = Number(bytes || 0);
-  if (!Number.isFinite(n) || n <= 0) return "0 B";
-  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 ** 3)).toFixed(2)} GiB`;
-  if (n >= 1024 * 1024) return `${(n / (1024 ** 2)).toFixed(1)} MiB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(0)} KiB`;
-  return `${n} B`;
-}
-
-function renderAllDatabasesCards(data) {
-  const wrap = $("#nuke-db-cards");
-  if (!wrap) return;
-  const pg = data.postgres || {};
-  const alf = pg.alfred || {};
-  const syn = pg.synapse || {};
-  const wa = pg.mautrix_whatsapp || {};
-  const fb = pg.mautrix_meta || {};
-  const red = data.redis || {};
-  const sig = data.signal || {};
-
-  const card = (title, badge, pillCls, lines) => `
-    <div class="kpi-card">
-      <div class="card-header"><div class="kpi-title">${title}</div><span class="pill ${pillCls}">${esc(badge)}</span></div>
-      <div class="kpi-sub mt-4" style="line-height:1.45">${lines.join("<br/>")}</div>
-    </div>`;
-
-  wrap.innerHTML = [
-    card("🐘 PostgreSQL: alfred", fmtBytesShort(alf.size_bytes), "pill-purple", [
-      `Widocznych rekordów: <strong>${alf.total_rows ?? 0}</strong>${alf.vaults_visible ? " (z sejfami)" : " (+ sejfy na ślepo)"}`,
-      `L1: ${alf.counts?.memory_l1 ?? 0} • L2: ${alf.counts?.memory_l2 ?? 0} • L3: ${alf.counts?.memory_l3 ?? 0} • Czaty: ${alf.counts?.messages_archive ?? 0}`,
-      `Osoby: ${alf.persons_total ?? 0} (własne: ${alf.persons_custom ?? 0})`,
-    ]),
-    card("🕸️ PostgreSQL: synapse", syn.available ? fmtBytesShort(syn.size_bytes) : "niedostępna", syn.available ? "pill-blue" : "pill-muted", syn.available ? [
-      `Tabele: <strong>${syn.tables ?? 0}</strong> • Pokoje: <strong>${syn.counts?.rooms ?? 0}</strong>`,
-      `Zdarzenia: <strong>${syn.counts?.events ?? 0}</strong> • Media: <strong>${syn.counts?.media ?? 0}</strong>`,
-      `Użytkownicy Matrix: ${syn.counts?.users ?? 0}`,
-    ] : [esc(syn.error || "Brak połączenia")]),
-    card("💚 PostgreSQL: mautrix_whatsapp", wa.available ? fmtBytesShort(wa.size_bytes) : "niedostępna", wa.available ? "pill-ok" : "pill-muted", wa.available ? [
-      `Tabele: <strong>${wa.tables ?? 0}</strong> • Loginy: <strong>${wa.counts?.logins ?? 0}</strong>`,
-      `Portale: <strong>${wa.counts?.portals ?? 0}</strong> • Wiadomości: <strong>${wa.counts?.messages ?? 0}</strong>`,
-      `Kontakty (ghosts): ${wa.counts?.ghosts ?? 0}`,
-    ] : [esc(wa.error || "Brak połączenia")]),
-    card("💙 PostgreSQL: mautrix_meta", fb.available ? fmtBytesShort(fb.size_bytes) : "niedostępna", fb.available ? "pill-blue" : "pill-muted", fb.available ? [
-      `Tabele: <strong>${fb.tables ?? 0}</strong> • Loginy: <strong>${fb.counts?.logins ?? 0}</strong>`,
-      `Portale: <strong>${fb.counts?.portals ?? 0}</strong> • Wiadomości: <strong>${fb.counts?.messages ?? 0}</strong>`,
-      `Kontakty (ghosts): ${fb.counts?.ghosts ?? 0}`,
-    ] : [esc(fb.error || "Brak połączenia")]),
-    card("⚡ Redis (:6379 + L1 RAM :6380)", `${red.total_keys ?? 0} kluczy`, "pill-warn", [
-      `Redis główny (:6379): <strong>${red.main_keys ?? 0}</strong> kluczy`,
-      `Redis L1 RAM (:6380): <strong>${red.l1_ram_keys ?? 0}</strong> kluczy`,
-      `Strumienie, tokeny sync, stan prywatności`,
-    ]),
-    card("📱 Signal (signal-api)", sig.online ? `${sig.accounts_count ?? 0} kont` : "offline", sig.online ? "pill-blue" : "pill-muted", [
-      `Status: <strong>${sig.online ? "online" : "offline"}</strong>`,
-      `Sparowane lokalne urządzenia: <strong>${sig.accounts_count ?? 0}</strong>`,
-      `Usunięcie tylko lokalne (nie wyrejestrowuje telefonu)`,
-    ]),
-  ].join("");
-}
-
-function updateNukeButtonState() {
-  const phrase = ($("#nuke-confirm-phrase")?.value || "").trim().toUpperCase();
-  const anySelected = !!(
-    $("#nuke-alfred-db")?.checked ||
-    $("#nuke-bridges-db")?.checked ||
-    $("#nuke-redis")?.checked ||
-    $("#nuke-signal")?.checked
-  );
-  if ($("#btn-nuke-exec")) {
-    $("#btn-nuke-exec").disabled = phrase !== "USUN WSZYSTKO" || !anySelected;
-  }
-}
-
-async function runWipeAllDatabases(dryRun) {
-  const payload = {
-    wipe_alfred_db: !!$("#nuke-alfred-db")?.checked,
-    reset_persons: !!$("#nuke-reset-persons")?.checked,
-    wipe_bridges_db: !!$("#nuke-bridges-db")?.checked,
-    wipe_redis: !!$("#nuke-redis")?.checked,
-    wipe_signal: !!$("#nuke-signal")?.checked,
-  };
-  if (!dryRun) {
-    payload.confirm = true;
-    payload.confirm_phrase = ($("#nuke-confirm-phrase")?.value || "").trim();
-  }
-  const ep = dryRun ? "/api/system/wipe-all-databases/preview" : "/api/system/wipe-all-databases";
-  const btn = $("#btn-nuke-exec");
-  if (!dryRun) {
-    if (btn) btn.disabled = true;
-    $("#nuke-result").innerHTML = '<div class="alert alert-info">⏳ Zatrzymywanie usług, czyszczenie wszystkich wybranych baz danych, odtwarzanie kont Matrix i ponowny start kontenerów (może to potrwać 15–40 s)…</div>';
-  }
-  const res = await apiJson(ep, { method: "POST", body: JSON.stringify(payload) });
-  if (dryRun) {
-    renderAllDatabasesCards(res);
-    const selectedLabels = [];
-    if (payload.wipe_alfred_db) selectedLabels.push(`alfred (${res.postgres?.alfred?.total_rows ?? 0} wid. + sejfy)`);
-    if (payload.wipe_bridges_db) selectedLabels.push(`synapse + mautrix_whatsapp + mautrix_meta`);
-    if (payload.wipe_redis) selectedLabels.push(`Redis (${res.redis?.total_keys ?? 0} kluczy)`);
-    if (payload.wipe_signal) selectedLabels.push(`Signal (${res.signal?.accounts_count ?? 0} kont)`);
-    if (payload.reset_persons) selectedLabels.push(`reset katalogu osób do domyślnych`);
-    $("#nuke-result").innerHTML = `<div class="alert alert-info">
-      Podgląd Factory Reset: wybrane cele — <strong>${esc(selectedLabels.join(" • ") || "brak")}</strong>.<br/>
-      Aby wykonać pełne czyszczenie, wpisz dokładnie <code>USUN WSZYSTKO</code> w polu powyżej.
-    </div>`;
-    updateNukeButtonState();
-    return;
-  }
-
-  clearChatHistory();
-  if ($("#nuke-confirm-phrase")) $("#nuke-confirm-phrase").value = "";
-  updateNukeButtonState();
-  const lines = [];
-  if (res.alfred_db && !res.alfred_db.skipped) {
-    lines.push(`🐘 PostgreSQL <code>alfred</code>: wyczyszczono ${res.alfred_db.tables_count ?? 18} tabel (w tym sejfy)${res.alfred_db.persons_reset_to_defaults ? " + przywrócono domyślny katalog osób" : ""}`);
-  }
-  if (res.sibling_dbs && Object.keys(res.sibling_dbs).length) {
-    const sb = Object.entries(res.sibling_dbs)
-      .map(([db, r]) => `${db}: ${r.wiped ? `OK (${r.tables_dropped ?? 0} tabel)` : `błąd: ${r.error || "?"}`}`)
-      .join(" • ");
-    lines.push(`🌉 Bazy mostków: ${esc(sb)}`);
-  }
-  if (res.synapse_reprovision && !res.synapse_reprovision.skipped) {
-    lines.push(
-      res.synapse_reprovision.reprovisioned
-        ? `🔑 Synapse: wyczyszczono media i automatycznie odtworzono konta <code>@przemek</code>, <code>@marta</code> oraz <code>MATRIX_SYNC_ACCOUNTS</code> w <code>.env</code>`
-        : `⚠️ Synapse re-provisioning: ${esc(res.synapse_reprovision.error || res.synapse_reprovision.reason || "niepełny")}`
-    );
-  }
-  if (payload.wipe_redis) {
-    lines.push(`⚡ Redis: główny=${res.redis?.main_flushed ? "FLUSHALL OK" : "błąd"}, L1 RAM=${res.redis?.l1_flushed ? "FLUSHALL OK" : "błąd"}`);
-  }
-  if (payload.wipe_signal) {
-    lines.push(`📱 Signal: ${esc(res.signal?.results?.signal?.status || res.signal?.error || "wyczyszczono")}`);
-  }
-  if ((res.services_started || []).length) {
-    lines.push(`🔄 Ponownie uruchomione kontenery: <code>${esc(res.services_started.join(", "))}</code>`);
-  }
-  if ((res.errors || []).length) {
-    lines.push(`⚠️ Ostrzeżenia: ${esc(res.errors.join("; "))}`);
-  }
-  $("#nuke-result").innerHTML = `<div class="alert ${res.ok ? "alert-ok" : "alert-warn"}">
-    <strong>${res.ok ? "✅ Factory Reset wszystkich baz danych zakończony pomyślnie!" : "⚠️ Factory Reset zakończony z ostrzeżeniami"}</strong>
-    <div class="mt-4" style="line-height:1.5">${lines.join("<br/>")}</div>
-  </div>`;
-  showToast(res.ok ? "Wyczyszczono wszystkie bazy danych — system gotowy na czysto!" : "Czyszczenie baz zakończone z ostrzeżeniami", !res.ok);
-  await Promise.all([loadCleanupTab(), runWipeAllDatabases(true).catch(() => {})]);
 }
 
 function renderBrowseLineageBanner(layer, q) {
@@ -3318,16 +3180,17 @@ async function loadMemoryBrowse() {
 }
 
 async function runWipeAll(dryRun) {
-  const includeVaults = $("#wipe-include-vaults").checked;
+  const includeVaults = !!$("#wipe-include-vaults")?.checked;
+  const includeBiometrics = !!$("#wipe-include-biometrics")?.checked;
   const phrase = ($("#wipe-confirm-phrase").value || "").trim();
   const endpoint = dryRun ? "/api/memory/wipe-all/preview" : "/api/memory/wipe-all";
   const body = dryRun
-    ? { include_vaults: includeVaults }
-    : { confirm: true, confirm_phrase: phrase, include_vaults: includeVaults };
+    ? { include_vaults: includeVaults, include_biometrics: includeBiometrics }
+    : { confirm: true, confirm_phrase: phrase, include_vaults: includeVaults, include_biometrics: includeBiometrics };
 
   const res = await apiJson(endpoint, { method: "POST", body: JSON.stringify(body) });
   const c = res.counts || {};
-  const breakdown = [
+  const breakdownParts = [
     `L1: ${c.l1 ?? 0}`,
     `L2: ${c.l2 ?? 0}`,
     `L3 wspólne: ${c.l3_public ?? 0}`,
@@ -3337,15 +3200,22 @@ async function runWipeAll(dryRun) {
     `Streszczenia: ${c.digests ?? 0}`,
     `Router: ${(c.router_queue ?? 0) + (c.router_examples ?? 0)}`,
     `Dreaming jobs: ${c.kb_jobs ?? 0}`,
-  ].join(" • ");
+  ];
+  if (includeBiometrics) {
+    breakdownParts.push(`Biometria: ${c.biometrics_profiles ?? 0} wz. / ${c.biometrics_samples ?? 0} WAV / ${c.biometrics_inbox ?? 0} inbox`);
+  }
+  const breakdown = breakdownParts.join(" • ");
 
   if (dryRun) {
     const vaultNote = includeVaults
       ? "Sejfy PRIVATE:* zostaną dodatkowo wyczyszczone."
       : "Sejfy PRIVATE:* pozostaną nietknięte.";
+    const bioNote = includeBiometrics
+      ? "Wzorce biometrii głosu i próbki WAV zostaną usunięte."
+      : "Wzorce biometrii głosu pozostaną zachowane.";
     $("#wipe-result").innerHTML = `<div class="alert alert-info">
-      Podgląd pełnego czyszczenia: <strong>${c.total ?? 0}</strong> rekordów wspólnych (${esc(breakdown)}) + bufor RAM Redis L1 + strumienie Redis + historia czatu w przeglądarce.<br/>
-      ${esc(vaultNote)} <strong>Loginy WhatsApp / Messenger / Signal i lista domowników pozostają zachowane.</strong>
+      Podgląd pełnego czyszczenia: <strong>${c.total ?? 0}</strong> rekordów (${esc(breakdown)}) + bufor RAM Redis L1 + strumienie Redis + historia czatu w przeglądarce.<br/>
+      ${esc(vaultNote)} ${esc(bioNote)} <strong>Loginy WhatsApp / Messenger / Signal i lista domowników pozostają zachowane.</strong>
     </div>`;
   } else {
     clearChatHistory();
@@ -3355,13 +3225,15 @@ async function runWipeAll(dryRun) {
       `Redis L1: ${res.redis_l1_flushed ? "wyczyszczony" : "—"}`,
       `Orchestrator: ${res.orchestrator_restarted ? "zrestartowany (sesje RAM wyczyszczone)" : "bez restartu"}`,
       res.vaults_wiped ? "Sejfy PRIVATE:* wyczyszczone na ślepo" : "Sejfy PRIVATE:* nietknięte",
+      includeBiometrics ? "Biometria głosu: wyczyszczona" : "Biometria głosu: ZACHOWANA",
       "Loginy czatów: ZACHOWANE",
     ].join(" • ");
     $("#wipe-result").innerHTML = `<div class="alert alert-ok">
       Wyczyszczono całą pamięć Alfreda (${c.total ?? 0} rekordów: ${esc(breakdown)}).<br/>${esc(extra)}
     </div>`;
     showToast("Cała pamięć Alfreda została usunięta (loginy czatów zachowane)");
-    await loadMemory();
+    if (includeBiometrics) await loadBiometricsStatus({ silent: true });
+    await loadCleanupTab();
   }
 }
 
@@ -3384,6 +3256,7 @@ function renderAllDatabasesCards(data) {
   const fb = pg.mautrix_meta || {};
   const red = data.redis || {};
   const sig = data.signal || {};
+  const bio = data.biometrics || {};
 
   const card = (title, badge, pillCls, lines) => `
     <div class="kpi-card">
@@ -3422,6 +3295,11 @@ function renderAllDatabasesCards(data) {
       `Sparowane lokalne urządzenia: <strong>${sig.accounts_count ?? 0}</strong>`,
       `Usunięcie tylko lokalne (nie wyrejestrowuje telefonu)`,
     ]),
+    card("🧬 Biometria głosu (STRICT_LOCAL)", fmtBytesShort(bio.size_bytes), (bio.total_items || 0) > 0 ? "pill-ok" : "pill-muted", [
+      `Wzorce osób: <strong>${bio.profiles ?? 0}</strong> • Próbki WAV: <strong>${bio.wav_samples ?? 0}</strong>`,
+      `Kolejka post factum: <strong>${bio.inbox_clips ?? 0}</strong> klipów`,
+      `Tylko lokalny wolumen /data/voiceprints`,
+    ]),
   ].join("");
 }
 
@@ -3431,7 +3309,8 @@ function updateNukeButtonState() {
     $("#nuke-alfred-db")?.checked ||
     $("#nuke-bridges-db")?.checked ||
     $("#nuke-redis")?.checked ||
-    $("#nuke-signal")?.checked
+    $("#nuke-signal")?.checked ||
+    $("#nuke-biometrics")?.checked
   );
   if ($("#btn-nuke-exec")) {
     $("#btn-nuke-exec").disabled = phrase !== "USUN WSZYSTKO" || !anySelected;
@@ -3445,6 +3324,7 @@ async function runWipeAllDatabases(dryRun) {
     wipe_bridges_db: !!$("#nuke-bridges-db")?.checked,
     wipe_redis: !!$("#nuke-redis")?.checked,
     wipe_signal: !!$("#nuke-signal")?.checked,
+    wipe_biometrics: !!$("#nuke-biometrics")?.checked,
   };
   if (!dryRun) {
     payload.confirm = true;
@@ -3464,6 +3344,7 @@ async function runWipeAllDatabases(dryRun) {
     if (payload.wipe_bridges_db) selectedLabels.push(`synapse + mautrix_whatsapp + mautrix_meta`);
     if (payload.wipe_redis) selectedLabels.push(`Redis (${res.redis?.total_keys ?? 0} kluczy)`);
     if (payload.wipe_signal) selectedLabels.push(`Signal (${res.signal?.accounts_count ?? 0} kont)`);
+    if (payload.wipe_biometrics) selectedLabels.push(`Biometria (${res.biometrics?.profiles ?? 0} wz. / ${res.biometrics?.wav_samples ?? 0} WAV / ${res.biometrics?.inbox_clips ?? 0} inbox)`);
     if (payload.reset_persons) selectedLabels.push(`reset katalogu osób do domyślnych`);
     $("#nuke-result").innerHTML = `<div class="alert alert-info">
       Podgląd Factory Reset: wybrane cele — <strong>${esc(selectedLabels.join(" • ") || "brak")}</strong>.<br/>
@@ -3499,6 +3380,9 @@ async function runWipeAllDatabases(dryRun) {
   if (payload.wipe_signal) {
     lines.push(`📱 Signal: ${esc(res.signal?.results?.signal?.status || res.signal?.error || "wyczyszczono")}`);
   }
+  if (payload.wipe_biometrics && res.biometrics && !res.biometrics.skipped) {
+    lines.push(`🧬 Biometria głosu: usunięto ${res.biometrics.profiles_deleted ?? 0} wzorców, ${res.biometrics.wav_samples_deleted ?? 0} próbek WAV i ${res.biometrics.inbox_clips_deleted ?? 0} klipów inbox`);
+  }
   if ((res.services_started || []).length) {
     lines.push(`🔄 Ponownie uruchomione kontenery: <code>${esc(res.services_started.join(", "))}</code>`);
   }
@@ -3510,6 +3394,7 @@ async function runWipeAllDatabases(dryRun) {
     <div class="mt-4" style="line-height:1.5">${lines.join("<br/>")}</div>
   </div>`;
   showToast(res.ok ? "Wyczyszczono wszystkie bazy danych — system gotowy na czysto!" : "Czyszczenie baz zakończone z ostrzeżeniami", !res.ok);
+  if (payload.wipe_biometrics) await loadBiometricsStatus({ silent: true });
   await Promise.all([loadCleanupTab(), runWipeAllDatabases(true).catch(() => {})]);
 }
 
@@ -4432,9 +4317,12 @@ async function loadBiometricsStatus({ silent = false } = {}) {
     biometricsCache = data;
     syncPersonSelectorsAcrossUI();
     updateChatContextSummary();
+    renderBiometricsCard();
     if (activeTab === "persons") {
-      renderBiometricsCard();
       renderPersonsTable();
+    }
+    if (activeTab === "biometrics") {
+      renderBiometricsHub();
     }
     return data;
   } catch (err) {
@@ -4445,17 +4333,34 @@ async function loadBiometricsStatus({ silent = false } = {}) {
 
 function renderBiometricsCard() {
   const st = biometricsCache;
+  const pPill = $("#persons-bio-pill");
+  if (pPill && st) {
+    const ss = st.storage_summary || {};
+    pPill.textContent = st.available
+      ? `🧬 ${st.enrolled_count ?? 0} wzorców • ${ss.wav_samples ?? 0} WAV • ${ss.unassigned_inbox_clips ?? 0} do przypisania`
+      : "❌ Model niedostępny";
+    pPill.className = `pill ${st.enrolled_count ? "pill-ok" : "pill-warn"}`;
+  }
   const pillsEl = $("#bio-status-pills");
   if (!pillsEl || !st) return;
+  const ss = st.storage_summary || {};
   const enrolledPills = (st.profiles || []).map(
     (p) => `<span class="pill pill-ok">🧬 ${esc(p.display_name || p.person_id)} (${p.samples_count} prób.)</span>`
   );
   pillsEl.innerHTML = [
     `<span class="pill ${st.available ? "pill-ok" : "pill-err"}">${st.available ? `✅ Model: ${esc(st.model)}` : "❌ Model niedostępny"}</span>`,
-    `<span class="pill pill-blue">👥 Zarejestrowane głosy: ${st.enrolled_count ?? 0}</span>`,
+    `<span class="pill pill-blue">👥 Wzorce: ${st.enrolled_count ?? 0}</span>`,
+    `<span class="pill pill-purple">🎵 Próbki WAV: ${ss.wav_samples ?? 0} (${fmtBytesShort(ss.size_bytes)})</span>`,
+    `<span class="pill ${(ss.unassigned_inbox_clips || 0) > 0 ? "pill-warn" : "pill-muted"}">📥 Post factum: ${ss.unassigned_inbox_clips ?? 0} nieprzypisanych / ${ss.inbox_clips ?? 0}</span>`,
     ...enrolledPills,
-    ...(st.enrolled_count ? [] : ['<span class="pill pill-warn">Nagraj min. 2 próbki dla domowników poniżej (przycisk 🧬 Głos)</span>']),
   ].join("");
+
+  const badge = $("#bio-inbox-badge");
+  if (badge) {
+    const u = ss.unassigned_inbox_clips ?? 0;
+    badge.textContent = String(u);
+    badge.className = `pill ${u > 0 ? "pill-warn" : "pill-muted"}`;
+  }
 
   const thRange = $("#bio-thresh-range");
   const thVal = $("#bio-thresh-val");
@@ -4468,6 +4373,370 @@ function renderBiometricsCard() {
   if (mgRange && mgVal && st.min_margin != null) {
     mgRange.value = Number(st.min_margin).toFixed(2);
     mgVal.textContent = Number(st.min_margin).toFixed(2);
+  }
+}
+
+function switchBioSubtab(sub) {
+  bioActiveSubtab = sub || "profiles";
+  $$("#bio-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.bioSubtab === bioActiveSubtab));
+  $$(".bio-panel").forEach((p) => p.classList.toggle("active", p.id === `bio-panel-${bioActiveSubtab}`));
+  if (bioActiveSubtab === "inbox") loadBiometricsInbox().catch(() => {});
+  else if (bioActiveSubtab === "l1") loadBiometricsL1Attribution().catch(() => {});
+  else renderBiometricsHub();
+}
+
+function _personSelectOptionsHtml({ excludeId = "", placeholder = "" } = {}) {
+  const list = (personsCache && personsCache.length)
+    ? personsCache
+    : [
+        { person_id: "przemek", display_name: "Przemek", relation: "domownik" },
+        { person_id: "marta", display_name: "Marta", relation: "domownik" },
+        { person_id: "romek", display_name: "Romek", relation: "dziecko" },
+      ];
+  const opts = [];
+  if (placeholder) opts.push(`<option value="">${esc(placeholder)}</option>`);
+  for (const p of list) {
+    if (excludeId && p.person_id === excludeId) continue;
+    opts.push(`<option value="${esc(p.person_id)}">${esc(p.display_name)} (${esc(p.relation || p.person_id)})</option>`);
+  }
+  return opts.join("");
+}
+
+async function loadBiometricsTab() {
+  const [pData] = await Promise.all([
+    apiJson("/api/persons").catch(() => null),
+    loadBiometricsStatus({ silent: true }),
+    loadBiometricsInbox({ silent: true }),
+  ]);
+  if (pData && Array.isArray(pData.persons)) {
+    personsCache = pData.persons;
+    syncPersonSelectorsAcrossUI();
+  }
+  renderBiometricsCard();
+  renderBiometricsHub();
+  if (bioActiveSubtab === "l1") {
+    await loadBiometricsL1Attribution();
+  }
+}
+
+function renderBiometricsHub() {
+  const quickSel = $("#bio-quick-person");
+  if (quickSel) {
+    const prev = quickSel.value;
+    quickSel.innerHTML = _personSelectOptionsHtml();
+    if (prev && Array.from(quickSel.options).some((o) => o.value === prev)) quickSel.value = prev;
+  }
+  const fSel = $("#bio-samples-person-filter");
+  if (fSel) {
+    const prevF = fSel.value;
+    fSel.innerHTML = `<option value="">Wszystkie osoby</option>` + _personSelectOptionsHtml();
+    if (prevF && Array.from(fSel.options).some((o) => o.value === prevF)) fSel.value = prevF;
+  }
+  const l1Target = $("#bio-l1-target-person");
+  if (l1Target) {
+    const prevT = l1Target.value;
+    l1Target.innerHTML = _personSelectOptionsHtml();
+    if (prevT && Array.from(l1Target.options).some((o) => o.value === prevT)) l1Target.value = prevT;
+  }
+  const l1Filter = $("#bio-l1-speaker-filter");
+  if (l1Filter) {
+    const prevLF = l1Filter.value || "unknown";
+    l1Filter.innerHTML =
+      `<option value="unknown">❓ Tylko nierozpoznane (unknown / gość)</option>` +
+      `<option value="all">🌐 Wszyscy mówcy</option>` +
+      _personSelectOptionsHtml();
+    if (Array.from(l1Filter.options).some((o) => o.value === prevLF)) l1Filter.value = prevLF;
+  }
+  renderBiometricsProfilesGrid();
+  renderBiometricsSamplesTable();
+}
+
+function renderBiometricsProfilesGrid() {
+  const grid = $("#bio-profiles-grid");
+  if (!grid) return;
+  const byId = biometricsCache?.profiles_by_id || {};
+  const knownMap = new Map();
+  for (const p of (personsCache || [])) knownMap.set(p.person_id, p);
+  for (const bp of (biometricsCache?.profiles || [])) {
+    if (!knownMap.has(bp.person_id)) {
+      knownMap.set(bp.person_id, {
+        person_id: bp.person_id,
+        display_name: bp.display_name || bp.person_id,
+        relation: "spoza katalogu",
+        voice_access: bp.voice_access || "none",
+      });
+    }
+  }
+  const all = Array.from(knownMap.values()).sort((a, b) => {
+    const ea = byId[a.person_id] ? 1 : 0;
+    const eb = byId[b.person_id] ? 1 : 0;
+    if (ea !== eb) return eb - ea;
+    const fa = a.voice_access === "full" ? 1 : 0;
+    const fb = b.voice_access === "full" ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    return String(a.display_name).localeCompare(String(b.display_name), "pl");
+  });
+  if (!all.length) {
+    grid.innerHTML = '<div class="muted-note">Brak osób w katalogu.</div>';
+    return;
+  }
+  grid.innerHTML = all.map((p) => {
+    const bp = byId[p.person_id] || null;
+    const wavCnt = (bp?.samples || []).length;
+    const accessPill = p.voice_access === "full"
+      ? '<span class="pill pill-ok">pełny dostęp</span>'
+      : (p.voice_access === "basic" ? '<span class="pill pill-blue">podstawowy</span>' : '<span class="pill pill-muted">tylko pasywna</span>');
+    const statusPill = bp
+      ? `<span class="pill pill-ok">✅ ${bp.samples_count} prób. (${wavCnt} WAV)</span>`
+      : '<span class="pill pill-muted">⚪ brak wzorca</span>';
+    const moveHtml = bp
+      ? `<div class="inline-controls mt-4">
+          <select class="select-sm" data-bio-move-prof-sel="${esc(p.person_id)}" style="flex:1;font-size:11.5px">
+            ${_personSelectOptionsHtml({ excludeId: p.person_id, placeholder: "🔀 Przenieś / scal wzorzec do…" })}
+          </select>
+          <button type="button" class="btn btn-secondary btn-xs" data-bio-move-prof-btn="${esc(p.person_id)}">Przenieś</button>
+        </div>`
+      : "";
+    return `<div class="bio-profile-card ${bp ? "enrolled" : ""}">
+      <div class="card-header">
+        <div>
+          <strong>${esc(p.display_name)}</strong> <code class="muted-note">${esc(p.person_id)}</code>
+          <div class="muted-note">${esc(p.relation || "")} ${accessPill}</div>
+        </div>
+        ${statusPill}
+      </div>
+      <div class="muted-note">${bp ? `Wektor: ${bp.dim || 512}-dim • aktualizacja: ${esc(fmtTime(bp.updated_at))}` : "Nagraj lub wgraj 2–3 krótkie próbki głosu (2–5 s)."}</div>
+      <div class="btn-row">
+        <button type="button" class="btn ${bp ? "btn-secondary" : "btn-primary"} btn-xs" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}">🎙️ ${bp ? "Próbki / +Dodaj" : "Nagraj głos"}</button>
+        ${bp ? `<button type="button" class="btn btn-danger btn-xs" data-bio-del-prof="${esc(p.person_id)}" data-bio-del-name="${esc(p.display_name)}">🗑️ Usuń wzorzec</button>` : ""}
+      </div>
+      ${moveHtml}
+    </div>`;
+  }).join("");
+}
+
+function renderBiometricsSamplesTable() {
+  const tbody = $("#bio-samples-tbody");
+  if (!tbody) return;
+  const fPerson = ($("#bio-samples-person-filter")?.value || "").trim().toLowerCase();
+  const q = ($("#bio-samples-search")?.value || "").trim().toLowerCase();
+  const rows = [];
+  for (const prof of (biometricsCache?.profiles || [])) {
+    if (fPerson && prof.person_id !== fPerson) continue;
+    for (const sp of (prof.samples || [])) {
+      const hay = `${prof.person_id} ${prof.display_name || ""} ${sp.sample_id} ${sp.label || ""} ${sp.source || ""}`.toLowerCase();
+      if (q && !hay.includes(q)) continue;
+      rows.push({ prof, sp });
+    }
+  }
+  rows.sort((a, b) => String(b.sp.created_at || "").localeCompare(String(a.sp.created_at || "")));
+  const cntPill = $("#bio-samples-count-pill");
+  if (cntPill) cntPill.textContent = `${rows.length} próbek`;
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak zapisanych próbek WAV pasujących do filtra.</td></tr>';
+    return;
+  }
+  const srcLabel = (s) => (s === "upload" ? "📁 plik" : (s === "continuous" ? "🏠 nasłuch" : (s === "post_factum" ? "📥 post factum" : "🎙️ mikrofon")));
+  tbody.innerHTML = rows.map(({ prof, sp }) => {
+    const pid = prof.person_id;
+    const pidQ = encodeURIComponent(pid);
+    const sidQ = encodeURIComponent(sp.sample_id);
+    const playUrl = `/api/audio/biometrics/sample?person_id=${pidQ}&sample_id=${sidQ}`;
+    const dlUrl = `${playUrl}&download=1`;
+    const durSec = ((sp.duration_ms || 0) / 1000).toFixed(1);
+    const kb = Math.max(1, Math.round((sp.size_bytes || 0) / 1024));
+    return `<tr>
+      <td><strong>${esc(prof.display_name || pid)}</strong><div class="muted-note"><code>${esc(pid)}</code></div></td>
+      <td>
+        <span class="pill pill-muted">${srcLabel(sp.source)}</span> <strong>${durSec} s</strong> (${kb} KB)
+        <div class="muted-note">${esc(fmtTime(sp.created_at))}</div>
+      </td>
+      <td>
+        <div class="inline-controls">
+          <input type="text" class="select-sm" style="min-width:140px;max-width:220px" value="${esc(sp.label || "")}" placeholder="Opis próbki…" data-bio-lbl-input="${esc(pid)}:${esc(sp.sample_id)}" />
+          <button type="button" class="btn btn-secondary btn-xs" data-bio-lbl-save-pid="${esc(pid)}" data-bio-lbl-save-sid="${esc(sp.sample_id)}" title="Zapisz opis próbki">💾</button>
+        </div>
+      </td>
+      <td>
+        <div class="btn-row">
+          <button type="button" class="btn btn-secondary btn-xs" data-vp-play-url="${esc(playUrl)}">▶️ Odsłuchaj</button>
+          <a class="btn btn-secondary btn-xs" href="${esc(dlUrl)}" download>⬇️ WAV</a>
+        </div>
+      </td>
+      <td>
+        <div class="inline-controls">
+          <select class="select-sm" style="font-size:11.5px;max-width:155px" data-bio-move-sample-sel="${esc(pid)}:${esc(sp.sample_id)}">
+            ${_personSelectOptionsHtml({ excludeId: pid, placeholder: "Przenieś do…" })}
+          </select>
+          <button type="button" class="btn btn-secondary btn-xs" data-bio-move-sample-pid="${esc(pid)}" data-bio-move-sample-sid="${esc(sp.sample_id)}">🔀</button>
+        </div>
+      </td>
+      <td>
+        <button type="button" class="btn btn-danger btn-xs" data-bio-del-sample-pid="${esc(pid)}" data-bio-del-sample-sid="${esc(sp.sample_id)}" title="Usuń próbkę i przelicz wzorzec">🗑️</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function loadBiometricsInbox({ silent = false } = {}) {
+  try {
+    const onlyUn = !!$("#bio-inbox-only-unassigned")?.checked;
+    const data = await apiJson(`/api/audio/biometrics/inbox?only_unassigned=${onlyUn ? 1 : 0}&limit=40`);
+    bioInboxCache = data.clips || [];
+    renderBiometricsInbox();
+    const unassigned = bioInboxCache.filter((c) => !c.assigned_person_id).length;
+    const badge = $("#bio-inbox-badge");
+    if (badge) {
+      badge.textContent = String(unassigned);
+      badge.className = `pill ${unassigned > 0 ? "pill-warn" : "pill-muted"}`;
+    }
+    return bioInboxCache;
+  } catch (err) {
+    if (!silent) showToast(`Błąd kolejki post factum: ${err.message}`, true);
+    return [];
+  }
+}
+
+function renderBiometricsInbox() {
+  const wrap = $("#bio-inbox-list");
+  if (!wrap) return;
+  if (!bioInboxCache.length) {
+    wrap.innerHTML = '<div class="muted-note">Brak nagrań w kolejce post factum. Każda wypowiedź nagrana w Czacie (🎙️ Mów), trybie 🏠 Nasłuch lub teście biometrii pojawi się tutaj lokalnie, abyś mógł ją odsłuchać i przypisać właściwej osobie.</div>';
+    return;
+  }
+  const srcLbl = (s) => (s === "continuous" ? "🏠 Nasłuch" : (s === "verify" ? "🧪 Test" : "🎙️ Czat"));
+  wrap.innerHTML = bioInboxCache.map((c) => {
+    const cid = c.clip_id;
+    const playUrl = `/api/audio/biometrics/inbox/audio?clip_id=${encodeURIComponent(cid)}`;
+    const dlUrl = `${playUrl}&download=1`;
+    const durSec = ((c.duration_ms || 0) / 1000).toFixed(1);
+    const scorePct = Math.round(Number(c.score || 0) * 100);
+    const assigned = !!c.assigned_person_id;
+    const detPill = c.confident
+      ? `<span class="pill pill-ok">🧬 Wykryto: ${esc(c.detected_name)} (${scorePct}%)</span>`
+      : `<span class="pill pill-warn">❓ ${esc(c.detected_name || "Nieznany głos")} (${scorePct}% • ${esc(c.reason || "brak dopasowania")})</span>`;
+    const assignPill = assigned
+      ? `<span class="pill pill-ok">✅ Przypisano → ${esc(c.assigned_display_name || c.assigned_person_id)}</span>`
+      : '<span class="pill pill-muted">Oczekuje na przypisanie</span>';
+    const l1Pill = c.l1_utterance_id != null ? `<span class="pill pill-blue">L1 #${c.l1_utterance_id}</span>` : "";
+    return `<div class="bio-inbox-item ${assigned ? "is-assigned" : "is-unassigned"}">
+      <div class="card-header">
+        <div class="dbg-pills">
+          <span class="pill pill-muted">${srcLbl(c.source)} • ${esc(c.zone || "biuro")}</span>
+          <span><strong>${durSec} s</strong> • ${esc(fmtTime(c.created_at))}</span>
+          ${detPill}
+          ${l1Pill}
+          ${assignPill}
+        </div>
+        <div class="btn-row">
+          <button type="button" class="btn btn-secondary btn-xs" data-vp-play-url="${esc(playUrl)}">▶️ Odsłuchaj</button>
+          <a class="btn btn-secondary btn-xs" href="${esc(dlUrl)}" download>⬇️ WAV</a>
+          <button type="button" class="btn btn-danger btn-xs" data-bio-inbox-del="${esc(cid)}" title="Odrzuć / usuń z kolejki">🗑️</button>
+        </div>
+      </div>
+      ${c.text ? `<div class="muted-note" style="color:var(--text)">„${esc(c.text)}”</div>` : ""}
+      <div class="inline-controls" style="flex-wrap:wrap;gap:8px">
+        <select class="select-sm" style="max-width:210px" data-bio-inbox-person="${esc(cid)}">
+          ${_personSelectOptionsHtml({ placeholder: "Wybierz kontakt z katalogu…" })}
+        </select>
+        <label class="chk" style="font-size:11.5px"><input type="checkbox" data-bio-inbox-enroll="${esc(cid)}" checked /> 🧬 Dodaj jako próbkę głosu</label>
+        ${c.l1_utterance_id != null ? `<label class="chk" style="font-size:11.5px"><input type="checkbox" data-bio-inbox-l1="${esc(cid)}" checked /> 📝 Popraw mówcę w L1 #${c.l1_utterance_id}</label>` : ""}
+        <button type="button" class="btn btn-primary btn-xs" data-bio-inbox-assign="${esc(cid)}">✅ Przypisz post factum</button>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+async function loadBiometricsL1Attribution() {
+  const sp = $("#bio-l1-speaker-filter")?.value || "unknown";
+  const q = ($("#bio-l1-search")?.value || "").trim();
+  const data = await apiJson(`/api/audio/biometrics/unattributed-l1?speaker=${encodeURIComponent(sp)}&q=${encodeURIComponent(q)}&limit=80`);
+  bioL1Cache = data.rows || [];
+  renderBiometricsL1Table();
+}
+
+function updateBioL1BatchButton() {
+  const n = $$(".bio-l1-chk:checked").length;
+  const btn = $("#btn-bio-l1-batch-assign");
+  if (btn) {
+    btn.disabled = n === 0;
+    btn.textContent = n > 0 ? `✅ Przypisz zaznaczone (${n})` : "✅ Przypisz zaznaczone";
+  }
+}
+
+function renderBiometricsL1Table() {
+  const tbody = $("#bio-l1-tbody");
+  if (!tbody) return;
+  const pill = $("#bio-l1-count-pill");
+  if (pill) pill.textContent = `${bioL1Cache.length} wypowiedzi`;
+  if ($("#bio-l1-chk-all")) $("#bio-l1-chk-all").checked = false;
+  updateBioL1BatchButton();
+  if (!bioL1Cache.length) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Brak wypowiedzi L1 pasujących do filtra.</td></tr>';
+    return;
+  }
+  const optsHtml = _personSelectOptionsHtml({ placeholder: "Przypisz do…" });
+  tbody.innerHTML = bioL1Cache.map((r) => `<tr>
+    <td><input type="checkbox" class="bio-l1-chk" value="${r.utterance_id}" /></td>
+    <td><div>${esc(fmtTime(r.ts))}</div><div class="muted-note">${esc(r.zone)} • #${r.utterance_id}</div></td>
+    <td><span class="pill ${["unknown", "guest", "gosc", ""].includes(String(r.speaker || "").toLowerCase()) ? "pill-warn" : "pill-blue"}">${esc(r.speaker || "unknown")}</span></td>
+    <td>${esc(r.text || "")}</td>
+    <td>
+      <div class="inline-controls">
+        <select class="select-sm" style="max-width:165px;font-size:11.5px" data-bio-l1-row-sel="${r.utterance_id}">${optsHtml}</select>
+        <button type="button" class="btn btn-primary btn-xs" data-bio-l1-row-btn="${r.utterance_id}">✅</button>
+      </div>
+    </td>
+  </tr>`).join("");
+}
+
+function renderBiometricsVerifyResult(r) {
+  const box = $("#bio-verify-box");
+  if (!box) return;
+  const pct = Math.round(Number(r.score || 0) * 100);
+  const thPct = Math.round(Number(r.threshold || 0.58) * 100);
+  const rows = Object.entries(r.scores || {})
+    .sort((a, b) => Number(b[1]) - Number(a[1]))
+    .map(([pid, sc]) => {
+      const pPct = Math.max(0, Math.min(100, Math.round(Number(sc) * 100)));
+      const isWin = r.confident && pid === r.detected_speaker;
+      const prof = findPersonInCache(pid);
+      const lbl = prof ? prof.display_name : pid;
+      return `<div class="bio-score-row">
+        <strong>${esc(lbl)}</strong>
+        <div class="bio-score-bar"><div class="bio-score-fill ${isWin ? "is-match" : ""}" style="width:${pPct}%"></div></div>
+        <span>${pPct}%</span>
+      </div>`;
+    }).join("");
+  const head = r.confident
+    ? `<div class="alert alert-ok">✅ Rozpoznano: <strong>${esc(r.detected_name)}</strong> (${pct}% ≥ próg ${thPct}% • ${r.latency_ms} ms)</div>`
+    : `<div class="alert alert-warn">⚠️ Wynik: <strong>${esc(r.detected_name || "Nieznany głos")}</strong> (${pct}%, powód: <code>${esc(r.reason)}</code> • ${r.latency_ms} ms) — klip trafił też do zakładki <strong>📥 Post factum</strong></div>`;
+  box.innerHTML = `${head}${rows ? `<div class="bio-score-list">${rows}</div>` : ""}`;
+}
+
+async function runBiometricsVerifyFile(file) {
+  if (!file) return;
+  const box = $("#bio-verify-box");
+  if (box) box.innerHTML = `<div class="muted-note">🧬 Analizuję plik „${esc(file.name)}” (dekodowanie + wektor CAM++_LM)…</div>`;
+  try {
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const s = String(reader.result || "");
+        const idx = s.indexOf(",");
+        resolve(idx >= 0 ? s.slice(idx + 1) : s);
+      };
+      reader.onerror = () => reject(new Error("Nie udało się odczytać pliku"));
+      reader.readAsDataURL(file);
+    });
+    const r = await apiJson("/api/audio/biometrics/verify", {
+      method: "POST",
+      body: JSON.stringify({ audio_b64: b64 }),
+    });
+    renderBiometricsVerifyResult(r);
+    await loadBiometricsInbox({ silent: true });
+  } catch (err) {
+    if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
   }
 }
 
@@ -4676,6 +4945,7 @@ async function uploadVoiceprintFile(file) {
     syncPersonSelectorsAcrossUI();
     renderBiometricsCard();
     renderPersonsTable();
+    if (activeTab === "biometrics") renderBiometricsHub();
     refreshVoiceprintModalStatus();
     const consTag = res.consistency_with_previous != null
       ? ` • zgodność z poprzednimi: <strong>${Math.round(res.consistency_with_previous * 100)}%</strong>`
@@ -4731,6 +5001,7 @@ async function toggleVoiceprintEnrollmentRecording() {
         syncPersonSelectorsAcrossUI();
         renderBiometricsCard();
         renderPersonsTable();
+        if (activeTab === "biometrics") renderBiometricsHub();
         refreshVoiceprintModalStatus();
         vpModalState.phraseIdx = (vpModalState.phraseIdx + 1) % VOICE_ENROLL_PHRASES.length;
         $("#vp-phrase-text").textContent = `„${VOICE_ENROLL_PHRASES[vpModalState.phraseIdx]}”`;
@@ -4774,25 +5045,8 @@ async function runBiometricsVerifyTest() {
           method: "POST",
           body: JSON.stringify({ audio_b64: wavB64 }),
         });
-        const pct = Math.round(Number(r.score || 0) * 100);
-        const thPct = Math.round(Number(r.threshold || 0.58) * 100);
-        const rows = Object.entries(r.scores || {})
-          .sort((a, b) => Number(b[1]) - Number(a[1]))
-          .map(([pid, sc]) => {
-            const pPct = Math.max(0, Math.min(100, Math.round(Number(sc) * 100)));
-            const isWin = r.confident && pid === r.detected_speaker;
-            const prof = findPersonInCache(pid);
-            const lbl = prof ? prof.display_name : pid;
-            return `<div class="bio-score-row">
-              <strong>${esc(lbl)}</strong>
-              <div class="bio-score-bar"><div class="bio-score-fill ${isWin ? "is-match" : ""}" style="width:${pPct}%"></div></div>
-              <span>${pPct}%</span>
-            </div>`;
-          }).join("");
-        const head = r.confident
-          ? `<div class="alert alert-ok">✅ Rozpoznano: <strong>${esc(r.detected_name)}</strong> (${pct}% ≥ próg ${thPct}% • ${r.latency_ms} ms)</div>`
-          : `<div class="alert alert-warn">⚠️ Wynik: <strong>${esc(r.detected_name || "Nieznany głos")}</strong> (${pct}%, powód: <code>${esc(r.reason)}</code> • ${r.latency_ms} ms)</div>`;
-        box.innerHTML = `${head}${rows ? `<div class="bio-score-list">${rows}</div>` : ""}`;
+        renderBiometricsVerifyResult(r);
+        await loadBiometricsInbox({ silent: true });
       } catch (err) {
         box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
       }
@@ -5126,7 +5380,120 @@ async function loadBridgesTab() {
     ["Sparowane konta", sigOn ? esc((sig.accounts || []).map((a) => a.number).join(", ")) : '<span class="muted-note">brak — kliknij QR poniżej</span>'],
   ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
 
+  if (sig.chat) {
+    renderSignalChatPanel(sig.chat);
+  } else {
+    apiJson("/api/bridges/signal/chat-config").then(renderSignalChatPanel).catch(() => {});
+  }
+
   await Promise.all([pollMatrixBridge("whatsapp"), pollMatrixBridge("messenger")]);
+}
+
+function renderSignalChatPanel(chat) {
+  if (!chat) return;
+  signalChatOverviewCache = chat;
+  const w = chat.worker || {};
+  const wPill = $("#signal-worker-pill");
+  if (wPill) {
+    if (w.connected) {
+      wPill.textContent = `🟢 Nasłuchuje na żywo (odp.: ${w.replies_sent ?? 0})`;
+      wPill.className = "pill pill-ok";
+    } else if (chat.account) {
+      wPill.textContent = `🟡 Konto sparowane • worker uruchamia się`;
+      wPill.className = "pill pill-warn";
+    } else {
+      wPill.textContent = "⚪ Niesparowany";
+      wPill.className = "pill pill-muted";
+    }
+  }
+
+  const howto = $("#signal-howto-box");
+  if (howto) {
+    if (!chat.account) {
+      howto.innerHTML = '<div class="alert alert-warn">Sparuj konto Signal kodem QR poniżej, aby uruchomić rozmowy 1:1 i czat grupowy z Alfredem.</div>';
+    } else if (chat.topology === "linked_device") {
+      const ownerName = esc(chat.owner_display_name || chat.owner_person_id || "Domownik");
+      const martaNum = esc(chat.resident_phones?.marta || "+48517459221");
+      howto.innerHTML = `<div class="signal-howto-grid">
+        <div class="signal-howto-box">
+          <strong>📝 Rozmowa 1:1 z Alfredem (Twój sejf):</strong><br/>
+          Sparowano Twój numer (<strong>${esc(chat.account)}</strong> — ${ownerName}) jako <em>Linked Device</em>.<br/>
+          Otwórz w Signalu czat <strong>„Notatka dla siebie” (Note to Self)</strong> i po prostu napisz pytanie! Alfred odpowie w tym samym czacie z prefiksem <code>🤖 Alfred:</code> (pełny dostęp do Twojego sejfu lokalnie na Bocianie).<br/>
+          <em>W DM z Martą możesz też wywołać Alfreda pisząc <code>Alfred, ...</code>.</em>
+        </div>
+        <div class="signal-howto-box">
+          <strong>👥 Czat grupowy (Przemek + Marta + Alfred):</strong><br/>
+          Kliknij poniżej <strong>„➕ Utwórz grupę Dom (Alfred)”</strong> (lub włącz Alfreda w istniejącej grupie w tabeli).<br/>
+          • W dedykowanej grupie (tryb <strong>Zawsze</strong>) oboje piszecie naturalnie do Alfreda.<br/>
+          • W istniejących grupach tryb <strong>Na hasło „Alfred,”</strong> reaguje tylko na wywołanie.<br/>
+          • Grupy znajomych są <strong>domyślnie wyłączone (🚫)</strong>. Sejfy nigdy nie wyciekają na grupę!
+        </div>
+      </div>`;
+      const memInp = $("#sig-new-grp-members");
+      if (memInp && !memInp.value.trim()) memInp.value = martaNum;
+    } else {
+      howto.innerHTML = `<div class="signal-howto-grid">
+        <div class="signal-howto-box">
+          <strong>💬 Rozmowa 1:1 (dedykowany numer Alfreda):</strong><br/>
+          Przemek i Marta mogą pisać zwykłe wiadomości 1:1 na numer <strong>${esc(chat.account)}</strong> — każdy domownik dostaje swój własny kanał 1:1 i dostęp wyłącznie do własnego sejfu.
+        </div>
+        <div class="signal-howto-box">
+          <strong>👥 Czat grupowy:</strong><br/>
+          Dodaj numer <strong>${esc(chat.account)}</strong> do grupy rodzinnej lub utwórz grupę poniżej i wybierz tryb <strong>Zawsze</strong> lub <strong>Na hasło „Alfred,”</strong>.
+        </div>
+      </div>`;
+    }
+  }
+
+  const cfg = chat.config || {};
+  if ($("#sig-cfg-enabled")) $("#sig-cfg-enabled").checked = cfg.enabled !== false;
+  if ($("#sig-cfg-nts")) $("#sig-cfg-nts").checked = cfg.note_to_self_enabled !== false;
+  if ($("#sig-cfg-dm-mention")) $("#sig-cfg-dm-mention").checked = cfg.dm_mention_enabled !== false;
+  if ($("#sig-cfg-archive")) $("#sig-cfg-archive").checked = cfg.archive_incoming !== false;
+
+  const groups = chat.groups || [];
+  const gCnt = $("#sig-groups-count-pill");
+  if (gCnt) gCnt.textContent = `${groups.length} grup`;
+
+  const tbody = $("#signal-groups-tbody");
+  if (tbody) {
+    if (!groups.length) {
+      tbody.innerHTML = `<tr><td colspan="3" class="muted-note">${chat.groups_error ? esc(chat.groups_error) : "Brak wykrytych grup Signal — utwórz grupę „Dom (Alfred)” poniżej."}</td></tr>`;
+    } else {
+      tbody.innerHTML = groups.map((g) => {
+        const privPill = g.residents_only
+          ? '<span class="pill pill-ok">🏠 Tylko domownicy (FAMILY)</span>'
+          : `<span class="pill pill-warn">👥 ${g.members_count} osób (GUESTS)</span>`;
+        const memPreview = (g.member_labels || []).slice(0, 4).join(", ") + ((g.member_labels || []).length > 4 ? ` +${g.member_labels.length - 4}` : "");
+        return `<tr>
+          <td><strong>${esc(g.name)}</strong><div class="muted-note" style="font-size:10.5px"><code>${esc(g.id.slice(0, 22))}…</code></div></td>
+          <td>${privPill}<div class="muted-note mt-4">${esc(memPreview)}</div></td>
+          <td>
+            <select class="select-sm" data-sig-group-mode="${esc(g.id)}">
+              <option value="off" ${g.mode === "off" ? "selected" : ""}>🚫 Wyłączona (ignoruj)</option>
+              <option value="archive_only" ${g.mode === "archive_only" ? "selected" : ""}>📥 Tylko archiwizuj</option>
+              <option value="mention" ${g.mode === "mention" ? "selected" : ""}>📣 Na hasło „Alfred,”</option>
+              <option value="always" ${g.mode === "always" ? "selected" : ""}>💬 Zawsze odpowiadaj</option>
+            </select>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+  }
+
+  // Populate datalist for 1:1 / Group test send
+  const dl = $("#signal-test-targets");
+  if (dl) {
+    const opts = [];
+    if (chat.account) opts.push(`<option value="${esc(chat.account)}">📝 Notatka dla siebie (${esc(chat.account)})</option>`);
+    for (const [k, ph] of Object.entries(chat.resident_phones || {})) {
+      if (ph && ph !== chat.account) opts.push(`<option value="${esc(ph)}">👤 ${esc(k)} (${esc(ph)})</option>`);
+    }
+    for (const g of groups) {
+      opts.push(`<option value="${esc(g.id)}">👥 Grupa: ${esc(g.name)}</option>`);
+    }
+    dl.innerHTML = opts.join("");
+  }
 }
 
 function renderBackfillStatus(data) {
@@ -6099,7 +6466,8 @@ function buildCommandPaletteItems(query) {
     { icon: "🧠", title: "Pamięć & Dreaming", sub: "Zakładka 4 • L1/L2/L3, Sejfy, Kasowanie", run: () => switchTab("memory") },
     { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Zakładka 5 • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
     { icon: "👥", title: "Katalog osób i kontaktów", sub: "Zakładka 6 • Telefony WA/Signal, mapowanie Messenger", run: () => switchTab("persons") },
-    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 7 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
+    { icon: "🧬", title: "Biometria głosu", sub: "Zakładka 7 • Wzorce, próbki WAV, przypisywanie post factum", run: () => switchTab("biometrics") },
+    { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 8 • WhatsApp, Messenger, Signal 1:1 i Grupy, Backfill", run: () => switchTab("bridges") },
     { icon: "🗑️", title: "Usuwanie danych", sub: "Zakładka 7 • Wybrane kategorie, Zakres dat, Pełny reset, Loginy", run: () => switchTab("cleanup") },
     { icon: "🔑", title: "Tokeny i Konfiguracja", sub: "Zakładka 8 • .env, Home Assistant", run: () => switchTab("config") },
     { icon: "📜", title: "Audyt i Logi", sub: "Zakładka 7 • Logi Docker, Egress, Sejfy", run: () => switchTab("audit") },
@@ -6335,8 +6703,183 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#chat-vault-live-pill")?.addEventListener("click", () => {
     if ($("#chat-speaker")?.value === "auto") {
-      switchTab("persons");
-      setTimeout(() => $("#biometrics-card")?.scrollIntoView({ behavior: "smooth", block: "start" }), 150);
+      switchTab("biometrics");
+    }
+  });
+  $("#btn-persons-goto-biometrics")?.addEventListener("click", () => switchTab("biometrics"));
+  $("#btn-bio-goto-persons")?.addEventListener("click", () => switchTab("persons"));
+  $("#btn-bio-goto-cleanup")?.addEventListener("click", () => {
+    switchTab("cleanup");
+    switchCleanupSubtab("selective");
+  });
+  $$("#bio-subtabs .subtab-btn").forEach((b) =>
+    b.addEventListener("click", () => switchBioSubtab(b.dataset.bioSubtab))
+  );
+  $("#btn-bio-quick-enroll")?.addEventListener("click", () => {
+    const pid = $("#bio-quick-person")?.value;
+    if (!pid) return;
+    const p = findPersonInCache(pid);
+    openVoiceprintModal(pid, p?.display_name || pid);
+  });
+  $("#bio-verify-file")?.addEventListener("change", async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) await runBiometricsVerifyFile(f);
+  });
+  $("#bio-samples-person-filter")?.addEventListener("change", renderBiometricsSamplesTable);
+  $("#bio-samples-search")?.addEventListener("input", renderBiometricsSamplesTable);
+  $("#bio-inbox-only-unassigned")?.addEventListener("change", () => loadBiometricsInbox());
+  $("#btn-bio-inbox-refresh")?.addEventListener("click", () => loadBiometricsInbox());
+  $("#btn-bio-inbox-clear")?.addEventListener("click", async () => {
+    if (!confirm("Wyczyścić całą lokalną kolejkę nagrań post factum?")) return;
+    try {
+      const r = await apiJson("/api/audio/biometrics/inbox/delete", { method: "POST", body: JSON.stringify({ all: true }) });
+      bioInboxCache = r.inbox || [];
+      renderBiometricsInbox();
+      await loadBiometricsStatus({ silent: true });
+      showToast(`🗑️ Wyczyszczono kolejkę post factum (${r.deleted} klipów)`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("#btn-bio-l1-refresh")?.addEventListener("click", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
+  $("#bio-l1-speaker-filter")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
+  $("#bio-l1-search")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); loadBiometricsL1Attribution().catch((err) => showToast(err.message, true)); }
+  });
+  $("#bio-l1-chk-all")?.addEventListener("change", (e) => {
+    $$(".bio-l1-chk").forEach((cb) => { cb.checked = e.target.checked; });
+    updateBioL1BatchButton();
+  });
+  $("#bio-l1-tbody")?.addEventListener("change", (e) => {
+    if (e.target.classList?.contains("bio-l1-chk")) updateBioL1BatchButton();
+  });
+  $("#btn-bio-l1-batch-assign")?.addEventListener("click", async () => {
+    const ids = $$(".bio-l1-chk:checked").map((cb) => Number(cb.value));
+    const pid = $("#bio-l1-target-person")?.value;
+    if (!ids.length || !pid) return;
+    try {
+      const r = await apiJson("/api/audio/biometrics/l1/reassign", {
+        method: "POST",
+        body: JSON.stringify({ utterance_ids: ids, person_id: pid }),
+      });
+      showToast(`✅ Zmieniono mówcę w ${r.updated} wypowiedziach L1 → ${pid} (L2 do rekompresji: ${r.l2_marked_recompress})`);
+      await loadBiometricsL1Attribution();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("#tab-biometrics")?.addEventListener("click", async (e) => {
+    const t = e.target.closest("button");
+    if (!t) return;
+    try {
+      if (t.dataset.bioDelProf) {
+        const pid = t.dataset.bioDelProf;
+        const nm = t.dataset.bioDelName || pid;
+        if (!confirm(`Usunąć wzorzec głosu i wszystkie próbki WAV dla „${nm}”?`)) return;
+        const r = await apiJson("/api/audio/biometrics/delete", { method: "POST", body: JSON.stringify({ person_id: pid }) });
+        biometricsCache = r.biometrics || biometricsCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        renderBiometricsHub();
+        showToast(`🗑️ Usunięto wzorzec głosu: ${nm}`);
+      } else if (t.dataset.bioMoveProfBtn) {
+        const src = t.dataset.bioMoveProfBtn;
+        const sel = document.querySelector(`[data-bio-move-prof-sel="${CSS.escape(src)}"]`);
+        const dst = sel?.value;
+        if (!dst) { showToast("Wybierz docelową osobę z listy", true); return; }
+        if (!confirm(`Przenieść / scalić cały wzorzec i próbki WAV z „${src}” do „${dst}”?`)) return;
+        const r = await apiJson("/api/audio/biometrics/profile/reassign", {
+          method: "POST",
+          body: JSON.stringify({ from_person_id: src, to_person_id: dst }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        renderBiometricsHub();
+        showToast(`🔀 Przeniesiono wzorzec ${src} → ${dst} (${r.moved_samples} próbek WAV)`);
+      } else if (t.dataset.bioLblSavePid) {
+        const pid = t.dataset.bioLblSavePid;
+        const sid = t.dataset.bioLblSaveSid;
+        const inp = document.querySelector(`[data-bio-lbl-input="${CSS.escape(pid + ":" + sid)}"]`);
+        const r = await apiJson("/api/audio/biometrics/sample/update", {
+          method: "POST",
+          body: JSON.stringify({ person_id: pid, sample_id: sid, label: inp?.value || "" }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        renderBiometricsHub();
+        showToast("💾 Zapisano etykietę próbki głosu");
+      } else if (t.dataset.bioMoveSamplePid) {
+        const src = t.dataset.bioMoveSamplePid;
+        const sid = t.dataset.bioMoveSampleSid;
+        const sel = document.querySelector(`[data-bio-move-sample-sel="${CSS.escape(src + ":" + sid)}"]`);
+        const dst = sel?.value;
+        if (!dst) { showToast("Wybierz docelową osobę", true); return; }
+        const r = await apiJson("/api/audio/biometrics/sample/reassign", {
+          method: "POST",
+          body: JSON.stringify({ from_person_id: src, sample_id: sid, to_person_id: dst }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        renderBiometricsHub();
+        showToast(`🔀 Przeniesiono próbkę WAV z ${src} → ${dst} i przeliczono oba wzorce`);
+      } else if (t.dataset.bioDelSamplePid) {
+        const pid = t.dataset.bioDelSamplePid;
+        const sid = t.dataset.bioDelSampleSid;
+        if (!confirm("Usunąć tę próbkę WAV i przeliczyć wzorzec głosu z pozostałych?")) return;
+        const r = await apiJson("/api/audio/biometrics/sample/delete", {
+          method: "POST",
+          body: JSON.stringify({ person_id: pid, sample_id: sid }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        renderBiometricsHub();
+        showToast("🗑️ Usunięto próbkę WAV i przeliczono wzorzec");
+      } else if (t.dataset.bioInboxAssign) {
+        const cid = t.dataset.bioInboxAssign;
+        const sel = document.querySelector(`[data-bio-inbox-person="${CSS.escape(cid)}"]`);
+        const pid = sel?.value;
+        if (!pid) { showToast("Wybierz kontakt z Katalogu osób", true); return; }
+        const doEnroll = !!document.querySelector(`[data-bio-inbox-enroll="${CSS.escape(cid)}"]`)?.checked;
+        const l1Chk = document.querySelector(`[data-bio-inbox-l1="${CSS.escape(cid)}"]`);
+        const doL1 = l1Chk ? !!l1Chk.checked : true;
+        const r = await apiJson("/api/audio/biometrics/inbox/assign", {
+          method: "POST",
+          body: JSON.stringify({ clip_id: cid, person_id: pid, enroll_sample: doEnroll, update_l1: doL1 }),
+        });
+        biometricsCache = r.biometrics || biometricsCache;
+        bioInboxCache = r.inbox || bioInboxCache;
+        syncPersonSelectorsAcrossUI();
+        renderBiometricsCard();
+        renderBiometricsHub();
+        renderBiometricsInbox();
+        showToast(`✅ Przypisano klip post factum → ${r.display_name}${doEnroll ? " (+nowa próbka głosu)" : ""}`);
+      } else if (t.dataset.bioInboxDel) {
+        const cid = t.dataset.bioInboxDel;
+        const r = await apiJson("/api/audio/biometrics/inbox/delete", {
+          method: "POST",
+          body: JSON.stringify({ clip_id: cid }),
+        });
+        bioInboxCache = r.inbox || [];
+        renderBiometricsInbox();
+        await loadBiometricsStatus({ silent: true });
+        showToast("🗑️ Usunięto klip z kolejki");
+      } else if (t.dataset.bioL1RowBtn) {
+        const uid = Number(t.dataset.bioL1RowBtn);
+        const sel = document.querySelector(`[data-bio-l1-row-sel="${uid}"]`);
+        const pid = sel?.value;
+        if (!pid) { showToast("Wybierz osobę z listy", true); return; }
+        await apiJson("/api/audio/biometrics/l1/reassign", {
+          method: "POST",
+          body: JSON.stringify({ utterance_ids: [uid], person_id: pid }),
+        });
+        showToast(`✅ Przypisano L1 #${uid} → ${pid}`);
+        await loadBiometricsL1Attribution();
+      }
+    } catch (err) {
+      showToast(err.message || "Błąd operacji biometrii", true);
     }
   });
   $("#btn-bio-verify")?.addEventListener("click", () => runBiometricsVerifyTest());
@@ -6347,6 +6890,7 @@ document.addEventListener("DOMContentLoaded", () => {
       syncPersonSelectorsAcrossUI();
       renderBiometricsCard();
       renderPersonsTable();
+      if (activeTab === "biometrics") renderBiometricsHub();
       showToast(`🔄 Przeliczono wektory głosu (${r.total_persons} osób, ${r.total_samples} próbek WAV)`);
     } catch (err) {
       showToast(err.message, true);
@@ -6423,6 +6967,7 @@ document.addEventListener("DOMContentLoaded", () => {
       syncPersonSelectorsAcrossUI();
       renderBiometricsCard();
       renderPersonsTable();
+      if (activeTab === "biometrics") renderBiometricsHub();
       refreshVoiceprintModalStatus();
       $("#vp-feedback").innerHTML = '<div class="alert alert-info">🗑️ Usunięto wzór głosu.</div>';
       showToast(`Usunięto wzór głosu: ${vpModalState.displayName}`);
@@ -6663,6 +7208,7 @@ document.addEventListener("DOMContentLoaded", () => {
           syncPersonSelectorsAcrossUI();
           renderBiometricsCard();
           renderPersonsTable();
+          if (activeTab === "biometrics") renderBiometricsHub();
           refreshVoiceprintModalStatus();
           showToast("🗑️ Usunięto próbkę WAV i przeliczono wzór głosu");
         } catch (err) {
@@ -7216,7 +7762,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Factory Reset — Wipe EVERYTHING across ALL databases (alfred, synapse, mautrix_*, Redis, Signal)
   $("#btn-nuke-preview")?.addEventListener("click", () => runWipeAllDatabases(true).catch((e) => showToast(e.message, true)));
   $("#nuke-confirm-phrase")?.addEventListener("input", updateNukeButtonState);
-  ["#nuke-alfred-db", "#nuke-bridges-db", "#nuke-redis", "#nuke-signal", "#nuke-reset-persons"].forEach((sel) => {
+  ["#nuke-alfred-db", "#nuke-bridges-db", "#nuke-redis", "#nuke-signal", "#nuke-biometrics", "#nuke-reset-persons"].forEach((sel) => {
     $(sel)?.addEventListener("change", updateNukeButtonState);
   });
   $("#btn-nuke-exec")?.addEventListener("click", () => {
@@ -7584,18 +8130,85 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-fb-poll").addEventListener("click", () => pollMatrixBridge("messenger"));
   $("#btn-signal-refresh").addEventListener("click", () => loadBridgesTab().catch((e) => showToast(e.message, true)));
+  $("#btn-sig-groups-refresh")?.addEventListener("click", async () => {
+    try {
+      const ov = await apiJson("/api/bridges/signal/chat-config?refresh=1");
+      renderSignalChatPanel(ov);
+      showToast(`Odświeżono grupy Signal (${(ov.groups || []).length})`);
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  $("#btn-sig-cfg-save")?.addEventListener("click", async () => {
+    try {
+      const r = await apiJson("/api/bridges/signal/chat-config", {
+        method: "POST",
+        body: JSON.stringify({
+          enabled: !!$("#sig-cfg-enabled")?.checked,
+          note_to_self_enabled: !!$("#sig-cfg-nts")?.checked,
+          dm_mention_enabled: !!$("#sig-cfg-dm-mention")?.checked,
+          archive_incoming: !!$("#sig-cfg-archive")?.checked,
+        }),
+      });
+      if (r.overview) renderSignalChatPanel(r.overview);
+      showToast("💾 Zapisano ustawienia rozmów Signal (aktywne natychmiast)");
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  $("#signal-groups-tbody")?.addEventListener("change", async (e) => {
+    const sel = e.target.closest("[data-sig-group-mode]");
+    if (!sel) return;
+    const gid = sel.dataset.sigGroupMode;
+    const mode = sel.value;
+    try {
+      const r = await apiJson("/api/bridges/signal/chat-config", {
+        method: "POST",
+        body: JSON.stringify({ group_modes: { [gid]: mode } }),
+      });
+      if (r.overview) renderSignalChatPanel(r.overview);
+      showToast(`✅ Zapisano tryb grupy Signal: ${mode}`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("#btn-sig-create-group")?.addEventListener("click", async () => {
+    const name = ($("#sig-new-grp-name")?.value || "Dom (Alfred)").trim();
+    const members = ($("#sig-new-grp-members")?.value || "").trim();
+    const mode = $("#sig-new-grp-mode")?.value || "always";
+    const box = $("#sig-create-group-result");
+    try {
+      const r = await apiJson("/api/bridges/signal/groups/create", {
+        method: "POST",
+        body: JSON.stringify({ name, members, mode }),
+      });
+      if (r.overview) renderSignalChatPanel(r.overview);
+      if (box) box.innerHTML = `<div class="alert alert-ok">✅ Utworzono grupę Signal <strong>„${esc(name)}”</strong> i włączono tryb <code>${esc(mode)}</code>! Możesz już pisać w tej grupie z Alfredem.</div>`;
+      showToast(`Utworzono grupę Signal „${name}”`);
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    }
+  });
+  $("#btn-signal-test-self")?.addEventListener("click", () => {
+    const acc = signalChatOverviewCache?.account || "";
+    if (!acc) { showToast("Brak sparowanego konta Signal", true); return; }
+    if ($("#signal-test-to")) $("#signal-test-to").value = acc;
+    if ($("#signal-test-msg")) $("#signal-test-msg").value = "Cześć! Test Notatki dla siebie z panelu Alfreda.";
+  });
   $("#btn-signal-qr").addEventListener("click", () => {
     openPairModal({ platform: "signal", user: "przemek", mode: "qr" }).catch((e) => showToast(e.message, true));
   });
   $("#btn-signal-test").addEventListener("click", async () => {
     try {
+      const target = ($("#signal-test-to").value || "").trim();
       const r = await apiJson("/api/bridges/signal/test", {
         method: "POST",
-        body: JSON.stringify({ recipient: $("#signal-test-to").value, message: $("#signal-test-msg").value }),
+        body: JSON.stringify({ recipient: target, message: $("#signal-test-msg").value, is_group: target.startsWith("group.") }),
       });
-      $("#signal-test-result").innerHTML = `<div class="alert alert-ok"><code>${esc(JSON.stringify(r))}</code></div>`;
+      $("#signal-test-result").innerHTML = `<div class="alert alert-ok">✅ Wysłano! <code>${esc(JSON.stringify(r))}</code></div>`;
     } catch (e) {
-      $("#signal-test-result").innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`;
+      $("#signal-test-result").innerHTML = `<div class="alert alert-err">❌ ${esc(e.message)}</div>`;
     }
   });
 

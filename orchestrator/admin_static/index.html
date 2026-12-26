@@ -34,6 +34,7 @@
         <button class="nav-btn" data-tab="memory">🧠 Pamięć &amp; Dreaming</button>
         <button class="nav-btn" data-tab="kg">🕸️ Graf Wiedzy (KG)</button>
         <button class="nav-btn" data-tab="persons">👥 Katalog osób</button>
+        <button class="nav-btn" data-tab="biometrics">🧬 Biometria głosu</button>
         <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
         <button class="nav-btn nav-btn-danger" data-tab="cleanup">🗑️ Usuwanie danych</button>
         <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
@@ -748,29 +749,17 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
-        <div id="biometrics-card" class="card mt-12">
+        <div class="card mt-12">
           <div class="card-header">
             <div>
               <h2>🧬 Biometria głosu (rozpoznawanie mówcy w trybie „Auto” i w domu)</h2>
-              <div class="muted-note mt-4">100% lokalny model <strong>CAM++_LM (512-dim ONNX)</strong> współdzielony między panelem admina i domowym <code>audio-gateway</code>. Wzorce głosowe zapisywane są wyłącznie w lokalnym wolumenie (<code>STRICT_LOCAL</code> — nigdy w bazie PostgreSQL ani w chmurze). Nagraj 2–3 krótkie próbki dla każdego domownika, a następnie w Czacie wybierz <strong>🧬 Auto (biometria głosu)</strong>.</div>
+              <div class="muted-note mt-4">Pełne zarządzanie wzorcami, próbkami WAV, progami, przenoszeniem próbek między osobami oraz przypisywaniem nagrań <strong>post factum</strong> znajduje się w dedykowanej zakładce <strong>🧬 Biometria głosu</strong>.</div>
             </div>
             <div class="btn-row">
-              <button type="button" id="btn-bio-verify" class="btn btn-primary btn-sm" title="Nagraj 3 sekundy głosu i sprawdź, kogo rozpoznaje biometria">🧪 Testuj rozpoznawanie głosu</button>
-              <button type="button" id="btn-bio-rebuild" class="btn btn-secondary btn-sm" title="Przelicz wszystkie wzorce głosowe na nowo z zapisanych próbek WAV (np. po zmianie modelu ONNX)">🔄 Przelicz z próbek</button>
-              <button type="button" id="btn-bio-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+              <span id="persons-bio-pill" class="pill pill-muted">🧬 ładowanie…</span>
+              <button type="button" id="btn-persons-goto-biometrics" class="btn btn-primary btn-sm">🧬 Otwórz Biometrię głosu →</button>
             </div>
           </div>
-          <div id="bio-status-pills" class="dbg-pills mt-8"></div>
-          <div class="inline-controls mt-8" style="flex-wrap:wrap;gap:12px">
-            <label class="muted-note">Próg dopasowania: <strong id="bio-thresh-val">0.58</strong>
-              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:130px;vertical-align:middle" />
-            </label>
-            <label class="muted-note">Min. przewaga (margin): <strong id="bio-margin-val">0.06</strong>
-              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:110px;vertical-align:middle" />
-            </label>
-            <button type="button" id="btn-bio-save-cfg" class="btn btn-secondary btn-sm">💾 Zapisz progi</button>
-          </div>
-          <div id="bio-verify-box" class="mt-8"></div>
         </div>
 
         <div class="card mt-12">
@@ -806,6 +795,155 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </thead>
               <tbody id="contacts-discovery-tbody"></tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3D: DEDICATED VOICE BIOMETRICS MANAGEMENT & POST-FACTUM ATTRIBUTION
+           ================================================================= -->
+      <section id="tab-biometrics" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧬 Biometria głosu — zarządzanie wzorcami, próbkami WAV i przypisywaniem post factum</h2>
+              <div class="muted-note mt-4">100% lokalny model <strong>CAM++_LM (512-dim ONNX)</strong> współdzielony między panelem admina i domowym <code>audio-gateway</code>. Wzorce i próbki WAV zapisywane są wyłącznie w szyfrowalnym wolumenie lokalnym (<code>STRICT_LOCAL</code> — nigdy w bazie PostgreSQL ani w chmurze).</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-bio-verify" class="btn btn-primary btn-sm" title="Nagraj 3 sekundy głosu z mikrofonu i sprawdź wyniki cosine similarity">🧪 Testuj mikrofonem</button>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0" title="Przetestuj rozpoznawanie mówcy na dowolnym pliku audio (WAV/MP3/M4A/OGG)">
+                📁 Testuj plikiem
+                <input type="file" id="bio-verify-file" accept="audio/*,.wav,.mp3,.m4a,.ogg,.opus,.webm,.flac" style="display:none" />
+              </label>
+              <button type="button" id="btn-bio-rebuild" class="btn btn-secondary btn-sm" title="Przelicz wszystkie wzorce głosowe na nowo z zapisanych plików WAV">🔄 Przelicz z próbek</button>
+              <button type="button" id="btn-bio-goto-cleanup" class="btn btn-danger btn-sm" title="Przejdź do usuwania danych biometrii">🗑️ Wyczyść</button>
+              <button type="button" id="btn-bio-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+            </div>
+          </div>
+
+          <div id="bio-status-pills" class="dbg-pills mt-8"></div>
+
+          <div class="inline-controls mt-8" style="flex-wrap:wrap;gap:14px">
+            <label class="muted-note">Próg dopasowania: <strong id="bio-thresh-val">0.58</strong>
+              <input type="range" id="bio-thresh-range" min="0.35" max="0.90" step="0.01" value="0.58" style="width:140px;vertical-align:middle" />
+            </label>
+            <label class="muted-note">Min. przewaga (margin): <strong id="bio-margin-val">0.06</strong>
+              <input type="range" id="bio-margin-range" min="0.00" max="0.25" step="0.01" value="0.06" style="width:120px;vertical-align:middle" />
+            </label>
+            <button type="button" id="btn-bio-save-cfg" class="btn btn-secondary btn-sm">💾 Zapisz progi</button>
+            <div style="margin-left:auto" class="inline-controls">
+              <select id="bio-quick-person" class="select-sm"></select>
+              <button type="button" id="btn-bio-quick-enroll" class="btn btn-primary btn-sm">🎙️ Nagraj / wgraj próbki</button>
+            </div>
+          </div>
+          <div id="bio-verify-box" class="mt-8"></div>
+
+          <div class="subtab-bar mt-12" id="bio-subtabs">
+            <button type="button" class="subtab-btn active" data-bio-subtab="profiles">👥 Wzorce osób i próbki WAV</button>
+            <button type="button" class="subtab-btn" data-bio-subtab="inbox">📥 Przypisywanie post factum (nagrania) <span id="bio-inbox-badge" class="pill pill-muted" style="margin-left:4px">0</span></button>
+            <button type="button" class="subtab-btn" data-bio-subtab="l1">🎙️ Przypisywanie mówcy w pamięci L1</button>
+          </div>
+        </div>
+
+        <!-- SUBTAB 1: Profiles & WAV Samples CRUD -->
+        <div id="bio-panel-profiles" class="bio-panel active mt-12">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>👥 Profile głosowe osób z Katalogu</h2>
+                <div class="muted-note mt-4">Zarządzaj wzorcami dla każdej osoby: nagrywaj nowe próbki, wgrywaj pliki audio, przenoś/scalaj cały wzorzec na inny kontakt lub usuwaj profil.</div>
+              </div>
+              <button type="button" id="btn-bio-goto-persons" class="btn btn-secondary btn-sm">👥 Katalog osób</button>
+            </div>
+            <div id="bio-profiles-grid" class="grid-3 mt-12"></div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>🎵 Wszystkie zapisane próbki WAV (16 kHz mono)</h2>
+                <div class="muted-note mt-4">Odsłuchuj, pobieraj, edytuj opis, <strong>przenoś błędnie przypisaną próbkę do innej osoby</strong> (oba wzorce są automatycznie przeliczane) lub usuwaj pojedyncze nagrania.</div>
+              </div>
+              <span id="bio-samples-count-pill" class="pill pill-blue">0 próbek</span>
+            </div>
+            <div class="inline-controls browse-toolbar mt-8">
+              <select id="bio-samples-person-filter" class="select-sm">
+                <option value="">Wszystkie osoby</option>
+              </select>
+              <input type="text" id="bio-samples-search" placeholder="Filtruj etykietę, źródło lub ID próbki…" style="max-width:280px" />
+            </div>
+            <div class="table-wrap mt-8" style="max-height:460px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Osoba</th>
+                    <th>Próbka / Źródło / Czas</th>
+                    <th>Etykieta / notatka</th>
+                    <th>Odsłuch / WAV</th>
+                    <th>Przenieś do kontaktu</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="bio-samples-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Post-Factum Voice Clip Inbox -->
+        <div id="bio-panel-inbox" class="bio-panel mt-12">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📥 Kolejka nagrań do przypisania post factum (STRICT_LOCAL)</h2>
+                <div class="muted-note mt-4">Ostatnie wypowiedzi nagrane przez <strong>🎙️ Mów</strong>, <strong>🏠 Nasłuch</strong> i <strong>🧪 Test</strong> są tymczasowo buforowane lokalnie (maks. 30 klipów, nigdy w PostgreSQL). Jeśli biometria nie rozpoznała głosu albo przypisała złą osobę — odsłuchaj klip i przypisz go właściwemu kontaktowi jednym kliknięciem (opcjonalnie z dodaniem próbki do wzorca i poprawieniem wpisu w pamięci L1!).</div>
+              </div>
+              <div class="btn-row">
+                <label class="chk"><input type="checkbox" id="bio-inbox-only-unassigned" /> Tylko nieprzypisane</label>
+                <button type="button" id="btn-bio-inbox-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+                <button type="button" id="btn-bio-inbox-clear" class="btn btn-danger btn-sm">🗑️ Wyczyść kolejkę</button>
+              </div>
+            </div>
+            <div id="bio-inbox-list" class="mt-12"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Retroactive Memory L1 Speaker Attribution -->
+        <div id="bio-panel-l1" class="bio-panel mt-12">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🎙️ Przypisywanie mówcy post factum w pamięci L1 (PostgreSQL)</h2>
+                <div class="muted-note mt-4">Wyszukaj wypowiedzi zapisane w <code>memory_l1</code> jako <code>unknown</code> (lub przypisane błędnej osobie) i zmień ich mówcę na właściwy kontakt z Katalogu osób. Powiązane wątki L2 zostaną automatycznie oznaczone do ponownej kompresji (<code>needs_recompress</code>).</div>
+              </div>
+              <span id="bio-l1-count-pill" class="pill pill-muted">0 wypowiedzi</span>
+            </div>
+            <div class="inline-controls browse-toolbar mt-8" style="flex-wrap:wrap">
+              <select id="bio-l1-speaker-filter" class="select-sm">
+                <option value="unknown" selected>❓ Tylko nierozpoznane (unknown / gość)</option>
+                <option value="all">🌐 Wszyscy mówcy</option>
+              </select>
+              <input type="text" id="bio-l1-search" placeholder="Szukaj w treści wypowiedzi lub strefie…" style="max-width:260px" />
+              <button type="button" id="btn-bio-l1-refresh" class="btn btn-secondary btn-sm">🔍 Szukaj</button>
+              <div style="margin-left:auto" class="inline-controls">
+                <select id="bio-l1-target-person" class="select-sm"></select>
+                <button type="button" id="btn-bio-l1-batch-assign" class="btn btn-primary btn-sm" disabled>✅ Przypisz zaznaczone</button>
+              </div>
+            </div>
+            <div class="table-wrap mt-8" style="max-height:460px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:28px"><input type="checkbox" id="bio-l1-chk-all" /></th>
+                    <th>Czas / Strefa</th>
+                    <th>Obecny mówca</th>
+                    <th>Treść wypowiedzi L1</th>
+                    <th>Przypisz kontakt (1 klik)</th>
+                  </tr>
+                </thead>
+                <tbody id="bio-l1-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -1003,35 +1141,110 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
 
         <div class="grid-2">
-          <!-- Signal 1:1 (Primary Two-Way Chat with Alfred) -->
+          <!-- Signal 1:1 & Group Chat (Primary Two-Way Chat with Alfred) -->
           <div class="card">
             <div class="card-header">
-              <h2>💬 Signal 1:1 — Dwukierunkowy czat z Alfredem</h2>
-              <span class="pill pill-ok">↔️ KANAŁ 1:1 + SEJFY</span>
+              <div>
+                <h2>💬 Signal — Czat 1:1 i Czat Grupowy z Alfredem</h2>
+                <div class="muted-note mt-4">Dwukierunkowa rozmowa 1:1 (z dostępem do sejfu lokalnie), wspólny czat grupowy (<code>HOUSEHOLD</code>, 0 wycieków sejfów), głosówki STT i paragony Gemma.</div>
+              </div>
+              <span id="signal-worker-pill" class="pill pill-muted">Worker: sprawdzanie…</span>
             </div>
+
             <div id="signal-status-box" class="kv-list"></div>
-            <div class="inline-controls mt-8">
-              <span class="muted-note">📅 Okno historii przy parowaniu/backfillu:</span>
-              <select id="signal-pair-backfill-days" class="select-sm">
-                <option value="7">7 dni</option>
-                <option value="30">30 dni</option>
-                <option value="45" selected>45 dni (limit Linked Device Signal)</option>
-                <option value="90">90 dni</option>
-                <option value="0">Cała dostępna kolejka</option>
-              </select>
+            <div id="signal-howto-box" class="mt-8"></div>
+
+            <!-- Live Signal Bot Config -->
+            <div class="subcard mt-12">
+              <strong>⚙️ Ustawienia rozmów na Signalu (aktywne natychmiast bez restartu)</strong>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="sig-cfg-enabled" checked /> 🤖 Alfred odpowiada na Signalu</label>
+                <label class="chk" title="Gdy sparowano Twój własny telefon jako Linked Device, pisz do Alfreda w 'Notatka dla siebie' (Note to Self) — pełny tryb 1:1 z sejfem"><input type="checkbox" id="sig-cfg-nts" checked /> 📝 1:1 „Notatka dla siebie” (Note to Self)</label>
+                <label class="chk" title="W rozmowie 1:1 z drugim domownikiem (np. Marta) Alfred odpowiada TYLKO na hasło 'Alfred, ...' / '@Alfred'"><input type="checkbox" id="sig-cfg-dm-mention" checked /> 📣 Hasło „Alfred,” w DM z domownikiem</label>
+                <label class="chk"><input type="checkbox" id="sig-cfg-archive" checked /> 💾 Archiwizuj rozmowy Signal do pamięci</label>
+              </div>
+              <div class="btn-row mt-8">
+                <button type="button" id="btn-sig-cfg-save" class="btn btn-primary btn-sm">💾 Zapisz ustawienia Signal</button>
+                <button type="button" id="btn-sig-groups-refresh" class="btn btn-secondary btn-sm">↻ Odśwież grupy Signal</button>
+              </div>
             </div>
-            <div class="btn-row mt-8">
-              <button id="btn-signal-qr" class="btn btn-primary btn-sm">📷 Pokaż QR parowania (Linked Device)</button>
+
+            <!-- Signal Groups Manager & 1-Click Create "Dom (Alfred)" Group -->
+            <div class="subcard mt-12">
+              <div class="card-header">
+                <strong>👥 Czaty grupowe Signal (wybierz, w których grupach Alfred ma odpowiadać)</strong>
+                <span id="sig-groups-count-pill" class="pill pill-blue">0 grup</span>
+              </div>
+              <div class="muted-note mt-4">Domyślnie wszystkie istniejące grupy znajomych są <strong>wyłączone (🚫)</strong>, więc Alfred nigdy nikomu nie napisze niechcący. Włącz Alfreda w wybranej grupie albo utwórz dedykowaną grupę rodzinną <strong>„Dom (Alfred)”</strong> poniżej.</div>
+              <div class="table-wrap mt-8" style="max-height:240px;overflow-y:auto">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Grupa Signal</th>
+                      <th>Członkowie / Prywatność</th>
+                      <th>Tryb Alfreda w grupie</th>
+                    </tr>
+                  </thead>
+                  <tbody id="signal-groups-tbody"></tbody>
+                </table>
+              </div>
+
+              <details class="mt-8">
+                <summary class="drawer-summary">➕ Utwórz nową grupę czatu z Alfredem (np. „Dom (Alfred)” dla Przemka i Marty)</summary>
+                <div class="controls-grid mt-8">
+                  <label>Nazwa grupy
+                    <input type="text" id="sig-new-grp-name" value="Dom (Alfred)" />
+                  </label>
+                  <label>Członkowie (numery +48..., po przecinku)
+                    <input type="text" id="sig-new-grp-members" placeholder="+48517459221" />
+                  </label>
+                  <label>Tryb w nowej grupie
+                    <select id="sig-new-grp-mode" class="select-sm">
+                      <option value="always" selected>💬 Zawsze odpowiadaj (dedykowana grupa)</option>
+                      <option value="mention">📣 Tylko na hasło „Alfred,”</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-sig-create-group" class="btn btn-primary btn-sm">➕ Utwórz grupę Signal i włącz Alfreda</button>
+                </div>
+                <div id="sig-create-group-result" class="mt-8"></div>
+              </details>
             </div>
-            <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
-            <div id="signal-qr-hint" class="muted-note mt-4"></div>
-            <div class="muted-note mt-12">Wyślij testową wiadomość 1:1 (wymaga <code>SIGNAL_SENDER_NUMBER</code> i sparowanego konta):</div>
-            <div class="controls-grid mt-8">
-              <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48665763670" /></label>
-              <label>Wiadomość<input id="signal-test-msg" type="text" value="Cześć! Test połączenia z panelu Alfreda." /></label>
-            </div>
-            <button id="btn-signal-test" class="btn btn-secondary btn-sm mt-8">Wyślij test</button>
-            <div id="signal-test-result" class="mt-8"></div>
+
+            <!-- Pairing QR & Quick Test Send (1:1 or Group) -->
+            <details class="mt-12">
+              <summary class="drawer-summary">📷 Parowanie QR (Linked Device) i wysyłka testowa (1:1 lub Grupa)</summary>
+              <div class="inline-controls mt-8">
+                <span class="muted-note">📅 Okno historii przy parowaniu/backfillu:</span>
+                <select id="signal-pair-backfill-days" class="select-sm">
+                  <option value="7">7 dni</option>
+                  <option value="30">30 dni</option>
+                  <option value="45" selected>45 dni (limit Linked Device Signal)</option>
+                  <option value="90">90 dni</option>
+                  <option value="0">Cała dostępna kolejka</option>
+                </select>
+                <button id="btn-signal-qr" class="btn btn-primary btn-sm">📷 Pokaż QR parowania</button>
+              </div>
+              <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
+              <div id="signal-qr-hint" class="muted-note mt-4"></div>
+
+              <div class="muted-note mt-12">Wyślij testową wiadomość (1:1, Notatka dla siebie lub wybrana grupa):</div>
+              <div class="controls-grid mt-8">
+                <label>Cel (wybierz lub wpisz +48… / group.…)
+                  <input id="signal-test-to" type="text" list="signal-test-targets" placeholder="+48665763670 lub group...." />
+                  <datalist id="signal-test-targets"></datalist>
+                </label>
+                <label>Wiadomość
+                  <input id="signal-test-msg" type="text" value="Cześć! Test połączenia z panelu Alfreda." />
+                </label>
+              </div>
+              <div class="btn-row mt-8">
+                <button id="btn-signal-test" class="btn btn-secondary btn-sm">📨 Wyślij test</button>
+                <button type="button" id="btn-signal-test-self" class="btn btn-secondary btn-xs">📝 Wypełnij: Notatka dla siebie</button>
+              </div>
+              <div id="signal-test-result" class="mt-8"></div>
+            </details>
           </div>
 
           <!-- WhatsApp .txt / .zip Historical Archive Importer -->
@@ -1141,6 +1354,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="kb_jobs" /> <div><strong>⚙️ Historia zadań Dreaming (kb_jobs)</strong><div class="muted-note" id="sel-cnt-kb_jobs">Ładowanie…</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="audit" /> <div><strong>📜 Logi audytu (egress / HA / zdrowie)</strong><div class="muted-note" id="sel-cnt-audit">actions_log, egress_log, bridge_health</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="overrides" /> <div><strong>🔐 Nadpisania zakresów czatów</strong><div class="muted-note" id="sel-cnt-overrides">chat_scope_overrides</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="biometrics" /> <div><strong>🧬 Biometria głosu (wzorce + próbki WAV + kolejka post factum)</strong><div class="muted-note" id="sel-cnt-biometrics">Ładowanie…</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" id="sel-wipe-webchat" /> <div><strong>💻 Lokalna historia czatu w przeglądarce</strong><div class="muted-note">Wyczyść historię czatu z tego panelu</div></div></label>
             </div>
 
@@ -1257,6 +1471,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <label class="chk chk-vault">
                 <input type="checkbox" id="wipe-include-vaults" /> 🔐 Wyczyść także sejfy osobiste <code>PRIVATE:*</code> (czyszczenie na ślepo)
               </label>
+              <label class="chk">
+                <input type="checkbox" id="wipe-include-biometrics" /> 🧬 Usuń także wzorce głosu i próbki biometrii (<code>STRICT_LOCAL</code>)
+              </label>
               <button type="button" id="btn-goto-bridge-logins" class="btn btn-secondary btn-sm" style="margin-left:auto">🔓 Przejdź do usuwania loginów czatów →</button>
             </div>
             <div class="wipe-confirm-row mt-12">
@@ -1340,6 +1557,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <label class="cleanup-cat-card"><input type="checkbox" id="nuke-bridges-db" checked /> <div><strong>🌉 PostgreSQL mostków (<code>synapse</code>, <code>mautrix_whatsapp</code>, <code>mautrix_meta</code>) + media</strong><div class="muted-note">Pełny reset schematów, wyczyszczenie <code>media_store</code> i automatyczne odtworzenie kont Matrix</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" id="nuke-redis" checked /> <div><strong>⚡ Redis (<code>:6379</code>) + Redis L1 RAM (<code>:6380</code>)</strong><div class="muted-note"><code>FLUSHALL</code> na obu instancjach Redis</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" id="nuke-signal" checked /> <div><strong>📱 Signal (<code>signal-api</code>)</strong><div class="muted-note">Usuń lokalnie sparowane urządzenia Signal (bez wyrejestrowania numeru z telefonu)</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" id="nuke-biometrics" checked /> <div><strong>🧬 Biometria głosu (<code>STRICT_LOCAL</code>)</strong><div class="muted-note">Usuń wszystkie wzorce głosu, próbki WAV i kolejkę post factum</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" id="nuke-reset-persons" /> <div><strong>👥 Zresetuj Katalog osób (<code>persons</code>) do domyślnych</strong><div class="muted-note">Usuwa dodane kontakty; przywraca wyłącznie bazowe profile (Przemek, Marta, Romek)</div></div></label>
             </div>
 

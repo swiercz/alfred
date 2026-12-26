@@ -64,7 +64,7 @@ from audio.tts import (
 )
 
 from .apartment import build_default_safety_policy
-from .connectors import CalendarConnector, SignalConnector
+from .connectors import CalendarConnector, SignalConnector, normalize_signal_accounts_list
 from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
@@ -106,6 +106,11 @@ from .router import (
     is_daily_agenda_query,
     needs_chat_archive_lookup,
     needs_past_l2,
+)
+from .signal_worker import (
+    SIGNAL_STATUS_REDIS_KEY,
+    load_signal_chat_config,
+    save_signal_chat_config,
 )
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
@@ -930,7 +935,7 @@ class BridgePairingController:
     def signal_status(self) -> dict[str, Any]:
         if not self.signal_api_url:
             return {"ok": False, "error": "SIGNAL_API_URL not set"}
-        out: dict[str, Any] = {"ok": False, "url": self.signal_api_url, "accounts": [], "about": {}}
+        out: dict[str, Any] = {"ok": False, "url": self.signal_api_url, "accounts": [], "accounts_detail": [], "about": {}}
         try:
             with urllib.request.urlopen(f"{self.signal_api_url}/v1/about", timeout=5) as r:
                 out["about"] = json.loads(r.read().decode("utf-8"))
@@ -940,7 +945,10 @@ class BridgePairingController:
             return out
         try:
             with urllib.request.urlopen(f"{self.signal_api_url}/v1/accounts", timeout=5) as r:
-                out["accounts"] = json.loads(r.read().decode("utf-8"))
+                raw_accs = json.loads(r.read().decode("utf-8"))
+                norm = normalize_signal_accounts_list(raw_accs)
+                out["accounts_detail"] = norm
+                out["accounts"] = [a["number"] for a in norm]
         except Exception as exc:
             out["accounts_error"] = str(exc)
         return out
@@ -1335,7 +1343,13 @@ class AlfredAdminContext:
                 pass
         self.travel.reload_from_env()
         self.proactive_monitor.calendar = CalendarConnector()
-        self.proactive_broker.signal_connector = SignalConnector()
+        sig_conn = SignalConnector()
+        if sig_conn.base_url:
+            try:
+                sig_conn.ensure_sender_number()
+            except Exception:
+                pass
+        self.proactive_broker.signal_connector = sig_conn
         policy = self.proactive_broker.current_policy_snapshot()
         upcoming = self.proactive_monitor.preview_upcoming_schedule(
             include_vaults=self.debug_mode,
@@ -1374,7 +1388,13 @@ class AlfredAdminContext:
         self._ensure_proactive_tts()
         self.travel.reload_from_env()
         self.proactive_monitor.calendar = CalendarConnector()
-        self.proactive_broker.signal_connector = SignalConnector()
+        sig_conn = SignalConnector()
+        if sig_conn.base_url:
+            try:
+                sig_conn.ensure_sender_number()
+            except Exception:
+                pass
+        self.proactive_broker.signal_connector = sig_conn
         return self.proactive_monitor.run_once(force_refresh_calendar=True)
 
     def simulate_or_send_proactive_test(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -1789,8 +1809,17 @@ class AlfredAdminContext:
             }
 
         sig_accounts: list[dict[str, Any]] = []
+        detail_by_num = {a["number"]: a for a in (sig.get("accounts_detail") or []) if isinstance(a, dict) and a.get("number")}
         for num in sig.get("accounts") or []:
-            sig_accounts.append({"number": str(num), "connected": True})
+            n_str = str(num.get("number") if isinstance(num, dict) else num).strip()
+            if n_str:
+                sig_accounts.append({"number": n_str, "aci": (detail_by_num.get(n_str) or {}).get("aci", ""), "connected": True})
+
+        sig_chat_ov: dict[str, Any] = {}
+        try:
+            sig_chat_ov = self.signal_chat_overview(force_refresh_groups=False)
+        except Exception as exc:
+            log.debug("Signal chat overview enrichment skipped: %s", exc)
 
         return {
             "debug_mode": self.debug_mode,
@@ -1804,7 +1833,7 @@ class AlfredAdminContext:
             "messenger": _build_matrix_platform("messenger", "mautrix-meta"),
             "signal": {
                 "platform": "signal",
-                "mode": "two_way_1to1",
+                "mode": "two_way_1to1_and_groups",
                 "health": health.get("signal-api", {"status": "ok" if sig.get("ok") else "down", "http": 200 if sig.get("ok") else 0}),
                 "ok": bool(sig.get("ok")),
                 "about": sig.get("about") or {},
@@ -1812,7 +1841,131 @@ class AlfredAdminContext:
                 "paired_count": len(sig_accounts),
                 "accounts": sig_accounts,
                 "stats": chat_stats.get("signal", {}),
+                "chat": sig_chat_ov,
             },
+        }
+
+    def _make_signal_connector(self) -> SignalConnector:
+        conn = SignalConnector(base_url=self.bridges.signal_api_url)
+        if conn.base_url:
+            try:
+                conn.ensure_sender_number()
+            except Exception:
+                pass
+        return conn
+
+    def signal_chat_overview(self, *, force_refresh_groups: bool = False) -> dict[str, Any]:
+        """Return live Signal 1:1 + Group Chat topology, worker status, Redis config, and discovered groups."""
+        sig_st = self.bridges.signal_status()
+        accounts = [str(a) for a in (sig_st.get("accounts") or []) if a]
+        primary = accounts[0] if accounts else ""
+        cfg = load_signal_chat_config(self.privacy_store._r)
+
+        worker_status: dict[str, Any] = {"connected": False}
+        try:
+            raw_ws = self.privacy_store._r.get(SIGNAL_STATUS_REDIS_KEY)
+            if raw_ws:
+                worker_status = json.loads(raw_ws if isinstance(raw_ws, str) else raw_ws.decode("utf-8"))
+        except Exception:
+            pass
+
+        reg = self.hps.registry
+        try:
+            db_reg = self.pg.load_persons()
+            if db_reg and db_reg.all():
+                reg = db_reg
+        except Exception:
+            pass
+
+        owner_prof = (
+            reg.resolve_contact(platform="signal", sender_id=primary, phone=primary)
+            if primary
+            else None
+        )
+        if not primary:
+            topology = "unpaired"
+        elif owner_prof is not None and owner_prof.voice_access == "full":
+            topology = "linked_device"
+        else:
+            topology = "dedicated_number"
+
+        res_phones = self._resident_phones()
+        res_tails = {re.sub(r"\D+", "", ph)[-9:] for ph in res_phones.values() if re.sub(r"\D+", "", ph)}
+
+        groups_out: list[dict[str, Any]] = []
+        groups_error: str | None = None
+        if primary and sig_st.get("ok"):
+            try:
+                conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=primary)
+                raw_groups = conn.list_groups(force_refresh=force_refresh_groups)
+                gm = cfg.get("group_modes") or {}
+                for g in raw_groups:
+                    gid = str(g.get("id") or "")
+                    iid = str(g.get("internal_id") or "")
+                    members = list(g.get("members") or [])
+                    member_labels: list[str] = []
+                    non_res_cnt = 0
+                    for m in members:
+                        mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m)
+                        member_labels.append(mp.display_name if mp is not None else m)
+                        mt = re.sub(r"\D+", "", m)[-9:]
+                        if mt and mt not in res_tails:
+                            non_res_cnt += 1
+                    cur_mode = str(gm.get(gid) or gm.get(iid) or "off")
+                    groups_out.append(
+                        {
+                            "id": gid,
+                            "internal_id": iid,
+                            "name": g.get("name") or "(grupa)",
+                            "description": g.get("description") or "",
+                            "members": members,
+                            "member_labels": member_labels,
+                            "members_count": len(members),
+                            "residents_only": non_res_cnt == 0 and len(members) > 0,
+                            "mode": cur_mode,
+                        }
+                    )
+            except Exception as exc:
+                groups_error = str(exc)
+
+        return {
+            "ok": bool(sig_st.get("ok")),
+            "account": primary,
+            "accounts": accounts,
+            "topology": topology,
+            "owner_person_id": owner_prof.person_id if owner_prof else None,
+            "owner_display_name": owner_prof.display_name if owner_prof else None,
+            "resident_phones": res_phones,
+            "config": cfg,
+            "worker": worker_status,
+            "groups": groups_out,
+            "groups_error": groups_error,
+        }
+
+    def update_signal_chat_config(self, updates: dict[str, Any]) -> dict[str, Any]:
+        cfg = save_signal_chat_config(self.privacy_store._r, updates)
+        return {"ok": True, "config": cfg, "overview": self.signal_chat_overview(force_refresh_groups=False)}
+
+    def create_signal_group(
+        self,
+        *,
+        name: str,
+        members: list[str],
+        description: str = "",
+        mode: str = "always",
+    ) -> dict[str, Any]:
+        conn = self._make_signal_connector()
+        if conn.dry_run or not conn.sender_number:
+            raise RuntimeError("Brak sparowanego konta Signal — najpierw zeskanuj kod QR.")
+        res = conn.create_group(name=name, members=members, description=description)
+        gid = str(res.get("id") or "").strip()
+        if gid:
+            save_signal_chat_config(self.privacy_store._r, {"group_modes": {gid: mode}})
+        return {
+            "ok": True,
+            "group": res,
+            "mode": mode,
+            "overview": self.signal_chat_overview(force_refresh_groups=True),
         }
 
     def _default_backfill_days(self) -> int:
@@ -2861,6 +3014,435 @@ class AlfredAdminContext:
             return Path(env_p).parent / "samples"
         return None
 
+    def _voiceprint_inbox_root(self) -> Path | None:
+        sroot = self._voiceprint_samples_root()
+        return (sroot.parent / "inbox") if sroot is not None else None
+
+    def _read_inbox_meta(self, inbox_root: Path) -> list[dict[str, Any]]:
+        mpath = inbox_root / "clips.json"
+        if not mpath.is_file():
+            return []
+        try:
+            raw = json.loads(mpath.read_text(encoding="utf-8"))
+            return [x for x in raw if isinstance(x, dict)] if isinstance(raw, list) else []
+        except Exception:
+            return []
+
+    def _write_inbox_meta(self, inbox_root: Path, items: list[dict[str, Any]]) -> None:
+        mpath = inbox_root / "clips.json"
+        tmp = mpath.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, mpath)
+        try:
+            os.chmod(mpath, 0o600)
+        except OSError:
+            pass
+
+    def _capture_biometrics_inbox_clip(
+        self,
+        pcm16: bytes,
+        *,
+        source: str,
+        text: str = "",
+        zone: str = "biuro",
+        bio: dict[str, Any] | None = None,
+        l1_utterance_id: int | None = None,
+        max_clips: int = 30,
+    ) -> dict[str, Any] | None:
+        """Save a recent spoken clip to the STRICT_LOCAL ring-buffer inbox for post-factum attribution."""
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None or not pcm16:
+            return None
+        audio_ms = int(len(pcm16) / 32)
+        if audio_ms < 700:
+            return None
+        rms = pcm16_rms(pcm16)
+        if rms < 120.0:
+            return None
+        inbox.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(inbox.parent, 0o700)
+            os.chmod(inbox, 0o700)
+        except OSError:
+            pass
+        stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        clip_id = f"{stamp}_{uuid.uuid4().hex[:6]}"
+        wav_bytes = self._pcm16_to_wav_bytes(pcm16, sample_rate=16000)
+        wav_path = inbox / f"{clip_id}.wav"
+        wav_path.write_bytes(wav_bytes)
+        try:
+            os.chmod(wav_path, 0o600)
+        except OSError:
+            pass
+        b = bio or {}
+        rec = {
+            "clip_id": clip_id,
+            "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+            "source": (source or "mic").strip().lower()[:24],
+            "zone": (zone or "biuro").strip()[:32],
+            "text": " ".join((text or "").split())[:260],
+            "duration_ms": audio_ms,
+            "rms": round(float(rms), 1),
+            "size_bytes": len(wav_bytes),
+            "detected_speaker": str(b.get("detected_speaker") or "unknown"),
+            "detected_name": str(b.get("detected_name") or "Nieznany głos"),
+            "score": round(float(b.get("score") or 0.0), 4),
+            "margin": round(float(b.get("margin") or 0.0), 4),
+            "confident": bool(b.get("confident", False)),
+            "reason": str(b.get("reason") or ""),
+            "scores": dict(b.get("scores") or {}),
+            "l1_utterance_id": int(l1_utterance_id) if l1_utterance_id is not None else None,
+            "assigned_person_id": None,
+            "assigned_at": None,
+        }
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+            items.insert(0, rec)
+            while len(items) > max_clips:
+                dropped = items.pop()
+                did = str(dropped.get("clip_id") or "")
+                if did:
+                    try:
+                        (inbox / f"{did}.wav").unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            self._write_inbox_meta(inbox, items)
+        return rec
+
+    def _link_inbox_clip_l1(self, clip_id: str | None, l1_utterance_id: int | None) -> None:
+        if not clip_id or l1_utterance_id is None:
+            return
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None or not inbox.is_dir():
+            return
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+            changed = False
+            for it in items:
+                if it.get("clip_id") == clip_id:
+                    it["l1_utterance_id"] = int(l1_utterance_id)
+                    changed = True
+                    break
+            if changed:
+                self._write_inbox_meta(inbox, items)
+
+    def list_biometrics_inbox(self, *, only_unassigned: bool = False, limit: int = 30) -> list[dict[str, Any]]:
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None or not inbox.is_dir():
+            return []
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+        out: list[dict[str, Any]] = []
+        for it in items:
+            cid = str(it.get("clip_id") or "")
+            if not cid or not (inbox / f"{cid}.wav").is_file():
+                continue
+            if only_unassigned and it.get("assigned_person_id"):
+                continue
+            row = dict(it)
+            ap = row.get("assigned_person_id")
+            row["assigned_display_name"] = self._display_name_for_speaker(ap) if ap else None
+            row["detected_name"] = self._display_name_for_speaker(row.get("detected_speaker") or "unknown")
+            out.append(row)
+            if len(out) >= max(1, min(int(limit), 100)):
+                break
+        return out
+
+    def get_biometrics_inbox_wav(self, clip_id: str) -> tuple[bytes, str]:
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None:
+            raise FileNotFoundError("Kolejka klipów post factum jest niedostępna")
+        cid = self._sanitize_biometric_token(clip_id, field_name="clip_id")
+        wav_path = (inbox / f"{cid}.wav").resolve()
+        if not str(wav_path).startswith(str(inbox.resolve())) or not wav_path.is_file():
+            raise FileNotFoundError(f"Nie znaleziono klipu {cid}")
+        return wav_path.read_bytes(), f"alfred-inbox-{cid}.wav"
+
+    def assign_biometrics_inbox_clip(
+        self,
+        clip_id: str,
+        person_id: str,
+        *,
+        enroll_sample: bool = True,
+        update_l1: bool = True,
+        label: str = "",
+        remove_after_assign: bool = False,
+    ) -> dict[str, Any]:
+        """Post-factum attribution: enroll inbox clip to chosen person and retroactively update linked memory_l1."""
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None:
+            raise FileNotFoundError("Kolejka klipów post factum jest niedostępna")
+        cid = self._sanitize_biometric_token(clip_id, field_name="clip_id")
+        pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        if pid in ("auto", "unknown"):
+            raise ValueError("Wybierz konkretną osobę z Katalogu osób")
+        wav_path = inbox / f"{cid}.wav"
+        if not wav_path.is_file():
+            raise FileNotFoundError(f"Nie znaleziono klipu {cid}")
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+            rec = next((x for x in items if x.get("clip_id") == cid), None)
+        eff_label = " ".join((label or (rec.get("text") if rec else "") or f"Post factum ({cid})").split())[:120]
+        enrolled_res: dict[str, Any] | None = None
+        if enroll_sample:
+            enrolled_res = self.enroll_speaker_audio(
+                pid,
+                wav_path.read_bytes(),
+                source="post_factum",
+                label=eff_label,
+            )
+        l1_res: dict[str, Any] | None = None
+        l1_uid = rec.get("l1_utterance_id") if rec else None
+        if update_l1 and l1_uid is not None and hasattr(self.pg, "admin_reassign_l1_speaker"):
+            try:
+                l1_res = self.pg.admin_reassign_l1_speaker([int(l1_uid)], pid, allow_vaults=self.debug_mode)
+            except Exception as exc:
+                l1_res = {"ok": False, "error": str(exc)}
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+            if remove_after_assign:
+                items = [x for x in items if x.get("clip_id") != cid]
+                try:
+                    wav_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            else:
+                now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+                for it in items:
+                    if it.get("clip_id") == cid:
+                        it["assigned_person_id"] = pid
+                        it["assigned_at"] = now_iso
+                        break
+            self._write_inbox_meta(inbox, items)
+        return {
+            "ok": True,
+            "clip_id": cid,
+            "person_id": pid,
+            "display_name": self._display_name_for_speaker(pid),
+            "enrolled": enrolled_res is not None,
+            "enroll_result": enrolled_res,
+            "l1_updated": l1_res,
+            "biometrics": self.biometrics_status(),
+            "inbox": self.list_biometrics_inbox(),
+        }
+
+    def delete_biometrics_inbox_clip(self, *, clip_id: str | None = None, delete_all: bool = False) -> dict[str, Any]:
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None or not inbox.is_dir():
+            return {"ok": True, "deleted": 0, "inbox": []}
+        deleted = 0
+        with self._speaker_lock:
+            if delete_all:
+                for wf in list(inbox.glob("*.wav")):
+                    try:
+                        wf.unlink()
+                        deleted += 1
+                    except OSError:
+                        pass
+                self._write_inbox_meta(inbox, [])
+            else:
+                if not clip_id:
+                    raise ValueError("Wymagane clip_id lub all=true")
+                cid = self._sanitize_biometric_token(clip_id, field_name="clip_id")
+                items = self._read_inbox_meta(inbox)
+                new_items = [x for x in items if x.get("clip_id") != cid]
+                wf = inbox / f"{cid}.wav"
+                if wf.is_file():
+                    wf.unlink()
+                    deleted = 1
+                elif len(new_items) != len(items):
+                    deleted = 1
+                self._write_inbox_meta(inbox, new_items)
+        return {"ok": True, "deleted": deleted, "inbox": self.list_biometrics_inbox()}
+
+    def update_speaker_sample_meta(self, person_id: str, sample_id: str, *, label: str) -> dict[str, Any]:
+        """Update label/note metadata for an existing saved voice sample WAV."""
+        root = self._voiceprint_samples_root()
+        if root is None:
+            raise FileNotFoundError("Magazyn próbek głosu jest niedostępny")
+        pid = self._sanitize_biometric_token(person_id, field_name="person_id")
+        sid_tok = self._sanitize_biometric_token(sample_id, field_name="sample_id")
+        pdir = root / pid
+        if not (pdir / f"{sid_tok}.wav").is_file():
+            raise FileNotFoundError(f"Nie znaleziono próbki głosu {pid}/{sid_tok}")
+        meta_path = pdir / "meta.json"
+        meta_map: dict[str, dict[str, Any]] = {}
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    meta_map = loaded
+            except Exception:
+                meta_map = {}
+        rec = dict(meta_map.get(sid_tok) or {"sample_id": sid_tok, "person_id": pid})
+        rec["label"] = " ".join((label or "").split())[:120]
+        meta_map[sid_tok] = rec
+        meta_path.write_text(json.dumps(meta_map, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(meta_path, 0o600)
+        except OSError:
+            pass
+        return {"ok": True, "person_id": pid, "sample_id": sid_tok, "label": rec["label"], "biometrics": self.biometrics_status()}
+
+    def reassign_speaker_sample(self, from_person_id: str, sample_id: str, to_person_id: str) -> dict[str, Any]:
+        """Move one saved WAV sample from Person A -> Person B and rebuild BOTH voiceprint centroids."""
+        root = self._voiceprint_samples_root()
+        if root is None:
+            raise FileNotFoundError("Magazyn próbek głosu jest niedostępny")
+        src_pid = self._sanitize_biometric_token(from_person_id, field_name="from_person_id")
+        dst_pid = self._sanitize_biometric_token(to_person_id, field_name="to_person_id")
+        sid_tok = self._sanitize_biometric_token(sample_id, field_name="sample_id")
+        if dst_pid in ("auto", "unknown") or src_pid == dst_pid:
+            raise ValueError("Wybierz inną docelową osobę z Katalogu osób")
+        src_dir = root / src_pid
+        src_wav = src_dir / f"{sid_tok}.wav"
+        if not src_wav.is_file():
+            raise FileNotFoundError(f"Nie znaleziono próbki {src_pid}/{sid_tok}")
+        dst_dir = root / dst_pid
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(dst_dir, 0o700)
+        except OSError:
+            pass
+        new_sid = sid_tok if not (dst_dir / f"{sid_tok}.wav").exists() else f"{sid_tok}_{uuid.uuid4().hex[:4]}"
+        dst_wav = dst_dir / f"{new_sid}.wav"
+        dst_wav.write_bytes(src_wav.read_bytes())
+        try:
+            os.chmod(dst_wav, 0o600)
+        except OSError:
+            pass
+        src_wav.unlink()
+
+        # Move metadata record
+        src_meta_path = src_dir / "meta.json"
+        dst_meta_path = dst_dir / "meta.json"
+        moved_meta: dict[str, Any] = {}
+        if src_meta_path.is_file():
+            try:
+                sm = json.loads(src_meta_path.read_text(encoding="utf-8"))
+                if isinstance(sm, dict):
+                    moved_meta = dict(sm.pop(sid_tok, None) or {})
+                    src_meta_path.write_text(json.dumps(sm, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:
+                pass
+        dst_meta: dict[str, Any] = {}
+        if dst_meta_path.is_file():
+            try:
+                dm = json.loads(dst_meta_path.read_text(encoding="utf-8"))
+                if isinstance(dm, dict):
+                    dst_meta = dm
+            except Exception:
+                pass
+        moved_meta["sample_id"] = new_sid
+        moved_meta["person_id"] = dst_pid
+        moved_meta["source"] = moved_meta.get("source") or "reassigned"
+        dst_meta[new_sid] = moved_meta
+        dst_meta_path.write_text(json.dumps(dst_meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        try:
+            os.chmod(dst_meta_path, 0o600)
+        except OSError:
+            pass
+
+        sid = self.get_speaker_identifier()
+        if sid is not None:
+            for p_key, p_folder in ((src_pid, src_dir), (dst_pid, dst_dir)):
+                wavs = sorted(p_folder.glob("*.wav")) if p_folder.is_dir() else []
+                pcms = [decode_audio_bytes_to_pcm16(wf.read_bytes()) for wf in wavs]
+                sid.rebuild_profile_from_pcms(p_key, pcms)
+            if sid.profiles_path is not None:
+                sid.save_profiles()
+            self._bump_biometrics_version()
+        return {
+            "ok": True,
+            "from_person_id": src_pid,
+            "to_person_id": dst_pid,
+            "sample_id": new_sid,
+            "biometrics": self.biometrics_status(),
+        }
+
+    def reassign_speaker_profile(self, from_person_id: str, to_person_id: str) -> dict[str, Any]:
+        """Move/merge an entire voiceprint + all its WAV samples from Person A -> Person B."""
+        src_pid = self._sanitize_biometric_token(from_person_id, field_name="from_person_id")
+        dst_pid = self._sanitize_biometric_token(to_person_id, field_name="to_person_id")
+        if dst_pid in ("auto", "unknown") or src_pid == dst_pid:
+            raise ValueError("Wybierz inną docelową osobę z Katalogu osób")
+        root = self._voiceprint_samples_root()
+        moved_samples = 0
+        if root is not None and (root / src_pid).is_dir():
+            for wf in sorted((root / src_pid).glob("*.wav")):
+                self.reassign_speaker_sample(src_pid, wf.stem, dst_pid)
+                moved_samples += 1
+            self._remove_person_samples_dir(person_id=src_pid)
+        sid = self.get_speaker_identifier()
+        if sid is not None and moved_samples == 0 and src_pid in sid.profiles:
+            with sid._lock:
+                vec = list(sid.profiles.pop(src_pid))
+                cnt = int(sid.sample_counts.pop(src_pid, 1))
+                sid.updated_at.pop(src_pid, None)
+                if dst_pid not in sid.profiles:
+                    sid.profiles[dst_pid] = vec
+                    sid.sample_counts[dst_pid] = cnt
+                    sid.updated_at[dst_pid] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+            if sid.profiles_path is not None:
+                sid.save_profiles()
+            self._bump_biometrics_version()
+        return {
+            "ok": True,
+            "from_person_id": src_pid,
+            "to_person_id": dst_pid,
+            "moved_samples": moved_samples,
+            "biometrics": self.biometrics_status(),
+        }
+
+    def biometrics_storage_summary(self) -> dict[str, Any]:
+        """Return safe file & profile counts for Cleanup Center and Biometrics dashboard (0 float vectors)."""
+        sid = self.get_speaker_identifier()
+        profiles_cnt = len(sid.profiles) if sid is not None else 0
+        wav_samples = 0
+        size_bytes = 0
+        sroot = self._voiceprint_samples_root()
+        if sroot is not None and sroot.is_dir():
+            for wf in sroot.rglob("*.wav"):
+                wav_samples += 1
+                try:
+                    size_bytes += int(wf.stat().st_size)
+                except OSError:
+                    pass
+        if sid is not None and sid.profiles_path is not None and sid.profiles_path.is_file():
+            try:
+                size_bytes += int(sid.profiles_path.stat().st_size)
+            except OSError:
+                pass
+        inbox_items = self.list_biometrics_inbox(limit=100)
+        unassigned = sum(1 for x in inbox_items if not x.get("assigned_person_id"))
+        size_bytes += sum(int(x.get("size_bytes") or 0) for x in inbox_items)
+        return {
+            "profiles": profiles_cnt,
+            "wav_samples": wav_samples,
+            "inbox_clips": len(inbox_items),
+            "unassigned_inbox_clips": unassigned,
+            "size_bytes": size_bytes,
+            "total_items": profiles_cnt + wav_samples + len(inbox_items),
+        }
+
+    def wipe_all_biometrics(self) -> dict[str, Any]:
+        """Delete ALL voiceprint centroids, ALL WAV samples, and ALL post-factum inbox clips (STRICT_LOCAL)."""
+        del_vp = self.delete_speaker_voiceprint(delete_all=True)
+        del_inbox = self.delete_biometrics_inbox_clip(delete_all=True)
+        return {
+            "ok": True,
+            "profiles_deleted": int(del_vp.get("deleted") or 0),
+            "wav_samples_deleted": int(del_vp.get("wav_samples_deleted") or 0),
+            "inbox_clips_deleted": int(del_inbox.get("deleted") or 0),
+            "total_deleted": int(del_vp.get("deleted") or 0)
+            + int(del_vp.get("wav_samples_deleted") or 0)
+            + int(del_inbox.get("deleted") or 0),
+        }
+
     @staticmethod
     def _sanitize_biometric_token(raw: str, *, field_name: str = "id") -> str:
         tok = re.sub(r"[^a-z0-9_-]+", "", (raw or "").strip().lower())
@@ -3124,6 +3706,7 @@ class AlfredAdminContext:
             "profiles": summary,
             "profiles_by_id": {item["person_id"]: item for item in summary},
             "storage": str(sid.profiles_path or "memory"),
+            "storage_summary": self.biometrics_storage_summary(),
         }
 
     def enroll_speaker_audio(
@@ -3186,7 +3769,7 @@ class AlfredAdminContext:
             "biometrics": st,
         }
 
-    def verify_speaker_audio(self, raw_bytes: bytes) -> dict[str, Any]:
+    def verify_speaker_audio(self, raw_bytes: bytes, *, capture_inbox: bool = True) -> dict[str, Any]:
         """Test live voice biometrics against all enrolled profiles (returns per-person cosine scores)."""
         if not raw_bytes:
             raise ValueError("Nagranie audio jest puste")
@@ -3194,6 +3777,15 @@ class AlfredAdminContext:
         bio = self.identify_speaker_pcm(pcm16)
         bio["audio_ms"] = int(len(pcm16) / 32)
         bio["rms"] = round(pcm16_rms(pcm16), 1)
+        if capture_inbox:
+            try:
+                clip = self._capture_biometrics_inbox_clip(
+                    pcm16, source="verify", text="(próbka testowa biometrii)", zone="biuro", bio=bio
+                )
+                if clip is not None:
+                    bio["inbox_clip_id"] = clip["clip_id"]
+            except Exception as exc:
+                log.debug("Inbox capture on verify skipped: %s", exc)
         return bio
 
     def delete_speaker_voiceprint(self, *, person_id: str | None = None, delete_all: bool = False) -> dict[str, Any]:
@@ -3238,7 +3830,13 @@ class AlfredAdminContext:
                 log.debug("Could not persist speaker thresholds to .env: %s", exc)
         return {"ok": True, "updated": sorted(updates.keys()), "biometrics": self.biometrics_status()}
 
-    def transcribe_audio_bytes(self, raw_bytes: bytes) -> dict[str, Any]:
+    def transcribe_audio_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        capture_source: str = "mic_chat",
+        capture_zone: str = "biuro",
+    ) -> dict[str, Any]:
         if not raw_bytes:
             raise ValueError("Nagranie audio jest puste")
         if len(raw_bytes) > 12 * 1024 * 1024:
@@ -3281,6 +3879,20 @@ class AlfredAdminContext:
         text = self._house_dict.normalize(res.text or "")
         if getattr(res, "is_hallucination", False):
             text = ""
+        inbox_clip_id: str | None = None
+        if text or (bio.get("available") and not bio.get("confident")):
+            try:
+                clip = self._capture_biometrics_inbox_clip(
+                    pcm16,
+                    source=capture_source,
+                    text=text,
+                    zone=capture_zone,
+                    bio=bio,
+                )
+                if clip is not None:
+                    inbox_clip_id = clip["clip_id"]
+            except Exception as exc:
+                log.debug("Biometrics inbox capture skipped: %s", exc)
         res_model = getattr(res, "model", None) or getattr(stt, "model_name", "polish-guarded-stt")
         return {
             "text": text,
@@ -3293,6 +3905,7 @@ class AlfredAdminContext:
             "stt_ms": round((t_stt - t_dec) * 1000, 1),
             "audio_ms": int(len(pcm16) / 32),  # 16000 Hz * 2 B = 32 B/ms
             "biometrics": bio,
+            "inbox_clip_id": inbox_clip_id,
         }
 
     def process_continuous_audio_bytes(
@@ -3318,7 +3931,7 @@ class AlfredAdminContext:
         5. Ambient speech without wake word: never speaks aloud; if `save_to_memory=True` and recording is
            allowed (respecting DESIGN.md 1.2 private_mode & remote_audience), archives to L1 under the resolved speaker.
         """
-        stt = self.transcribe_audio_bytes(raw_bytes)
+        stt = self.transcribe_audio_bytes(raw_bytes, capture_source="continuous", capture_zone=zone)
         text = str(stt.get("text") or "").strip()
         bio = stt.get("biometrics") or {}
         req_sp = (speaker or "przemek").strip().lower()
@@ -3447,6 +4060,8 @@ class AlfredAdminContext:
                 base_out["memory_save"] = {"requested": True, "saved": False, "reason": "privacy_blocked"}
                 return base_out
             mem_res = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=text)
+            if mem_res.get("utterance_id") is not None:
+                self._link_inbox_clip_l1(stt.get("inbox_clip_id"), mem_res.get("utterance_id"))
             base_out["action"] = "ambient_recorded" if mem_res.get("saved") else "ambient_ignored"
             base_out["saved_to_memory"] = bool(mem_res.get("saved"))
             base_out["memory_save"] = mem_res
@@ -3518,11 +4133,28 @@ class AlfredAdminContext:
         rows.sort(key=lambda r: float(r.get("ts") or 0.0), reverse=True)
         return rows[: int(limit)]
 
-    def wipe_all_memory(self, *, dry_run: bool = True, include_vaults: bool = False) -> dict[str, Any]:
+    def wipe_all_memory(
+        self,
+        *,
+        dry_run: bool = True,
+        include_vaults: bool = False,
+        include_biometrics: bool = False,
+    ) -> dict[str, Any]:
         """Preview or wipe ALL memory (L1/L2/L3/KG/messages/digests/router/jobs/Redis) preserving chat logins."""
         res = self.pg.admin_wipe_all_memory(dry_run=dry_run, include_vaults=include_vaults)
+        bio_sum = self.biometrics_storage_summary()
+        res["biometrics_included"] = bool(include_biometrics)
+        res["biometrics"] = bio_sum
+        if include_biometrics:
+            res.setdefault("counts", {})["biometrics_profiles"] = bio_sum["profiles"]
+            res["counts"]["biometrics_samples"] = bio_sum["wav_samples"]
+            res["counts"]["biometrics_inbox"] = bio_sum["inbox_clips"]
+            res["counts"]["total"] = int(res["counts"].get("total") or 0) + int(bio_sum["total_items"])
         if dry_run:
             return res
+
+        if include_biometrics:
+            res["biometrics_wiped"] = self.wipe_all_biometrics()
 
         redis_l1_flushed = False
         streams_trimmed: list[str] = []
@@ -3653,9 +4285,10 @@ print(json.dumps(tokens))
         wipe_bridges_db: bool = True,
         wipe_redis: bool = True,
         wipe_signal: bool = True,
+        wipe_biometrics: bool = True,
     ) -> dict[str, Any]:
         """Preview (`dry_run=True`) or execute (`dry_run=False`) a complete Factory Reset across ALL Alfred databases:
-        PostgreSQL (`alfred`, `synapse`, `mautrix_whatsapp`, `mautrix_meta`), Redis (`:6379` + RAM `:6380`), and Signal.
+        PostgreSQL (`alfred`, `synapse`, `mautrix_whatsapp`, `mautrix_meta`), Redis (`:6379` + RAM `:6380`), Signal, and Voice Biometrics.
         Preserves `.env` (API keys), LLM/STT/TTS models, and auto-reprovisions Matrix accounts after Synapse reset.
         """
         pg_overview = (
@@ -3681,6 +4314,7 @@ print(json.dumps(tokens))
             sig_accounts = [str(a) for a in (sst.get("accounts") or []) if a]
         except Exception:
             pass
+        bio_summary = self.biometrics_storage_summary()
 
         preview_payload = {
             "dry_run": dry_run,
@@ -3690,6 +4324,7 @@ print(json.dumps(tokens))
                 "wipe_bridges_db": bool(wipe_bridges_db),
                 "wipe_redis": bool(wipe_redis),
                 "wipe_signal": bool(wipe_signal),
+                "wipe_biometrics": bool(wipe_biometrics),
             },
             "postgres": pg_overview,
             "redis": {
@@ -3701,14 +4336,15 @@ print(json.dumps(tokens))
                 "online": sig_online,
                 "accounts_count": len(sig_accounts),
             },
+            "biometrics": bio_summary,
             "env_preserved": True,
             "models_preserved": True,
         }
         if dry_run:
             return preview_payload
 
-        if not any((wipe_alfred_db, wipe_bridges_db, wipe_redis, wipe_signal)):
-            raise ValueError("Wybierz przynajmniej jedną bazę danych do wyczyszczenia")
+        if not any((wipe_alfred_db, wipe_bridges_db, wipe_redis, wipe_signal, wipe_biometrics)):
+            raise ValueError("Wybierz przynajmniej jedną bazę danych lub magazyn do wyczyszczenia")
 
         docker_avail = bool(self.docker and self.docker.available())
         stopped_services: list[str] = []
@@ -3734,10 +4370,19 @@ print(json.dumps(tokens))
         sibling_res: dict[str, Any] = {}
         redis_res: dict[str, Any] = {"main_flushed": False, "l1_flushed": False}
         signal_res: dict[str, Any] = {"skipped": True}
+        biometrics_res: dict[str, Any] = {"skipped": True}
         synapse_reprov: dict[str, Any] = {"skipped": True}
 
         try:
-            # 2. Clear Signal linked sessions (local only, does not unregister phone number)
+            # 2. Clear local voice biometrics (STRICT_LOCAL voiceprints + WAV samples + post-factum inbox)
+            if wipe_biometrics:
+                try:
+                    biometrics_res = self.wipe_all_biometrics()
+                except Exception as exc:
+                    biometrics_res = {"error": str(exc)}
+                    errors.append(f"biometrics: {exc}")
+
+            # 2b. Clear Signal linked sessions (local only, does not unregister phone number)
             if wipe_signal:
                 try:
                     signal_res = self.bridges.purge_chat_logins(
@@ -3813,6 +4458,7 @@ print(json.dumps(tokens))
             "sibling_dbs": sibling_res,
             "redis": redis_res,
             "signal": signal_res,
+            "biometrics": biometrics_res,
             "synapse_reprovision": synapse_reprov,
             "services_stopped": stopped_services,
             "services_started": started_services,
@@ -4469,6 +5115,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/memory/stats":
                     stats = ctx.pg.admin_memory_stats(include_vaults=ctx.debug_mode)
                     stats["redis"] = ctx.redis_stats()
+                    stats["biometrics"] = ctx.biometrics_storage_summary()
                     stats["debug_mode"] = ctx.debug_mode
                     self._send_json(stats)
                 elif path in ("/api/memory/browse", "/api/debug/memory/browse"):
@@ -4589,6 +5236,37 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.synthesize_chime_wav(kind))
                 elif path == "/api/audio/biometrics":
                     self._send_json(ctx.biometrics_status())
+                elif path == "/api/audio/biometrics/inbox":
+                    only_un = ((qs.get("only_unassigned") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    lim = int((qs.get("limit") or ["30"])[0])
+                    self._send_json({"clips": ctx.list_biometrics_inbox(only_unassigned=only_un, limit=lim)})
+                elif path == "/api/audio/biometrics/inbox/audio":
+                    cid = (qs.get("clip_id") or [""])[0]
+                    dl = ((qs.get("download") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    wav_bytes, fname = ctx.get_biometrics_inbox_wav(cid)
+                    self.send_response(200)
+                    self.send_header("Content-Type", "audio/wav")
+                    self.send_header("Content-Length", str(len(wav_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    if dl:
+                        self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.end_headers()
+                    self.wfile.write(wav_bytes)
+                elif path == "/api/audio/biometrics/unattributed-l1":
+                    sp_f = (qs.get("speaker") or ["unknown"])[0]
+                    q_l1 = (qs.get("q") or [""])[0]
+                    lim = int((qs.get("limit") or ["60"])[0])
+                    rows = (
+                        ctx.pg.admin_list_l1_for_speaker_attribution(
+                            speaker_filter=sp_f,
+                            query=q_l1,
+                            limit=lim,
+                            include_vaults=ctx.debug_mode,
+                        )
+                        if hasattr(ctx.pg, "admin_list_l1_for_speaker_attribution")
+                        else []
+                    )
+                    self._send_json({"rows": rows, "speaker_filter": sp_f})
                 elif path == "/api/audio/biometrics/sample":
                     pid = (qs.get("person_id") or [""])[0]
                     sid_tok = (qs.get("sample_id") or [""])[0]
@@ -4612,6 +5290,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.bridges_accounts_summary())
                 elif path == "/api/bridges/signal/status":
                     self._send_json(ctx.bridges.signal_status())
+                elif path == "/api/bridges/signal/chat-config":
+                    refresh_g = ((qs.get("refresh") or ["0"])[0]).strip().lower() in ("1", "true", "yes")
+                    self._send_json(ctx.signal_chat_overview(force_refresh_groups=refresh_g))
                 elif path == "/api/bridges/signal/qr":
                     dev = (qs.get("device_name") or ["alfred"])[0]
                     bf_days_q = (qs.get("backfill_days") or [""])[0].strip()
@@ -4692,7 +5373,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 max_len = (
                     36 * 1024 * 1024
                     if path == "/api/bridges/whatsapp/import"
-                    else (16 * 1024 * 1024 if path == "/api/audio/stt" else 2 * 1024 * 1024)
+                    else (16 * 1024 * 1024 if path.startswith("/api/audio/") else 2 * 1024 * 1024)
                 )
                 body = self._read_json(max_bytes=max_len)
 
@@ -4762,13 +5443,42 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     is_exec = path == "/api/memory/selective-wipe"
                     if is_exec and not body.get("confirm"):
                         raise ValueError("Wymagane potwierdzenie (confirm=true)")
-                    cats = list(body.get("categories") or [])
+                    raw_cats = [str(c).strip().lower() for c in (body.get("categories") or []) if str(c).strip()]
+                    want_bio = "biometrics" in raw_cats
+                    pg_cats = [c for c in raw_cats if c != "biometrics"]
                     inc_v = bool(body.get("include_vaults", False))
-                    res = ctx.pg.admin_selective_wipe(
-                        categories=cats,
-                        dry_run=not is_exec,
-                        include_vaults=inc_v,
-                    )
+                    if pg_cats:
+                        res = ctx.pg.admin_selective_wipe(
+                            categories=pg_cats,
+                            dry_run=not is_exec,
+                            include_vaults=inc_v,
+                        )
+                    elif want_bio:
+                        res = {
+                            "dry_run": not is_exec,
+                            "categories": [],
+                            "counts": {"total": 0},
+                            "vaults_included": bool(inc_v),
+                            "persons_preserved": True,
+                            "chat_logins_preserved": True,
+                        }
+                    else:
+                        raise ValueError("Wybierz przynajmniej jedną kategorię danych do usunięcia")
+                    if want_bio:
+                        bio_sum = ctx.biometrics_storage_summary()
+                        res.setdefault("categories", []).append("biometrics")
+                        if is_exec:
+                            bw = ctx.wipe_all_biometrics()
+                            res["biometrics_wiped"] = bw
+                            res["counts"]["biometrics_profiles"] = bw["profiles_deleted"]
+                            res["counts"]["biometrics_samples"] = bw["wav_samples_deleted"]
+                            res["counts"]["biometrics_inbox"] = bw["inbox_clips_deleted"]
+                            res["counts"]["total"] = int(res["counts"].get("total") or 0) + bw["total_deleted"]
+                        else:
+                            res["counts"]["biometrics_profiles"] = bio_sum["profiles"]
+                            res["counts"]["biometrics_samples"] = bio_sum["wav_samples"]
+                            res["counts"]["biometrics_inbox"] = bio_sum["inbox_clips"]
+                            res["counts"]["total"] = int(res["counts"].get("total") or 0) + bio_sum["total_items"]
                     if is_exec and "l1" in (res.get("categories") or []):
                         try:
                             ctx.redis_l1._r.flushdb()
@@ -4975,6 +5685,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         ctx.wipe_all_memory(
                             dry_run=True,
                             include_vaults=bool(body.get("include_vaults", False)),
+                            include_biometrics=bool(body.get("include_biometrics", False)),
                         )
                     )
                 elif path == "/api/memory/wipe-all":
@@ -4984,6 +5695,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         ctx.wipe_all_memory(
                             dry_run=False,
                             include_vaults=bool(body.get("include_vaults", False)),
+                            include_biometrics=bool(body.get("include_biometrics", False)),
                         )
                     )
                 elif path == "/api/system/wipe-all-databases/preview":
@@ -4995,6 +5707,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             wipe_bridges_db=bool(body.get("wipe_bridges_db", True)),
                             wipe_redis=bool(body.get("wipe_redis", True)),
                             wipe_signal=bool(body.get("wipe_signal", True)),
+                            wipe_biometrics=bool(body.get("wipe_biometrics", True)),
                         )
                     )
                 elif path == "/api/system/wipe-all-databases":
@@ -5011,6 +5724,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             wipe_bridges_db=bool(body.get("wipe_bridges_db", True)),
                             wipe_redis=bool(body.get("wipe_redis", True)),
                             wipe_signal=bool(body.get("wipe_signal", True)),
+                            wipe_biometrics=bool(body.get("wipe_biometrics", True)),
                         )
                     )
                 elif path == "/api/kg/entity/merge":
@@ -5284,13 +5998,32 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if bf_cfg is not None:
                         res["backfill_config"] = bf_cfg
                     self._send_json(res)
+                elif path == "/api/bridges/signal/chat-config":
+                    self._send_json(ctx.update_signal_chat_config(body))
+                elif path == "/api/bridges/signal/groups/create":
+                    raw_m = body.get("members")
+                    if isinstance(raw_m, str):
+                        members = [x.strip() for x in re.split(r"[\n,;]+", raw_m) if x.strip()]
+                    elif isinstance(raw_m, list):
+                        members = [str(x).strip() for x in raw_m if str(x).strip()]
+                    else:
+                        members = []
+                    self._send_json(
+                        ctx.create_signal_group(
+                            name=str(body.get("name") or "Dom (Alfred)").strip(),
+                            members=members,
+                            description=str(body.get("description") or "").strip(),
+                            mode=str(body.get("mode") or "always").strip().lower(),
+                        )
+                    )
                 elif path == "/api/bridges/signal/test":
                     recipient = str(body.get("recipient") or "").strip()
-                    message = str(body.get("message") or "Test połączenia Alfred Signal 1:1.").strip()
+                    message = str(body.get("message") or "Test połączenia Alfred Signal.").strip()
+                    is_grp = bool(body.get("is_group", False)) or recipient.startswith("group.")
                     if not recipient:
-                        raise ValueError("Podaj numer odbiorcy (np. +48...)")
-                    conn = SignalConnector()
-                    self._send_json(conn.send_message(recipient, message))
+                        raise ValueError("Podaj numer odbiorcy (+48...) lub wybierz grupę Signal")
+                    conn = ctx._make_signal_connector()
+                    self._send_json(conn.send_message(recipient, message, is_group=is_grp))
                 elif path == "/api/audio/tts/config":
                     steps_raw = body.get("supertonic_steps")
                     steps_val = int(steps_raw) if steps_raw not in (None, "") else None
@@ -5362,6 +6095,54 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if not pid or not sid_tok:
                         raise ValueError("Wymagane person_id oraz sample_id")
                     self._send_json(ctx.delete_speaker_sample(pid, sid_tok))
+                elif path == "/api/audio/biometrics/sample/update":
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    sid_tok = str(body.get("sample_id") or "").strip().lower()
+                    if not pid or not sid_tok:
+                        raise ValueError("Wymagane person_id oraz sample_id")
+                    self._send_json(ctx.update_speaker_sample_meta(pid, sid_tok, label=str(body.get("label") or "")))
+                elif path == "/api/audio/biometrics/sample/reassign":
+                    self._send_json(
+                        ctx.reassign_speaker_sample(
+                            str(body.get("from_person_id") or ""),
+                            str(body.get("sample_id") or ""),
+                            str(body.get("to_person_id") or ""),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/profile/reassign":
+                    self._send_json(
+                        ctx.reassign_speaker_profile(
+                            str(body.get("from_person_id") or ""),
+                            str(body.get("to_person_id") or ""),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/inbox/assign":
+                    self._send_json(
+                        ctx.assign_biometrics_inbox_clip(
+                            str(body.get("clip_id") or ""),
+                            str(body.get("person_id") or ""),
+                            enroll_sample=bool(body.get("enroll_sample", True)),
+                            update_l1=bool(body.get("update_l1", True)),
+                            label=str(body.get("label") or ""),
+                            remove_after_assign=bool(body.get("remove_after_assign", False)),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/inbox/delete":
+                    self._send_json(
+                        ctx.delete_biometrics_inbox_clip(
+                            clip_id=str(body.get("clip_id") or "") or None,
+                            delete_all=bool(body.get("all", False)),
+                        )
+                    )
+                elif path == "/api/audio/biometrics/l1/reassign":
+                    raw_ids = body.get("utterance_ids")
+                    if not isinstance(raw_ids, list):
+                        single = body.get("utterance_id")
+                        raw_ids = [single] if single is not None else []
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    if not hasattr(ctx.pg, "admin_reassign_l1_speaker"):
+                        raise RuntimeError("Baza nie obsługuje zmiany mówcy L1")
+                    self._send_json(ctx.pg.admin_reassign_l1_speaker(raw_ids, pid, allow_vaults=ctx.debug_mode))
                 elif path == "/api/audio/biometrics/rebuild":
                     self._send_json(ctx.rebuild_speaker_voiceprints())
                 elif path == "/api/audio/biometrics/verify":

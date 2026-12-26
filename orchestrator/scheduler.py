@@ -43,6 +43,7 @@ from .message_bridges import (
 )
 from .proactive import NotificationBroker, ProactiveMonitor, TravelTimeEstimator
 from .router import RouteTarget, get_default_classifier, get_default_past_l2_detector
+from .signal_worker import SignalChatWorker
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
 from .turn_handler import TurnHandler
@@ -204,6 +205,11 @@ def run_daemon(
         log.warning("Could not attach semantic embedder to NeedsPastL2Detector: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
     signal_conn = SignalConnector()
+    if signal_conn.base_url:
+        try:
+            signal_conn.ensure_sender_number()
+        except Exception as exc:
+            log.debug("Signal account auto-discovery on startup skipped: %s", exc)
     calendar_conn = CalendarConnector()
 
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
@@ -431,6 +437,22 @@ def run_daemon(
                     log.warning("Proactive monitor tick error: %s", exc)
             stop.wait(30.0)
 
+    signal_worker = SignalChatWorker(
+        signal_connector=signal_conn,
+        turn_handler=turn_handler,
+        retriever=retriever,
+        pg=pg,
+        redis_client=tts_bus._r,
+        person_registry_provider=pg.load_persons,
+        calendar_connector=calendar_conn,
+        stt_factory=build_local_voice_note_stt,
+    )
+
+    def _signal_loop() -> None:
+        if not signal_conn.base_url:
+            return
+        signal_worker.run_forever(stop)
+
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
         threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
@@ -438,11 +460,12 @@ def run_daemon(
         threading.Thread(target=_cron_loop, name="cron-scheduler", daemon=True),
         threading.Thread(target=_bridges_loop, name="bridges-ro-worker", daemon=True),
         threading.Thread(target=_proactive_loop, name="proactive-monitor", daemon=True),
+        threading.Thread(target=_signal_loop, name="signal-chat-worker", daemon=True),
     ]
     for t in threads:
         t.start()
     log.info(
-        "Alfred 24/7 Orchestrator daemon started (L1, Voice, HPS, Cron, Proactive, Bridges RO=%d accounts)",
+        "Alfred 24/7 Orchestrator daemon started (L1, Voice, Signal 1:1+Group, HPS, Cron, Proactive, Bridges RO=%d accounts)",
         len(matrix_accounts),
     )
 

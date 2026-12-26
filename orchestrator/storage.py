@@ -7692,6 +7692,116 @@ class PostgresStore:
             "chat_logins_preserved": True,
         }
 
+    def admin_list_l1_for_speaker_attribution(
+        self,
+        *,
+        speaker_filter: str = "unknown",
+        query: str = "",
+        limit: int = 60,
+        include_vaults: bool = False,
+    ) -> list[dict[str, Any]]:
+        """List recent `memory_l1` voice utterances for post-factum speaker attribution (never touches biometric vectors)."""
+        lim = max(1, min(int(limit), 200))
+        sp_f = (speaker_filter or "").strip().lower()
+        q = (query or "").strip()
+        conds: list[str] = []
+        params: list[Any] = []
+        if not include_vaults:
+            conds.append("scope NOT LIKE 'PRIVATE:%%'")
+        if sp_f == "unknown":
+            conds.append(
+                "(speaker IS NULL OR TRIM(speaker) = '' OR LOWER(speaker) IN ('unknown', 'nieznany', 'guest', 'gosc', 'gość'))"
+            )
+        elif sp_f and sp_f != "all":
+            conds.append("LOWER(speaker) = %s")
+            params.append(sp_f)
+        if q:
+            conds.append("(COALESCE(text_refined, text) ILIKE %s OR zone ILIKE %s OR speaker ILIKE %s)")
+            like = f"%{q}%"
+            params.extend([like, like, like])
+        where_sql = " AND ".join(conds) if conds else "TRUE"
+        params.append(lim)
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT utterance_id, zone, speaker, COALESCE(text_refined, text) AS eff_text,
+                       ts, session_id, scope, node_id, stt_model_fast, confidence
+                FROM memory_l1
+                WHERE {where_sql}
+                ORDER BY ts DESC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            return [
+                {
+                    "utterance_id": int(r[0]),
+                    "zone": str(r[1] or ""),
+                    "speaker": str(r[2] or "unknown"),
+                    "text": str(r[3] or ""),
+                    "ts": r[4].isoformat() if r[4] else None,
+                    "session_id": r[5],
+                    "scope": str(r[6] or "HOUSEHOLD"),
+                    "node_id": str(r[7] or ""),
+                    "stt_model": str(r[8] or ""),
+                    "confidence": round(float(r[9]), 3) if r[9] is not None else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+    def admin_reassign_l1_speaker(
+        self,
+        utterance_ids: Sequence[Any],
+        person_id: str,
+        *,
+        allow_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Retroactively update `memory_l1.speaker` for one or more utterances and mark parent L2 sessions for recompress."""
+        pid = (person_id or "").strip().lower()
+        if not pid or pid == "auto":
+            raise ValueError("Wybierz docelową osobę z katalogu")
+        ids: list[int] = []
+        for raw in utterance_ids or ():
+            try:
+                ids.append(int(raw))
+            except (TypeError, ValueError):
+                continue
+        ids = sorted(set(ids))
+        if not ids:
+            raise ValueError("Wymagana lista utterance_ids")
+        with self._tx() as cur:
+            if not allow_vaults:
+                cur.execute(
+                    "SELECT utterance_id FROM memory_l1 WHERE utterance_id = ANY(%s) AND scope LIKE 'PRIVATE:%%'",
+                    (ids,),
+                )
+                blocked = [int(r[0]) for r in cur.fetchall()]
+                if blocked:
+                    raise PermissionError("Zmiana mówcy w wpisie z sejfu wymaga trybu Debug")
+            cur.execute(
+                """
+                UPDATE memory_l1
+                SET speaker = %s
+                WHERE utterance_id = ANY(%s)
+                RETURNING utterance_id, session_id
+                """,
+                (pid, ids),
+            )
+            updated_rows = cur.fetchall()
+            sess_ids = sorted({str(r[1]) for r in updated_rows if r[1]})
+            if sess_ids:
+                cur.execute(
+                    "UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = ANY(%s)",
+                    (sess_ids,),
+                )
+        return {
+            "ok": True,
+            "person_id": pid,
+            "updated": len(updated_rows),
+            "utterance_ids": [int(r[0]) for r in updated_rows],
+            "l2_marked_recompress": len(sess_ids),
+        }
+
     def admin_update_memory_item(
         self,
         *,

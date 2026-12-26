@@ -3,51 +3,509 @@
 Security invariants:
 - All incoming external text is sanitized via `sanitize_untrusted` before entering LLM prompts (U20).
 - Receipt photos stay strictly local (processed only by local Gemma-4-12B `receipt-reading` skill).
-- Dry-run mode when SIGNAL_API_URL / CALENDAR_ICS_URL are not configured.
+- Dry-run mode when SIGNAL_API_URL / CALENDAR_ICS_URL are not configured (or no Signal account is paired).
+- Pure stdlib RFC 6455 WebSocket client for real-time `signal-cli-rest-api` (`MODE: json-rpc`) reception.
 """
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
+import hashlib
 import json
 import logging
 import os
 import re
+import socket
+import ssl
+import struct
+import threading
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, Iterator, Sequence
 
 from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
 
 log = logging.getLogger("alfred.connectors")
 
+_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+def normalize_signal_account_entry(raw: Any) -> dict[str, str]:
+    """Normalize one entry from `GET /v1/accounts` (handles both v0.102 dicts and legacy strings)."""
+    if isinstance(raw, dict):
+        num = str(raw.get("number") or raw.get("account") or "").strip()
+        aci = str(raw.get("aci") or raw.get("uuid") or "").strip()
+        return {"number": num, "aci": aci}
+    s = str(raw or "").strip()
+    return {"number": s, "aci": ""}
+
+
+def normalize_signal_accounts_list(raw_items: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    if not isinstance(raw_items, list):
+        return out
+    for item in raw_items:
+        norm = normalize_signal_account_entry(item)
+        if norm["number"]:
+            out.append(norm)
+    return out
+
+
+def encode_signal_api_group_id(raw_group_id: str) -> str:
+    """Convert raw base64 `internal_id` from Signal envelopes into `signal-cli-rest-api` `group.<b64>` ID."""
+    gid = (raw_group_id or "").strip()
+    if not gid:
+        return ""
+    if gid.startswith("group."):
+        return gid
+    return "group." + base64.b64encode(gid.encode("utf-8")).decode("ascii")
+
+
+def parse_signal_envelope(
+    item: dict[str, Any],
+    *,
+    own_number: str = "",
+    own_aci: str = "",
+) -> dict[str, Any] | None:
+    """Parse one `signal-cli-rest-api` JSON envelope into a normalized message dict (1:1, Note-to-Self, or Group)."""
+    if not isinstance(item, dict):
+        return None
+    env = item.get("envelope") if isinstance(item.get("envelope"), dict) else item
+    if not isinstance(env, dict):
+        return None
+
+    own_num_clean = re.sub(r"\D+", "", own_number or "")
+    own_aci_clean = (own_aci or "").strip().lower()
+
+    def _matches_own(num: str, uuid_val: str) -> bool:
+        if own_aci_clean and uuid_val and uuid_val.strip().lower() == own_aci_clean:
+            return True
+        nd = re.sub(r"\D+", "", num or "")
+        return bool(own_num_clean and nd and nd[-9:] == own_num_clean[-9:])
+
+    # 1. Standard incoming message (`dataMessage`: 1:1 DM from someone else OR Group message from another member)
+    dm = env.get("dataMessage")
+    if isinstance(dm, dict) and dm:
+        text = sanitize_untrusted(str(dm.get("message") or ""))
+        attachments = dm.get("attachments") if isinstance(dm.get("attachments"), list) else []
+        dm_grp = dm.get("groupInfo") if isinstance(dm.get("groupInfo"), dict) else {}
+        if text or attachments:
+            src_num = str(env.get("sourceNumber") or env.get("source") or "").strip()
+            src_uuid = str(env.get("sourceUuid") or "").strip()
+            gid = str(dm_grp.get("groupId") or "").strip()
+            return {
+                "source": src_num or src_uuid,
+                "source_uuid": src_uuid,
+                "source_name": sanitize_untrusted(str(env.get("sourceName") or "")).strip(),
+                "destination": own_number,
+                "destination_uuid": own_aci,
+                "timestamp": dm.get("timestamp") or env.get("timestamp"),
+                "text": text,
+                "attachments": attachments,
+                "group_id": gid,
+                "group_name": sanitize_untrusted(str(dm_grp.get("groupName") or dm_grp.get("name") or "")).strip(),
+                "is_sync_sent": False,
+                "is_note_to_self": (not gid) and _matches_own(src_num, src_uuid),
+            }
+
+    # 2. Linked-Device sync message (`syncMessage.sentMessage`: Note-to-Self, outgoing DM, or own message in a Group)
+    sync_msg = env.get("syncMessage")
+    sync_sent = sync_msg.get("sentMessage") if isinstance(sync_msg, dict) else None
+    if isinstance(sync_sent, dict) and sync_sent:
+        s_text = sanitize_untrusted(str(sync_sent.get("message") or ""))
+        s_att = sync_sent.get("attachments") if isinstance(sync_sent.get("attachments"), list) else []
+        s_grp = sync_sent.get("groupInfo") if isinstance(sync_sent.get("groupInfo"), dict) else {}
+        if s_text or s_att:
+            src_num = str(env.get("sourceNumber") or env.get("source") or own_number or "").strip()
+            src_uuid = str(env.get("sourceUuid") or own_aci or "").strip()
+            dest_num = str(sync_sent.get("destinationNumber") or sync_sent.get("destination") or "").strip()
+            dest_uuid = str(sync_sent.get("destinationUuid") or "").strip()
+            gid = str(s_grp.get("groupId") or "").strip()
+            is_nts = (not gid) and _matches_own(dest_num, dest_uuid)
+            return {
+                "source": src_num or src_uuid,
+                "source_uuid": src_uuid,
+                "source_name": sanitize_untrusted(str(env.get("sourceName") or "")).strip(),
+                "destination": dest_num or dest_uuid,
+                "destination_uuid": dest_uuid,
+                "timestamp": sync_sent.get("timestamp") or env.get("timestamp"),
+                "text": s_text,
+                "attachments": s_att,
+                "group_id": gid,
+                "group_name": sanitize_untrusted(str(s_grp.get("groupName") or s_grp.get("name") or "")).strip(),
+                "is_sync_sent": True,
+                "is_note_to_self": is_nts,
+            }
+
+    return None
+
+
+class _StdlibWebSocketClient:
+    """Minimal, zero-dependency RFC 6455 WebSocket client for `signal-cli-rest-api` json-rpc `/v1/receive`."""
+
+    def __init__(self, url: str, *, timeout: float = 10.0) -> None:
+        self.url = url
+        self.timeout = float(timeout)
+        self._sock: socket.socket | None = None
+        self._buf = bytearray()
+
+    def connect(self) -> None:
+        parsed = urllib.parse.urlparse(self.url)
+        use_tls = parsed.scheme in ("wss", "https")
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if use_tls else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+
+        raw_sock = socket.create_connection((host, port), timeout=self.timeout)
+        if use_tls:
+            ctx = ssl.create_default_context()
+            raw_sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+
+        key_bytes = base64.b64encode(os.urandom(16)).decode("ascii")
+        expected_accept = base64.b64encode(
+            hashlib.sha1((key_bytes + _WS_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+
+        req = (
+            f"GET {path} HTTP/1.1\r\n"
+            f"Host: {host}:{port}\r\n"
+            f"Upgrade: websocket\r\n"
+            f"Connection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key_bytes}\r\n"
+            f"Sec-WebSocket-Version: 13\r\n\r\n"
+        ).encode("ascii")
+        raw_sock.sendall(req)
+
+        header_buf = bytearray()
+        while b"\r\n\r\n" not in header_buf:
+            chunk = raw_sock.recv(4096)
+            if not chunk:
+                raw_sock.close()
+                raise ConnectionError("WebSocket handshake closed before response headers")
+            header_buf.extend(chunk)
+            if len(header_buf) > 32768:
+                raw_sock.close()
+                raise ConnectionError("WebSocket handshake header too large")
+
+        head_end = header_buf.index(b"\r\n\r\n")
+        head_text = header_buf[:head_end].decode("utf-8", errors="replace")
+        leftover = bytes(header_buf[head_end + 4 :])
+        lines = head_text.splitlines()
+        if not lines or "101" not in lines[0]:
+            raw_sock.close()
+            raise ConnectionError(f"WebSocket upgrade rejected: {lines[0] if lines else 'empty'}")
+
+        hdrs: dict[str, str] = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                hdrs[k.strip().lower()] = v.strip()
+        if hdrs.get("sec-websocket-accept") != expected_accept:
+            raw_sock.close()
+            raise ConnectionError("WebSocket Sec-WebSocket-Accept mismatch")
+
+        self._sock = raw_sock
+        self._buf = bytearray(leftover)
+
+    def _read_exact(self, n: int) -> bytes:
+        assert self._sock is not None
+        while len(self._buf) < n:
+            chunk = self._sock.recv(max(4096, n - len(self._buf)))
+            if not chunk:
+                raise EOFError("WebSocket closed by peer")
+            self._buf.extend(chunk)
+        out = bytes(self._buf[:n])
+        del self._buf[:n]
+        return out
+
+    def _send_frame(self, opcode: int, payload: bytes = b"") -> None:
+        if self._sock is None:
+            return
+        mask_key = os.urandom(4)
+        length = len(payload)
+        head = bytearray([0x80 | (opcode & 0x0F)])
+        if length < 126:
+            head.append(0x80 | length)
+        elif length < 65536:
+            head.append(0x80 | 126)
+            head.extend(struct.pack("!H", length))
+        else:
+            head.append(0x80 | 127)
+            head.extend(struct.pack("!Q", length))
+        head.extend(mask_key)
+        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        self._sock.sendall(bytes(head) + masked)
+
+    def recv_text(self, *, timeout: float = 2.0) -> str | None:
+        """Read next complete text message; returns None on timeout, raises EOFError on close."""
+        if self._sock is None:
+            raise ConnectionError("WebSocket not connected")
+        self._sock.settimeout(timeout)
+        fragments: list[bytes] = []
+        frag_opcode: int | None = None
+        while True:
+            try:
+                b1, b2 = self._read_exact(2)
+            except socket.timeout:
+                if not fragments:
+                    return None
+                continue
+            fin = bool(b1 & 0x80)
+            opcode = b1 & 0x0F
+            masked = bool(b2 & 0x80)
+            length = b2 & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", self._read_exact(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", self._read_exact(8))[0]
+            mask_key = self._read_exact(4) if masked else b""
+            payload = self._read_exact(length) if length > 0 else b""
+            if masked and payload:
+                payload = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+
+            if opcode == 0x8:  # CLOSE
+                try:
+                    self._send_frame(0x8, b"")
+                except Exception:
+                    pass
+                raise EOFError("WebSocket closed by server")
+            if opcode == 0x9:  # PING -> reply PONG
+                try:
+                    self._send_frame(0xA, payload)
+                except Exception:
+                    pass
+                continue
+            if opcode == 0xA:  # PONG
+                continue
+            if opcode in (0x1, 0x2):
+                frag_opcode = opcode
+                fragments = [payload]
+            elif opcode == 0x0:
+                fragments.append(payload)
+            if fin and frag_opcode is not None:
+                data = b"".join(fragments)
+                return data.decode("utf-8", errors="replace")
+
+    def close(self) -> None:
+        if self._sock is not None:
+            try:
+                self._send_frame(0x8, b"")
+            except Exception:
+                pass
+            try:
+                self._sock.close()
+            except Exception:
+                pass
+            self._sock = None
+
 
 @dataclass
 class SignalConnector:
-    """REST client for local `signal-cli-rest-api` (private channel for Przemek & Marta)."""
+    """REST + WebSocket client for local `signal-cli-rest-api` (1:1 private + Note-to-Self + Group chat)."""
 
     base_url: str = ""
     sender_number: str = ""
     timeout: int = 15
     dry_run: bool = False
+    auto_discover: bool = True
+    _explicit_dry_run: bool = field(default=False, init=False, repr=False)
+    _discovered_aci: str = field(default="", init=False, repr=False)
+    _last_discover_ts: float = field(default=0.0, init=False, repr=False)
+    _groups_cache: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
+    _groups_cache_ts: float = field(default=0.0, init=False, repr=False)
+    _mode_cache: str = field(default="", init=False, repr=False)
 
     def __post_init__(self) -> None:
+        self._explicit_dry_run = bool(self.dry_run)
         if not self.base_url:
             self.base_url = os.environ.get("SIGNAL_API_URL", "").rstrip("/")
         if not self.sender_number:
-            self.sender_number = os.environ.get("SIGNAL_SENDER_NUMBER", "")
-        if not self.base_url or not self.sender_number:
+            self.sender_number = os.environ.get("SIGNAL_SENDER_NUMBER", "").strip()
+        if not self.base_url:
+            self.dry_run = True
+        elif not self.sender_number:
+            # Stay dry_run until a paired account is discovered from /v1/accounts (lazy auto-discovery)
             self.dry_run = True
 
-    def send_message(self, recipient: str, message: str) -> dict[str, Any]:
-        payload = {
-            "message": message,
-            "number": self.sender_number,
-            "recipients": [recipient],
+    def list_accounts(self) -> list[dict[str, str]]:
+        if not self.base_url or self._explicit_dry_run:
+            return []
+        try:
+            with urllib.request.urlopen(f"{self.base_url}/v1/accounts", timeout=min(self.timeout, 8)) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+            return normalize_signal_accounts_list(raw)
+        except Exception as exc:
+            log.debug("Signal /v1/accounts probe failed: %s", exc)
+            return []
+
+    def get_about(self) -> dict[str, Any]:
+        if not self.base_url or self._explicit_dry_run:
+            return {}
+        try:
+            with urllib.request.urlopen(f"{self.base_url}/v1/about", timeout=min(self.timeout, 6)) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if isinstance(data, dict):
+                    self._mode_cache = str(data.get("mode") or "")
+                    return data
+        except Exception as exc:
+            log.debug("Signal /v1/about probe failed: %s", exc)
+        return {}
+
+    def ensure_sender_number(self, *, force: bool = False) -> str:
+        """Auto-discover the paired Signal account number & ACI from `/v1/accounts` when SIGNAL_SENDER_NUMBER is empty."""
+        if self._explicit_dry_run or not self.base_url:
+            return self.sender_number
+        now = time.monotonic()
+        if self.sender_number and (not force) and (self._discovered_aci or (now - self._last_discover_ts) < 60.0):
+            self.dry_run = False
+            return self.sender_number
+        if not self.auto_discover:
+            return self.sender_number
+        if not force and (now - self._last_discover_ts) < 15.0:
+            return self.sender_number
+        self._last_discover_ts = now
+        accounts = self.list_accounts()
+        if not accounts:
+            return self.sender_number
+        if self.sender_number:
+            for a in accounts:
+                if a["number"] == self.sender_number:
+                    self._discovered_aci = a.get("aci", "")
+                    self.dry_run = False
+                    return self.sender_number
+        first = accounts[0]
+        if first.get("number"):
+            if not self.sender_number:
+                self.sender_number = first["number"]
+                log.info("Auto-discovered paired Signal account: %s", self.sender_number)
+            self._discovered_aci = first.get("aci", "")
+            self.dry_run = False
+        return self.sender_number
+
+    @property
+    def account_aci(self) -> str:
+        return self._discovered_aci
+
+    def list_groups(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
+        """List Signal groups joined by the paired account (cached 45s)."""
+        num = self.ensure_sender_number()
+        if self.dry_run or not num:
+            return []
+        now = time.monotonic()
+        if not force_refresh and self._groups_cache and (now - self._groups_cache_ts) < 45.0:
+            return list(self._groups_cache)
+        qnum = urllib.parse.quote(num, safe="")
+        req = urllib.request.Request(f"{self.base_url}/v1/groups/{qnum}", method="GET")
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        out: list[dict[str, Any]] = []
+        for g in raw or []:
+            if not isinstance(g, dict):
+                continue
+            out.append(
+                {
+                    "id": str(g.get("id") or ""),
+                    "internal_id": str(g.get("internal_id") or ""),
+                    "name": sanitize_untrusted(str(g.get("name") or "")).strip() or "(grupa bez nazwy)",
+                    "description": sanitize_untrusted(str(g.get("description") or "")).strip(),
+                    "members": [str(m) for m in (g.get("members") or []) if m],
+                    "admins": [str(a) for a in (g.get("admins") or []) if a],
+                    "blocked": bool(g.get("blocked", False)),
+                    "member": bool(g.get("member", True)),
+                }
+            )
+        self._groups_cache = out
+        self._groups_cache_ts = now
+        return list(out)
+
+    def resolve_send_group_id(self, raw_group_id: str) -> str:
+        """Resolve an envelope `groupId` (`internal_id`) to the `group.<b64>` ID accepted by `POST /v2/send`."""
+        gid = (raw_group_id or "").strip()
+        if not gid:
+            return ""
+        if gid.startswith("group."):
+            return gid
+        try:
+            for g in self.list_groups():
+                if g.get("internal_id") == gid or g.get("id") == gid:
+                    if g.get("id"):
+                        return str(g["id"])
+        except Exception:
+            pass
+        return encode_signal_api_group_id(gid)
+
+    def create_group(
+        self,
+        name: str,
+        members: Sequence[str],
+        *,
+        description: str = "",
+    ) -> dict[str, Any]:
+        """Create a new Signal group (e.g. 'Dom (Alfred)') with the given phone numbers."""
+        num = self.ensure_sender_number()
+        if self.dry_run or not num:
+            return {"status": "dry_run", "name": name, "members": list(members)}
+        clean_name = (name or "").strip()
+        if not clean_name:
+            raise ValueError("Nazwa grupy Signal nie może być pusta")
+        clean_members = [str(m).strip() for m in (members or ()) if str(m).strip()]
+        if not clean_members:
+            raise ValueError("Podaj przynajmniej jednego członka grupy (np. numer Marty +48...)")
+        qnum = urllib.parse.quote(num, safe="")
+        payload: dict[str, Any] = {
+            "name": clean_name,
+            "members": clean_members,
+            "permissions": {
+                "add_members": "every-member",
+                "edit_group": "every-member",
+                "send_messages": "every-member",
+            },
         }
-        if self.dry_run:
-            return {"status": "dry_run", "recipient": recipient, "message": message}
+        if description.strip():
+            payload["description"] = description.strip()
+        req = urllib.request.Request(
+            f"{self.base_url}/v1/groups/{qnum}",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            body_raw = resp.read().decode("utf-8", errors="replace").strip()
+            parsed = json.loads(body_raw) if body_raw.startswith("{") else {"raw": body_raw}
+        self._groups_cache_ts = 0.0  # invalidate cache
+        return {"status": "ok", "id": parsed.get("id") or "", "name": clean_name, "members": clean_members, **parsed}
+
+    def send_message(
+        self,
+        recipient: str,
+        message: str,
+        *,
+        is_group: bool = False,
+        quote_timestamp: int | None = None,
+        quote_author: str | None = None,
+    ) -> dict[str, Any]:
+        """Send a 1:1 message, Note-to-Self message, or Signal group message via `/v2/send`."""
+        num = self.ensure_sender_number()
+        target = (recipient or "").strip()
+        if is_group or (target and not target.startswith("+") and not target.startswith("group.") and len(target) >= 24):
+            target = self.resolve_send_group_id(target)
+        payload: dict[str, Any] = {
+            "message": message,
+            "number": num,
+            "recipients": [target],
+        }
+        if quote_timestamp is not None and quote_author:
+            payload["quote_timestamp"] = int(quote_timestamp)
+            payload["quote_author"] = str(quote_author)
+        if self.dry_run or not num:
+            return {"status": "dry_run", "recipient": target, "message": message}
         req = urllib.request.Request(
             f"{self.base_url}/v2/send",
             data=json.dumps(payload).encode("utf-8"),
@@ -55,54 +513,112 @@ class SignalConnector:
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            return {"status": "ok", "http": resp.status}
+            body_raw = resp.read().decode("utf-8", errors="replace").strip()
+            ts_val: int | None = None
+            try:
+                j = json.loads(body_raw) if body_raw else {}
+                if isinstance(j, dict) and j.get("timestamp") is not None:
+                    ts_val = int(str(j["timestamp"]))
+            except Exception:
+                pass
+            return {"status": "ok", "http": resp.status, "recipient": target, "timestamp": ts_val}
 
-    def receive_messages(self) -> list[dict[str, Any]]:
-        """Poll incoming Signal messages and sanitize untrusted text."""
-        if self.dry_run:
+    def download_attachment(self, attachment_id: str, *, max_bytes: int = 12 * 1024 * 1024) -> bytes:
+        """Download a Signal voice-note or image attachment locally from `signal-api`."""
+        aid = (attachment_id or "").strip()
+        if not aid or self.dry_run:
+            raise FileNotFoundError("Brak ID załącznika Signal")
+        url = f"{self.base_url}/v1/attachments/{urllib.parse.quote(aid, safe='')}"
+        with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError("Załącznik Signal przekracza limit rozmiaru")
+            return data
+
+    def _ws_receive_url(self, number: str) -> str:
+        ws_base = re.sub(r"^http://", "ws://", self.base_url)
+        ws_base = re.sub(r"^https://", "wss://", ws_base)
+        return f"{ws_base}/v1/receive/{urllib.parse.quote(number, safe='')}"
+
+    def _receive_via_ws_drain(self, number: str, *, drain_timeout: float = 1.5, max_items: int = 60) -> list[dict[str, Any]]:
+        """Briefly open a WebSocket to `/v1/receive/<number>` and drain any queued envelopes."""
+        ws = _StdlibWebSocketClient(self._ws_receive_url(number), timeout=min(self.timeout, 8))
+        out: list[dict[str, Any]] = []
+        try:
+            ws.connect()
+            for _ in range(max_items):
+                raw_txt = ws.recv_text(timeout=drain_timeout)
+                if raw_txt is None:
+                    break
+                try:
+                    parsed = json.loads(raw_txt)
+                except ValueError:
+                    continue
+                msg = parse_signal_envelope(parsed, own_number=number, own_aci=self._discovered_aci)
+                if msg is not None:
+                    out.append(msg)
+                drain_timeout = 0.25  # fast drain after first frame
+        except EOFError:
+            pass
+        finally:
+            ws.close()
+        return out
+
+    def receive_messages(self, *, ws_timeout: float = 1.5) -> list[dict[str, Any]]:
+        """Poll incoming Signal messages (supports both REST normal/native mode AND json-rpc WebSocket mode)."""
+        num = self.ensure_sender_number()
+        if self.dry_run or not num:
             return []
-        req = urllib.request.Request(
-            f"{self.base_url}/v1/receive/{self.sender_number}",
-            method="GET",
-        )
-        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-            raw = json.loads(resp.read().decode("utf-8"))
+        if self._mode_cache == "json-rpc":
+            return self._receive_via_ws_drain(num, drain_timeout=ws_timeout)
+        qnum = urllib.parse.quote(num, safe="")
+        req = urllib.request.Request(f"{self.base_url}/v1/receive/{qnum}", method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            body_err = ""
+            try:
+                body_err = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                pass
+            if exc.code == 400 and "websocket" in body_err.lower():
+                self._mode_cache = "json-rpc"
+                return self._receive_via_ws_drain(num, drain_timeout=ws_timeout)
+            raise
         out: list[dict[str, Any]] = []
         for item in raw or []:
-            env = item.get("envelope") or {}
-            dm = env.get("dataMessage") or {}
-            text = sanitize_untrusted(str(dm.get("message") or ""))
-            attachments = dm.get("attachments") or []
-            dm_grp = dm.get("groupInfo") or {}
-            if text or attachments:
-                out.append(
-                    {
-                        "source": str(env.get("source") or ""),
-                        "timestamp": dm.get("timestamp") or env.get("timestamp"),
-                        "text": text,
-                        "attachments": attachments,
-                        "group_id": str(dm_grp.get("groupId") or ""),
-                        "group_name": str(dm_grp.get("name") or ""),
-                    }
-                )
-                continue
-            sync_sent = (env.get("syncMessage") or {}).get("sentMessage") or {}
-            s_text = sanitize_untrusted(str(sync_sent.get("message") or ""))
-            s_att = sync_sent.get("attachments") or []
-            s_grp = sync_sent.get("groupInfo") or {}
-            if s_text or s_att:
-                out.append(
-                    {
-                        "source": str(env.get("source") or self.sender_number),
-                        "destination": str(sync_sent.get("destination") or sync_sent.get("destinationNumber") or ""),
-                        "timestamp": sync_sent.get("timestamp") or env.get("timestamp"),
-                        "text": s_text,
-                        "attachments": s_att,
-                        "group_id": str(s_grp.get("groupId") or ""),
-                        "group_name": str(s_grp.get("name") or ""),
-                    }
-                )
+            msg = parse_signal_envelope(item, own_number=num, own_aci=self._discovered_aci)
+            if msg is not None:
+                out.append(msg)
         return out
+
+    def iter_messages_ws(
+        self,
+        *,
+        stop_event: threading.Event | None = None,
+        read_timeout: float = 2.0,
+    ) -> Iterator[dict[str, Any]]:
+        """Stream real-time incoming Signal messages over a persistent WebSocket (`MODE: json-rpc`)."""
+        num = self.ensure_sender_number()
+        if self.dry_run or not num:
+            return
+        ws = _StdlibWebSocketClient(self._ws_receive_url(num), timeout=min(self.timeout, 10))
+        ws.connect()
+        try:
+            while stop_event is None or not stop_event.is_set():
+                raw_txt = ws.recv_text(timeout=read_timeout)
+                if raw_txt is None:
+                    continue
+                try:
+                    parsed = json.loads(raw_txt)
+                except ValueError:
+                    continue
+                msg = parse_signal_envelope(parsed, own_number=num, own_aci=self._discovered_aci)
+                if msg is not None:
+                    yield msg
+        finally:
+            ws.close()
 
     @staticmethod
     def parse_receipt_locally(local_llm: LocalLLMClient, image_b64: str, *, mime: str = "image/jpeg") -> dict[str, Any]:
@@ -135,7 +651,6 @@ def parse_ics_events(
     is_work_busy: bool = False,
 ) -> list[CalendarEvent]:
     """Zero-dependency iCalendar (.ics) parser supporting VEVENT UID/SUMMARY/DTSTART/DTEND/LOCATION/DESCRIPTION."""
-    # Unfold RFC 5545 folded lines
     unfolded = re.sub(r"\r?\n[ \t]", "", ics_text or "")
     events: list[CalendarEvent] = []
     in_event = False
@@ -197,12 +712,7 @@ def _parse_ics_dt(val: str) -> dt.datetime | None:
 
 
 def parse_calendar_feed_spec(raw_spec: str) -> tuple[str, str, str, bool]:
-    """Parse an ICS feed spec supporting optional owner prefix:
-    - `https://...` -> (url, 'household', 'HOUSEHOLD', False)
-    - `przemek:https://...` -> (url, 'przemek', 'PRIVATE:przemek', False)
-    - `marta:https://...` -> (url, 'marta', 'PRIVATE:marta', False)
-    - `work_busy:https://...` -> (url, 'przemek', 'PRIVATE:przemek', True)
-    """
+    """Parse an ICS feed spec supporting optional owner prefix."""
     s = (raw_spec or "").strip()
     low = s.lower()
     for pfx, owner, scope, wb in (

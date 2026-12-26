@@ -1058,6 +1058,55 @@ input[type="file"] {
   background: rgba(56, 189, 248, 0.08);
   border: 1px solid rgba(56, 189, 248, 0.3);
 }
+.bio-panel {
+  display: none;
+}
+.bio-panel.active {
+  display: block;
+}
+.bio-profile-card {
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bio-profile-card.enrolled {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.06);
+}
+.bio-inbox-item {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.55);
+  margin-bottom: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bio-inbox-item.is-unassigned {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+.bio-inbox-item.is-assigned {
+  border-color: rgba(16, 185, 129, 0.35);
+  opacity: 0.85;
+}
+.signal-howto-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 8px;
+}
+.signal-howto-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.07);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .bio-phrase-text {
   margin-top: 4px;
   font-size: 14px;
