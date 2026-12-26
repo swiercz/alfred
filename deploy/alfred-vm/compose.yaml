@@ -1,6 +1,15 @@
-# Alfred on VM 107: local models (llama.cpp) and the chat interface.
+# Alfred on VM 107: local models (llama.cpp), unified Push AudioGateway, and services.
 # Instructions: README.md. Settings: .env (template: .env.example).
-# Guest vCPUs: 0-9 HPS, 10-23 Alfred services, 24-37 models, 38-47 spare.
+# Exact Proxmox physical-core / HT map (docs/newton-przygotowanie.md):
+#   NUMA Node 0 (12 phys cores + 12 HT):
+#     • vCPU 0–4   (host phys 2–6)   -> gemma (5 phys cores, membind=0; HT 5–9)
+#     • vCPU 10–15 (host phys 7–12)  -> audio-gateway ONLY (6 phys cores, membind=0; HT 17–22 IDLE!)
+#         - Pass 1 (Parakeet + PL-guard + CAM++): pinned to 10–11 (2 dedicated phys cores)
+#         - Pass 2 (Whisper large-v3-turbo packed 30s batch): pinned to 12–15 (4 dedicated phys cores)
+#     • vCPU 16,23 (host phys 13 + HT 53) + 5–9 -> admin-ui, orchestrator, webui, PG, Redis, bridges
+#   NUMA Node 1 (14 phys cores + 10 HT):
+#     • vCPU 24–37 (host phys 26–39) -> bocian 24/7 / qwen-flash Sun 03:30 (14 phys cores, membind=1)
+#     • vCPU 38–47 (host HT 66–75)   -> IDLE (zero HT contention on Bocian!)
 
 name: alfred
 
@@ -49,7 +58,7 @@ services:
 
   gemma:
     <<: *llama
-    cpuset: "0-4,10-16"               # 12 physical cores on node 0 (narrow to 10-16 once HPS starts)
+    cpuset: "0-4"                     # 5 dedicated physical cores on Node 0 (host 2-6; zero HT overlap with audio-gateway 10-15!)
     environment:
       NUMA_NODE: "0"                  # weights in node 0 memory
     build:
@@ -61,7 +70,7 @@ services:
       -m /models/${GEMMA_MODEL:-gemma/gemma-4-12b-it-Q4_K_M.gguf}
       --mmproj /models/${GEMMA_MMPROJ:-gemma/mmproj-F16.gguf}
       --alias gemma-4-12b
-      -t 12 -fa 1 -rtr -c 16384 -np 1 --no-mmap
+      -t 5 -fa 1 -rtr -c 16384 -np 1 --no-mmap
       -ctk q8_0 -ctv q8_0
       --jinja --reasoning ${GEMMA_REASONING:-off}
       --host 0.0.0.0 --port 8080
@@ -90,7 +99,7 @@ services:
 
   webui:
     image: caddy:2
-    cpuset: "10-23"
+    cpuset: "16,23,5-9"               # Node 0 control/IO pool (never touches audio-gateway 10-15 or HT 17-22!)
     ports:
       - "8443:8443"                   # chat with Bocian (24/7 voice)
       - "8444:8444"                   # Alfred Admin Console & Full-Flow Chat (VPN-only, NO vaults!)
@@ -111,7 +120,7 @@ services:
 
   postgres:
     image: pgvector/pgvector:pg17
-    cpuset: "17-23"                   # services pool on node 0 (never touches Bocian node 1 or HPS 0-9)
+    cpuset: "16,23,5-9"               # Node 0 control/IO pool (dedicated phys core 16 + HT; never touches audio-gateway!)
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-alfred}
       POSTGRES_USER: ${POSTGRES_USER:-alfred}
@@ -131,7 +140,7 @@ services:
 
   redis:
     image: redis:7-alpine
-    cpuset: "17-23"
+    cpuset: "16,23,5-9"
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "127.0.0.1:6379:6379"
@@ -147,7 +156,7 @@ services:
 
   redis-l1:
     image: redis:7-alpine
-    cpuset: "17-23"
+    cpuset: "16,23,5-9"
     # STRICT_LOCAL RAM-only L1 buffer: persistence completely disabled (DESIGN.md sec. 5)
     command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "allkeys-lru"]
     ports:
@@ -165,7 +174,9 @@ services:
   audio-gateway:
     build:
       context: ./audio-stt
-    cpuset: "17-23"                   # services pool on node 0 (isolated from Bocian on node 1)
+    cpuset: "10-15"                   # 6 DEDICATED physical cores on Node 0 (host 7-12; HT 17-22 IDLE, ZERO Gemma overlap!)
+    cap_add: [SYS_NICE]               # for numactl --membind=0 (strictly local Node 0 DRAM, 62 GB/s)
+    command: ["numactl", "--membind=0", "python3", "-m", "audio.run_gateway"]
     ports:
       - "${AUDIO_GATEWAY_PORT:-8095}:8095"  # Unified HTTP Push API (/v1/ingest, /v1/tts/stream, /v1/refinements) on VPN VM
     environment:
@@ -177,6 +188,7 @@ services:
       ALFRED_STT_MODELS_DIR: /models/stt
       ALFRED_SILERO_ONNX: /models/stt/silero_vad.onnx
       ALFRED_SPEAKER_MODEL_PATH: ${ALFRED_SPEAKER_MODEL_PATH:-/models/speaker/wespeaker_en_voxceleb_CAM++_LM.onnx}
+      ALFRED_SPEAKER_THREADS: ${ALFRED_SPEAKER_THREADS:-1}
       ALFRED_VOICEPRINTS_FILE: /data/voiceprints/profiles.json
       ALFRED_SPEAKER_THRESHOLD: ${ALFRED_SPEAKER_THRESHOLD:-0.58}
       ALFRED_SPEAKER_MIN_MARGIN: ${ALFRED_SPEAKER_MIN_MARGIN:-0.06}
@@ -184,8 +196,11 @@ services:
       ALFRED_STT_GUARD_MODE: ${ALFRED_STT_GUARD_MODE:-guarded}
       ALFRED_STT_FAST_MODEL: ${ALFRED_STT_FAST_MODEL:-small}
       ALFRED_STT_ACCURATE_MODEL: ${ALFRED_STT_ACCURATE_MODEL:-large-v3-turbo}
-      ALFRED_STT_FAST_THREADS: ${ALFRED_STT_FAST_THREADS:-4}
+      ALFRED_STT_FAST_CPUS: ${ALFRED_STT_FAST_CPUS:-10-11}
+      ALFRED_STT_ACCURATE_CPUS: ${ALFRED_STT_ACCURATE_CPUS:-12-15}
+      ALFRED_STT_FAST_THREADS: ${ALFRED_STT_FAST_THREADS:-2}
       ALFRED_STT_ACCURATE_THREADS: ${ALFRED_STT_ACCURATE_THREADS:-4}
+      ALFRED_STT_ACCURATE_BEAM: ${ALFRED_STT_ACCURATE_BEAM:-2}
       ALFRED_AUDIO_SOURCES: ${ALFRED_AUDIO_SOURCES:-}
       ALFRED_ENV_FILE: /config/.env
       HF_HUB_OFFLINE: "1"
@@ -210,7 +225,7 @@ services:
   l1-archiver:
     build:
       context: ./audio-stt
-    cpuset: "17-23"
+    cpuset: "16,23,5-9"
     command: ["python3", "-m", "audio.archiver", "--redis-host", "redis", "--redis-port", "6379"]
     environment:
       ALFRED_PG_DSN: postgresql://${POSTGRES_USER:-alfred}:${POSTGRES_PASSWORD:-alfred_local_dev}@postgres:5432/${POSTGRES_DB:-alfred}
@@ -228,8 +243,9 @@ services:
   orchestrator:
     build:
       context: ./audio-stt
-    cpuset: "17-23"
-    command: ["python3", "-m", "orchestrator.scheduler"]
+    cpuset: "16,23,5-9"               # Dedicated phys core 16 + HT 23 + Gemma idle HT 5-9 (never touches audio-gateway!)
+    cap_add: [SYS_NICE]               # for numactl --membind=0 (local Node 0 DRAM)
+    command: ["numactl", "--membind=0", "python3", "-m", "orchestrator.scheduler"]
     environment:
       ALFRED_PG_DSN: postgresql://${POSTGRES_USER:-alfred}:${POSTGRES_PASSWORD:-alfred_local_dev}@postgres:5432/${POSTGRES_DB:-alfred}
       ALFRED_REDIS_HOST: redis
@@ -242,7 +258,8 @@ services:
       ALFRED_TTS_SPEED: ${ALFRED_TTS_SPEED:-1.0}
       ALFRED_SUPERTONIC_STEPS: ${ALFRED_SUPERTONIC_STEPS:-8}
       ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-darkman-medium}
-      RAYON_NUM_THREADS: "4"
+      RAYON_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
       ALFRED_EMBEDDER_DIR: ${ALFRED_EMBEDDER_DIR:-/models/embeddings/multilingual-e5-large}
       ALFRED_WEEKLY_EXTERNAL: ${ALFRED_WEEKLY_EXTERNAL:-1}
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
@@ -287,7 +304,7 @@ services:
 
   signal-api:
     image: bbernhard/signal-cli-rest-api:latest
-    cpuset: "17-23"                   # runs directly on Newton VM 107 (no Galileo server)
+    cpuset: "16,23,5-9"               # runs directly on Newton VM 107 (Node 0 control pool)
     environment:
       MODE: json-rpc
     volumes:
@@ -297,7 +314,7 @@ services:
 
   matrix-synapse:
     image: matrixdotorg/synapse:latest
-    cpuset: "17-23"                   # strictly local closed Matrix bus (0 federation, 0 internet!)
+    cpuset: "16,23,5-9"               # strictly local closed Matrix bus (0 federation, 0 internet!)
     environment:
       SYNAPSE_CONFIG_PATH: /data/homeserver.yaml
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
@@ -318,7 +335,7 @@ services:
 
   mautrix-whatsapp:
     image: dock.mau.dev/mautrix/whatsapp:latest
-    cpuset: "17-23"                   # WhatsApp multi-device E2EE bridge (read-only for Alfred via Caddy :8009)
+    cpuset: "16,23,5-9"               # WhatsApp multi-device E2EE bridge (read-only for Alfred via Caddy :8009)
     environment:
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
     volumes:
@@ -333,7 +350,7 @@ services:
 
   mautrix-meta:
     image: dock.mau.dev/mautrix/meta:latest
-    cpuset: "17-23"                   # Facebook Messenger E2EE bridge (read-only for Alfred via Caddy :8009)
+    cpuset: "16,23,5-9"               # Facebook Messenger E2EE bridge (read-only for Alfred via Caddy :8009)
     environment:
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
     volumes:
@@ -349,8 +366,9 @@ services:
   admin-ui:
     build:
       context: ./audio-stt
-    cpuset: "17-23"                   # Alfred Web Admin Console & Full-Flow Chat (https://172.23.0.7:8444, NO vaults!)
-    command: ["python3", "-m", "orchestrator.admin_server", "--host", "0.0.0.0", "--port", "8090"]
+    cpuset: "16,23,5-9"               # Alfred Web Admin Console & Full-Flow Chat (https://172.23.0.7:8444; Node 0 control pool)
+    cap_add: [SYS_NICE]               # for numactl --membind=0 (local Node 0 DRAM)
+    command: ["numactl", "--membind=0", "python3", "-m", "orchestrator.admin_server", "--host", "0.0.0.0", "--port", "8090"]
     environment:
       ALFRED_PG_DSN: postgresql://${POSTGRES_USER:-alfred}:${POSTGRES_PASSWORD:-alfred_local_dev}@postgres:5432/${POSTGRES_DB:-alfred}
       ALFRED_REDIS_HOST: redis
@@ -372,7 +390,8 @@ services:
       ALFRED_SPEAKER_THRESHOLD: ${ALFRED_SPEAKER_THRESHOLD:-0.58}
       ALFRED_SPEAKER_MIN_MARGIN: ${ALFRED_SPEAKER_MIN_MARGIN:-0.06}
       ALFRED_PIPER_VOICE: ${ALFRED_PIPER_VOICE:-pl_PL-darkman-medium}
-      RAYON_NUM_THREADS: "4"
+      RAYON_NUM_THREADS: "2"
+      OMP_NUM_THREADS: "2"
       ALFRED_ENV_FILE: /config/.env
       ALFRED_ADMIN_DEBUG: ${ALFRED_ADMIN_DEBUG:-0}
       TZ: ${TZ:-CET-1CEST,M3.5.0,M10.5.0/3}
@@ -422,7 +441,7 @@ services:
 
   weekly-scheduler:
     image: docker:27-cli
-    cpuset: "17-23"
+    cpuset: "16,23,5-9"
     # Runs Sunday 03:30 (Europe/Warsaw) weekly 90-day Qwen-Flash dreaming 100% in Docker
     command:
       - sh

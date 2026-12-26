@@ -27,6 +27,8 @@ from .stt import (
     FasterWhisperBackend,
     PolishGuardedSTTBackend,
     SherpaOnnxBackend,
+    apply_thread_cpu_affinity,
+    parse_cpu_list,
 )
 from .vad import AdaptiveEnergyVAD, SileroOnnxVAD
 
@@ -43,73 +45,130 @@ def parse_sources(specs: list[str]) -> list[NodeSource]:
     return out
 
 
+def _build_in_pinned_thread(cpu_spec: str, fn):
+    """Run model construction inside a thread pinned to `cpu_spec` so CTranslate2/ORT thread pools inherit it."""
+    if not cpu_spec:
+        return fn()
+    holder: dict = {}
+
+    def _run() -> None:
+        pinned = apply_thread_cpu_affinity(cpu_spec)
+        if pinned:
+            log.info("Initializing STT engine pinned to dedicated physical CPUs %s", pinned)
+        try:
+            holder["val"] = fn()
+        except Exception as exc:
+            holder["err"] = exc
+
+    t = threading.Thread(target=_run, name=f"stt-init-{cpu_spec}", daemon=True)
+    t.start()
+    t.join()
+    if "err" in holder:
+        raise holder["err"]
+    return holder.get("val")
+
+
 def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
     policy = DualPassPolicy(
         mode=args.refine_mode,
         min_refine_ms=args.min_refine_ms,
         confidence_threshold=args.confidence_threshold,
     )
+    fast_cpus = (getattr(args, "fast_cpus", "") or "").strip()
+    acc_cpus = (getattr(args, "accurate_cpus", "") or "").strip()
+    fast_threads = int(args.fast_threads)
+    acc_threads = int(args.accurate_threads)
+    acc_beam = max(1, min(int(getattr(args, "accurate_beam", 2) or 2), 5))
+
+    # Never oversubscribe the dedicated physical cores assigned to Pass 1 or Pass 2
+    if fast_cpus:
+        fc = parse_cpu_list(fast_cpus)
+        if fc and fast_threads > len(fc):
+            fast_threads = len(fc)
+    if acc_cpus:
+        ac = parse_cpu_list(acc_cpus)
+        if ac and acc_threads > len(ac):
+            acc_threads = len(ac)
+
     if args.backend == "hybrid":
-        parakeet = SherpaOnnxBackend(
-            model_name="parakeet-tdt-0.6b-v3",
-            model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
-            model_type="transducer",
-            num_threads=args.fast_threads,
-        )
-        pl_guard_fb = FasterWhisperBackend(
-            args.fast_model or "small",
-            compute_type="int8",
-            cpu_threads=args.fast_threads,
-            beam_size=1,
-            download_root=args.models_dir,
-        )
-        fast = PolishGuardedSTTBackend(primary=parakeet, fallback=pl_guard_fb)
-        accurate = (
-            FasterWhisperBackend(
-                args.accurate_model,
+        def _build_fast():
+            parakeet = SherpaOnnxBackend(
+                model_name="parakeet-tdt-0.6b-v3",
+                model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
+                model_type="transducer",
+                num_threads=fast_threads,
+            )
+            pl_guard_fb = FasterWhisperBackend(
+                args.fast_model or "small",
                 compute_type="int8",
-                cpu_threads=args.accurate_threads,
-                beam_size=3,
+                cpu_threads=fast_threads,
+                beam_size=1,
                 download_root=args.models_dir,
+            )
+            return PolishGuardedSTTBackend(primary=parakeet, fallback=pl_guard_fb)
+
+        fast = _build_in_pinned_thread(fast_cpus, _build_fast)
+        accurate = (
+            _build_in_pinned_thread(
+                acc_cpus,
+                lambda: FasterWhisperBackend(
+                    args.accurate_model,
+                    compute_type="int8",
+                    cpu_threads=acc_threads,
+                    beam_size=acc_beam,
+                    download_root=args.models_dir,
+                ),
             )
             if args.accurate_model
             else None
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     if args.backend == "faster-whisper":
-        fast = FasterWhisperBackend(
-            args.fast_model,
-            compute_type="int8",
-            cpu_threads=args.fast_threads,
-            beam_size=1,
-            download_root=args.models_dir,
+        fast = _build_in_pinned_thread(
+            fast_cpus,
+            lambda: FasterWhisperBackend(
+                args.fast_model,
+                compute_type="int8",
+                cpu_threads=fast_threads,
+                beam_size=1,
+                download_root=args.models_dir,
+            ),
         )
         accurate = (
-            FasterWhisperBackend(
-                args.accurate_model,
-                compute_type="int8",
-                cpu_threads=args.accurate_threads,
-                beam_size=3,
-                download_root=args.models_dir,
+            _build_in_pinned_thread(
+                acc_cpus,
+                lambda: FasterWhisperBackend(
+                    args.accurate_model,
+                    compute_type="int8",
+                    cpu_threads=acc_threads,
+                    beam_size=acc_beam,
+                    download_root=args.models_dir,
+                ),
             )
             if args.accurate_model
             else None
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     if args.backend == "sherpa-onnx":
-        fast = SherpaOnnxBackend(
-            model_name="parakeet-tdt-0.6b-v3",
-            model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
-            model_type="transducer",
-            num_threads=args.fast_threads,
+        fast = _build_in_pinned_thread(
+            fast_cpus,
+            lambda: SherpaOnnxBackend(
+                model_name="parakeet-tdt-0.6b-v3",
+                model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
+                model_type="transducer",
+                num_threads=fast_threads,
+            ),
         )
         canary_dir = os.path.join(args.models_dir, "canary-1b-v2")
         accurate = (
-            SherpaOnnxBackend(
-                model_name="canary-1b-v2",
-                model_dir=canary_dir,
-                model_type="nemo_canary",
-                num_threads=args.accurate_threads,
+            _build_in_pinned_thread(
+                acc_cpus,
+                lambda: SherpaOnnxBackend(
+                    model_name="canary-1b-v2",
+                    model_dir=canary_dir,
+                    model_type="nemo_canary",
+                    num_threads=acc_threads,
+                ),
             )
             if os.path.isdir(canary_dir)
             else None
@@ -125,7 +184,9 @@ def _load_env_file_overrides() -> None:
     mutable = {
         "ALFRED_AUDIO_SOURCES", "ALFRED_STT_BACKEND", "ALFRED_STT_FAST_MODEL",
         "ALFRED_STT_ACCURATE_MODEL", "ALFRED_STT_FAST_THREADS", "ALFRED_STT_ACCURATE_THREADS",
-        "ALFRED_SPEAKER_THRESHOLD", "ALFRED_SPEAKER_MIN_MARGIN", "ALFRED_GATEWAY_TOKEN",
+        "ALFRED_STT_ACCURATE_BEAM", "ALFRED_STT_FAST_CPUS", "ALFRED_STT_ACCURATE_CPUS",
+        "ALFRED_SPEAKER_THREADS", "ALFRED_SPEAKER_THRESHOLD", "ALFRED_SPEAKER_MIN_MARGIN",
+        "ALFRED_GATEWAY_TOKEN",
     }
     try:
         with open(env_file, encoding="utf-8") as fh:
@@ -152,8 +213,12 @@ def main() -> None:
     )
     parser.add_argument("--fast-model", default=os.environ.get("ALFRED_STT_FAST_MODEL", "small"))
     parser.add_argument("--accurate-model", default=os.environ.get("ALFRED_STT_ACCURATE_MODEL", "large-v3-turbo"))
-    parser.add_argument("--fast-threads", type=int, default=int(os.environ.get("ALFRED_STT_FAST_THREADS", "4")))
+    parser.add_argument("--fast-threads", type=int, default=int(os.environ.get("ALFRED_STT_FAST_THREADS", "2")))
     parser.add_argument("--accurate-threads", type=int, default=int(os.environ.get("ALFRED_STT_ACCURATE_THREADS", "4")))
+    parser.add_argument("--accurate-beam", type=int, default=int(os.environ.get("ALFRED_STT_ACCURATE_BEAM", "2")))
+    parser.add_argument("--fast-cpus", default=os.environ.get("ALFRED_STT_FAST_CPUS", ""))
+    parser.add_argument("--accurate-cpus", default=os.environ.get("ALFRED_STT_ACCURATE_CPUS", ""))
+    parser.add_argument("--speaker-threads", type=int, default=int(os.environ.get("ALFRED_SPEAKER_THREADS", "1")))
     parser.add_argument("--models-dir", default=os.environ.get("ALFRED_STT_MODELS_DIR", "/srv/models/stt"))
     parser.add_argument("--silero-onnx", default=os.environ.get("ALFRED_SILERO_ONNX", ""))
     parser.add_argument("--refine-mode", choices=("always", "selective"), default="always")
@@ -190,12 +255,21 @@ def main() -> None:
 
     speaker_identifier = None
     try:
-        sid = create_default_speaker_identifier()
+        sid = _build_in_pinned_thread(
+            args.fast_cpus,
+            lambda: create_default_speaker_identifier(num_threads=args.speaker_threads),
+        )
         if sid is not None:
             speaker_identifier = sid
             log.info("Speaker biometrics active in AudioGateway (%s, %d enrolled profiles)", sid.model_name, len(sid.profiles))
     except Exception as exc:
         log.warning("Speaker biometrics unavailable in AudioGateway: %s", exc)
+
+    # Pin main + HTTP ingest handler threads strictly to Pass 1 CPUs so Pass 2 never stalls live requests
+    if args.fast_cpus:
+        pinned_main = apply_thread_cpu_affinity(args.fast_cpus)
+        if pinned_main:
+            log.info("AudioGateway HTTP ingest + Pass 1 threads pinned to dedicated CPUs: %s", pinned_main)
 
     gw = AudioGateway(
         sources=sources,
@@ -207,6 +281,8 @@ def main() -> None:
         speaker_identifier=speaker_identifier,
         redis_client=l1_stream._r,
         auth_token=args.auth_token,
+        fast_cpus=args.fast_cpus,
+        accurate_cpus=args.accurate_cpus,
     )
     gw.start()
     http_srv = AudioGatewayHTTPServer(gw, host=args.http_host, port=args.http_port)

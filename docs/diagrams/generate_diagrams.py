@@ -187,11 +187,11 @@ def build_architecture_svg() -> list[str]:
     )
     c.card(
         578, 366, 540, 132,
-        "audio-gateway (:8095) & l1-archiver (Docker, vCPU 17–23 • audio)",
+        "audio-gateway (:8095, 6 fiz. vCPU 10–15 • membind=0) & l1-archiver",
         [
             "• Ujednolicony Push HTTP (/v1/ingest): Wyse (Edge VAD, 0 B/s ciszy) = przeglądarka admin-ui",
-            "• Równoległy Pass 1 PL STT (Parakeet + Whisper PL-guard) + Biometria (CAM++_LM) + Dedup",
-            "• Pass 2 w tle: Whisper large-v3-turbo (INT8, beam=3) → Redis refine + utterance_refined",
+            "• Rozłączne rdzenie fiz. (HT 17–22 puste!): Pass 1 (10–11: Parakeet+CAM++ ~450 ms)",
+            "• Pass 2 (12–15: Whisper large-v3-turbo, pakowanie 30s batch ~1,9 s/wyp.) → Redis + L1",
             "• Downlink TTS (/v1/tts/stream ALFA + barge-in) • L1Archiver → trwałe PG memory_l1",
         ],
         accent="#0F766E",
@@ -199,7 +199,7 @@ def build_architecture_svg() -> list[str]:
     )
     c.card(
         578, 510, 540, 242,
-        "orchestrator — Daemon 24/7 (Docker, vCPU 17–23)",
+        "orchestrator & admin-ui — Daemon 24/7 (vCPU 16,23,5–9 • membind=0)",
         [
             "• Warstwa 1 Routera (<0,5 ms): AdaptiveQueryClassifier (douczany nocą) + HpsPresenceBridge",
             "• TurnHandler & VoiceWorker: PersonRegistry (Resident-Only Wake), SafetyPolicy (Hard Block HA),",
@@ -216,9 +216,9 @@ def build_architecture_svg() -> list[str]:
     )
     c.card(
         578, 764, 540, 120,
-        "Gemma-4-12B Q4_K_M + mmproj-F16 (:8445 • vCPU 10–16 • 9,85 GiB)",
+        "Gemma-4-12B Q4_K_M + mmproj-F16 (:8445 • vCPU 0–4 • 5 fiz. • 9,85 GiB)",
         [
-            "• ik_llama.cpp (-rtr -fa 1 -ctk q8_0 -ctv q8_0 --reasoning off) • 29,5 / 7,2 tok/s • 24/7 tło",
+            "• ik_llama.cpp (-t 5 -rtr -fa 1 -ctk q8_0 -ctv q8_0 --reasoning off) • 11,0 / 5,0 tok/s • tło",
             "• 9 skilli (1227/1230 = 99,8%): l2-update, l2-topic-change, l3-facts, knowledge-consolidation,",
             "  query-routing (120/120), receipt-reading (OCR paragonów 93/93), message-digest,",
             "  needs-action-today, voice-note (notatki głosowe / zakupy)",

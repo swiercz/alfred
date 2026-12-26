@@ -22,9 +22,12 @@ from audio.stt import (
     MockSTTBackend,
     PolishGuardedSTTBackend,
     PolishHouseDictionary,
+    TranscriptionResult,
+    apply_thread_cpu_affinity,
     detect_non_polish_language,
     detect_wake_word,
     is_hallucination,
+    parse_cpu_list,
     parse_wake_utterance,
 )
 from audio.tts import MockTTSBackend, StreamingTTSSynthesizer
@@ -536,6 +539,69 @@ class TestAudioComponents(unittest.TestCase):
                 self.assertEqual(data["text"], "Test tokenu.")
         finally:
             http_srv.stop()
+            gw.stop()
+
+    def test_cpu_affinity_parser_and_pass2_batch_packing(self) -> None:
+        self.assertEqual(parse_cpu_list("10-11"), {10, 11})
+        self.assertEqual(parse_cpu_list("12,13,14-15"), {12, 13, 14, 15})
+        self.assertEqual(parse_cpu_list(""), set())
+        # Empty / out-of-range specs must never raise
+        self.assertEqual(apply_thread_cpu_affinity(""), [])
+
+        # Verify AudioGateway._refine_loop packs multiple queued short utterances into ONE transcribe_batch call!
+        batch_sizes: list[int] = []
+        release_first = threading.Event()
+        first_started = threading.Event()
+
+        class _BatchAccurateBackend:
+            model_name = "faster-whisper:large-v3-turbo"
+
+            def transcribe(self, pcm16: bytes, *, language: str = "pl") -> TranscriptionResult:
+                batch_sizes.append(1)
+                first_started.set()
+                release_first.wait(timeout=3.0)
+                return TranscriptionResult("Pierwsza poprawiona.", self.model_name, 0.95, 10.0)
+
+            def transcribe_batch(self, pcm_list, *, language: str = "pl"):
+                batch_sizes.append(len(pcm_list))
+                return [
+                    TranscriptionResult(f"Poprawiona #{i + 1}.", self.model_name, 0.96, 5.0)
+                    for i in range(len(pcm_list))
+                ]
+
+        l1_stream = _InMemoryStream()
+        gw = AudioGateway(
+            sources=[],
+            transcriber=DualPassTranscriber(
+                fast=MockSTTBackend("parakeet-tdt-0.6b-v3", lambda _p: ("Szybki tekst.", 0.85)),
+                accurate=_BatchAccurateBackend(),  # type: ignore[arg-type]
+                policy=DualPassPolicy(mode="always", min_refine_ms=100),
+            ),
+            l1_stream=l1_stream,
+        )
+        gw.start()
+        try:
+            # 1st utterance occupies Pass 2 worker
+            r1 = gw.ingest_utterance(_tone_pcm(1000), zone="biuro", node_id="n1", source_type="edge")
+            self.assertTrue(first_started.wait(timeout=2.0))
+            # While #1 is running, enqueue 4 more short utterances -> MUST pack into a single batch of 4!
+            rest = [
+                gw.ingest_utterance(_tone_pcm(1000), zone="biuro", node_id="n1", source_type="edge")
+                for _ in range(4)
+            ]
+            release_first.set()
+            deadline = time.time() + 4.0
+            while time.time() < deadline and gw.stats["refined_published"] < 5:
+                time.sleep(0.03)
+            self.assertEqual(gw.stats["refined_published"], 5)
+            self.assertEqual(batch_sizes, [1, 4])
+            self.assertEqual(gw.stats["refined_batches"], 2)
+            self.assertEqual(gw.stats["refined_packed_items"], 4)
+            jobs = gw.get_refinements([r1["refine_job_id"]] + [r["refine_job_id"] for r in rest])
+            self.assertEqual(jobs[r1["refine_job_id"]]["text_refined"], "Pierwsza poprawiona.")
+            self.assertEqual(jobs[rest[3]["refine_job_id"]]["text_refined"], "Poprawiona #4.")
+        finally:
+            release_first.set()
             gw.stop()
 
 

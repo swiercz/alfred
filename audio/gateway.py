@@ -52,7 +52,7 @@ from .protocol import (
     read_frame,
 )
 from .speaker_id import DEFAULT_SPEAKER_MIN_MARGIN, DEFAULT_SPEAKER_THRESHOLD, SpeakerIdentifier
-from .stt import DualPassTranscriber, parse_wake_utterance
+from .stt import DualPassTranscriber, apply_thread_cpu_affinity, parse_wake_utterance
 from .vad import FrameVAD, SpeechSegmenter, UtteranceSegment, pcm16_rms
 
 log = logging.getLogger("alfred.audio.gateway")
@@ -177,6 +177,10 @@ class AudioGateway:
         speaker_identifier: SpeakerIdentifier | None = None,
         redis_client: Any = None,
         auth_token: str = "",
+        fast_cpus: str = "",
+        accurate_cpus: str = "",
+        refine_batch_max_s: float = 26.0,
+        refine_batch_max_items: int = 8,
         reconnect_initial_s: float = 0.5,
         reconnect_max_s: float = 10.0,
         refine_queue_size: int = 128,
@@ -200,6 +204,10 @@ class AudioGateway:
         self.speaker_identifier = speaker_identifier
         self.redis_client = redis_client if redis_client is not None else getattr(l1_stream, "_r", None)
         self.auth_token = (auth_token or "").strip()
+        self.fast_cpus = (fast_cpus or "").strip()
+        self.accurate_cpus = (accurate_cpus or "").strip()
+        self.refine_batch_max_s = max(5.0, min(float(refine_batch_max_s), 28.5))
+        self.refine_batch_max_items = max(1, min(int(refine_batch_max_items), 12))
         self.reconnect_initial_s = reconnect_initial_s
         self.reconnect_max_s = reconnect_max_s
 
@@ -232,6 +240,8 @@ class AudioGateway:
             "ingested_pull": 0,
             "drafts_published": 0,
             "refined_published": 0,
+            "refined_batches": 0,
+            "refined_packed_items": 0,
             "wake_published": 0,
             "dropped_hallucinations": 0,
             "dropped_private": 0,
@@ -1176,63 +1186,114 @@ class AudioGateway:
         return out
 
     def _refine_loop(self) -> None:
+        if self.accurate_cpus:
+            pinned = apply_thread_cpu_affinity(self.accurate_cpus)
+            if pinned:
+                log.info("Pass 2 accurate STT worker pinned to dedicated CPUs: %s", pinned)
+        carry: _RefineTask | None = None
         while True:
-            task = self._refine_q.get()
-            if task is None:
+            if carry is not None:
+                first: _RefineTask | None = carry
+                carry = None
+            else:
+                first = self._refine_q.get()
+            if first is None:
                 self._refine_q.task_done()
                 break
-            jid = task.refine_job_id
+
+            # Coalesce any already-pending short utterances into ONE <=26s 30s-window batch (0 ms extra wait!)
+            batch: list[_RefineTask] = [first]
+            total_s = first.segment.duration_ms / 1000.0
+            saw_stop = False
+            while len(batch) < self.refine_batch_max_items and total_s < self.refine_batch_max_s:
+                try:
+                    nxt = self._refine_q.get_nowait()
+                except queue.Empty:
+                    break
+                if nxt is None:
+                    self._refine_q.task_done()
+                    saw_stop = True
+                    break
+                nxt_s = nxt.segment.duration_ms / 1000.0
+                # Include 0.8 s inter-utterance silence gap in window budget
+                if total_s + 0.8 + nxt_s <= self.refine_batch_max_s:
+                    batch.append(nxt)
+                    total_s += 0.8 + nxt_s
+                else:
+                    carry = nxt
+                    break
+
             try:
                 t0 = time.monotonic()
-                acc = self.transcriber.transcribe_accurate(task.segment.pcm, language="pl")
-                dt_ms = round((time.monotonic() - t0) * 1000, 1)
-                if acc is None:
+                if len(batch) > 1:
+                    acc_list = self.transcriber.transcribe_accurate_batch(
+                        [t.segment.pcm for t in batch], language="pl"
+                    )
+                    self._inc("refined_batches")
+                    with self._stats_lock:
+                        self.stats["refined_packed_items"] = self.stats.get("refined_packed_items", 0) + len(batch)
+                else:
+                    acc_list = [self.transcriber.transcribe_accurate(batch[0].segment.pcm, language="pl")]
+                    self._inc("refined_batches")
+                batch_ms = (time.monotonic() - t0) * 1000.0
+                amort_ms = round(batch_ms / max(1, len(batch)), 1)
+
+                for task, acc in zip(batch, acc_list):
+                    jid = task.refine_job_id
+                    if acc is None:
+                        with self._refine_state_lock:
+                            rec = self._refine_results.get(jid)
+                            if rec is not None:
+                                rec["status"] = "skipped"
+                                self._persist_refine_redis(jid, dict(rec))
+                        continue
+
+                    is_valid = (not acc.is_hallucination) and bool(acc.text.strip())
+                    eff_text = acc.text if is_valid else task.fast_text
+                    changed = eff_text.strip() != task.fast_text.strip()
+                    should_publish = False
+                    rec_ref: dict[str, Any] | None = None
                     with self._refine_state_lock:
                         rec = self._refine_results.get(jid)
                         if rec is not None:
-                            rec["status"] = "skipped"
-                            self._persist_refine_redis(jid, dict(rec))
-                    continue
-
-                is_valid = (not acc.is_hallucination) and bool(acc.text.strip())
-                eff_text = acc.text if is_valid else task.fast_text
-                changed = eff_text.strip() != task.fast_text.strip()
-                should_publish = False
-                rec_ref: dict[str, Any] | None = None
-                with self._refine_state_lock:
-                    rec = self._refine_results.get(jid)
-                    if rec is not None:
-                        rec.update(
-                            {
-                                "status": "done",
-                                "text_refined": eff_text,
-                                "fast_text": task.fast_text,
-                                "changed": changed,
-                                "model": acc.model,
-                                "confidence": round(float(acc.confidence), 3),
-                                "latency_ms": dt_ms,
-                                "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
-                            }
-                        )
-                        should_publish = bool(rec.get("publish_l1")) and is_valid
-                        rec_ref = rec
-                        snapshot = dict(rec)
-                    else:
-                        snapshot = {}
-                if should_publish and rec_ref is not None:
-                    self._publish_refinement_l1(rec_ref)
-                elif snapshot:
-                    self._persist_refine_redis(jid, snapshot)
+                            rec.update(
+                                {
+                                    "status": "done",
+                                    "text_refined": eff_text,
+                                    "fast_text": task.fast_text,
+                                    "changed": changed,
+                                    "model": acc.model,
+                                    "confidence": round(float(acc.confidence), 3),
+                                    "latency_ms": amort_ms,
+                                    "batch_size": len(batch),
+                                    "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                                }
+                            )
+                            should_publish = bool(rec.get("publish_l1")) and is_valid
+                            rec_ref = rec
+                            snapshot = dict(rec)
+                        else:
+                            snapshot = {}
+                    if should_publish and rec_ref is not None:
+                        self._publish_refinement_l1(rec_ref)
+                    elif snapshot:
+                        self._persist_refine_redis(jid, snapshot)
             except Exception as exc:
-                log.warning("Accurate STT failed for %s (%s): %s", task.utterance_id, jid, exc)
-                with self._refine_state_lock:
-                    rec = self._refine_results.get(jid)
-                    if rec is not None:
-                        rec["status"] = "error"
-                        rec["error"] = str(exc)[:160]
-                        self._persist_refine_redis(jid, dict(rec))
+                log.warning("Accurate STT failed for batch (%d items): %s", len(batch), exc)
+                for task in batch:
+                    jid = task.refine_job_id
+                    with self._refine_state_lock:
+                        rec = self._refine_results.get(jid)
+                        if rec is not None:
+                            rec["status"] = "error"
+                            rec["error"] = str(exc)[:160]
+                            self._persist_refine_redis(jid, dict(rec))
             finally:
-                self._refine_q.task_done()
+                for _ in batch:
+                    self._refine_q.task_done()
+
+            if saw_stop and carry is None:
+                break
 
     def health_status(self) -> dict[str, Any]:
         sid = self.speaker_identifier
@@ -1251,6 +1312,8 @@ class AudioGateway:
             "biometrics_model": getattr(sid, "model_name", None) if sid is not None else None,
             "biometrics_enrolled_count": len(sid.profiles) if sid is not None else 0,
             "pull_sources_count": len(self.sources),
+            "fast_cpus": self.fast_cpus or None,
+            "accurate_cpus": self.accurate_cpus or None,
             "connected_tts_nodes": self.connected_tts_nodes(),
             "stats": stats_copy,
         }
