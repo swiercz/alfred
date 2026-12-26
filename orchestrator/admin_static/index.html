@@ -69,12 +69,13 @@
       <section id="tab-chat" class="tab-panel active">
         <div class="card chat-controls-compact">
           <div class="chat-quickbar">
-            <select id="chat-speaker" class="select-sm" title="Mówca (Resident-Only Wake)">
+            <select id="chat-speaker" class="select-sm" title="Mówca (Resident-Only Wake — lista z Katalogu osób)">
               <option value="przemek" selected>👤 Przemek</option>
               <option value="marta">👤 Marta</option>
               <option value="romek">🚫 Romek (blokada)</option>
               <option value="gosc">🚫 Gość (blokada)</option>
             </select>
+            <button type="button" id="btn-chat-goto-persons" class="btn btn-secondary btn-sm" title="Zarządzaj osobami w Katalogu osób (głos, telefony, Messenger)">👥</button>
             <select id="chat-house-mode" class="select-sm" title="Tryb mieszkania (HouseMode)">
               <option value="SOLO_PRZEMEK" selected>🏠 SOLO_PRZEMEK</option>
               <option value="SOLO_MARTA">🏠 SOLO_MARTA</option>
@@ -200,6 +201,18 @@
             <div id="privacy-zones-box"></div>
             <div id="redis-streams-box" class="kv-list mt-12"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>👥 Katalog osób — domownicy, telefony (WA/Signal) i Messenger</h2>
+            <div class="btn-row">
+              <button type="button" id="btn-overview-add-person" class="btn btn-primary btn-sm">+ Dodaj osobę</button>
+              <button type="button" id="btn-overview-goto-persons" class="btn btn-secondary btn-sm">Otwórz Katalog osób →</button>
+            </div>
+          </div>
+          <div id="overview-persons-summary" class="dbg-pills mt-4"></div>
+          <div id="overview-persons-chips" class="quick-prompts mt-8"></div>
         </div>
 
         <div class="card">
@@ -649,10 +662,25 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div class="btn-row">
               <button type="button" id="btn-person-add" class="btn btn-primary btn-sm">+ Dodaj osobę</button>
-              <button type="button" id="btn-persons-remap" class="btn btn-secondary btn-sm">🔄 Przelicz mapowanie wiadomości</button>
+              <button type="button" id="btn-persons-remap" class="btn btn-secondary btn-sm" title="Przelicz przypisanie wszystkich wiadomości WhatsApp/Signal/Messenger oraz zakresów HOUSEHOLD/Sejf">🔄 Przelicz mapowanie i zakresy</button>
+              <button type="button" id="btn-persons-goto-kg" class="btn btn-secondary btn-sm">🕸️ Graf Wiedzy</button>
+              <button type="button" id="btn-persons-goto-bridges" class="btn btn-secondary btn-sm">📱 Integracje</button>
             </div>
           </div>
           <div id="persons-summary-pills" class="dbg-pills mt-8"></div>
+          <div class="inline-controls browse-toolbar mt-8">
+            <input type="text" id="persons-search" placeholder="Filtruj katalog (imię, ID, telefon, Messenger, alias, notatka)…" style="max-width:340px" />
+            <select id="persons-relation-filter" class="select-sm">
+              <option value="">Wszystkie relacje</option>
+              <option value="domownik">🏠 Domownicy</option>
+              <option value="rodzina">👨‍👩‍👧 Rodzina</option>
+              <option value="znajomy">🤝 Znajomi</option>
+              <option value="przedszkole">🏫 Przedszkole</option>
+              <option value="opiekunka">🧸 Opiekunka</option>
+              <option value="lekarz">🩺 Lekarz</option>
+            </select>
+            <span id="persons-filter-count" class="pill pill-muted">0 osób</span>
+          </div>
           <div id="persons-action-result" class="mt-8"></div>
 
           <div class="table-wrap mt-12">
@@ -663,7 +691,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <th>Głos / Forma</th>
                   <th>📱 Telefony (WA / Signal)</th>
                   <th>💙 Messenger &amp; Aliasy</th>
-                  <th>Zmapowane wiad.</th>
+                  <th>Powiązania (Wiad. / KG)</th>
                   <th>Akcje</th>
                 </tr>
               </thead>
@@ -785,6 +813,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div class="btn-row">
               <span id="resident-phones-pill" class="pill pill-blue">Domownicy: ładowanie…</span>
+              <button type="button" id="btn-bridges-goto-persons" class="btn btn-secondary btn-sm" title="Edytuj numery telefonów, ID Messenger i kontakty w Katalogu osób">👥 Katalog osób</button>
               <button type="button" id="btn-reclassify-scopes" class="btn btn-primary btn-sm">🔄 Przeklasyfikuj czaty wg numerów Przemka i Marty</button>
             </div>
           </div>
@@ -1408,8 +1437,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
            TAB 5: TOKENS & CONFIG (.env)
            ================================================================= -->
       <section id="tab-config" class="tab-panel">
-        <div class="alert alert-info">
-          🔐 Sekrety (<code>GEMINI_API_KEY</code>, <code>HA_TOKEN</code>, <code>MATRIX_SYNC_ACCOUNTS</code>) są zawsze maskowane po odczycie. Zostaw pole sekretu bez zmian (z kropkami <code>••••</code>), aby zachować dotychczasową wartość. Po zapisie użyj „Zastosuj i zrestartuj”, aby <code>orchestrator</code> / <code>audio-gateway</code> wczytały nowe zmienne.
+        <div class="alert alert-info" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+          <span>🔐 Sekrety (<code>GEMINI_API_KEY</code>, <code>HA_TOKEN</code>, <code>MATRIX_SYNC_ACCOUNTS</code>) są zawsze maskowane po odczycie. Numery telefonów domowników i mapowania Messenger/Signal zarządzaj wygodnie w <strong>👥 Katalogu osób</strong> (ma priorytet nad <code>ALFRED_RESIDENT_PHONES</code>).</span>
+          <button type="button" id="btn-config-goto-persons" class="btn btn-secondary btn-sm">👥 Katalog osób →</button>
         </div>
         <div id="config-groups" class="grid-2"></div>
         <div class="card mt-12">
@@ -1749,17 +1779,57 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </select>
             </div>
             <div class="edit-field-row">
-              <label>Notatka</label>
-              <input type="text" id="pf-notes" placeholder="np. mama Marty, odbiera Romka w środy" />
+              <label>Kanał powiadomień (notify_service)</label>
+              <input type="text" id="pf-notify-service" placeholder="np. signal:przemek (opcjonalne)" />
             </div>
           </div>
+          <div class="edit-field-row">
+            <label>Notatka</label>
+            <input type="text" id="pf-notes" placeholder="np. mama Marty, odbiera Romka w środy" />
+          </div>
+          <label class="chk mt-4"><input type="checkbox" id="pf-greet-by-name" checked /> Alfred może witać tę osobę po imieniu</label>
         </details>
+
+        <div class="controls-toggles mt-8">
+          <label class="chk"><input type="checkbox" id="pf-sync-kg" checked /> 🕸️ Synchronizuj encję i aliasy w Grafie Wiedzy</label>
+          <label class="chk"><input type="checkbox" id="pf-remap-messages" checked /> 💬 Przelicz mapowanie wiadomości</label>
+          <label class="chk"><input type="checkbox" id="pf-reclassify-scopes" /> 🔐 Przelicz zakresy czatów (HOUSEHOLD/Sejf)</label>
+        </div>
 
         <div class="btn-row mt-12" style="justify-content:flex-end">
           <button type="button" id="btn-person-modal-cancel" class="btn btn-secondary">Anuluj</button>
-          <button type="submit" id="btn-person-modal-save" class="btn btn-primary">💾 Zapisz i przemapuj wiadomości</button>
+          <button type="submit" id="btn-person-modal-save" class="btn btn-primary">💾 Zapisz osobę</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Quick-Link Unmapped Sender / Contact to Persons Directory -->
+  <div id="quick-link-person-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:540px">
+      <div class="card-header">
+        <div>
+          <h2 id="ql-title">🔗 Przypisz nadawcę do Katalogu osób</h2>
+          <div id="ql-subtitle" class="muted-note mt-4">Połącz wykryty kontakt z istniejącą osobą albo utwórz nowy profil</div>
+        </div>
+        <button type="button" id="btn-ql-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <div id="ql-contact-preview" class="alert alert-info mt-8"></div>
+      <div class="edit-field-row mt-8">
+        <label>Wybierz istniejącą osobę z Katalogu osób</label>
+        <select id="ql-person-select"></select>
+      </div>
+      <div class="edit-field-row mt-4">
+        <label>Numer telefonu (opcjonalnie, E.164 np. +48…)</label>
+        <input type="text" id="ql-phone-input" placeholder="+48…" />
+      </div>
+      <div class="btn-row mt-12" style="justify-content:space-between">
+        <button type="button" id="btn-ql-create-new" class="btn btn-secondary">+ Utwórz nową osobę z tych danych</button>
+        <div class="btn-row">
+          <button type="button" id="btn-ql-cancel" class="btn btn-secondary">Anuluj</button>
+          <button type="button" id="btn-ql-confirm" class="btn btn-primary">🔗 Przypisz i przemapuj</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -1788,7 +1858,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     <div class="cmd-card">
       <div class="cmd-input-row">
         <span>🔍</span>
-        <input type="text" id="cmd-input" placeholder="Przejdź do zakładki, skocz do encji KG albo uruchom akcję… (↑/↓ Enter, Esc)" autocomplete="off" />
+        <input type="text" id="cmd-input" placeholder="Przejdź do zakładki, osoby z katalogu, encji KG albo uruchom akcję… (↑/↓ Enter, Esc)" autocomplete="off" />
         <kbd>Esc</kbd>
       </div>
       <div id="cmd-results" class="cmd-results"></div>

@@ -178,12 +178,30 @@ class PostgresStore:
                 d = counts_by_person.setdefault(str(pid), {"whatsapp": 0, "messenger": 0, "signal": 0, "total": 0})
                 d[str(plat)] = int(cnt)
                 d["total"] += int(cnt)
+            # Link each person to their matching Knowledge Graph `person` entity (if present)
+            kg_by_key: dict[str, tuple[int, str]] = {}
+            cur.execute("SELECT entity_id, name, aliases FROM kg_entities WHERE kind = 'person'")
+            for eid, ename, ealiases in cur.fetchall():
+                en = str(ename or "").strip()
+                if en:
+                    kg_by_key.setdefault(en.lower(), (int(eid), en))
+                for al in (ealiases or []):
+                    als = str(al or "").strip().lower()
+                    if als:
+                        kg_by_key.setdefault(als, (int(eid), en))
         out: list[dict[str, Any]] = []
         for p in reg.all():
             item = p.to_dict()
             item["message_counts"] = counts_by_person.get(
                 p.person_id, {"whatsapp": 0, "messenger": 0, "signal": 0, "total": 0}
             )
+            kg_hit = (
+                kg_by_key.get(p.display_name.lower())
+                or kg_by_key.get(p.person_id.lower())
+                or next((kg_by_key[a.lower()] for a in (*p.aliases, *p.messenger_names) if a.lower() in kg_by_key), None)
+            )
+            item["kg_entity_id"] = kg_hit[0] if kg_hit else None
+            item["kg_entity_name"] = kg_hit[1] if kg_hit else None
             out.append(item)
         return out
 
@@ -545,6 +563,72 @@ class PostgresStore:
         self.upsert_person(updated)
         remap_stats = self.remap_archived_messages_to_persons() if remap_messages else {}
         return {"person": updated.to_dict(), "remap": remap_stats}
+
+    def unlink_contact_from_person(
+        self,
+        *,
+        person_id: str,
+        field: str,
+        value: str,
+    ) -> dict[str, Any]:
+        """Remove a single phone / WhatsApp ID / Messenger ID / Messenger name / alias from a person profile."""
+        reg = self.load_persons()
+        prof = reg.get(person_id)
+        if prof is None:
+            raise ValueError(f"Nie znaleziono osoby: {person_id!r}")
+        fld = (field or "").strip().lower()
+        val = (value or "").strip()
+        if not val:
+            raise ValueError("Wymagana wartość do odpięcia")
+        phones = list(prof.phone_numbers)
+        prim_phone = prof.phone_number
+        sig_id = prof.signal_id
+        wa_ids = list(prof.whatsapp_ids)
+        fb_ids = list(prof.messenger_ids)
+        fb_names = list(prof.messenger_names)
+        aliases = list(prof.aliases)
+
+        if fld == "phone":
+            norm_v = normalize_phone(val) or val
+            phones = [p for p in phones if p != norm_v and p != val]
+            if prim_phone in (norm_v, val):
+                prim_phone = phones[0] if phones else None
+            if sig_id in (norm_v, val):
+                sig_id = prim_phone
+        elif fld == "whatsapp_id":
+            nv = normalize_whatsapp_id(val) or val
+            wa_ids = [x for x in wa_ids if x != nv and x != val]
+        elif fld == "messenger_id":
+            nv = normalize_messenger_id(val) or val
+            fb_ids = [x for x in fb_ids if x != nv and x != val]
+        elif fld == "messenger_name":
+            fb_names = [x for x in fb_names if x.lower() != val.lower()]
+        elif fld == "alias":
+            aliases = [x for x in aliases if x.lower() != val.lower()]
+        else:
+            raise ValueError(f"Nieobsługiwane pole do odpięcia: {field!r}")
+
+        updated = PersonProfile(
+            person_id=prof.person_id,
+            display_name=prof.display_name,
+            voice_access=prof.voice_access,
+            relation=prof.relation,
+            grammatical_gender=prof.grammatical_gender,
+            name_forms=dict(prof.name_forms),
+            address_form=prof.address_form,
+            greet_by_name=prof.greet_by_name,
+            notify_service=prof.notify_service,
+            phone_number=prim_phone,
+            phone_numbers=tuple(phones),
+            signal_id=sig_id,
+            whatsapp_ids=tuple(wa_ids),
+            messenger_ids=tuple(fb_ids),
+            messenger_names=tuple(fb_names),
+            aliases=tuple(aliases),
+            notes=prof.notes,
+        )
+        self.upsert_person(updated)
+        return {"person": updated.to_dict()}
 
     def remap_archived_messages_to_persons(self, *, normalize_sender_names: bool = True) -> dict[str, Any]:
         """Retroactively map existing `messages_archive` rows to canonical `persons.person_id` & display names."""
@@ -3178,9 +3262,11 @@ class PostgresStore:
                     clauses.append(f"%s = ANY({flags_col})")
                     params.append(fl)
 
-        # Support exact cross-layer lineage queries: "fact:<id>" and "session:<session_id>"
+        # Support exact cross-layer lineage & directory queries: "fact:<id>", "session:<session_id>", "person:<person_id>"
         fact_filter_id: int | None = None
         session_filter_id: str | None = None
+        person_filter_id: str | None = None
+        person_filter_terms: list[str] = []
         if q.lower().startswith("fact:"):
             raw_fid = q.split(":", 1)[1].strip()
             if raw_fid.isdigit():
@@ -3189,6 +3275,17 @@ class PostgresStore:
             raw_sid = q.split(":", 1)[1].strip()
             if raw_sid:
                 session_filter_id = raw_sid
+        elif q.lower().startswith("person:"):
+            raw_pid = q.split(":", 1)[1].strip().lower()
+            if raw_pid:
+                person_filter_id = raw_pid
+                prof = self.load_persons().get(raw_pid)
+                terms: list[str] = [raw_pid]
+                if prof is not None:
+                    terms.append(prof.display_name)
+                    terms.extend(prof.aliases)
+                    terms.extend(prof.messenger_names)
+                person_filter_terms = list(dict.fromkeys(t.strip() for t in terms if t and t.strip()))
 
         with self._tx() as cur:
             if layer == "l1":
@@ -3204,6 +3301,9 @@ class PostgresStore:
                 elif session_filter_id is not None:
                     clauses.append("session_id = %s")
                     params.append(session_filter_id)
+                elif person_filter_id is not None:
+                    clauses.append("LOWER(speaker) = ANY(%s)")
+                    params.append([t.lower() for t in person_filter_terms])
                 elif q:
                     clauses.append("(text ILIKE %s OR coalesce(text_refined, '') ILIKE %s OR speaker ILIKE %s OR coalesce(session_id, '') ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
@@ -3254,6 +3354,13 @@ class PostgresStore:
                 elif session_filter_id is not None:
                     clauses.append("m.session_id = %s")
                     params.append(session_filter_id)
+                elif person_filter_id is not None:
+                    like_terms = [f"%{t}%" for t in person_filter_terms]
+                    clauses.append(
+                        "(EXISTS (SELECT 1 FROM messages_archive ma WHERE ma.l2_session_id = m.session_id AND ma.sender_person_id = %s) "
+                        "OR m.participants::text ILIKE ANY(%s))"
+                    )
+                    params.extend([person_filter_id, like_terms])
                 elif q:
                     clauses.append("(m.active_topic ILIKE %s OR m.rolling_summary ILIKE %s OR m.session_id ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
@@ -3329,6 +3436,10 @@ class PostgresStore:
                 elif session_filter_id is not None:
                     clauses.append("EXISTS (SELECT 1 FROM memory_l3_sources s WHERE s.fact_id = f.fact_id AND s.l2_session_id = %s)")
                     params.append(session_filter_id)
+                elif person_filter_id is not None:
+                    like_terms = [f"%{t}%" for t in person_filter_terms]
+                    clauses.append("(f.owner_id = %s OR f.scope = %s OR f.content ILIKE ANY(%s))")
+                    params.extend([person_filter_id, f"PRIVATE:{person_filter_id}", like_terms])
                 elif q:
                     clauses.append(
                         "(f.content ILIKE %s OR f.category ILIKE %s OR f.source ILIKE %s OR f.scope ILIKE %s "
@@ -3403,7 +3514,11 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="scope")
-                if q:
+                if person_filter_id is not None:
+                    like_terms = [f"%{t}%" for t in person_filter_terms]
+                    clauses.append("(subject_name ILIKE ANY(%s) OR object_name ILIKE ANY(%s))")
+                    params.extend([like_terms, like_terms])
+                elif q:
                     clauses.append("(subject_name ILIKE %s OR predicate ILIKE %s OR object_name ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
@@ -3467,9 +3582,12 @@ class PostgresStore:
                 elif session_filter_id is not None:
                     clauses.append("l2_session_id = %s")
                     params.append(session_filter_id)
+                elif person_filter_id is not None:
+                    clauses.append("sender_person_id = %s")
+                    params.append(person_filter_id)
                 elif q:
-                    clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s OR coalesce(l2_session_id, '') ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
+                    clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s OR coalesce(l2_session_id, '') ILIKE %s OR coalesce(sender_person_id, '') ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
@@ -3521,6 +3639,15 @@ class PostgresStore:
                         )"""
                     )
                     params.append(session_filter_id)
+                elif person_filter_id is not None:
+                    like_terms = [f"%{t}%" for t in person_filter_terms]
+                    clauses.append(
+                        """(owner_user_id = %s OR chat_name ILIKE ANY(%s) OR EXISTS (
+                            SELECT 1 FROM messages_archive ma
+                            WHERE ma.msg_id = ANY(message_digests.source_msg_ids) AND ma.sender_person_id = %s
+                        ))"""
+                    )
+                    params.extend([person_filter_id, like_terms, person_filter_id])
                 elif q:
                     clauses.append("(summary ILIKE %s OR chat_name ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%"])

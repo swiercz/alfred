@@ -1451,9 +1451,18 @@ class AlfredAdminContext:
                 remap_res = self.pg.remap_archived_messages_to_persons()
             except Exception as exc:
                 log.debug("Auto remap after person save failed: %s", exc)
-        return {"person": prof.to_dict(), "remap": remap_res}
+        scopes_res = None
+        if bool(body.get("reclassify_scopes", raw_pid in ("przemek", "marta"))) and hasattr(
+            self.pg, "reclassify_archived_chat_scopes"
+        ):
+            try:
+                scopes_res = self.pg.reclassify_archived_chat_scopes(self._resident_phones())
+            except Exception as exc:
+                log.debug("Auto scope reclassify after person save failed: %s", exc)
+        return {"person": prof.to_dict(), "remap": remap_res, "scopes": scopes_res}
 
     def overview(self) -> dict[str, Any]:
+        persons_ov = self.list_persons_overview()
         return {
             "timestamp": dt.datetime.now().astimezone().isoformat(),
             "vaults_accessible": bool(self.debug_mode),
@@ -1471,6 +1480,20 @@ class AlfredAdminContext:
             },
             "bridges": self.bridge_monitor.check_all(),
             "chat_apps": self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode),
+            "persons": {
+                "summary": persons_ov["summary"],
+                "items": [
+                    {
+                        "person_id": p["person_id"],
+                        "display_name": p["display_name"],
+                        "relation": p["relation"],
+                        "has_phone": bool(p.get("phone_number")),
+                        "has_messenger": bool(p.get("messenger_ids") or p.get("messenger_names")),
+                        "msg_total": int((p.get("message_counts") or {}).get("total") or 0),
+                    }
+                    for p in persons_ov["persons"][:12]
+                ],
+            },
         }
 
     def bridges_accounts_summary(self) -> dict[str, Any]:
@@ -3627,16 +3650,31 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         }
                         self._send_json(ctx.save_person_from_payload(new_payload))
                     else:
-                        self._send_json(
-                            ctx.pg.link_contact_to_person(
-                                person_id=pid,
-                                platform=plat,
-                                contact_id=cid,
-                                contact_name=cname,
-                                phone=phone,
-                                remap_messages=bool(body.get("remap_messages", True)),
-                            )
+                        linked_res = ctx.pg.link_contact_to_person(
+                            person_id=pid,
+                            platform=plat,
+                            contact_id=cid,
+                            contact_name=cname,
+                            phone=phone,
+                            remap_messages=bool(body.get("remap_messages", True)),
                         )
+                        try:
+                            ctx.hps.registry = ctx.pg.load_persons()
+                        except Exception:
+                            pass
+                        self._send_json(linked_res)
+                elif path == "/api/persons/unlink-contact":
+                    pid = str(body.get("person_id") or "").strip().lower()
+                    fld = str(body.get("field") or "").strip().lower()
+                    val = str(body.get("value") or "").strip()
+                    if not pid or not fld or not val:
+                        raise ValueError("Wymagane person_id, field oraz value")
+                    unlinked = ctx.pg.unlink_contact_from_person(person_id=pid, field=fld, value=val)
+                    try:
+                        ctx.hps.registry = ctx.pg.load_persons()
+                    except Exception:
+                        pass
+                    self._send_json(unlinked)
                 elif path == "/api/persons/remap-messages":
                     remap = ctx.pg.remap_archived_messages_to_persons(
                         normalize_sender_names=bool(body.get("normalize_sender_names", True))

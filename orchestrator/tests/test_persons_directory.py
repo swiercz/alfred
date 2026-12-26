@@ -215,10 +215,32 @@ class TestPersonsDirectoryLivePostgres(unittest.TestCase):
             )
             self.assertIn("lid-999111222333", linked["person"]["whatsapp_ids"])
             self.assertIn("Krysia", linked["person"]["aliases"])
+
+            # Cross-panel `person:<id>` filter in Memory Browser returns all 3 messages for this person!
+            browsed = pg.admin_browse_memory("messages", query=f"person:{pid}", include_vaults=True, limit=20)
+            self.assertEqual(len(browsed), 3)
+            self.assertTrue(all(r["sender_person_id"] == pid for r in browsed))
+
+            # Unlink a single WhatsApp LID and alias cleanly without touching other fields
+            unlinked = pg.unlink_contact_from_person(person_id=pid, field="whatsapp_id", value="lid-999111222333")
+            self.assertNotIn("lid-999111222333", unlinked["person"]["whatsapp_ids"])
+            self.assertEqual(unlinked["person"]["phone_number"], "+48699888777")
+            unlinked2 = pg.unlink_contact_from_person(person_id=pid, field="alias", value="Krysia")
+            self.assertNotIn("Krysia", unlinked2["person"]["aliases"])
+
+            # Sync KG entity and verify list_persons_with_stats exposes kg_entity_id link
+            pg.upsert_kg_entity(kind="person", name="Ciocia Krystyna", aliases=["Ciocia"], scope="HOUSEHOLD")
+            stats_rows = pg.list_persons_with_stats()
+            match_row = next((r for r in stats_rows if r["person_id"] == pid), None)
+            self.assertIsNotNone(match_row)
+            assert match_row is not None
+            self.assertIsInstance(match_row["kg_entity_id"], int)
+            self.assertEqual(match_row["kg_entity_name"], "Ciocia Krystyna")
         finally:
             with pg._tx() as cur:
                 if msg_ids:
                     cur.execute("DELETE FROM messages_archive WHERE msg_id = ANY(%s)", (msg_ids,))
+                cur.execute("DELETE FROM kg_entities WHERE name = 'Ciocia Krystyna'")
                 cur.execute("DELETE FROM persons WHERE person_id = %s", (pid,))
 
 
