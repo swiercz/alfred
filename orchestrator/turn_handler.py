@@ -27,6 +27,7 @@ if str(REPO_ROOT / "prompts") not in sys.path:
 
 import loader as prompt_loader  # noqa: E402
 
+from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
 from .privacy import L3Fact, PrivacyState, filter_l3_facts
 from .router import RouteTarget, classify_query
@@ -113,6 +114,8 @@ class TurnHandler:
         presence_label: str = "",
         l3_candidates: Iterable[L3Fact] = (),
         l2_summary: str = "",
+        chat_messages: Sequence[Mapping[str, Any]] = (),
+        message_digests: Sequence[Mapping[str, Any]] = (),
         device_state: DeviceState | None = None,
         query_embedding: Sequence[float] | None = None,
         on_sentence: Callable[[str], None] | None = None,
@@ -170,14 +173,24 @@ class TurnHandler:
             on_vault_read=_audit_vault,
         )
 
+        raw_chat_msgs = list(chat_messages or ())
+        digests_list = list(message_digests or ())
+
         route = decision.target
-        # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:* or health/finance,
-        # force LOCAL_PRIVATE (Bocian) — never send sensitive context to Gemini!
+        # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:*, SECRET, health/finance,
+        # OR STRICT_LOCAL raw chat messages (WhatsApp/Messenger/Signal archive), force LOCAL_PRIVATE (Bocian)!
         if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT):
-            if has_sensitive_context(allowed_facts):
+            if has_sensitive_context(allowed_facts) or raw_chat_msgs:
                 route = RouteTarget.LOCAL_PRIVATE
-            elif allowed_facts or l2_summary:
+            elif allowed_facts or l2_summary or digests_list:
                 route = RouteTarget.GEMINI_WITH_CONTEXT
+
+        facts_text_local = self._format_facts(
+            allowed_facts, l2_summary, private_note, chat_messages=raw_chat_msgs, message_digests=digests_list
+        )
+        facts_text_cloud = self._format_facts(
+            allowed_facts, l2_summary, private_note, chat_messages=(), message_digests=digests_list
+        )
 
         if route == RouteTarget.LOCAL_HA:
             return self._handle_ha_turn(
@@ -189,7 +202,7 @@ class TurnHandler:
                 voice_access=voice_access,
                 now_label=now_label,
                 presence_label=presence_label,
-                facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
+                facts_text=facts_text_local,
                 device_state=device_state,
                 on_sentence=on_sentence,
                 private_note=private_note,
@@ -202,8 +215,8 @@ class TurnHandler:
                     question=question,
                     speaker_name=speaker_name,
                     now_label=now_label,
-                    facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
-                    has_context=bool(allowed_facts or l2_summary),
+                    facts_text=facts_text_cloud,
+                    has_context=bool(allowed_facts or l2_summary or digests_list),
                     on_sentence=on_sentence,
                     private_note=private_note,
                 )
@@ -219,7 +232,7 @@ class TurnHandler:
             privacy=privacy,
             now_label=now_label,
             presence_label=presence_label,
-            facts_text=self._format_facts(allowed_facts, l2_summary, private_note),
+            facts_text=facts_text_local,
             on_sentence=on_sentence,
             private_note=private_note,
         )
@@ -553,12 +566,37 @@ class TurnHandler:
             )
 
     @staticmethod
-    def _format_facts(facts: list[L3Fact], l2_summary: str, private_note: str | None) -> str:
+    def _format_facts(
+        facts: list[L3Fact],
+        l2_summary: str,
+        private_note: str | None,
+        *,
+        chat_messages: Sequence[Mapping[str, Any]] = (),
+        message_digests: Sequence[Mapping[str, Any]] = (),
+    ) -> str:
         lines: list[str] = []
         if l2_summary:
             lines.append(f"Bieżąca rozmowa: {l2_summary}")
         for f in facts:
             lines.append(f"- {f.content}")
+        if message_digests:
+            lines.append("Streszczenia ostatnich wiadomości z komunikatorów:")
+            for d in message_digests:
+                plat = sanitize_untrusted(str(d.get("platform") or "czat"))
+                cname = sanitize_untrusted(str(d.get("chat_name") or ""))
+                summ = sanitize_untrusted(str(d.get("summary") or ""))
+                due = f" [termin: {sanitize_untrusted(str(d['deadline']))}]" if d.get("deadline") else ""
+                lines.append(f"- [{plat} / {cname}] {summ}{due}")
+        if chat_messages:
+            lines.append('<data source="messages_archive">')
+            for m in chat_messages:
+                plat = sanitize_untrusted(str(m.get("platform") or "czat"))
+                cname = sanitize_untrusted(str(m.get("chat_name") or ""))
+                sender = sanitize_untrusted(str(m.get("sender_name") or "?"))
+                sent_at = str(m.get("sent_at") or "")[:16].replace("T", " ")
+                body = sanitize_untrusted(str(m.get("content") or ""))
+                lines.append(f"[{sent_at} | {plat} / {cname}] {sender}: {body}")
+            lines.append("</data>")
         if private_note:
             lines.append(private_note)
         return "\n".join(lines) if lines else "brak"

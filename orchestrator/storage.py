@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Iterator, Mapping
 
@@ -824,17 +825,23 @@ class PostgresStore:
         *,
         owner_user_id: str | None = None,
         action_today_only: bool = False,
-        hours: int = 24,
+        hours: int | None = None,
+        days: int | None = None,
+        platform: str | None = None,
         limit: int = 20,
     ) -> list[dict[str, Any]]:
-        clauses = ["created_at >= NOW() - (%s * INTERVAL '1 hour')"]
-        params: list[Any] = [int(hours)]
+        eff_hours = int(hours) if hours is not None else (int(days) * 24 if days is not None else 24)
+        clauses = ["scope NOT LIKE 'PRIVATE:%%'", "created_at >= NOW() - (%s * INTERVAL '1 hour')"]
+        params: list[Any] = [eff_hours]
         if owner_user_id:
             clauses.append("owner_user_id = %s")
             params.append(owner_user_id)
         if action_today_only:
             clauses.append("action_today = TRUE")
-        params.append(int(limit))
+        if platform in ("whatsapp", "messenger", "signal"):
+            clauses.append("platform = %s")
+            params.append(platform)
+        params.append(max(1, min(int(limit), 50)))
         with self._tx() as cur:
             cur.execute(
                 f"""
@@ -842,7 +849,7 @@ class PostgresStore:
                        action_today, urgency, summary, deadline, created_at
                 FROM message_digests
                 WHERE {' AND '.join(clauses)}
-                ORDER BY created_at DESC
+                ORDER BY action_today DESC, created_at DESC
                 LIMIT %s
                 """,
                 tuple(params),
@@ -1009,8 +1016,298 @@ class PostgresStore:
                 "digests_total": int(dig_tot or 0),
                 "digests_action_today": int(dig_act or 0),
             },
+            "chat_apps": self.admin_chat_apps_stats(),
             "router_training": {"pending_queue": rt_pending, "examples": rt_examples},
         }
+
+    def search_messages_archive(
+        self,
+        query: str,
+        *,
+        limit: int = 6,
+        platform: str | None = None,
+        days: int = 365,
+    ) -> list[dict[str, Any]]:
+        """Search archived WhatsApp/Messenger/Signal messages (non-private scope) via FTS + stem ILIKE."""
+        q = (query or "").strip()
+        lim = max(1, min(int(limit), 30))
+        plat = (platform or "").strip().lower() or None
+        if plat is None:
+            ql = q.lower()
+            if "whatsapp" in ql or "whatsap" in ql:
+                plat = "whatsapp"
+            elif "messenger" in ql or "facebook" in ql:
+                plat = "messenger"
+            elif "signal" in ql:
+                plat = "signal"
+
+        clauses = ["scope NOT LIKE 'PRIVATE:%%'", "sent_at >= NOW() - (%s || ' days')::interval"]
+        base_params: list[Any] = [int(days)]
+        if plat in ("whatsapp", "messenger", "signal"):
+            clauses.append("platform = %s")
+            base_params.append(plat)
+        base_where = " AND ".join(clauses)
+
+        def _fmt(rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+            return [
+                {
+                    "msg_id": int(r[0]),
+                    "platform": r[1],
+                    "chat_name": r[2],
+                    "is_group": bool(r[3]),
+                    "sender_name": r[4],
+                    "owner_user_id": r[5],
+                    "kind": r[6],
+                    "content": r[7],
+                    "sent_at": r[8].isoformat() if r[8] else None,
+                }
+                for r in rows
+            ]
+
+        with self._tx() as cur:
+            rows: list[tuple[Any, ...]] = []
+            if q:
+                cur.execute(
+                    f"""
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                    FROM messages_archive
+                    WHERE {base_where}
+                      AND search_tsv @@ plainto_tsquery('simple', %s)
+                    ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, sent_at DESC
+                    LIMIT %s
+                    """,
+                    (*base_params, q, q, lim),
+                )
+                rows = cur.fetchall()
+                if not rows:
+                    stop = {
+                        "co", "kto", "kiedy", "gdzie", "jak", "czy", "jest", "było", "była", "pisał", "pisała",
+                        "napisał", "napisała", "wiadomość", "wiadomości", "czacie", "czat", "whatsapp",
+                        "whatsappie", "messenger", "messengerze", "signal", "signalu", "ostatnio", "dzisiaj",
+                        "wczoraj", "sprawdź", "przeczytaj", "pokaż", "mnie", "moje", "nasze", "temu", "roku",
+                    }
+                    tokens = [
+                        t for t in re.findall(r"[a-ząćęłńóśźż0-9]{4,}", q.lower()) if t not in stop
+                    ]
+                    if tokens:
+                        like_parts = []
+                        like_params: list[Any] = []
+                        for tok in sorted(tokens, key=len, reverse=True)[:4]:
+                            stem = tok[: max(4, len(tok) - 2)]
+                            like_parts.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s)")
+                            like_params.extend([f"%{stem}%", f"%{stem}%", f"%{stem}%"])
+                        cur.execute(
+                            f"""
+                            SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                            FROM messages_archive
+                            WHERE {base_where}
+                              AND ({' OR '.join(like_parts)})
+                            ORDER BY sent_at DESC
+                            LIMIT %s
+                            """,
+                            (*base_params, *like_params, lim),
+                        )
+                        rows = cur.fetchall()
+
+            # Explicit chat-platform / message query fallback: return most recent messages from that platform
+            if not rows and (
+                plat is not None
+                or any(k in q.lower() for k in ("wiadomoś", "pisał", "napisał", "czacie", "grupy przedszkol", "kurier"))
+            ):
+                cur.execute(
+                    f"""
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at
+                    FROM messages_archive
+                    WHERE {base_where}
+                    ORDER BY sent_at DESC
+                    LIMIT %s
+                    """,
+                    (*base_params, lim),
+                )
+                rows = cur.fetchall()
+            return _fmt(rows)
+
+    def admin_chat_apps_stats(self) -> dict[str, Any]:
+        """Per-platform statistics (WhatsApp, Messenger, Signal) for Admin Overview & Memory tabs."""
+        platforms: dict[str, dict[str, Any]] = {}
+        for p in ("whatsapp", "messenger", "signal"):
+            platforms[p] = {
+                "platform": p,
+                "messages_total": 0,
+                "text_count": 0,
+                "voice_count": 0,
+                "image_count": 0,
+                "unique_chats": 0,
+                "digests_total": 0,
+                "digests_action_today": 0,
+                "earliest": None,
+                "latest": None,
+                "top_chats": [],
+            }
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT platform,
+                       COUNT(*),
+                       COUNT(*) FILTER (WHERE kind = 'text'),
+                       COUNT(*) FILTER (WHERE kind = 'voice'),
+                       COUNT(*) FILTER (WHERE kind = 'image'),
+                       COUNT(DISTINCT chat_id),
+                       MIN(sent_at),
+                       MAX(sent_at)
+                FROM messages_archive
+                WHERE scope NOT LIKE 'PRIVATE:%%'
+                GROUP BY platform
+                """
+            )
+            for r in cur.fetchall():
+                p = str(r[0])
+                if p not in platforms:
+                    continue
+                platforms[p].update(
+                    {
+                        "messages_total": int(r[1] or 0),
+                        "text_count": int(r[2] or 0),
+                        "voice_count": int(r[3] or 0),
+                        "image_count": int(r[4] or 0),
+                        "unique_chats": int(r[5] or 0),
+                        "earliest": r[6].isoformat() if r[6] else None,
+                        "latest": r[7].isoformat() if r[7] else None,
+                    }
+                )
+            cur.execute(
+                """
+                SELECT platform, COUNT(*), COUNT(*) FILTER (WHERE action_today)
+                FROM message_digests
+                WHERE scope NOT LIKE 'PRIVATE:%%'
+                GROUP BY platform
+                """
+            )
+            for r in cur.fetchall():
+                p = str(r[0])
+                if p in platforms:
+                    platforms[p]["digests_total"] = int(r[1] or 0)
+                    platforms[p]["digests_action_today"] = int(r[2] or 0)
+
+            for p in ("whatsapp", "messenger", "signal"):
+                cur.execute(
+                    """
+                    SELECT chat_name, COUNT(*), MAX(sent_at)
+                    FROM messages_archive
+                    WHERE platform = %s AND scope NOT LIKE 'PRIVATE:%%'
+                    GROUP BY chat_name
+                    ORDER BY COUNT(*) DESC, MAX(sent_at) DESC
+                    LIMIT 12
+                    """,
+                    (p,),
+                )
+                platforms[p]["top_chats"] = [
+                    {
+                        "chat_name": r[0],
+                        "count": int(r[1]),
+                        "latest": r[2].isoformat() if r[2] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+        return platforms
+
+    def admin_delete_chat_messages(
+        self,
+        *,
+        platform: str,
+        chat_name: str = "",
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or delete archived messages & digests for a chat app platform (or single chat), preserving logins."""
+        plat = (platform or "").strip().lower()
+        if plat not in ("whatsapp", "messenger", "signal", "all"):
+            raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal, all")
+        cname = (chat_name or "").strip()
+
+        clauses = ["scope NOT LIKE 'PRIVATE:%%'"]
+        params: list[Any] = []
+        if plat != "all":
+            clauses.append("platform = %s")
+            params.append(plat)
+        if cname:
+            clauses.append("chat_name = %s")
+            params.append(cname)
+        where = " AND ".join(clauses)
+
+        with self._tx() as cur:
+            if dry_run:
+                cur.execute(f"SELECT COUNT(*) FROM messages_archive WHERE {where}", tuple(params))
+                m_n = int(cur.fetchone()[0])
+                cur.execute(f"SELECT COUNT(*) FROM message_digests WHERE {where}", tuple(params))
+                d_n = int(cur.fetchone()[0])
+            else:
+                cur.execute(f"DELETE FROM messages_archive WHERE {where}", tuple(params))
+                m_n = int(cur.rowcount)
+                cur.execute(f"DELETE FROM message_digests WHERE {where}", tuple(params))
+                d_n = int(cur.rowcount)
+        return {
+            "dry_run": dry_run,
+            "platform": plat,
+            "chat_name": cname or None,
+            "messages": m_n,
+            "digests": d_n,
+            "total": m_n + d_n,
+            "chat_logins_preserved": True,
+        }
+
+    def admin_bridge_paired_accounts(self) -> dict[str, list[dict[str, Any]]]:
+        """Read structured paired-account status directly from mautrix_whatsapp and mautrix_meta DBs (read-only)."""
+        import psycopg2  # noqa: PLC0415
+
+        out: dict[str, list[dict[str, Any]]] = {"whatsapp": [], "messenger": []}
+        for platform, dbname in (("whatsapp", "mautrix_whatsapp"), ("messenger", "mautrix_meta")):
+            bridge_dsn = re.sub(r"/[^/?]+(\?|$)", f"/{dbname}\\1", self.dsn)
+            conn = None
+            try:
+                conn = psycopg2.connect(bridge_dsn, connect_timeout=2)
+                conn.set_session(readonly=True, autocommit=True)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT ul.user_mxid,
+                               ul.id,
+                               ul.remote_name,
+                               ul.remote_profile,
+                               COUNT(DISTINCT up.portal_id) AS portal_count
+                        FROM user_login ul
+                        LEFT JOIN user_portal up
+                          ON up.bridge_id = ul.bridge_id
+                         AND up.user_mxid = ul.user_mxid
+                         AND up.login_id = ul.id
+                        GROUP BY ul.user_mxid, ul.id, ul.remote_name, ul.remote_profile
+                        ORDER BY ul.user_mxid, ul.id
+                        """
+                    )
+                    for r in cur.fetchall():
+                        mxid = str(r[0] or "")
+                        owner = mxid.lstrip("@").split(":", 1)[0] if mxid else "?"
+                        prof = r[3] if isinstance(r[3], dict) else {}
+                        phone = str(prof.get("phone") or "").strip()
+                        out[platform].append(
+                            {
+                                "owner": owner,
+                                "user_mxid": mxid,
+                                "login_id": str(r[1] or ""),
+                                "remote_name": str(r[2] or prof.get("name") or owner),
+                                "phone": phone,
+                                "bridged_chats": int(r[4] or 0),
+                                "connected": True,
+                            }
+                        )
+            except Exception as exc:
+                log.debug("Could not inspect %s paired logins: %s", dbname, exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        return out
 
     def admin_browse_memory(
         self,

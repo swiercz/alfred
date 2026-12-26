@@ -147,6 +147,19 @@ class VoiceWorker:
             else []
         )
         l2_summary = self.l2_provider(zone) if self.l2_provider is not None else ""
+        chat_messages: list[dict[str, Any]] = []
+        message_digests: list[dict[str, Any]] = []
+        household_ok = (not privacy.remote_audience) and privacy.mode.value in ("SOLO_PRZEMEK", "SOLO_MARTA", "FAMILY")
+        if household_ok and self.pg is not None:
+            try:
+                chat_messages = self.pg.search_messages_archive(question, limit=6)
+            except Exception:
+                chat_messages = []
+            if any(k in question.lower() for k in ("wiadomoś", "whatsapp", "messenger", "signal", "pisał", "kurier", "grupy", "przedszkol")):
+                try:
+                    message_digests = self.pg.recent_message_digests(limit=5, days=14)
+                except Exception:
+                    message_digests = []
         strict_local_tts = bool(privacy.private_mode)
 
         # Parallel TTS queue: synthesis runs concurrently with LLM SSE streaming
@@ -209,6 +222,8 @@ class VoiceWorker:
                 presence_label=self._format_presence(privacy, zone, display_name),
                 l3_candidates=l3_candidates,
                 l2_summary=l2_summary,
+                chat_messages=chat_messages,
+                message_digests=message_digests,
                 query_embedding=q_emb,
                 on_sentence=_on_sentence,
             )

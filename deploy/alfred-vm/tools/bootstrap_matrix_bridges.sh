@@ -139,6 +139,11 @@ text = replace_in_section(text, "appservice", "port", bridge_port)
 text = replace_in_section(text, "matrix", "delivery_receipts", "false")
 text = replace_in_section(text, "matrix", "federate_rooms", "false")
 text = replace_in_section(text, "backfill", "enabled", "true")
+text = replace_in_section(text, "backfill", "max_initial_messages", "1000")
+text = replace_in_section(text, "backfill", "max_catchup_messages", "1000")
+if "history_sync:" in text:
+    text = re.sub(r"(?m)^(\s+request_full_sync:\s*)false\s*$", r"\1true", text, count=1)
+    text = re.sub(r"(?m)^(\s+days_limit:\s*)null\s*$", r"\g<1>1095", text, count=1)
 text = replace_in_section(text, "encryption", "allow", "false")
 text = replace_in_section(text, "encryption", "default", "false")
 text = replace_in_section(text, "encryption", "require", "false")
@@ -263,6 +268,13 @@ text = set_or_append(
 rc_block = """rc_message:
   per_second: 50
   burst_count: 200
+rc_joins:
+  local:
+    per_second: 50
+    burst_count: 500
+  remote:
+    per_second: 50
+    burst_count: 500
 rc_login:
   address:
     per_second: 10

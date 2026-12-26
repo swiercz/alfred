@@ -154,7 +154,47 @@ class _FakePG:
             "l3": {"total_public": 1, "confirmed": 1, "with_embeddings": 1, "earliest": None, "latest": None, "by_category": []},
             "kg": {"entities": 2, "relations": 1},
             "messages": {"total_public": 0, "by_platform_kind": [], "digests_total": 0, "digests_action_today": 0},
+            "chat_apps": self.admin_chat_apps_stats(),
             "router_training": {"pending_queue": 0, "examples": 0},
+        }
+
+    def search_messages_archive(self, _q: str, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    def recent_message_digests(self, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    def save_archived_message(self, **kwargs: Any) -> int | None:
+        seen = getattr(self, "_archived_eids", set())
+        eid = kwargs.get("external_event_id")
+        if eid in seen:
+            return None
+        seen.add(eid)
+        self._archived_eids = seen
+        msgs = getattr(self, "archived_messages", [])
+        msgs.append(kwargs)
+        self.archived_messages = msgs
+        return len(msgs)
+
+    def admin_chat_apps_stats(self) -> dict[str, Any]:
+        wa_n = len(getattr(self, "archived_messages", []))
+        return {
+            "whatsapp": {"platform": "whatsapp", "messages_total": wa_n, "text_count": wa_n, "voice_count": 0, "image_count": 0, "unique_chats": 1 if wa_n else 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "messenger": {"platform": "messenger", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "signal": {"platform": "signal", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+        }
+
+    def admin_delete_chat_messages(self, *, platform: str, chat_name: str = "", dry_run: bool = True) -> dict[str, Any]:
+        msgs = getattr(self, "archived_messages", [])
+        n = len(msgs)
+        if not dry_run:
+            self.archived_messages = []
+        return {"dry_run": dry_run, "platform": platform, "chat_name": chat_name or None, "messages": n, "digests": 0, "total": n, "chat_logins_preserved": True}
+
+    def admin_bridge_paired_accounts(self) -> dict[str, list[dict[str, Any]]]:
+        return {
+            "whatsapp": [{"owner": "przemek", "user_mxid": "@przemek:alfred.local", "login_id": "48600", "remote_name": "Przemek", "phone": "+48600", "bridged_chats": 12, "connected": True}],
+            "messenger": [],
         }
 
     def admin_browse_memory(self, layer: str, **_kw: Any) -> list[dict[str, Any]]:
@@ -211,6 +251,12 @@ class _FakePG:
 class _FakeBridges:
     def __init__(self) -> None:
         self.purge_calls: list[dict[str, Any]] = []
+
+    def signal_status(self) -> dict[str, Any]:
+        return {"ok": True, "accounts": ["+48600111222"], "about": {"version": "0.102", "mode": "json-rpc"}}
+
+    def accept_bridge_invites(self) -> dict[str, Any]:
+        return {"joined_total": 0, "by_user": {}}
 
     def purge_chat_logins(self, **kwargs: Any) -> dict[str, Any]:
         self.purge_calls.append(kwargs)
@@ -572,6 +618,25 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(l_exec["sync_tokens_cleared"], 1)
                 self.assertNotIn("alfred:matrix:sync_token:przemek", fake_r.kv)
                 self.assertEqual(len(fake_bridges.purge_calls), 1)
+
+                # 9. Paired accounts summary, WhatsApp export import, and per-platform message archive delete
+                accs = get_json("/api/bridges/accounts")
+                self.assertEqual(accs["whatsapp"]["paired_count"], 1)
+                self.assertEqual(accs["signal"]["paired_count"], 1)
+                imp = post_json(
+                    "/api/bridges/whatsapp/import",
+                    {
+                        "filename": "Tomek.txt",
+                        "chat_name": "Tomek",
+                        "text": "24.12.2024, 10:00 - Tomek: Spotkajmy się o 18.\n24.12.2024, 10:01 - Przemek: Super!\n",
+                    },
+                )
+                self.assertEqual(imp["saved_new"], 2)
+                del_prev = post_json("/api/memory/messages/delete/preview", {"platform": "whatsapp"})
+                self.assertEqual(del_prev["messages"], 2)
+                del_exec = post_json("/api/memory/messages/delete", {"platform": "whatsapp", "confirm": True})
+                self.assertEqual(del_exec["messages"], 2)
+                self.assertTrue(del_exec["chat_logins_preserved"])
             finally:
                 srv.shutdown()
                 srv.server_close()

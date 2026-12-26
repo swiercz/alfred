@@ -263,6 +263,8 @@ function renderAlfredDone(row, res) {
   pills.push(`<span class="pill ${backendClass}">Backend: ${esc(res.backend + modelTag)}</span>`);
   pills.push(`<span class="pill pill-muted">TTFT: ${esc(res.ttft_ms)} ms • Razem: ${esc(res.total_ms)} ms</span>`);
   if (res.l3_used) pills.push(`<span class="pill pill-muted">L3 użyte: ${esc(res.l3_used)}</span>`);
+  if (res.messages_used) pills.push(`<span class="pill pill-purple">💬 Archiwum czatów: ${esc(res.messages_used)}</span>`);
+  if (res.digests_used) pills.push(`<span class="pill pill-blue">📝 Streszczenia czatów: ${esc(res.digests_used)}</span>`);
   if (res.vault_used) pills.push(`<span class="pill pill-warn">🔐 Sejf użyty (100% lokalnie)</span>`);
   if (res.vault_withheld) pills.push(`<span class="pill pill-muted">🔒 Sejf ukryty w tym trybie</span>`);
   if (res.sensitive_context_downgrade) pills.push(`<span class="pill pill-warn">Fail-Safe Local</span>`);
@@ -457,6 +459,9 @@ async function loadOverview() {
     ["stream:wake_commands", `${streams["stream:wake_commands"] ?? 0} zdarzeń`],
   ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
 
+  // Chat Apps Stats cards in Overview
+  renderChatAppsStatCards("#overview-chat-apps-cards", ov.chat_apps || {}, ov.bridges || {}, false);
+
   // Containers table
   $("#container-count").textContent = `${up}/${ov.containers.length} działa`;
   $("#containers-tbody").innerHTML = (ov.containers || []).map((c) => {
@@ -518,8 +523,67 @@ async function loadMemory() {
   `;
 
   if (!$("#purge-start").value) setPresetRange(60);
+  renderChatAppsStatCards("#memory-chat-apps-cards", st.chat_apps || {}, {}, true);
   if (st.debug_mode) {
     await loadMemoryBrowse();
+  }
+}
+
+function renderChatAppsStatCards(containerSel, chatApps, bridgeHealth, withDeleteBtns) {
+  const el = $(containerSel);
+  if (!el) return;
+  const meta = [
+    ["whatsapp", "💚 WhatsApp (Read-Only)", "mautrix-whatsapp"],
+    ["messenger", "💙 Facebook Messenger (Read-Only)", "mautrix-meta"],
+    ["signal", "💬 Signal 1:1 (Czat z Alfredem)", "signal-api"],
+  ];
+  el.innerHTML = meta.map(([key, title, hKey]) => {
+    const s = chatApps[key] || {};
+    const h = bridgeHealth[hKey];
+    const badge = h
+      ? `<span class="pill ${h.status === "ok" ? "pill-ok" : "pill-err"}">${h.status === "ok" ? "ONLINE" : "OFFLINE"}</span>`
+      : `<span class="pill pill-blue">${esc(s.unique_chats ?? 0)} czatów</span>`;
+    const topChips = (s.top_chats || []).slice(0, 5).map((c) =>
+      withDeleteBtns
+        ? `<button type="button" class="chip" data-pick-del-chat="${esc(key)}" data-chat-name="${esc(c.chat_name)}" title="Kliknij, aby wybrać do usunięcia">${esc(c.chat_name)} (${c.count})</button>`
+        : `<span class="pill pill-muted">${esc(c.chat_name)}: ${c.count}</span>`
+    ).join(" ");
+    const delBtn = withDeleteBtns
+      ? `<div class="btn-row mt-8"><button type="button" class="btn btn-danger btn-sm" data-quick-del-platform="${esc(key)}">🗑️ Wyczyść ${esc(key)}</button></div>`
+      : "";
+    return `<div class="kpi-card">
+      <div class="card-header"><div class="kpi-title">${title}</div>${badge}</div>
+      <div class="kpi-value">${esc(s.messages_total ?? 0)} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">wiad.</span></div>
+      <div class="kpi-sub">Tekst: ${s.text_count ?? 0} • 🎙️ Głosówki F25: ${s.voice_count ?? 0} • 🖼️ Zdjęcia: ${s.image_count ?? 0}</div>
+      <div class="kpi-sub mt-4">Czaty: ${s.unique_chats ?? 0} • Streszczenia Gemmy: ${s.digests_total ?? 0} (pilne dziś: ${s.digests_action_today ?? 0})</div>
+      <div class="kpi-sub mt-4">Ostatnia: ${fmtTime(s.latest)}</div>
+      ${topChips ? `<div class="quick-prompts mt-8">${topChips}</div>` : ""}
+      ${delBtn}
+    </div>`;
+  }).join("");
+}
+
+async function runDeleteChatMessages(dryRun) {
+  const platform = $("#del-chat-platform").value;
+  const chatName = $("#del-chat-name").value.trim();
+  const endpoint = dryRun ? "/api/memory/messages/delete/preview" : "/api/memory/messages/delete";
+  const res = await apiJson(endpoint, {
+    method: "POST",
+    body: JSON.stringify({ platform, chat_name: chatName, confirm: !dryRun }),
+  });
+  const targetLbl = chatName ? `${platform} / „${chatName}”` : platform;
+  if (dryRun) {
+    $("#del-chat-result").innerHTML = `<div class="alert alert-info">
+      Podgląd (${esc(targetLbl)}): <strong>${res.messages}</strong> wiadomości i <strong>${res.digests}</strong> streszczeń (razem: ${res.total}). Loginy aplikacji pozostaną nietknięte.
+    </div>`;
+    $("#btn-del-chat-exec").disabled = res.total === 0;
+  } else {
+    $("#del-chat-result").innerHTML = `<div class="alert alert-ok">
+      Usunięto <strong>${res.messages}</strong> wiadomości i <strong>${res.digests}</strong> streszczeń z ${esc(targetLbl)}. Loginy czatów zachowane.
+    </div>`;
+    $("#btn-del-chat-exec").disabled = true;
+    showToast(`Usunięto ${res.total} rekordów czatów (${targetLbl})`);
+    await loadMemory();
   }
 }
 
@@ -870,11 +934,8 @@ async function saveKgRelation(e) {
 // ---------------------------------------------------------------------------
 
 async function loadBridgesTab() {
-  const [ov, sig] = await Promise.all([
-    apiJson("/api/overview"),
-    apiJson("/api/bridges/signal/status"),
-  ]);
-  const br = ov.bridges || {};
+  const data = await apiJson("/api/bridges/accounts");
+  const br = data.health || {};
   $("#bridge-health-cards").innerHTML = Object.entries(br).map(([name, info]) => {
     const ok = info.status === "ok";
     return `<div class="kpi-card">
@@ -883,13 +944,135 @@ async function loadBridgesTab() {
     </div>`;
   }).join("");
 
+  // Visual Paired Accounts Cards (WhatsApp RO, Messenger RO, Signal 1:1)
+  const renderMatrixCard = (plat, title, accentIcon, obj) => {
+    const st = obj.stats || {};
+    const anyOn = (obj.paired_count || 0) > 0;
+    const rowsHtml = (obj.residents || []).map((r) => {
+      const loginInfo = (r.logins || []).map((l) => l.remote_name || l.phone || l.login_id).join(", ");
+      const statusBadge = r.connected
+        ? `<span class="pill pill-ok">● POŁĄCZONY</span>`
+        : `<span class="pill pill-muted">○ Niesparowany</span>`;
+      const actionBtns = r.connected
+        ? `<button type="button" class="btn btn-secondary btn-sm" data-quick-backfill="1">📥 Archiwum</button>
+           <button type="button" class="btn btn-danger btn-sm" data-quick-logout="${esc(plat)}" data-owner="${esc(r.owner)}">🔓 Wyloguj</button>`
+        : `<button type="button" class="btn btn-primary btn-sm" data-quick-pair="${esc(plat)}" data-owner="${esc(r.owner)}">${plat === "whatsapp" ? "📷 Paruj QR" : "🍪 Połącz"}</button>`;
+      return `<div class="acct-row ${r.connected ? "is-on" : ""}">
+        <div>
+          <div class="acct-title">@${esc(r.owner)} ${statusBadge}</div>
+          <div class="acct-sub">${r.connected ? `${esc(loginInfo)} • ${r.bridged_chats} czatów w mostku` : (r.has_matrix_token ? "Gotowy do parowania" : "Brak tokenu Matrix")}</div>
+        </div>
+        <div class="btn-row">${actionBtns}</div>
+      </div>`;
+    }).join("");
+    return `<div class="acct-card ${anyOn ? "connected" : ""}">
+      <div class="card-header">
+        <div><strong>${accentIcon} ${title}</strong><div class="acct-sub">Tryb: Hard Read-Only (Caddy :8009)</div></div>
+        <span class="pill ${anyOn ? "pill-ok" : "pill-muted"}">${obj.paired_count || 0} sparow.</span>
+      </div>
+      ${rowsHtml}
+      <div class="kv-row"><span class="kv-key">Wiadomości w archiwum</span><span class="kv-val"><strong>${st.messages_total ?? 0}</strong> (🎙️ ${st.voice_count ?? 0})</span></div>
+      <div class="kv-row"><span class="kv-key">Zarchiwizowane czaty / ostatnia</span><span class="kv-val">${st.unique_chats ?? 0} • ${fmtTime(st.latest)}</span></div>
+    </div>`;
+  };
+
+  const sig = data.signal || {};
+  const sigOn = (sig.paired_count || 0) > 0;
+  const sigRows = sigOn
+    ? (sig.accounts || []).map((a) => `<div class="acct-row is-on">
+        <div>
+          <div class="acct-title">${esc(a.number)} <span class="pill pill-ok">● POŁĄCZONY</span></div>
+          <div class="acct-sub">Dwukierunkowy czat 1:1 z Alfredem + sejfy</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-signal-qr-btn="1">📷 QR</button>
+      </div>`).join("")
+    : `<div class="acct-row">
+        <div>
+          <div class="acct-title">Brak sparowanego urządzenia <span class="pill pill-muted">○ Niesparowany</span></div>
+          <div class="acct-sub">Sparuj jako Linked Device (kod QR poniżej)</div>
+        </div>
+        <button type="button" class="btn btn-primary btn-sm" data-signal-qr-btn="1">📷 Paruj QR</button>
+      </div>`;
+
+  const sigCard = `<div class="acct-card ${sigOn ? "connected" : ""}">
+    <div class="card-header">
+      <div><strong>💬 Signal 1:1</strong><div class="acct-sub">Tryb: Dwukierunkowy czat z Alfredem</div></div>
+      <span class="pill ${sigOn ? "pill-ok" : "pill-warn"}">${sig.paired_count || 0} kont</span>
+    </div>
+    ${sigRows}
+    <div class="kv-row"><span class="kv-key">Daemon signal-api</span><span class="kv-val">${sig.ok ? `<span class="pill pill-ok">v${esc(sig.about?.version || "?")} (${esc(sig.about?.mode || "?")})</span>` : `<span class="pill pill-err">OFFLINE</span>`}</span></div>
+    <div class="kv-row"><span class="kv-key">Wiadomości w archiwum</span><span class="kv-val"><strong>${sig.stats?.messages_total ?? 0}</strong></span></div>
+  </div>`;
+
+  $("#paired-accounts-grid").innerHTML =
+    renderMatrixCard("whatsapp", "WhatsApp E2EE", "💚", data.whatsapp || {}) +
+    renderMatrixCard("messenger", "Facebook Messenger", "💙", data.messenger || {}) +
+    sigCard;
+
   $("#signal-status-box").innerHTML = [
     ["Status daemon", sig.ok ? '<span class="pill pill-ok">ONLINE</span>' : `<span class="pill pill-err">${esc(sig.error || "OFFLINE")}</span>`],
     ["Wersja / Tryb", `${esc(sig.about?.version || "?")} / ${esc(sig.about?.mode || "?")}`],
-    ["Sparowane konta", (sig.accounts && sig.accounts.length) ? esc(sig.accounts.join(", ")) : '<span class="muted-note">brak — kliknij QR poniżej</span>'],
+    ["Sparowane konta", sigOn ? esc((sig.accounts || []).map((a) => a.number).join(", ")) : '<span class="muted-note">brak — kliknij QR poniżej</span>'],
   ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
 
   await Promise.all([pollMatrixBridge("whatsapp"), pollMatrixBridge("messenger")]);
+}
+
+async function runBridgesBackfill() {
+  const btn = $("#btn-bridges-backfill");
+  btn.disabled = true;
+  $("#bridges-backfill-result").innerHTML = '<div class="alert alert-info">Akceptuję oczekujące pokoje mostków i dociągam archiwalne wiadomości (GET-only)…</div>';
+  try {
+    const res = await apiJson("/api/bridges/backfill", { method: "POST", body: JSON.stringify({ max_pages_per_room: 15 }) });
+    const inv = res.invites_accepted?.joined_total ?? 0;
+    $("#bridges-backfill-result").innerHTML = `<div class="alert alert-ok">
+      Gotowe! Zaakceptowane pokoje mostków: <strong>${inv}</strong> • Przeskanowane czaty: <strong>${res.total_rooms ?? 0}</strong> • Nowe zarchiwizowane wiadomości: <strong>${res.total_archived_new ?? 0}</strong>.
+    </div>`;
+    showToast(`Zarchiwizowano ${res.total_archived_new ?? 0} nowych wiadomości z mostków`);
+    await loadBridgesTab();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runWhatsAppImport(e) {
+  e.preventDefault();
+  const fileInp = $("#wa-import-file");
+  const file = fileInp.files && fileInp.files[0];
+  if (!file) { showToast("Wybierz plik .txt lub .zip z eksportem WhatsApp", true); return; }
+  const btn = $("#btn-wa-import");
+  btn.disabled = true;
+  $("#wa-import-result").innerHTML = '<div class="alert alert-info">Importuję plik eksportu WhatsApp…</div>';
+  try {
+    const b64 = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        const idx = res.indexOf(",");
+        resolve(idx >= 0 ? res.slice(idx + 1) : res);
+      };
+      reader.onerror = () => reject(new Error("Nie udało się odczytać pliku"));
+      reader.readAsDataURL(file);
+    });
+    const r = await apiJson("/api/bridges/whatsapp/import", {
+      method: "POST",
+      body: JSON.stringify({
+        filename: file.name,
+        file_b64: b64,
+        chat_name: $("#wa-import-chat-name").value.trim(),
+        owner_user_id: $("#wa-import-owner").value,
+      }),
+    });
+    $("#wa-import-result").innerHTML = `<div class="alert alert-ok">
+      Zaimportowano czaty: <strong>${esc((r.chats || []).join(", "))}</strong> — rozpoznano ${r.parsed}, zapisano nowych: <strong>${r.saved_new}</strong> (pominięto duplikatów: ${r.duplicates_skipped}).
+    </div>`;
+    fileInp.value = "";
+    $("#wa-import-chat-name").value = "";
+    showToast(`Zaimportowano ${r.saved_new} wiadomości WhatsApp`);
+    await loadBridgesTab();
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function renderMatrixConsole(bridge, data) {
@@ -932,10 +1115,14 @@ async function triggerMatrixAction(bridge, action, payload = "") {
     });
     renderMatrixConsole(bridge, data);
     if (bridge === "whatsapp" && (action === "login_qr" || action === "login_phone")) {
+      const dr = $("#wa-console-drawer");
+      if (dr) dr.open = true;
       if (waPollTimer) clearInterval(waPollTimer);
       waPollTimer = setInterval(() => pollMatrixBridge("whatsapp"), 3000);
     }
     if (bridge === "messenger" && action.startsWith("login_")) {
+      const dr = $("#fb-console-drawer");
+      if (dr) dr.open = true;
       if (fbPollTimer) clearInterval(fbPollTimer);
       fbPollTimer = setInterval(() => pollMatrixBridge("messenger"), 4000);
     }
@@ -1097,6 +1284,7 @@ document.addEventListener("DOMContentLoaded", () => {
   );
 
   // Overview actions
+  $("#btn-overview-goto-bridges").addEventListener("click", () => switchTab("bridges"));
   $("#btn-reset-cooldowns").addEventListener("click", async () => {
     const r = await apiJson("/api/gemini/reset-cooldowns", { method: "POST", body: "{}" });
     showToast(`Wyczyszczono ${r.cleared} cooldownów Gemini`);
@@ -1125,6 +1313,36 @@ document.addEventListener("DOMContentLoaded", () => {
       await triggerMatrixAction("whatsapp", t.dataset.waAction);
     } else if (t.dataset.fbAction) {
       await triggerMatrixAction("messenger", t.dataset.fbAction);
+    } else if (t.dataset.quickPair) {
+      const plat = t.dataset.quickPair;
+      const owner = t.dataset.owner || "przemek";
+      if (plat === "whatsapp") {
+        $("#wa-user").value = owner;
+        await triggerMatrixAction("whatsapp", "login_qr");
+      } else {
+        $("#fb-user").value = owner;
+        await triggerMatrixAction("messenger", "login_facebook");
+      }
+    } else if (t.dataset.quickLogout) {
+      const plat = t.dataset.quickLogout;
+      const owner = t.dataset.owner || "przemek";
+      if (!confirm(`Wylogować konto @${owner} z ${plat}?`)) return;
+      if (plat === "whatsapp") $("#wa-user").value = owner;
+      else $("#fb-user").value = owner;
+      await triggerMatrixAction(plat, "logout");
+      setTimeout(() => loadBridgesTab().catch(() => {}), 2000);
+    } else if (t.dataset.quickBackfill) {
+      await runBridgesBackfill();
+    } else if (t.dataset.signalQrBtn) {
+      $("#btn-signal-qr").click();
+    } else if (t.dataset.pickDelChat) {
+      $("#del-chat-platform").value = t.dataset.pickDelChat;
+      $("#del-chat-name").value = t.dataset.chatName || "";
+      await runDeleteChatMessages(true);
+    } else if (t.dataset.quickDelPlatform) {
+      $("#del-chat-platform").value = t.dataset.quickDelPlatform;
+      $("#del-chat-name").value = "";
+      await runDeleteChatMessages(true);
     } else if (t.dataset.kgEditEntity) {
       const ent = kgCache.entities.find((x) => String(x.entity_id) === t.dataset.kgEditEntity);
       if (ent) {
@@ -1209,6 +1427,15 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  // Per-platform / per-chat message archive deletion (in Memory tab)
+  $("#btn-del-chat-preview").addEventListener("click", () => runDeleteChatMessages(true).catch((e) => showToast(e.message, true)));
+  $("#btn-del-chat-exec").addEventListener("click", () => {
+    if (!confirm("Trwale usunąć wybrane wiadomości i streszczenia z archiwum? Loginy aplikacji czatowych pozostaną zachowane.")) return;
+    runDeleteChatMessages(false).catch((e) => showToast(e.message, true));
+  });
+  $("#del-chat-platform").addEventListener("change", () => { $("#btn-del-chat-exec").disabled = true; });
+  $("#del-chat-name").addEventListener("input", () => { $("#btn-del-chat-exec").disabled = true; });
+
   // Full Memory Wipe (preserving chat logins)
   $("#btn-goto-bridge-logins").addEventListener("click", () => switchTab("bridges"));
   $("#btn-wipe-preview").addEventListener("click", () => runWipeAll(true).catch((e) => showToast(e.message, true)));
@@ -1248,6 +1475,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Bridges
+  $("#btn-bridges-backfill").addEventListener("click", () => runBridgesBackfill().catch((e) => showToast(e.message, true)));
+  $("#wa-import-form").addEventListener("submit", (e) => runWhatsAppImport(e).catch((err) => showToast(err.message, true)));
   $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));
   $("#fb-user").addEventListener("change", () => pollMatrixBridge("messenger"));
   $("#btn-wa-reply").addEventListener("click", async () => {

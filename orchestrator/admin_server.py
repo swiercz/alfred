@@ -44,7 +44,13 @@ from .embeddings import create_default_embedder
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
-from .message_bridges import BridgeHealthMonitor, MatrixReadOnlyClient, parse_matrix_sync_accounts
+from .message_bridges import (
+    BridgeHealthMonitor,
+    MatrixReadOnlyClient,
+    MatrixReadOnlyIngestor,
+    import_whatsapp_export,
+    parse_matrix_sync_accounts,
+)
 from .pii import PolishPiiScrubber
 from .privacy import HouseMode, PrivacyState, filter_l3_facts
 from .router import RouteTarget, classify_query, get_default_classifier
@@ -573,6 +579,51 @@ class BridgePairingController:
                 return rid
         return None
 
+    def accept_bridge_invites(self) -> dict[str, Any]:
+        """Auto-accept local Synapse room invites created by WhatsApp/Messenger bridges (NO remote traffic!).
+
+        Joining a local Synapse portal room lets Read-Only `orchestrator` read bridged chats via Caddy :8009
+        without giving `orchestrator` any Matrix write access and without emitting read receipts to WhatsApp/Meta.
+        """
+        joined_by_user: dict[str, int] = {}
+        total = 0
+        for user, token in self._tokens().items():
+            cnt = 0
+            try:
+                sync_data = self._synapse_json("/_matrix/client/v3/sync?timeout=0&full_state=true", token=token)
+                invites = ((sync_data.get("rooms") or {}).get("invite")) or {}
+                for rid, rdata in invites.items():
+                    evs = (rdata.get("invite_state") or {}).get("events") or []
+                    is_space = any(
+                        e.get("type") == "m.room.create" and (e.get("content") or {}).get("type") == "m.space"
+                        for e in evs
+                    )
+                    if is_space:
+                        continue
+                    is_bridge_invite = any(
+                        str(e.get("sender") or "").lower().startswith(
+                            ("@whatsapp", "@facebook", "@meta")
+                        )
+                        for e in evs
+                    )
+                    if not is_bridge_invite:
+                        continue
+                    try:
+                        self._synapse_json(
+                            f"/_matrix/client/v3/join/{urllib.parse.quote(rid, safe='')}",
+                            token=token,
+                            method="POST",
+                            body={},
+                        )
+                        cnt += 1
+                        total += 1
+                    except Exception as exc:
+                        log.debug("Could not auto-join invited bridge room %s for %s: %s", rid, user, exc)
+            except Exception as exc:
+                log.debug("accept_bridge_invites skipped for %s: %s", user, exc)
+            joined_by_user[user] = cnt
+        return {"joined_total": total, "by_user": joined_by_user}
+
     def purge_chat_logins(
         self,
         *,
@@ -831,7 +882,85 @@ class AlfredAdminContext:
                 "search_enabled": bool(self.gemini.use_google_search),
             },
             "bridges": self.bridge_monitor.check_all(),
+            "chat_apps": self.pg.admin_chat_apps_stats(),
         }
+
+    def bridges_accounts_summary(self) -> dict[str, Any]:
+        """Unified visual summary of paired WhatsApp, Messenger, and Signal accounts + archive stats."""
+        health = self.bridge_monitor.check_all()
+        chat_stats = self.pg.admin_chat_apps_stats()
+        paired = self.pg.admin_bridge_paired_accounts()
+        sig = self.bridges.signal_status()
+        configured_mx = dict(parse_matrix_sync_accounts(
+            self.env_mgr._read_raw_map().get("MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
+        ))
+
+        def _build_matrix_platform(plat: str, health_key: str) -> dict[str, Any]:
+            db_logins = paired.get(plat, [])
+            by_owner: dict[str, list[dict[str, Any]]] = {}
+            for row in db_logins:
+                by_owner.setdefault(row["owner"], []).append(row)
+            residents: list[dict[str, Any]] = []
+            for owner in ("przemek", "marta"):
+                owner_logins = by_owner.get(owner, [])
+                residents.append(
+                    {
+                        "owner": owner,
+                        "mxid": f"@{owner}:alfred.local",
+                        "has_matrix_token": owner in configured_mx,
+                        "connected": len(owner_logins) > 0,
+                        "logins": owner_logins,
+                        "bridged_chats": sum(int(x.get("bridged_chats") or 0) for x in owner_logins),
+                    }
+                )
+            return {
+                "platform": plat,
+                "mode": "read_only",
+                "health": health.get(health_key, {"status": "unknown", "http": 0}),
+                "paired_count": len(db_logins),
+                "residents": residents,
+                "stats": chat_stats.get(plat, {}),
+            }
+
+        sig_accounts: list[dict[str, Any]] = []
+        for num in sig.get("accounts") or []:
+            sig_accounts.append({"number": str(num), "connected": True})
+
+        return {
+            "health": health,
+            "whatsapp": _build_matrix_platform("whatsapp", "mautrix-whatsapp"),
+            "messenger": _build_matrix_platform("messenger", "mautrix-meta"),
+            "signal": {
+                "platform": "signal",
+                "mode": "two_way_1to1",
+                "health": health.get("signal-api", {"status": "ok" if sig.get("ok") else "down", "http": 200 if sig.get("ok") else 0}),
+                "ok": bool(sig.get("ok")),
+                "about": sig.get("about") or {},
+                "error": sig.get("error"),
+                "paired_count": len(sig_accounts),
+                "accounts": sig_accounts,
+                "stats": chat_stats.get("signal", {}),
+            },
+        }
+
+    def trigger_bridges_backfill(self, *, max_pages_per_room: int = 15) -> dict[str, Any]:
+        """Accept pending local Synapse portal invites, then run Read-Only backward history pagination."""
+        invites_res = self.bridges.accept_bridge_invites()
+        if self.matrix_ro_client is None:
+            raise RuntimeError("MATRIX_RO_URL nie jest skonfigurowany")
+        raw_acc = self.env_mgr._read_raw_map().get("MATRIX_SYNC_ACCOUNTS", os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
+        accounts = parse_matrix_sync_accounts(raw_acc)
+        if not accounts:
+            raise RuntimeError("Brak skonfigurowanych kont MATRIX_SYNC_ACCOUNTS w .env")
+        ingestor = MatrixReadOnlyIngestor(
+            client=self.matrix_ro_client,
+            accounts=accounts,
+            store=self.pg,
+            llm=None,  # archive history cleanly without LLM triage flood
+        )
+        res = ingestor.backfill_all_rooms(max_pages_per_room=max_pages_per_room)
+        res["invites_accepted"] = invites_res
+        return res
 
     def debug_redis_l1_dump(
         self,
@@ -1100,6 +1229,23 @@ class AlfredAdminContext:
         except Exception as exc:
             log.debug("Admin chat L2 fetch failed: %s", exc)
 
+        # Search archived WhatsApp/Messenger/Signal messages & Gemma digests when privacy allows household context
+        chat_messages: list[dict[str, Any]] = []
+        message_digests: list[dict[str, Any]] = []
+        household_ok = (ch == "private") or (
+            (not privacy.remote_audience) and mode_enum in (HouseMode.SOLO_PRZEMEK, HouseMode.SOLO_MARTA, HouseMode.FAMILY)
+        )
+        if household_ok:
+            try:
+                chat_messages = self.pg.search_messages_archive(q, limit=6)
+            except Exception as exc:
+                log.debug("Admin chat messages_archive search failed: %s", exc)
+            if any(k in q.lower() for k in ("wiadomoś", "whatsapp", "messenger", "signal", "pisał", "kurier", "grupy", "przedszkol")):
+                try:
+                    message_digests = self.pg.recent_message_digests(limit=5, days=14)
+                except Exception as exc:
+                    log.debug("Admin chat digests fetch failed: %s", exc)
+
         # 4. Pre-compute diagnostic router + PII scrub preview (mirrors exact TurnHandler decisions)
         cloud_ok = bool(self.gemini.api_key)
         pre_decision = classify_query(
@@ -1154,6 +1300,8 @@ class AlfredAdminContext:
                 presence_label=presence_label,
                 l3_candidates=raw_l3,
                 l2_summary=l2_summary,
+                chat_messages=chat_messages,
+                message_digests=message_digests,
                 query_embedding=q_emb,
                 on_sentence=_wrapped_sentence,
             )
@@ -1176,7 +1324,7 @@ class AlfredAdminContext:
             "route": res.route.value,
             "pre_router_confidence": round(pre_decision.confidence, 3),
             "pre_router_reason": pre_decision.reason,
-            "sensitive_context_downgrade": has_sensitive_context(eff_allowed),
+            "sensitive_context_downgrade": has_sensitive_context(eff_allowed) or bool(chat_messages),
             "backend": res.backend,
             "model_used": (
                 self.gemini.last_used_model
@@ -1188,6 +1336,8 @@ class AlfredAdminContext:
             "pii_masked": pii_tags,
             "l3_used": len(eff_allowed),
             "l3_public_used": len(public_allowed),
+            "messages_used": len(chat_messages),
+            "digests_used": len(message_digests),
             "vault_used": vault_used,
             "vault_withheld": vault_withheld,
             "channel": ch,
@@ -1214,6 +1364,8 @@ class AlfredAdminContext:
                 "channel": ch,
                 "vault_used": vault_used,
                 "vault_withheld": vault_withheld,
+                "messages_archive_hits": len(chat_messages),
+                "digests_hits": len(message_digests),
                 "memory_save": memory_save,
                 "l2_summary": l2_summary or "(brak bieżącej sesji L2 w strefie)",
                 # Raw PRIVATE:* / SECRET contents are NEVER dumped in debug JSON (browse stays vault-free)
@@ -1246,11 +1398,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
-        def _read_json(self) -> dict[str, Any]:
+        def _read_json(self, max_bytes: int = 2 * 1024 * 1024) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or 0)
             if length <= 0:
                 return {}
-            if length > 2 * 1024 * 1024:
+            if length > max_bytes:
                 raise ValueError("Payload too large")
             raw = self.rfile.read(length)
             data = json.loads(raw.decode("utf-8"))
@@ -1341,6 +1493,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     svc = (qs.get("service") or ["orchestrator"])[0]
                     tail = int((qs.get("tail") or ["80"])[0])
                     self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
+                elif path == "/api/bridges/accounts":
+                    self._send_json(ctx.bridges_accounts_summary())
                 elif path == "/api/bridges/signal/status":
                     self._send_json(ctx.bridges.signal_status())
                 elif path == "/api/bridges/signal/qr":
@@ -1364,7 +1518,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
-                body = self._read_json()
+                max_len = 36 * 1024 * 1024 if path == "/api/bridges/whatsapp/import" else 2 * 1024 * 1024
+                body = self._read_json(max_bytes=max_len)
 
                 if path == "/api/memory/purge/preview":
                     start_ts = parse_iso_datetime(body.get("start", ""))
@@ -1404,6 +1559,44 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             "redis_l1_flushed": redis_flushed,
                         }
                     )
+                elif path == "/api/memory/messages/delete/preview":
+                    self._send_json(
+                        ctx.pg.admin_delete_chat_messages(
+                            platform=str(body.get("platform") or "all"),
+                            chat_name=str(body.get("chat_name") or ""),
+                            dry_run=True,
+                        )
+                    )
+                elif path == "/api/memory/messages/delete":
+                    if not body.get("confirm"):
+                        raise ValueError("Wymagane potwierdzenie (confirm=true)")
+                    self._send_json(
+                        ctx.pg.admin_delete_chat_messages(
+                            platform=str(body.get("platform") or "all"),
+                            chat_name=str(body.get("chat_name") or ""),
+                            dry_run=False,
+                        )
+                    )
+                elif path == "/api/bridges/backfill":
+                    pages = max(1, min(int(body.get("max_pages_per_room") or 15), 50))
+                    self._send_json(ctx.trigger_bridges_backfill(max_pages_per_room=pages))
+                elif path == "/api/bridges/whatsapp/import":
+                    b64 = str(body.get("file_b64") or "")
+                    text_raw = str(body.get("text") or "")
+                    if b64:
+                        raw_bytes = base64.b64decode(b64)
+                    elif text_raw:
+                        raw_bytes = text_raw.encode("utf-8")
+                    else:
+                        raise ValueError("Wybierz plik .txt lub .zip z eksportem WhatsApp")
+                    res = import_whatsapp_export(
+                        raw_bytes=raw_bytes,
+                        filename=str(body.get("filename") or "chat.txt"),
+                        chat_name=str(body.get("chat_name") or ""),
+                        owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                        store=ctx.pg,
+                    )
+                    self._send_json(res)
                 elif path == "/api/memory/wipe-all/preview":
                     self._send_json(
                         ctx.wipe_all_memory(
@@ -1623,6 +1816,19 @@ def main() -> None:
 
     ctx = AlfredAdminContext(debug_mode=args.debug)
     srv = create_server(ctx, host=args.host, port=args.port)
+    stop_bg = threading.Event()
+
+    def _bridge_invite_loop() -> None:
+        while not stop_bg.is_set():
+            try:
+                res = ctx.bridges.accept_bridge_invites()
+                if res.get("joined_total", 0) > 0:
+                    log.info("Auto-accepted %d local Synapse bridge portal invite(s): %s", res["joined_total"], res["by_user"])
+            except Exception as exc:
+                log.debug("Bridge invite auto-join check skipped: %s", exc)
+            stop_bg.wait(30.0)
+
+    threading.Thread(target=_bridge_invite_loop, name="bridge-invite-autojoin", daemon=True).start()
     log.info(
         "Alfred Admin Console & Full-Flow Chat listening on http://%s:%d (vaults=DISABLED, debug_memory_browser=%s)",
         args.host,
@@ -1631,6 +1837,7 @@ def main() -> None:
     )
 
     def _shutdown(_sig: int, _frame: Any) -> None:
+        stop_bg.set()
         threading.Thread(target=srv.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGINT, _shutdown)
@@ -1638,6 +1845,7 @@ def main() -> None:
     try:
         srv.serve_forever()
     finally:
+        stop_bg.set()
         srv.server_close()
         log.info("Alfred Admin Console stopped.")
 

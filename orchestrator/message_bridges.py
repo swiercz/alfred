@@ -20,16 +20,21 @@ Security & Privacy Invariants (DESIGN.md 1.5, 3.3.B, U20, F17/U22, F25):
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
+import io
 import json
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable, Protocol
 
 from audio.stt import PolishHouseDictionary, STTBackend
@@ -70,7 +75,7 @@ _FORBIDDEN_WRITE_SEGMENTS = (
     "/read_markers",
     "/typing/",
     "/redact/",
-    "/join",
+    "/join/",
     "/leave",
     "/invite",
     "/kick",
@@ -158,15 +163,26 @@ def detect_bridge_platform(
     return None
 
 
-def is_management_room(*, sender: str = "", room_members: list[str] | None = None) -> bool:
+def is_management_room(
+    *,
+    sender: str = "",
+    room_members: list[str] | None = None,
+    bridge_protocol: str = "",
+    room_name: str = "",
+) -> bool:
     """Return True if the event/room is a bridge management DM (QR login / cookies) that must never be archived."""
     s_low = (sender or "").lower()
     if any(s_low.startswith(p) for p in _MANAGEMENT_BOT_PREFIXES):
         return True
+    if "bridge bot" in (room_name or "").lower():
+        return True
+    # Bridgev2 portal rooms contain an m.bridge/uk.half-shot.bridge state event AND include the bot as a member.
+    if (bridge_protocol or "").strip():
+        return False
     members = [m.lower() for m in (room_members or [])]
-    if members and len(members) <= 2 and any(
-        any(m.startswith(p) for p in _MANAGEMENT_BOT_PREFIXES) for m in members
-    ):
+    if any(m.startswith(("@whatsapp_", "@facebook_", "@meta_")) for m in members):
+        return False
+    if members and any(any(m.startswith(p) for p in _MANAGEMENT_BOT_PREFIXES) for m in members):
         return True
     return False
 
@@ -219,11 +235,11 @@ class MatrixReadOnlyClient:
         self.timeout = float(timeout)
 
     def _assert_read_only_path(self, path: str) -> None:
-        for forbidden in _FORBIDDEN_WRITE_SEGMENTS:
-            if forbidden in path:
-                raise PermissionError(
-                    f"Hard Read-Only policy: Matrix write path {path!r} is forbidden (DESIGN.md 1.5)"
-                )
+        clean_path = path.split("?", 1)[0]
+        if clean_path.endswith("/join") or any(forbidden in clean_path for forbidden in _FORBIDDEN_WRITE_SEGMENTS):
+            raise PermissionError(
+                f"Hard Read-Only policy: Matrix write path {path!r} is forbidden (DESIGN.md 1.5)"
+            )
 
     def get_json(
         self,
@@ -289,6 +305,34 @@ class MatrixReadOnlyClient:
             params["since"] = since
         return self.get_json("/_matrix/client/v3/sync", token=token, params=params, timeout=(timeout_ms / 1000.0) + 15.0)
 
+    def get_joined_rooms(self, *, token: str) -> list[str]:
+        """Read-only live list of joined rooms (GET /_matrix/client/v3/joined_rooms, never stale-cached)."""
+        data = self.get_json("/_matrix/client/v3/joined_rooms", token=token, timeout=20.0)
+        rooms = data.get("joined_rooms") if isinstance(data, dict) else []
+        return [str(r) for r in (rooms or [])]
+
+    def get_room_state(self, room_id: str, *, token: str) -> list[dict[str, Any]]:
+        """Read-only full room state fetch (GET /_matrix/client/v3/rooms/{roomId}/state)."""
+        rid = urllib.parse.quote(room_id, safe="")
+        data = self.get_json(f"/_matrix/client/v3/rooms/{rid}/state", token=token, timeout=20.0)
+        return data if isinstance(data, list) else []
+
+    def get_room_messages(
+        self,
+        room_id: str,
+        *,
+        token: str,
+        from_token: str | None = None,
+        limit: int = 100,
+        direction: str = "b",
+    ) -> dict[str, Any]:
+        """Read-only backward/forward pagination of historical room events (GET /_matrix/client/v3/rooms/.../messages)."""
+        params: dict[str, Any] = {"dir": direction, "limit": max(1, min(int(limit), 200))}
+        if from_token:
+            params["from"] = from_token
+        rid = urllib.parse.quote(room_id, safe="")
+        return self.get_json(f"/_matrix/client/v3/rooms/{rid}/messages", token=token, params=params, timeout=30.0)
+
     def probe_health(self, path: str, *, timeout: float = 5.0) -> tuple[bool, int, str]:
         self._assert_read_only_path(path)
         url = f"{self.base_url}{path}"
@@ -328,6 +372,8 @@ class _RoomMeta:
     name: str = ""
     members: dict[str, str] = field(default_factory=dict)  # mxid -> displayname
     bridge_protocol: str = ""
+    is_space: bool = False
+    state_loaded: bool = False
 
 
 class MatrixReadOnlyIngestor:
@@ -394,7 +440,10 @@ class MatrixReadOnlyIngestor:
         for ev in events:
             etype = ev.get("type")
             content = ev.get("content") or {}
-            if etype == "m.room.name" and content.get("name"):
+            if etype == "m.room.create":
+                if content.get("type") == "m.space":
+                    meta.is_space = True
+            elif etype == "m.room.name" and content.get("name"):
                 meta.name = str(content["name"]).strip()
             elif etype == "m.room.member":
                 uid = str(ev.get("state_key") or "")
@@ -409,6 +458,18 @@ class MatrixReadOnlyIngestor:
                     meta.bridge_protocol = str(proto.get("id") or proto.get("displayname") or meta.bridge_protocol)
                 elif proto:
                     meta.bridge_protocol = str(proto)
+        return meta
+
+    def _ensure_room_meta(self, room_id: str, token: str, meta: _RoomMeta) -> _RoomMeta:
+        """Fetch full read-only room state once when /sync omitted bridge state or members."""
+        if not meta.state_loaded and (not meta.bridge_protocol or len(meta.members) < 2):
+            meta.state_loaded = True
+            try:
+                full_state = self.client.get_room_state(room_id, token=token)
+                if full_state:
+                    self._update_room_meta(room_id, full_state)
+            except Exception as exc:
+                log.debug("Could not fetch full room state for %s: %s", room_id, exc)
         return meta
 
     def _transcribe_voice_note(self, mxc_url: str, *, token: str) -> tuple[str, float | None]:
@@ -433,6 +494,209 @@ class MatrixReadOnlyIngestor:
             raw_bytes = None
             pcm16 = None
 
+    def _archive_single_event(
+        self,
+        *,
+        owner: str,
+        token: str,
+        room_id: str,
+        meta: _RoomMeta,
+        ev: dict[str, Any],
+        now: dt.datetime | None = None,
+    ) -> tuple[int | None, ArchivedChatMessage | None]:
+        if ev.get("type") != "m.room.message":
+            return None, None
+        sender = str(ev.get("sender") or "")
+        event_id = str(ev.get("event_id") or "")
+        content = ev.get("content") or {}
+        if not event_id:
+            return None, None
+
+        if meta.is_space:
+            return None, None
+        member_ids = list(meta.members.keys())
+        if is_management_room(sender=sender, room_members=member_ids, bridge_protocol=meta.bridge_protocol, room_name=meta.name):
+            self.stats["skipped_management"] += 1
+            return None, None
+
+        platform = detect_bridge_platform(
+            sender=sender,
+            room_members=member_ids,
+            bridge_protocol=meta.bridge_protocol,
+        )
+        if platform is None:
+            self.stats["skipped_unbridged"] += 1
+            return None, None
+
+        msgtype = str(content.get("msgtype") or "m.text")
+        kind = "text"
+        asr_conf: float | None = None
+        if msgtype in ("m.text", "m.notice", "m.emote"):
+            raw_text = str(content.get("body") or "").strip()
+        elif msgtype == "m.audio":
+            kind = "voice"
+            mxc_url = str(content.get("url") or "")
+            if mxc_url.startswith("mxc://"):
+                try:
+                    raw_text, asr_conf = self._transcribe_voice_note(mxc_url, token=token)
+                except Exception as exc:
+                    self.stats["errors"] += 1
+                    log.warning("Voice-note F25 transcription failed (%s): %s", event_id, exc)
+                    raw_text = "[Wiadomość głosowa — błąd lokalnej transkrypcji]"
+            else:
+                raw_text = str(content.get("body") or "[Wiadomość głosowa]")
+        elif msgtype == "m.image":
+            kind = "image"
+            caption = str(content.get("body") or "").strip()
+            raw_text = f"[Zdjęcie: {caption}]" if caption else "[Zdjęcie]"
+        else:
+            return None, None
+
+        if not raw_text:
+            return None, None
+
+        safe_text = sanitize_untrusted(raw_text)
+        sender_name = sanitize_untrusted(meta.members.get(sender) or sender.split(":", 1)[0].lstrip("@"))
+        non_owner_members = [
+            name for uid, name in meta.members.items() if not uid.lower().startswith(f"@{owner.lower()}:")
+        ]
+        is_group = len(meta.members) > 2
+        chat_name = sanitize_untrusted(meta.name or (non_owner_members[0] if non_owner_members else room_id))
+
+        ts_ms = ev.get("origin_server_ts")
+        sent_at = (
+            dt.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=dt.timezone.utc)
+            if ts_ms
+            else (now or dt.datetime.now(dt.timezone.utc))
+        )
+
+        msg_id = self.store.save_archived_message(
+            platform=platform,
+            external_event_id=event_id,
+            chat_id=room_id,
+            chat_name=chat_name,
+            is_group=is_group,
+            sender_name=sender_name,
+            owner_user_id=owner,
+            kind=kind,
+            content=safe_text,
+            asr_confidence=asr_conf,
+            sent_at=sent_at,
+        )
+        msg = ArchivedChatMessage(
+            platform=platform,
+            external_event_id=event_id,
+            chat_id=room_id,
+            chat_name=chat_name,
+            is_group=is_group,
+            sender_name=sender_name,
+            owner_user_id=owner,
+            kind=kind,
+            content=safe_text,
+            asr_confidence=asr_conf,
+            sent_at=sent_at,
+        )
+        if msg_id is not None:
+            self.stats["messages_archived"] += 1
+        return msg_id, msg
+
+    def backfill_room_history(
+        self,
+        *,
+        owner: str,
+        token: str,
+        room_id: str,
+        meta: _RoomMeta,
+        from_token: str | None = None,
+        max_pages: int = 10,
+        page_size: int = 100,
+        now: dt.datetime | None = None,
+    ) -> list[ArchivedChatMessage]:
+        """Paginate backwards via GET /messages?dir=b to archive full bridged history beyond /sync's 10-event window."""
+        if meta.is_space:
+            return []
+        member_ids = list(meta.members.keys())
+        if is_management_room(room_members=member_ids, bridge_protocol=meta.bridge_protocol, room_name=meta.name):
+            return []
+        if detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol) is None:
+            return []
+
+        archived: list[ArchivedChatMessage] = []
+        cursor = from_token
+        seen_tokens: set[str] = set()
+        for _page in range(max(1, int(max_pages))):
+            if cursor and cursor in seen_tokens:
+                break
+            if cursor:
+                seen_tokens.add(cursor)
+            try:
+                page = self.client.get_room_messages(
+                    room_id, token=token, from_token=cursor, limit=page_size, direction="b"
+                )
+            except Exception as exc:
+                log.debug("Backfill pagination stopped for %s: %s", room_id, exc)
+                break
+            chunk = page.get("chunk") or []
+            if not chunk:
+                break
+            page_new = 0
+            for ev in reversed(chunk):
+                msg_id, msg = self._archive_single_event(
+                    owner=owner, token=token, room_id=room_id, meta=meta, ev=ev, now=now
+                )
+                if msg_id is not None and msg is not None:
+                    archived.append(msg)
+                    page_new += 1
+            next_tok = str(page.get("end") or "")
+            if not next_tok or next_tok == cursor:
+                break
+            cursor = next_tok
+            # If an entire older page was already archived (idempotent duplicate), stop early
+            if page_new == 0 and len(chunk) >= 10:
+                break
+        return archived
+
+    def backfill_all_rooms(
+        self,
+        *,
+        max_pages_per_room: int = 15,
+        page_size: int = 100,
+    ) -> dict[str, Any]:
+        """On-demand Read-Only backfill across all joined WhatsApp/Messenger rooms for all resident accounts."""
+        per_owner: dict[str, dict[str, int]] = {}
+        total_archived = 0
+        total_rooms = 0
+        for owner, token in self.accounts:
+            room_ids = self.client.get_joined_rooms(token=token)
+            owner_rooms = 0
+            owner_msgs = 0
+            for room_id in room_ids:
+                meta = self._rooms.setdefault(room_id, _RoomMeta())
+                meta.state_loaded = False
+                meta = self._ensure_room_meta(room_id, token, meta)
+                if meta.is_space:
+                    continue
+                member_ids = list(meta.members.keys())
+                if is_management_room(room_members=member_ids, bridge_protocol=meta.bridge_protocol, room_name=meta.name):
+                    continue
+                if detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol) is None:
+                    continue
+                owner_rooms += 1
+                older = self.backfill_room_history(
+                    owner=owner,
+                    token=token,
+                    room_id=room_id,
+                    meta=meta,
+                    from_token=None,
+                    max_pages=max_pages_per_room,
+                    page_size=page_size,
+                )
+                owner_msgs += len(older)
+            per_owner[owner] = {"rooms": owner_rooms, "archived_new": owner_msgs}
+            total_rooms += owner_rooms
+            total_archived += owner_msgs
+        return {"total_rooms": total_rooms, "total_archived_new": total_archived, "by_owner": per_owner}
+
     def process_sync_response(
         self,
         owner: str,
@@ -441,116 +705,45 @@ class MatrixReadOnlyIngestor:
         *,
         initial_sync: bool = False,
         now: dt.datetime | None = None,
+        backfill_pages: int = 10,
     ) -> list[ArchivedChatMessage]:
-        """Process one Matrix `/sync` payload for `owner` (strictly read-only)."""
+        """Process one Matrix `/sync` payload for `owner` (strictly read-only, with backward backfill)."""
         archived: list[ArchivedChatMessage] = []
         rooms_joined = ((sync_data.get("rooms") or {}).get("join")) or {}
 
         for room_id, rdata in rooms_joined.items():
             state_events = (rdata.get("state") or {}).get("events") or []
-            timeline_events = (rdata.get("timeline") or {}).get("events") or []
+            timeline = rdata.get("timeline") or {}
+            timeline_events = timeline.get("events") or []
             meta = self._update_room_meta(room_id, state_events)
             # State updates can also appear inside timeline events
             self._update_room_meta(room_id, [e for e in timeline_events if "state_key" in e])
+            meta = self._ensure_room_meta(room_id, token, meta)
+            if meta.is_space:
+                continue
 
-            member_ids = list(meta.members.keys())
             room_batch: list[tuple[int, ArchivedChatMessage]] = []
-
             for ev in timeline_events:
-                if ev.get("type") != "m.room.message":
-                    continue
-                sender = str(ev.get("sender") or "")
-                event_id = str(ev.get("event_id") or "")
-                content = ev.get("content") or {}
-                if not event_id:
-                    continue
-
-                if is_management_room(sender=sender, room_members=member_ids):
-                    self.stats["skipped_management"] += 1
-                    continue
-
-                platform = detect_bridge_platform(
-                    sender=sender,
-                    room_members=member_ids,
-                    bridge_protocol=meta.bridge_protocol,
+                msg_id, msg = self._archive_single_event(
+                    owner=owner, token=token, room_id=room_id, meta=meta, ev=ev, now=now
                 )
-                if platform is None:
-                    self.stats["skipped_unbridged"] += 1
-                    continue
-
-                msgtype = str(content.get("msgtype") or "m.text")
-                kind = "text"
-                asr_conf: float | None = None
-                if msgtype in ("m.text", "m.notice", "m.emote"):
-                    raw_text = str(content.get("body") or "").strip()
-                elif msgtype == "m.audio":
-                    kind = "voice"
-                    mxc_url = str(content.get("url") or "")
-                    if mxc_url.startswith("mxc://"):
-                        try:
-                            raw_text, asr_conf = self._transcribe_voice_note(mxc_url, token=token)
-                        except Exception as exc:
-                            self.stats["errors"] += 1
-                            log.warning("Voice-note F25 transcription failed (%s): %s", event_id, exc)
-                            raw_text = "[Wiadomość głosowa — błąd lokalnej transkrypcji]"
-                    else:
-                        raw_text = str(content.get("body") or "[Wiadomość głosowa]")
-                elif msgtype == "m.image":
-                    kind = "image"
-                    caption = str(content.get("body") or "").strip()
-                    raw_text = f"[Zdjęcie: {caption}]" if caption else "[Zdjęcie]"
-                else:
-                    continue
-
-                if not raw_text:
-                    continue
-
-                safe_text = sanitize_untrusted(raw_text)
-                sender_name = sanitize_untrusted(meta.members.get(sender) or sender.split(":", 1)[0].lstrip("@"))
-                # Determine chat name & group flag
-                non_owner_members = [
-                    name for uid, name in meta.members.items() if not uid.lower().startswith(f"@{owner.lower()}:")
-                ]
-                is_group = len(meta.members) > 2
-                chat_name = sanitize_untrusted(meta.name or (non_owner_members[0] if non_owner_members else room_id))
-
-                ts_ms = ev.get("origin_server_ts")
-                sent_at = (
-                    dt.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=dt.timezone.utc)
-                    if ts_ms
-                    else (now or dt.datetime.now(dt.timezone.utc))
-                )
-
-                msg_id = self.store.save_archived_message(
-                    platform=platform,
-                    external_event_id=event_id,
-                    chat_id=room_id,
-                    chat_name=chat_name,
-                    is_group=is_group,
-                    sender_name=sender_name,
-                    owner_user_id=owner,
-                    kind=kind,
-                    content=safe_text,
-                    asr_confidence=asr_conf,
-                    sent_at=sent_at,
-                )
-                msg = ArchivedChatMessage(
-                    platform=platform,
-                    external_event_id=event_id,
-                    chat_id=room_id,
-                    chat_name=chat_name,
-                    is_group=is_group,
-                    sender_name=sender_name,
-                    owner_user_id=owner,
-                    kind=kind,
-                    content=safe_text,
-                    asr_confidence=asr_conf,
-                    sent_at=sent_at,
-                )
-                if msg_id is not None:
-                    self.stats["messages_archived"] += 1
+                if msg_id is not None and msg is not None:
                     archived.append(msg)
                     room_batch.append((msg_id, msg))
+
+            # Paginate backwards beyond Synapse's default 10-event /sync window on initial sync or limited gap
+            prev_batch = str(timeline.get("prev_batch") or "")
+            if backfill_pages > 0 and prev_batch and (initial_sync or bool(timeline.get("limited"))):
+                older = self.backfill_room_history(
+                    owner=owner,
+                    token=token,
+                    room_id=room_id,
+                    meta=meta,
+                    from_token=prev_batch,
+                    max_pages=backfill_pages,
+                    now=now,
+                )
+                archived.extend(older)
 
             # Triage & summarize new batch on local Gemma-4-12B (skip LLM flood on first historical catch-up)
             if room_batch and self.llm is not None and not initial_sync:
@@ -751,3 +944,167 @@ def build_local_voice_note_stt() -> STTBackend | None:
         except Exception as exc:
             log.warning("Could not load Parakeet STT for voice notes: %s", exc)
     return None
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp .txt / .zip Chat Export Parser & Idempotent Importer
+# ---------------------------------------------------------------------------
+
+_WA_ANDROID_LINE_RE = re.compile(
+    r"^(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)\s*[-–]\s*([^:]{1,80}):\s*(.*)$"
+)
+_WA_IOS_LINE_RE = re.compile(
+    r"^\[(\d{1,2}[./-]\d{1,2}[./-]\d{2,4}),?\s+(\d{1,2}:\d{2}(?::\d{2})?(?:\s*[APap][Mm])?)\]\s*([^:]{1,80}):\s*(.*)$"
+)
+_WA_SYSTEM_SKIP_SUBSTRS = (
+    "szyfrowane od końca do końca",
+    "end-to-end encrypted",
+    "<media pominięte>",
+    "<media omitted>",
+    "pominięto multimedia",
+    "ta wiadomość została usunięta",
+    "this message was deleted",
+)
+
+
+def _parse_wa_datetime(date_s: str, time_s: str) -> dt.datetime:
+    d_norm = date_s.replace("/", ".").replace("-", ".").strip()
+    t_norm = re.sub(r"\s+", " ", time_s.replace("\u202f", " ").strip())
+    fmts = (
+        "%d.%m.%Y %H:%M",
+        "%d.%m.%Y %H:%M:%S",
+        "%d.%m.%y %H:%M",
+        "%d.%m.%y %H:%M:%S",
+        "%m.%d.%y %I:%M %p",
+        "%m.%d.%Y %I:%M %p",
+        "%d.%m.%Y %I:%M %p",
+        "%d.%m.%y %I:%M:%S %p",
+    )
+    combo = f"{d_norm} {t_norm}"
+    local_tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+    for fmt in fmts:
+        try:
+            return dt.datetime.strptime(combo, fmt).replace(tzinfo=local_tz).astimezone(dt.timezone.utc)
+        except ValueError:
+            continue
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def parse_whatsapp_export_text(
+    raw_text: str,
+    *,
+    chat_name: str,
+    owner_user_id: str = "przemek",
+    is_group: bool | None = None,
+) -> list[ArchivedChatMessage]:
+    """Parse Android or iOS Polish/English WhatsApp `.txt` export into sanitized ArchivedChatMessage rows."""
+    cleaned = (raw_text or "").replace("\ufeff", "").replace("\u200e", "").replace("\r\n", "\n").replace("\r", "\n")
+    parsed_raw: list[tuple[dt.datetime, str, str]] = []
+    for raw_line in cleaned.split("\n"):
+        line = raw_line.strip()
+        if not line:
+            continue
+        m = _WA_ANDROID_LINE_RE.match(line) or _WA_IOS_LINE_RE.match(line)
+        if m:
+            sent_at = _parse_wa_datetime(m.group(1), m.group(2))
+            sender = sanitize_untrusted(m.group(3).strip())
+            body = sanitize_untrusted(m.group(4).strip())
+            parsed_raw.append((sent_at, sender, body))
+        elif parsed_raw:
+            prev_ts, prev_sender, prev_body = parsed_raw[-1]
+            parsed_raw[-1] = (prev_ts, prev_sender, f"{prev_body}\n{sanitize_untrusted(line)}".strip())
+
+    senders = {s for _, s, _ in parsed_raw if s}
+    eff_group = bool(is_group) if is_group is not None else (len(senders) > 2)
+    safe_chat = sanitize_untrusted((chat_name or "WhatsApp Import").strip())
+    chat_id = f"wa_export:{hashlib.sha256(safe_chat.lower().encode('utf-8')).hexdigest()[:16]}"
+
+    out: list[ArchivedChatMessage] = []
+    for idx, (sent_at, sender, body) in enumerate(parsed_raw):
+        low = body.lower()
+        if not body or any(skip in low for skip in _WA_SYSTEM_SKIP_SUBSTRS):
+            continue
+        sig = f"{chat_id}|{sent_at.isoformat()}|{sender}|{body}|{idx}"
+        ext_id = f"wa_export:{hashlib.sha256(sig.encode('utf-8')).hexdigest()[:24]}"
+        out.append(
+            ArchivedChatMessage(
+                platform="whatsapp",
+                external_event_id=ext_id,
+                chat_id=chat_id,
+                chat_name=safe_chat,
+                is_group=eff_group,
+                sender_name=sender or "Nieznany",
+                owner_user_id=owner_user_id,
+                kind="text",
+                content=body,
+                sent_at=sent_at,
+            )
+        )
+    return out
+
+
+def import_whatsapp_export(
+    *,
+    raw_bytes: bytes,
+    filename: str,
+    chat_name: str = "",
+    owner_user_id: str = "przemek",
+    is_group: bool | None = None,
+    store: MessageArchiveStore,
+) -> dict[str, Any]:
+    """Import a WhatsApp `.txt` or `.zip` export cleanly into `messages_archive` (idempotent, RAM-only)."""
+    if not raw_bytes:
+        raise ValueError("Plik eksportu WhatsApp jest pusty")
+    if len(raw_bytes) > 25 * 1024 * 1024:
+        raise ValueError("Plik eksportu przekracza limit 25 MiB")
+
+    texts: list[tuple[str, str]] = []
+    fn = (filename or "chat.txt").strip()
+    if fn.lower().endswith(".zip") or raw_bytes[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            for info in zf.infolist():
+                if info.is_dir() or not info.filename.lower().endswith(".txt"):
+                    continue
+                if info.file_size > 20 * 1024 * 1024:
+                    continue
+                derived = Path(info.filename).stem
+                derived = re.sub(r"^(?:Czat WhatsApp z |WhatsApp Chat with )", "", derived, flags=re.IGNORECASE).strip()
+                texts.append((chat_name or derived or "WhatsApp Import", zf.read(info).decode("utf-8", "replace")))
+        if not texts:
+            raise ValueError("Archiwum ZIP nie zawiera pliku .txt z czatem WhatsApp")
+    else:
+        derived = Path(fn).stem
+        derived = re.sub(r"^(?:Czat WhatsApp z |WhatsApp Chat with )", "", derived, flags=re.IGNORECASE).strip()
+        texts.append((chat_name or derived or "WhatsApp Import", raw_bytes.decode("utf-8", "replace")))
+
+    total_parsed = 0
+    total_saved = 0
+    chats_imported: list[str] = []
+    for cname, txt in texts:
+        msgs = parse_whatsapp_export_text(txt, chat_name=cname, owner_user_id=owner_user_id, is_group=is_group)
+        total_parsed += len(msgs)
+        saved_here = 0
+        for m in msgs:
+            mid = store.save_archived_message(
+                platform=m.platform,
+                external_event_id=m.external_event_id,
+                chat_id=m.chat_id,
+                chat_name=m.chat_name,
+                is_group=m.is_group,
+                sender_name=m.sender_name,
+                owner_user_id=m.owner_user_id,
+                kind=m.kind,
+                content=m.content,
+                sent_at=m.sent_at,
+            )
+            if mid is not None:
+                saved_here += 1
+        total_saved += saved_here
+        chats_imported.append(cname)
+
+    return {
+        "chats": chats_imported,
+        "parsed": total_parsed,
+        "saved_new": total_saved,
+        "duplicates_skipped": max(0, total_parsed - total_saved),
+    }

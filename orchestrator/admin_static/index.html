@@ -169,6 +169,14 @@
 
         <div class="card">
           <div class="card-header">
+            <h2>📱 Aplikacje czatowe — Statystyki i Archiwum</h2>
+            <button type="button" id="btn-overview-goto-bridges" class="btn btn-secondary btn-sm">Zarządzaj kontami i archiwum →</button>
+          </div>
+          <div class="grid-3" id="overview-chat-apps-cards"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
             <h2>🐳 Kontenery Docker na Newtonie (VM 107)</h2>
             <span id="container-count" class="pill pill-muted">0</span>
           </div>
@@ -198,6 +206,27 @@
         </div>
 
         <div class="grid-4" id="memory-kpi-cards"></div>
+
+        <!-- Chat Apps Per-Platform Stats & Selective Delete (preserves logins) -->
+        <div class="card">
+          <div class="card-header">
+            <h2>📱 Statystyki aplikacji czatowych i usuwanie archiwum (WhatsApp / Messenger / Signal)</h2>
+            <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
+          </div>
+          <div class="grid-3" id="memory-chat-apps-cards"></div>
+          <div class="wipe-confirm-row mt-12">
+            <select id="del-chat-platform" class="select-sm">
+              <option value="whatsapp">WhatsApp</option>
+              <option value="messenger">Facebook Messenger</option>
+              <option value="signal">Signal</option>
+              <option value="all">Wszystkie aplikacje czatowe</option>
+            </select>
+            <input type="text" id="del-chat-name" placeholder="Opcjonalnie nazwa konkretnego czatu (puste = cała platforma)" style="max-width:340px" />
+            <button type="button" id="btn-del-chat-preview" class="btn btn-secondary btn-sm">🔍 Sprawdź ile wiadomości</button>
+            <button type="button" id="btn-del-chat-exec" class="btn btn-danger btn-sm" disabled>🗑️ Usuń wybrane wiadomości</button>
+          </div>
+          <div id="del-chat-result" class="mt-8"></div>
+        </div>
 
         <div class="grid-2">
           <div class="card">
@@ -434,11 +463,25 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       </section>
 
       <!-- =================================================================
-           TAB 4: CHAT INTEGRATIONS (WHATSAPP RO, MESSENGER RO, SIGNAL)
+           TAB 4: CHAT INTEGRATIONS (WHATSAPP RO, MESSENGER RO, SIGNAL 1:1)
            ================================================================= -->
       <section id="tab-bridges" class="tab-panel">
-        <div class="grid-4" id="bridge-health-cards"></div>
+        <div class="card">
+          <div class="card-header">
+            <h2>📡 Status mostków i synchronizacja archiwum</h2>
+            <div class="btn-row">
+              <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Dociągnij archiwum WA / Messenger</button>
+              <button type="button" id="btn-signal-refresh" class="btn btn-secondary btn-sm">↻ Odśwież konta</button>
+            </div>
+          </div>
+          <div class="grid-4" id="bridge-health-cards"></div>
+          <div id="bridges-backfill-result" class="mt-8"></div>
+        </div>
 
+        <!-- Visual Paired Accounts Overview (WhatsApp RO, Messenger RO, Signal 1:1) -->
+        <div class="grid-3" id="paired-accounts-grid"></div>
+
+        <!-- WhatsApp & Messenger Pairing Consoles + Controls -->
         <div class="grid-2">
           <!-- WhatsApp Read-Only -->
           <div class="card">
@@ -449,7 +492,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="marta">@marta:alfred.local</option>
               </select>
             </div>
-            <p class="muted-note">Mostek <code>mautrix-whatsapp</code>. Alfred czyta wiadomości i głosówki F25 wyłącznie przez bramkę GET-only Caddy <code>:8009</code> (0 wysyłania, 0 read receipts).</p>
+            <p class="muted-note">Mostek <code>mautrix-whatsapp</code> (pełna synchronizacja historii do 3 lat przy parowaniu QR + głosówki F25). Bramka Caddy <code>:8009</code> blokuje zapis (0 wysyłania, 0 read receipts).</p>
             <div class="btn-row mt-8">
               <button class="btn btn-primary btn-sm" data-wa-action="login_qr">📷 Połącz przez QR</button>
               <button class="btn btn-secondary btn-sm" data-wa-action="login_phone">🔢 Połącz kodem SMS/tel</button>
@@ -458,11 +501,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button class="btn btn-danger btn-sm" data-wa-action="logout">Wyloguj</button>
             </div>
             <div id="wa-qr-box" class="qr-box hidden"></div>
-            <div class="inline-controls mt-8">
-              <input id="wa-reply-input" type="text" placeholder="Odpowiedź do @whatsappbot (np. numer +48...)" />
-              <button id="btn-wa-reply" class="btn btn-secondary btn-sm">Wyślij do bota</button>
-            </div>
-            <div id="wa-console" class="bot-console mt-8">Kliknij „Logowania” lub „Połącz przez QR”.</div>
+            <details id="wa-console-drawer" class="mt-8">
+              <summary class="drawer-summary">📟 Konsola bota <code>@whatsappbot</code> i ręczna odpowiedź</summary>
+              <div class="inline-controls mt-8">
+                <input id="wa-reply-input" type="text" placeholder="Odpowiedź do @whatsappbot (np. numer +48...)" />
+                <button id="btn-wa-reply" class="btn btn-secondary btn-sm">Wyślij do bota</button>
+              </div>
+              <div id="wa-console" class="bot-console mt-8">Kliknij „Połącz przez QR” lub „Logowania”.</div>
+            </details>
           </div>
 
           <!-- Facebook Messenger E2EE Read-Only -->
@@ -474,7 +520,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="marta">@marta:alfred.local</option>
               </select>
             </div>
-            <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code> z DevTools przeglądarki.</p>
+            <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25, wyłącznie odczyt przez Caddy <code>:8009</code>). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code>.</p>
             <div class="btn-row mt-8">
               <button class="btn btn-primary btn-sm" data-fb-action="login_facebook">🍪 facebook.com (cookies/cURL)</button>
               <button class="btn btn-secondary btn-sm" data-fb-action="login_messenger">🍪 messenger.com</button>
@@ -482,40 +528,71 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button class="btn btn-secondary btn-sm" data-fb-action="cancel">✖ Anuluj</button>
               <button class="btn btn-danger btn-sm" data-fb-action="logout">Wyloguj</button>
             </div>
-            <div class="mt-8">
-              <textarea id="fb-reply-input" rows="3" placeholder="Wklej JSON cookies lub Copy as cURL (dane sesji są maskowane w logach UI)..."></textarea>
-              <div class="btn-row mt-4">
-                <button id="btn-fb-reply" class="btn btn-secondary btn-sm">Wyślij do @facebookbot</button>
-                <button id="btn-fb-poll" class="btn btn-secondary btn-sm">↻ Odśwież odpowiedź</button>
+            <details id="fb-console-drawer" class="mt-8">
+              <summary class="drawer-summary">📟 Konsola bota <code>@facebookbot</code> i wklejanie cookies / cURL</summary>
+              <div class="mt-8">
+                <textarea id="fb-reply-input" rows="3" placeholder="Wklej JSON cookies lub Copy as cURL (dane sesji są maskowane w logach UI)..."></textarea>
+                <div class="btn-row mt-4">
+                  <button id="btn-fb-reply" class="btn btn-secondary btn-sm">Wyślij do @facebookbot</button>
+                  <button id="btn-fb-poll" class="btn btn-secondary btn-sm">↻ Odśwież odpowiedź</button>
+                </div>
               </div>
-            </div>
-            <div id="fb-console" class="bot-console mt-8">Kliknij „Logowania” lub wybierz sposób logowania.</div>
+              <div id="fb-console" class="bot-console mt-8">Kliknij „Logowania” lub wybierz sposób logowania.</div>
+            </details>
           </div>
         </div>
 
-        <!-- Signal 1:1 -->
-        <div class="card">
-          <div class="card-header">
-            <h2>💬 Signal 1:1 (<code>signal-api</code> na Newtonie)</h2>
-            <button id="btn-signal-refresh" class="btn btn-secondary btn-sm">↻ Sprawdź Signal</button>
+        <div class="grid-2">
+          <!-- Signal 1:1 (Primary Two-Way Chat with Alfred) -->
+          <div class="card">
+            <div class="card-header">
+              <h2>💬 Signal 1:1 — Dwukierunkowy czat z Alfredem</h2>
+              <span class="pill pill-ok">↔️ KANAŁ 1:1 + SEJFY</span>
+            </div>
+            <div id="signal-status-box" class="kv-list"></div>
+            <div class="btn-row mt-12">
+              <button id="btn-signal-qr" class="btn btn-primary btn-sm">📷 Pokaż QR parowania (Linked Device)</button>
+            </div>
+            <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
+            <div class="muted-note mt-12">Wyślij testową wiadomość 1:1 (wymaga <code>SIGNAL_SENDER_NUMBER</code> i sparowanego konta):</div>
+            <div class="controls-grid mt-8">
+              <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48600111222" /></label>
+              <label>Wiadomość<input id="signal-test-msg" type="text" value="Cześć! Test połączenia z panelu Alfreda." /></label>
+            </div>
+            <button id="btn-signal-test" class="btn btn-secondary btn-sm mt-8">Wyślij test</button>
+            <div id="signal-test-result" class="mt-8"></div>
           </div>
-          <div class="grid-2">
-            <div>
-              <div id="signal-status-box" class="kv-list"></div>
+
+          <!-- WhatsApp .txt / .zip Historical Archive Importer -->
+          <div class="card">
+            <div class="card-header">
+              <h2>📂 Importuj archiwum czatu WhatsApp (.txt / .zip)</h2>
+              <span class="pill pill-blue">Bez ponownego parowania</span>
+            </div>
+            <p class="muted-note">
+              W telefonie: otwórz czat WhatsApp → <strong>Więcej → Eksportuj czat (Bez multimediów)</strong> i wgraj plik <code>.txt</code> lub <code>.zip</code>. Import jest idempotentny (brak duplikatów) i trafia prosto do <code>messages_archive</code> — Alfred od razu przeszukuje te rozmowy lokalnie przez Bociana.
+            </p>
+            <form id="wa-import-form" class="mt-12">
+              <div class="controls-grid">
+                <label>Plik eksportu (.txt lub .zip)
+                  <input type="file" id="wa-import-file" accept=".txt,.zip" required />
+                </label>
+                <label>Właściciel czatu
+                  <select id="wa-import-owner">
+                    <option value="przemek" selected>przemek</option>
+                    <option value="marta">marta</option>
+                  </select>
+                </label>
+              </div>
+              <label class="mt-8" style="display:block;font-size:11.5px;color:var(--text-muted);font-weight:600">
+                Nazwa czatu / grupy (opcjonalnie — domyślnie z nazwy pliku)
+                <input type="text" id="wa-import-chat-name" placeholder="np. Rodzina, Przedszkole Romka, Tomek" />
+              </label>
               <div class="btn-row mt-12">
-                <button id="btn-signal-qr" class="btn btn-primary btn-sm">📷 Pokaż QR parowania (Linked Device)</button>
+                <button type="submit" id="btn-wa-import" class="btn btn-primary btn-sm">📥 Importuj eksport WhatsApp</button>
               </div>
-              <div id="signal-qr-box" class="qr-box hidden mt-8"></div>
-            </div>
-            <div>
-              <div class="muted-note">Wyślij testową wiadomość 1:1 (wymaga <code>SIGNAL_SENDER_NUMBER</code> i sparowanego konta):</div>
-              <div class="controls-grid mt-8">
-                <label>Odbiorca (+48...)<input id="signal-test-to" type="text" placeholder="+48600111222" /></label>
-                <label>Wiadomość<input id="signal-test-msg" type="text" value="Cześć! Test połączenia z panelu Alfreda." /></label>
-              </div>
-              <button id="btn-signal-test" class="btn btn-secondary btn-sm mt-8">Wyślij test</button>
-              <div id="signal-test-result" class="mt-8"></div>
-            </div>
+            </form>
+            <div id="wa-import-result" class="mt-8"></div>
           </div>
         </div>
 
