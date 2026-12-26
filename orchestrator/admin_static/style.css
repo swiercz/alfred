@@ -771,6 +771,7 @@ code {
   padding: 16px;
   z-index: 90;
 }
+#reclassify-modal { z-index: 96; }
 .modal-card {
   width: 100%;
   max-width: 720px;
@@ -1166,4 +1167,81 @@ kbd {
 .archive-dd-item:hover {
   background: rgba(56, 189, 248, 0.18);
   color: #fff;
+}
+
+/* Lineage Navigation Banner & Full Source Explorer Modal */
+.lineage-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  background: rgba(56, 189, 248, 0.12);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  font-size: 12.5px;
+}
+.modal-card-wide {
+  max-width: 900px;
+}
+.lineage-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.lineage-section {
+  background: rgba(15, 23, 42, 0.68);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 11px 13px;
+}
+.lineage-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+}
+.lineage-section-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #e0f2fe;
+}
+.lineage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+.lineage-entry {
+  background: rgba(22, 31, 51, 0.82);
+  border: 1px solid rgba(38, 51, 77, 0.9);
+  border-radius: 7px;
+  padding: 7px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.lineage-entry.is-vault {
+  border-color: rgba(244, 63, 94, 0.45);
+  background: rgba(244, 63, 94, 0.08);
+}
+.lineage-entry-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+}
+.source-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+  margin-top: 6px;
 }

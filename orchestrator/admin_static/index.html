@@ -361,6 +361,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button id="btn-browse" class="btn btn-primary btn-sm">Szukaj</button>
             </div>
           </div>
+          <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
           <div id="browse-batch-bar" class="batch-bar hidden">
             <span id="browse-batch-count">Zaznaczono: <strong>0</strong></span>
             <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone (kaskadowo)</button>
@@ -1162,6 +1163,25 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <button type="button" id="btn-recl-cancel" class="btn btn-secondary">Anuluj</button>
         <button type="button" id="btn-recl-apply" class="btn btn-primary">✅ Zapisz i przekwalifikuj</button>
       </div>
+    </div>
+  </div>
+
+  <!-- Modal: Full Memory Lineage Explorer (L3 <-> L2 <-> L1 / Chat Messages / Digests) -->
+  <div id="lineage-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-wide">
+      <div class="card-header">
+        <div>
+          <h2 id="lineage-title">🔗 Drzewo źródeł pamięci</h2>
+          <div id="lineage-subtitle" class="muted-note mt-4"></div>
+        </div>
+        <div class="btn-row">
+          <button type="button" id="btn-lineage-recl" class="btn btn-secondary btn-sm hidden">🏷️ Prywatność</button>
+          <button type="button" id="btn-lineage-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        </div>
+      </div>
+      <div id="lineage-item-box" class="mt-4"></div>
+      <div id="lineage-jumps-bar" class="quick-prompts mt-8"></div>
+      <div id="lineage-body" class="lineage-body mt-12"></div>
     </div>
   </div>
 

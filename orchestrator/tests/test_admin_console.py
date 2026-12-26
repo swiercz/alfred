@@ -436,6 +436,27 @@ class _FakePG:
             "affected": {"l3": [{"id": item_id}], "l2": [{"session_id": "l2:test"}] if cascade else [], "l1": [], "messages": 0, "kg_relations": 0},
         }
 
+    def admin_memory_lineage(
+        self,
+        *,
+        layer: str,
+        item_id: Any,
+        include_vaults: bool = False,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        tok = f"fact:{item_id}" if layer == "l3" else f"session:{item_id}"
+        return {
+            "layer": layer,
+            "item": {"id": item_id, "scope": "HOUSEHOLD", "content": "Fakt testowy", "topic": "Wątek testowy"},
+            "l2_threads": [{"session_id": "l2:biuro:1", "zone": "biuro", "topic": "Wątek testowy"}] if layer == "l3" else [],
+            "l1_utterances": [{"id": 10, "zone": "biuro", "speaker": "przemek", "text": "Surowa wypowiedź L1"}],
+            "chat_messages": [{"id": 20, "platform": "whatsapp", "chat_name": "Przedszkole", "content": "Wiadomość WA"}],
+            "digests": [{"id": 30, "platform": "whatsapp", "summary": "Streszczenie WA"}],
+            "l3_facts": [{"id": 1, "content": "Fakt testowy"}] if layer == "l2" else [],
+            "filter_token": tok,
+            "counts": {"l2": 1 if layer == "l3" else 0, "l1": 1, "messages": 1, "digests": 1, "l3": 1 if layer == "l2" else 0},
+        }
+
     def admin_recent_audit(self, *, include_vault_log: bool = False, **_kw: Any) -> dict[str, list[dict[str, Any]]]:
         out: dict[str, list[dict[str, Any]]] = {"egress_log": [], "actions_log": [], "kb_jobs": [], "bridge_health": []}
         if include_vault_log:
@@ -588,14 +609,22 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertFalse(h["debug_mode"])
                 self.assertFalse(get_json("/api/memory/stats")["vaults_accessible"])
 
-                # 1b. In normal mode (debug_mode=False), raw memory browsing MUST be blocked (HTTP 403)
-                for dbg_path in ("/api/memory/browse?layer=l1", "/api/debug/memory/browse?layer=l3", "/api/debug/redis-l1"):
+                # 1b. In normal mode (debug_mode=False), raw memory browsing & lineage MUST be blocked (HTTP 403)
+                for dbg_path in ("/api/memory/browse?layer=l1", "/api/debug/memory/browse?layer=l3", "/api/debug/memory/lineage?layer=l3&id=1", "/api/debug/redis-l1"):
                     with self.assertRaises(urllib.error.HTTPError) as dbg_err:
                         get_json(dbg_path)
                     self.assertEqual(dbg_err.exception.code, 403)
 
-                # 1c. Enabling debug_mode unlocks L1/L2/L3 + personal vaults (PRIVATE:*) browsing & scope filters!
+                # 1c. Enabling debug_mode unlocks L1/L2/L3 + personal vaults (PRIVATE:*) browsing, lineage & scope filters!
                 ctx.debug_mode = True
+                lin_l3 = get_json("/api/debug/memory/lineage?layer=l3&id=1")
+                self.assertEqual(lin_l3["filter_token"], "fact:1")
+                self.assertEqual(lin_l3["counts"]["l2"], 1)
+                self.assertEqual(lin_l3["counts"]["l1"], 1)
+                self.assertEqual(lin_l3["counts"]["messages"], 1)
+                lin_l2 = get_json("/api/debug/memory/lineage?layer=l2&id=l2:biuro:1")
+                self.assertEqual(lin_l2["filter_token"], "session:l2:biuro:1")
+                self.assertEqual(lin_l2["counts"]["l3"], 1)
                 self.assertTrue(get_json("/health")["debug_mode"])
                 self.assertTrue(get_json("/health")["vaults_accessible"])
                 self.assertTrue(get_json("/api/memory/stats")["vaults_accessible"])
@@ -1558,6 +1587,101 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                 fids = [x for x in (f_rel_id, f_sec_id) if x is not None]
                 if fids:
                     cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (fids,))
+
+    def test_live_memory_lineage_l3_and_l2_sources_and_cross_filters(self) -> None:
+        pg = PostgresStore()
+        tag = "LINSRC_9966"
+        sid = f"l2:test:linsrc_{tag}"
+        ext_uid = f"linsrc_l1_{tag}"
+        ext_mid = f"linsrc_msg_{tag}"
+        l1_id = None
+        msg_id = None
+        dig_id = None
+        fid = None
+        try:
+            l1_id = pg.save_l1_utterance(zone="biuro", speaker="przemek", text=f"Rozmowa źródłowa {tag}", external_utterance_id=ext_uid)
+            pg.upsert_l2_state(
+                session_id=sid,
+                zone="chat:whatsapp",
+                state={"participants": ["Przemek", "Marta"], "topic": f"Wątek {tag}", "decisions": [f"Ustalenie {tag}"], "tasks": [], "open_questions": [], "positions": []},
+            )
+            pg.link_l1_to_l2_session(sid, external_utterance_ids=[ext_uid])
+            msg_id = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=ext_mid,
+                chat_id=f"!lin_{tag}:alfred.local",
+                chat_name=f"Przedszkole {tag}",
+                is_group=True,
+                sender_name="Pani Ania",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                content=f"Wiadomość źródłowa WA {tag}",
+            )
+            assert msg_id is not None
+            pg.mark_messages_compressed_to_l2([msg_id], sid)
+            dig_id = pg.save_message_digest(
+                platform="whatsapp",
+                chat_id=f"!lin_{tag}:alfred.local",
+                chat_name=f"Przedszkole {tag}",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                action_today=True,
+                urgency="high",
+                summary=f"Streszczenie źródłowe {tag}",
+                deadline="2026-12-27",
+                source_msg_ids=[msg_id],
+            )
+            fid = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD", owner_id="przemek", category="family",
+                content=f"Fakt końcowy L3 {tag}", source=f"[dreaming] {tag}", confirmed=True,
+            )
+            pg.link_l3_to_l2_sources(fid, [sid], relation_type="extracted")
+
+            # 1. L3 browse row exposes l1_count, chat_msg_count, chat_platforms & source_l2
+            l3_rows = pg.admin_browse_memory("l3", query=f"session:{sid}", include_vaults=True)
+            self.assertEqual(len(l3_rows), 1)
+            self.assertEqual(l3_rows[0]["id"], fid)
+            self.assertEqual(l3_rows[0]["l1_count"], 1)
+            self.assertEqual(l3_rows[0]["chat_msg_count"], 1)
+            self.assertEqual(l3_rows[0]["chat_platforms"], ["whatsapp"])
+
+            # 2. L2 browse row exposes l1_count, chat_msg_count, digest_count, l3_count & fact:<id> filter!
+            l2_rows = pg.admin_browse_memory("l2", query=f"fact:{fid}", include_vaults=True)
+            self.assertEqual(len(l2_rows), 1)
+            self.assertEqual(l2_rows[0]["id"], sid)
+            self.assertEqual(l2_rows[0]["l1_count"], 1)
+            self.assertEqual(l2_rows[0]["chat_msg_count"], 1)
+            self.assertEqual(l2_rows[0]["digest_count"], 1)
+            self.assertEqual(l2_rows[0]["l3_count"], 1)
+
+            # 3. Direct cross-layer jumps using fact:<id> and session:<sid> work across L1, messages, digests!
+            self.assertEqual([r["id"] for r in pg.admin_browse_memory("l1", query=f"fact:{fid}", include_vaults=True)], [l1_id])
+            self.assertEqual([r["id"] for r in pg.admin_browse_memory("messages", query=f"fact:{fid}", include_vaults=True)], [msg_id])
+            self.assertEqual([r["id"] for r in pg.admin_browse_memory("digests", query=f"fact:{fid}", include_vaults=True)], [dig_id])
+            self.assertEqual([r["id"] for r in pg.admin_browse_memory("messages", query=f"session:{sid}", include_vaults=True)], [msg_id])
+
+            # 4. Full lineage tree API for L3 and L2
+            lin3 = pg.admin_memory_lineage(layer="l3", item_id=fid, include_vaults=True)
+            self.assertEqual(lin3["counts"], {"l2": 1, "l1": 1, "messages": 1, "digests": 1})
+            self.assertEqual(lin3["l2_threads"][0]["session_id"], sid)
+            self.assertEqual(lin3["l1_utterances"][0]["id"], l1_id)
+            self.assertEqual(lin3["chat_messages"][0]["id"], msg_id)
+            self.assertEqual(lin3["digests"][0]["id"], dig_id)
+
+            lin2 = pg.admin_memory_lineage(layer="l2", item_id=sid, include_vaults=True)
+            self.assertEqual(lin2["counts"], {"l1": 1, "messages": 1, "digests": 1, "l3": 1})
+            self.assertEqual(lin2["l3_facts"][0]["id"], fid)
+        finally:
+            with pg._tx() as cur:
+                if dig_id is not None:
+                    cur.execute("DELETE FROM message_digests WHERE digest_id = %s", (dig_id,))
+                if msg_id is not None:
+                    cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (msg_id,))
+                if l1_id is not None:
+                    cur.execute("DELETE FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                if fid is not None:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = %s", (fid,))
+                cur.execute("DELETE FROM memory_l2 WHERE session_id = %s", (sid,))
 
 
 if __name__ == "__main__":

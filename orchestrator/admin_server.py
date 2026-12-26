@@ -2637,6 +2637,29 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     limit = int((qs.get("limit") or ["80"])[0])
                     q = (qs.get("q") or [""])[0]
                     self._send_json({"debug_mode": True, "rows": ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)})
+                elif path in ("/api/memory/lineage", "/api/debug/memory/lineage"):
+                    if not ctx.debug_mode:
+                        self._send_json(
+                            {
+                                "error": "Podgląd źródeł pamięci (L3 ↔ L2 ↔ L1 / czaty) wymaga trybu debug (ALFRED_ADMIN_DEBUG=1).",
+                                "debug_required": True,
+                            },
+                            403,
+                        )
+                        return
+                    layer = (qs.get("layer") or ["l3"])[0]
+                    raw_id = (qs.get("id") or [""])[0].strip()
+                    if not raw_id:
+                        raise ValueError("Wymagany parametr id")
+                    limit = int((qs.get("limit") or ["80"])[0])
+                    self._send_json(
+                        ctx.pg.admin_memory_lineage(
+                            layer=layer,
+                            item_id=raw_id,
+                            include_vaults=True,
+                            limit=limit,
+                        )
+                    )
                 elif path == "/api/memory/visibility-presets":
                     self._send_json(
                         {

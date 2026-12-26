@@ -2307,6 +2307,18 @@ class PostgresStore:
                     clauses.append(f"%s = ANY({flags_col})")
                     params.append(fl)
 
+        # Support exact cross-layer lineage queries: "fact:<id>" and "session:<session_id>"
+        fact_filter_id: int | None = None
+        session_filter_id: str | None = None
+        if q.lower().startswith("fact:"):
+            raw_fid = q.split(":", 1)[1].strip()
+            if raw_fid.isdigit():
+                fact_filter_id = int(raw_fid)
+        elif q.lower().startswith("session:"):
+            raw_sid = q.split(":", 1)[1].strip()
+            if raw_sid:
+                session_filter_id = raw_sid
+
         with self._tx() as cur:
             if layer == "l1":
                 clauses = ["TRUE"]
@@ -2315,7 +2327,13 @@ class PostgresStore:
                 if z:
                     clauses.append("zone = %s")
                     params.append(z)
-                if q:
+                if fact_filter_id is not None:
+                    clauses.append("session_id IN (SELECT l2_session_id FROM memory_l3_sources WHERE fact_id = %s)")
+                    params.append(fact_filter_id)
+                elif session_filter_id is not None:
+                    clauses.append("session_id = %s")
+                    params.append(session_filter_id)
+                elif q:
                     clauses.append("(text ILIKE %s OR coalesce(text_refined, '') ILIKE %s OR speaker ILIKE %s OR coalesce(session_id, '') ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
@@ -2359,12 +2377,19 @@ class PostgresStore:
                 if z:
                     clauses.append("m.zone = %s")
                     params.append(z)
-                if q:
+                if fact_filter_id is not None:
+                    clauses.append("m.session_id IN (SELECT l2_session_id FROM memory_l3_sources WHERE fact_id = %s)")
+                    params.append(fact_filter_id)
+                elif session_filter_id is not None:
+                    clauses.append("m.session_id = %s")
+                    params.append(session_filter_id)
+                elif q:
                     clauses.append("(m.active_topic ILIKE %s OR m.rolling_summary ILIKE %s OR m.session_id ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 ma_priv_sql = "" if include_vaults else "AND ma.scope NOT LIKE 'PRIVATE:%%'"
                 l3_priv_sql = "" if include_vaults else "AND f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))"
+                dig_priv_sql = "" if include_vaults else "AND d.scope NOT LIKE 'PRIVATE:%%'"
                 cur.execute(
                     f"""
                     SELECT m.session_id, m.zone, m.scope, m.active_topic, m.participants, m.positions, m.rolling_summary,
@@ -2376,7 +2401,21 @@ class PostgresStore:
                             FROM memory_l3_sources s
                             JOIN memory_l3 f ON f.fact_id = s.fact_id
                             WHERE s.l2_session_id = m.session_id {l3_priv_sql}) AS l3_count,
-                           m.flags, m.hidden_from
+                           m.flags, m.hidden_from,
+                           COALESCE(
+                               (SELECT array_agg(DISTINCT ma.platform)
+                                FROM messages_archive ma
+                                WHERE ma.l2_session_id = m.session_id {ma_priv_sql}),
+                               '{{}}'::text[]
+                           ) AS chat_platforms,
+                           (SELECT COUNT(DISTINCT d.digest_id)
+                            FROM message_digests d
+                            WHERE EXISTS (
+                                SELECT 1 FROM messages_archive ma
+                                WHERE ma.l2_session_id = m.session_id
+                                  AND ma.msg_id = ANY(d.source_msg_ids)
+                                  {ma_priv_sql}
+                            ) {dig_priv_sql}) AS digest_count
                     FROM memory_l2 m
                     WHERE {' AND '.join(clauses)}
                     ORDER BY m.updated_at DESC LIMIT %s
@@ -2403,6 +2442,8 @@ class PostgresStore:
                         "l3_count": int(r[15] or 0),
                         "flags": list(r[16] or []),
                         "hidden_from": list(r[17] or []),
+                        "chat_platforms": [str(p) for p in (r[18] or []) if p],
+                        "digest_count": int(r[19] or 0),
                     }
                     for r in cur.fetchall()
                 ]
@@ -2411,10 +2452,21 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="f.scope", flags_col="f.flags")
-                if q:
-                    clauses.append("(f.content ILIKE %s OR f.category ILIKE %s OR f.source ILIKE %s OR f.scope ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
+                if fact_filter_id is not None:
+                    clauses.append("f.fact_id = %s")
+                    params.append(fact_filter_id)
+                elif session_filter_id is not None:
+                    clauses.append("EXISTS (SELECT 1 FROM memory_l3_sources s WHERE s.fact_id = f.fact_id AND s.l2_session_id = %s)")
+                    params.append(session_filter_id)
+                elif q:
+                    clauses.append(
+                        "(f.content ILIKE %s OR f.category ILIKE %s OR f.source ILIKE %s OR f.scope ILIKE %s "
+                        "OR EXISTS (SELECT 1 FROM memory_l3_sources s WHERE s.fact_id = f.fact_id AND s.l2_session_id ILIKE %s))"
+                    )
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
+                ma_priv_sql = "" if include_vaults else "AND ma.scope NOT LIKE 'PRIVATE:%%'"
+                l1_priv_sql = "" if include_vaults else "AND l1.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(l1.flags))"
                 cur.execute(
                     f"""
                     SELECT f.fact_id, f.scope, f.category, f.owner_id, f.content, f.source, f.confidence, f.confirmed,
@@ -2431,7 +2483,22 @@ class PostgresStore:
                                 JOIN memory_l2 m ON m.session_id = s.l2_session_id
                                 WHERE s.fact_id = f.fact_id),
                                '[]'::json
-                           ) AS source_l2
+                           ) AS source_l2,
+                           (SELECT COUNT(DISTINCT l1.utterance_id)
+                            FROM memory_l3_sources s
+                            JOIN memory_l1 l1 ON l1.session_id = s.l2_session_id
+                            WHERE s.fact_id = f.fact_id {l1_priv_sql}) AS l1_count,
+                           (SELECT COUNT(DISTINCT ma.msg_id)
+                            FROM memory_l3_sources s
+                            JOIN messages_archive ma ON ma.l2_session_id = s.l2_session_id
+                            WHERE s.fact_id = f.fact_id {ma_priv_sql}) AS chat_msg_count,
+                           COALESCE(
+                               (SELECT array_agg(DISTINCT ma.platform)
+                                FROM memory_l3_sources s
+                                JOIN messages_archive ma ON ma.l2_session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id {ma_priv_sql}),
+                               '{{}}'::text[]
+                           ) AS chat_platforms
                     FROM memory_l3 f
                     WHERE {' AND '.join(clauses)}
                     ORDER BY f.created_at DESC LIMIT %s
@@ -2454,6 +2521,9 @@ class PostgresStore:
                         "has_embedding": bool(r[11]),
                         "ts": r[12].isoformat() if r[12] else None,
                         "source_l2": list(r[13] or []),
+                        "l1_count": int(r[14] or 0),
+                        "chat_msg_count": int(r[15] or 0),
+                        "chat_platforms": [str(p) for p in (r[16] or []) if p],
                     }
                     for r in cur.fetchall()
                 ]
@@ -2519,14 +2589,20 @@ class PostgresStore:
             if layer == "messages":
                 clauses = ["TRUE"]
                 params = []
-                _apply_scope_clause(clauses, params, col="scope")
-                if q:
+                _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
+                if fact_filter_id is not None:
+                    clauses.append("l2_session_id IN (SELECT l2_session_id FROM memory_l3_sources WHERE fact_id = %s)")
+                    params.append(fact_filter_id)
+                elif session_filter_id is not None:
+                    clauses.append("l2_session_id = %s")
+                    params.append(session_filter_id)
+                elif q:
                     clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s OR coalesce(l2_session_id, '') ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags
                     FROM messages_archive
                     WHERE {' AND '.join(clauses)}
                     ORDER BY sent_at DESC LIMIT %s
@@ -2546,6 +2622,7 @@ class PostgresStore:
                         "content": r[8],
                         "ts": r[9].isoformat() if r[9] else None,
                         "l2_session_id": r[10],
+                        "flags": list(r[11] or []),
                     }
                     for r in cur.fetchall()
                 ]
@@ -2553,14 +2630,31 @@ class PostgresStore:
             if layer == "digests":
                 clauses = ["TRUE"]
                 params = []
-                _apply_scope_clause(clauses, params, col="scope")
-                if q:
+                _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
+                if fact_filter_id is not None:
+                    clauses.append(
+                        """EXISTS (
+                            SELECT 1 FROM messages_archive ma
+                            JOIN memory_l3_sources s ON s.l2_session_id = ma.l2_session_id
+                            WHERE s.fact_id = %s AND ma.msg_id = ANY(message_digests.source_msg_ids)
+                        )"""
+                    )
+                    params.append(fact_filter_id)
+                elif session_filter_id is not None:
+                    clauses.append(
+                        """EXISTS (
+                            SELECT 1 FROM messages_archive ma
+                            WHERE ma.l2_session_id = %s AND ma.msg_id = ANY(message_digests.source_msg_ids)
+                        )"""
+                    )
+                    params.append(session_filter_id)
+                elif q:
                     clauses.append("(summary ILIKE %s OR chat_name ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT digest_id, platform, chat_name, owner_user_id, scope, action_today, urgency, summary, deadline, created_at
+                    SELECT digest_id, platform, chat_name, owner_user_id, scope, action_today, urgency, summary, deadline, created_at, flags
                     FROM message_digests
                     WHERE {' AND '.join(clauses)}
                     ORDER BY created_at DESC LIMIT %s
@@ -2579,10 +2673,317 @@ class PostgresStore:
                         "summary": r[7],
                         "deadline": r[8],
                         "ts": r[9].isoformat() if r[9] else None,
+                        "flags": list(r[10] or []),
                     }
                     for r in cur.fetchall()
                 ]
         raise ValueError(f"Unsupported browse layer: {layer!r}")
+
+    def admin_memory_lineage(
+        self,
+        *,
+        layer: str,
+        item_id: Any,
+        include_vaults: bool = False,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        """Return full source & derived lineage tree for an L3 fact or L2 thread (L3 <-> L2 <-> L1 / chat messages / digests)."""
+        lay = (layer or "").strip().lower()
+        if lay not in ("l3", "l2"):
+            raise ValueError(f"Podgląd źródeł obsługuje warstwy 'l3' i 'l2' (otrzymano: {layer!r})")
+        lim = max(1, min(int(limit), 200))
+
+        l1_vg = "" if include_vaults else " AND scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+        l2_vg = "" if include_vaults else " AND m.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(m.flags))"
+        l3_vg = "" if include_vaults else " AND f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))"
+        ma_vg = "" if include_vaults else " AND ma.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(ma.flags))"
+        dig_vg = "" if include_vaults else " AND d.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(d.flags))"
+
+        def _fetch_l1_and_chats(cur, session_ids: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+            if not session_ids:
+                return [], [], []
+            cur.execute(
+                f"""
+                SELECT utterance_id, zone, speaker, text, text_refined, stt_model_fast, stt_model_refined,
+                       confidence, node_id, ts, session_id, scope, flags
+                FROM memory_l1
+                WHERE session_id = ANY(%s){l1_vg}
+                ORDER BY ts ASC
+                LIMIT %s
+                """,
+                (session_ids, lim),
+            )
+            l1_list = [
+                {
+                    "id": int(r[0]),
+                    "zone": str(r[1]),
+                    "speaker": str(r[2]),
+                    "text": str(r[3]),
+                    "text_refined": r[4],
+                    "stt_fast": r[5],
+                    "stt_refined": r[6],
+                    "confidence": float(r[7]) if r[7] is not None else None,
+                    "node_id": r[8],
+                    "ts": r[9].isoformat() if r[9] else None,
+                    "session_id": r[10],
+                    "scope": str(r[11] or "HOUSEHOLD"),
+                    "flags": list(r[12] or []),
+                }
+                for r in cur.fetchall()
+            ]
+            cur.execute(
+                f"""
+                SELECT ma.msg_id, ma.platform, ma.chat_id, ma.chat_name, ma.is_group, ma.sender_name,
+                       ma.owner_user_id, ma.scope, ma.flags, ma.kind, ma.content, ma.asr_confidence,
+                       ma.sent_at, ma.l2_session_id
+                FROM messages_archive ma
+                WHERE ma.l2_session_id = ANY(%s){ma_vg}
+                ORDER BY ma.sent_at ASC
+                LIMIT %s
+                """,
+                (session_ids, lim),
+            )
+            chats_list = [
+                {
+                    "id": int(r[0]),
+                    "platform": str(r[1]),
+                    "chat_id": str(r[2]),
+                    "chat_name": str(r[3]),
+                    "is_group": bool(r[4]),
+                    "sender_name": str(r[5]),
+                    "owner_user_id": str(r[6]),
+                    "scope": str(r[7] or "HOUSEHOLD"),
+                    "flags": list(r[8] or []),
+                    "kind": str(r[9]),
+                    "content": str(r[10]),
+                    "asr_confidence": float(r[11]) if r[11] is not None else None,
+                    "ts": r[12].isoformat() if r[12] else None,
+                    "l2_session_id": r[13],
+                }
+                for r in cur.fetchall()
+            ]
+            msg_ids = [c["id"] for c in chats_list]
+            digests_list: list[dict[str, Any]] = []
+            if msg_ids:
+                cur.execute(
+                    f"""
+                    SELECT d.digest_id, d.platform, d.chat_name, d.scope, d.flags, d.action_today,
+                           d.urgency, d.summary, d.deadline, d.created_at
+                    FROM message_digests d
+                    WHERE d.source_msg_ids && %s::bigint[]{dig_vg}
+                    ORDER BY d.created_at DESC
+                    LIMIT 20
+                    """,
+                    (msg_ids,),
+                )
+                digests_list = [
+                    {
+                        "id": int(r[0]),
+                        "platform": str(r[1]),
+                        "chat_name": str(r[2]),
+                        "scope": str(r[3] or "HOUSEHOLD"),
+                        "flags": list(r[4] or []),
+                        "action_today": bool(r[5]),
+                        "urgency": str(r[6]),
+                        "summary": str(r[7]),
+                        "deadline": r[8],
+                        "ts": r[9].isoformat() if r[9] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+            return l1_list, chats_list, digests_list
+
+        with self._tx() as cur:
+            if lay == "l3":
+                fid = int(item_id)
+                cur.execute(
+                    f"""
+                    SELECT f.fact_id, f.scope, f.category, f.owner_id, f.content, f.source, f.confidence,
+                           f.confirmed, f.flags, f.known_to, f.hidden_from, f.created_at
+                    FROM memory_l3 f
+                    WHERE f.fact_id = %s{l3_vg}
+                    """,
+                    (fid,),
+                )
+                row = cur.fetchone()
+                if not row:
+                    raise ValueError(f"Fakt L3 #{fid} nie istnieje lub wymaga trybu Debug")
+                item = {
+                    "id": int(row[0]),
+                    "scope": str(row[1]),
+                    "category": str(row[2]),
+                    "owner_id": str(row[3]),
+                    "content": str(row[4]),
+                    "source": str(row[5] or ""),
+                    "confidence": float(row[6]) if row[6] is not None else 1.0,
+                    "confirmed": bool(row[7]),
+                    "flags": list(row[8] or []),
+                    "known_to": list(row[9] or []),
+                    "hidden_from": list(row[10] or []),
+                    "ts": row[11].isoformat() if row[11] else None,
+                }
+                cur.execute(
+                    f"""
+                    SELECT m.session_id, m.zone, m.scope, m.flags, m.active_topic, m.participants,
+                           m.rolling_summary, m.started_at, m.updated_at, s.relation_type
+                    FROM memory_l3_sources s
+                    JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                    WHERE s.fact_id = %s{l2_vg}
+                    ORDER BY m.updated_at DESC
+                    """,
+                    (fid,),
+                )
+                l2_threads = [
+                    {
+                        "id": str(r[0]),
+                        "session_id": str(r[0]),
+                        "zone": str(r[1]),
+                        "scope": str(r[2] or "HOUSEHOLD"),
+                        "flags": list(r[3] or []),
+                        "topic": str(r[4] or ""),
+                        "participants": r[5] or [],
+                        "summary": str(r[6] or ""),
+                        "started_at": r[7].isoformat() if r[7] else None,
+                        "updated_at": r[8].isoformat() if r[8] else None,
+                        "relation_type": str(r[9] or "extracted"),
+                    }
+                    for r in cur.fetchall()
+                ]
+                sids = [t["session_id"] for t in l2_threads]
+                l1_list, chats_list, digests_list = _fetch_l1_and_chats(cur, sids)
+
+                # Helpful fallback hint when legacy/manual L3 fact has no memory_l3_sources rows yet
+                inferred_l2: list[dict[str, Any]] = []
+                inferred_chats: list[dict[str, Any]] = []
+                if not l2_threads:
+                    # Try matching key words from source or content
+                    tokens = [w for w in re.findall(r"[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9]{4,}", item["content"]) if w.lower() not in ("jest", "oraz", "będzie", "może", "przez", "który", "która")][:4]
+                    if tokens:
+                        pats = [f"%{t}%" for t in tokens]
+                        cur.execute(
+                            f"""
+                            SELECT m.session_id, m.zone, m.scope, m.active_topic, m.updated_at
+                            FROM memory_l2 m
+                            WHERE (m.active_topic ILIKE ANY(%s) OR m.rolling_summary ILIKE ANY(%s)){l2_vg}
+                            ORDER BY m.updated_at DESC
+                            LIMIT 5
+                            """,
+                            (pats, pats),
+                        )
+                        inferred_l2 = [
+                            {"id": str(r[0]), "session_id": str(r[0]), "zone": str(r[1]), "scope": str(r[2]), "topic": str(r[3]), "updated_at": r[4].isoformat() if r[4] else None}
+                            for r in cur.fetchall()
+                        ]
+                        cur.execute(
+                            f"""
+                            SELECT ma.msg_id, ma.platform, ma.chat_name, ma.sender_name, ma.scope, ma.content, ma.sent_at
+                            FROM messages_archive ma
+                            WHERE (ma.content ILIKE ANY(%s) OR ma.chat_name ILIKE ANY(%s)){ma_vg}
+                            ORDER BY ma.sent_at DESC
+                            LIMIT 5
+                            """,
+                            (pats, pats),
+                        )
+                        inferred_chats = [
+                            {"id": int(r[0]), "platform": str(r[1]), "chat_name": str(r[2]), "sender_name": str(r[3]), "scope": str(r[4]), "content": str(r[5]), "ts": r[6].isoformat() if r[6] else None}
+                            for r in cur.fetchall()
+                        ]
+                return {
+                    "layer": "l3",
+                    "item": item,
+                    "l2_threads": l2_threads,
+                    "l1_utterances": l1_list,
+                    "chat_messages": chats_list,
+                    "digests": digests_list,
+                    "l3_facts": [],
+                    "inferred_l2": inferred_l2,
+                    "inferred_chats": inferred_chats,
+                    "filter_token": f"fact:{fid}",
+                    "counts": {
+                        "l2": len(l2_threads),
+                        "l1": len(l1_list),
+                        "messages": len(chats_list),
+                        "digests": len(digests_list),
+                    },
+                }
+
+            # lay == "l2"
+            sid = str(item_id).strip()
+            cur.execute(
+                f"""
+                SELECT m.session_id, m.zone, m.scope, m.flags, m.hidden_from, m.active_topic,
+                       m.participants, m.positions, m.rolling_summary, m.started_at, m.updated_at,
+                       m.consolidated_at, m.deep_consolidated_at, m.needs_recompress
+                FROM memory_l2 m
+                WHERE m.session_id = %s{l2_vg}
+                """,
+                (sid,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError(f"Wątek L2 {sid!r} nie istnieje lub wymaga trybu Debug")
+            item = {
+                "id": str(row[0]),
+                "session_id": str(row[0]),
+                "zone": str(row[1]),
+                "scope": str(row[2] or "HOUSEHOLD"),
+                "flags": list(row[3] or []),
+                "hidden_from": list(row[4] or []),
+                "topic": str(row[5] or ""),
+                "participants": row[6] or [],
+                "positions": row[7] or [],
+                "summary": str(row[8] or ""),
+                "started_at": row[9].isoformat() if row[9] else None,
+                "updated_at": row[10].isoformat() if row[10] else None,
+                "consolidated_at": row[11].isoformat() if row[11] else None,
+                "deep_consolidated_at": row[12].isoformat() if row[12] else None,
+                "needs_recompress": bool(row[13]),
+            }
+            l1_list, chats_list, digests_list = _fetch_l1_and_chats(cur, [sid])
+            cur.execute(
+                f"""
+                SELECT f.fact_id, f.scope, f.category, f.content, f.confidence, f.confirmed,
+                       f.flags, f.created_at, s.relation_type
+                FROM memory_l3_sources s
+                JOIN memory_l3 f ON f.fact_id = s.fact_id
+                WHERE s.l2_session_id = %s{l3_vg}
+                ORDER BY f.created_at DESC
+                LIMIT %s
+                """,
+                (sid, lim),
+            )
+            l3_facts = [
+                {
+                    "id": int(r[0]),
+                    "scope": str(r[1]),
+                    "category": str(r[2]),
+                    "content": str(r[3]),
+                    "confidence": float(r[4]) if r[4] is not None else 1.0,
+                    "confirmed": bool(r[5]),
+                    "flags": list(r[6] or []),
+                    "ts": r[7].isoformat() if r[7] else None,
+                    "relation_type": str(r[8] or "extracted"),
+                }
+                for r in cur.fetchall()
+            ]
+            return {
+                "layer": "l2",
+                "item": item,
+                "l2_threads": [],
+                "l1_utterances": l1_list,
+                "chat_messages": chats_list,
+                "digests": digests_list,
+                "l3_facts": l3_facts,
+                "inferred_l2": [],
+                "inferred_chats": [],
+                "filter_token": f"session:{sid}",
+                "counts": {
+                    "l1": len(l1_list),
+                    "messages": len(chats_list),
+                    "digests": len(digests_list),
+                    "l3": len(l3_facts),
+                },
+            }
 
     def admin_purge_time_range(
         self,

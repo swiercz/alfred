@@ -1295,6 +1295,274 @@ async function runPurge(dryRun) {
   }
 }
 
+function renderBrowseLineageBanner(layer, q) {
+  const bar = $("#browse-lineage-banner");
+  if (!bar) return;
+  const trimmed = (q || "").trim();
+  const isFact = /^fact:\d+$/i.test(trimmed);
+  const isSess = /^session:.+$/i.test(trimmed);
+  if (!isFact && !isSess) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
+    return;
+  }
+  const refLayer = isFact ? "l3" : "l2";
+  const refId = trimmed.split(":", 2)[1];
+  const label = isFact ? `Fakt L3 #${refId}` : `Wątek L2 (${refId.slice(0, 32)})`;
+  const tabs = [
+    ["l3", "🧠 L3"],
+    ["l2", "🧵 L2"],
+    ["l1", "🎙️ L1"],
+    ["messages", "💬 Czaty"],
+    ["digests", "📋 Streszczenia"],
+  ].map(([k, lbl]) =>
+    `<button type="button" class="btn btn-sm ${layer === k ? "btn-primary" : "btn-secondary"}" data-lineage-layer="${k}" data-lineage-q="${esc(trimmed)}">${lbl}</button>`
+  ).join("");
+  bar.classList.remove("hidden");
+  bar.innerHTML = `
+    <div class="btn-row">
+      <span>🔗 <strong>Filtr źródeł:</strong> <code>${esc(label)}</code></span>
+      ${tabs}
+    </div>
+    <div class="btn-row">
+      <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="${refLayer}" data-open-lineage-id="${esc(refId)}">🌳 Pełne drzewo</button>
+      <button type="button" class="btn btn-secondary btn-sm" id="btn-browse-clear-lineage">✖ Wyczyść filtr</button>
+    </div>`;
+}
+
+async function openLineageModal(layer, itemId) {
+  if (!debugModeEnabled) {
+    showToast("Podgląd drzewa źródeł wymaga trybu Debug", true);
+    return;
+  }
+  const modal = $("#lineage-modal");
+  const titleEl = $("#lineage-title");
+  const subEl = $("#lineage-subtitle");
+  const itemBox = $("#lineage-item-box");
+  const jumpsBar = $("#lineage-jumps-bar");
+  const bodyEl = $("#lineage-body");
+  const reclBtn = $("#btn-lineage-recl");
+  if (!modal) return;
+
+  titleEl.textContent = layer === "l3" ? `🔗 Źródła faktu L3 #${itemId}` : `🔗 Źródła wątku L2`;
+  subEl.textContent = "Ładuję pełne drzewo pochodzenia (L3 ↔ L2 ↔ L1 / Czaty / Streszczenia)…";
+  itemBox.innerHTML = "";
+  jumpsBar.innerHTML = "";
+  bodyEl.innerHTML = '<div class="muted-note">Pobieram powiązane rekordy z PostgreSQL…</div>';
+  reclBtn.classList.add("hidden");
+  modal.classList.remove("hidden");
+
+  try {
+    const data = await apiJson(`/api/debug/memory/lineage?layer=${encodeURIComponent(layer)}&id=${encodeURIComponent(itemId)}`);
+    const it = data.item || {};
+    const tok = data.filter_token || "";
+    const c = data.counts || {};
+    browseRowsCache[String(it.id)] = it;
+
+    reclBtn.dataset.reclLayer = layer;
+    reclBtn.dataset.reclId = String(it.id);
+    reclBtn.classList.remove("hidden");
+
+    if (layer === "l3") {
+      titleEl.textContent = `🔗 Źródła faktu L3 #${it.id}`;
+      subEl.textContent = `Kategoria: ${it.category || "—"} • pewność: ${Number(it.confidence ?? 1).toFixed(2)} • zapis: ${fmtTime(it.ts)} • źródło tekstowe: ${it.source || "—"}`;
+      itemBox.innerHTML = `<div class="alert alert-info">
+        <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <span class="pill pill-blue">${esc(it.category)}</span></div>
+        <strong>${esc(it.content)}</strong>
+      </div>`;
+    } else {
+      let prettySum = it.summary || "";
+      try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
+      titleEl.textContent = `🔗 Źródła wątku L2: ${it.topic || it.session_id}`;
+      subEl.textContent = `session_id: ${it.session_id} • strefa: ${it.zone} • aktualizacja: ${fmtTime(it.updated_at)}`;
+      itemBox.innerHTML = `<div class="alert alert-info">
+        <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <code>${esc(it.zone)}</code>
+          ${(it.participants || []).length ? `<span class="pill pill-muted">Uczestnicy: ${esc(it.participants.join(", "))}</span>` : ""}
+        </div>
+        <pre class="log-pre" style="max-height:110px;margin-top:4px">${esc(prettySum)}</pre>
+      </div>`;
+    }
+
+    // Quick jump buttons into the main table browser
+    const jumps = [];
+    if (layer === "l3") {
+      jumps.push(`<button type="button" class="chip" data-lineage-jump="l2" data-lineage-q="${esc(tok)}">🧵 Otwórz w L2 (${c.l2 ?? 0})</button>`);
+    } else {
+      jumps.push(`<button type="button" class="chip" data-lineage-jump="l3" data-lineage-q="${esc(tok)}">🧠 Otwórz wydobyte L3 (${c.l3 ?? 0})</button>`);
+    }
+    jumps.push(`<button type="button" class="chip" data-lineage-jump="l1" data-lineage-q="${esc(tok)}">🎙️ Otwórz w L1 (${c.l1 ?? 0})</button>`);
+    jumps.push(`<button type="button" class="chip" data-lineage-jump="messages" data-lineage-q="${esc(tok)}">💬 Otwórz w Czatach (${c.messages ?? 0})</button>`);
+    if ((c.digests ?? 0) > 0) {
+      jumps.push(`<button type="button" class="chip" data-lineage-jump="digests" data-lineage-q="${esc(tok)}">📋 Otwórz w Streszczeniach (${c.digests})</button>`);
+    }
+    jumpsBar.innerHTML = `<span class="muted-note">Przejdź do tabeli:</span> ${jumps.join(" ")}`;
+
+    const sections = [];
+
+    // 1. L2 Threads (for L3 facts)
+    if (layer === "l3") {
+      const l2s = data.l2_threads || [];
+      const l2Rows = l2s.map((t) => {
+        const isV = String(t.scope || "").startsWith("PRIVATE:");
+        let sumText = t.summary || "";
+        try {
+          const parsed = JSON.parse(sumText);
+          sumText = [parsed.topic, ...(parsed.decisions || []), ...(parsed.open_questions || [])].filter(Boolean).join(" • ") || sumText;
+        } catch {}
+        return `<div class="lineage-entry ${isV ? "is-vault" : ""}">
+          <div class="lineage-entry-meta">
+            ${scopePillHtml(t.scope, t.flags)}
+            <code>${esc(t.zone)}</code>
+            <span class="pill pill-blue">${esc(t.relation_type)}</span>
+            <span>${fmtTime(t.updated_at)}</span>
+            <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" data-open-lineage-layer="l2" data-open-lineage-id="${esc(t.session_id)}">🔍 Drzewo tego L2</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="l2" data-lineage-q="session:${esc(t.session_id)}">Otwórz L2 →</button>
+          </div>
+          <strong>${esc(t.topic || t.session_id)}</strong>
+          <div class="muted-note mt-4">${esc(sumText.slice(0, 320))}</div>
+        </div>`;
+      }).join("");
+      sections.push(`<div class="lineage-section">
+        <div class="lineage-section-head">
+          <span class="lineage-section-title">🧵 Źródłowe wątki L2 (${l2s.length})</span>
+          ${l2s.length ? `<button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="l2" data-lineage-q="${esc(tok)}">Filtruj tabelę L2 →</button>` : ""}
+        </div>
+        ${l2s.length ? `<div class="lineage-list">${l2Rows}</div>` : '<div class="muted-note">Brak bezpośrednich wpisów w <code>memory_l3_sources</code> dla tego faktu (sprawdź źródło tekstowe lub sugestie poniżej).</div>'}
+      </div>`);
+    }
+
+    // 2. Derived L3 Facts (for L2 threads)
+    if (layer === "l2") {
+      const l3s = data.l3_facts || [];
+      for (const f of l3s) browseRowsCache[String(f.id)] = f;
+      const l3Rows = l3s.map((f) => {
+        const isV = String(f.scope || "").startsWith("PRIVATE:") || (f.flags || []).includes("SECRET");
+        return `<div class="lineage-entry ${isV ? "is-vault" : ""}">
+          <div class="lineage-entry-meta">
+            ${scopePillHtml(f.scope, f.flags)}
+            <span class="pill pill-blue">${esc(f.category)}</span>
+            <span class="pill pill-muted">${esc(f.relation_type)}</span>
+            <span>conf: ${Number(f.confidence ?? 1).toFixed(2)}</span>
+            <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" data-open-lineage-layer="l3" data-open-lineage-id="${esc(f.id)}">🔍 Drzewo L3</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l3" data-recl-id="${esc(f.id)}">🏷️</button>
+          </div>
+          <div>${esc(f.content)}</div>
+        </div>`;
+      }).join("");
+      sections.push(`<div class="lineage-section">
+        <div class="lineage-section-head">
+          <span class="lineage-section-title">🧠 Wydobyte fakty L3 z tego wątku (${l3s.length})</span>
+          ${l3s.length ? `<button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="l3" data-lineage-q="${esc(tok)}">Filtruj tabelę L3 →</button>` : ""}
+        </div>
+        ${l3s.length ? `<div class="lineage-list">${l3Rows}</div>` : '<div class="muted-note">Ten wątek L2 nie ma jeszcze powiązanych faktów L3.</div>'}
+      </div>`);
+    }
+
+    // 3. Raw L1 Utterances (voice / web chat transcripts)
+    const l1s = data.l1_utterances || [];
+    const l1Rows = l1s.map((u) => {
+      const isV = String(u.scope || "").startsWith("PRIVATE:");
+      const refHtml = u.text_refined && u.text_refined !== u.text
+        ? `<div class="muted-note mt-4"><strong>refined:</strong> ${esc(u.text_refined)}</div>` : "";
+      return `<div class="lineage-entry ${isV ? "is-vault" : ""}">
+        <div class="lineage-entry-meta">
+          <span>${fmtTime(u.ts)}</span>
+          ${scopePillHtml(u.scope, u.flags)}
+          <code>${esc(u.zone)}</code>
+          <strong>${esc(u.speaker)}</strong>
+          ${u.node_id ? `<span>(${esc(u.node_id)})</span>` : ""}
+        </div>
+        <div>${esc(u.text)}${refHtml}</div>
+      </div>`;
+    }).join("");
+    sections.push(`<div class="lineage-section">
+      <div class="lineage-section-head">
+        <span class="lineage-section-title">🎙️ Źródłowe wypowiedzi L1 (${l1s.length})</span>
+        ${l1s.length ? `<button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="l1" data-lineage-q="${esc(tok)}">Filtruj tabelę L1 →</button>` : ""}
+      </div>
+      ${l1s.length ? `<div class="lineage-list">${l1Rows}</div>` : '<div class="muted-note">Brak surowych wypowiedzi głosowych/czatowych L1 przypiętych do tego źródła.</div>'}
+    </div>`);
+
+    // 4. Archived Chat Messages (WhatsApp / Messenger / Signal)
+    const chats = data.chat_messages || [];
+    const chatRows = chats.map((m) => {
+      const isV = String(m.scope || "").startsWith("PRIVATE:");
+      const platIcon = m.platform === "whatsapp" ? "💚" : (m.platform === "messenger" ? "💙" : "💬");
+      const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ głosówka F25</span>' : `<code>${esc(m.kind)}</code>`;
+      return `<div class="lineage-entry ${isV ? "is-vault" : ""}">
+        <div class="lineage-entry-meta">
+          <span>${fmtTime(m.ts)}</span>
+          <span class="pill pill-purple">${platIcon} ${esc(m.platform)}</span>
+          ${scopePillHtml(m.scope, m.flags)}
+          <strong>${esc(m.chat_name)}</strong>
+          <span>• ${esc(m.sender_name)}</span>
+          ${kindTag}
+        </div>
+        <div>${esc(m.content)}</div>
+      </div>`;
+    }).join("");
+    sections.push(`<div class="lineage-section">
+      <div class="lineage-section-head">
+        <span class="lineage-section-title">💬 Źródłowe wiadomości czatów (${chats.length})</span>
+        ${chats.length ? `<button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="messages" data-lineage-q="${esc(tok)}">Filtruj Archiwum czatów →</button>` : ""}
+      </div>
+      ${chats.length ? `<div class="lineage-list">${chatRows}</div>` : '<div class="muted-note">Brak wiadomości z WhatsApp / Messenger / Signal przypiętych do tego źródła.</div>'}
+    </div>`);
+
+    // 5. Gemma Chat Digests (if any)
+    const digs = data.digests || [];
+    if (digs.length) {
+      const digRows = digs.map((d) => `<div class="lineage-entry">
+        <div class="lineage-entry-meta">
+          <span>${fmtTime(d.ts)}</span>
+          <span class="pill pill-purple">${esc(d.platform)}</span>
+          <strong>${esc(d.chat_name)}</strong>
+          ${d.action_today ? '<span class="pill pill-warn">PILNE DZIŚ</span>' : ""}
+          ${d.deadline ? `<code>termin: ${esc(d.deadline)}</code>` : ""}
+        </div>
+        <div>${esc(d.summary)}</div>
+      </div>`).join("");
+      sections.push(`<div class="lineage-section">
+        <div class="lineage-section-head">
+          <span class="lineage-section-title">📋 Powiązane streszczenia czatów (${digs.length})</span>
+          <button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="digests" data-lineage-q="${esc(tok)}">Filtruj Streszczenia →</button>
+        </div>
+        <div class="lineage-list">${digRows}</div>
+      </div>`);
+    }
+
+    // 6. Fallback suggestions if legacy L3 has no formal memory_l3_sources link yet
+    const infL2 = data.inferred_l2 || [];
+    const infCh = data.inferred_chats || [];
+    if (layer === "l3" && !(data.l2_threads || []).length && (infL2.length || infCh.length)) {
+      const infHtml = [
+        ...infL2.map((t) => `<div class="lineage-entry">
+          <div class="lineage-entry-meta"><span class="pill pill-warn">sugestia L2</span> <code>${esc(t.zone)}</code> <span>${fmtTime(t.updated_at)}</span>
+            <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" data-open-lineage-layer="l2" data-open-lineage-id="${esc(t.session_id)}">🔍 Sprawdź L2</button></div>
+          <strong>${esc(t.topic || t.session_id)}</strong>
+        </div>`),
+        ...infCh.map((m) => `<div class="lineage-entry">
+          <div class="lineage-entry-meta"><span class="pill pill-warn">sugestia czat</span> <span class="pill pill-purple">${esc(m.platform)}</span> <strong>${esc(m.chat_name)}</strong> • ${esc(m.sender_name)} <span>${fmtTime(m.ts)}</span></div>
+          <div>${esc(m.content)}</div>
+        </div>`),
+      ].join("");
+      sections.push(`<div class="lineage-section">
+        <div class="lineage-section-head"><span class="lineage-section-title">🔎 Dopasowania pomocnicze (fakt bez jawnego wpisu w memory_l3_sources)</span></div>
+        <div class="lineage-list">${infHtml}</div>
+      </div>`);
+    }
+
+    bodyEl.innerHTML = sections.join("");
+  } catch (err) {
+    subEl.textContent = "Błąd ładowania drzewa źródeł";
+    bodyEl.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+  }
+}
+
+function closeLineageModal() {
+  $("#lineage-modal")?.classList.add("hidden");
+}
+
 function updateBrowseBatchBar() {
   const bar = $("#browse-batch-bar");
   const cnt = $("#browse-batch-count");
@@ -1320,6 +1588,7 @@ async function loadMemoryBrowse() {
   for (const r of rows) browseRowsCache[String(r.id)] = r;
   const cntPill = $("#browse-count-pill");
   if (cntPill) cntPill.textContent = `${rows.length} wyników`;
+  renderBrowseLineageBanner(layer, q);
   const head = $("#browse-thead");
   const body = $("#browse-tbody");
 
@@ -1329,7 +1598,8 @@ async function loadMemoryBrowse() {
       const refLine = r.text_refined && r.text_refined !== r.text
         ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
       const l2Tag = r.session_id
-        ? `<span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="${esc(r.session_id)}" title="Kliknij, aby zobaczyć ten wątek L2">🔗 ${esc(r.session_id.slice(0, 26))}</span>`
+        ? `<span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(r.session_id)}" title="Kliknij, aby zobaczyć ten wątek L2">🧵 ${esc(r.session_id.slice(0, 26))}</span>
+           <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.session_id)}" title="Drzewo wątku L2">🔍</button>`
         : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
         <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
@@ -1360,31 +1630,62 @@ async function loadMemoryBrowse() {
         r.needs_recompress ? '<span class="pill pill-err">refined!</span>' : '',
       ].filter(Boolean).join(" ");
       const l1Jump = (r.l1_count ?? 0) > 0
-        ? `<span class="pill pill-blue pill-link" data-lineage-layer="l1" data-lineage-q="${esc(r.id)}" title="Pokaż surowe wpisy L1 tego wątku">L1: ${r.l1_count}</span>`
-        : `<span class="muted-note">L1: 0</span>`;
+        ? `<span class="pill pill-blue pill-link" data-lineage-layer="l1" data-lineage-q="session:${esc(r.id)}" title="Przejdź do surowych wypowiedzi L1 tego wątku">🎙️ L1: ${r.l1_count}</span>`
+        : `<span class="pill pill-muted">🎙️ L1: 0</span>`;
+      const chatPlats = (r.chat_platforms || []).length ? ` (${r.chat_platforms.join("/")})` : "";
+      const chatJump = (r.chat_msg_count ?? 0) > 0
+        ? `<span class="pill pill-purple pill-link" data-lineage-layer="messages" data-lineage-q="session:${esc(r.id)}" title="Przejdź do źródłowych wiadomości czatów tego wątku">💬 Czaty: ${r.chat_msg_count}${esc(chatPlats)}</span>`
+        : `<span class="pill pill-muted">💬 Czaty: 0</span>`;
+      const digJump = (r.digest_count ?? 0) > 0
+        ? `<span class="pill pill-warn pill-link" data-lineage-layer="digests" data-lineage-q="session:${esc(r.id)}" title="Przejdź do powiązanych streszczeń czatów">📋 Streszcz.: ${r.digest_count}</span>`
+        : "";
+      const l3Jump = (r.l3_count ?? 0) > 0
+        ? `<span class="pill pill-ok pill-link" data-lineage-layer="l3" data-lineage-q="session:${esc(r.id)}" title="Przejdź do faktów L3 wydobytych z tego wątku">🧠 L3: ${r.l3_count}</span>`
+        : `<span class="pill pill-muted">🧠 L3: 0</span>`;
       return `<tr>
         <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
         <td>${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
         <td><code>${esc(r.zone)}</code><div class="dbg-pills mt-4">${badges}</div>
-            <div class="muted-note mt-4">${l1Jump} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div>
-            <div class="mt-4"><button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l2" data-recl-id="${esc(r.id)}">🏷️ Prywatność (L2+L1+L3)</button></div></td>
+            <div class="source-bar">${l1Jump}${chatJump}${digJump}${l3Jump}</div>
+            <div class="btn-row mt-8">
+              <button type="button" class="btn btn-primary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.id)}" title="Otwórz pełne drzewo źródeł (L1, czaty, streszczenia i fakty L3)">🔍 Źródła</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l2" data-recl-id="${esc(r.id)}">🏷️ Prywatność</button>
+            </div></td>
         <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
         <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
       </tr>`;
     }).join("") || '<tr><td colspan="5" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta &amp; Akcje</th></tr>';
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i przejście do źródeł (L2 / L1 / Czaty)</th><th>Źródło tekstowe</th><th>Meta &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
-      const srcBadges = (r.source_l2 || []).map((s) =>
-        `<span class="pill pill-blue pill-link" data-lineage-layer="l2" data-lineage-q="${esc(s.session_id)}" title="Kliknij, aby przejść do wątku L2: ${esc(s.session_id)}">🔗 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 36))} (${esc(s.relation_type)})</span>`
+      const srcL2 = r.source_l2 || [];
+      const srcBadges = srcL2.map((s) =>
+        `<span class="pill pill-blue pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(s.session_id)}" title="Przejdź do wątku L2: ${esc(s.session_id)}">🧵 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 34))} (${esc(s.relation_type)})</span>`
       ).join(" ");
+      const l2Pill = srcL2.length > 0
+        ? `<span class="pill pill-blue pill-link" data-lineage-layer="l2" data-lineage-q="fact:${esc(r.id)}" title="Otwórz wszystkie źródłowe wątki L2 tego faktu">🧵 L2: ${srcL2.length}</span>`
+        : `<span class="pill pill-muted">🧵 L2: 0</span>`;
+      const l1Pill = (r.l1_count ?? 0) > 0
+        ? `<span class="pill pill-ok pill-link" data-lineage-layer="l1" data-lineage-q="fact:${esc(r.id)}" title="Otwórz źródłowe surowe wypowiedzi L1 tego faktu">🎙️ L1: ${r.l1_count}</span>`
+        : "";
+      const cPlats = (r.chat_platforms || []).length ? ` (${r.chat_platforms.join("/")})` : "";
+      const chatPill = (r.chat_msg_count ?? 0) > 0
+        ? `<span class="pill pill-purple pill-link" data-lineage-layer="messages" data-lineage-q="fact:${esc(r.id)}" title="Otwórz źródłowe wiadomości WA/Messenger/Signal tego faktu">💬 Czaty: ${r.chat_msg_count}${esc(cPlats)}</span>`
+        : "";
       const flagsLine = (r.flags || []).length ? `<div class="mt-4">${r.flags.map((fl) => `<span class="pill pill-warn">${esc(fl)}</span>`).join(" ")}</div>` : "";
       const hiddenLine = (r.hidden_from || []).length ? `<div class="muted-note mt-4">ukryte przed: ${esc(r.hidden_from.join(", "))}</div>` : "";
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${flagsLine}${hiddenLine}</td>
-      <td>${esc(r.content)}${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}</td>
+      <td>
+        <div>${esc(r.content)}</div>
+        <div class="source-bar">
+          <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l3" data-open-lineage-id="${esc(r.id)}" title="Pokaż pełne drzewo źródeł (L2 → L1 i czaty)">🔍 Źródła</button>
+          ${l2Pill}${l1Pill}${chatPill}
+        </div>
+        ${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}
+      </td>
       <td class="muted-note">${esc(r.source || "—")}</td>
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
           <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div>
@@ -1406,13 +1707,19 @@ async function loadMemoryBrowse() {
       <td class="muted-note">${esc(r.source)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Brak przykładów douczania routera</td></tr>';
   } else if (layer === "messages") {
-    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ</th><th>Treść</th></tr>";
-    body.innerHTML = rows.map((r) => `<tr>
+    head.innerHTML = "<tr><th>Czas</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ &amp; Wątek L2</th><th>Treść</th></tr>";
+    body.innerHTML = rows.map((r) => {
+      const l2Link = r.l2_session_id
+        ? `<div class="mt-4"><span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(r.l2_session_id)}" title="Przejdź do wątku L2 tej wiadomości">🧵 L2</span>
+           <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.l2_session_id)}" title="Otwórz drzewo źródeł wątku L2">🔍</button></div>`
+        : '<div class="muted-note mt-4">czeka na L2</div>';
+      return `<tr>
       <td>${fmtTime(r.ts)}</td>
-      <td>${scopePillHtml(r.scope)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
+      <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
       <td><strong>${esc(r.chat_name)}</strong><div class="muted-note">${esc(r.sender_name)}</div></td>
-      <td><code>${esc(r.kind)}</code></td><td>${esc(r.content)}</td>
-    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
+      <td><code>${esc(r.kind)}</code>${l2Link}</td><td>${esc(r.content)}</td>
+    </tr>`;
+    }).join("") || '<tr><td colspan="5" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
   } else {
     head.innerHTML = "<tr><th>Czas</th><th>Zakres / Czat</th><th>Pilne dziś</th><th>Streszczenie (Gemma)</th><th>Termin</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
@@ -1730,7 +2037,10 @@ async function loadKgNodeFactsIntoInspector(nodeName) {
           return `<div class="kg-fact-card ${isV ? "is-vault" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
               <span>${scopePillHtml(f.scope, f.flags)}</span>
-              <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l3" data-recl-id="${esc(f.id)}" title="Przekwalifikuj fakt L3 kaskadowo z L2 i L1">🏷️</button>
+              <div class="btn-row">
+                ${debugModeEnabled ? `<button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l3" data-open-lineage-id="${esc(f.id)}" title="Zobacz źródła faktu (L2, L1, czaty)">🔍</button>` : ""}
+                <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l3" data-recl-id="${esc(f.id)}" title="Przekwalifikuj fakt L3 kaskadowo z L2 i L1">🏷️</button>
+              </div>
             </div>
             <div class="mt-4">${esc(f.content)}</div>
           </div>`;
@@ -2705,6 +3015,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Escape") {
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
+      if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
       if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
       if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
       return;
@@ -2771,11 +3082,32 @@ document.addEventListener("DOMContentLoaded", () => {
         await loadMemoryBrowse();
         $("#memory-debug-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }
+    } else if (t.id === "btn-browse-clear-lineage") {
+      $("#browse-q").value = "";
+      $("#browse-zone").value = "";
+      await loadMemoryBrowse();
+    } else if (t.closest && t.closest("[data-open-lineage-layer]")) {
+      const btn = t.closest("[data-open-lineage-layer]");
+      await openLineageModal(btn.getAttribute("data-open-lineage-layer"), btn.getAttribute("data-open-lineage-id"));
+    } else if (t.closest && t.closest("[data-lineage-jump]")) {
+      const btn = t.closest("[data-lineage-jump]");
+      closeLineageModal();
+      if (activeTab !== "memory") switchTab("memory");
+      if (debugModeEnabled) {
+        $("#browse-layer").value = btn.getAttribute("data-lineage-jump");
+        $("#browse-q").value = btn.getAttribute("data-lineage-q") || "";
+        $("#browse-zone").value = "";
+        if ($("#browse-scope")) $("#browse-scope").value = "";
+        await loadMemoryBrowse();
+        $("#memory-debug-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     } else if (t.dataset.lineageLayer) {
+      if (activeTab !== "memory") switchTab("memory");
       if (debugModeEnabled) {
         $("#browse-layer").value = t.dataset.lineageLayer;
         $("#browse-q").value = t.dataset.lineageQ || "";
         $("#browse-zone").value = "";
+        if ($("#browse-scope")) $("#browse-scope").value = "";
         await loadMemoryBrowse();
         $("#memory-debug-browser")?.scrollIntoView({ behavior: "smooth", block: "start" });
       }
@@ -3131,6 +3463,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-wipe-exec").addEventListener("click", () => {
     if (!confirm("UWAGA: Trwale usunąć CAŁĄ pamięć Alfreda (L1, L2, L3, KG, czaty, Redis)? Loginy aplikacji czatowych pozostaną zachowane.")) return;
     runWipeAll(false).catch((e) => showToast(e.message, true));
+  });
+
+  // Lineage Modal close handlers
+  $("#btn-lineage-close")?.addEventListener("click", closeLineageModal);
+  $("#lineage-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#lineage-modal")) closeLineageModal();
   });
 
   // Reclassification Modal controls
