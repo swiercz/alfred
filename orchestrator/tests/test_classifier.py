@@ -7,7 +7,15 @@ import time
 import unittest
 from pathlib import Path
 
-from orchestrator.classifier import AdaptiveQueryClassifier, NeedsPastL2Detector, RouteTarget
+from orchestrator.classifier import (
+    AdaptiveQueryClassifier,
+    NeedsPastL2Detector,
+    RouteTarget,
+    agenda_horizon_days,
+    has_explicit_chat_cue,
+    is_daily_agenda_query,
+    needs_chat_archive_lookup,
+)
 
 
 class TestAdaptiveQueryClassifier(unittest.TestCase):
@@ -42,6 +50,11 @@ class TestAdaptiveQueryClassifier(unittest.TestCase):
             ("A jakie szachy są lepsze turniejowe czy zwykłe?", RouteTarget.GEMINI_GENERAL),
             ("Jaki ekspres ciśnieniowy polecasz do 2000 zł?", RouteTarget.GEMINI_GENERAL),
             ("Czy lepiej kupić samochód elektryczny czy hybrydowy?", RouteTarget.GEMINI_GENERAL),
+            ("Ile ludzi mieszka w Polsce?", RouteTarget.GEMINI_GENERAL),
+            ("Jaka jest powierzchnia polski?", RouteTarget.GEMINI_GENERAL),
+            ("Jaka jest powierzchnia Polski?", RouteTarget.GEMINI_GENERAL),
+            ("Ilu mieszkańców ma Wrocław?", RouteTarget.GEMINI_GENERAL),
+            ("Gdzie warto pojechać na ferie zimowe z Romkiem?", RouteTarget.GEMINI_WITH_CONTEXT),
         ]
         for query, expected in cases:
             with self.subTest(query=query):
@@ -144,6 +157,42 @@ class TestAdaptiveQueryClassifier(unittest.TestCase):
             d_neg = det.detect("Jaka jest najwyższa góra w Europie?", query_embedding=emb.embed_query("góra"))
             self.assertTrue(d_pos.triggered)
             self.assertFalse(d_neg.triggered)
+
+    def test_daily_agenda_and_chat_archive_gating(self) -> None:
+        # Daily agenda queries
+        for q in (
+            "Co na dzisiaj?",
+            "CO na dzisiaj?",
+            "Co mam dziś do zrobienia?",
+            "Co mamy jutro w kalendarzu?",
+            "Jaki mam plan na ten tydzień?",
+        ):
+            with self.subTest(agenda=q):
+                self.assertTrue(is_daily_agenda_query(q), q)
+        self.assertEqual(agenda_horizon_days("Co na dzisiaj?"), 2)
+        self.assertEqual(agenda_horizon_days("Co mamy w planach na sobotę?"), 7)
+        for q in (
+            "Ile ludzi mieszka w Polsce?",
+            "Jaka jest powierzchnia Polski?",
+            "Gdzie warto pojechać na ferie zimowe z Romkiem?",
+            "Jakie mam zadania z uchwałą o wodomierzach?",
+        ):
+            with self.subTest(not_agenda=q):
+                self.assertFalse(is_daily_agenda_query(q), q)
+
+        # Raw STRICT_LOCAL messages_archive MUST NOT be queried for general or non-chat recommendation turns
+        self.assertFalse(needs_chat_archive_lookup("Ile ludzi mieszka w Polsce?", route=RouteTarget.GEMINI_GENERAL))
+        self.assertFalse(needs_chat_archive_lookup("Jaka jest powierzchnia Polski?", route=RouteTarget.GEMINI_GENERAL))
+        self.assertFalse(needs_chat_archive_lookup("Gdzie warto pojechać na ferie zimowe z Romkiem?", route=RouteTarget.GEMINI_WITH_CONTEXT))
+        self.assertFalse(needs_chat_archive_lookup("Co na dzisiaj?", route=RouteTarget.GEMINI_WITH_CONTEXT))
+        self.assertFalse(needs_chat_archive_lookup("Co na dzisiaj?", route=RouteTarget.LOCAL_PRIVATE))
+        self.assertFalse(needs_chat_archive_lookup("Zgaś światło w kuchni.", route=RouteTarget.LOCAL_HA))
+
+        # Explicit chat cues, past-recall threads, and topical LOCAL_PRIVATE queries DO search messages_archive
+        self.assertTrue(has_explicit_chat_cue("Co pisał Tomek na WhatsAppie o oknach?"))
+        self.assertTrue(needs_chat_archive_lookup("Co pisał Tomek na WhatsAppie o oknach?", route=RouteTarget.GEMINI_WITH_CONTEXT))
+        self.assertTrue(needs_chat_archive_lookup("Co ustaliliśmy w sprawie rynien?", route=RouteTarget.GEMINI_WITH_CONTEXT, past_l2_triggered=True))
+        self.assertTrue(needs_chat_archive_lookup("Na co Romek ma uczulenie?", route=RouteTarget.LOCAL_PRIVATE))
 
 
 if __name__ == "__main__":

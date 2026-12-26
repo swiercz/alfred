@@ -9,11 +9,12 @@ from unittest.mock import patch
 from orchestrator.apartment import build_default_safety_policy
 from orchestrator.egress import EgressGuard
 from orchestrator.llm_client import LocalLLMClient
+from orchestrator.persons import default_household_registry
 from orchestrator.privacy import L3Fact, PresentPerson, resolve_privacy_state
 from orchestrator.router import RouteTarget
 from orchestrator.safety import REFUSAL_TEXT
 from orchestrator.streaming import GeminiClient
-from orchestrator.turn_handler import TurnHandler
+from orchestrator.turn_handler import TurnHandler, filter_l3_for_daily_agenda
 
 
 class _FakeGemini(GeminiClient):
@@ -171,6 +172,92 @@ class TestTurnHandler(unittest.TestCase):
         self.assertEqual(gem.calls, [])  # ZERO historical L2 threads sent to Gemini!
         self.assertIn("Powiązane archiwalne wątki rozmów (L2):", captured_prompts[0])
         self.assertIn("Pana Marka", captured_prompts[0])
+
+    def test_chat_archive_truncation_budget_caps_giant_messages(self) -> None:
+        giant_body = "Bardzo długi protokół ze spotkania przedszkolnego. " * 90  # ~4500 chars
+        msgs = [
+            {
+                "platform": "whatsapp",
+                "chat_name": "Maple Bear - PreK",
+                "sender_name": "Marta",
+                "sent_at": f"2026-11-2{i}T18:38:55+00:00",
+                "content": f"Wiadomość #{i}: {giant_body}",
+            }
+            for i in range(6)
+        ]
+        formatted = TurnHandler._format_facts([], "", None, chat_messages=msgs)
+        self.assertIn('<data source="messages_archive">', formatted)
+        # Strict prompt budget prevents 35-44s Bocian prefill stalls!
+        self.assertLessEqual(len(formatted), 1300)
+        self.assertIn("…", formatted)
+        self.assertNotIn("Wiadomość #5:", formatted)
+
+    def test_daily_agenda_filters_stale_l3_and_private_agenda_forces_local(self) -> None:
+        import datetime as dt
+
+        now = dt.datetime(2026, 12, 26, 16, 20)
+        stale_pref = L3Fact(18, "PRIVATE:przemek", "Przemek ma zadania: podpisanie uchwały.", "przemek", category="preferences", source_date="2026-07-20")
+        stale_event = L3Fact(23, "PRIVATE:przemek", "Martyna wybierze się na spotkanie z Zuzanną.", "przemek", category="events", source_date="2026-03-03")
+        today_event = L3Fact(30, "HOUSEHOLD", "Dziś o 18:00 kolacja rodzinna.", "przemek", category="events", source_date="2026-12-26")
+        filtered = filter_l3_for_daily_agenda([stale_pref, stale_event, today_event], now=now)
+        self.assertEqual([f.fact_id for f in filtered], [30])
+
+        # Empty daily agenda injects explicit no-events statement so model doesn't hallucinate
+        empty_fmt = TurnHandler._format_facts([], "", None, daily_agenda_query=True)
+        self.assertIn("brak zaplanowanych wydarzeń ani pilnych zadań", empty_fmt)
+
+        # PRIVATE:* agenda item MUST force local Bocian (zero cloud egress!)
+        gem = _FakeGemini(["should never be called"])
+        handler = TurnHandler(local_llm=_FakeLocalLLM(), safety=build_default_safety_policy(), gemini=gem)
+        captured: list[str] = []
+        with patch(
+            "orchestrator.turn_handler.stream_openai_sse",
+            side_effect=lambda _u, body, **_kw: (captured.append(json.dumps(body, ensure_ascii=False)), iter(["Masz dziś wizytę o 17:00."]))[1],
+        ):
+            res = handler.handle_turn(
+                question="Co na dzisiaj?",
+                requester_id="przemek",
+                speaker_name="Przemek",
+                zone="biuro",
+                channel="public",
+                privacy=self.solo_p,
+                agenda_items=[{
+                    "kind": "reminder",
+                    "when": "2026-12-26 17:00",
+                    "title": "Prywatne spotkanie z doradcą",
+                    "location": "Biuro",
+                    "scope": "PRIVATE:przemek",
+                    "flags": [],
+                }],
+                daily_agenda_query=True,
+            )
+        self.assertEqual(res.backend, "bocian")
+        self.assertEqual(res.route, RouteTarget.LOCAL_PRIVATE)
+        self.assertEqual(gem.calls, [])
+        self.assertIn("Prywatne spotkanie z doradcą", captured[0])
+
+    def test_public_household_roster_for_gemini_with_context_omits_phones(self) -> None:
+        reg = default_household_registry()
+        roster = reg.public_household_roster()
+        self.assertIn("Romek (syn, rodzaj męski)", roster)
+        self.assertNotIn("665763670", roster)
+        self.assertNotIn("517459221", roster)
+
+        gem = _FakeGemini(["Na ferie z Romkiem świetnie sprawdzi się Szklarska Poręba."])
+        handler = TurnHandler(local_llm=_FakeLocalLLM(), safety=build_default_safety_policy(), gemini=gem)
+        res = handler.handle_turn(
+            question="Gdzie warto pojechać na ferie zimowe z Romkiem?",
+            requester_id="przemek",
+            speaker_name="Przemek",
+            zone="biuro",
+            channel="public",
+            privacy=self.solo_p,
+            household_roster=roster,
+        )
+        self.assertEqual(res.backend, "gemini")
+        self.assertEqual(res.route, RouteTarget.GEMINI_WITH_CONTEXT)
+        self.assertIn("Romek (syn, rodzaj męski)", gem.calls[0]["user_prompt"])
+        self.assertNotIn("665763670", gem.calls[0]["user_prompt"])
 
 
 if __name__ == "__main__":

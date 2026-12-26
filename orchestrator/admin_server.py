@@ -83,10 +83,26 @@ from .privacy import (
     filter_l3_facts,
 )
 from .proactive import NotificationBroker, ProactiveAlert, ProactiveMonitor, TravelTimeEstimator
-from .router import RouteTarget, classify_query, get_default_classifier, get_default_past_l2_detector, needs_past_l2
+from .router import (
+    RouteTarget,
+    agenda_horizon_days,
+    classify_query,
+    get_default_classifier,
+    get_default_past_l2_detector,
+    has_explicit_chat_cue,
+    is_daily_agenda_query,
+    needs_chat_archive_lookup,
+    needs_past_l2,
+)
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
-from .turn_handler import TurnHandler, has_sensitive_context
+from .turn_handler import (
+    TurnHandler,
+    collect_agenda_items,
+    filter_l3_for_daily_agenda,
+    has_sensitive_context,
+    has_sensitive_items,
+)
 
 log = logging.getLogger("alfred.admin")
 
@@ -3131,7 +3147,7 @@ print(json.dumps(tokens))
             private_mode=bool(zone_priv),
         )
 
-        # 3. Retrieve L3 candidates (including vault candidates; TurnHandler's filter_l3_facts enforces mode/channel rules!)
+        # 3. Embed query & run fast (<1 ms) pre-routing FIRST so GEMINI_GENERAL / LOCAL_HA skip heavy archive queries!
         allowed_scopes = allowed_scopes_for_turn(privacy, channel=ch, requester_id=requester_id)
         t_emb0 = time.monotonic()
         q_emb = None
@@ -3142,19 +3158,36 @@ print(json.dumps(tokens))
                 log.debug("Admin chat embed failed: %s", exc)
         embed_ms = round((time.monotonic() - t_emb0) * 1000, 1)
 
+        t_rt0 = time.monotonic()
+        cloud_ok = bool(self.gemini.api_key)
+        pre_decision = classify_query(
+            q,
+            private_mode=privacy.private_mode,
+            cloud_available=cloud_ok,
+            query_embedding=q_emb,
+        )
+        router_ms = round((time.monotonic() - t_rt0) * 1000, 1)
+
+        is_agenda = is_daily_agenda_query(q)
+        explicit_chat = has_explicit_chat_cue(q)
+
         t_l30 = time.monotonic()
         raw_l3 = []
-        max_dist = 0.23 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
-        try:
-            raw_l3 = self.pg.search_memory_l3(
-                q,
-                limit=6,
-                include_unconfirmed=True,
-                query_embedding=q_emb,
-                max_vector_distance=max_dist,
-            )
-        except Exception as exc:
-            log.debug("Admin chat L3 search failed: %s", exc)
+        # Calibrated E5-large cosine distance ceiling: true topical hits <= 0.175, unrelated noise >= 0.192
+        max_dist = 0.185 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
+        if pre_decision.target != RouteTarget.LOCAL_HA:
+            try:
+                raw_l3 = self.pg.search_memory_l3(
+                    q,
+                    limit=6,
+                    include_unconfirmed=True,
+                    query_embedding=q_emb,
+                    max_vector_distance=max_dist,
+                )
+            except Exception as exc:
+                log.debug("Admin chat L3 search failed: %s", exc)
+        if is_agenda and raw_l3:
+            raw_l3 = filter_l3_for_daily_agenda(raw_l3)
         l3_search_ms = round((time.monotonic() - t_l30) * 1000, 1)
 
         # Evaluate effective allowed facts (without double-logging vault audit; TurnHandler performs audit)
@@ -3175,25 +3208,31 @@ print(json.dumps(tokens))
         t_ctx0 = time.monotonic()
         l2_summary = ""
         active_l2_sid: str | None = None
-        try:
-            recent_l2 = [
-                s
-                for s in self.pg.recent_l2_summaries(hours=6, limit=12)
-                if s.get("zone") == zone and str(s.get("scope") or "HOUSEHOLD") in allowed_scopes
-            ]
-            if recent_l2:
-                l2_summary = str(recent_l2[-1].get("summary") or "")
-                active_l2_sid = str(recent_l2[-1].get("session_id") or "") or None
-        except Exception as exc:
-            log.debug("Admin chat L2 fetch failed: %s", exc)
+        if pre_decision.target not in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA):
+            try:
+                recent_l2 = [
+                    s
+                    for s in self.pg.recent_l2_summaries(hours=6, limit=12)
+                    if s.get("zone") == zone and str(s.get("scope") or "HOUSEHOLD") in allowed_scopes
+                ]
+                if recent_l2:
+                    l2_summary = str(recent_l2[-1].get("summary") or "")
+                    active_l2_sid = str(recent_l2[-1].get("session_id") or "") or None
+            except Exception as exc:
+                log.debug("Admin chat L2 fetch failed: %s", exc)
 
         historical_l2: list[dict[str, Any]] = []
         chat_messages: list[dict[str, Any]] = []
         message_digests: list[dict[str, Any]] = []
+        agenda_items: list[dict[str, Any]] = []
         if allowed_scopes:
-            if past_l2_dec.triggered and hasattr(self.pg, "search_memory_l2"):
+            if (
+                past_l2_dec.triggered
+                and pre_decision.target not in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA)
+                and hasattr(self.pg, "search_memory_l2")
+            ):
                 try:
-                    max_l2_dist = 0.25 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
+                    max_l2_dist = 0.21 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
                     historical_l2 = self.pg.search_memory_l2(
                         q,
                         limit=4,
@@ -3205,45 +3244,66 @@ print(json.dumps(tokens))
                     )
                 except Exception as exc:
                     log.debug("Admin chat historical L2 search failed: %s", exc)
-            try:
-                chat_messages = self.pg.search_messages_archive(q, limit=6, allowed_scopes=allowed_scopes)
-            except Exception as exc:
-                log.debug("Admin chat messages_archive search failed: %s", exc)
-            if any(k in q.lower() for k in ("wiadomoś", "whatsapp", "messenger", "signal", "pisał", "kurier", "grupy", "przedszkol")):
+            if is_agenda:
+                agenda_items = collect_agenda_items(
+                    pg=self.pg,
+                    calendar=self.proactive_monitor.calendar,
+                    allowed_scopes=allowed_scopes,
+                    horizon_days=agenda_horizon_days(q),
+                )
+                try:
+                    message_digests = self.pg.recent_message_digests(
+                        action_today_only=True,
+                        days=7,
+                        limit=5,
+                        allowed_scopes=allowed_scopes,
+                    )
+                except Exception as exc:
+                    log.debug("Admin chat daily digests fetch failed: %s", exc)
+            if needs_chat_archive_lookup(
+                q,
+                route=pre_decision.target,
+                past_l2_triggered=past_l2_dec.triggered,
+                probabilities=pre_decision.probabilities,
+            ):
+                try:
+                    chat_messages = self.pg.search_messages_archive(q, limit=4, allowed_scopes=allowed_scopes)
+                except Exception as exc:
+                    log.debug("Admin chat messages_archive search failed: %s", exc)
+            if explicit_chat and not message_digests:
                 try:
                     message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
                 except Exception as exc:
                     log.debug("Admin chat digests fetch failed: %s", exc)
         context_fetch_ms = round((time.monotonic() - t_ctx0) * 1000, 1)
 
-        # 4. Pre-compute diagnostic router + PII scrub preview (mirrors exact TurnHandler decisions)
-        t_rt0 = time.monotonic()
-        cloud_ok = bool(self.gemini.api_key)
-        pre_decision = classify_query(
-            q,
-            private_mode=privacy.private_mode,
-            cloud_available=cloud_ok,
-            query_embedding=q_emb,
-        )
-        router_ms = round((time.monotonic() - t_rt0) * 1000, 1)
+        # Public household roster (names/kinship/gender ONLY — zero phones/secrets; public per user policy)
+        household_roster = ""
+        if pre_decision.target != RouteTarget.GEMINI_GENERAL or self.hps.registry.mentions_known_person(q):
+            household_roster = self.hps.registry.public_household_roster()
 
+        # 4. PII scrub preview & exact Layer-0 downgrade diagnostics (mirrors TurnHandler 1:1)
         t_pii0 = time.monotonic()
         scrubbed_q, pii_map = self.scrubber.anonymize(q)
         pii_tags = list(pii_map.placeholder_to_original.keys())
         pii_ms = round((time.monotonic() - t_pii0) * 1000, 1)
 
         allow_cloud = (not privacy.private_mode) and cloud_ok
+        sensitive_agenda = has_sensitive_items(agenda_items)
+        sensitive_digests = has_sensitive_items(message_digests)
         downgrade_reasons: list[str] = []
         if privacy.private_mode:
             downgrade_reasons.append("private_mode")
         if has_sensitive_context(eff_allowed):
             downgrade_reasons.append("vault_or_sensitive_l3")
+        if sensitive_agenda:
+            downgrade_reasons.append("private_agenda")
+        if sensitive_digests:
+            downgrade_reasons.append("private_digests")
         if historical_l2:
             downgrade_reasons.append(f"historical_l2({len(historical_l2)})")
         if chat_messages:
             downgrade_reasons.append(f"messages_archive({len(chat_messages)})")
-        if message_digests:
-            downgrade_reasons.append(f"message_digests({len(message_digests)})")
         if not cloud_ok:
             downgrade_reasons.append("gemini_api_key_missing")
 
@@ -3302,6 +3362,9 @@ print(json.dumps(tokens))
                 historical_l2=historical_l2,
                 chat_messages=chat_messages,
                 message_digests=message_digests,
+                agenda_items=agenda_items,
+                daily_agenda_query=is_agenda,
+                household_roster=household_roster,
                 query_embedding=q_emb,
                 on_sentence=_tracked_sentence,
             )
@@ -3344,7 +3407,13 @@ print(json.dumps(tokens))
             "route": res.route.value,
             "pre_router_confidence": round(pre_decision.confidence, 3),
             "pre_router_reason": pre_decision.reason,
-            "sensitive_context_downgrade": has_sensitive_context(eff_allowed) or bool(chat_messages) or bool(historical_l2),
+            "sensitive_context_downgrade": (
+                has_sensitive_context(eff_allowed)
+                or sensitive_agenda
+                or sensitive_digests
+                or bool(chat_messages)
+                or bool(historical_l2)
+            ),
             "backend": res.backend,
             "model_used": model_used,
             "ttft_ms": first_sent_ms if first_sent_ms is not None else total_ms,
@@ -3358,6 +3427,8 @@ print(json.dumps(tokens))
             "past_l2_triggered": bool(past_l2_dec.triggered),
             "messages_used": len(chat_messages),
             "digests_used": len(message_digests),
+            "agenda_used": len(agenda_items),
+            "daily_agenda_query": is_agenda,
             "vault_used": vault_used,
             "vault_withheld": vault_withheld,
             "channel": ch,
@@ -3398,6 +3469,9 @@ print(json.dumps(tokens))
                 historical_l2=historical_l2,
                 chat_messages=chat_messages,
                 message_digests=message_digests,
+                agenda_items=agenda_items,
+                daily_agenda_query=is_agenda,
+                household_roster=household_roster if res.route != RouteTarget.LOCAL_HA else "",
             )
             out["debug_context"] = {
                 # Legacy flat fields preserved for compatibility
@@ -3492,6 +3566,7 @@ print(json.dumps(tokens))
                             "category": f.category,
                             "owner_id": f.owner_id,
                             "content": f.content,
+                            "source_date": getattr(f, "source_date", None),
                             "is_vault": f.scope.startswith("PRIVATE:") or "SECRET" in f.flags,
                             "flags": list(f.flags),
                             "known_to": list(f.known_to),
@@ -3499,6 +3574,18 @@ print(json.dumps(tokens))
                         }
                         for f in eff_allowed
                     ],
+                    "agenda_items": [
+                        {
+                            "kind": it.get("kind"),
+                            "when": it.get("when"),
+                            "title": it.get("title"),
+                            "location": it.get("location", ""),
+                            "scope": it.get("scope", "HOUSEHOLD"),
+                        }
+                        for it in agenda_items
+                    ],
+                    "daily_agenda_query": is_agenda,
+                    "household_roster": household_roster if res.route != RouteTarget.LOCAL_HA else "",
                     "l3_withheld": [
                         {
                             "id": f.fact_id,

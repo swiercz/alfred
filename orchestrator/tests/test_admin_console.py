@@ -1414,6 +1414,117 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 srv.shutdown()
                 srv.server_close()
 
+    def test_chat_export_regression_routing_agenda_and_no_spurious_archive_downgrade(self) -> None:
+        """Regression test for real exported chat issues:
+        1. 'Ile ludzi mieszka w Polsce?' -> GEMINI_GENERAL (no fail-safe local!).
+        2. 'Jaka jest powierzchnia Polski?' -> GEMINI_GENERAL (NEVER queries messages_archive!).
+        3. 'Co na dzisiaj?' -> daily agenda path drops months-old L3 prefs and injects live reminders/empty notice.
+        4. 'Gdzie warto pojechać na ferie zimowe z Romkiem?' -> GEMINI_WITH_CONTEXT with public household roster,
+           ZERO spurious messages_archive downgrade!
+        """
+        with tempfile.TemporaryDirectory() as td:
+            env_p = Path(td) / ".env"
+            env_p.write_text("GEMINI_API_KEY=test_key_1234567890\n", encoding="utf-8")
+
+            class _AdversarialPG(_FakePG):
+                def __init__(self) -> None:
+                    super().__init__()
+                    self.archive_calls: list[str] = []
+                    self.reminder_calls: int = 0
+                    self.upcoming_reminders: list[dict[str, Any]] = []
+
+                def search_messages_archive(self, q: str, **_kw: Any) -> list[dict[str, Any]]:
+                    self.archive_calls.append(q)
+                    # Adversarial noisy hit that would hijack Gemini if called on general/advice queries!
+                    return [{
+                        "msg_id": 922,
+                        "platform": "whatsapp",
+                        "chat_name": "Maple Bear - PreK",
+                        "sender_name": "Marta",
+                        "scope": "HOUSEHOLD",
+                        "sent_at": "2026-11-22T18:38:55+00:00",
+                        "content": "Bardzo długa notatka o przedszkolu po polsku " * 50,
+                    }]
+
+                def search_memory_l3(self, q: str, **_kw: Any) -> list[L3Fact]:
+                    if "dzisiaj" in q.lower():
+                        return [
+                            L3Fact(
+                                18, "PRIVATE:przemek",
+                                "Przemek ma zadania: podpisanie uchwały o wodomierzach.",
+                                "przemek", category="preferences", source_date="2026-07-20",
+                            ),
+                            L3Fact(
+                                19, "PRIVATE:przemek",
+                                "Zuzanna nadawała przesyłkę do paczkomatu w Owczarach.",
+                                "przemek", category="preferences", source_date="2026-08-18",
+                            ),
+                        ]
+                    return []
+
+                def fetch_upcoming_reminders(self, **_kw: Any) -> list[dict[str, Any]]:
+                    self.reminder_calls += 1
+                    return list(self.upcoming_reminders)
+
+            fake_pg = _AdversarialPG()
+            fake_gem = _FakeGemini()
+            fake_r = _FakeRedis()
+            ctx = AlfredAdminContext(
+                pg=fake_pg,  # type: ignore[arg-type]
+                env_path=env_p,
+                docker=DockerUnixClient("/nonexistent/docker.sock"),
+                gemini=fake_gem,  # type: ignore[arg-type]
+                bridges=_FakeBridges(),  # type: ignore[arg-type]
+                tts_backend=MockTTSBackend(),
+                stt_backend=MockSTTBackend(model_name="mock-parakeet"),
+                enable_embedder=False,
+                debug_mode=True,
+            )
+            ctx.privacy_store._r = fake_r
+            ctx.redis_l1._r = fake_r
+            ctx.l1_stream._r = fake_r
+
+            # 1. Geography/demographics: GEMINI_GENERAL, ZERO archive queries!
+            r1 = ctx.run_full_flow_chat(question="Ile ludzi mieszka w Polsce?", speaker="przemek", zone="biuro", house_mode="SOLO_PRZEMEK")
+            self.assertEqual(r1["route"], "GEMINI_GENERAL")
+            self.assertEqual(r1["backend"], "gemini")
+            self.assertEqual(r1["messages_used"], 0)
+            self.assertFalse(r1["sensitive_context_downgrade"])
+
+            # 2. Area of Poland: GEMINI_GENERAL, ZERO archive queries!
+            r2 = ctx.run_full_flow_chat(question="Jaka jest powierzchnia Polski?", speaker="przemek", zone="biuro", house_mode="SOLO_PRZEMEK")
+            self.assertEqual(r2["route"], "GEMINI_GENERAL")
+            self.assertEqual(r2["backend"], "gemini")
+            self.assertEqual(r2["messages_used"], 0)
+            self.assertEqual(r2["debug_context"]["router"]["downgrade_reasons"], [])
+
+            # 3. 'Gdzie warto pojechać na ferie zimowe z Romkiem?' -> GEMINI_WITH_CONTEXT + public roster, ZERO archive queries!
+            r3 = ctx.run_full_flow_chat(question="Gdzie warto pojechać na ferie zimowe z Romkiem?", speaker="przemek", zone="biuro", house_mode="SOLO_PRZEMEK")
+            self.assertEqual(r3["route"], "GEMINI_WITH_CONTEXT")
+            self.assertEqual(r3["backend"], "gemini")
+            self.assertEqual(r3["messages_used"], 0)
+            self.assertIn("Romek (syn, rodzaj męski)", r3["debug_context"]["context_injected"]["household_roster"])
+
+            # 4. 'Co na dzisiaj?' -> daily agenda path drops 5-month-old L3 prefs and queries reminders!
+            r4 = ctx.run_full_flow_chat(question="Co na dzisiaj?", speaker="przemek", zone="biuro", house_mode="SOLO_PRZEMEK")
+            self.assertTrue(r4["daily_agenda_query"])
+            self.assertEqual(r4["l3_used"], 0)  # Stale July/August prefs filtered out!
+            self.assertGreaterEqual(fake_pg.reminder_calls, 1)
+            self.assertIn("brak zaplanowanych wydarzeń ani pilnych zadań", r4["debug_context"]["context_injected"]["prompt_facts_preview"])
+
+            # None of those 4 turns should EVER have touched messages_archive!
+            self.assertEqual(fake_pg.archive_calls, [])
+
+            # 5. Explicit WhatsApp question STILL queries messages_archive & downgrades to local Bocian (zero leak!)
+            gem_before = len(fake_gem.received_prompts)
+            with patch("orchestrator.turn_handler.stream_openai_sse", return_value=iter(["Marta pisała o zebraniu."])):
+                r5 = ctx.run_full_flow_chat(question="Co pisała Marta na WhatsAppie o przedszkolu?", speaker="przemek", zone="biuro", house_mode="SOLO_PRZEMEK")
+            self.assertEqual(r5["route"], "LOCAL_PRIVATE")
+            self.assertEqual(r5["backend"], "bocian")
+            self.assertEqual(r5["messages_used"], 1)
+            self.assertEqual(len(fake_gem.received_prompts), gem_before)  # ZERO cloud egress!
+            self.assertEqual(len(fake_pg.archive_calls), 1)
+
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL vault-isolation & purge E2E")
 class TestAdminConsoleLivePostgres(unittest.TestCase):

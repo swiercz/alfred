@@ -10,6 +10,10 @@ from .classifier import (
     PastRecallDecision,
     RouteDecision,
     RouteTarget,
+    agenda_horizon_days,
+    has_explicit_chat_cue,
+    is_daily_agenda_query,
+    needs_chat_archive_lookup,
 )
 
 _DEFAULT_CLASSIFIER = AdaptiveQueryClassifier()
@@ -59,8 +63,12 @@ __all__ = [
     "PastRecallDecision",
     "RouteDecision",
     "RouteTarget",
+    "agenda_horizon_days",
     "classify_query",
     "get_default_classifier",
     "get_default_past_l2_detector",
+    "has_explicit_chat_cue",
+    "is_daily_agenda_query",
+    "needs_chat_archive_lookup",
     "needs_past_l2",
 ]

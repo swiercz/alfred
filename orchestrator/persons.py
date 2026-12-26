@@ -405,6 +405,51 @@ class PersonRegistry:
             return hit.display_name
         return self.replace_known_phones_in_text(s)
 
+    def mentions_known_person(self, text: str) -> bool:
+        """True if `text` mentions any registered household member by name, declension, or alias."""
+        low = _fold_name(text)
+        if not low:
+            return False
+        words = set(re.findall(r"[a-z0-9]+", low))
+        if not words:
+            return False
+        for p in self._profiles.values():
+            candidates = [p.display_name, *p.name_forms.values(), *p.aliases]
+            for cand in candidates:
+                fc = _fold_name(cand)
+                if fc and fc in words:
+                    return True
+        return False
+
+    def public_household_roster(self, *, max_entries: int = 8) -> str:
+        """Compact, cloud-safe household roster (names, kinship & gender only; ZERO phones/secrets/addresses).
+
+        Per Alfred's privacy policy, names, nicknames, and family relations are public context
+        that helps both local Bocian and Gemini decline Polish names accurately (e.g. Romek -> syn,
+        rodzaj męski) without leaking any sensitive identifiers.
+        """
+        household_rels = {"domownik", "właściciel", "żona", "mąż", "partner", "partnerka", "syn", "córka", "dziecko"}
+        entries: list[str] = []
+        ordered = sorted(
+            self._profiles.values(),
+            key=lambda p: (
+                0 if p.person_id in FULL_ACCESS_OWNERS else (1 if p.relation.lower() in household_rels else 2),
+                p.display_name.lower(),
+            ),
+        )
+        for p in ordered:
+            if p.person_id not in FULL_ACCESS_OWNERS and p.relation.lower() not in household_rels:
+                continue
+            g_lbl = "rodzaj męski" if p.grammatical_gender == "m" else "rodzaj żeński"
+            rel = (p.relation or "domownik").strip()
+            part = f"{p.display_name} ({rel}, {g_lbl})"
+            entries.append(part)
+            if len(entries) >= max_entries:
+                break
+        if not entries:
+            return ""
+        return "Domownicy: " + ", ".join(entries) + "."
+
 
 def default_household_registry() -> PersonRegistry:
     """Default synthetic/household profiles matching DESIGN.md 4.2."""

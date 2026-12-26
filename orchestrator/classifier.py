@@ -134,6 +134,7 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Co kupić Romkowi na urodziny?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Jaki prezent na urodziny albo rocznicę dla Marty lub Romka?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Co możemy zrobić w ten weekend z Romkiem w domu?", RouteTarget.GEMINI_WITH_CONTEXT),
+    ("Gdzie warto pojechać na ferie zimowe albo wakacje z Romkiem?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Jak dojechać tramwajem do centrum przy dzisiejszym objeździe?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Co jest obecnie na naszej liście zakupów?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Kiedy babcia Zosia przyjeżdża w odwiedziny?", RouteTarget.GEMINI_WITH_CONTEXT),
@@ -186,6 +187,12 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Jaka jest jutro pogoda w Krakowie albo nad morzem?", RouteTarget.GEMINI_GENERAL),
     ("Kiedy przycinać drzewa owocowe, krzewy i rośliny w ogrodzie?", RouteTarget.GEMINI_GENERAL),
     ("Ile wynosi płaca minimalna, średnie zarobki albo inflacja w Polsce i w Niemczech?", RouteTarget.GEMINI_GENERAL),
+    ("Ile ludzi mieszka w Polsce i na świecie?", RouteTarget.GEMINI_GENERAL),
+    ("Ilu mieszkańców ma Warszawa, Kraków, Wrocław albo Europa?", RouteTarget.GEMINI_GENERAL),
+    ("Jaka jest powierzchnia Polski albo Francji?", RouteTarget.GEMINI_GENERAL),
+    ("Ile województw ma Polska i jaka jest najdłuższa rzeka w Polsce?", RouteTarget.GEMINI_GENERAL),
+    ("Kto jest prezydentem albo premierem Polski?", RouteTarget.GEMINI_GENERAL),
+    ("Jakie są najlepsze kierunki na wakacje nad Bałtykiem albo w Tatrach?", RouteTarget.GEMINI_GENERAL),
 )
 
 _TOKEN_RE = re.compile(r"[a-ząćęłńóśźż0-9]+", re.IGNORECASE)
@@ -783,3 +790,100 @@ class NeedsPastL2Detector:
         if lex_hit:
             return PastRecallDecision(True, 1.0, "lexical past-recall cue")
         return PastRecallDecision(False, 0.0, "lexical no past-recall cue")
+
+
+# ---------------------------------------------------------------------------
+# Fast Sub-Millisecond Intent Helpers (Daily Agenda & Raw Chat Archive Gating)
+# ---------------------------------------------------------------------------
+
+_DAILY_AGENDA_RE = re.compile(
+    r"(?:"
+    r"\bco\s+(?:mam|mamy|jest|słychać|zaplanowan\w*)?\s*(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|pojutrze)\b"
+    r"|\b(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro)\s+(?:do\s+zrobienia|w\s+kalendarzu|w\s+planach|zaplanowan\w*|mam|mamy)\b"
+    r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*|termin\w*|wydarzeni\w*)\s+(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|ten\s+tydzień|weekend|tydzień)\b"
+    r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*)\s*[\.!\?]*$"
+    r"|\bco\s+(?:mam|mamy)\s+(?:w\s+kalendarzu|w\s+planach|do\s+zrobienia|do\s+załatwienia|zaplanowane)\b"
+    r"|\b(?:przypomnienia|spotkania|kalendarz)\s+(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|ten\s+tydzień)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+_WEEK_HORIZON_RE = re.compile(
+    r"\b(tydzień|tygodniu|weekend|sobot[ęea]|niedziel[ęea]|poniedziałek|wtorek|środ[ęea]|czwartek|piątek)\b",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_CHAT_CUE_RE = re.compile(
+    r"\b("
+    r"whatsapp\w*|whatsap\w*|messenger\w*|facebook\w*|signal\w*|"
+    r"wiadomoś\w*|wiadomos\w*|czat\w*|czacie|sms\w*|"
+    r"pisał\w*|napisał\w*|wysłał\w*|przysłał\w*|odpisał\w*|"
+    r"kurier\w*|paczkomat\w*|paczk[aęi]|przesyłk\w*|"
+    r"grup[aęy]\s+przedszkol\w*|przedszkol\w*|maple\s*bear|"
+    r"link\s+od|zdjęci\w*\s+od|numer\s+od|skrzynk\w*"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def is_daily_agenda_query(text: str) -> bool:
+    """True when `text` asks about today's/tomorrow's/upcoming schedule, tasks, or reminders."""
+    q = (text or "").strip()
+    if not q:
+        return False
+    return bool(_DAILY_AGENDA_RE.search(q))
+
+
+def agenda_horizon_days(text: str) -> int:
+    """Return lookahead horizon in days (2 for today/tomorrow, 7 for week/weekend queries)."""
+    q = (text or "").strip()
+    if _WEEK_HORIZON_RE.search(q):
+        return 7
+    return 2
+
+
+def has_explicit_chat_cue(text: str) -> bool:
+    """True when `text` explicitly asks about chat apps, messages, senders, deliveries, or preschool groups."""
+    q = (text or "").strip()
+    if not q:
+        return False
+    return bool(_EXPLICIT_CHAT_CUE_RE.search(q))
+
+
+def needs_chat_archive_lookup(
+    text: str,
+    *,
+    route: RouteTarget,
+    past_l2_triggered: bool = False,
+    probabilities: Mapping[str, float] | None = None,
+) -> bool:
+    """Gate STRICT_LOCAL `messages_archive` queries so encyclopedic / general-advice turns stay on Gemini.
+
+    Raw `messages_archive` rows are STRICT_LOCAL and force local Bocian fallback. Querying them
+    unconditionally on `GEMINI_GENERAL` or general `GEMINI_WITH_CONTEXT` advice questions caused
+    noisy keyword matches to hijack Gemini routing and inflate Bocian TTFT to 20–44 s.
+    """
+    q = (text or "").strip()
+    if not q:
+        return False
+    if has_explicit_chat_cue(q):
+        return True
+    eff_route = route
+    if route == RouteTarget.LOCAL_PRIVATE and probabilities:
+        # In private_mode / offline, route is forced to LOCAL_PRIVATE even for pure world/travel queries;
+        # use the underlying semantic intent so offline general questions don't dump unrelated chats.
+        best_cls = max(probabilities, key=probabilities.get)
+        if best_cls in (RouteTarget.GEMINI_GENERAL.value, RouteTarget.GEMINI_WITH_CONTEXT.value) and probabilities.get(RouteTarget.LOCAL_PRIVATE.value, 0.0) < 0.25:
+            eff_route = RouteTarget(best_cls)
+    if eff_route in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA):
+        return False
+    if past_l2_triggered:
+        return True
+    if eff_route == RouteTarget.LOCAL_PRIVATE:
+        # Pure daily-agenda questions ("Co na dzisiaj?") use calendar/reminders/active digests,
+        # not raw historical WhatsApp archive dumps.
+        return not is_daily_agenda_query(q)
+    # GEMINI_WITH_CONTEXT without explicit chat cue or past-recall intent (e.g.
+    # "Gdzie warto pojechać na ferie zimowe z Romkiem?", "Co kupić Romkowi na urodziny?"):
+    # rely on L3 facts, public household roster, calendar, and active digests instead of raw chat dumps.
+    return False

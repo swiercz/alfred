@@ -11,6 +11,7 @@ Combines:
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import logging
 import re
@@ -57,6 +58,137 @@ def has_sensitive_context(facts: Iterable[L3Fact]) -> bool:
         if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags or f.category in SENSITIVE_FACT_CATEGORIES:
             return True
     return False
+
+
+def has_sensitive_items(items: Iterable[Mapping[str, Any]]) -> bool:
+    """True if any structured item (digest, reminder, calendar event) carries PRIVATE:* scope or SECRET flag."""
+    for item in items:
+        scope = str(item.get("scope") or "HOUSEHOLD")
+        flags = item.get("flags") or ()
+        if scope.startswith("PRIVATE:") or "SECRET" in flags:
+            return True
+    return False
+
+
+def _clip_text(text: str, max_chars: int) -> str:
+    """Collapse excessive whitespace and truncate safely so Bocian prefill TTFT stays sub-2s."""
+    s = re.sub(r"\s+", " ", (text or "").strip())
+    if len(s) <= max_chars:
+        return s
+    return s[: max(1, max_chars - 1)].rstrip() + "…"
+
+
+_PL_MONTHS_GEN = (
+    "",
+    "stycznia",
+    "lutego",
+    "marca",
+    "kwietnia",
+    "maja",
+    "czerwca",
+    "lipca",
+    "sierpnia",
+    "września",
+    "października",
+    "listopada",
+    "grudnia",
+)
+_PL_WEEKDAY_STEMS = ("poniedział", "wtork", "środ", "czwart", "piąt", "sobot", "niedziel")
+
+
+def collect_agenda_items(
+    *,
+    pg: Any = None,
+    calendar: Any = None,
+    allowed_scopes: Sequence[str] = ("HOUSEHOLD",),
+    horizon_days: int = 2,
+    now: dt.datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Collect upcoming calendar events + active proactive reminders restricted to `allowed_scopes`."""
+    scopes = set(str(s) for s in (allowed_scopes or ()) if s)
+    if not scopes:
+        return []
+    items: list[dict[str, Any]] = []
+    if calendar is not None and getattr(calendar, "ics_urls", None):
+        try:
+            for ev in calendar.upcoming_events(days=max(1, int(horizon_days)), now=now):
+                if str(getattr(ev, "scope", "HOUSEHOLD") or "HOUSEHOLD") not in scopes:
+                    continue
+                items.append(
+                    {
+                        "kind": "calendar",
+                        "title": str(ev.summary or ""),
+                        "details": str(ev.description or ""),
+                        "when": ev.start.strftime("%Y-%m-%d %H:%M") if getattr(ev, "start", None) else "",
+                        "location": str(ev.location or ""),
+                        "scope": str(ev.scope or "HOUSEHOLD"),
+                        "flags": [],
+                    }
+                )
+        except Exception as exc:
+            log.debug("collect_agenda_items: calendar fetch skipped: %s", exc)
+    if pg is not None and hasattr(pg, "fetch_upcoming_reminders"):
+        try:
+            rems = pg.fetch_upcoming_reminders(
+                horizon_hours=max(24, int(horizon_days) * 24),
+                allowed_scopes=list(scopes),
+                limit=10,
+            )
+            items.extend(rems)
+        except Exception as exc:
+            log.debug("collect_agenda_items: reminders fetch skipped: %s", exc)
+    items.sort(key=lambda it: str(it.get("when") or "9999"))
+    return items[:10]
+
+
+def filter_l3_for_daily_agenda(
+    facts: Sequence[L3Fact],
+    *,
+    now: dt.datetime | None = None,
+    max_age_days: int = 14,
+) -> list[L3Fact]:
+    """Keep only timely/event L3 facts for daily agenda queries so months-old notes never flood 'Co na dzisiaj?'."""
+    ref = (now or dt.datetime.now()).date()
+    tomorrow = ref + dt.timedelta(days=1)
+    date_markers = (
+        ref.strftime("%Y-%m-%d"),
+        ref.strftime("%d.%m"),
+        f"{ref.day} {_PL_MONTHS_GEN[ref.month]}",
+        tomorrow.strftime("%Y-%m-%d"),
+        tomorrow.strftime("%d.%m"),
+        f"{tomorrow.day} {_PL_MONTHS_GEN[tomorrow.month]}",
+    )
+    today_wd = _PL_WEEKDAY_STEMS[ref.weekday()]
+    tomorrow_wd = _PL_WEEKDAY_STEMS[tomorrow.weekday()]
+
+    kept: list[L3Fact] = []
+    for f in facts:
+        low = (f.content or "").lower()
+        has_explicit_date = any(m in low for m in date_markers)
+        if has_explicit_date:
+            kept.append(f)
+            continue
+        src = getattr(f, "source_date", None)
+        if not src:
+            # Synthetic facts without source_date (e.g. unit tests): keep events only
+            if f.category == "events":
+                kept.append(f)
+            continue
+        try:
+            src_date = dt.date.fromisoformat(str(src)[:10])
+        except ValueError:
+            continue
+        age_days = (ref - src_date).days
+        if age_days <= max_age_days and (
+            f.category == "events"
+            or today_wd in low
+            or tomorrow_wd in low
+            or "dzisiaj" in low
+            or "dziś" in low
+            or "jutro" in low
+        ):
+            kept.append(f)
+    return kept
 
 
 @dataclass
@@ -117,6 +249,9 @@ class TurnHandler:
         historical_l2: Sequence[Mapping[str, Any]] = (),
         chat_messages: Sequence[Mapping[str, Any]] = (),
         message_digests: Sequence[Mapping[str, Any]] = (),
+        agenda_items: Sequence[Mapping[str, Any]] = (),
+        daily_agenda_query: bool = False,
+        household_roster: str = "",
         device_state: DeviceState | None = None,
         query_embedding: Sequence[float] | None = None,
         on_sentence: Callable[[str], None] | None = None,
@@ -177,15 +312,27 @@ class TurnHandler:
         raw_chat_msgs = list(chat_messages or ())
         hist_l2_list = list(historical_l2 or ())
         digests_list = list(message_digests or ())
+        agenda_list = list(agenda_items or ())
+        roster_line = (household_roster or "").strip()
 
         route = decision.target
         # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:*, SECRET, health/finance,
         # OR STRICT_LOCAL raw chat messages / historical L2 threads, force LOCAL_PRIVATE (Bocian)!
         if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT):
-            if has_sensitive_context(allowed_facts) or raw_chat_msgs or hist_l2_list:
+            if (
+                has_sensitive_context(allowed_facts)
+                or has_sensitive_items(agenda_list)
+                or has_sensitive_items(digests_list)
+                or raw_chat_msgs
+                or hist_l2_list
+            ):
                 route = RouteTarget.LOCAL_PRIVATE
-            elif allowed_facts or l2_summary or digests_list:
+            elif allowed_facts or l2_summary or digests_list or agenda_list or daily_agenda_query or roster_line:
                 route = RouteTarget.GEMINI_WITH_CONTEXT
+
+        # Include public household roster whenever provided (callers omit it for pure GEMINI_GENERAL
+        # encyclopedic queries with no known-person mention, keeping them lightweight with data_classes=set()).
+        eff_roster = roster_line if (roster_line and route != RouteTarget.LOCAL_HA) else ""
 
         facts_text_local = self._format_facts(
             allowed_facts,
@@ -194,6 +341,9 @@ class TurnHandler:
             historical_l2=hist_l2_list,
             chat_messages=raw_chat_msgs,
             message_digests=digests_list,
+            agenda_items=agenda_list,
+            daily_agenda_query=daily_agenda_query,
+            household_roster=eff_roster,
         )
         facts_text_cloud = self._format_facts(
             allowed_facts,
@@ -202,6 +352,9 @@ class TurnHandler:
             historical_l2=(),
             chat_messages=(),
             message_digests=digests_list,
+            agenda_items=agenda_list,
+            daily_agenda_query=daily_agenda_query,
+            household_roster=eff_roster,
         )
 
         if route == RouteTarget.LOCAL_HA:
@@ -221,6 +374,14 @@ class TurnHandler:
             )
 
         if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT) and self.gemini is not None:
+            has_ctx = bool(
+                allowed_facts
+                or l2_summary
+                or digests_list
+                or agenda_list
+                or daily_agenda_query
+                or eff_roster
+            )
             try:
                 return self._handle_gemini_stream(
                     route=route,
@@ -228,7 +389,7 @@ class TurnHandler:
                     speaker_name=speaker_name,
                     now_label=now_label,
                     facts_text=facts_text_cloud,
-                    has_context=bool(allowed_facts or l2_summary or digests_list),
+                    has_context=has_ctx,
                     on_sentence=on_sentence,
                     private_note=private_note,
                 )
@@ -586,39 +747,71 @@ class TurnHandler:
         historical_l2: Sequence[Mapping[str, Any]] = (),
         chat_messages: Sequence[Mapping[str, Any]] = (),
         message_digests: Sequence[Mapping[str, Any]] = (),
+        agenda_items: Sequence[Mapping[str, Any]] = (),
+        daily_agenda_query: bool = False,
+        household_roster: str = "",
+        max_chat_messages: int = 4,
+        max_chat_body_chars: int = 260,
+        max_chat_total_chars: int = 1100,
     ) -> str:
         lines: list[str] = []
+        if household_roster:
+            lines.append(_clip_text(household_roster, 260))
+        if agenda_items:
+            lines.append("Kalendarz i przypomnienia (najbliższe):")
+            for item in agenda_items[:8]:
+                kind_lbl = "kalendarz" if item.get("kind") == "calendar" else "przypomnienie"
+                when = sanitize_untrusted(str(item.get("when") or "")).strip()
+                title = _clip_text(sanitize_untrusted(str(item.get("title") or "")), 160)
+                loc = _clip_text(sanitize_untrusted(str(item.get("location") or "")), 80)
+                det = _clip_text(sanitize_untrusted(str(item.get("details") or "")), 140)
+                head = f"[{when} | {kind_lbl}]" if when else f"[{kind_lbl}]"
+                suffix = f" ({loc})" if loc else ""
+                if det and det.lower() != title.lower():
+                    suffix += f" — {det}"
+                lines.append(f"- {head} {title}{suffix}")
         if l2_summary:
-            lines.append(f"Bieżąca rozmowa: {l2_summary}")
+            lines.append(f"Bieżąca rozmowa: {_clip_text(l2_summary, 320)}")
         if historical_l2:
             lines.append("Powiązane archiwalne wątki rozmów (L2):")
-            for item in historical_l2:
+            for item in historical_l2[:4]:
                 day = str(item.get("updated_at") or "")[:10]
                 z = sanitize_untrusted(str(item.get("zone") or "dom"))
-                topic = sanitize_untrusted(str(item.get("topic") or "wątek"))
-                summ = sanitize_untrusted(str(item.get("summary") or ""))
+                topic = _clip_text(sanitize_untrusted(str(item.get("topic") or "wątek")), 100)
+                summ = _clip_text(sanitize_untrusted(str(item.get("summary") or "")), 240)
                 head = f"[{day} | {z}]" if day else f"[{z}]"
                 lines.append(f"- {head} {topic}: {summ}" if summ else f"- {head} {topic}")
-        for f in facts:
-            lines.append(f"- {f.content}")
+        for f in facts[:6]:
+            src_tag = f"[{f.source_date}] " if getattr(f, "source_date", None) else ""
+            lines.append(f"- {src_tag}{_clip_text(f.content, 260)}")
         if message_digests:
             lines.append("Streszczenia ostatnich wiadomości z komunikatorów:")
-            for d in message_digests:
+            for d in message_digests[:5]:
                 plat = sanitize_untrusted(str(d.get("platform") or "czat"))
-                cname = sanitize_untrusted(str(d.get("chat_name") or ""))
-                summ = sanitize_untrusted(str(d.get("summary") or ""))
+                cname = _clip_text(sanitize_untrusted(str(d.get("chat_name") or "")), 60)
+                summ = _clip_text(sanitize_untrusted(str(d.get("summary") or "")), 220)
                 due = f" [termin: {sanitize_untrusted(str(d['deadline']))}]" if d.get("deadline") else ""
                 lines.append(f"- [{plat} / {cname}] {summ}{due}")
+        if daily_agenda_query and not agenda_items and not message_digests and not facts:
+            lines.append("Plan na dziś (kalendarz, przypomnienia, pilne wiadomości): brak zaplanowanych wydarzeń ani pilnych zadań.")
         if chat_messages:
-            lines.append('<data source="messages_archive">')
-            for m in chat_messages:
+            msg_lines: list[str] = []
+            used_chars = 0
+            for m in chat_messages[:max_chat_messages]:
                 plat = sanitize_untrusted(str(m.get("platform") or "czat"))
-                cname = sanitize_untrusted(str(m.get("chat_name") or ""))
-                sender = sanitize_untrusted(str(m.get("sender_name") or "?"))
+                cname = _clip_text(sanitize_untrusted(str(m.get("chat_name") or "")), 60)
+                sender = _clip_text(sanitize_untrusted(str(m.get("sender_name") or "?")), 60)
                 sent_at = str(m.get("sent_at") or "")[:16].replace("T", " ")
-                body = sanitize_untrusted(str(m.get("content") or ""))
-                lines.append(f"[{sent_at} | {plat} / {cname}] {sender}: {body}")
-            lines.append("</data>")
+                body = _clip_text(sanitize_untrusted(str(m.get("content") or "")), max_chat_body_chars)
+                entry = f"[{sent_at} | {plat} / {cname}] {sender}: {body}"
+                if msg_lines and used_chars + len(entry) > max_chat_total_chars:
+                    break
+                msg_lines.append(entry)
+                used_chars += len(entry)
+            if msg_lines:
+                lines.append('<data source="messages_archive">')
+                lines.extend(msg_lines)
+                lines.append("</data>")
         if private_note:
             lines.append(private_note)
         return "\n".join(lines) if lines else "brak"

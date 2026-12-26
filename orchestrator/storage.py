@@ -44,6 +44,52 @@ def message_content_hash(content: str) -> str:
     return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:24]
 
 
+# Polish stopwords, question words, generic verbs & bridge cue nouns excluded from stem fallback
+# so broad questions ("Jaka jest powierzchnia Polski?", "Gdzie warto pojechać na ferie?") never
+# match unrelated WhatsApp messages on generic substrings like "jaka", "wart" (-> "otwarte"), etc.
+_POLISH_SEARCH_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "albo", "bardzo", "będzie", "będę", "będą", "była", "było", "były", "być", "chcę", "chcemy",
+        "czacie", "czat", "czego", "czemu", "czym", "dlaczego", "dobra", "dobrze", "dzis", "dzisiaj",
+        "dziś", "facebook", "facebooku", "gdzie", "jaka", "jaki", "jakich", "jakie", "jakiej", "jakim",
+        "jako", "jaką", "jechać", "jeden", "jedna", "jedno", "jego", "jesteś", "jestem", "jest",
+        "jeszcze", "jutro", "kiedy", "kilka", "kogo", "komu", "który", "która", "które", "których",
+        "kupić", "lepiej", "ludzi", "mamy", "masz", "messenger", "messengerze", "mieszka", "miesiąc",
+        "miesiącu", "między", "mnie", "mniej", "moje", "mojej", "może", "można", "należy", "napisał",
+        "napisała", "nasz", "nasza", "nasze", "naszej", "najlepiej", "niech", "nigdy", "oraz", "osób",
+        "ostatnio", "pisał", "pisała", "pisali", "plan", "planach", "plany", "pojechać", "pokaż",
+        "polecasz", "polecisz", "powiedz", "przed", "przez", "przeczytaj", "proszę", "roku", "siebie",
+        "signal", "signalu", "sobie", "sprawdź", "taki", "taka", "takie", "tamten", "tamtą", "tego",
+        "temu", "teraz", "trzeba", "tutaj", "twoje", "tych", "tydzień", "tylko", "warto", "wczoraj",
+        "whatsapp", "whatsappie", "whatsap", "wiadomość", "wiadomości", "więc", "więcej", "wszystko",
+        "wysłał", "wysłała", "zrobić", "żeby",
+    }
+)
+
+
+def _extract_search_tokens(query: str, *, min_len: int = 4) -> list[str]:
+    """Return deduplicated, meaningful Polish search tokens (longest first), excluding stopwords."""
+    raw = re.findall(r"[a-ząćęłńóśźż0-9]+", (query or "").lower())
+    seen: set[str] = set()
+    out: list[str] = []
+    for tok in raw:
+        if len(tok) < min_len or tok in _POLISH_SEARCH_STOPWORDS or tok in seen:
+            continue
+        seen.add(tok)
+        out.append(tok)
+    out.sort(key=len, reverse=True)
+    return out
+
+
+def _polish_word_stem(tok: str) -> str:
+    """Light inflection-tolerant Polish stem (min 4 chars) safe for PostgreSQL `\\m` word-start regex."""
+    if len(tok) <= 4:
+        return tok
+    if len(tok) == 5:
+        return tok[:4]
+    return tok[: max(4, len(tok) - 2)]
+
+
 def format_l2_rolling_summary(raw: Any) -> str:
     """Format stored `memory_l2.rolling_summary` JSON/text into a compact Polish human-readable summary."""
     if not raw:
@@ -1182,6 +1228,7 @@ class PostgresStore:
         *,
         limit: int = 8,
         include_unconfirmed: bool = False,
+        exclude_stale: bool = True,
         query_embedding: list[float] | None = None,
         max_vector_distance: float | None = None,
     ) -> list[L3Fact]:
@@ -1189,12 +1236,29 @@ class PostgresStore:
         q = (query or "").strip()
         if not q and not query_embedding:
             return []
-        conf_clause = "" if include_unconfirmed else "AND confirmed = TRUE"
+        conf_clause = "" if include_unconfirmed else "AND f.confirmed = TRUE"
+        stale_clause = (
+            "AND NOT (f.flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])"
+            if exclude_stale
+            else ""
+        )
         rrf_k = 60.0
         scores: dict[int, float] = {}
         facts_by_id: dict[int, L3Fact] = {}
 
+        select_cols = """
+            f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags, f.known_to, f.hidden_from,
+            COALESCE(
+                (SELECT MAX(l2.updated_at)::date
+                 FROM memory_l3_sources s
+                 JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
+                 WHERE s.fact_id = f.fact_id),
+                f.created_at::date
+            ) AS source_date
+        """
+
         def _row_to_fact(r: tuple[Any, ...]) -> L3Fact:
+            src_dt = r[8] if len(r) > 8 else None
             return L3Fact(
                 fact_id=int(r[0]),
                 scope=r[1],
@@ -1204,38 +1268,42 @@ class PostgresStore:
                 flags=frozenset(r[5] or ()),
                 known_to=frozenset(r[6] or ()),
                 hidden_from=frozenset(r[7] or ()),
+                source_date=src_dt.isoformat() if hasattr(src_dt, "isoformat") else (str(src_dt) if src_dt else None),
             )
 
         with self._tx() as cur:
-            # 1. Full-text search (GIN search_tsv + fallback stem ILIKE)
+            # 1. Full-text search (GIN search_tsv + word-start Polish stem fallback over non-stopwords)
             fts_rows: list[tuple[Any, ...]] = []
             if q:
+                tokens = _extract_search_tokens(q)
+                fts_q = " ".join(tokens) if tokens else q
                 cur.execute(
                     f"""
-                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                    FROM memory_l3
-                    WHERE search_tsv @@ plainto_tsquery('simple', %s)
+                    SELECT {select_cols}
+                    FROM memory_l3 f
+                    WHERE f.search_tsv @@ plainto_tsquery('simple', %s)
                       {conf_clause}
-                    ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, created_at DESC
+                      {stale_clause}
+                    ORDER BY ts_rank(f.search_tsv, plainto_tsquery('simple', %s)) DESC, f.created_at DESC
                     LIMIT %s
                     """,
-                    (q, q, int(limit) * 2),
+                    (fts_q, fts_q, int(limit) * 2),
                 )
                 fts_rows = cur.fetchall()
-                if not fts_rows:
-                    words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
-                    if words:
-                        stem = words[0][: max(4, len(words[0]) - 2)]
+                if not fts_rows and tokens:
+                    stem = _polish_word_stem(tokens[0])
+                    if len(tokens[0]) >= 5 or len(tokens) == 1:
                         cur.execute(
                             f"""
-                            SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                            FROM memory_l3
-                            WHERE content ILIKE %s
+                            SELECT {select_cols}
+                            FROM memory_l3 f
+                            WHERE f.content ~* %s
                               {conf_clause}
-                            ORDER BY created_at DESC
+                              {stale_clause}
+                            ORDER BY f.created_at DESC
                             LIMIT %s
                             """,
-                            (f"%{stem}%", int(limit) * 2),
+                            (rf"\m{stem}", int(limit) * 2),
                         )
                         fts_rows = cur.fetchall()
 
@@ -1250,12 +1318,13 @@ class PostgresStore:
                 if max_vector_distance is not None:
                     cur.execute(
                         f"""
-                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                        FROM memory_l3
-                        WHERE embedding IS NOT NULL
-                          AND (embedding <=> %s::vector) <= %s
+                        SELECT {select_cols}
+                        FROM memory_l3 f
+                        WHERE f.embedding IS NOT NULL
+                          AND (f.embedding <=> %s::vector) <= %s
                           {conf_clause}
-                        ORDER BY embedding <=> %s::vector ASC
+                          {stale_clause}
+                        ORDER BY f.embedding <=> %s::vector ASC
                         LIMIT %s
                         """,
                         (vec_lit, float(max_vector_distance), vec_lit, int(limit) * 2),
@@ -1263,11 +1332,12 @@ class PostgresStore:
                 else:
                     cur.execute(
                         f"""
-                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                        FROM memory_l3
-                        WHERE embedding IS NOT NULL
+                        SELECT {select_cols}
+                        FROM memory_l3 f
+                        WHERE f.embedding IS NOT NULL
                           {conf_clause}
-                        ORDER BY embedding <=> %s::vector ASC
+                          {stale_clause}
+                        ORDER BY f.embedding <=> %s::vector ASC
                         LIMIT %s
                         """,
                         (vec_lit, int(limit) * 2),
@@ -2776,8 +2846,10 @@ class PostgresStore:
         q = (query or "").strip()
         if not q:
             return []
+        tokens = _extract_search_tokens(q)
+        fts_q = " ".join(tokens) if tokens else q
         clauses = ["search_tsv @@ plainto_tsquery('simple', %s)"]
-        params: list[Any] = [q]
+        params: list[Any] = [fts_q]
         if platform:
             clauses.append("platform = %s")
             params.append(platform)
@@ -2785,7 +2857,7 @@ class PostgresStore:
             clauses.append("owner_user_id = %s")
             params.append(owner_user_id)
         where = " AND ".join(clauses)
-        params.extend([q, int(limit)])
+        params.extend([fts_q, int(limit)])
         with self._tx() as cur:
             cur.execute(
                 f"""
@@ -2799,30 +2871,38 @@ class PostgresStore:
                 tuple(params),
             )
             rows = cur.fetchall()
-            if not rows:
-                # Polish inflection fallback (e.g. wycieczkę -> wyciecz% matches wycieczce)
-                words = sorted([w for w in q.split() if len(w) >= 4], key=len, reverse=True)
-                if words:
-                    stem = words[0][: max(4, len(words[0]) - 2)]
-                    fb_clauses = ["(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s)"]
-                    fb_params: list[Any] = [f"%{stem}%", f"%{stem}%", f"%{stem}%"]
+            if not rows and tokens:
+                # Word-start Polish inflection fallback (multi-token coverage when >=2 content tokens)
+                sel_tokens = tokens[:4]
+                min_hits = 2 if len(sel_tokens) >= 2 else 1
+                if len(sel_tokens) >= 2 or len(sel_tokens[0]) >= 5 or platform is not None:
+                    score_terms: list[str] = []
+                    score_params: list[Any] = []
+                    for tok in sel_tokens:
+                        pat = rf"\m{_polish_word_stem(tok)}"
+                        score_terms.append(
+                            "(CASE WHEN (content ~* %s OR chat_name ~* %s OR sender_name ~* %s) THEN 1 ELSE 0 END)"
+                        )
+                        score_params.extend([pat, pat, pat])
+                    score_expr = " + ".join(score_terms)
+                    fb_clauses = [f"({score_expr}) >= %s"]
+                    fb_params: list[Any] = [*score_params, min_hits]
                     if platform:
                         fb_clauses.append("platform = %s")
                         fb_params.append(platform)
                     if owner_user_id:
                         fb_clauses.append("owner_user_id = %s")
                         fb_params.append(owner_user_id)
-                    fb_params.append(int(limit))
                     cur.execute(
                         f"""
                         SELECT msg_id, platform, chat_id, chat_name, is_group, sender_name,
                                owner_user_id, kind, content, asr_confidence, sent_at
                         FROM messages_archive
                         WHERE {' AND '.join(fb_clauses)}
-                        ORDER BY sent_at DESC
+                        ORDER BY ({score_expr}) DESC, sent_at DESC
                         LIMIT %s
                         """,
-                        tuple(fb_params),
+                        (*fb_params, *score_params, int(limit)),
                     )
                     rows = cur.fetchall()
             return [
@@ -3883,9 +3963,16 @@ class PostgresStore:
                 for r in rows
             ]
 
+        explicit_chat_cue = bool(
+            plat is not None
+            or any(k in q.lower() for k in ("wiadomoś", "wiadomos", "pisał", "napisał", "wysłał", "czacie", "grupy przedszkol", "kurier"))
+        )
+        tokens = _extract_search_tokens(q)
+
         with self._tx() as cur:
             rows: list[tuple[Any, ...]] = []
-            if q:
+            if q and (tokens or explicit_chat_cue):
+                fts_q = " ".join(tokens) if tokens else q
                 cur.execute(
                     f"""
                     SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
@@ -3895,44 +3982,41 @@ class PostgresStore:
                     ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, sent_at DESC
                     LIMIT %s
                     """,
-                    (*base_params, q, q, lim),
+                    (*base_params, fts_q, fts_q, lim),
                 )
                 rows = cur.fetchall()
-                if not rows:
-                    stop = {
-                        "co", "kto", "kiedy", "gdzie", "jak", "czy", "jest", "było", "była", "pisał", "pisała",
-                        "napisał", "napisała", "wiadomość", "wiadomości", "czacie", "czat", "whatsapp",
-                        "whatsappie", "messenger", "messengerze", "signal", "signalu", "ostatnio", "dzisiaj",
-                        "wczoraj", "sprawdź", "przeczytaj", "pokaż", "mnie", "moje", "nasze", "temu", "roku",
-                    }
-                    tokens = [
-                        t for t in re.findall(r"[a-ząćęłńóśźż0-9]{4,}", q.lower()) if t not in stop
-                    ]
-                    if tokens:
-                        like_parts = []
-                        like_params: list[Any] = []
-                        for tok in sorted(tokens, key=len, reverse=True)[:4]:
-                            stem = tok[: max(4, len(tok) - 2)]
-                            like_parts.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s)")
-                            like_params.extend([f"%{stem}%", f"%{stem}%", f"%{stem}%"])
+                if not rows and tokens:
+                    # High-precision word-start stem match:
+                    # - Uses PostgreSQL `\m` word-start boundary (so "wart" NEVER matches "otwarte"!)
+                    # - Requires >=2 distinct content tokens when query has >=2 tokens (never single-word OR noise!)
+                    # - Single-token queries require len >= 5 or an explicit chat cue (e.g. "Co pisał Tomek na WhatsAppie?")
+                    sel_tokens = tokens[:4]
+                    if len(sel_tokens) >= 2 or len(sel_tokens[0]) >= 5 or explicit_chat_cue:
+                        min_hits = 2 if len(sel_tokens) >= 2 else 1
+                        score_terms: list[str] = []
+                        score_params: list[Any] = []
+                        for tok in sel_tokens:
+                            pat = rf"\m{_polish_word_stem(tok)}"
+                            score_terms.append(
+                                "(CASE WHEN (content ~* %s OR chat_name ~* %s OR sender_name ~* %s) THEN 1 ELSE 0 END)"
+                            )
+                            score_params.extend([pat, pat, pat])
+                        score_expr = " + ".join(score_terms)
                         cur.execute(
                             f"""
                             SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
                             FROM messages_archive
                             WHERE {base_where}
-                              AND ({' OR '.join(like_parts)})
-                            ORDER BY sent_at DESC
+                              AND ({score_expr}) >= %s
+                            ORDER BY ({score_expr}) DESC, sent_at DESC
                             LIMIT %s
                             """,
-                            (*base_params, *like_params, lim),
+                            (*base_params, *score_params, min_hits, *score_params, lim),
                         )
                         rows = cur.fetchall()
 
             # Explicit chat-platform / message query fallback: return most recent messages from that platform
-            if not rows and (
-                plat is not None
-                or any(k in q.lower() for k in ("wiadomoś", "pisał", "napisał", "czacie", "grupy przedszkol", "kurier"))
-            ):
+            if not rows and explicit_chat_cue:
                 cur.execute(
                     f"""
                     SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
@@ -6605,6 +6689,58 @@ class PostgresStore:
                     "notified_at": r[14],
                     "recurrence": str(r[15] or "none"),
                     "expires_at": r[16],
+                }
+                for r in cur.fetchall()
+            ]
+
+    def fetch_upcoming_reminders(
+        self,
+        *,
+        horizon_hours: int = 36,
+        allowed_scopes: Sequence[str] | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Fetch active, non-expired upcoming reminders restricted to `allowed_scopes` for daily agenda turns."""
+        scopes = [str(s) for s in (allowed_scopes if allowed_scopes is not None else ("HOUSEHOLD",)) if s]
+        if not scopes:
+            return []
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT reminder_id, title, details, due_at, location, travel_minutes,
+                       recipient_person_id, scope, flags, severity, status, recurrence
+                FROM proactive_reminders
+                WHERE scope = ANY(%s)
+                  AND status IN ('pending', 'prep_sent', 'notified')
+                  AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+                  AND (expires_at IS NULL OR expires_at >= NOW())
+                  AND due_at >= NOW() - INTERVAL '2 hours'
+                  AND due_at <= NOW() + (%s || ' hours')::interval
+                ORDER BY due_at ASC
+                LIMIT %s
+                """,
+                (scopes, int(max(1, horizon_hours)), max(1, min(int(limit), 25))),
+            )
+            return [
+                {
+                    "id": int(r[0]),
+                    "kind": "reminder",
+                    "title": str(r[1]),
+                    "details": str(r[2] or ""),
+                    "when": (
+                        r[3].astimezone().strftime("%Y-%m-%d %H:%M")
+                        if getattr(r[3], "tzinfo", None)
+                        else (r[3].strftime("%Y-%m-%d %H:%M") if r[3] else "")
+                    ),
+                    "due_at": r[3].isoformat() if r[3] else None,
+                    "location": str(r[4] or ""),
+                    "travel_minutes": int(r[5]) if r[5] is not None else None,
+                    "recipient": str(r[6] or ""),
+                    "scope": str(r[7] or "HOUSEHOLD"),
+                    "flags": list(r[8] or []),
+                    "severity": str(r[9] or "normal"),
+                    "status": str(r[10] or "pending"),
+                    "recurrence": str(r[11] or "none"),
                 }
                 for r in cur.fetchall()
             ]

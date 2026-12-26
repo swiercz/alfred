@@ -67,6 +67,7 @@ class L3Fact:
     flags: frozenset[str] = field(default_factory=frozenset)
     known_to: frozenset[str] = field(default_factory=frozenset)
     hidden_from: frozenset[str] = field(default_factory=frozenset)
+    source_date: str | None = None
 
 
 def detect_remote_audience(

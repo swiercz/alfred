@@ -294,6 +294,7 @@ def run_daemon(
         privacy_provider=hps.privacy_state_for,
         person_registry=hps.registry,
         signal_connector=signal_conn,
+        calendar_connector=calendar_conn,
         filler_bank=filler_bank,
         on_audio=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
     )
