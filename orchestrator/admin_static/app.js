@@ -5101,11 +5101,12 @@ function renderBiometricsSamplesTable() {
 
 async function loadBiometricsInbox({ silent = false } = {}) {
   try {
-    const onlyUn = !!$("#bio-inbox-only-unassigned")?.checked;
+    const chkEl = $("#bio-inbox-only-unassigned");
+    const onlyUn = chkEl ? !!chkEl.checked : true;
     const data = await apiJson(`/api/audio/biometrics/inbox?only_unassigned=${onlyUn ? 1 : 0}&limit=40`);
     bioInboxCache = data.clips || [];
     renderBiometricsInbox();
-    const unassigned = bioInboxCache.filter((c) => !c.assigned_person_id).length;
+    const unassigned = bioInboxCache.filter((c) => !c.assigned_person_id && !c.confident).length;
     const badge = $("#bio-inbox-badge");
     if (badge) {
       badge.textContent = String(unassigned);
@@ -5121,8 +5122,11 @@ async function loadBiometricsInbox({ silent = false } = {}) {
 function renderBiometricsInbox() {
   const wrap = $("#bio-inbox-list");
   if (!wrap) return;
+  const onlyUn = $("#bio-inbox-only-unassigned") ? !!$("#bio-inbox-only-unassigned").checked : true;
   if (!bioInboxCache.length) {
-    wrap.innerHTML = '<div class="muted-note">Brak nagrań w kolejce post factum. Każda wypowiedź nagrana w Czacie (🎙️ Mów), trybie 🏠 Nasłuch lub teście biometrii pojawi się tutaj lokalnie, abyś mógł ją odsłuchać i przypisać właściwej osobie.</div>';
+    wrap.innerHTML = onlyUn
+      ? '<div class="muted-note">✅ Brak nieprzypisanych nagrań — wszystkie ostatnie wypowiedzi zostały rozpoznane lub przypisane. Odznacz „Tylko nieprzypisane i nierozpoznane”, aby podejrzeć pełną historię ostatnich 30 klipów.</div>'
+      : '<div class="muted-note">Brak nagrań w kolejce post factum.</div>';
     return;
   }
   const srcLbl = (s) => (s === "continuous" ? "🏠 Nasłuch" : (s === "verify" ? "🧪 Test" : "🎙️ Czat"));
@@ -5138,9 +5142,11 @@ function renderBiometricsInbox() {
       : `<span class="pill pill-warn">❓ ${esc(c.detected_name || "Nieznany głos")} (${scorePct}% • ${esc(c.reason || "brak dopasowania")})</span>`;
     const assignPill = assigned
       ? `<span class="pill pill-ok">✅ Przypisano → ${esc(c.assigned_display_name || c.assigned_person_id)}</span>`
-      : '<span class="pill pill-muted">Oczekuje na przypisanie</span>';
+      : (c.confident
+        ? '<span class="pill pill-ok">✅ Rozpoznano automatycznie</span>'
+        : '<span class="pill pill-muted">Oczekuje na przypisanie</span>');
     const l1Pill = c.l1_utterance_id != null ? `<span class="pill pill-blue">L1 #${c.l1_utterance_id}</span>` : "";
-    return `<div class="bio-inbox-item ${assigned ? "is-assigned" : "is-unassigned"}">
+    return `<div class="bio-inbox-item ${(assigned || c.confident) ? "is-assigned" : "is-unassigned"}">
       <div class="card-header">
         <div class="dbg-pills">
           <span class="pill pill-muted">${srcLbl(c.source)} • ${esc(c.zone || "biuro")}</span>
@@ -7487,11 +7493,10 @@ document.addEventListener("DOMContentLoaded", () => {
           body: JSON.stringify({ clip_id: cid, person_id: pid, enroll_sample: doEnroll, update_l1: doL1 }),
         });
         biometricsCache = r.biometrics || biometricsCache;
-        bioInboxCache = r.inbox || bioInboxCache;
         syncPersonSelectorsAcrossUI();
         renderBiometricsCard();
         renderBiometricsHub();
-        renderBiometricsInbox();
+        await loadBiometricsInbox({ silent: true });
         showToast(`✅ Przypisano klip post factum → ${r.display_name}${doEnroll ? " (+nowa próbka głosu)" : ""}`);
       } else if (t.dataset.bioInboxDel) {
         const cid = t.dataset.bioInboxDel;
@@ -7530,14 +7535,13 @@ document.addEventListener("DOMContentLoaded", () => {
             }),
           });
           biometricsCache = r.biometrics || biometricsCache;
-          bioInboxCache = r.inbox || bioInboxCache;
           if (r.person_created) {
             await loadPersonsDirectorySilent();
           }
           syncPersonSelectorsAcrossUI();
           renderBiometricsCard();
           renderBiometricsHub();
-          renderBiometricsInbox();
+          await loadBiometricsInbox({ silent: true });
           applyRetroactiveClusterRenameInChat(cid, r.person_id, r.display_name);
           const rt = r.retroactive || {};
           showToast(

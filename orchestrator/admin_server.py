@@ -3553,6 +3553,11 @@ class AlfredAdminContext:
             if changed:
                 self._write_inbox_meta(inbox, items)
 
+    @staticmethod
+    def _is_inbox_clip_unassigned(item: dict[str, Any]) -> bool:
+        """True only for clips that actually need post-factum review (neither manually assigned nor confidently recognized)."""
+        return not bool(item.get("assigned_person_id")) and not bool(item.get("confident", False))
+
     def list_biometrics_inbox(self, *, only_unassigned: bool = False, limit: int = 30) -> list[dict[str, Any]]:
         inbox = self._voiceprint_inbox_root()
         if inbox is None or not inbox.is_dir():
@@ -3564,12 +3569,13 @@ class AlfredAdminContext:
             cid = str(it.get("clip_id") or "")
             if not cid or not (inbox / f"{cid}.wav").is_file():
                 continue
-            if only_unassigned and it.get("assigned_person_id"):
+            if only_unassigned and not self._is_inbox_clip_unassigned(it):
                 continue
             row = dict(it)
             ap = row.get("assigned_person_id")
             row["assigned_display_name"] = self._display_name_for_speaker(ap) if ap else None
             row["detected_name"] = self._display_name_for_speaker(row.get("detected_speaker") or "unknown")
+            row["needs_review"] = self._is_inbox_clip_unassigned(it)
             out.append(row)
             if len(out) >= max(1, min(int(limit), 100)):
                 break
@@ -3841,7 +3847,7 @@ class AlfredAdminContext:
             except OSError:
                 pass
         inbox_items = self.list_biometrics_inbox(limit=100)
-        unassigned = sum(1 for x in inbox_items if not x.get("assigned_person_id"))
+        unassigned = sum(1 for x in inbox_items if self._is_inbox_clip_unassigned(x))
         size_bytes += sum(int(x.get("size_bytes") or 0) for x in inbox_items)
         cl_store = self._get_unknown_cluster_store()
         cl_sum = cl_store.storage_summary() if cl_store is not None else {"clusters": 0, "wav_samples": 0, "size_bytes": 0}

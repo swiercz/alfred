@@ -429,9 +429,27 @@ class BiometricsHubAndCleanupTests(unittest.TestCase):
         self.assertIn("marta", asgn["biometrics"]["profiles_by_id"])
         self.assertEqual(self.pg.l1_rows[0]["speaker"], "marta")
 
-        # Now unattributed unknown L1 list is empty
+        # Now unattributed unknown L1 list is empty AND only_unassigned inbox hides the assigned clip!
         unattr_after = self._req("/api/audio/biometrics/unattributed-l1?speaker=unknown")
         self.assertEqual(unattr_after["rows"], [])
+        inbox_un_after = self._req("/api/audio/biometrics/inbox?only_unassigned=1")
+        self.assertEqual(inbox_un_after["clips"], [])
+        # Confidently recognized Marta speaking next MUST also be hidden from only_unassigned inbox!
+        listen_conf = self._req(
+            "/api/audio/listen",
+            {
+                "audio_b64": wav_high,
+                "speaker": "auto",
+                "zone": "kuchnia",
+                "house_mode": "FAMILY",
+                "save_to_memory": False,
+            },
+        )
+        self.assertEqual(listen_conf["speaker"], "marta")
+        self.assertTrue(listen_conf["biometrics"]["confident"])
+        inbox_un_conf = self._req("/api/audio/biometrics/inbox?only_unassigned=1")
+        self.assertEqual(inbox_un_conf["clips"], [])
+        self.assertEqual(self._req("/api/audio/biometrics")["storage_summary"]["unassigned_inbox_clips"], 0)
 
     def test_cleanup_center_includes_biometrics_selective_wipe_and_factory_reset(self) -> None:
         wav_low = base64.b64encode(_make_tone_wav(180.0)).decode("ascii")

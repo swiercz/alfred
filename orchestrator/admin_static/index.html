@@ -920,10 +920,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="card-header">
               <div>
                 <h2>📥 Kolejka nagrań do przypisania post factum (STRICT_LOCAL)</h2>
-                <div class="muted-note mt-4">Ostatnie wypowiedzi nagrane przez <strong>🎙️ Mów</strong>, <strong>🏠 Nasłuch</strong> i <strong>🧪 Test</strong> są tymczasowo buforowane lokalnie (maks. 30 klipów, nigdy w PostgreSQL). Jeśli biometria nie rozpoznała głosu albo przypisała złą osobę — odsłuchaj klip i przypisz go właściwemu kontaktowi jednym kliknięciem (opcjonalnie z dodaniem próbki do wzorca i poprawieniem wpisu w pamięci L1!).</div>
+                <div class="muted-note mt-4">Domyślnie wyświetlane są <strong>tylko nagrania nierozpoznane i jeszcze nieprzypisane</strong> (maks. 30 ostatnich klipów lokalnie, nigdy w PostgreSQL). Po przypisaniu klip znika z kolejki. Odznacz filtr obok, jeśli chcesz zajrzeć również do nagrań już rozpoznanych lub przypisanych (np. aby skorygować błędne dopasowanie).</div>
               </div>
               <div class="btn-row">
-                <label class="chk"><input type="checkbox" id="bio-inbox-only-unassigned" /> Tylko nieprzypisane</label>
+                <label class="chk"><input type="checkbox" id="bio-inbox-only-unassigned" checked /> Tylko nieprzypisane i nierozpoznane</label>
                 <button type="button" id="btn-bio-inbox-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
                 <button type="button" id="btn-bio-inbox-clear" class="btn btn-danger btn-sm">🗑️ Wyczyść kolejkę</button>
               </div>
