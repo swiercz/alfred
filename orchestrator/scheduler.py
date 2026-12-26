@@ -93,14 +93,16 @@ def build_default_tts() -> StreamingTTSSynthesizer:
     backend = create_tts_backend(
         engine=cfg["engine"],
         voice=cfg["voice"],
+        speed=cfg["speed"],
         supertonic_steps=cfg["supertonic_steps"],
         num_threads=4,
         allow_fallback=True,
     )
     log.info(
-        "Initialized global local TTS backend: %s (%d Hz, requested=%s/%s)",
+        "Initialized global local TTS backend: %s (%d Hz, speed=%.2fx, requested=%s/%s)",
         backend.model_name,
         backend.sample_rate,
+        cfg["speed"],
         cfg["engine"],
         cfg["voice"],
     )
@@ -118,7 +120,7 @@ def _load_env_file_overrides() -> None:
         "GEMINI_THINKING_LEVEL", "GEMINI_ENABLE_SEARCH",
         "HA_URL", "HA_TOKEN", "SIGNAL_API_URL", "SIGNAL_SENDER_NUMBER",
         "ALFRED_CALENDAR_ICS_URLS", "MATRIX_RO_URL", "MATRIX_SYNC_ACCOUNTS",
-        "ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_SUPERTONIC_STEPS",
+        "ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_TTS_SPEED", "ALFRED_SUPERTONIC_STEPS",
         "ALFRED_PIPER_VOICE", "ALFRED_RESIDENT_PHONES", "ALFRED_HOUSEHOLD_CHAT_KEYWORDS",
         "ALFRED_STT_GUARD_MODE",
         "ALFRED_PROACTIVE_ENABLED", "ALFRED_QUIET_HOURS", "ALFRED_HOME_LOCATION",

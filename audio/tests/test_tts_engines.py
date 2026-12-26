@@ -22,6 +22,7 @@ from audio.tts import (
     discover_tts_engines,
     float32_to_pcm16,
     normalize_tts_engine,
+    normalize_tts_speed,
 )
 from orchestrator.admin_server import AlfredAdminContext, create_server
 from orchestrator.tests.test_admin_console import _FakeBridges, _FakeGemini, _FakePG, _FakeRedis
@@ -91,14 +92,29 @@ class TestMultiEngineTTSUnit(unittest.TestCase):
                 create_tts_backend(engine="wilga", voice="tomasz", models_dir=td, allow_fallback=False)
 
     def test_default_tts_config_reads_global_env_vars(self) -> None:
+        self.assertEqual(normalize_tts_speed("1.25"), 1.25)
+        self.assertEqual(normalize_tts_speed("0,85"), 0.85)
+        self.assertEqual(normalize_tts_speed(5.0), 2.0)
+        self.assertEqual(normalize_tts_speed(0.1), 0.5)
+        with self.assertRaises(ValueError):
+            normalize_tts_speed(3.5, strict=True)
+        with self.assertRaises(ValueError):
+            normalize_tts_speed("invalid", strict=True)
+
         with patch.dict(
             os.environ,
-            {"ALFRED_TTS_ENGINE": "supertonic-3", "ALFRED_TTS_VOICE": "M2", "ALFRED_SUPERTONIC_STEPS": "12"},
+            {
+                "ALFRED_TTS_ENGINE": "supertonic-3",
+                "ALFRED_TTS_VOICE": "M2",
+                "ALFRED_TTS_SPEED": "1.20",
+                "ALFRED_SUPERTONIC_STEPS": "12",
+            },
             clear=False,
         ):
             cfg = default_tts_config()
             self.assertEqual(cfg["engine"], "supertonic-3")
             self.assertEqual(cfg["voice"], "M2")
+            self.assertEqual(cfg["speed"], 1.2)
             self.assertEqual(cfg["supertonic_steps"], 12)
 
     def test_admin_http_api_global_tts_config_switch_preview_and_orchestrator_restart(self) -> None:
@@ -188,45 +204,53 @@ class TestMultiEngineTTSUnit(unittest.TestCase):
                     self.assertEqual(len(cfg["engines"]), 4)
                     self.assertTrue(all(e["installed"] for e in cfg["engines"]))
 
-                    # 2. Preview synthesis on supertonic-3 WITHOUT changing global config
+                    # 2. Preview synthesis on supertonic-3 WITH custom speed WITHOUT changing global config
                     st_p, prev = req_json(
                         "POST",
                         "/api/audio/tts",
-                        {"text": "Test głosu Supertonic", "engine": "supertonic-3", "voice": "M1", "supertonic_steps": 6},
+                        {"text": "Test głosu Supertonic", "engine": "supertonic-3", "voice": "M1", "speed": 1.25, "supertonic_steps": 6},
                     )
                     self.assertEqual(st_p, 200)
                     self.assertEqual(prev["model"], "supertonic-3:M1")
                     self.assertEqual(prev["sample_rate"], 44100)
+                    self.assertEqual(prev["speed"], 1.25)
+                    self.assertEqual(created_calls[-1]["speed"], 1.25)
                     self.assertIn("wav_b64", prev)
 
-                    # 3. Invalid engine or invalid voice MUST be rejected with HTTP 400
+                    # 3. Invalid engine, voice, or out-of-range speed MUST be rejected with HTTP 400
                     st_bad1, _ = req_json("POST", "/api/audio/tts/config", {"engine": "fake-engine", "voice": "x"})
                     self.assertEqual(st_bad1, 400)
                     st_bad2, _ = req_json("POST", "/api/audio/tts/config", {"engine": "wilga", "voice": "nieistniejacy"})
                     self.assertEqual(st_bad2, 400)
+                    st_bad3, _ = req_json("POST", "/api/audio/tts/config", {"engine": "wilga", "voice": "tomasz", "speed": 4.0})
+                    self.assertEqual(st_bad3, 400)
 
-                    # 4. Save global TTS = wilga:tomasz -> persists .env, updates Redis, restarts orchestrator!
+                    # 4. Save global TTS = wilga:tomasz @ 1.15x -> persists .env, updates Redis, restarts orchestrator!
                     st_sv, saved = req_json(
                         "POST",
                         "/api/audio/tts/config",
-                        {"engine": "wilga", "voice": "tomasz", "restart_orchestrator": True},
+                        {"engine": "wilga", "voice": "tomasz", "speed": 1.15, "restart_orchestrator": True},
                     )
                     self.assertEqual(st_sv, 200)
                     self.assertTrue(saved["ok"])
                     self.assertEqual(saved["engine"], "wilga")
                     self.assertEqual(saved["voice"], "tomasz")
+                    self.assertEqual(saved["speed"], 1.15)
                     self.assertTrue(saved["orchestrator_restarted"])
                     self.assertEqual(restarts, ["orchestrator"])
 
                     env_txt = env_path.read_text(encoding="utf-8")
                     self.assertIn("ALFRED_TTS_ENGINE=wilga", env_txt)
                     self.assertIn("ALFRED_TTS_VOICE=tomasz", env_txt)
+                    self.assertIn("ALFRED_TTS_SPEED=1.15", env_txt)
                     self.assertIn("alfred:config:tts", fake_r.kv)
+                    self.assertEqual(json.loads(fake_r.kv["alfred:config:tts"])["speed"], 1.15)
 
-                    # 5. Subsequent default TTS call (no engine/voice arg) automatically uses new global wilga:tomasz!
+                    # 5. Subsequent default TTS call (no engine/voice/speed arg) automatically uses wilga:tomasz @ 1.15x!
                     st_d, default_wav = req_json("POST", "/api/audio/tts", {"text": "Cześć, tu Alfred!"})
                     self.assertEqual(st_d, 200)
                     self.assertEqual(default_wav["model"], "wilga:tomasz")
+                    self.assertEqual(default_wav["speed"], 1.15)
                     self.assertEqual(default_wav["sample_rate"], 24000)
                 finally:
                     srv.shutdown()

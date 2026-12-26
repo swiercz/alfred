@@ -42,6 +42,7 @@ from typing import Any
 from audio.chimes import make_chime_confirm
 from audio.stt import PolishHouseDictionary
 from audio.tts import (
+    DEFAULT_TTS_SPEED,
     StreamingTTSSynthesizer,
     TTS_ENGINE_META,
     VALID_TTS_ENGINES,
@@ -49,6 +50,7 @@ from audio.tts import (
     default_tts_config,
     discover_tts_engines,
     normalize_tts_engine,
+    normalize_tts_speed,
     resolve_tts_models_dir,
 )
 
@@ -144,6 +146,7 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_ENGINE", "group": "audio", "label": "Globalny silnik TTS (piper / wilga / supertonic-3 / pokka)", "secret": False, "editable": True},
     {"key": "ALFRED_TTS_VOICE", "group": "audio", "label": "Globalny głos wybranego silnika TTS", "secret": False, "editable": True},
+    {"key": "ALFRED_TTS_SPEED", "group": "audio", "label": "Szybkość mówienia Alfreda (0.50–2.00×, bez zmiany barwy)", "secret": False, "editable": True},
     {"key": "ALFRED_SUPERTONIC_STEPS", "group": "audio", "label": "Supertonic-3: liczba kroków dyfuzji (2–20)", "secret": False, "editable": True},
     {"key": "ALFRED_PIPER_VOICE", "group": "audio", "label": "Głos zapasowy / domyślny Piper PL", "secret": False, "editable": True},
     {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki; opcj. przemek:/marta:/work_busy:)", "secret": False, "editable": True},
@@ -2405,21 +2408,27 @@ class AlfredAdminContext:
             )
         except ValueError:
             steps = 8
+        speed = normalize_tts_speed(
+            raw_env.get("ALFRED_TTS_SPEED", os.environ.get("ALFRED_TTS_SPEED", str(DEFAULT_TTS_SPEED))),
+            default=DEFAULT_TTS_SPEED,
+        )
         return {
             "engine": engine,
             "voice": raw_voice,
+            "speed": speed,
             "supertonic_steps": steps,
             "models_dir": str(self._tts_models_dir()),
         }
 
     def get_tts_config(self) -> dict[str, Any]:
-        """Return active global TTS engine/voice plus full catalog of all 4 local engines & Polish voices."""
+        """Return active global TTS engine/voice/speed plus full catalog of all 4 local engines & Polish voices."""
         cfg = self._effective_global_tts()
         engines = discover_tts_engines(self._tts_models_dir())
         if self._tts_override is not None:
             return {
                 "engine": "mock",
                 "voice": getattr(self._tts_override, "model_name", "mock"),
+                "speed": cfg["speed"],
                 "supertonic_steps": cfg["supertonic_steps"],
                 "models_dir": cfg["models_dir"],
                 "engines": engines,
@@ -2437,10 +2446,11 @@ class AlfredAdminContext:
         *,
         engine: str,
         voice: str = "",
+        speed: float | None = None,
         supertonic_steps: int | None = None,
         restart_orchestrator: bool = True,
     ) -> dict[str, Any]:
-        """Save global TTS engine + voice to `.env`, refresh Admin UI & Proactive TTS, and restart orchestrator."""
+        """Save global TTS engine + voice + speed to `.env`, refresh Admin UI & Proactive TTS, and restart orchestrator."""
         eng = normalize_tts_engine(engine)
         engines = discover_tts_engines(self._tts_models_dir())
         meta = next((e for e in engines if e["id"] == eng), None)
@@ -2465,10 +2475,14 @@ class AlfredAdminContext:
         eff_steps = cur["supertonic_steps"]
         if supertonic_steps is not None:
             eff_steps = max(2, min(int(supertonic_steps), 20))
+        eff_speed = cur["speed"]
+        if speed is not None:
+            eff_speed = normalize_tts_speed(speed, strict=True)
 
         updates: dict[str, Any] = {
             "ALFRED_TTS_ENGINE": eng,
             "ALFRED_TTS_VOICE": v_clean,
+            "ALFRED_TTS_SPEED": f"{eff_speed:.2f}",
             "ALFRED_SUPERTONIC_STEPS": str(eff_steps),
         }
         if eng == "piper":
@@ -2481,7 +2495,10 @@ class AlfredAdminContext:
         try:
             self.privacy_store._r.set(
                 "alfred:config:tts",
-                json.dumps({"engine": eng, "voice": v_clean, "supertonic_steps": eff_steps}, ensure_ascii=False),
+                json.dumps(
+                    {"engine": eng, "voice": v_clean, "speed": eff_speed, "supertonic_steps": eff_steps},
+                    ensure_ascii=False,
+                ),
             )
         except Exception:
             pass
@@ -2533,6 +2550,7 @@ class AlfredAdminContext:
         voice: str | None = None,
         *,
         engine: str | None = None,
+        speed: float | None = None,
         supertonic_steps: int | None = None,
     ) -> Any:
         if self._tts_override is not None:
@@ -2554,20 +2572,22 @@ class AlfredAdminContext:
             if supertonic_steps is not None
             else int(cfg["supertonic_steps"])
         )
-        cache_key = f"{eff_eng}:{eff_voice}:{eff_steps if eff_eng == 'supertonic-3' else 0}"
+        eff_speed = normalize_tts_speed(speed, strict=True) if speed is not None else float(cfg["speed"])
+        cache_key = f"{eff_eng}:{eff_voice}:{eff_steps if eff_eng == 'supertonic-3' else 0}:{eff_speed:.2f}"
         with self._tts_lock:
             if cache_key in self._tts_cache:
                 return self._tts_cache[cache_key]
             backend = create_tts_backend(
                 engine=eff_eng,
                 voice=eff_voice,
+                speed=eff_speed,
                 models_dir=self._tts_models_dir(),
                 num_threads=4,
                 supertonic_steps=eff_steps,
                 allow_fallback=not explicit_preview,
             )
             self._tts_cache[cache_key] = backend
-            log.info("Loaded local TTS backend %s (%d Hz)", backend.model_name, backend.sample_rate)
+            log.info("Loaded local TTS backend %s (%d Hz, speed=%.2fx)", backend.model_name, backend.sample_rate, eff_speed)
             return backend
 
     def synthesize_tts_wav(
@@ -2576,12 +2596,14 @@ class AlfredAdminContext:
         *,
         voice: str | None = None,
         engine: str | None = None,
+        speed: float | None = None,
         supertonic_steps: int | None = None,
     ) -> dict[str, Any]:
         cleaned = " ".join((text or "").split())
         if not cleaned:
             raise ValueError("Tekst do syntezy mowy nie może być pusty")
-        backend = self.get_tts_backend(voice=voice, engine=engine, supertonic_steps=supertonic_steps)
+        eff_speed = normalize_tts_speed(speed, strict=True) if speed is not None else float(self._effective_global_tts()["speed"])
+        backend = self.get_tts_backend(voice=voice, engine=engine, speed=eff_speed, supertonic_steps=supertonic_steps)
         res = backend.synthesize(cleaned)
         wav_bytes = res.to_wav_bytes()
         dur_ms = res.duration_ms
@@ -2592,6 +2614,7 @@ class AlfredAdminContext:
             "duration_ms": dur_ms,
             "latency_ms": round(res.latency_ms, 1),
             "rtf": rtf,
+            "speed": eff_speed,
             "model": res.model,
             "text": res.text,
         }
@@ -4279,7 +4302,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     ctx.gemini = GeminiClient(egress=ctx.egress, router=ctx.gemini_router)
                     if "ALFRED_STT_GUARD_MODE" in updated:
                         ctx.reset_stt_backend()
-                    if any(k in updated for k in ("ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_SUPERTONIC_STEPS", "ALFRED_PIPER_VOICE")):
+                    if any(k in updated for k in ("ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_TTS_SPEED", "ALFRED_SUPERTONIC_STEPS", "ALFRED_PIPER_VOICE")):
                         ctx.reset_tts_cache()
                     self._send_json({"updated": updated, "items": ctx.env_mgr.get_public_view()})
                 elif path == "/api/config/test-ha":
@@ -4470,10 +4493,13 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/audio/tts/config":
                     steps_raw = body.get("supertonic_steps")
                     steps_val = int(steps_raw) if steps_raw not in (None, "") else None
+                    speed_raw = body.get("speed")
+                    speed_val = normalize_tts_speed(speed_raw, strict=True) if speed_raw not in (None, "") else None
                     self._send_json(
                         ctx.set_global_tts_config(
                             engine=str(body.get("engine") or "piper"),
                             voice=str(body.get("voice") or ""),
+                            speed=speed_val,
                             supertonic_steps=steps_val,
                             restart_orchestrator=bool(body.get("restart_orchestrator", True)),
                         )
@@ -4481,11 +4507,14 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/audio/tts":
                     steps_raw = body.get("supertonic_steps")
                     steps_val = int(steps_raw) if steps_raw not in (None, "") else None
+                    speed_raw = body.get("speed")
+                    speed_val = normalize_tts_speed(speed_raw, strict=True) if speed_raw not in (None, "") else None
                     self._send_json(
                         ctx.synthesize_tts_wav(
                             str(body.get("text") or ""),
                             voice=str(body.get("voice") or "") or None,
                             engine=str(body.get("engine") or "") or None,
+                            speed=speed_val,
                             supertonic_steps=steps_val,
                         )
                     )

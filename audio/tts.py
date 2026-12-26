@@ -15,6 +15,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 import wave
@@ -25,6 +27,84 @@ from typing import Any, Iterable, Iterator, Protocol
 log = logging.getLogger("alfred.tts")
 
 VALID_TTS_ENGINES: tuple[str, ...] = ("piper", "wilga", "supertonic-3", "pokka")
+MIN_TTS_SPEED: float = 0.5
+MAX_TTS_SPEED: float = 2.0
+DEFAULT_TTS_SPEED: float = 1.0
+
+
+def normalize_tts_speed(raw: Any, *, default: float = DEFAULT_TTS_SPEED, strict: bool = False) -> float:
+    """Parse and clamp/validate global speech speed multiplier in [0.50, 2.00] (1.0 = normal)."""
+    if raw is None or raw == "":
+        return round(float(default), 2)
+    try:
+        val = float(str(raw).strip().replace(",", "."))
+    except (TypeError, ValueError) as exc:
+        if strict:
+            raise ValueError(f"Nieprawidłowa szybkość mowy TTS: {raw!r} (oczekiwano liczby z zakresu 0.5–2.0)") from exc
+        return round(float(default), 2)
+    if val != val:  # NaN guard
+        if strict:
+            raise ValueError("Nieprawidłowa szybkość mowy TTS (NaN)")
+        return round(float(default), 2)
+    if strict and (val < MIN_TTS_SPEED or val > MAX_TTS_SPEED):
+        raise ValueError(f"Szybkość mowy musi mieścić się w zakresie {MIN_TTS_SPEED:.2f}–{MAX_TTS_SPEED:.2f} (podano {val:.2f})")
+    return round(max(MIN_TTS_SPEED, min(MAX_TTS_SPEED, val)), 2)
+
+
+def time_stretch_pcm16_preserve_pitch(pcm16: bytes, sample_rate: int, speed: float) -> bytes:
+    """Pitch-preserving WSOLA time-stretch on mono PCM16 bytes via `ffmpeg -af atempo=...` (unchanged timbre)."""
+    spd = normalize_tts_speed(speed)
+    if not pcm16 or abs(spd - 1.0) < 0.01:
+        return pcm16
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        log.warning("ffmpeg not available for pitch-preserving time-stretch (speed=%.2f); returning original audio", spd)
+        return pcm16
+    # Chain atempo filters cleanly if ever outside single-stage [0.5, 2.0]
+    factors: list[str] = []
+    rem = spd
+    while rem > 2.0:
+        factors.append("atempo=2.0")
+        rem /= 2.0
+    while rem < 0.5:
+        factors.append("atempo=0.5")
+        rem /= 0.5
+    factors.append(f"atempo={rem:.4f}")
+    af = ",".join(factors)
+    try:
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "s16le",
+                "-ar",
+                str(int(sample_rate)),
+                "-ac",
+                "1",
+                "-i",
+                "pipe:0",
+                "-filter:a",
+                af,
+                "-f",
+                "s16le",
+                "-ar",
+                str(int(sample_rate)),
+                "-ac",
+                "1",
+                "pipe:1",
+            ],
+            input=pcm16,
+            capture_output=True,
+            timeout=15,
+            check=True,
+        )
+        return proc.stdout if proc.stdout else pcm16
+    except Exception as exc:
+        log.warning("Pitch-preserving atempo time-stretch failed (speed=%.2f): %s; returning original audio", spd, exc)
+        return pcm16
 
 _PIPER_VOICE_LABELS: dict[str, str] = {
     "pl_PL-darkman-medium": "Alfred (męski — darkman)",
@@ -194,7 +274,8 @@ class PiperTTSBackend:
         *,
         config_path: str | Path | None = None,
         num_threads: int = 4,
-        length_scale: float = 1.0,
+        speed: float = DEFAULT_TTS_SPEED,
+        length_scale: float | None = None,
         noise_scale: float = 0.667,
         noise_w_scale: float = 0.8,
     ) -> None:
@@ -226,7 +307,11 @@ class PiperTTSBackend:
 
         self.sample_rate = int(self._voice.config.sample_rate)
         self.model_name = f"piper:{self.model_path.stem}"
-        self.length_scale = length_scale
+        self.speed = normalize_tts_speed(speed)
+        # VITS length_scale scales phoneme duration ONLY (preserves exact voice pitch/timbre):
+        # speed > 1.0 -> smaller length_scale (faster); speed < 1.0 -> larger length_scale (slower).
+        base_ls = float(length_scale) if length_scale is not None else float(getattr(self._voice.config, "length_scale", 1.0) or 1.0)
+        self.length_scale = round(base_ls / self.speed, 4)
         self.noise_scale = noise_scale
         self.noise_w_scale = noise_w_scale
 
@@ -236,12 +321,41 @@ class PiperTTSBackend:
             return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text="")
         t0 = time.monotonic()
         chunks: list[bytes] = []
-        # piper-tts 1.3+ yields AudioChunk objects from .synthesize(); older versions use .synthesize_stream_raw()
+        # piper-tts 1.3+ yields AudioChunk objects from .synthesize(text, syn_config=...); older versions use .synthesize_stream_raw()
         if hasattr(self._voice, "synthesize_stream_raw"):
-            for raw in self._voice.synthesize_stream_raw(cleaned):
+            for raw in self._voice.synthesize_stream_raw(
+                cleaned,
+                length_scale=self.length_scale,
+                noise_scale=self.noise_scale,
+                noise_w=self.noise_w_scale,
+            ):
                 chunks.append(raw)
         else:
-            for chunk in self._voice.synthesize(cleaned):
+            syn_cfg = None
+            try:
+                from piper_tts.config import SynthesisConfig  # noqa: PLC0415
+
+                syn_cfg = SynthesisConfig(
+                    length_scale=self.length_scale,
+                    noise_scale=self.noise_scale,
+                    noise_w_scale=self.noise_w_scale,
+                )
+            except Exception:
+                try:
+                    from piper.config import SynthesisConfig  # noqa: PLC0415
+
+                    syn_cfg = SynthesisConfig(
+                        length_scale=self.length_scale,
+                        noise_scale=self.noise_scale,
+                        noise_w_scale=self.noise_w_scale,
+                    )
+                except Exception:
+                    syn_cfg = None
+            for chunk in (
+                self._voice.synthesize(cleaned, syn_config=syn_cfg)
+                if syn_cfg is not None
+                else self._voice.synthesize(cleaned)
+            ):
                 chunks.append(chunk.audio_int16_bytes)
         pcm = b"".join(chunks)
         elapsed_ms = (time.monotonic() - t0) * 1000.0
@@ -414,7 +528,7 @@ class SupertonicTTSBackend:
         *,
         voice: str = "M1",
         total_steps: int = 8,
-        speed: float = 1.05,
+        speed: float = DEFAULT_TTS_SPEED,
         lang: str = "pl",
         num_threads: int = 4,
     ) -> None:
@@ -444,7 +558,7 @@ class SupertonicTTSBackend:
         self.voice = v_clean
         self._style = self._tts.get_voice_style(self.voice)
         self.total_steps = max(2, min(int(total_steps), 20))
-        self.speed = float(speed)
+        self.speed = normalize_tts_speed(speed)
         self.lang = (lang or "pl").strip().lower()
         self.sample_rate = int(getattr(self._tts, "sample_rate", 44100))
         self.model_name = f"supertonic-3:{self.voice}"
@@ -482,6 +596,7 @@ class PokkaTTSBackend:
         *,
         voice: str = "pl",
         lang: str = "pl",
+        speed: float = DEFAULT_TTS_SPEED,
         temp: float = 0.25,
         seed: int = 470,
         num_threads: int = 4,
@@ -507,6 +622,7 @@ class PokkaTTSBackend:
             v_clean = "pl" if "pl" in available else available[0]
         self.voice = v_clean
         self.lang = (lang or "pl").strip().lower()
+        self.speed = normalize_tts_speed(speed)
         self.temp = float(temp)
         self.seed = int(seed)
         self.sample_rate = int(getattr(self._tts, "SAMPLE_RATE", 24000))
@@ -526,6 +642,8 @@ class PokkaTTSBackend:
                 seed=self.seed,
             )
         pcm = float32_to_pcm16(wav)
+        if abs(self.speed - 1.0) >= 0.01:
+            pcm = time_stretch_pcm16_preserve_pitch(pcm, self.sample_rate, self.speed)
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         return SynthesisResult(
             pcm16=pcm,
@@ -567,7 +685,7 @@ class WilgaTTSBackend:
         if available and v_clean not in available:
             v_clean = "tomasz" if "tomasz" in available else available[0]
         self.voice = v_clean
-        self.speed = float(speed)
+        self.speed = normalize_tts_speed(speed)
         self.sample_rate = int(getattr(self._tts, "sample_rate", 24000))
         self.model_name = f"wilga:{self.voice}"
 
@@ -578,7 +696,7 @@ class WilgaTTSBackend:
         t0 = time.monotonic()
         with self._lock:
             try:
-                wav = self._tts.speak(cleaned, voice=self.voice, speed=self.speed)
+                wav = self._tts.speak(cleaned, voice=self.voice, speed=self.speed, pitch_shift=0.0)
             except self._nothing_exc:
                 return SynthesisResult(pcm16=b"", sample_rate=self.sample_rate, model=self.model_name, latency_ms=0.0, text=cleaned)
         pcm = float32_to_pcm16(wav)
@@ -723,9 +841,12 @@ def default_tts_config(models_dir: str | Path | None = None) -> dict[str, Any]:
     except ValueError:
         steps = 8
 
+    speed = normalize_tts_speed(os.environ.get("ALFRED_TTS_SPEED", DEFAULT_TTS_SPEED))
+
     return {
         "engine": engine,
         "voice": raw_voice,
+        "speed": speed,
         "supertonic_steps": steps,
         "models_dir": str(resolve_tts_models_dir(models_dir)),
     }
@@ -735,6 +856,7 @@ def create_tts_backend(
     *,
     engine: str | None = None,
     voice: str | None = None,
+    speed: float | None = None,
     models_dir: str | Path | None = None,
     num_threads: int = 4,
     supertonic_steps: int | None = None,
@@ -751,6 +873,7 @@ def create_tts_backend(
     if not eff_voice:
         eff_voice = cfg["voice"] if eff_engine == cfg["engine"] else str(TTS_ENGINE_META[eff_engine]["default_voice"])
     eff_steps = int(supertonic_steps) if supertonic_steps is not None else int(cfg["supertonic_steps"])
+    eff_speed = normalize_tts_speed(speed if speed is not None else cfg["speed"])
     tdir = resolve_tts_models_dir(models_dir)
 
     def _build(eng: str, v: str) -> TTSBackend:
@@ -762,18 +885,19 @@ def create_tts_backend(
                 if not all_onnx:
                     raise FileNotFoundError(f"Brak modelu Piper ONNX w {tdir}")
                 model_path = all_onnx[0]
-            return PiperTTSBackend(model_path, num_threads=num_threads)
+            return PiperTTSBackend(model_path, speed=eff_speed, num_threads=num_threads)
         if eng == "wilga":
-            return WilgaTTSBackend(tdir / "wilga", voice=v or "tomasz", num_threads=num_threads)
+            return WilgaTTSBackend(tdir / "wilga", voice=v or "tomasz", speed=eff_speed, num_threads=num_threads)
         if eng == "supertonic-3":
             return SupertonicTTSBackend(
                 tdir / "supertonic-3",
                 voice=v or "M1",
                 total_steps=eff_steps,
+                speed=eff_speed,
                 num_threads=num_threads,
             )
         if eng == "pokka":
-            return PokkaTTSBackend(tdir / "pokka", voice=v or "pl", num_threads=num_threads)
+            return PokkaTTSBackend(tdir / "pokka", voice=v or "pl", speed=eff_speed, num_threads=num_threads)
         raise ValueError(f"Unsupported TTS engine: {eng!r}")
 
     try:

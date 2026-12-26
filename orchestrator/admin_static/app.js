@@ -4521,13 +4521,28 @@ async function runProactiveSim(dryRun) {
 
 let globalTtsConfigCache = null;
 
+function formatTtsSpeed(speed) {
+  const n = Number(speed);
+  return `${(Number.isFinite(n) ? n : 1.0).toFixed(2)}×`;
+}
+
+function setTtsSpeedUi(speed) {
+  const val = Math.max(0.5, Math.min(2.0, Number(speed) || 1.0));
+  const inp = $("#tts-global-speed");
+  const lbl = $("#tts-global-speed-label");
+  if (inp) inp.value = val.toFixed(2);
+  if (lbl) lbl.textContent = formatTtsSpeed(val);
+}
+
 function updateChatGlobalTtsPill(cfg) {
   const pill = $("#chat-global-tts-pill");
   if (!pill || !cfg) return;
   const eng = cfg.engine || "piper";
   const v = cfg.voice || "—";
-  pill.textContent = `🔊 ${eng}: ${v} ⚙️`;
-  pill.title = `Aktywny globalny syntezator TTS całego Alfreda (${eng} / ${v}). Kliknij, aby zmienić w Konfiguracji.`;
+  const spd = Number(cfg.speed || 1.0);
+  const spdTag = Math.abs(spd - 1.0) >= 0.01 ? ` • ${formatTtsSpeed(spd)}` : "";
+  pill.textContent = `🔊 ${eng}: ${v}${spdTag} ⚙️`;
+  pill.title = `Aktywny globalny syntezator TTS całego Alfreda (${eng} / ${v} / tempo ${formatTtsSpeed(spd)}). Kliknij, aby zmienić w Konfiguracji.`;
 }
 
 function populateTtsVoiceDropdown(engineId, preferredVoice) {
@@ -4575,7 +4590,8 @@ async function loadGlobalTtsConfig({ silent = false } = {}) {
     updateChatGlobalTtsPill(cfg);
     const activePill = $("#tts-global-active-pill");
     if (activePill) {
-      activePill.textContent = `Aktywny globalnie: ${cfg.engine} • ${cfg.voice}${cfg.engine === "supertonic-3" ? ` (${cfg.supertonic_steps} kroków)` : ""}`;
+      const spdStr = formatTtsSpeed(cfg.speed ?? 1.0);
+      activePill.textContent = `Aktywny globalnie: ${cfg.engine} • ${cfg.voice} • ${spdStr}${cfg.engine === "supertonic-3" ? ` (${cfg.supertonic_steps} kroków)` : ""}`;
     }
     const engSel = $("#tts-global-engine");
     if (engSel) {
@@ -4583,6 +4599,7 @@ async function loadGlobalTtsConfig({ silent = false } = {}) {
       renderTtsEngineCards(engSel.value);
       populateTtsVoiceDropdown(engSel.value, cfg.voice);
     }
+    setTtsSpeedUi(cfg.speed ?? 1.0);
     if ($("#tts-supertonic-steps") && cfg.supertonic_steps) {
       $("#tts-supertonic-steps").value = String(cfg.supertonic_steps);
     }
@@ -4594,6 +4611,7 @@ async function loadGlobalTtsConfig({ silent = false } = {}) {
 async function testSelectedTtsVoice() {
   const engine = $("#tts-global-engine")?.value || "piper";
   const voice = $("#tts-global-voice")?.value || "";
+  const speed = Number($("#tts-global-speed")?.value || 1.0);
   const steps = Number($("#tts-supertonic-steps")?.value || 8);
   const text = ($("#tts-test-text")?.value || "").trim() || "Dzień dobry, tu Alfred.";
   const btn = $("#btn-tts-test");
@@ -4601,7 +4619,7 @@ async function testSelectedTtsVoice() {
   audioQueue.unlock();
   audioQueue.stop();
   if (btn) btn.disabled = true;
-  if (out) out.innerHTML = `<div class="alert alert-info">⏳ Generowanie próbki na CPU (<code>${esc(engine)}:${esc(voice)}</code>)…</div>`;
+  if (out) out.innerHTML = `<div class="alert alert-info">⏳ Generowanie próbki na CPU (<code>${esc(engine)}:${esc(voice)}</code>, tempo <strong>${esc(formatTtsSpeed(speed))}</strong>)…</div>`;
   try {
     const res = await apiJson("/api/audio/tts", {
       method: "POST",
@@ -4609,13 +4627,14 @@ async function testSelectedTtsVoice() {
         text,
         engine,
         voice,
+        speed,
         supertonic_steps: engine === "supertonic-3" ? steps : undefined,
       }),
     });
     if (res.wav_b64) audioQueue.enqueueBase64Wav(res.wav_b64);
     if (out) {
       out.innerHTML = `<div class="alert alert-ok">
-        🔊 Odtwarzam próbkę: <strong>${esc(res.model)}</strong> • czas syntezy: <strong>${esc(res.latency_ms)} ms</strong> • długość audio: <strong>${esc(res.duration_ms)} ms</strong> • RTF: <strong>${esc(res.rtf ?? "—")}</strong> • ${esc(res.sample_rate)} Hz
+        🔊 Odtwarzam próbkę: <strong>${esc(res.model)}</strong> • tempo: <strong>${esc(formatTtsSpeed(res.speed ?? speed))}</strong> • czas syntezy: <strong>${esc(res.latency_ms)} ms</strong> • długość audio: <strong>${esc(res.duration_ms)} ms</strong> • RTF: <strong>${esc(res.rtf ?? "—")}</strong> • ${esc(res.sample_rate)} Hz
       </div>`;
     }
   } catch (err) {
@@ -4629,31 +4648,37 @@ async function testSelectedTtsVoice() {
 async function saveGlobalTtsConfig() {
   const engine = $("#tts-global-engine")?.value || "piper";
   const voice = $("#tts-global-voice")?.value || "";
+  const speed = Number($("#tts-global-speed")?.value || 1.0);
   const steps = Number($("#tts-supertonic-steps")?.value || 8);
   const restartOrch = $("#tts-restart-orch") ? !!$("#tts-restart-orch").checked : true;
   const btn = $("#btn-tts-save-global");
   const out = $("#tts-global-result");
   if (btn) btn.disabled = true;
-  if (out) out.innerHTML = `<div class="alert alert-info">⏳ Zapisywanie globalnego modelu TTS (<code>${esc(engine)}:${esc(voice)}</code>)${restartOrch ? " i restart orchestratora" : ""}…</div>`;
+  if (out) out.innerHTML = `<div class="alert alert-info">⏳ Zapisywanie globalnego modelu TTS (<code>${esc(engine)}:${esc(voice)}</code>, tempo <strong>${esc(formatTtsSpeed(speed))}</strong>)${restartOrch ? " i restart orchestratora" : ""}…</div>`;
   try {
     const res = await apiJson("/api/audio/tts/config", {
       method: "POST",
       body: JSON.stringify({
         engine,
         voice,
+        speed,
         supertonic_steps: steps,
         restart_orchestrator: restartOrch,
       }),
     });
     globalTtsConfigCache = res;
     updateChatGlobalTtsPill(res);
+    const activePill = $("#tts-global-active-pill");
+    if (activePill) {
+      activePill.textContent = `Aktywny globalnie: ${res.engine} • ${res.voice} • ${formatTtsSpeed(res.speed ?? speed)}${res.engine === "supertonic-3" ? ` (${res.supertonic_steps} kroków)` : ""}`;
+    }
     if (out) {
       out.innerHTML = `<div class="alert alert-ok">
-        ✅ Zapisano globalny syntezator TTS: <strong>${esc(res.engine)} • ${esc(res.voice)}</strong>${res.engine === "supertonic-3" ? ` (${res.supertonic_steps} kroków)` : ""}.
+        ✅ Zapisano globalny syntezator TTS: <strong>${esc(res.engine)} • ${esc(res.voice)} • ${esc(formatTtsSpeed(res.speed ?? speed))}</strong>${res.engine === "supertonic-3" ? ` (${res.supertonic_steps} kroków)` : ""}.
         ${res.orchestrator_restarted ? " Kontener <code>orchestrator</code> został zrestartowany i korzysta już z nowego głosu." : " Zastosowano w Panelu Admina (zrestartuj orchestrator, aby odświeżyć głośniki w domu)."}
       </div>`;
     }
-    showToast(`Globalny TTS ustawiony na ${res.engine}: ${res.voice}`);
+    showToast(`Globalny TTS ustawiony na ${res.engine}: ${res.voice} (${formatTtsSpeed(res.speed ?? speed)})`);
     await loadConfig();
   } catch (err) {
     if (out) out.innerHTML = `<div class="alert alert-err">Błąd zapisu globalnego TTS: ${esc(err.message)}</div>`;
@@ -5007,6 +5032,14 @@ document.addEventListener("DOMContentLoaded", () => {
       populateTtsVoiceDropdown(eng, eng === globalTtsConfigCache?.engine ? globalTtsConfigCache?.voice : "");
     }
   });
+  $("#tts-global-speed")?.addEventListener("input", () => {
+    setTtsSpeedUi($("#tts-global-speed").value);
+  });
+  $$("[data-tts-speed]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      setTtsSpeedUi(btn.getAttribute("data-tts-speed"));
+    })
+  );
   $("#btn-tts-test")?.addEventListener("click", () => testSelectedTtsVoice());
   $("#btn-tts-save-global")?.addEventListener("click", () => saveGlobalTtsConfig());
   $$(".chip[data-prompt]").forEach((btn) =>
