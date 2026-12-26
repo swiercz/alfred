@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from orchestrator.admin_server import (
     AlfredAdminContext,
@@ -108,17 +109,23 @@ class _FakePG:
     def __init__(self) -> None:
         self.purge_calls: list[dict[str, Any]] = []
         self.saved_l1: list[dict[str, Any]] = []
+        self.vault_reads: list[dict[str, Any]] = []
         self.l3_rows = [
             L3Fact(fact_id=1, scope="HOUSEHOLD", content="Romek chodzi do przedszkola Motylki.", owner_id="przemek", category="family"),
             L3Fact(fact_id=2, scope="PRIVATE:przemek", content="TAJNY prezent urodzinowy dla Marty: zegarek.", owner_id="przemek", category="gift"),
-            L3Fact(fact_id=3, scope="HOUSEHOLD", content="Sekretna notatka z flagą SECRET.", owner_id="marta", category="general", flags=frozenset({"SECRET"})),
+            L3Fact(fact_id=3, scope="PRIVATE:marta", content="TAJNY prezent Marty dla Przemka: słuchawki.", owner_id="marta", category="gift"),
         ]
 
     def load_router_examples(self) -> list[tuple[str, str, str]]:
         return []
 
-    def search_memory_l3(self, _q: str, **_kw: Any) -> list[L3Fact]:
-        return list(self.l3_rows)
+    def search_memory_l3(self, q: str, **_kw: Any) -> list[L3Fact]:
+        if any(w in (q or "").lower() for w in ("prezent", "sejf", "zegarek", "urodzin")):
+            return list(self.l3_rows)
+        return [self.l3_rows[0]]
+
+    def log_vault_access(self, **kwargs: Any) -> None:
+        self.vault_reads.append(kwargs)
 
     def recent_l2_summaries(self, **_kw: Any) -> list[dict[str, Any]]:
         return []
@@ -353,7 +360,7 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(len(rl1_via_browse["rows"]), 1)
                 ctx.debug_mode = False
 
-                # 2. Full-Flow Chat through mocked Gemini: vault PRIVATE:przemek & SECRET MUST NEVER leak!
+                # 2. Full-Flow Chat through mocked Gemini: safe general question + PII scrub
                 ctx.debug_mode = True
                 chat_res = post_json(
                     "/api/chat",
@@ -366,20 +373,78 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 )
                 self.assertEqual(chat_res["backend"], "gemini")
                 self.assertEqual(chat_res["model_used"], "gemini-3.1-flash-lite")
-                self.assertTrue(chat_res["vaults_excluded"])
-                self.assertEqual(chat_res["l3_used"], 1)  # ONLY the 1 HOUSEHOLD fact, NEVER PRIVATE:* or SECRET!
+                self.assertFalse(chat_res["vault_used"])
+                self.assertEqual(chat_res["l3_used"], 1)
                 self.assertIn("debug_context", chat_res)
                 self.assertEqual(len(chat_res["debug_context"]["l3_facts"]), 1)
                 self.assertFalse(chat_res["saved_to_memory"])
                 self.assertEqual(chat_res["memory_save"]["reason"], "disabled")
                 self.assertEqual(len(fake_pg.saved_l1), 0)
                 self.assertEqual(len(fake_r.stream_entries), 0)
-                ctx.debug_mode = False
                 self.assertIn("<PHONE_1>", chat_res["pii_masked"])
                 self.assertIn("Canberra", chat_res["text"])
                 for sent_payload in fake_gem.received_prompts:
                     self.assertNotIn("TAJNY prezent", sent_payload)
-                    self.assertNotIn("Sekretna notatka", sent_payload)
+
+                # 2a. Vault usage in Admin Web Chat MUST follow real HouseMode & channel rules!
+                #     - SOLO_PRZEMEK + public: unlocks PRIVATE:przemek, forces LOCAL Bocian (0 Gemini!),
+                #       logs vault_access_log, and NEVER dumps raw vault text into debug_context!
+                gem_calls_before = len(fake_gem.received_prompts)
+                with patch("orchestrator.turn_handler.stream_openai_sse", return_value=iter(["Masz zapisany zegarek dla Marty."])):
+                    solo_vault = post_json(
+                        "/api/chat",
+                        {
+                            "question": "Co mam w moim prywatnym sejfie o prezencie dla Marty?",
+                            "speaker": "przemek",
+                            "zone": "biuro",
+                            "house_mode": "SOLO_PRZEMEK",
+                            "channel": "public",
+                        },
+                    )
+                self.assertEqual(solo_vault["backend"], "bocian")
+                self.assertEqual(len(fake_gem.received_prompts), gem_calls_before)  # ZERO cloud egress!
+                self.assertTrue(solo_vault["vault_used"])
+                self.assertTrue(solo_vault["sensitive_context_downgrade"])
+                self.assertGreaterEqual(len(fake_pg.vault_reads), 1)
+                self.assertEqual(fake_pg.vault_reads[-1]["owner_id"], "przemek")
+                # Debug JSON must NEVER leak raw vault text!
+                self.assertNotIn("TAJNY prezent", json.dumps(solo_vault["debug_context"]))
+
+                #     - FAMILY + public: PRIVATE:przemek MUST be withheld (vault_used=False, vault_withheld=True)!
+                with patch("orchestrator.turn_handler.stream_openai_sse", return_value=iter(["Szczegóły wyślę na Signal."])):
+                    fam_blocked = post_json(
+                        "/api/chat",
+                        {
+                            "question": "Co mam w moim prywatnym sejfie o prezencie dla Marty?",
+                            "speaker": "przemek",
+                            "zone": "salon",
+                            "house_mode": "FAMILY",
+                            "channel": "public",
+                        },
+                    )
+                self.assertFalse(fam_blocked["vault_used"])
+                self.assertTrue(fam_blocked["vault_withheld"])
+                self.assertIsNotNone(fam_blocked["private_channel_note"])
+
+                #     - FAMILY + channel="private" (Signal 1:1): unlocks ONLY requester's vault (PRIVATE:przemek),
+                #       keeps PRIVATE:marta withheld, forces LOCAL Bocian!
+                with patch("orchestrator.turn_handler.stream_openai_sse", return_value=iter(["Na Signal: zegarek."])):
+                    priv_ch = post_json(
+                        "/api/chat",
+                        {
+                            "question": "Jaki prezent zapisałem dla Marty?",
+                            "speaker": "przemek",
+                            "zone": "salon",
+                            "house_mode": "FAMILY",
+                            "channel": "private",
+                        },
+                    )
+                self.assertEqual(priv_ch["backend"], "bocian")
+                self.assertTrue(priv_ch["vault_used"])
+                self.assertTrue(priv_ch["vault_withheld"])  # PRIVATE:marta still withheld!
+                self.assertEqual(priv_ch["channel"], "private")
+                self.assertEqual(len(fake_gem.received_prompts), gem_calls_before)  # ZERO cloud egress!
+                ctx.debug_mode = False
 
                 # 2b. Optional chat memory persistence: save_to_memory=True writes L1 PG + stream:l1_transcripts
                 mem_on = post_json(

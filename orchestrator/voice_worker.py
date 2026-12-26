@@ -134,12 +134,14 @@ class VoiceWorker:
 
         privacy = self.privacy_provider(zone)
         q_emb = self.embedder.embed_query(question) if self.embedder is not None else None
+        max_dist = 0.23 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
         l3_candidates = (
             self.pg.search_memory_l3(
                 question,
                 limit=6,
                 include_unconfirmed=True,
                 query_embedding=q_emb,
+                max_vector_distance=max_dist,
             )
             if self.pg is not None
             else []

@@ -51,9 +51,9 @@ _PRIVATE_OFF_RE = re.compile(
 
 
 def has_sensitive_context(facts: Iterable[L3Fact]) -> bool:
-    """True if any retrieved fact belongs to a private vault or sensitive category (Fail-Safe Local)."""
+    """True if any retrieved fact belongs to a private vault, SECRET flag, or sensitive category (Fail-Safe Local)."""
     for f in facts:
-        if f.scope.startswith("PRIVATE:") or f.category in SENSITIVE_FACT_CATEGORIES:
+        if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags or f.category in SENSITIVE_FACT_CATEGORIES:
             return True
     return False
 

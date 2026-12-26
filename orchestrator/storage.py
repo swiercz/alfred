@@ -272,6 +272,7 @@ class PostgresStore:
         limit: int = 8,
         include_unconfirmed: bool = False,
         query_embedding: list[float] | None = None,
+        max_vector_distance: float | None = None,
     ) -> list[L3Fact]:
         """Hybrid search over memory_l3: Reciprocal Rank Fusion of GIN FTS + pgvector cosine similarity."""
         q = (query or "").strip()
@@ -335,17 +336,31 @@ class PostgresStore:
             # 2. Vector semantic search (pgvector HNSW cosine distance)
             if query_embedding:
                 vec_lit = format_pgvector(query_embedding)
-                cur.execute(
-                    f"""
-                    SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                    FROM memory_l3
-                    WHERE embedding IS NOT NULL
-                      {conf_clause}
-                    ORDER BY embedding <=> %s::vector ASC
-                    LIMIT %s
-                    """,
-                    (vec_lit, int(limit) * 2),
-                )
+                if max_vector_distance is not None:
+                    cur.execute(
+                        f"""
+                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                        FROM memory_l3
+                        WHERE embedding IS NOT NULL
+                          AND (embedding <=> %s::vector) <= %s
+                          {conf_clause}
+                        ORDER BY embedding <=> %s::vector ASC
+                        LIMIT %s
+                        """,
+                        (vec_lit, float(max_vector_distance), vec_lit, int(limit) * 2),
+                    )
+                else:
+                    cur.execute(
+                        f"""
+                        SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
+                        FROM memory_l3
+                        WHERE embedding IS NOT NULL
+                          {conf_clause}
+                        ORDER BY embedding <=> %s::vector ASC
+                        LIMIT %s
+                        """,
+                        (vec_lit, int(limit) * 2),
+                    )
                 for rank, r in enumerate(cur.fetchall(), start=1):
                     fact = _row_to_fact(r)
                     facts_by_id[fact.fact_id] = fact

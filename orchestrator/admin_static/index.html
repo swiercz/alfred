@@ -17,9 +17,9 @@
         </div>
       </div>
 
-      <div class="vault-shield" title="Wszystkie zapytania SQL w tym panelu twardo wykluczają scope PRIVATE:* i flagę SECRET">
-        🔒 Sejfy: <strong>ZABLOKOWANE</strong>
-        <div class="vault-shield-sub">Zero dostępu do danych PRIVATE:*</div>
+      <div class="vault-shield" title="Przeglądanie, statystyki, KG i kasowanie w panelu twardo wykluczają scope PRIVATE:* i flagę SECRET. Czat używa sejfów wyłącznie zgodnie z trybem (SOLO_* / kanał prywatny) i lokalnym Bocianem.">
+        🔒 Podgląd sejfów: <strong>ZABLOKOWANY</strong>
+        <div class="vault-shield-sub">Czat używa sejfów wg trybu SOLO / 1:1</div>
       </div>
 
       <div id="debug-badge" class="debug-shield hidden" title="Uruchomiono z ALFRED_ADMIN_DEBUG=1 / --debug">
@@ -94,6 +94,13 @@
               </select>
             </label>
             <label>
+              Kanał (Sejfy / Signal)
+              <select id="chat-channel">
+                <option value="public" selected>Publiczny (głos — sejf tylko w SOLO_*)</option>
+                <option value="private">Prywatny 1:1 (Signal — sejf mówcy)</option>
+              </select>
+            </label>
+            <label>
               Ścieżka przepływu
               <select id="chat-mode">
                 <option value="auto" selected>Auto (Router L1 → HA / Bocian / Gemini)</option>
@@ -126,7 +133,7 @@
           <div id="chat-messages" class="chat-messages">
             <div class="chat-empty">
               Wpisz polecenie lub kliknij jeden z szybkich testów powyżej.<br />
-              Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → AdaptiveQueryClassifier → filtr L3 (bez sejfów) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
+              Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → Hybrydowy Router E5 → <code>filter_l3_facts</code> (z sejfami w SOLO_* / kanale prywatnym 1:1) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
             </div>
           </div>
           <form id="chat-form" class="chat-input-bar">

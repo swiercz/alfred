@@ -46,7 +46,7 @@ from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
 from .message_bridges import BridgeHealthMonitor, MatrixReadOnlyClient, parse_matrix_sync_accounts
 from .pii import PolishPiiScrubber
-from .privacy import HouseMode, PrivacyState
+from .privacy import HouseMode, PrivacyState, filter_l3_facts
 from .router import RouteTarget, classify_query, get_default_classifier
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore
 from .streaming import GeminiClient, GeminiModelRouter
@@ -966,6 +966,7 @@ class AlfredAdminContext:
         speaker: str = "przemek",
         zone: str = "biuro",
         house_mode: str = "SOLO_PRZEMEK",
+        channel: str = "public",  # 'public' (room voice) | 'private' (1:1 Signal DM)
         children_present: bool = False,
         remote_audience: bool = False,
         private_mode: bool = False,
@@ -973,9 +974,18 @@ class AlfredAdminContext:
         chat_mode: str = "auto",  # 'auto' | 'mediator' | 'research'
         on_sentence: Any = None,
     ) -> dict[str, Any]:
-        """Execute the COMPLETE Alfred production pipeline (strictly excluding PRIVATE:* vaults!)."""
+        """Execute the COMPLETE Alfred production pipeline (respecting mode-based vault access!).
+
+        While admin memory-browsing endpoints strictly forbid reading personal vaults,
+        the interactive Web Chat runs the exact production `TurnHandler` + `filter_l3_facts`:
+        - `SOLO_PRZEMEK` / `SOLO_MARTA` (without REMOTE_AUDIENCE) or `channel='private'` unlocks
+          the matching owner's vault (and forces 100% local Bocian, zero Gemini egress).
+        - `FAMILY`, `GUESTS`, `RELATIVES`, `STRANGERS`, `REMOTE_AUDIENCE` on `channel='public'`
+          withhold personal vaults cleanly.
+        """
         t0 = time.monotonic()
         first_sent_ms: float | None = None
+        ch = "private" if str(channel or "public").strip().lower() == "private" else "public"
 
         def _wrapped_sentence(sent: str) -> None:
             nonlocal first_sent_ms
@@ -1012,7 +1022,10 @@ class AlfredAdminContext:
                 "total_ms": round((time.monotonic() - t0) * 1000, 1),
                 "pii_masked": [],
                 "l3_used": 0,
-                "vaults_excluded": True,
+                "l3_public_used": 0,
+                "vault_used": False,
+                "vault_withheld": False,
+                "channel": ch,
                 "tool_results": [],
                 "blocked_tools": [],
                 "signal_details": None,
@@ -1051,7 +1064,7 @@ class AlfredAdminContext:
             private_mode=bool(zone_priv),
         )
 
-        # 3. Retrieve NON-VAULT L3 candidates & recent L2 summary (HARD VAULT EXCLUSION!)
+        # 3. Retrieve L3 candidates (including vault candidates; TurnHandler's filter_l3_facts enforces mode/channel rules!)
         q_emb = None
         if self.embedder is not None:
             try:
@@ -1059,12 +1072,25 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.debug("Admin chat embed failed: %s", exc)
         raw_l3 = []
+        max_dist = 0.23 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
         try:
-            raw_l3 = self.pg.search_memory_l3(q, limit=6, query_embedding=q_emb)
+            raw_l3 = self.pg.search_memory_l3(
+                q,
+                limit=6,
+                include_unconfirmed=True,
+                query_embedding=q_emb,
+                max_vector_distance=max_dist,
+            )
         except Exception as exc:
             log.debug("Admin chat L3 search failed: %s", exc)
-        # HARD VAULT ISOLATION: Admin Web Chat NEVER loads PRIVATE:* or SECRET facts!
-        public_l3 = [f for f in raw_l3 if not f.scope.startswith("PRIVATE:") and "SECRET" not in f.flags]
+
+        # Evaluate effective allowed facts (without double-logging vault audit; TurnHandler performs audit)
+        eff_allowed, _ = filter_l3_facts(raw_l3, privacy, channel=ch, requester_id=requester_id, on_vault_read=None)
+        public_allowed = [f for f in eff_allowed if not f.scope.startswith("PRIVATE:") and "SECRET" not in f.flags]
+        vault_candidates = [f for f in raw_l3 if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags]
+        vault_allowed = [f for f in eff_allowed if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags]
+        vault_used = len(vault_allowed) > 0
+        vault_withheld = len(vault_candidates) > len(vault_allowed)
 
         l2_summary = ""
         try:
@@ -1096,7 +1122,7 @@ class AlfredAdminContext:
                 positions=l2_summary or f"{speaker_name}: {q}",
                 requester_id=requester_id,
                 speaker_name=speaker_name,
-                channel="public",
+                channel=ch,
                 privacy=privacy,
                 now_label=now_label,
                 presence_label=presence_label,
@@ -1107,13 +1133,12 @@ class AlfredAdminContext:
                 question=q,
                 requester_id=requester_id,
                 speaker_name=speaker_name,
-                channel="public",
+                channel=ch,
                 privacy=privacy,
                 now_label=now_label,
                 presence_label=presence_label,
-                l3_candidates=public_l3,
+                l3_candidates=raw_l3,
                 l2_summary=l2_summary,
-                query_embedding=q_emb,
                 on_sentence=_wrapped_sentence,
             )
         else:
@@ -1122,12 +1147,12 @@ class AlfredAdminContext:
                 requester_id=requester_id,
                 speaker_name=speaker_name,
                 zone=zone,
-                channel="public",
+                channel=ch,
                 privacy=privacy,
                 voice_access=voice_access,
                 now_label=now_label,
                 presence_label=presence_label,
-                l3_candidates=public_l3,
+                l3_candidates=raw_l3,
                 l2_summary=l2_summary,
                 query_embedding=q_emb,
                 on_sentence=_wrapped_sentence,
@@ -1151,7 +1176,7 @@ class AlfredAdminContext:
             "route": res.route.value,
             "pre_router_confidence": round(pre_decision.confidence, 3),
             "pre_router_reason": pre_decision.reason,
-            "sensitive_context_downgrade": has_sensitive_context(public_l3),
+            "sensitive_context_downgrade": has_sensitive_context(eff_allowed),
             "backend": res.backend,
             "model_used": (
                 self.gemini.last_used_model
@@ -1161,8 +1186,11 @@ class AlfredAdminContext:
             "ttft_ms": first_sent_ms if first_sent_ms is not None else total_ms,
             "total_ms": total_ms,
             "pii_masked": pii_tags,
-            "l3_used": len(public_l3),
-            "vaults_excluded": True,
+            "l3_used": len(eff_allowed),
+            "l3_public_used": len(public_allowed),
+            "vault_used": vault_used,
+            "vault_withheld": vault_withheld,
+            "channel": ch,
             "tool_results": res.tool_results,
             "blocked_tools": res.blocked_tools,
             "signal_details": res.signal_details,
@@ -1183,11 +1211,15 @@ class AlfredAdminContext:
                     if pre_decision.probabilities
                     else {}
                 ),
+                "channel": ch,
+                "vault_used": vault_used,
+                "vault_withheld": vault_withheld,
                 "memory_save": memory_save,
                 "l2_summary": l2_summary or "(brak bieżącej sesji L2 w strefie)",
+                # Raw PRIVATE:* / SECRET contents are NEVER dumped in debug JSON (browse stays vault-free)
                 "l3_facts": [
                     {"id": f.fact_id, "scope": f.scope, "category": f.category, "content": f.content}
-                    for f in public_l3
+                    for f in public_allowed
                 ],
             }
         return out
@@ -1516,6 +1548,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         speaker=str(body.get("speaker") or "przemek"),
                         zone=str(body.get("zone") or "biuro"),
                         house_mode=str(body.get("house_mode") or "SOLO_PRZEMEK"),
+                        channel=str(body.get("channel") or "public"),
                         children_present=bool(body.get("children_present", False)),
                         remote_audience=bool(body.get("remote_audience", False)),
                         private_mode=bool(body.get("private_mode", False)),
@@ -1555,6 +1588,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     speaker=str(body.get("speaker") or "przemek"),
                     zone=str(body.get("zone") or "biuro"),
                     house_mode=str(body.get("house_mode") or "SOLO_PRZEMEK"),
+                    channel=str(body.get("channel") or "public"),
                     children_present=bool(body.get("children_present", False)),
                     remote_audience=bool(body.get("remote_audience", False)),
                     private_mode=bool(body.get("private_mode", False)),

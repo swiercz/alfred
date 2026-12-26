@@ -91,7 +91,7 @@ sh tools/cache-test.sh                 # test pamięci podręcznej KV (2,1k tok:
 
 ### 6. Czat i API w przeglądarce
 
-- **https://172.23.0.7:8444** — **Panel Administracyjny Alfreda i Czat Full-Flow** (bez dostępu do sejfów `PRIVATE:*`: trwała historia czatu, opcjonalny zapis wiadomości z czatu do pamięci L1→L2→L3, edytor i wizualizacja **Grafu Wiedzy (KG)**, statystyki, kasowanie z zakresu dat, pełne czyszczenie pamięci z zachowaniem loginów czatów, osobne wylogowanie/usuwanie loginów WhatsApp/Messenger/Signal, maskowane tokeny `.env`, logi Docker i pełny czat SSE przez `TurnHandler`). Przeglądanie surowej pamięci L1 (PG + Redis RAM), L2, jawnego L3 i KG włącza się trybem debug:
+- **https://172.23.0.7:8444** — **Panel Administracyjny Alfreda i Czat Full-Flow** (przeglądanie/statystyki/KG/audyt bez dostępu do sejfów `PRIVATE:*`; sam czat pełnego flow używa sejfów zgodnie z `filter_l3_facts` w trybach `SOLO_*` i kanale prywatnym 1:1 wyłącznie lokalnie przez Bociana; trwała historia czatu, opcjonalny zapis do pamięci L1→L2→L3, edytor i wizualizacja **Grafu Wiedzy (KG)**, kasowanie z zakresu dat, pełne czyszczenie pamięci z zachowaniem loginów czatów, osobne wylogowanie/usuwanie loginów WhatsApp/Messenger/Signal, maskowane tokeny `.env`, logi Docker). Przeglądanie surowej pamięci L1 (PG + Redis RAM), L2, jawnego L3 i KG włącza się trybem debug:
   ```bash
   bash tools/admin_debug.sh on     # włącz podgląd pamięci L1/L2/L3 (sejfy PRIVATE:* nadal zablokowane)
   bash tools/admin_debug.sh off    # wróć do trybu normalnego (tylko statystyki i kasowanie)

@@ -162,6 +162,7 @@ function saveChatPrefs() {
         speaker: $("#chat-speaker").value,
         zone: $("#chat-zone").value,
         house_mode: $("#chat-house-mode").value,
+        channel: $("#chat-channel").value,
         chat_mode: $("#chat-mode").value,
         children_present: $("#chat-children").checked,
         remote_audience: $("#chat-remote").checked,
@@ -181,6 +182,7 @@ function restoreChatPrefsAndHistory() {
       if (prefs.speaker) $("#chat-speaker").value = prefs.speaker;
       if (prefs.zone) $("#chat-zone").value = prefs.zone;
       if (prefs.house_mode) $("#chat-house-mode").value = prefs.house_mode;
+      if (prefs.channel) $("#chat-channel").value = prefs.channel;
       if (prefs.chat_mode) $("#chat-mode").value = prefs.chat_mode;
       $("#chat-children").checked = !!prefs.children_present;
       $("#chat-remote").checked = !!prefs.remote_audience;
@@ -260,7 +262,9 @@ function renderAlfredDone(row, res) {
   const modelTag = res.model_used && res.model_used !== res.backend ? ` (${res.model_used})` : "";
   pills.push(`<span class="pill ${backendClass}">Backend: ${esc(res.backend + modelTag)}</span>`);
   pills.push(`<span class="pill pill-muted">TTFT: ${esc(res.ttft_ms)} ms • Razem: ${esc(res.total_ms)} ms</span>`);
-  if (res.l3_used) pills.push(`<span class="pill pill-muted">L3 jawne: ${esc(res.l3_used)}</span>`);
+  if (res.l3_used) pills.push(`<span class="pill pill-muted">L3 użyte: ${esc(res.l3_used)}</span>`);
+  if (res.vault_used) pills.push(`<span class="pill pill-warn">🔐 Sejf użyty (100% lokalnie)</span>`);
+  if (res.vault_withheld) pills.push(`<span class="pill pill-muted">🔒 Sejf ukryty w tym trybie</span>`);
   if (res.sensitive_context_downgrade) pills.push(`<span class="pill pill-warn">Fail-Safe Local</span>`);
   if (res.pii_masked && res.pii_masked.length) {
     pills.push(`<span class="pill pill-warn">PII zamaskowane: ${esc(res.pii_masked.join(", "))}</span>`);
@@ -310,6 +314,7 @@ async function sendChatMessage(question) {
     speaker: $("#chat-speaker").value,
     zone: $("#chat-zone").value,
     house_mode: $("#chat-house-mode").value,
+    channel: $("#chat-channel").value,
     chat_mode: $("#chat-mode").value,
     children_present: $("#chat-children").checked,
     remote_audience: $("#chat-remote").checked,
@@ -317,7 +322,8 @@ async function sendChatMessage(question) {
     save_to_memory: $("#chat-save-memory").checked,
   };
   const memTag = payload.save_to_memory ? " • 💾 pamięć ON" : "";
-  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode} • ${payload.chat_mode}${memTag}`;
+  const chTag = payload.channel === "private" ? " • 🔒 1:1" : "";
+  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}`;
   appendUserBubble(q, ctxLabel);
   const hist = loadChatHistory();
   hist.push({ role: "user", text: q, ctxLabel, ts: Date.now() });
@@ -1080,7 +1086,7 @@ document.addEventListener("DOMContentLoaded", () => {
     sendChatMessage(val);
   });
   $("#btn-chat-clear").addEventListener("click", clearChatHistory);
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory"].forEach((s) =>
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory"].forEach((s) =>
     $(s).addEventListener("change", saveChatPrefs)
   );
   $$(".chip[data-prompt]").forEach((btn) =>
