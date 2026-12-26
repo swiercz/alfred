@@ -56,6 +56,12 @@
           <button type="button" id="btn-toggle-sidebar" class="btn btn-secondary btn-sm" title="Zwiń / rozwiń pasek boczny (⌘B)">◧</button>
           <h1 id="page-title">Czat Alfreda — Pełny Flow Produkcyjny</h1>
           <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
+          <details id="jobs-tray" class="jobs-tray">
+            <summary id="jobs-tray-pill" class="pill pill-muted" title="Aktywne zadania w tle (Dreaming, Backfill, Pass 2 STT, LLM, Nadpisania HPS)">⚙️ 0 w tle</summary>
+            <div id="jobs-tray-pop" class="jobs-tray-pop">
+              <div class="muted-note">Brak aktywnych zadań w tle.</div>
+            </div>
+          </details>
           <button type="button" id="continuous-topbar-pill" class="pill pill-ok cont-topbar-pill hidden" title="Tryb ciągłego nasłuchu domowego jest aktywny — kliknij, aby przejść do czatu">🏠 Nasłuch: ON</button>
         </div>
         <div class="topbar-right btn-row">
@@ -230,6 +236,100 @@
       <section id="tab-overview" class="tab-panel">
         <div class="grid-3" id="llm-cards"></div>
 
+        <!-- Hardware Telemetry (CPU/RAM/NUMA + 24h Latencies) & Gemini Free Tier Quota -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📈 Telemetria Newtona (CPU / NUMA / RAM &amp; Latencje 24 h)</h2>
+                <div class="muted-note mt-4">Zużycie zasobów kontenerów w podziale na węzły NUMA oraz średnie/p95 czasy odpowiedzi (Bocian, Gemini, STT, TTS).</div>
+              </div>
+              <button type="button" id="btn-telemetry-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+            </div>
+            <div id="telemetry-latencies-bar" class="dbg-pills mt-4"></div>
+            <div id="telemetry-containers-list" class="kv-list mt-8"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🎯 Limity Free Tier Gemini (RPD / RPM / TPM)</h2>
+                <div class="muted-note mt-4">Lokalny licznik użycia na podstawie <code>egress_log</code> zestawiony z limitami Google AI Studio oraz aktywnymi cooldownami.</div>
+              </div>
+              <span id="gemini-quota-total-pill" class="pill pill-blue">0 / 24h</span>
+            </div>
+            <div id="gemini-quota-list" class="kv-list mt-8"></div>
+          </div>
+        </div>
+
+        <!-- HPS Presence Timed Override & Audio Zones / Satellites Map (Dell Wyse) -->
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🏠 Obecność domu (HPS) i tymczasowe nadpisanie</h2>
+                <div class="muted-note mt-4">Bieżący <code>HouseMode</code> i szybkie nadpisanie z timerem (automatyczny powrót po wygaśnięciu TTL w Redis).</div>
+              </div>
+              <span id="hps-live-mode-pill" class="pill pill-blue">ładowanie…</span>
+            </div>
+            <div id="hps-override-status" class="mt-4"></div>
+            <div class="quick-prompts mt-8">
+              <button type="button" class="chip" data-hps-preset="GUESTS" data-hps-mins="180" data-hps-reason="Wizyta gości">🥂 Goście (3 h)</button>
+              <button type="button" class="chip" data-hps-preset="FAMILY" data-hps-mins="60" data-hps-remote="1" data-hps-reason="Spotkanie online">📞 Spotkanie online (1 h)</button>
+              <button type="button" class="chip" data-hps-preset="FAMILY" data-hps-mins="60" data-hps-private="1" data-hps-reason="Tryb prywatny">🔕 Prywatny (1 h)</button>
+              <button type="button" class="chip" data-hps-preset="SOLO_PRZEMEK" data-hps-mins="120" data-hps-reason="Praca solo">👤 Solo Przemek (2 h)</button>
+              <button type="button" class="chip" data-hps-clear="1">↩️ Powrót do Auto</button>
+            </div>
+            <div class="inline-controls mt-8">
+              <select id="hps-ov-mode" class="select-sm">
+                <option value="GUESTS">🎉 GUESTS (Goście)</option>
+                <option value="RELATIVES">👴 RELATIVES (Rodzina)</option>
+                <option value="CARETAKER">🧸 CARETAKER (Opiekunka)</option>
+                <option value="FAMILY">👨‍👩‍👦 FAMILY</option>
+                <option value="SOLO_PRZEMEK">👤 SOLO_PRZEMEK</option>
+                <option value="SOLO_MARTA">👤 SOLO_MARTA</option>
+                <option value="STRANGERS">🚨 STRANGERS</option>
+                <option value="EMPTY">🚪 EMPTY</option>
+              </select>
+              <select id="hps-ov-mins" class="select-sm">
+                <option value="30">30 min</option>
+                <option value="60" selected>1 godzina</option>
+                <option value="180">3 godziny</option>
+                <option value="360">6 godzin</option>
+              </select>
+              <label class="chk"><input type="checkbox" id="hps-ov-remote" /> 📞 Call</label>
+              <label class="chk"><input type="checkbox" id="hps-ov-private" /> 🔕 Priv</label>
+              <button type="button" id="btn-hps-ov-apply" class="btn btn-primary btn-sm">⏱️ Ustaw</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🎙️ Mapa stref i satelitów audio (Dell Wyse)</h2>
+                <div class="muted-note mt-4">Stan stref, bufor RAM L1, tryb prywatny i szybki test komunikatu głosowego (Redis TTS Bus + przeglądarka).</div>
+              </div>
+              <span id="audio-gw-status-pill" class="pill pill-muted">Gateway: …</span>
+            </div>
+            <div id="audio-zones-grid" class="grid-2 mt-8" style="gap:8px"></div>
+          </div>
+        </div>
+
+        <!-- One-Click Smoke Test / Golden Prompts Suite (0 Gemini quota) -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🧪 Pakiet testów dymnych (Golden Prompts — 0 zapytań Gemini)</h2>
+              <div class="muted-note mt-4">Szybka diagnostyka 8 krytycznych warstw po zmianach: PG/Redis, Bocian/Gemma/AudioGateway, Resident-Only Wake, Hard Block U19, izolacja sejfów, PII Scrubbing, hybrydowy router E5 oraz TTS.</div>
+            </div>
+            <div class="btn-row">
+              <span id="smoke-summary-pill" class="pill pill-muted">Nie uruchamiano</span>
+              <button type="button" id="btn-run-smoke-tests" class="btn btn-primary btn-sm">▶ Uruchom testy regresji</button>
+            </div>
+          </div>
+          <div id="smoke-results-grid" class="smoke-grid mt-8"></div>
+        </div>
+
         <div class="grid-2">
           <div class="card">
             <div class="card-header">
@@ -369,6 +469,72 @@
             </div>
           </div>
           <div id="dreaming-job-status" class="mt-12"></div>
+        </div>
+
+        <!-- 1B. Knowledge Hygiene Inbox + Permanent L3 Fact + Embedding Backfill -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>📬 Skrzynka weryfikacji wiedzy (L3 / Konflikty / Duplikaty KG / Wektory)</h2>
+              <div class="muted-note mt-4">Zatwierdzaj nowe fakty L3, rozstrzygaj sprzeczności, scalaj duplikaty encji w Grafie Wiedzy, dodawaj stałe fakty ręcznie i uzupełniaj brakujące osadzenia <code>pgvector</code>.</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-open-manual-l3" class="btn btn-primary btn-sm">➕ Zapamiętaj fakt L3 na stałe</button>
+              <button type="button" id="btn-backfill-embeddings" class="btn btn-secondary btn-sm">🧲 Dogeneruj brakujące wektory</button>
+              <button type="button" id="btn-inbox-refresh" class="btn btn-secondary btn-sm">↻ Odśwież skrzynkę</button>
+            </div>
+          </div>
+          <div id="kb-inbox-pills" class="dbg-pills mt-4"></div>
+          <div class="grid-3 mt-12">
+            <div class="subcard">
+              <div class="card-header">
+                <strong>🆕 Niepotwierdzone fakty L3</strong>
+                <span id="inbox-unconf-cnt" class="pill pill-muted">0</span>
+              </div>
+              <div id="inbox-unconf-list" class="kv-list" style="max-height:280px;overflow-y:auto"></div>
+            </div>
+            <div class="subcard">
+              <div class="card-header">
+                <strong>⚠️ Potencjalne sprzeczności / duplikaty L3</strong>
+                <span id="inbox-conflicts-cnt" class="pill pill-muted">0</span>
+              </div>
+              <div id="inbox-conflicts-list" class="kv-list" style="max-height:280px;overflow-y:auto"></div>
+            </div>
+            <div class="subcard">
+              <div class="card-header">
+                <strong>🕸️ Duplikaty encji KG (scal 1 klikiem)</strong>
+                <span id="inbox-dups-cnt" class="pill pill-muted">0</span>
+              </div>
+              <div id="inbox-dups-list" class="kv-list" style="max-height:280px;overflow-y:auto"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 1C. Semantic RAG Search Playground (0 LLM calls / 0 Gemini quota!) -->
+        <div class="card">
+          <details id="rag-playground-drawer">
+            <summary class="drawer-summary">🔎 Tester wyszukiwania semantycznego (RAG Playground — 0 wywołań LLM, podgląd score pgvector + prywatności)</summary>
+            <div class="filter-bar mt-12">
+              <input type="text" id="rag-test-q" placeholder="Wpisz pytanie, np. Na co Romek ma uczulenie? lub Co pisaliśmy o przedszkolu?" />
+              <select id="rag-test-speaker" class="select-sm">
+                <option value="przemek" selected>👤 Przemek</option>
+                <option value="marta">👤 Marta</option>
+              </select>
+              <select id="rag-test-mode" class="select-sm">
+                <option value="SOLO_PRZEMEK" selected>SOLO_PRZEMEK</option>
+                <option value="SOLO_MARTA">SOLO_MARTA</option>
+                <option value="FAMILY">FAMILY</option>
+                <option value="RELATIVES">RELATIVES</option>
+                <option value="GUESTS">GUESTS</option>
+              </select>
+              <select id="rag-test-channel" class="select-sm">
+                <option value="public" selected>🔊 Głos (public)</option>
+                <option value="private">🔒 Signal 1:1 (private)</option>
+              </select>
+              <button type="button" id="btn-rag-test-run" class="btn btn-primary btn-sm">🔎 Testuj RAG</button>
+            </div>
+            <div id="rag-test-output" class="mt-8"></div>
+          </details>
         </div>
 
         <!-- 2. Debug Memory & Vault Browser (elevated right below Dreaming for ergonomic workflow) -->
@@ -767,6 +933,21 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <div class="card mt-12">
           <div class="card-header">
             <div>
+              <h2>✨ Inteligentne sugestie mapowania kontaktów i <code>Osoba#</code></h2>
+              <div class="muted-note mt-4">Automatyczne dopasowania rozmyte (fuzzy match po imieniu, numerze tel. i aliasach) dla niezmapowanych nadawców z WhatsApp/Messenger oraz wykrytych klastrów głosowych <code>Osoba#</code>.</div>
+            </div>
+            <div class="btn-row">
+              <span id="match-sug-pill" class="pill pill-muted">0 sugestii</span>
+              <button type="button" id="btn-match-sug-accept-high" class="btn btn-primary btn-sm" disabled>✅ Zatwierdź pewne (≥ 85%)</button>
+              <button type="button" id="btn-match-sug-refresh" class="btn btn-secondary btn-sm">↻ Skanuj</button>
+            </div>
+          </div>
+          <div id="match-sug-list" class="kv-list mt-8" style="max-height:260px;overflow-y:auto"></div>
+        </div>
+
+        <div class="card mt-12">
+          <div class="card-header">
+            <div>
               <h2>🔎 Wykryte kontakty z WhatsApp, Messenger i Signal (mapowanie 1 kliknięciem)</h2>
               <div class="muted-note mt-4">Lista kontaktów odczytana bezpośrednio z mostków (<code>mautrix_whatsapp</code> + numery z <code>whatsmeow_lid_map</code>, <code>mautrix_meta</code> + ID Facebooka) oraz archiwum wiadomości. Przypisz kontakt do osoby z katalogu albo utwórz nową osobę jednym kliknięciem.</div>
             </div>
@@ -848,6 +1029,29 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <button type="button" class="subtab-btn" data-bio-subtab="clusters">🔍 Nieznani mówcy (Osoba#) <span id="bio-clusters-badge" class="pill pill-muted" style="margin-left:4px">0</span></button>
             <button type="button" class="subtab-btn" data-bio-subtab="inbox">📥 Przypisywanie post factum (nagrania) <span id="bio-inbox-badge" class="pill pill-muted" style="margin-left:4px">0</span></button>
             <button type="button" class="subtab-btn" data-bio-subtab="l1">🎙️ Przypisywanie mówcy w pamięci L1</button>
+            <button type="button" class="subtab-btn" data-bio-subtab="matrix">📊 Macierz podobieństwa i jakość próbek</button>
+          </div>
+        </div>
+
+        <!-- SUBTAB 4: Voice Similarity Matrix & Sample Outlier Cohesion -->
+        <div id="bio-panel-matrix" class="bio-panel mt-12">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📊 Macierz podobieństwa głosów (cosine similarity) i wykrywanie słabych próbek</h2>
+                <div class="muted-note mt-4">Sprawdź separację między wzorcami domowników względem progu dopasowania oraz znajdź zaszumione próbki WAV (outliery &lt; 65% spójności z centroidem osoby).</div>
+              </div>
+              <button type="button" id="btn-bio-matrix-refresh" class="btn btn-primary btn-sm">🔄 Przelicz macierz i spójność</button>
+            </div>
+            <div id="bio-matrix-risks" class="mt-8"></div>
+            <div class="table-wrap mt-12" id="bio-matrix-table-wrap"></div>
+            <div class="mt-12">
+              <div class="card-header">
+                <h2>⚠️ Odstające próbki WAV (niska spójność z wzorcem osoby)</h2>
+                <span id="bio-outliers-cnt" class="pill pill-muted">0</span>
+              </div>
+              <div id="bio-outliers-list" class="kv-list mt-4"></div>
+            </div>
           </div>
         </div>
 
@@ -1618,11 +1822,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <div class="muted-note mt-4">Alfred pilnuje spotkań (z czasem dojazdu i godziną wyjścia), pilnych przypomnień, ważnych wiadomości z komunikatorów (<code>action_today</code>) i awarii mostków. Gdy tryb mieszkania, rozmowa online, cisza nocna, kino lub sejf blokują głos — komunikat idzie automatycznie na <strong>Signal 1:1</strong>.</div>
             </div>
             <div class="btn-row">
+              <button type="button" id="btn-proactive-briefing" class="btn btn-secondary btn-sm" title="Wygeneruj i opcjonalnie odsłuchaj poranny briefing Alfreda">☀️ Poranny briefing</button>
+              <button type="button" id="btn-proactive-briefing-speak" class="btn btn-secondary btn-sm" title="Wygeneruj i odczytaj poranny briefing przez globalny TTS">🔊 Odsłuchaj briefing</button>
               <button type="button" id="btn-proactive-check-now" class="btn btn-primary btn-sm">🔎 Skanuj teraz</button>
               <button type="button" id="btn-proactive-refresh" class="btn btn-secondary btn-sm">↻ Odśwież kalendarz</button>
             </div>
           </div>
 
+          <div id="proactive-briefing-box" class="mt-8 hidden"></div>
           <div id="proactive-policy-banner" class="mt-8"></div>
 
           <div class="inline-controls mt-12">
@@ -1795,6 +2002,50 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
+        <!-- Visual Editor for Known Places (+Travel) & iCal Calendar Feeds -->
+        <div class="grid-2 mt-12">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📍 Znane miejsca i czasy dojazdu</h2>
+                <div class="muted-note mt-4">Edytuj wygodnie <code>ALFRED_KNOWN_PLACES_TRAVEL</code>, domyślny czas dojazdu i zapas wyjścia (zapisuje do <code>.env</code> i przeładowuje estymator na żywo).</div>
+              </div>
+              <button type="button" id="btn-places-add-row" class="btn btn-secondary btn-sm">+ Dodaj miejsce</button>
+            </div>
+            <div id="places-rows-wrap" class="mt-8"></div>
+            <div class="controls-grid mt-8">
+              <label>Domyślny dojazd (min)<input type="number" id="places-default-min" min="0" max="360" value="20" /></label>
+              <label>Zapas wyjścia / parking (min)<input type="number" id="places-buffer-min" min="0" max="120" value="10" /></label>
+              <label>Silnik dojazdu
+                <select id="places-provider">
+                  <option value="static">static (znane miejsca + domyślny)</option>
+                  <option value="auto">auto (znane + OSRM)</option>
+                  <option value="osrm">osrm</option>
+                </select>
+              </label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-places-save" class="btn btn-primary btn-sm">💾 Zapisz znane miejsca i dojazd</button>
+            </div>
+            <div id="places-save-status" class="mt-8"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📅 Podpięte kalendarze iCal / ICS</h2>
+                <div class="muted-note mt-4">Zarządzaj feedami <code>.ics</code> (wspólny, osobisty lub <code>work_busy</code> do wyciszania podczas pracy) i testuj parsowanie na żywo.</div>
+              </div>
+              <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj kalendarz</button>
+            </div>
+            <div id="calendars-rows-wrap" class="mt-8"></div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-cal-save" class="btn btn-primary btn-sm">💾 Zapisz kalendarze ICS</button>
+            </div>
+            <div id="calendars-test-output" class="mt-8"></div>
+          </div>
+        </div>
+
         <div class="card mt-12">
           <div class="card-header">
             <h2>📜 Dziennik proaktywnych powiadomień (<code>notifications</code>)</h2>
@@ -1895,6 +2146,27 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
           <div id="config-status" class="mt-8"></div>
         </div>
+
+        <!-- Backup & Restore Snapshots (Secret-free Config/Persons JSON + Live PG Dump) -->
+        <div class="card mt-12">
+          <div class="card-header">
+            <div>
+              <h2>💾 Backup i odtwarzanie konfiguracji (Snapshoty)</h2>
+              <div class="muted-note mt-4">Eksportuj lub przywróć <strong>Katalog osób</strong>, <strong>zakresy czatów</strong> i niepoufne ustawienia <code>.env</code> (nigdy nie eksportuje kluczy API ani tokenów), albo pobierz pełny dump SQL bazy PostgreSQL.</div>
+            </div>
+            <span id="backup-status-pill" class="pill pill-muted">Sprawdzanie…</span>
+          </div>
+          <div id="backup-stats-bar" class="dbg-pills mt-4"></div>
+          <div class="btn-row mt-12">
+            <a href="/api/backup/export" class="btn btn-primary btn-sm" download>⬇️ Pobierz snapshot JSON (bez sekretów)</a>
+            <a href="/api/backup/pg-dump" class="btn btn-secondary btn-sm" download>🐘 Pobierz pełny dump PostgreSQL (.sql)</a>
+            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
+              ⬆️ Wczytaj snapshot JSON (Podgląd / Import)
+              <input type="file" id="backup-import-file" accept=".json,application/json" style="display:none" />
+            </label>
+          </div>
+          <div id="backup-import-preview" class="mt-8"></div>
+        </div>
       </section>
 
       <!-- =================================================================
@@ -1932,8 +2204,26 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <input type="checkbox" id="log-autotail" /> 🔄 Auto-tail
             </label>
             <button id="btn-load-logs" class="btn btn-primary btn-sm">Pobierz logi</button>
+            <button type="button" id="btn-copy-logs" class="btn btn-secondary btn-sm" title="Kopiuj aktualnie przefiltrowane logi do schowka">📋 Kopiuj</button>
+            <button type="button" id="btn-download-logs" class="btn btn-secondary btn-sm" title="Pobierz przefiltrowane logi jako plik .log">⬇️ .log</button>
           </div>
           <pre id="docker-logs-pre" class="log-pre">Wybierz usługę i kliknij „Pobierz logi”.</pre>
+        </div>
+
+        <!-- Privacy Local-vs-Cloud Summary & Interactive PII Scrubber Before/After Tester -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🛡️ Prywatność: Lokalnie vs Chmura &amp; Tester PII Scrubbing (Przed / Po)</h2>
+              <div class="muted-note mt-4">Proporcje zapytań obsłużonych w 100% lokalnie vs wysłanych do Gemini oraz symulator anonimizacji PII przed wysłaniem do chmury.</div>
+            </div>
+            <div id="audit-summary-pills" class="dbg-pills"></div>
+          </div>
+          <div class="filter-bar mt-8">
+            <input type="text" id="pii-test-input" placeholder="Wpisz zdanie z telefonem, mailem, PESEL-em, adresem… np. Zadzwoń na +48 601-234-567" />
+            <button type="button" id="btn-pii-test-run" class="btn btn-primary btn-sm">🕶️ Testuj maskowanie PII</button>
+          </div>
+          <div id="pii-test-output" class="mt-8"></div>
         </div>
 
         <div id="audit-vault-card" class="card hidden">
@@ -2371,8 +2661,101 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </div>
   </div>
 
+  <!-- Modal: Add Permanent L3 Fact ("Zapamiętaj na stałe") -->
+  <div id="manual-l3-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:600px">
+      <div class="card-header">
+        <div>
+          <h2>➕ Zapamiętaj stały fakt w pamięci L3</h2>
+          <div class="muted-note mt-4">Fakt zostanie od razu potwierdzony (<code>confirmed=true</code>) i zindeksowany wektorem E5 (<code>pgvector 1024-dim</code>).</div>
+        </div>
+        <button type="button" id="btn-manual-l3-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <form id="manual-l3-form" class="mt-8">
+        <div class="edit-field-row">
+          <label>Treść faktu *</label>
+          <textarea id="ml3-content" rows="3" required placeholder="np. Romek ma uczulenie na orzechy włoskie i laskowe."></textarea>
+        </div>
+        <div class="grid-3 field-grid" style="gap:8px">
+          <label>Kategoria
+            <select id="ml3-category">
+              <option value="fact">fact (fakt ogólny)</option>
+              <option value="health">health (zdrowie/alergie)</option>
+              <option value="preference">preference (preferencja)</option>
+              <option value="family">family (rodzina)</option>
+              <option value="household">household (dom)</option>
+              <option value="schedule">schedule (harmonogram)</option>
+              <option value="contact">contact (kontakt)</option>
+              <option value="finance">finance (finanse)</option>
+              <option value="note">note (notatka)</option>
+            </select>
+          </label>
+          <label>Zakres prywatności
+            <select id="ml3-scope">
+              <option value="HOUSEHOLD">🏠 HOUSEHOLD (wspólne)</option>
+              <option value="PRIVATE:przemek">🔐 PRIVATE:przemek</option>
+              <option value="PRIVATE:marta">🔐 PRIVATE:marta</option>
+            </select>
+          </label>
+          <label>Właściciel / dotyczy osoby
+            <select id="ml3-owner">
+              <option value="przemek">przemek</option>
+              <option value="marta">marta</option>
+              <option value="romek">romek</option>
+              <option value="household">household</option>
+            </select>
+          </label>
+        </div>
+        <div class="controls-toggles mt-8">
+          <label class="chk"><input type="checkbox" class="ml3-flag" value="PUBLIC" /> 🌍 PUBLIC</label>
+          <label class="chk"><input type="checkbox" class="ml3-flag" value="RELATIVES" /> 👴 RELATIVES</label>
+          <label class="chk"><input type="checkbox" class="ml3-flag" value="CARETAKER" /> 🧸 CARETAKER</label>
+          <label class="chk"><input type="checkbox" class="ml3-flag" value="HIDE_FROM_CHILDREN" /> 🔞 HIDE_FROM_CHILDREN</label>
+          <label class="chk"><input type="checkbox" class="ml3-flag" value="SECRET" /> 🗝️ SECRET</label>
+        </div>
+        <div class="btn-row mt-12" style="justify-content:flex-end">
+          <button type="button" id="btn-manual-l3-cancel" class="btn btn-secondary">Anuluj</button>
+          <button type="submit" class="btn btn-primary">💾 Zapisz fakt L3</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Chronological Person / Topic Timeline -->
+  <div id="timeline-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-wide">
+      <div class="card-header">
+        <div>
+          <h2 id="timeline-title">🕒 Oś czasu pamięci</h2>
+          <div id="timeline-subtitle" class="muted-note mt-4"></div>
+        </div>
+        <button type="button" id="btn-timeline-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <div id="timeline-filters" class="quick-prompts mt-4"></div>
+      <div id="timeline-list" class="timeline-list mt-12"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Messenger-Style Chat Thread View (+ Ignore in L2/L3) -->
+  <div id="chat-thread-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card modal-card-wide">
+      <div class="card-header">
+        <div>
+          <h2 id="thread-title">💬 Widok wątku czatu</h2>
+          <div id="thread-subtitle" class="muted-note mt-4"></div>
+        </div>
+        <div class="btn-row">
+          <span id="thread-scope-pill" class="pill pill-muted"></span>
+          <button type="button" id="btn-thread-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        </div>
+      </div>
+      <div id="thread-stage" class="thread-stage mt-8"></div>
+    </div>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
   <script src="/static/kg_graph.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/extensions.js"></script>
 </body>
 </html>

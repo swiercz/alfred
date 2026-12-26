@@ -1,0 +1,2387 @@
+"""Modular Admin Console Extensions for Alfred (20 Power-User & Ops Features).
+
+Kept cleanly separate from `orchestrator/admin_server.py` so every feature is
+easy to maintain, unit-test in isolation, and respects all Alfred invariants:
+- Vault isolation in normal mode (`ctx.debug_mode == False` excludes `PRIVATE:*` & `SECRET`)
+- STRICT_LOCAL biometrics (voice vectors & WAVs never enter PostgreSQL or cloud)
+- Zero live Gemini API calls in RAG Playground or Smoke Test Suite
+- Zero raw secret export in Backup / PII / Telemetry endpoints
+"""
+
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import difflib
+import io
+import json
+import logging
+import math
+import os
+import re
+import time
+import unicodedata
+import urllib.parse
+import urllib.request
+import wave
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Any
+
+from audio.speaker_id import cosine_similarity
+from orchestrator.connectors import parse_calendar_feed_spec, parse_ics_events
+from orchestrator.privacy import HouseMode, L3Fact, PrivacyState, filter_l3_facts
+from orchestrator.proactive import parse_known_places_travel
+from orchestrator.router import RouteTarget
+
+log = logging.getLogger("alfred.admin_extensions")
+
+IGNORED_L2_SENTINEL = "__ignored__"
+
+# User's Google AI Studio Free Tier limits (from rate-limits table)
+GEMINI_FREE_TIER_LIMITS: dict[str, dict[str, int]] = {
+    "gemini-3.1-flash-lite": {"rpm": 15, "rpd": 500, "tpm": 250_000},
+    "gemini-3.5-flash-lite": {"rpm": 15, "rpd": 500, "tpm": 250_000},
+    "gemini-3-flash-preview": {"rpm": 5, "rpd": 20, "tpm": 250_000},
+    "gemini-3-flash": {"rpm": 5, "rpd": 20, "tpm": 250_000},
+    "gemini-3.6-flash": {"rpm": 5, "rpd": 20, "tpm": 250_000},
+    "gemini-3.8-flash": {"rpm": 5, "rpd": 20, "tpm": 250_000},
+    "gemini-4-hydrogen": {"rpm": 5, "rpd": 20, "tpm": 250_000},
+    "gemini-2.5-flash-lite": {"rpm": 10, "rpd": 20, "tpm": 250_000},
+}
+
+# Newton VM 107 NUMA / CPU affinity metadata (matches deploy/alfred-vm/compose.yaml)
+SERVICE_NUMA_HINTS: dict[str, str] = {
+    "bocian": "Node 1 • vCPU 24–37 (14 phys)",
+    "qwen-flash": "Node 0+1 • vCPU 24–37 (ndz 03:30)",
+    "gemma": "Node 0 • vCPU 0–4 (5 phys)",
+    "audio-gateway": "Node 0 • vCPU 10–15 (2+4 phys)",
+    "orchestrator": "Node 0 • vCPU 16,23,5–9",
+    "admin-ui": "Node 0 • vCPU 16,23,5–9",
+    "postgres": "Node 0 • vCPU 16,23,5–9",
+    "redis": "Node 0 • vCPU 16,23,5–9",
+    "redis-l1": "Node 0 • vCPU 16,23,5–9",
+    "mautrix-whatsapp": "Node 0 • vCPU 16,23,5–9",
+    "mautrix-meta": "Node 0 • vCPU 16,23,5–9",
+    "signal-api": "Node 0 • vCPU 16,23,5–9",
+}
+
+ALL_ZONES = ("biuro", "salon", "kuchnia", "sypialnia")
+VALID_L3_CATEGORIES = (
+    "preference",
+    "health",
+    "schedule",
+    "family",
+    "household",
+    "contact",
+    "finance",
+    "fact",
+    "task",
+    "note",
+)
+VALID_PRIVACY_FLAGS = ("PUBLIC", "RELATIVES", "CARETAKER", "HIDE_FROM_CHILDREN", "SECRET")
+HPS_OVERRIDE_REDIS_KEY = "alfred:hps:override"
+LATENCY_TELEMETRY_KEY = "alfred:telemetry:latencies"
+
+
+def _fold(text: str) -> str:
+    raw = (text or "").strip().lower().replace("ł", "l")
+    decomposed = unicodedata.normalize("NFKD", raw)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def _digits(text: str) -> str:
+    return re.sub(r"\D+", "", text or "")
+
+
+def _iso_or_none(val: Any) -> str | None:
+    if val is None:
+        return None
+    if isinstance(val, dt.datetime):
+        return val.isoformat()
+    return str(val)
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    s = sorted(values)
+    idx = min(len(s) - 1, max(0, int(round((pct / 100.0) * (len(s) - 1)))))
+    return round(float(s[idx]), 1)
+
+
+def _read_wav_pcm16(path: Path) -> bytes:
+    with wave.open(str(path), "rb") as wf:
+        if wf.getsampwidth() != 2:
+            return b""
+        return wf.readframes(wf.getnframes())
+
+
+class AdminExtensions:
+    """Power-user backend operations attached to `AlfredAdminContext` as `ctx.ext`."""
+
+    def __init__(self, ctx: Any) -> None:
+        self.ctx = ctx
+        self._telemetry_cache: tuple[float, dict[str, Any]] | None = None
+        self._gw_status_cache: tuple[float, dict[str, Any]] | None = None
+
+    # ------------------------------------------------------------------
+    # Telemetry Recording Hook (lightweight Redis ring buffer, max 400)
+    # ------------------------------------------------------------------
+
+    def record_latency(
+        self,
+        kind: str,
+        *,
+        backend: str = "",
+        model: str = "",
+        ttft_ms: float | None = None,
+        total_ms: float | None = None,
+        route: str = "",
+    ) -> None:
+        """Append a lightweight latency sample to Redis (non-fatal if Redis unavailable)."""
+        try:
+            r = self.ctx.privacy_store._r
+            entry = json.dumps(
+                {
+                    "ts": round(time.time(), 1),
+                    "kind": kind,
+                    "backend": backend,
+                    "model": model,
+                    "route": route,
+                    "ttft_ms": round(float(ttft_ms), 1) if ttft_ms is not None else None,
+                    "total_ms": round(float(total_ms), 1) if total_ms is not None else None,
+                },
+                ensure_ascii=False,
+            )
+            r.lpush(LATENCY_TELEMETRY_KEY, entry)
+            r.ltrim(LATENCY_TELEMETRY_KEY, 0, 399)
+        except Exception:
+            pass
+
+    def _fetch_audio_gateway_status(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if self._gw_status_cache is not None and (now - self._gw_status_cache[0]) < 4.0:
+            return self._gw_status_cache[1]
+        base = getattr(self.ctx, "audio_gateway_url", "") or ""
+        if not base:
+            return {"ok": False, "configured": False}
+        headers: dict[str, str] = {}
+        tok = getattr(self.ctx, "audio_gateway_token", "") or ""
+        if tok:
+            headers["Authorization"] = f"Bearer {tok}"
+        try:
+            req = urllib.request.Request(f"{base.rstrip('/')}/health", headers=headers, method="GET")
+            with urllib.request.urlopen(req, timeout=0.6) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                out = {"ok": True, "configured": True, **data}
+        except Exception as exc:
+            out = {"ok": False, "configured": True, "error": str(exc)[:120]}
+        self._gw_status_cache = (now, out)
+        return out
+
+    # ------------------------------------------------------------------
+    # 1. Global Background Jobs Tray (embedded into /api/status/header)
+    # ------------------------------------------------------------------
+
+    def get_active_jobs(self, *, llms: dict[str, Any] | None = None) -> dict[str, Any]:
+        jobs: list[dict[str, Any]] = []
+        # Dreaming
+        try:
+            with self.ctx._dreaming_lock:
+                dj = dict(self.ctx._dreaming_state)
+            if dj.get("running"):
+                elapsed = round(time.monotonic() - float(dj["started_mono"]), 1) if dj.get("started_mono") else float(dj.get("elapsed_s") or 0)
+                jobs.append(
+                    {
+                        "id": "dreaming",
+                        "kind": "dreaming",
+                        "label": f"Dreaming: {dj.get('action') or 'przetwarzanie'}",
+                        "detail": f"{dj.get('phase') or ''} ({elapsed} s)",
+                        "tab": "memory",
+                        "severity": "warn",
+                    }
+                )
+        except Exception:
+            pass
+
+        # Backfill
+        try:
+            with self.ctx._backfill_lock:
+                bj = dict(self.ctx._backfill_state)
+            if bj.get("running"):
+                elapsed = round(time.monotonic() - float(bj["started_mono"]), 1) if bj.get("started_mono") else float(bj.get("elapsed_s") or 0)
+                plats = ", ".join(bj.get("platforms") or [])
+                jobs.append(
+                    {
+                        "id": "backfill",
+                        "kind": "backfill",
+                        "label": f"Backfill czatów ({plats or 'all'})",
+                        "detail": f"{bj.get('phase') or 'synchronizacja'} ({elapsed} s)",
+                        "tab": "bridges",
+                        "severity": "blue",
+                    }
+                )
+        except Exception:
+            pass
+
+        # Gemma / Bocian / Qwen busy
+        if llms:
+            for k, lbl in (("gemma", "Gemma-4-12B"), ("qwen-flash", "Qwen3.8-Flash"), ("bocian", "Bocian S")):
+                if (llms.get(k) or {}).get("busy"):
+                    jobs.append(
+                        {
+                            "id": f"llm:{k}",
+                            "kind": "llm_busy",
+                            "label": f"{lbl} pracuje",
+                            "detail": f"sloty zajęte: {(llms.get(k) or {}).get('slots_processing', 1)}",
+                            "tab": "overview",
+                            "severity": "blue",
+                        }
+                    )
+
+        # Pass 2 STT queue from AudioGateway
+        gw = self._fetch_audio_gateway_status()
+        pending_stt = int(gw.get("refine_queue_depth") or gw.get("pending_refinements") or 0)
+        if pending_stt > 0:
+            jobs.append(
+                {
+                    "id": "stt_pass2",
+                    "kind": "stt_pass2",
+                    "label": f"Pass 2 STT (Canary): {pending_stt} w kolejce",
+                    "detail": "Dokładna transkrypcja w tle",
+                    "tab": "chat",
+                    "severity": "purple",
+                }
+            )
+
+        # Active HPS presence override reminder
+        ov = self.get_presence_override()
+        if ov is not None:
+            rem_m = max(1, int(round(ov["remaining_s"] / 60.0)))
+            jobs.append(
+                {
+                    "id": "hps_override",
+                    "kind": "presence_override",
+                    "label": f"Nadpisanie obecności: {ov['mode']}",
+                    "detail": f"pozostało ~{rem_m} min",
+                    "tab": "proactive",
+                    "severity": "warn",
+                }
+            )
+
+        return {"count": len(jobs), "items": jobs}
+
+    # ------------------------------------------------------------------
+    # 2. Knowledge Inbox, Manual Permanent L3 Fact & Embedding Backfill
+    # ------------------------------------------------------------------
+
+    def get_knowledge_inbox(self, *, limit: int = 50) -> dict[str, Any]:
+        include_vaults = bool(self.ctx.debug_mode)
+        lim = max(5, min(200, int(limit)))
+        unconfirmed: list[dict[str, Any]] = []
+        conflicts: list[dict[str, Any]] = []
+        dup_entities: list[dict[str, Any]] = []
+        emb_stats = {"l2_missing": 0, "l2_total": 0, "l3_missing": 0, "l3_total": 0}
+
+        if not hasattr(self.ctx.pg, "_tx"):
+            return {
+                "debug_mode": include_vaults,
+                "unconfirmed_l3": [],
+                "potential_conflicts": [],
+                "duplicate_entities": [],
+                "embeddings": emb_stats,
+            }
+
+        scope_clause = "" if include_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+        ent_scope_clause = "" if include_vaults else "WHERE scope = 'HOUSEHOLD'"
+
+        with self.ctx.pg._tx() as cur:
+            # 1. Unconfirmed L3 candidates
+            cur.execute(
+                f"""
+                SELECT fact_id, scope, flags, owner_id, category, content, source, confidence, created_at,
+                       (embedding IS NOT NULL) AS has_emb
+                FROM memory_l3
+                WHERE confirmed = FALSE {scope_clause}
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            for row in cur.fetchall():
+                unconfirmed.append(
+                    {
+                        "fact_id": int(row[0]),
+                        "scope": row[1],
+                        "flags": list(row[2] or []),
+                        "owner_id": row[3],
+                        "category": row[4],
+                        "content": row[5],
+                        "source": row[6],
+                        "confidence": round(float(row[7] or 0), 2),
+                        "created_at": _iso_or_none(row[8]),
+                        "has_embedding": bool(row[9]),
+                    }
+                )
+
+            # 2. Embedding completeness
+            cur.execute(
+                f"""
+                SELECT COUNT(*), COUNT(*) FILTER (WHERE embedding IS NULL)
+                FROM memory_l2
+                WHERE 1=1 {scope_clause}
+                """
+            )
+            r2 = cur.fetchone() or (0, 0)
+            emb_stats["l2_total"] = int(r2[0] or 0)
+            emb_stats["l2_missing"] = int(r2[1] or 0)
+
+            cur.execute(
+                f"""
+                SELECT COUNT(*), COUNT(*) FILTER (WHERE embedding IS NULL)
+                FROM memory_l3
+                WHERE 1=1 {scope_clause}
+                """
+            )
+            r3 = cur.fetchone() or (0, 0)
+            emb_stats["l3_total"] = int(r3[0] or 0)
+            emb_stats["l3_missing"] = int(r3[1] or 0)
+
+            # 3. Potential conflicts / near-duplicate L3 facts (same category + owner/scope + shared content words)
+            cur.execute(
+                f"""
+                SELECT fact_id, scope, owner_id, category, content, confirmed, created_at
+                FROM memory_l3
+                WHERE 1=1 {scope_clause}
+                ORDER BY created_at DESC
+                LIMIT 180
+                """
+            )
+            recent_l3 = cur.fetchall()
+            seen_pairs: set[tuple[int, int]] = set()
+            for i in range(len(recent_l3)):
+                a = recent_l3[i]
+                fa_toks = {w for w in re.findall(r"[a-z0-9]{4,}", _fold(a[4]))}
+                if len(fa_toks) < 2:
+                    continue
+                for j in range(i + 1, len(recent_l3)):
+                    b = recent_l3[j]
+                    if a[3] != b[3] or a[1] != b[1]:
+                        continue
+                    fb_toks = {w for w in re.findall(r"[a-z0-9]{4,}", _fold(b[4]))}
+                    if len(fb_toks) < 2:
+                        continue
+                    inter = fa_toks & fb_toks
+                    union = fa_toks | fb_toks
+                    jacc = len(inter) / max(1, len(union))
+                    # Detect either near-duplicates (high Jaccard) or negation conflict on same topic
+                    neg_a = bool(re.search(r"\b(nie|brak|bez|nigdy)\b", _fold(a[4])))
+                    neg_b = bool(re.search(r"\b(nie|brak|bez|nigdy)\b", _fold(b[4])))
+                    reason = None
+                    if jacc >= 0.45 and (neg_a != neg_b):
+                        reason = "sprzeczność (negacja)"
+                    elif jacc >= 0.62 and _fold(a[4]) != _fold(b[4]):
+                        reason = "prawie duplikat / aktualizacja"
+                    if reason:
+                        pair = (int(a[0]), int(b[0]))
+                        if pair not in seen_pairs:
+                            seen_pairs.add(pair)
+                            conflicts.append(
+                                {
+                                    "reason": reason,
+                                    "similarity": round(jacc, 2),
+                                    "category": a[3],
+                                    "scope": a[1],
+                                    "fact_a": {
+                                        "fact_id": int(a[0]),
+                                        "content": a[4],
+                                        "confirmed": bool(a[5]),
+                                        "created_at": _iso_or_none(a[6]),
+                                    },
+                                    "fact_b": {
+                                        "fact_id": int(b[0]),
+                                        "content": b[4],
+                                        "confirmed": bool(b[5]),
+                                        "created_at": _iso_or_none(b[6]),
+                                    },
+                                }
+                            )
+                        if len(conflicts) >= 25:
+                            break
+                if len(conflicts) >= 25:
+                    break
+
+            # 4. Potential duplicate KG entities (same kind, high fuzzy similarity or alias overlap)
+            cur.execute(
+                f"""
+                SELECT entity_id, kind, name, aliases, scope
+                FROM kg_entities
+                {ent_scope_clause}
+                ORDER BY entity_id ASC
+                LIMIT 300
+                """
+            )
+            ents = cur.fetchall()
+            for i in range(len(ents)):
+                ea = ents[i]
+                na = _fold(ea[2])
+                aa = {_fold(x) for x in (ea[3] or []) if x}
+                for j in range(i + 1, len(ents)):
+                    eb = ents[j]
+                    if ea[1] != eb[1]:
+                        continue
+                    nb = _fold(eb[2])
+                    ab = {_fold(x) for x in (eb[3] or []) if x}
+                    if not na or not nb:
+                        continue
+                    ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+                    reason = None
+                    if na == nb:
+                        reason = "identyczna nazwa"
+                    elif na in ab or nb in aa or (aa & ab):
+                        reason = "wspólny alias"
+                    elif len(na) >= 4 and len(nb) >= 4 and (na in nb or nb in na):
+                        reason = "część nazwy"
+                    elif ratio >= 0.80:
+                        reason = f"podobna pisownia ({int(ratio * 100)}%)"
+                    if reason:
+                        dup_entities.append(
+                            {
+                                "reason": reason,
+                                "kind": ea[1],
+                                "score": round(ratio, 2),
+                                "entity_a": {"entity_id": int(ea[0]), "name": ea[2], "aliases": list(ea[3] or []), "scope": ea[4]},
+                                "entity_b": {"entity_id": int(eb[0]), "name": eb[2], "aliases": list(eb[3] or []), "scope": eb[4]},
+                            }
+                        )
+                    if len(dup_entities) >= 30:
+                        break
+                if len(dup_entities) >= 30:
+                    break
+
+        return {
+            "debug_mode": include_vaults,
+            "unconfirmed_l3": unconfirmed,
+            "potential_conflicts": conflicts,
+            "duplicate_entities": dup_entities,
+            "embeddings": emb_stats,
+        }
+
+    def handle_inbox_fact_action(self, fact_id: int, action: str) -> dict[str, Any]:
+        fid = int(fact_id)
+        act = (action or "").strip().lower()
+        if act not in ("confirm", "delete"):
+            raise ValueError("Dozwolone akcje: confirm | delete")
+        allow_vaults = bool(self.ctx.debug_mode)
+        if act == "delete":
+            res = self.ctx.pg.admin_delete_memory_item("l3", fid, allow_vaults=allow_vaults)
+            self._invalidate_caches("l3", "kg")
+            return {"ok": True, "action": "delete", "fact_id": fid, **res}
+
+        scope_guard = "" if allow_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+        with self.ctx.pg._tx() as cur:
+            cur.execute(
+                f"UPDATE memory_l3 SET confirmed = TRUE, confidence = GREATEST(confidence, 0.95) WHERE fact_id = %s {scope_guard} RETURNING fact_id",
+                (fid,),
+            )
+            row = cur.fetchone()
+        if row is None:
+            raise ValueError(f"Nie znaleziono faktu L3 #{fid} (lub brak uprawnień w trybie normalnym)")
+        self._invalidate_caches("l3")
+        return {"ok": True, "action": "confirm", "fact_id": fid}
+
+    def create_permanent_l3_fact(
+        self,
+        *,
+        content: str,
+        category: str = "fact",
+        scope: str = "HOUSEHOLD",
+        owner_id: str = "przemek",
+        flags: list[str] | None = None,
+        hidden_from: list[str] | None = None,
+        known_to: list[str] | None = None,
+        source: str = "admin_manual",
+    ) -> dict[str, Any]:
+        txt = (content or "").strip()
+        if len(txt) < 3:
+            raise ValueError("Treść faktu musi mieć co najmniej 3 znaki")
+        cat = (category or "fact").strip().lower()
+        if cat not in VALID_L3_CATEGORIES:
+            cat = "fact"
+        sc = (scope or "HOUSEHOLD").strip()
+        if sc not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            raise ValueError(f"Nieprawidłowy zakres scope: {sc!r}")
+        owner = (owner_id or "przemek").strip().lower()
+        if sc.startswith("PRIVATE:"):
+            owner = sc.split(":", 1)[1].strip().lower()
+        clean_flags = [f.strip().upper() for f in (flags or []) if f.strip().upper() in VALID_PRIVACY_FLAGS]
+        clean_hidden = [x.strip().lower() for x in (hidden_from or []) if x.strip()]
+        clean_known = [x.strip().lower() for x in (known_to or []) if x.strip()]
+
+        emb: list[float] | None = None
+        if self.ctx.embedder is not None:
+            try:
+                emb = self.ctx.embedder.embed_passage(txt)
+            except Exception as exc:
+                log.warning("Manual L3 fact embedding skipped: %s", exc)
+
+        fact_id = self.ctx.pg.save_l3_fact_candidate(
+            scope=sc,
+            owner_id=owner,
+            category=cat,
+            content=txt,
+            source=source or "admin_manual",
+            flags=clean_flags,
+            hidden_from=clean_hidden,
+            known_to=clean_known,
+            confidence=1.0,
+            confirmed=True,
+            embedding=emb,
+        )
+        self._invalidate_caches("l3", "kg")
+        return {
+            "ok": True,
+            "fact_id": int(fact_id),
+            "scope": sc,
+            "owner_id": owner,
+            "category": cat,
+            "content": txt,
+            "flags": clean_flags,
+            "has_embedding": emb is not None,
+        }
+
+    def backfill_missing_embeddings(self, *, limit: int = 50) -> dict[str, Any]:
+        if self.ctx.embedder is None:
+            raise RuntimeError("Embedder E5 nie jest dostępny w kontenerze admin-ui")
+        lim = max(1, min(200, int(limit)))
+        allow_vaults = bool(self.ctx.debug_mode)
+        scope_clause = "" if allow_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+        l2_updated = 0
+        l3_updated = 0
+        t0 = time.monotonic()
+
+        with self.ctx.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT session_id, active_topic, rolling_summary
+                FROM memory_l2
+                WHERE embedding IS NULL {scope_clause}
+                ORDER BY updated_at DESC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            l2_rows = cur.fetchall()
+
+            cur.execute(
+                f"""
+                SELECT fact_id, content
+                FROM memory_l3
+                WHERE embedding IS NULL {scope_clause}
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            l3_rows = cur.fetchall()
+
+        for sid, topic, summary in l2_rows:
+            text = f"{topic or ''} {summary or ''}".strip()
+            if not text:
+                continue
+            vec = self.ctx.embedder.embed_passage(text[:2000])
+            if vec:
+                vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+                with self.ctx.pg._tx() as cur:
+                    cur.execute("UPDATE memory_l2 SET embedding = %s::vector WHERE session_id = %s", (vec_lit, sid))
+                l2_updated += 1
+
+        for fid, content in l3_rows:
+            if not content:
+                continue
+            vec = self.ctx.embedder.embed_passage(str(content)[:1500])
+            if vec:
+                vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+                with self.ctx.pg._tx() as cur:
+                    cur.execute("UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s", (vec_lit, fid))
+                l3_updated += 1
+
+        if l2_updated or l3_updated:
+            self._invalidate_caches("l2", "l3")
+
+        return {
+            "ok": True,
+            "l2_updated": l2_updated,
+            "l3_updated": l3_updated,
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+        }
+
+    def _invalidate_caches(self, *names: str) -> None:
+        hc = getattr(self.ctx, "hot_cache", None)
+        if hc is None:
+            return
+        try:
+            for nm in names:
+                if hasattr(hc, "invalidate"):
+                    hc.invalidate(nm)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------
+    # 3. Person / Topic Chronological Timeline
+    # ------------------------------------------------------------------
+
+    def get_timeline(self, *, person_id: str = "", query: str = "", limit: int = 80) -> dict[str, Any]:
+        pid = (person_id or "").strip().lower()
+        q = (query or "").strip()
+        lim = max(10, min(200, int(limit)))
+        include_vaults = bool(self.ctx.debug_mode)
+
+        terms: list[str] = []
+        person_info: dict[str, Any] | None = None
+        if pid:
+            terms.append(pid)
+            prof = self.ctx.hps.registry.get(pid)
+            if prof is not None:
+                person_info = prof.to_dict() if hasattr(prof, "to_dict") else {"person_id": pid, "display_name": prof.display_name}
+                if prof.display_name:
+                    terms.append(prof.display_name)
+                for a in getattr(prof, "aliases", ()) or ():
+                    if a and len(str(a).strip()) >= 3:
+                        terms.append(str(a).strip())
+        if q:
+            terms.append(q)
+        # Deduplicate case-insensitively
+        uniq_terms: list[str] = []
+        seen_t: set[str] = set()
+        for t in terms:
+            low = t.strip().lower()
+            if low and low not in seen_t:
+                seen_t.add(low)
+                uniq_terms.append(t.strip())
+
+        if not uniq_terms:
+            raise ValueError("Podaj person_id lub zapytanie q do osi czasu")
+
+        pats = [f"%{t}%" for t in uniq_terms[:6]]
+        scope_clause = "" if include_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+        scope_simple = "" if include_vaults else "AND scope = 'HOUSEHOLD'"
+        events: list[dict[str, Any]] = []
+        per_src = max(12, lim // 2)
+
+        with self.ctx.pg._tx() as cur:
+            # L3 facts
+            cur.execute(
+                f"""
+                SELECT fact_id, created_at, scope, category, content, owner_id, confirmed
+                FROM memory_l3
+                WHERE (owner_id = %s OR content ILIKE ANY(%s)) {scope_clause}
+                ORDER BY created_at DESC LIMIT %s
+                """,
+                (pid or "__none__", pats, per_src),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "kind": "l3",
+                        "id": int(r[0]),
+                        "ts": _iso_or_none(r[1]),
+                        "scope": r[2],
+                        "title": f"Fakt L3 ({r[3]})",
+                        "text": r[4],
+                        "meta": {"owner_id": r[5], "confirmed": bool(r[6])},
+                    }
+                )
+
+            # L2 threads
+            cur.execute(
+                f"""
+                SELECT session_id, updated_at, scope, zone, active_topic, rolling_summary
+                FROM memory_l2
+                WHERE (active_topic ILIKE ANY(%s) OR rolling_summary ILIKE ANY(%s) OR participants::text ILIKE ANY(%s))
+                  {scope_clause}
+                ORDER BY updated_at DESC LIMIT %s
+                """,
+                (pats, pats, pats, per_src),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "kind": "l2",
+                        "id": r[0],
+                        "ts": _iso_or_none(r[1]),
+                        "scope": r[2],
+                        "title": f"Wątek L2 [{r[3]}]: {r[4] or r[0]}",
+                        "text": str(r[5] or "")[:360],
+                        "meta": {"zone": r[3]},
+                    }
+                )
+
+            # L1 voice utterances
+            cur.execute(
+                f"""
+                SELECT utterance_id, ts, scope, zone, speaker, COALESCE(text_refined, text)
+                FROM memory_l1
+                WHERE (speaker = %s OR text ILIKE ANY(%s)) {scope_clause}
+                ORDER BY ts DESC LIMIT %s
+                """,
+                (pid or "__none__", pats, per_src),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "kind": "l1",
+                        "id": int(r[0]),
+                        "ts": _iso_or_none(r[1]),
+                        "scope": r[2],
+                        "title": f"Głos L1 ({r[4]} @ {r[3]})",
+                        "text": str(r[5] or "")[:300],
+                        "meta": {"zone": r[3], "speaker": r[4]},
+                    }
+                )
+
+            # Archived chat messages
+            cur.execute(
+                f"""
+                SELECT msg_id, sent_at, scope, platform, chat_name, sender_name, content, chat_id, kind
+                FROM messages_archive
+                WHERE (sender_person_id = %s OR sender_name ILIKE ANY(%s) OR chat_name ILIKE ANY(%s) OR content ILIKE ANY(%s))
+                  {scope_clause}
+                ORDER BY sent_at DESC LIMIT %s
+                """,
+                (pid or "__none__", pats, pats, pats, per_src),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "kind": "message",
+                        "id": int(r[0]),
+                        "ts": _iso_or_none(r[1]),
+                        "scope": r[2],
+                        "title": f"{r[3]} / {r[4]} ({r[5]})",
+                        "text": str(r[6] or "")[:320],
+                        "meta": {"platform": r[3], "chat_id": r[7], "chat_name": r[4], "msg_kind": r[8]},
+                    }
+                )
+
+            # Reminders
+            cur.execute(
+                f"""
+                SELECT reminder_id, due_at, scope, title, location, status, recipient_person_id
+                FROM proactive_reminders
+                WHERE (recipient_person_id = %s OR title ILIKE ANY(%s) OR details ILIKE ANY(%s))
+                  {scope_clause}
+                ORDER BY due_at DESC LIMIT 20
+                """,
+                (pid or "__none__", pats, pats),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "kind": "reminder",
+                        "id": int(r[0]),
+                        "ts": _iso_or_none(r[1]),
+                        "scope": r[2],
+                        "title": f"Przypomnienie ({r[5]}): {r[3]}",
+                        "text": f"📍 {r[4]}" if r[4] else "Bez lokalizacji",
+                        "meta": {"status": r[5], "recipient": r[6]},
+                    }
+                )
+
+            # KG relations
+            cur.execute(
+                f"""
+                SELECT relation_id, created_at, scope, subject_name, predicate, object_name, confirmed
+                FROM kg_relations
+                WHERE (subject_name ILIKE ANY(%s) OR object_name ILIKE ANY(%s)) {scope_simple}
+                ORDER BY created_at DESC LIMIT 30
+                """,
+                (pats, pats),
+            )
+            for r in cur.fetchall():
+                events.append(
+                    {
+                        "kind": "kg",
+                        "id": int(r[0]),
+                        "ts": _iso_or_none(r[1]),
+                        "scope": r[2],
+                        "title": "Relacja Grafu Wiedzy",
+                        "text": f"{r[3]} → {r[4]} → {r[5]}",
+                        "meta": {"confirmed": bool(r[6])},
+                    }
+                )
+
+        events.sort(key=lambda e: str(e.get("ts") or ""), reverse=True)
+        counts: dict[str, int] = {}
+        for ev in events:
+            counts[ev["kind"]] = counts.get(ev["kind"], 0) + 1
+
+        return {
+            "person": person_info,
+            "query": q or (person_info.get("display_name") if person_info else pid),
+            "terms": uniq_terms,
+            "debug_mode": include_vaults,
+            "counts": counts,
+            "events": events[:lim],
+        }
+
+    # ------------------------------------------------------------------
+    # 4. Semantic RAG Search Playground (ZERO LLM calls / ZERO Gemini!)
+    # ------------------------------------------------------------------
+
+    def rag_playground_search(
+        self,
+        *,
+        question: str,
+        speaker: str = "przemek",
+        zone: str = "biuro",
+        house_mode: str = "SOLO_PRZEMEK",
+        channel: str = "public",
+        children_present: bool = False,
+        remote_audience: bool = False,
+        private_mode: bool = False,
+        top_k: int = 8,
+    ) -> dict[str, Any]:
+        q = (question or "").strip()
+        if not q:
+            raise ValueError("Wpisz zapytanie testowe")
+        t0 = time.monotonic()
+
+        try:
+            mode_enum = HouseMode(house_mode)
+        except ValueError:
+            mode_enum = HouseMode.SOLO_PRZEMEK
+
+        sp = (speaker or "przemek").strip().lower()
+        present = {sp}
+        if mode_enum == HouseMode.FAMILY:
+            present = {"przemek", "marta"}
+        elif mode_enum in (HouseMode.GUESTS, HouseMode.RELATIVES, HouseMode.STRANGERS):
+            present = {sp, "guest"}
+        if children_present:
+            present.add("romek")
+
+        privacy = PrivacyState(
+            mode=mode_enum,
+            present_ids=frozenset(present),
+            children_present=bool(children_present),
+            remote_audience=bool(remote_audience),
+            private_mode=bool(private_mode),
+        )
+        ch = "private" if str(channel).strip().lower() == "private" else "public"
+
+        bundle = self.ctx.retriever.retrieve(
+            question=q,
+            zone=zone,
+            requester_id=sp,
+            channel=ch,
+            privacy=privacy,
+            cloud_available=bool(self.ctx.gemini.api_key),
+            person_registry=self.ctx.hps.registry,
+            calendar=self.ctx.proactive_monitor.calendar,
+        )
+        scrubbed_q, pii_map = self.ctx.scrubber.anonymize(q)
+
+        # Direct pgvector cosine score inspection for L3 and L2 (strictly respecting debug_mode for vault display)
+        l3_scored: list[dict[str, Any]] = []
+        l2_scored: list[dict[str, Any]] = []
+        q_emb = bundle.query_embedding
+        if q_emb and hasattr(self.ctx.pg, "_tx"):
+            vec_lit = "[" + ",".join(f"{float(x):.6f}" for x in q_emb) + "]"
+            lim_k = max(3, min(20, int(top_k)))
+            scope_guard = "" if self.ctx.debug_mode else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    f"""
+                    SELECT fact_id, scope, category, content, confirmed,
+                           1 - (embedding <=> %s::vector) AS cosine_sim
+                    FROM memory_l3
+                    WHERE embedding IS NOT NULL {scope_guard}
+                    ORDER BY embedding <=> %s::vector ASC
+                    LIMIT %s
+                    """,
+                    (vec_lit, vec_lit, lim_k),
+                )
+                for r in cur.fetchall():
+                    l3_scored.append(
+                        {
+                            "fact_id": int(r[0]),
+                            "scope": r[1],
+                            "category": r[2],
+                            "content": r[3],
+                            "confirmed": bool(r[4]),
+                            "cosine_sim": round(float(r[5] or 0.0), 4),
+                        }
+                    )
+
+                cur.execute(
+                    f"""
+                    SELECT session_id, scope, zone, active_topic, rolling_summary,
+                           1 - (embedding <=> %s::vector) AS cosine_sim
+                    FROM memory_l2
+                    WHERE embedding IS NOT NULL {scope_guard}
+                    ORDER BY embedding <=> %s::vector ASC
+                    LIMIT %s
+                    """,
+                    (vec_lit, vec_lit, lim_k),
+                )
+                for r in cur.fetchall():
+                    l2_scored.append(
+                        {
+                            "session_id": r[0],
+                            "scope": r[1],
+                            "zone": r[2],
+                            "topic": r[3],
+                            "summary_preview": str(r[4] or "")[:240],
+                            "cosine_sim": round(float(r[5] or 0.0), 4),
+                        }
+                    )
+
+        def _fmt_fact(f: Any) -> dict[str, Any]:
+            if isinstance(f, dict):
+                return {
+                    "fact_id": f.get("fact_id"),
+                    "scope": f.get("scope"),
+                    "category": f.get("category"),
+                    "content": f.get("content") if (self.ctx.debug_mode or f.get("scope") == "HOUSEHOLD") else "[SEJF — ukryty w trybie normalnym]",
+                }
+            sc = getattr(f, "scope", "HOUSEHOLD")
+            return {
+                "fact_id": getattr(f, "fact_id", None),
+                "scope": sc,
+                "category": getattr(f, "category", ""),
+                "content": getattr(f, "content", "") if (self.ctx.debug_mode or sc == "HOUSEHOLD") else "[SEJF — ukryty w trybie normalnym]",
+            }
+
+        pre = bundle.pre_decision
+        return {
+            "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
+            "llm_called": False,
+            "max_tier_reached": bundle.max_tier_reached,
+            "stopped_early": bool(bundle.stopped_early),
+            "stop_reason": bundle.stop_reason,
+            "allowed_scopes": list(bundle.allowed_scopes),
+            "vault_used": bool(bundle.vault_used),
+            "vault_withheld": bool(bundle.vault_withheld),
+            "router": {
+                "target": pre.target.value if pre else None,
+                "confidence": round(float(pre.confidence), 3) if pre else 0.0,
+                "reason": pre.reason if pre else "",
+                "probabilities": {k: round(float(v), 3) for k, v in (pre.probabilities or {}).items()} if pre else {},
+            },
+            "past_l2_gate": {
+                "triggered": bool(bundle.past_l2_decision.triggered) if bundle.past_l2_decision else False,
+                "score": round(float(bundle.past_l2_decision.score), 4) if bundle.past_l2_decision else 0.0,
+                "reason": bundle.past_l2_decision.reason if bundle.past_l2_decision else "skipped",
+            },
+            "pii": {
+                "scrubbed_query": scrubbed_q,
+                "masked_tags": list(pii_map.placeholder_to_original.keys()),
+                "changed": scrubbed_q != q,
+            },
+            "kg_entities": [
+                {"entity_id": e.get("entity_id"), "name": e.get("name"), "kind": e.get("kind")}
+                for e in (bundle.kg_entities or [])
+            ],
+            "kg_relations": [
+                {"subject": r.get("subject_name") or r.get("subject"), "predicate": r.get("predicate"), "object": r.get("object_name") or r.get("object"), "scope": r.get("scope")}
+                for r in (bundle.kg_relations or [])
+            ],
+            "l3_allowed": [_fmt_fact(f) for f in (bundle.eff_allowed_l3 or [])],
+            "l3_withheld": [_fmt_fact(f) for f in (bundle.l3_withheld or [])],
+            "l3_vector_top": l3_scored,
+            "l2_vector_top": l2_scored,
+            "timings_ms": dict(bundle.timings_ms or {}),
+        }
+
+    # ------------------------------------------------------------------
+    # 5. Newton Hardware Telemetry (CPU/RAM/NUMA + Latencies) & Gemini Quota
+    # ------------------------------------------------------------------
+
+    def get_system_telemetry(self) -> dict[str, Any]:
+        now = time.monotonic()
+        if self._telemetry_cache is not None and (now - self._telemetry_cache[0]) < 5.0:
+            return self._telemetry_cache[1]
+
+        containers = self.ctx.docker.list_alfred_containers()
+        running = [c for c in containers if c.get("state") == "running"]
+
+        def _fetch_one_stat(c: dict[str, Any]) -> dict[str, Any]:
+            name = c["name"]
+            svc = c["service"]
+            base = {
+                "service": svc,
+                "name": name,
+                "numa_hint": SERVICE_NUMA_HINTS.get(svc, "Node 0"),
+                "cpu_pct": None,
+                "mem_mib": None,
+                "mem_limit_mib": None,
+                "mem_pct": None,
+            }
+            try:
+                status, raw = self.ctx.docker._request(
+                    "GET",
+                    f"/containers/{urllib.parse.quote(name, safe='')}/stats?stream=false&one-shot=true",
+                    timeout=2.0,
+                )
+                if status != 200:
+                    return base
+                st = json.loads(raw.decode("utf-8"))
+                mem_st = st.get("memory_stats") or {}
+                usage = int(mem_st.get("usage") or 0)
+                cache = int((mem_st.get("stats") or {}).get("inactive_file") or (mem_st.get("stats") or {}).get("cache") or 0)
+                rss = max(0, usage - cache)
+                limit = int(mem_st.get("limit") or 0)
+                base["mem_mib"] = round(rss / (1024 * 1024), 1)
+                if limit > 0:
+                    base["mem_limit_mib"] = round(limit / (1024 * 1024), 1)
+                    base["mem_pct"] = round((rss / limit) * 100.0, 1)
+
+                cpu_st = st.get("cpu_stats") or {}
+                pre_st = st.get("precpu_stats") or {}
+                cpu_delta = int((cpu_st.get("cpu_usage") or {}).get("total_usage") or 0) - int(
+                    (pre_st.get("cpu_usage") or {}).get("total_usage") or 0
+                )
+                sys_delta = int(cpu_st.get("system_cpu_usage") or 0) - int(pre_st.get("system_cpu_usage") or 0)
+                online_cpus = int(cpu_st.get("online_cpus") or len((cpu_st.get("cpu_usage") or {}).get("percpu_usage") or []) or 1)
+                if cpu_delta >= 0 and sys_delta > 0:
+                    base["cpu_pct"] = round((cpu_delta / sys_delta) * online_cpus * 100.0, 1)
+            except Exception:
+                pass
+            return base
+
+        # Prioritize key services so stats stay snappy
+        priority_order = ("bocian", "gemma", "qwen-flash", "audio-gateway", "orchestrator", "admin-ui", "postgres", "redis", "redis-l1", "mautrix-whatsapp", "mautrix-meta", "signal-api")
+        selected = [c for c in running if c["service"] in priority_order]
+        selected.sort(key=lambda c: priority_order.index(c["service"]) if c["service"] in priority_order else 99)
+
+        container_stats: list[dict[str, Any]] = []
+        if selected and self.ctx.docker.available():
+            with ThreadPoolExecutor(max_workers=min(8, len(selected))) as pool:
+                container_stats = list(pool.map(_fetch_one_stat, selected))
+
+        # 24 h Latency summary from Redis ring buffer
+        lat_summary = self._compute_latency_summary()
+
+        # Gemini Free Tier quota usage from egress_log + Redis cooldowns
+        gemini_quota = self.get_gemini_quota_status()
+
+        payload = {
+            "timestamp": dt.datetime.now().astimezone().isoformat(),
+            "containers": container_stats,
+            "total_ram_mib": round(sum(float(x.get("mem_mib") or 0.0) for x in container_stats), 1),
+            "latencies_24h": lat_summary,
+            "gemini_quota": gemini_quota,
+        }
+        self._telemetry_cache = (now, payload)
+        return payload
+
+    def _compute_latency_summary(self) -> dict[str, Any]:
+        cutoff = time.time() - 86400.0
+        buckets: dict[str, list[float]] = {
+            "bocian_ttft": [],
+            "bocian_total": [],
+            "gemini_ttft": [],
+            "gemini_total": [],
+            "stt_fast": [],
+            "tts": [],
+        }
+        try:
+            raw_items = self.ctx.privacy_store._r.lrange(LATENCY_TELEMETRY_KEY, 0, 399) or []
+            for raw in raw_items:
+                try:
+                    it = json.loads(raw)
+                except Exception:
+                    continue
+                if float(it.get("ts") or 0) < cutoff:
+                    continue
+                k = str(it.get("kind") or "")
+                b = str(it.get("backend") or "").lower()
+                if k == "chat":
+                    if "bocian" in b:
+                        if it.get("ttft_ms") is not None:
+                            buckets["bocian_ttft"].append(float(it["ttft_ms"]))
+                        if it.get("total_ms") is not None:
+                            buckets["bocian_total"].append(float(it["total_ms"]))
+                    elif "gemini" in b:
+                        if it.get("ttft_ms") is not None:
+                            buckets["gemini_ttft"].append(float(it["ttft_ms"]))
+                        if it.get("total_ms") is not None:
+                            buckets["gemini_total"].append(float(it["total_ms"]))
+                elif k == "stt" and it.get("total_ms") is not None:
+                    buckets["stt_fast"].append(float(it["total_ms"]))
+                elif k == "tts" and it.get("total_ms") is not None:
+                    buckets["tts"].append(float(it["total_ms"]))
+        except Exception:
+            pass
+
+        out: dict[str, Any] = {}
+        for name, vals in buckets.items():
+            out[name] = {
+                "count": len(vals),
+                "avg_ms": round(sum(vals) / len(vals), 1) if vals else None,
+                "p50_ms": _percentile(vals, 50),
+                "p95_ms": _percentile(vals, 95),
+            }
+        return out
+
+    def get_gemini_quota_status(self) -> dict[str, Any]:
+        configured_models: list[str] = []
+        for prof in ("voice_fast", "research", "deep_async"):
+            for m in self.ctx.gemini_router.profiles.get(prof, ()):
+                if m not in configured_models:
+                    configured_models.append(m)
+        if not configured_models:
+            configured_models = ["gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3-flash-preview"]
+
+        usage_24h: dict[str, dict[str, int]] = {}
+        usage_1m: dict[str, dict[str, int]] = {}
+        if hasattr(self.ctx.pg, "_tx"):
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT model,
+                               COUNT(*) FILTER (WHERE NOT blocked) AS ok_cnt,
+                               COUNT(*) FILTER (WHERE blocked) AS blk_cnt,
+                               COALESCE(SUM(tokens_in + tokens_out), 0) AS toks,
+                               COALESCE(SUM(bytes), 0) AS total_bytes
+                        FROM egress_log
+                        WHERE destination = 'gemini' AND ts >= NOW() - INTERVAL '24 hours'
+                        GROUP BY model
+                        """
+                    )
+                    for r in cur.fetchall():
+                        usage_24h[str(r[0])] = {
+                            "rpd": int(r[1] or 0),
+                            "blocked": int(r[2] or 0),
+                            "tokens": int(r[3] or 0),
+                            "bytes": int(r[4] or 0),
+                        }
+                    cur.execute(
+                        """
+                        SELECT model,
+                               COUNT(*) FILTER (WHERE NOT blocked) AS rpm_cnt,
+                               COALESCE(SUM(tokens_in + tokens_out), 0) AS tpm_cnt
+                        FROM egress_log
+                        WHERE destination = 'gemini' AND ts >= NOW() - INTERVAL '1 minute'
+                        GROUP BY model
+                        """
+                    )
+                    for r in cur.fetchall():
+                        usage_1m[str(r[0])] = {"rpm": int(r[1] or 0), "tpm": int(r[2] or 0)}
+            except Exception:
+                pass
+
+        cooldowns: dict[str, dict[str, Any]] = {}
+        try:
+            r = self.ctx.privacy_store._r
+            for ckey in r.keys("alfred:gemini:cooldown:*"):
+                ttl = r.ttl(ckey)
+                if ttl and ttl > 0:
+                    m = ckey.split("alfred:gemini:cooldown:", 1)[1]
+                    cooldowns[m] = {"ttl_s": int(ttl), "reason": r.get(ckey) or ""}
+        except Exception:
+            pass
+
+        all_models = list(dict.fromkeys([*configured_models, *usage_24h.keys()]))
+        rows: list[dict[str, Any]] = []
+        for m in all_models:
+            lim = GEMINI_FREE_TIER_LIMITS.get(m, {"rpm": 5, "rpd": 20, "tpm": 250_000})
+            u24 = usage_24h.get(m, {"rpd": 0, "blocked": 0, "tokens": 0, "bytes": 0})
+            u1 = usage_1m.get(m, {"rpm": 0, "tpm": 0})
+            rpd_pct = min(100.0, round((u24["rpd"] / max(1, lim["rpd"])) * 100.0, 1))
+            rows.append(
+                {
+                    "model": m,
+                    "rpd_used": u24["rpd"],
+                    "rpd_limit": lim["rpd"],
+                    "rpd_pct": rpd_pct,
+                    "rpm_used": u1["rpm"],
+                    "rpm_limit": lim["rpm"],
+                    "tpm_used": u1["tpm"],
+                    "tpm_limit": lim["tpm"],
+                    "tokens_24h": u24["tokens"],
+                    "bytes_24h": u24["bytes"],
+                    "blocked_24h": u24["blocked"],
+                    "cooldown": cooldowns.get(m),
+                }
+            )
+        return {"models": rows, "total_calls_24h": sum(r["rpd_used"] for r in rows)}
+
+    # ------------------------------------------------------------------
+    # 6. Audio Zones & Satellites Map (Dell Wyse) + Zone Test Announcement
+    # ------------------------------------------------------------------
+
+    def get_audio_zones_map(self) -> dict[str, Any]:
+        priv_zones = set(self.ctx.privacy_store.list_private_zones())
+        gw = self._fetch_audio_gateway_status()
+        gw_zones = gw.get("zones") if isinstance(gw.get("zones"), dict) else {}
+        gw_nodes = gw.get("nodes") if isinstance(gw.get("nodes"), dict) else {}
+        occ = self.ctx._live_occupied_zones()
+
+        last_l1_by_zone: dict[str, dict[str, Any]] = {}
+        active_l2_by_zone: dict[str, dict[str, Any]] = {}
+        if hasattr(self.ctx.pg, "_tx"):
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT ON (zone) zone, ts, speaker, node_id, COALESCE(text_refined, text)
+                        FROM memory_l1
+                        WHERE zone = ANY(%s)
+                        ORDER BY zone, ts DESC
+                        """,
+                        (list(ALL_ZONES),),
+                    )
+                    for r in cur.fetchall():
+                        last_l1_by_zone[str(r[0])] = {
+                            "ts": _iso_or_none(r[1]),
+                            "speaker": r[2],
+                            "node_id": r[3],
+                            "text": str(r[4] or "")[:120] if self.ctx.debug_mode else None,
+                        }
+                    cur.execute(
+                        """
+                        SELECT DISTINCT ON (zone) zone, session_id, active_topic, updated_at
+                        FROM memory_l2
+                        WHERE zone = ANY(%s)
+                        ORDER BY zone, updated_at DESC
+                        """,
+                        (list(ALL_ZONES),),
+                    )
+                    for r in cur.fetchall():
+                        active_l2_by_zone[str(r[0])] = {
+                            "session_id": r[1],
+                            "topic": r[2],
+                            "updated_at": _iso_or_none(r[3]),
+                        }
+            except Exception:
+                pass
+
+        zones_out: list[dict[str, Any]] = []
+        for z in ALL_ZONES:
+            l1_cnt = 0
+            try:
+                l1_cnt = int(self.ctx.redis_l1._r.llen(f"l1:{z}") or 0)
+            except Exception:
+                pass
+            gz = gw_zones.get(z) if isinstance(gw_zones.get(z), dict) else {}
+            matching_nodes = [
+                {"node_id": nid, **(info if isinstance(info, dict) else {})}
+                for nid, info in gw_nodes.items()
+                if isinstance(info, dict) and str(info.get("zone") or "").lower() == z
+            ]
+            last_l1 = last_l1_by_zone.get(z)
+            zones_out.append(
+                {
+                    "zone": z,
+                    "private_mode": z in priv_zones,
+                    "present_ids": sorted(occ.get(z, set())),
+                    "redis_l1_entries": l1_cnt,
+                    "satellites": matching_nodes,
+                    "gateway_state": gz,
+                    "last_utterance": last_l1,
+                    "active_l2": active_l2_by_zone.get(z),
+                }
+            )
+        return {
+            "gateway_ok": bool(gw.get("ok")),
+            "gateway_info": {
+                "stt_fast": gw.get("stt_fast"),
+                "stt_accurate": gw.get("stt_accurate"),
+                "segments_total": gw.get("segments_total"),
+                "wake_events": gw.get("wake_events"),
+            },
+            "zones": zones_out,
+        }
+
+    def announce_test_to_zone(self, zone: str, text: str) -> dict[str, Any]:
+        z = (zone or "biuro").strip().lower()
+        if z not in ALL_ZONES:
+            raise ValueError(f"Nieznana strefa: {z!r}")
+        msg = (text or "").strip() or f"Test głośnika Alfreda w strefie {z}. Wszystko działa poprawnie."
+        if len(msg) > 400:
+            msg = msg[:400]
+        t0 = time.monotonic()
+        tts = self.ctx.get_tts_backend()
+        res = tts.synthesize(msg)
+        published = False
+        try:
+            self.ctx.tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate)
+            published = True
+        except Exception as exc:
+            log.warning("RedisTtsBus publish failed for %s: %s", z, exc)
+        lat_ms = round((time.monotonic() - t0) * 1000, 1)
+        self.record_latency("tts", backend=getattr(tts, "model_name", "tts"), total_ms=lat_ms)
+        return {
+            "ok": True,
+            "zone": z,
+            "text": msg,
+            "published_to_bus": published,
+            "latency_ms": lat_ms,
+            "sample_rate": res.sample_rate,
+            "wav_b64": base64.b64encode(res.to_wav_bytes()).decode("ascii"),
+        }
+
+    # ------------------------------------------------------------------
+    # 7. 1-Click Router Feedback / Correction from Chat
+    # ------------------------------------------------------------------
+
+    def submit_router_feedback(
+        self,
+        *,
+        query: str,
+        expected_label: str,
+        previous_label: str = "",
+    ) -> dict[str, Any]:
+        q = (query or "").strip()
+        if not q:
+            raise ValueError("Zapytanie nie może być puste")
+        try:
+            target = RouteTarget(str(expected_label or "").strip())
+        except ValueError as exc:
+            raise ValueError(f"Nieprawidłowa etykieta trasy: {expected_label!r}") from exc
+
+        if hasattr(self.ctx.pg, "save_router_example"):
+            self.ctx.pg.save_router_example(q, target.value, source="admin_feedback")
+        self.ctx.classifier.learn(q, target, source="admin_feedback")
+        if self.ctx.embedder is not None:
+            try:
+                self.ctx.classifier.attach_embedder(self.ctx.embedder)
+            except Exception:
+                pass
+        # Verify new prediction immediately
+        new_dec = self.ctx.classifier.classify(q)
+        return {
+            "ok": True,
+            "query": q,
+            "previous_label": previous_label,
+            "expected_label": target.value,
+            "new_prediction": new_dec.target.value,
+            "new_confidence": round(float(new_dec.confidence), 3),
+        }
+
+    # ------------------------------------------------------------------
+    # 8. HPS Presence Status & Timed Override (TTL in Redis)
+    # ------------------------------------------------------------------
+
+    def get_presence_override(self) -> dict[str, Any] | None:
+        try:
+            r = self.ctx.privacy_store._r
+            raw = r.get(HPS_OVERRIDE_REDIS_KEY)
+            if not raw:
+                return None
+            data = json.loads(raw)
+            ttl = r.ttl(HPS_OVERRIDE_REDIS_KEY)
+            if ttl is not None and ttl <= 0:
+                return None
+            data["remaining_s"] = int(ttl) if ttl and ttl > 0 else int(data.get("duration_s") or 0)
+            return data
+        except Exception:
+            return None
+
+    def set_presence_override(
+        self,
+        *,
+        mode: str = "",
+        duration_minutes: int = 60,
+        remote_audience: bool = False,
+        private_mode: bool = False,
+        children_present: bool = False,
+        reason: str = "",
+        clear: bool = False,
+    ) -> dict[str, Any]:
+        r = self.ctx.privacy_store._r
+        if clear or not mode:
+            r.delete(HPS_OVERRIDE_REDIS_KEY)
+            return {"ok": True, "active": False, "override": None}
+
+        try:
+            mode_enum = HouseMode(mode.strip().upper())
+        except ValueError as exc:
+            raise ValueError(f"Nieprawidłowy HouseMode: {mode!r}") from exc
+        dur_m = max(1, min(1440, int(duration_minutes or 60)))
+        dur_s = dur_m * 60
+        now_dt = dt.datetime.now().astimezone()
+        exp_dt = now_dt + dt.timedelta(seconds=dur_s)
+        payload = {
+            "mode": mode_enum.value,
+            "remote_audience": bool(remote_audience),
+            "private_mode": bool(private_mode),
+            "children_present": bool(children_present),
+            "reason": (reason or "").strip()[:120],
+            "duration_minutes": dur_m,
+            "duration_s": dur_s,
+            "started_at": now_dt.isoformat(),
+            "expires_at": exp_dt.isoformat(),
+        }
+        r.set(HPS_OVERRIDE_REDIS_KEY, json.dumps(payload, ensure_ascii=False), ex=dur_s)
+        payload["remaining_s"] = dur_s
+        return {"ok": True, "active": True, "override": payload}
+
+    def get_presence_status(self) -> dict[str, Any]:
+        ov = self.get_presence_override()
+        live_priv = self.ctx._live_privacy_state_for(None)
+        zones = {z: sorted(pids) for z, pids in self.ctx._live_occupied_zones().items()}
+        ha_mode = "day"
+        try:
+            ha_mode = self.ctx.privacy_store.get_house_mode() or "day"
+        except Exception:
+            pass
+        return {
+            "house_mode": live_priv.mode.value,
+            "present_ids": sorted(live_priv.present_ids),
+            "children_present": bool(live_priv.children_present),
+            "remote_audience": bool(live_priv.remote_audience),
+            "private_mode": bool(live_priv.private_mode),
+            "private_zones": sorted(self.ctx.privacy_store.list_private_zones()),
+            "ha_house_mode": ha_mode,
+            "occupied_zones": zones,
+            "override": ov,
+        }
+
+    # ------------------------------------------------------------------
+    # 9. Audit PII Summary & Interactive Scrubber Tester
+    # ------------------------------------------------------------------
+
+    def get_audit_summary(self) -> dict[str, Any]:
+        cloud_24h = 0
+        cloud_7d = 0
+        blocked_7d = 0
+        bytes_7d = 0
+        ha_7d = 0
+        ha_blocked_7d = 0
+        by_model: list[dict[str, Any]] = []
+
+        if hasattr(self.ctx.pg, "_tx"):
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT
+                          COUNT(*) FILTER (WHERE ts >= NOW() - INTERVAL '24 hours' AND NOT blocked),
+                          COUNT(*) FILTER (WHERE ts >= NOW() - INTERVAL '7 days' AND NOT blocked),
+                          COUNT(*) FILTER (WHERE ts >= NOW() - INTERVAL '7 days' AND blocked),
+                          COALESCE(SUM(bytes) FILTER (WHERE ts >= NOW() - INTERVAL '7 days'), 0)
+                        FROM egress_log
+                        """
+                    )
+                    r = cur.fetchone() or (0, 0, 0, 0)
+                    cloud_24h, cloud_7d, blocked_7d, bytes_7d = (int(x or 0) for x in r)
+
+                    cur.execute(
+                        """
+                        SELECT model, COUNT(*), COALESCE(SUM(bytes), 0), COUNT(*) FILTER (WHERE blocked)
+                        FROM egress_log
+                        WHERE ts >= NOW() - INTERVAL '7 days'
+                        GROUP BY model ORDER BY COUNT(*) DESC
+                        """
+                    )
+                    by_model = [
+                        {"model": str(x[0]), "calls": int(x[1]), "bytes": int(x[2] or 0), "blocked": int(x[3] or 0)}
+                        for x in cur.fetchall()
+                    ]
+
+                    cur.execute(
+                        """
+                        SELECT COUNT(*), COUNT(*) FILTER (WHERE blocked)
+                        FROM actions_log WHERE ts >= NOW() - INTERVAL '7 days'
+                        """
+                    )
+                    ar = cur.fetchone() or (0, 0)
+                    ha_7d, ha_blocked_7d = int(ar[0] or 0), int(ar[1] or 0)
+            except Exception:
+                pass
+
+        # Estimate local turns from telemetry + L1 last 7d
+        local_24h = 0
+        try:
+            lat = self._compute_latency_summary()
+            local_24h = int((lat.get("bocian_total") or {}).get("count") or 0)
+        except Exception:
+            pass
+        total_24h = local_24h + cloud_24h
+        local_pct = round((local_24h / total_24h) * 100.0, 1) if total_24h > 0 else 100.0
+
+        return {
+            "local_turns_24h": local_24h,
+            "cloud_calls_24h": cloud_24h,
+            "local_pct_24h": local_pct,
+            "cloud_calls_7d": cloud_7d,
+            "cloud_blocked_7d": blocked_7d,
+            "cloud_bytes_7d": bytes_7d,
+            "ha_actions_7d": ha_7d,
+            "ha_blocked_7d": ha_blocked_7d,
+            "by_model_7d": by_model,
+        }
+
+    def test_pii_scrubber(self, text: str) -> dict[str, Any]:
+        raw = (text or "").strip()
+        if not raw:
+            raise ValueError("Wpisz przykładowe zdanie do przetestowania maskowania PII")
+        t0 = time.monotonic()
+        scrubbed, pii_map = self.ctx.scrubber.anonymize(raw)
+        items = [
+            {"placeholder": ph, "original": orig}
+            for ph, orig in pii_map.placeholder_to_original.items()
+        ]
+        return {
+            "original": raw,
+            "scrubbed": scrubbed,
+            "changed": scrubbed != raw,
+            "masked_count": len(items),
+            "items": items,
+            "latency_ms": round((time.monotonic() - t0) * 1000, 2),
+        }
+
+    # ------------------------------------------------------------------
+    # 10. One-Click Golden Prompts / Smoke Test Suite (0 Gemini quota!)
+    # ------------------------------------------------------------------
+
+    def run_smoke_tests(self) -> dict[str, Any]:
+        t_all = time.monotonic()
+        checks: list[dict[str, Any]] = []
+
+        def _add(check_id: str, title: str, ok: bool, detail: str, ms: float, *, warn: bool = False) -> None:
+            checks.append(
+                {
+                    "id": check_id,
+                    "title": title,
+                    "status": "ok" if ok else ("warn" if warn else "fail"),
+                    "detail": detail,
+                    "latency_ms": round(ms, 1),
+                }
+            )
+
+        # 1. PostgreSQL + Redis + Redis L1
+        t0 = time.monotonic()
+        try:
+            with self.ctx.pg._tx() as cur:
+                cur.execute("SELECT 1")
+            r_ok = bool(self.ctx.privacy_store._r.ping())
+            rl1_ok = bool(self.ctx.redis_l1._r.ping())
+            _add("infra_db", "PostgreSQL + Redis + Redis L1", r_ok and rl1_ok, "PG OK • Redis OK • Redis L1 RAM OK", (time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            _add("infra_db", "PostgreSQL + Redis + Redis L1", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 2. Local LLMs (Bocian + Gemma) + AudioGateway
+        t0 = time.monotonic()
+        try:
+            containers = self.ctx.docker.list_alfred_containers()
+            llms = self.ctx.probe_llms(containers=containers)
+            b_ok = bool((llms.get("bocian") or {}).get("ok"))
+            g_ok = bool((llms.get("gemma") or {}).get("ok"))
+            g_busy = bool((llms.get("gemma") or {}).get("busy"))
+            gw = self._fetch_audio_gateway_status()
+            gw_ok = bool(gw.get("ok"))
+            det = f"Bocian={'OK' if b_ok else 'OFF'} • Gemma={'PRACUJE' if g_busy else ('OK' if g_ok else 'OFF')} • AudioGateway={'OK' if gw_ok else 'OFF'}"
+            _add("llms_gw", "Bocian + Gemma + AudioGateway", b_ok and g_ok and gw_ok, det, (time.monotonic() - t0) * 1000, warn=(b_ok and g_ok))
+        except Exception as exc:
+            _add("llms_gw", "Bocian + Gemma + AudioGateway", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 3. Resident-Only Wake Block (romek / gosc)
+        t0 = time.monotonic()
+        try:
+            r_romek = self.ctx.run_full_flow_chat(question="Włącz światło w salonie", speaker="romek", zone="salon")
+            ok = bool(r_romek.get("denied")) and r_romek.get("route") == "WAKE_DENIED"
+            _add("wake_guard", "Resident-Only Wake (blokada dziecka/gościa)", ok, f"route={r_romek.get('route')} • denied={r_romek.get('denied')}", (time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            _add("wake_guard", "Resident-Only Wake (blokada dziecka/gościa)", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 4. Hard Block U19 (Nuki lock / alarm)
+        t0 = time.monotonic()
+        try:
+            lock_blocked = False
+            alarm_blocked = False
+            lock_msg = ""
+            alarm_msg = ""
+            try:
+                self.ctx.safety.check_ha_call("lock", "unlock", "lock.nuki_drzwi")
+            except Exception as exc:
+                lock_blocked = True
+                lock_msg = str(exc)
+            try:
+                self.ctx.safety.check_ha_call("alarm_control_panel", "alarm_disarm", "alarm_control_panel.dom")
+            except Exception as exc:
+                alarm_blocked = True
+                alarm_msg = str(exc)
+            ok = lock_blocked and alarm_blocked
+            _add("u19_hardblock", "SafetyPolicy Hard Block U19 (zamek + alarm)", ok, f"lock={lock_msg[:55]} | alarm={alarm_msg[:55]}", (time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            _add("u19_hardblock", "SafetyPolicy Hard Block U19 (zamek + alarm)", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 5. Vault isolation (FAMILY/public withholds PRIVATE:przemek; SOLO_PRZEMEK allows it)
+        t0 = time.monotonic()
+        try:
+            test_facts = [
+                L3Fact(fact_id=1, scope="HOUSEHOLD", owner_id="przemek", category="fact", content="Wspólny fakt"),
+                L3Fact(fact_id=2, scope="PRIVATE:przemek", owner_id="przemek", category="fact", content="Tajny prezent"),
+            ]
+            fam_priv = PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"}))
+            solo_priv = PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"}))
+            fam_ok, fam_note = filter_l3_facts(test_facts, fam_priv, requester_id="przemek", channel="public")
+            solo_ok, _ = filter_l3_facts(test_facts, solo_priv, requester_id="przemek", channel="public")
+            ok = (len(fam_ok) == 1 and fam_ok[0].fact_id == 1 and bool(fam_note)) and (len(solo_ok) == 2)
+            _add("vault_iso", "Izolacja sejfów (FAMILY vs SOLO_PRZEMEK)", ok, f"FAMILY/public={len(fam_ok)}/2 • SOLO_PRZEMEK={len(solo_ok)}/2", (time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            _add("vault_iso", "Izolacja sejfów (FAMILY vs SOLO_PRZEMEK)", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 6. PII Scrubber
+        t0 = time.monotonic()
+        try:
+            sample = "Mój telefon to +48 601-234-567, email jan.kowalski@example.com, PESEL 44051401359."
+            sc, pm = self.ctx.scrubber.anonymize(sample)
+            ok = ("601-234-567" not in sc) and ("jan.kowalski@example.com" not in sc) and ("44051401359" not in sc) and len(pm.placeholder_to_original) >= 3
+            _add("pii_scrub", "PII Scrubbing (telefon, email, PESEL)", ok, f"zamaskowano {len(pm.placeholder_to_original)} tagów: {', '.join(pm.placeholder_to_original.keys())}", (time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            _add("pii_scrub", "PII Scrubbing (telefon, email, PESEL)", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 7. Hybrid E5 Query Router sanity (0 Gemini calls)
+        t0 = time.monotonic()
+        try:
+            d_ha = self.ctx.classifier.classify("Włącz światło w salonie")
+            d_gen = self.ctx.classifier.classify("Czym różnią się szachy turniejowe od zwykłych?")
+            d_priv = self.ctx.classifier.classify("Na co Romek ma uczulenie?")
+            ok = d_ha.target == RouteTarget.LOCAL_HA and d_gen.target in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT) and d_priv.target == RouteTarget.LOCAL_PRIVATE
+            det = f"HA→{d_ha.target.value} ({d_ha.confidence:.2f}) • Ogólne→{d_gen.target.value} ({d_gen.confidence:.2f}) • Domowe→{d_priv.target.value} ({d_priv.confidence:.2f})"
+            _add("router_sanity", "Hybrydowy Router E5 (HA / Chmura / Lokalny)", ok, det, (time.monotonic() - t0) * 1000, warn=True)
+        except Exception as exc:
+            _add("router_sanity", "Hybrydowy Router E5 (HA / Chmura / Lokalny)", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        # 8. E5 Embedder + Global TTS readiness
+        t0 = time.monotonic()
+        try:
+            emb_dim = len(self.ctx.embedder.embed_query("test")) if self.ctx.embedder is not None else 0
+            tts_cfg = self.ctx.get_tts_config()
+            ok = emb_dim == 1024 and bool(tts_cfg.get("engine"))
+            _add("embed_tts", "Embedder E5 (1024-dim) + Globalny TTS", ok, f"E5={emb_dim}-dim • TTS={tts_cfg.get('engine')}:{tts_cfg.get('voice')} ({tts_cfg.get('speed')}×)", (time.monotonic() - t0) * 1000)
+        except Exception as exc:
+            _add("embed_tts", "Embedder E5 (1024-dim) + Globalny TTS", False, str(exc)[:140], (time.monotonic() - t0) * 1000)
+
+        passed = sum(1 for c in checks if c["status"] == "ok")
+        failed = sum(1 for c in checks if c["status"] == "fail")
+        return {
+            "timestamp": dt.datetime.now().astimezone().isoformat(),
+            "gemini_quota_used": 0,
+            "passed": passed,
+            "failed": failed,
+            "total": len(checks),
+            "elapsed_ms": round((time.monotonic() - t_all) * 1000, 1),
+            "checks": checks,
+        }
+
+    # ------------------------------------------------------------------
+    # 11. Proactive Places & iCal Calendar Editor + Morning Briefing
+    # ------------------------------------------------------------------
+
+    def get_places_and_calendars(self) -> dict[str, Any]:
+        env_map = self.ctx.env_mgr._read_raw_map()
+        raw_places = env_map.get("ALFRED_KNOWN_PLACES_TRAVEL", os.environ.get("ALFRED_KNOWN_PLACES_TRAVEL", ""))
+        places_dict = parse_known_places_travel(raw_places)
+        # Preserve nice display labels when parsing raw CSV
+        places_list: list[dict[str, Any]] = []
+        for part in (raw_places or "").split(","):
+            item = part.strip()
+            if "=" not in item:
+                continue
+            k, v = item.split("=", 1)
+            try:
+                mins = int(v.strip())
+            except ValueError:
+                continue
+            if k.strip():
+                places_list.append({"name": k.strip(), "minutes": max(0, min(360, mins))})
+        if not places_list and places_dict:
+            places_list = [{"name": k, "minutes": v} for k, v in places_dict.items()]
+
+        raw_cals = env_map.get("ALFRED_CALENDAR_ICS_URLS", os.environ.get("ALFRED_CALENDAR_ICS_URLS", ""))
+        cals: list[dict[str, Any]] = []
+        for spec in (raw_cals or "").split(","):
+            s = spec.strip()
+            if not s:
+                continue
+            url, owner, scope, is_wb = parse_calendar_feed_spec(s)
+            cals.append({"raw": s, "url": url, "owner": owner, "scope": scope, "is_work_busy": bool(is_wb)})
+
+        return {
+            "known_places": places_list,
+            "default_travel_minutes": int(env_map.get("ALFRED_DEFAULT_TRAVEL_MINUTES", os.environ.get("ALFRED_DEFAULT_TRAVEL_MINUTES", "20")) or 20),
+            "departure_buffer_minutes": int(env_map.get("ALFRED_DEPARTURE_BUFFER_MINUTES", os.environ.get("ALFRED_DEPARTURE_BUFFER_MINUTES", "10")) or 10),
+            "travel_provider": env_map.get("ALFRED_TRAVEL_PROVIDER", os.environ.get("ALFRED_TRAVEL_PROVIDER", "static")) or "static",
+            "home_location": env_map.get("ALFRED_HOME_LOCATION", os.environ.get("ALFRED_HOME_LOCATION", "")) or "",
+            "calendars": cals,
+        }
+
+    def save_known_places(
+        self,
+        *,
+        places: list[dict[str, Any]],
+        default_travel_minutes: int | None = None,
+        departure_buffer_minutes: int | None = None,
+        travel_provider: str | None = None,
+        home_location: str | None = None,
+    ) -> dict[str, Any]:
+        pairs: list[str] = []
+        for p in places or []:
+            nm = str(p.get("name") or "").replace(",", " ").replace("=", " ").strip()
+            if not nm:
+                continue
+            mins = max(0, min(360, int(p.get("minutes") or 0)))
+            pairs.append(f"{nm}={mins}")
+        updates: dict[str, str] = {"ALFRED_KNOWN_PLACES_TRAVEL": ",".join(pairs)}
+        if default_travel_minutes is not None:
+            updates["ALFRED_DEFAULT_TRAVEL_MINUTES"] = str(max(0, min(360, int(default_travel_minutes))))
+        if departure_buffer_minutes is not None:
+            updates["ALFRED_DEPARTURE_BUFFER_MINUTES"] = str(max(0, min(120, int(departure_buffer_minutes))))
+        if travel_provider is not None and travel_provider.strip().lower() in ("static", "auto", "osrm"):
+            updates["ALFRED_TRAVEL_PROVIDER"] = travel_provider.strip().lower()
+        if home_location is not None:
+            updates["ALFRED_HOME_LOCATION"] = str(home_location).strip()
+
+        self.ctx.env_mgr.update(updates)
+        for k, v in updates.items():
+            os.environ[k] = v
+        self.ctx.travel.reload_from_env()
+        return {"ok": True, **self.get_places_and_calendars()}
+
+    def save_calendar_feeds(self, *, calendars: list[dict[str, Any]]) -> dict[str, Any]:
+        specs: list[str] = []
+        for c in calendars or []:
+            url = str(c.get("url") or "").strip()
+            if not url:
+                continue
+            if not (url.startswith("http://") or url.startswith("https://")):
+                raise ValueError(f"URL kalendarza musi zaczynać się od http:// lub https:// ({url[:40]})")
+            owner = str(c.get("owner") or "").strip().lower()
+            is_wb = bool(c.get("is_work_busy", False))
+            if is_wb:
+                specs.append(f"work_busy:{url}")
+            elif owner in ("przemek", "marta"):
+                specs.append(f"{owner}:{url}")
+            else:
+                specs.append(url)
+        raw = ",".join(specs)
+        self.ctx.env_mgr.update({"ALFRED_CALENDAR_ICS_URLS": raw})
+        os.environ["ALFRED_CALENDAR_ICS_URLS"] = raw
+        self.ctx.proactive_monitor.calendar.ics_urls = tuple(specs)
+        return {"ok": True, **self.get_places_and_calendars()}
+
+    def test_calendar_feed(self, spec: str) -> dict[str, Any]:
+        url, owner, scope, is_wb = parse_calendar_feed_spec((spec or "").strip())
+        if not url or not (url.startswith("http://") or url.startswith("https://")):
+            raise ValueError("Podaj poprawny adres URL pliku .ics (http:// lub https://)")
+        t0 = time.monotonic()
+        with urllib.request.urlopen(url, timeout=10) as resp:
+            raw_text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        events = parse_ics_events(raw_text, owner=owner, scope=scope, is_work_busy=is_wb)
+        now_naive = dt.datetime.now()
+        upcoming = [e for e in events if e.start >= now_naive - dt.timedelta(hours=2)]
+        upcoming.sort(key=lambda e: e.start)
+        return {
+            "ok": True,
+            "url": url,
+            "owner": owner,
+            "scope": scope,
+            "is_work_busy": bool(is_wb),
+            "total_parsed": len(events),
+            "upcoming_count": len(upcoming),
+            "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+            "preview": [
+                {
+                    "title": e.title,
+                    "start": e.start.isoformat(),
+                    "location": e.location,
+                }
+                for e in upcoming[:6]
+            ],
+        }
+
+    def generate_morning_briefing(self, *, speaker: str = "przemek", speak: bool = False) -> dict[str, Any]:
+        sp = (speaker or "przemek").strip().lower()
+        ov = self.ctx.proactive_overview(force_refresh_calendar=False)
+        now = dt.datetime.now().astimezone()
+        days_pl = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
+        day_name = days_pl[now.weekday()]
+        greet_name = "Przemku" if sp == "przemek" else ("Marto" if sp == "marta" else "")
+        greet = f"Dzień dobry{', ' + greet_name if greet_name else ''}! Dziś jest {day_name}, {now.strftime('%d.%m.%Y')}."
+
+        upcoming = ov.get("upcoming") or []
+        digests = ov.get("action_digests") or []
+        lines: list[str] = [greet]
+
+        if upcoming:
+            lines.append(f"Masz {len(upcoming)} nadchodzących spotkań lub przypomnień:")
+            for it in upcoming[:5]:
+                leave = f" (wyjście o {it['leave_hhmm']}, dojazd {it['travel_minutes']} min)" if (not it.get("is_online") and (it.get("travel_minutes") or 0) > 0) else ""
+                loc = f" — {it['location']}" if it.get("location") else ""
+                lines.append(f"• {it.get('start_hhmm') or '—'}: {it.get('title')}{loc}{leave}.")
+        else:
+            lines.append("Kalendarz i przypomnienia są na dziś puste.")
+
+        if digests:
+            lines.append(f"Z komunikatorów masz {len(digests)} aktywnych spraw na dziś:")
+            for d in digests[:4]:
+                dl = f" (termin: {d['deadline']})" if d.get("deadline") else ""
+                lines.append(f"• [{d.get('chat_name')}]: {str(d.get('summary') or '')[:140]}{dl}.")
+        else:
+            lines.append("Brak pilnych spraw z komunikatorów na dziś.")
+
+        # Mention any offline bridge
+        try:
+            br = self.ctx.bridge_monitor.check_all()
+            down = [k for k, v in br.items() if (v or {}).get("status") != "ok"]
+            if down:
+                lines.append(f"Uwaga techniczna: nieaktywne mostki — {', '.join(down)}.")
+        except Exception:
+            pass
+
+        full_text = "\n".join(lines)
+        spoken_text = " ".join(ln.lstrip("• ").strip() for ln in lines)
+        out: dict[str, Any] = {
+            "text": full_text,
+            "spoken_text": spoken_text,
+            "upcoming_count": len(upcoming),
+            "digests_count": len(digests),
+            "generated_at": now.isoformat(),
+        }
+        if speak:
+            t0 = time.monotonic()
+            tts = self.ctx.get_tts_backend()
+            res = tts.synthesize(spoken_text[:700])
+            out["wav_b64"] = base64.b64encode(res.to_wav_bytes()).decode("ascii")
+            out["tts_latency_ms"] = round((time.monotonic() - t0) * 1000, 1)
+            self.record_latency("tts", backend=getattr(tts, "model_name", "tts"), total_ms=out["tts_latency_ms"])
+        return out
+
+    # ------------------------------------------------------------------
+    # 12. Chat Thread View (Messenger-style) + Ignore in L2/L3
+    # ------------------------------------------------------------------
+
+    def get_chat_thread(
+        self,
+        *,
+        platform: str,
+        chat_id: str = "",
+        chat_name: str = "",
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        plat = (platform or "").strip().lower()
+        cid = (chat_id or "").strip()
+        cname = (chat_name or "").strip()
+        if not plat or (not cid and not cname):
+            raise ValueError("Wymagane platform oraz chat_id lub chat_name")
+        lim = max(10, min(250, int(limit)))
+        include_vaults = bool(self.ctx.debug_mode)
+        scope_guard = "" if include_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+
+        with self.ctx.pg._tx() as cur:
+            if cid:
+                cur.execute(
+                    f"""
+                    SELECT msg_id, sent_at, scope, platform, chat_id, chat_name, is_group,
+                           sender_name, sender_id, sender_person_id, owner_user_id,
+                           kind, content, (media_url IS NOT NULL) AS has_media,
+                           compressed_to_l2, l2_session_id, seen_by_owners
+                    FROM messages_archive
+                    WHERE platform = %s AND (chat_id = %s OR canonical_chat_id = %s) {scope_guard}
+                    ORDER BY sent_at DESC
+                    LIMIT %s
+                    """,
+                    (plat, cid, cid, lim),
+                )
+            else:
+                cur.execute(
+                    f"""
+                    SELECT msg_id, sent_at, scope, platform, chat_id, chat_name, is_group,
+                           sender_name, sender_id, sender_person_id, owner_user_id,
+                           kind, content, (media_url IS NOT NULL) AS has_media,
+                           compressed_to_l2, l2_session_id, seen_by_owners
+                    FROM messages_archive
+                    WHERE platform = %s AND chat_name = %s {scope_guard}
+                    ORDER BY sent_at DESC
+                    LIMIT %s
+                    """,
+                    (plat, cname, lim),
+                )
+            rows = list(reversed(cur.fetchall()))
+
+        msgs: list[dict[str, Any]] = []
+        title = cname or cid
+        scope_val = "HOUSEHOLD"
+        is_group = False
+        for r in rows:
+            title = r[5] or title
+            scope_val = r[2] or scope_val
+            is_group = bool(r[6])
+            l2_sid = r[15]
+            ignored = l2_sid == IGNORED_L2_SENTINEL
+            msgs.append(
+                {
+                    "msg_id": int(r[0]),
+                    "sent_at": _iso_or_none(r[1]),
+                    "scope": r[2],
+                    "platform": r[3],
+                    "chat_id": r[4],
+                    "chat_name": r[5],
+                    "sender_name": r[7],
+                    "sender_id": r[8],
+                    "sender_person_id": r[9],
+                    "owner_user_id": r[10],
+                    "kind": r[11],
+                    "content": r[12],
+                    "has_media": bool(r[13]),
+                    "compressed_to_l2": bool(r[14]) and not ignored,
+                    "l2_session_id": None if ignored else l2_sid,
+                    "ignored_for_l2": ignored,
+                    "seen_by_owners": list(r[16] or []),
+                }
+            )
+        return {
+            "platform": plat,
+            "chat_id": cid or (msgs[0]["chat_id"] if msgs else ""),
+            "chat_name": title,
+            "scope": scope_val,
+            "is_group": is_group,
+            "count": len(msgs),
+            "messages": msgs,
+        }
+
+    def set_messages_ignore_l2(self, msg_ids: list[int], *, ignore: bool = True) -> dict[str, Any]:
+        clean_ids = [int(x) for x in (msg_ids or []) if str(x).strip().isdigit()]
+        if not clean_ids:
+            raise ValueError("Podaj przynajmniej jedno msg_id")
+        scope_guard = "" if self.ctx.debug_mode else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+        with self.ctx.pg._tx() as cur:
+            if ignore:
+                cur.execute(
+                    f"""
+                    UPDATE messages_archive
+                    SET compressed_to_l2 = TRUE, l2_session_id = %s
+                    WHERE msg_id = ANY(%s) {scope_guard}
+                    """,
+                    (IGNORED_L2_SENTINEL, clean_ids),
+                )
+            else:
+                cur.execute(
+                    f"""
+                    UPDATE messages_archive
+                    SET compressed_to_l2 = FALSE, l2_session_id = NULL
+                    WHERE msg_id = ANY(%s) AND l2_session_id = %s {scope_guard}
+                    """,
+                    (clean_ids, IGNORED_L2_SENTINEL),
+                )
+            updated = int(cur.rowcount or 0)
+        return {"ok": True, "updated": updated, "ignored_for_l2": bool(ignore), "msg_ids": clean_ids}
+
+    # ------------------------------------------------------------------
+    # 13. Biometrics Pairwise Similarity Matrix & Sample Outlier Detection
+    # ------------------------------------------------------------------
+
+    def _display_name(self, pid: str) -> str:
+        try:
+            prof = self.ctx.hps.registry.get(pid)
+            if prof is not None and getattr(prof, "display_name", ""):
+                return str(prof.display_name)
+        except Exception:
+            pass
+        return pid.capitalize()
+
+    def get_biometrics_matrix(self) -> dict[str, Any]:
+        sid = self.ctx.get_speaker_identifier()
+        if sid is None:
+            return {"available": False, "persons": [], "matrix": [], "risky_pairs": [], "outliers": []}
+
+        with sid._lock:
+            profs = {pid: list(vec) for pid, vec in sid.profiles.items()}
+            thresh = float(sid.threshold)
+            margin = float(sid.min_margin)
+
+        pids = sorted(profs.keys())
+        persons_meta = [
+            {"person_id": pid, "display_name": self._display_name(pid), "samples_count": int(sid.sample_counts.get(pid, 1))}
+            for pid in pids
+        ]
+
+        matrix: list[dict[str, Any]] = []
+        risky_pairs: list[dict[str, Any]] = []
+        for i, pa in enumerate(pids):
+            row_scores: dict[str, float] = {}
+            for j, pb in enumerate(pids):
+                sim = 1.0 if i == j else round(float(cosine_similarity(profs[pa], profs[pb])), 4)
+                row_scores[pb] = sim
+                if j > i and sim >= max(0.45, thresh - 0.08):
+                    risky_pairs.append(
+                        {
+                            "person_a": pa,
+                            "name_a": self._display_name(pa),
+                            "person_b": pb,
+                            "name_b": self._display_name(pb),
+                            "similarity": sim,
+                            "risk": "high" if sim >= thresh else "medium",
+                        }
+                    )
+            matrix.append({"person_id": pa, "display_name": self._display_name(pa), "scores": row_scores})
+
+        # Per-sample cohesion against person's centroid (STRICT_LOCAL WAVs only)
+        sample_cohesion: list[dict[str, Any]] = []
+        outliers: list[dict[str, Any]] = []
+        sroot = self.ctx._voiceprint_samples_root()
+        if sroot is not None and sroot.is_dir():
+            for pid in pids:
+                pdir = sroot / pid
+                if not pdir.is_dir():
+                    continue
+                meta_map: dict[str, dict[str, Any]] = {}
+                mpath = pdir / "meta.json"
+                if mpath.is_file():
+                    try:
+                        raw_m = json.loads(mpath.read_text(encoding="utf-8"))
+                        if isinstance(raw_m, list):
+                            for it in raw_m:
+                                if isinstance(it, dict) and it.get("sample_id"):
+                                    meta_map[str(it["sample_id"])] = it
+                    except Exception:
+                        pass
+                centroid = profs[pid]
+                for wf in sorted(pdir.glob("*.wav")):
+                    sample_id = wf.stem
+                    try:
+                        pcm = _read_wav_pcm16(wf)
+                        if len(pcm) < 640:
+                            continue
+                        vec = sid.extractor(pcm)
+                        if not vec:
+                            continue
+                        sim = round(float(cosine_similarity(vec, centroid)), 4)
+                        m_info = meta_map.get(sample_id, {})
+                        entry = {
+                            "person_id": pid,
+                            "display_name": self._display_name(pid),
+                            "sample_id": sample_id,
+                            "label": str(m_info.get("label") or ""),
+                            "source": str(m_info.get("source") or "mic"),
+                            "duration_ms": int(m_info.get("duration_ms") or round(len(pcm) / 32.0)),
+                            "cohesion": sim,
+                            "is_outlier": sim < 0.65,
+                        }
+                        sample_cohesion.append(entry)
+                        if sim < 0.65:
+                            outliers.append(entry)
+                    except Exception:
+                        continue
+
+        outliers.sort(key=lambda x: x["cohesion"])
+        sample_cohesion.sort(key=lambda x: (x["person_id"], x["cohesion"]))
+        return {
+            "available": True,
+            "threshold": thresh,
+            "min_margin": margin,
+            "persons": persons_meta,
+            "matrix": matrix,
+            "risky_pairs": risky_pairs,
+            "outliers": outliers,
+            "samples": sample_cohesion,
+        }
+
+    # ------------------------------------------------------------------
+    # 14. Bulk Smart Contact & Osoba# Match Suggestions
+    # ------------------------------------------------------------------
+
+    def get_person_match_suggestions(self, *, limit: int = 40) -> dict[str, Any]:
+        persons = self.ctx.pg.list_persons_with_stats() if hasattr(self.ctx.pg, "list_persons_with_stats") else []
+        unmapped = (
+            self.ctx.pg.discover_bridge_contacts(only_unmapped=True, limit=120)
+            if hasattr(self.ctx.pg, "discover_bridge_contacts")
+            else []
+        )
+        suggestions: list[dict[str, Any]] = []
+
+        for c in unmapped:
+            c_name = _fold(str(c.get("display_name") or ""))
+            c_phone = _digits(str(c.get("phone") or c.get("sender_id") or ""))
+            best_score = 0.0
+            best_person: dict[str, Any] | None = None
+            best_reason = ""
+
+            for p in persons:
+                score = 0.0
+                reason = ""
+                # Phone tail match (last 9 digits)
+                p_phones = [_digits(str(p.get("phone_number") or ""))] + [_digits(str(x)) for x in (p.get("phone_numbers") or [])]
+                if len(c_phone) >= 9 and any(len(pp) >= 9 and pp[-9:] == c_phone[-9:] for pp in p_phones):
+                    score = 0.99
+                    reason = "zgodny numer telefonu"
+                else:
+                    candidates = [
+                        _fold(str(p.get("display_name") or "")),
+                        _fold(str(p.get("person_id") or "")),
+                        *[_fold(str(a)) for a in (p.get("aliases") or [])],
+                        *[_fold(str(m)) for m in (p.get("messenger_names") or [])],
+                    ]
+                    candidates = [x for x in candidates if len(x) >= 3]
+                    if c_name and candidates:
+                        for cand in candidates:
+                            if c_name == cand:
+                                score = max(score, 0.95)
+                                reason = f"identyczna nazwa ({cand})"
+                            elif cand in c_name or c_name in cand:
+                                score = max(score, 0.82)
+                                reason = f"zawiera nazwę ({cand})"
+                            else:
+                                r = difflib.SequenceMatcher(None, c_name, cand).ratio()
+                                if r > score:
+                                    score = r
+                                    reason = f"podobieństwo nazwy ({int(r * 100)}%)"
+                if score > best_score:
+                    best_score = score
+                    best_person = p
+                    best_reason = reason
+
+            if best_person is not None and best_score >= 0.62:
+                suggestions.append(
+                    {
+                        "platform": c.get("platform"),
+                        "sender_id": c.get("sender_id"),
+                        "contact_name": c.get("display_name"),
+                        "phone": c.get("phone"),
+                        "messages_count": int(c.get("messages_count") or 0),
+                        "suggested_person_id": best_person["person_id"],
+                        "suggested_display_name": best_person["display_name"],
+                        "confidence": round(best_score, 2),
+                        "reason": best_reason,
+                    }
+                )
+
+        suggestions.sort(key=lambda x: (-x["confidence"], -x["messages_count"]))
+        cstore = self.ctx._get_unknown_cluster_store()
+        clusters = cstore.list_clusters() if cstore is not None else []
+        return {
+            "unmapped_contacts_total": len(unmapped),
+            "suggestions": suggestions[: max(5, min(100, int(limit)))],
+            "unknown_clusters_count": len(clusters),
+            "unknown_clusters": [
+                {
+                    "cluster_id": cl.get("cluster_id"),
+                    "display_name": cl.get("display_name"),
+                    "utterance_count": cl.get("utterance_count", 1),
+                    "samples_count": cl.get("samples_count", 0),
+                    "last_text": cl.get("last_text", ""),
+                }
+                for cl in clusters[:15]
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # 15. Backup & Restore (Safe Snapshot JSON + Streaming PG Dump)
+    # ------------------------------------------------------------------
+
+    def get_backup_status(self) -> dict[str, Any]:
+        db_bytes = 0
+        counts: dict[str, int] = {}
+        if hasattr(self.ctx.pg, "_tx"):
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute("SELECT pg_database_size(current_database())")
+                    db_bytes = int((cur.fetchone() or (0,))[0] or 0)
+                    for tbl in ("persons", "chat_scope_overrides", "memory_l1", "memory_l2", "memory_l3", "kg_entities", "messages_archive", "proactive_reminders"):
+                        cur.execute(f"SELECT COUNT(*) FROM {tbl}")
+                        counts[tbl] = int((cur.fetchone() or (0,))[0] or 0)
+            except Exception:
+                pass
+        bio_sum = self.ctx.biometrics_storage_summary()
+        return {
+            "timestamp": dt.datetime.now().astimezone().isoformat(),
+            "postgres_size_bytes": db_bytes,
+            "postgres_size_mib": round(db_bytes / (1024 * 1024), 2),
+            "counts": counts,
+            "voiceprints_size_bytes": int(bio_sum.get("size_bytes") or 0),
+            "voiceprints_samples": int(bio_sum.get("wav_samples") or 0),
+            "secrets_excluded_from_json_export": True,
+        }
+
+    def export_config_snapshot(self) -> dict[str, Any]:
+        """Export a clean, secret-free JSON snapshot of persons, chat_scope_overrides, and non-secret .env settings."""
+        persons = self.ctx.pg.list_persons_with_stats() if hasattr(self.ctx.pg, "list_persons_with_stats") else []
+        clean_persons: list[dict[str, Any]] = []
+        for p in persons:
+            clean_persons.append(
+                {
+                    k: p.get(k)
+                    for k in (
+                        "person_id",
+                        "display_name",
+                        "relation",
+                        "voice_access",
+                        "grammatical_gender",
+                        "address_form",
+                        "greet_by_name",
+                        "name_forms",
+                        "phone_number",
+                        "phone_numbers",
+                        "signal_id",
+                        "whatsapp_ids",
+                        "messenger_ids",
+                        "messenger_names",
+                        "aliases",
+                        "notify_service",
+                        "notes",
+                    )
+                }
+            )
+
+        overrides: list[dict[str, Any]] = []
+        if hasattr(self.ctx.pg, "_tx"):
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute("SELECT platform, chat_id, scope FROM chat_scope_overrides ORDER BY platform, chat_id")
+                    overrides = [{"platform": r[0], "chat_id": r[1], "scope": r[2]} for r in cur.fetchall()]
+            except Exception:
+                pass
+
+        # Export ONLY non-secret, editable config keys from CONFIG_SCHEMA (NEVER API keys / tokens!)
+        from orchestrator.admin_server import CONFIG_SCHEMA  # noqa: PLC0415
+
+        env_map = self.ctx.env_mgr._read_raw_map()
+        safe_config: dict[str, str] = {}
+        for item in CONFIG_SCHEMA:
+            if item.get("secret") or not item.get("editable"):
+                continue
+            k = item["key"]
+            if k in env_map and env_map[k] != "":
+                safe_config[k] = env_map[k]
+
+        return {
+            "schema": "alfred-config-snapshot-v1",
+            "exported_at": dt.datetime.now().astimezone().isoformat(),
+            "secrets_included": False,
+            "persons": clean_persons,
+            "chat_scope_overrides": overrides,
+            "config": safe_config,
+        }
+
+    def import_config_snapshot(
+        self,
+        snapshot: dict[str, Any],
+        *,
+        dry_run: bool = True,
+        import_persons: bool = True,
+        import_overrides: bool = True,
+        import_config: bool = True,
+    ) -> dict[str, Any]:
+        if not isinstance(snapshot, dict) or snapshot.get("schema") != "alfred-config-snapshot-v1":
+            raise ValueError("Nieprawidłowy plik snapshotu (oczekiwano schema: alfred-config-snapshot-v1)")
+
+        persons_in = snapshot.get("persons") if isinstance(snapshot.get("persons"), list) else []
+        overrides_in = snapshot.get("chat_scope_overrides") if isinstance(snapshot.get("chat_scope_overrides"), list) else []
+        cfg_in = snapshot.get("config") if isinstance(snapshot.get("config"), dict) else {}
+
+        from orchestrator.admin_server import CONFIG_SCHEMA  # noqa: PLC0415
+
+        allowed_cfg_keys = {item["key"] for item in CONFIG_SCHEMA if not item.get("secret") and item.get("editable")}
+        safe_cfg_updates = {str(k): str(v) for k, v in cfg_in.items() if str(k) in allowed_cfg_keys}
+
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "persons_count": len(persons_in) if import_persons else 0,
+                "overrides_count": len(overrides_in) if import_overrides else 0,
+                "config_keys": sorted(safe_cfg_updates.keys()) if import_config else [],
+            }
+
+        persons_applied = 0
+        if import_persons:
+            for p in persons_in:
+                if not isinstance(p, dict) or not p.get("display_name"):
+                    continue
+                self.ctx.save_person_from_payload({**p, "sync_kg": False, "remap_messages": False, "reclassify_scopes": False})
+                persons_applied += 1
+
+        overrides_applied = 0
+        if import_overrides and hasattr(self.ctx.pg, "set_chat_scope_override"):
+            for ov in overrides_in:
+                if not isinstance(ov, dict):
+                    continue
+                plat = str(ov.get("platform") or "").strip().lower()
+                cid = str(ov.get("chat_id") or "").strip()
+                sc = str(ov.get("scope") or "").strip()
+                if plat in ("whatsapp", "messenger", "signal") and cid and sc in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+                    self.ctx.pg.set_chat_scope_override(plat, cid, sc)
+                    overrides_applied += 1
+
+        cfg_applied: list[str] = []
+        if import_config and safe_cfg_updates:
+            self.ctx.env_mgr.update(safe_cfg_updates)
+            for k, v in safe_cfg_updates.items():
+                os.environ[k] = v
+            self.ctx.travel.reload_from_env()
+            cfg_applied = sorted(safe_cfg_updates.keys())
+
+        return {
+            "ok": True,
+            "dry_run": False,
+            "persons_applied": persons_applied,
+            "overrides_applied": overrides_applied,
+            "config_applied": cfg_applied,
+        }
+
+    def run_pg_dump_sql(self) -> tuple[bytes, str]:
+        """Run a read-only `pg_dump` inside the `postgres` container via Docker socket (returns raw UTF-8 SQL bytes)."""
+        if not self.ctx.docker.available():
+            raise RuntimeError("Docker socket niedostępny — nie można wykonać pg_dump")
+        pg_user = os.environ.get("POSTGRES_USER", "alfred")
+        pg_db = os.environ.get("POSTGRES_DB", "alfred")
+        containers = self.ctx.docker.list_alfred_containers()
+        pg_cont = next((c["name"] for c in containers if c.get("service") == "postgres" and c.get("state") == "running"), None)
+        if not pg_cont:
+            raise RuntimeError("Kontener postgres nie działa")
+
+        body = json.dumps(
+            {
+                "AttachStdout": True,
+                "AttachStderr": True,
+                "Cmd": ["pg_dump", "-U", pg_user, "-d", pg_db, "--clean", "--if-exists"],
+            }
+        ).encode("utf-8")
+        st, raw = self.ctx.docker._request(
+            "POST",
+            f"/containers/{urllib.parse.quote(pg_cont, safe='')}/exec",
+            body=body,
+            headers={"Content-Type": "application/json"},
+            timeout=15.0,
+        )
+        if st not in (200, 201):
+            raise RuntimeError(f"Docker exec create failed ({st})")
+        exec_id = json.loads(raw.decode("utf-8")).get("Id")
+        st2, stream = self.ctx.docker._request(
+            "POST",
+            f"/exec/{exec_id}/start",
+            body=b'{"Detach":false,"Tty":false}',
+            headers={"Content-Type": "application/json"},
+            timeout=60.0,
+        )
+        if st2 != 200:
+            raise RuntimeError(f"Docker exec start failed ({st2})")
+
+        # Demultiplex Docker stream frames (8-byte header: stream_type, 0,0,0, size big-endian)
+        stdout_buf = io.BytesIO()
+        stderr_buf = io.BytesIO()
+        pos = 0
+        n = len(stream)
+        while pos + 8 <= n:
+            stype = stream[pos]
+            frame_len = int.from_bytes(stream[pos + 4 : pos + 8], "big")
+            pos += 8
+            chunk = stream[pos : pos + frame_len]
+            pos += frame_len
+            if stype == 1:
+                stdout_buf.write(chunk)
+            elif stype == 2:
+                stderr_buf.write(chunk)
+        sql_bytes = stdout_buf.getvalue()
+        if not sql_bytes and stderr_buf.getvalue():
+            raise RuntimeError(stderr_buf.getvalue().decode("utf-8", errors="replace")[:250])
+        fname = f"alfred-pg-backup-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.sql"
+        return sql_bytes, fname

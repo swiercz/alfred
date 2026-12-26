@@ -1,0 +1,1305 @@
+/* Alfred Admin Console Extensions (20 Power-User & Ops Features)
+ * Loaded after app.js; uses shared helpers ($, $$, esc, apiJson, fmtTime,
+ * showToast, switchTab, audioQueue, scopePillHtml, personLinkPillHtml,
+ * openMediaLightbox, dockerLogsRawCache, etc.) cleanly via window.AlfredExt.
+ */
+
+(function () {
+  "use strict";
+
+  const ext = {};
+  let pendingBackupSnapshot = null;
+  let timelineCache = null;
+  let timelineActiveKind = "all";
+  let currentThreadCtx = null;
+  let matchSuggestionsCache = [];
+
+  // -------------------------------------------------------------------------
+  // 1. Global Background Jobs Tray (Topbar)
+  // -------------------------------------------------------------------------
+  ext.renderJobsTray = function renderJobsTray(activeJobs) {
+    const pill = $("#jobs-tray-pill");
+    const pop = $("#jobs-tray-pop");
+    if (!pill || !pop) return;
+    const items = activeJobs?.items || [];
+    const cnt = items.length;
+    if (cnt > 0) {
+      pill.textContent = `⚙️ ${cnt} w tle`;
+      pill.className = "pill pill-blue";
+      pop.innerHTML = items
+        .map((j) => {
+          const sevCls = j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
+          return `<button type="button" class="jobs-tray-item" data-job-jump-tab="${esc(j.tab || "overview")}">
+            <div>
+              <strong>${esc(j.label)}</strong>
+              <div class="muted-note">${esc(j.detail || "")}</div>
+            </div>
+            <span class="pill ${sevCls}">Przejdź →</span>
+          </button>`;
+        })
+        .join("");
+    } else {
+      pill.textContent = "✓ 0 w tle";
+      pill.className = "pill pill-muted";
+      pop.innerHTML = '<div class="muted-note">Brak aktywnych zadań w tle (Dreaming, Backfill, Pass 2 STT, LLM).</div>';
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 2. Newton Hardware Telemetry + 24h Latencies + Gemini Free Tier Quota
+  // -------------------------------------------------------------------------
+  ext.loadSystemTelemetry = async function loadSystemTelemetry() {
+    const cWrap = $("#telemetry-containers-list");
+    const lBar = $("#telemetry-latencies-bar");
+    const qWrap = $("#gemini-quota-list");
+    if (!cWrap && !qWrap) return;
+    try {
+      const data = await apiJson("/api/system/telemetry");
+      // 24h latency summary pills
+      if (lBar) {
+        const lat = data.latencies_24h || {};
+        const fmtLat = (lbl, obj) =>
+          obj && obj.count > 0
+            ? `<span class="pill pill-blue" title="Próbek 24h: ${obj.count}, avg: ${obj.avg_ms} ms, p95: ${obj.p95_ms} ms">${lbl}: <strong>p50 ${obj.p50_ms} ms</strong> (p95 ${obj.p95_ms} ms)</span>`
+            : `<span class="pill pill-muted">${lbl}: brak danych 24h</span>`;
+        lBar.innerHTML = [
+          `<span class="pill pill-ok">RAM kontenerów: <strong>${(Number(data.total_ram_mib || 0) / 1024).toFixed(1)} GiB</strong></span>`,
+          fmtLat("Bocian TTFT", lat.bocian_ttft),
+          fmtLat("Gemini TTFT", lat.gemini_ttft),
+          fmtLat("TTS", lat.tts),
+        ].join("");
+      }
+
+      // Container CPU/RAM/NUMA bars
+      if (cWrap) {
+        const rows = data.containers || [];
+        cWrap.innerHTML = rows.length
+          ? rows
+              .map((c) => {
+                const memGib = c.mem_mib != null ? (c.mem_mib >= 1024 ? `${(c.mem_mib / 1024).toFixed(2)} GiB` : `${Math.round(c.mem_mib)} MiB`) : "—";
+                const cpuStr = c.cpu_pct != null ? `CPU ${c.cpu_pct}%` : "CPU —";
+                const pct = c.mem_pct != null ? Math.min(100, c.mem_pct) : 0;
+                const fillCls = pct >= 85 ? "is-err" : (pct >= 65 ? "is-warn" : "is-ok");
+                return `<div class="meter-row">
+                  <div class="meter-head">
+                    <span><strong>${esc(c.service)}</strong> <span class="muted-note">• ${esc(c.numa_hint || "")}</span></span>
+                    <span class="muted-note"><code>${esc(cpuStr)}</code> • <strong>${esc(memGib)}</strong></span>
+                  </div>
+                  <div class="meter-track"><div class="meter-fill ${fillCls}" style="width:${Math.max(2, pct)}%"></div></div>
+                </div>`;
+              })
+              .join("")
+          : '<div class="muted-note">Brak statystyk Docker (sprawdź dostęp do docker.sock).</div>';
+      }
+
+      // Gemini Free Tier Quota tracker
+      const gq = data.gemini_quota || {};
+      const totPill = $("#gemini-quota-total-pill");
+      if (totPill) totPill.textContent = `${gq.total_calls_24h ?? 0} zapytań / 24h`;
+      if (qWrap) {
+        const models = gq.models || [];
+        qWrap.innerHTML = models.length
+          ? models
+              .map((m) => {
+                const pct = Math.min(100, Number(m.rpd_pct || 0));
+                const cls = m.cooldown ? "is-err" : (pct >= 80 ? "is-err" : (pct >= 50 ? "is-warn" : "is-ok"));
+                const cdBadge = m.cooldown
+                  ? `<span class="pill pill-err">⏳ Cooldown ${m.cooldown.ttl_s}s (${esc(m.cooldown.reason)})</span>`
+                  : `<span class="pill pill-ok">OK</span>`;
+                return `<div class="meter-row">
+                  <div class="meter-head">
+                    <span><code>${esc(m.model)}</code> ${cdBadge}</span>
+                    <span class="muted-note">RPD: <strong>${m.rpd_used}/${m.rpd_limit}</strong> • RPM: ${m.rpm_used}/${m.rpm_limit} • Tok 24h: ${(m.tokens_24h || 0).toLocaleString("pl-PL")}</span>
+                  </div>
+                  <div class="meter-track"><div class="meter-fill ${cls}" style="width:${Math.max(m.rpd_used > 0 ? 3 : 0, pct)}%"></div></div>
+                </div>`;
+              })
+              .join("")
+          : '<div class="muted-note">Brak skonfigurowanych modeli Gemini.</div>';
+      }
+    } catch (err) {
+      if (cWrap) cWrap.innerHTML = `<div class="muted-note">Błąd telemetrii: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 3. HPS Presence Panel with Timed Overrides
+  // -------------------------------------------------------------------------
+  ext.loadPresenceStatus = async function loadPresenceStatus() {
+    const pill = $("#hps-live-mode-pill");
+    const box = $("#hps-override-status");
+    if (!pill && !box) return;
+    try {
+      const st = await apiJson("/api/presence/status");
+      const ov = st.override;
+      if (pill) {
+        pill.textContent = ov ? `⏱️ ${st.house_mode} (nadpisane)` : `🟢 ${st.house_mode} (Auto)`;
+        pill.className = `pill ${ov ? "pill-warn" : "pill-ok"}`;
+      }
+      if (box) {
+        const flags = [
+          st.remote_audience ? '<span class="pill pill-warn">📞 REMOTE_AUDIENCE</span>' : "",
+          st.private_mode ? '<span class="pill pill-warn">🔕 PRIVATE_MODE</span>' : "",
+          st.children_present ? '<span class="pill pill-blue">👶 CHILDREN</span>' : "",
+          `<span class="pill pill-muted">HA: ${esc(st.ha_house_mode || "day")}</span>`,
+          `<span class="pill pill-muted">Obecni: ${esc((st.present_ids || []).join(", ") || "brak")}</span>`,
+        ]
+          .filter(Boolean)
+          .join(" ");
+        const ovHtml = ov
+          ? `<div class="alert alert-warn mt-8">⏱️ Aktywne nadpisanie: <strong>${esc(ov.mode)}</strong> (${esc(ov.reason || "ręczne")}) — wygasa za <strong>${Math.max(1, Math.round((ov.remaining_s || 0) / 60))} min</strong> (${esc(fmtTime(ov.expires_at))}).</div>`
+          : `<div class="muted-note mt-4">Brak aktywnego nadpisania — obowiązuje automatyczny stan z czujników/HPS.</div>`;
+        box.innerHTML = `<div class="dbg-pills">${flags}</div>${ovHtml}`;
+      }
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="muted-note">Błąd HPS: ${esc(err.message)}</div>`;
+    }
+  };
+
+  async function applyPresenceOverride(payload) {
+    const res = await apiJson("/api/presence/override", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    showToast(res.active ? `Ustawiono tymczasowy tryb: ${res.override.mode} (${res.override.duration_minutes} min)` : "Przywrócono automatyczny tryb obecności (HPS)");
+    await ext.loadPresenceStatus();
+    pingHeaderStatus({ silent: true });
+    if (activeTab === "proactive") loadProactiveTab(false).catch(() => {});
+  }
+
+  // -------------------------------------------------------------------------
+  // 4. Audio Zones & Satellites Map (Dell Wyse) + Test Announcement
+  // -------------------------------------------------------------------------
+  ext.loadAudioZones = async function loadAudioZones() {
+    const grid = $("#audio-zones-grid");
+    const gwPill = $("#audio-gw-status-pill");
+    if (!grid) return;
+    try {
+      const data = await apiJson("/api/audio/zones");
+      if (gwPill) {
+        const gi = data.gateway_info || {};
+        gwPill.textContent = data.gateway_ok
+          ? `🟢 Gateway OK (${gi.stt_fast || "STT"} / ${gi.stt_accurate || "Pass2"})`
+          : "🔴 Gateway niedostępny";
+        gwPill.className = `pill ${data.gateway_ok ? "pill-ok" : "pill-err"}`;
+      }
+      grid.innerHTML = (data.zones || [])
+        .map((z) => {
+          const sats = (z.satellites || []).length;
+          const lastL1 = z.last_utterance
+            ? `Ost. głos: ${fmtTime(z.last_utterance.ts)} (${esc(z.last_utterance.speaker || "?")})`
+            : "Brak nagrań L1";
+          const l2Topic = z.active_l2?.topic ? `L2: ${esc(z.active_l2.topic.slice(0, 42))}` : "Brak aktywnego L2";
+          return `<div class="zone-card ${z.private_mode ? "is-private" : ""}">
+            <div class="card-header" style="margin-bottom:4px">
+              <strong>📍 ${esc(z.zone)}</strong>
+              <span class="pill ${z.private_mode ? "pill-warn" : "pill-ok"}">${z.private_mode ? "🔕 Prywatna" : "🎙️ Aktywna"}</span>
+            </div>
+            <div class="muted-note">RAM L1: <strong>${z.redis_l1_entries}</strong> • Satelity: <strong>${sats}</strong> • Obecni: ${esc((z.present_ids || []).join(", ") || "—")}</div>
+            <div class="muted-note">${lastL1}</div>
+            <div class="muted-note">${l2Topic}</div>
+            <div class="btn-row mt-4">
+              <button type="button" class="btn btn-secondary btn-xs" data-zone-test-tts="${esc(z.zone)}">🔊 Testuj głos</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-zone-toggle-priv="${esc(z.zone)}" data-zone-priv-next="${z.private_mode ? "0" : "1"}">${z.private_mode ? "🔓 Włącz" : "🔕 Wycisz"}</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+    } catch (err) {
+      grid.innerHTML = `<div class="muted-note">Błąd stref audio: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 5. One-Click Golden Prompts / Smoke Test Suite (0 Gemini quota)
+  // -------------------------------------------------------------------------
+  async function runSmokeTestsUI() {
+    const btn = $("#btn-run-smoke-tests");
+    const pill = $("#smoke-summary-pill");
+    const grid = $("#smoke-results-grid");
+    if (btn) btn.disabled = true;
+    if (pill) { pill.textContent = "⏳ Wykonywanie 8 testów…"; pill.className = "pill pill-blue"; }
+    try {
+      const res = await apiJson("/api/system/smoke-test", { method: "POST", body: JSON.stringify({}) });
+      if (pill) {
+        pill.textContent = `${res.failed === 0 ? "✅" : "⚠️"} ${res.passed}/${res.total} OK (${res.elapsed_ms} ms • 0 Gemini)`;
+        pill.className = `pill ${res.failed === 0 ? "pill-ok" : "pill-err"}`;
+      }
+      if (grid) {
+        grid.innerHTML = (res.checks || [])
+          .map((c) => {
+            const icon = c.status === "ok" ? "✅" : (c.status === "warn" ? "⚠️" : "❌");
+            return `<div class="smoke-item is-${esc(c.status)}">
+              <div style="display:flex;justify-content:space-between;gap:6px">
+                <strong>${icon} ${esc(c.title)}</strong>
+                <span class="muted-note">${esc(c.latency_ms)} ms</span>
+              </div>
+              <div class="muted-note">${esc(c.detail)}</div>
+            </div>`;
+          })
+          .join("");
+      }
+    } catch (err) {
+      if (pill) { pill.textContent = "❌ Błąd"; pill.className = "pill pill-err"; }
+      showToast(`Błąd testów regresji: ${err.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 6. Chat 1-Click Router Correction Strip
+  // -------------------------------------------------------------------------
+  ext.buildRouterFeedbackHtml = function buildRouterFeedbackHtml(question, currentRoute) {
+    const q = String(question || "").trim();
+    if (!q || !currentRoute || currentRoute === "WAKE_DENIED") return "";
+    const opts = [
+      ["LOCAL_HA", "💡 HA"],
+      ["LOCAL_PRIVATE", "🏠 Bocian (lokalny)"],
+      ["GEMINI_GENERAL", "☁️ Gemini (ogólne)"],
+      ["GEMINI_WITH_CONTEXT", "☁️ Gemini + Kontekst"],
+    ];
+    const btns = opts
+      .map(
+        ([val, lbl]) =>
+          `<button type="button" class="router-fb-btn ${val === currentRoute ? "is-current" : ""}" data-router-fb-q="${esc(q)}" data-router-fb-prev="${esc(currentRoute)}" data-router-fb-target="${esc(val)}" title="Zapisz jako przykład uczący dla routera E5">${lbl}</button>`
+      )
+      .join("");
+    return `<div class="router-fb-bar"><span>🧭 Korekta routera (1 klik):</span>${btns}</div>`;
+  };
+
+  // -------------------------------------------------------------------------
+  // 7. Knowledge Inbox, Permanent L3 Fact Modal & Embedding Backfill
+  // -------------------------------------------------------------------------
+  ext.loadKnowledgeInbox = async function loadKnowledgeInbox() {
+    const pills = $("#kb-inbox-pills");
+    const uList = $("#inbox-unconf-list");
+    const cList = $("#inbox-conflicts-list");
+    const dList = $("#inbox-dups-list");
+    if (!uList) return;
+    try {
+      const data = await apiJson("/api/memory/inbox?limit=40");
+      const emb = data.embeddings || {};
+      const unconf = data.unconfirmed_l3 || [];
+      const confs = data.potential_conflicts || [];
+      const dups = data.duplicate_entities || [];
+
+      if ($("#inbox-unconf-cnt")) $("#inbox-unconf-cnt").textContent = String(unconf.length);
+      if ($("#inbox-conflicts-cnt")) $("#inbox-conflicts-cnt").textContent = String(confs.length);
+      if ($("#inbox-dups-cnt")) $("#inbox-dups-cnt").textContent = String(dups.length);
+
+      const missTotal = (emb.l2_missing || 0) + (emb.l3_missing || 0);
+      if (pills) {
+        pills.innerHTML = [
+          `<span class="pill ${unconf.length ? "pill-warn" : "pill-ok"}">Niepotwierdzone L3: ${unconf.length}</span>`,
+          `<span class="pill ${confs.length ? "pill-warn" : "pill-ok"}">Potencjalne konflikty L3: ${confs.length}</span>`,
+          `<span class="pill ${dups.length ? "pill-purple" : "pill-ok"}">Duplikaty encji KG: ${dups.length}</span>`,
+          `<span class="pill ${missTotal > 0 ? "pill-warn" : "pill-ok"}">Brakujące wektory pgvector: L2=${emb.l2_missing ?? 0} / L3=${emb.l3_missing ?? 0}</span>`,
+        ].join("");
+      }
+
+      uList.innerHTML = unconf.length
+        ? unconf
+            .map(
+              (f) => `<div class="inbox-item">
+                <div class="dbg-pills">${scopePillHtml(f.scope, f.flags)} <span class="pill pill-blue">${esc(f.category)}</span> <span class="muted-note">conf ${f.confidence}</span></div>
+                <div>${esc(f.content)}</div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-primary btn-xs" data-inbox-fact-act="confirm" data-inbox-fact-id="${f.fact_id}">✅ Zatwierdź</button>
+                  <button type="button" class="btn btn-danger btn-xs" data-inbox-fact-act="delete" data-inbox-fact-id="${f.fact_id}">🗑️ Odrzuć</button>
+                </div>
+              </div>`
+            )
+            .join("")
+        : '<div class="muted-note">✅ Brak niepotwierdzonych faktów L3.</div>';
+
+      cList.innerHTML = confs.length
+        ? confs
+            .map(
+              (c) => `<div class="inbox-item is-conflict">
+                <div class="dbg-pills"><span class="pill pill-warn">${esc(c.reason)}</span> <span class="pill pill-muted">${esc(c.category)}</span></div>
+                <div class="muted-note"><strong>A (#${c.fact_a.fact_id}):</strong> ${esc(c.fact_a.content)}</div>
+                <div class="muted-note"><strong>B (#${c.fact_b.fact_id}):</strong> ${esc(c.fact_b.content)}</div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-danger btn-xs" data-inbox-fact-act="delete" data-inbox-fact-id="${c.fact_a.fact_id}">🗑️ Usuń A</button>
+                  <button type="button" class="btn btn-danger btn-xs" data-inbox-fact-act="delete" data-inbox-fact-id="${c.fact_b.fact_id}">🗑️ Usuń B</button>
+                </div>
+              </div>`
+            )
+            .join("")
+        : '<div class="muted-note">✅ Brak wykrytych sprzeczności w faktach L3.</div>';
+
+      dList.innerHTML = dups.length
+        ? dups
+            .map(
+              (d) => `<div class="inbox-item">
+                <div class="dbg-pills"><span class="pill pill-purple">${esc(d.kind)}</span> <span class="muted-note">${esc(d.reason)}</span></div>
+                <div><strong>${esc(d.entity_a.name)}</strong> ↔ <strong>${esc(d.entity_b.name)}</strong></div>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-primary btn-xs" data-inbox-merge-src="${d.entity_b.entity_id}" data-inbox-merge-dst="${d.entity_a.entity_id}">🔀 Scal w „${esc(d.entity_a.name)}”</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-inbox-merge-src="${d.entity_a.entity_id}" data-inbox-merge-dst="${d.entity_b.entity_id}">🔀 Scal w „${esc(d.entity_b.name)}”</button>
+                </div>
+              </div>`
+            )
+            .join("")
+        : '<div class="muted-note">✅ Brak potencjalnych duplikatów encji KG.</div>';
+    } catch (err) {
+      uList.innerHTML = `<div class="muted-note">Błąd skrzynki: ${esc(err.message)}</div>`;
+    }
+  };
+
+  ext.openManualL3Modal = function openManualL3Modal() {
+    $("#manual-l3-modal")?.classList.remove("hidden");
+    $("#ml3-content")?.focus();
+  };
+
+  // -------------------------------------------------------------------------
+  // 8. Semantic RAG Search Playground (0 LLM calls)
+  // -------------------------------------------------------------------------
+  async function runRagPlayground() {
+    const q = ($("#rag-test-q")?.value || "").trim();
+    const out = $("#rag-test-output");
+    if (!q) return showToast("Wpisz pytanie testowe dla RAG", true);
+    if (out) out.innerHTML = '<div class="muted-note">⏳ Przeszukuję KG + pgvector L3/L2 + Router E5 (bez LLM)…</div>';
+    try {
+      const res = await apiJson("/api/memory/rag-test", {
+        method: "POST",
+        body: JSON.stringify({
+          question: q,
+          speaker: $("#rag-test-speaker")?.value || "przemek",
+          house_mode: $("#rag-test-mode")?.value || "SOLO_PRZEMEK",
+          channel: $("#rag-test-channel")?.value || "public",
+        }),
+      });
+      const rt = res.router || {};
+      const probs = Object.entries(rt.probabilities || {})
+        .sort((a, b) => Number(b[1]) - Number(a[1]))
+        .map(([k, v]) => `<span class="pill pill-muted">${esc(k)}: <strong>${Math.round(Number(v) * 100)}%</strong></span>`)
+        .join(" ");
+      const l3Vec = (res.l3_vector_top || [])
+        .map((x) => `<div class="dbg-item">${scopePillHtml(x.scope)} <span class="pill pill-blue">cos ${x.cosine_sim}</span> ${esc(x.content)}</div>`)
+        .join("") || '<div class="muted-note">Brak wektorów L3</div>';
+      const l2Vec = (res.l2_vector_top || [])
+        .map((x) => `<div class="dbg-item">${scopePillHtml(x.scope)} <span class="pill pill-purple">cos ${x.cosine_sim}</span> <strong>${esc(x.topic || x.session_id)}</strong><div class="muted-note">${esc(x.summary_preview)}</div></div>`)
+        .join("") || '<div class="muted-note">Brak wektorów L2</div>';
+      const withheldHtml = (res.l3_withheld || []).length
+        ? `<div class="alert alert-warn mt-8">🔐 Wstrzymane przez politykę prywatności (${res.l3_withheld.length}): ${res.l3_withheld.map((f) => esc(f.content)).join(" • ")}</div>`
+        : "";
+      out.innerHTML = `
+        <div class="dbg-pills">
+          <span class="pill pill-ok">⚡ ${res.elapsed_ms} ms • 0 LLM</span>
+          <span class="pill pill-blue">Tier: ${esc(res.max_tier_reached || "—")}</span>
+          <span class="pill pill-purple">Router: ${esc(rt.target || "—")} (${Math.round(Number(rt.confidence || 0) * 100)}%)</span>
+          <span class="pill ${res.past_l2_gate?.triggered ? "pill-warn" : "pill-muted"}">Bramka arch. L2: ${res.past_l2_gate?.triggered ? "TAK" : "NIE"} (${res.past_l2_gate?.score ?? 0})</span>
+          <span class="pill pill-muted">Zakresy: ${esc((res.allowed_scopes || []).join(", "))}</span>
+          ${res.pii?.changed ? `<span class="pill pill-warn">🕶️ PII: ${esc((res.pii.masked_tags || []).join(", "))}</span>` : ""}
+        </div>
+        <div class="dbg-pills mt-4">${probs}</div>
+        ${withheldHtml}
+        <div class="grid-2 mt-8">
+          <div class="subcard"><strong>🧠 Top pgvector L3 (cosine similarity)</strong><div class="dbg-item-list mt-4">${l3Vec}</div></div>
+          <div class="subcard"><strong>🧵 Top pgvector L2 (cosine similarity)</strong><div class="dbg-item-list mt-4">${l2Vec}</div></div>
+        </div>`;
+    } catch (err) {
+      if (out) out.innerHTML = `<div class="alert alert-err">Błąd RAG Playground: ${esc(err.message)}</div>`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 9. Chronological Person / Topic Timeline Modal
+  // -------------------------------------------------------------------------
+  function renderTimelineItems() {
+    const list = $("#timeline-list");
+    const filt = $("#timeline-filters");
+    if (!list || !timelineCache) return;
+    const counts = timelineCache.counts || {};
+    const allEvs = timelineCache.events || [];
+    const kinds = [
+      ["all", `🌐 Wszystkie (${allEvs.length})`],
+      ["l3", `🧠 L3 (${counts.l3 || 0})`],
+      ["l2", `🧵 L2 (${counts.l2 || 0})`],
+      ["l1", `🎙️ L1 (${counts.l1 || 0})`],
+      ["message", `💬 Czaty (${counts.message || 0})`],
+      ["reminder", `📅 Terminy (${counts.reminder || 0})`],
+      ["kg", `🕸️ KG (${counts.kg || 0})`],
+    ];
+    if (filt) {
+      filt.innerHTML = kinds
+        .map(
+          ([k, lbl]) =>
+            `<button type="button" class="chip ${timelineActiveKind === k ? "btn-primary" : ""}" data-tl-filter="${k}">${lbl}</button>`
+        )
+        .join("");
+    }
+    const visible = timelineActiveKind === "all" ? allEvs : allEvs.filter((e) => e.kind === timelineActiveKind);
+    list.innerHTML = visible.length
+      ? visible
+          .map((e) => {
+            const threadBtn =
+              e.kind === "message" && e.meta?.platform && e.meta?.chat_id
+                ? `<button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(e.meta.platform)}" data-chat-id="${esc(e.meta.chat_id)}" data-chat-name="${esc(e.meta.chat_name || "")}">💬 Otwórz wątek</button>`
+                : "";
+            return `<div class="timeline-node" data-kind="${esc(e.kind)}">
+              <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
+                <span><strong>${esc(e.title)}</strong> ${scopePillHtml(e.scope)}</span>
+                <span class="muted-note">${esc(fmtTime(e.ts))} ${threadBtn}</span>
+              </div>
+              <div class="mt-4">${esc(e.text || "")}</div>
+            </div>`;
+          })
+          .join("")
+      : '<div class="muted-note">Brak wpisów na osi czasu dla wybranego filtra.</div>';
+  }
+
+  ext.openTimeline = async function openTimeline({ personId = "", query = "" } = {}) {
+    const modal = $("#timeline-modal");
+    const list = $("#timeline-list");
+    if (!modal || !list) return;
+    timelineActiveKind = "all";
+    $("#timeline-title").textContent = `🕒 Oś czasu: ${query || personId}`;
+    $("#timeline-subtitle").textContent = "Ładowanie chronologicznej historii z L1, L2, L3, czatów, przypomnień i KG…";
+    list.innerHTML = '<div class="muted-note">⏳ Ładowanie…</div>';
+    modal.classList.remove("hidden");
+    try {
+      const qs = new URLSearchParams();
+      if (personId) qs.set("person_id", personId);
+      if (query) qs.set("q", query);
+      qs.set("limit", "100");
+      timelineCache = await apiJson(`/api/timeline?${qs.toString()}`);
+      $("#timeline-title").textContent = `🕒 Oś czasu: ${timelineCache.query || personId}`;
+      $("#timeline-subtitle").textContent = `Frazy: ${(timelineCache.terms || []).join(", ")} • ${timelineCache.events.length} zdarzeń (${timelineCache.debug_mode ? "HOUSEHOLD + Sejfy" : "HOUSEHOLD"})`;
+      renderTimelineItems();
+    } catch (err) {
+      list.innerHTML = `<div class="alert alert-err">Błąd osi czasu: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 10. Messenger-Style Chat Thread View (+ Ignore in L2/L3)
+  // -------------------------------------------------------------------------
+  ext.openChatThread = async function openChatThread({ platform, chatId = "", chatName = "" }) {
+    const modal = $("#chat-thread-modal");
+    const stage = $("#thread-stage");
+    if (!modal || !stage) return;
+    currentThreadCtx = { platform, chatId, chatName };
+    $("#thread-title").textContent = `💬 ${chatName || chatId} (${platform})`;
+    $("#thread-subtitle").textContent = "Ładowanie wiadomości wątku…";
+    stage.innerHTML = '<div class="muted-note">⏳ Ładowanie…</div>';
+    modal.classList.remove("hidden");
+    try {
+      const qs = new URLSearchParams({ platform: platform || "", limit: "120" });
+      if (chatId) qs.set("chat_id", chatId);
+      if (chatName) qs.set("chat_name", chatName);
+      const data = await apiJson(`/api/memory/chat-thread?${qs.toString()}`);
+      $("#thread-title").textContent = `💬 ${data.chat_name || chatId} (${data.platform})`;
+      $("#thread-subtitle").textContent = `${data.count} wiadomości • ${data.is_group ? "Czat grupowy" : "Rozmowa 1:1"} • Możesz wykluczyć pojedyncze wiadomości (np. spam/memy) z kompresji L2/L3.`;
+      const scPill = $("#thread-scope-pill");
+      if (scPill) scPill.innerHTML = scopePillHtml(data.scope);
+      const msgs = data.messages || [];
+      stage.innerHTML = msgs.length
+        ? msgs
+            .map((m) => {
+              const isRes = ["przemek", "marta"].includes(String(m.sender_person_id || "").toLowerCase());
+              const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ Głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ Zdjęcie</span>' : "");
+              const thumb = m.has_media
+                ? `<img class="chat-msg-thumb mt-4" src="/api/media/message/${m.msg_id}?thumb=1&w=260&h=220" data-lightbox-msg="${m.msg_id}" alt="Zdjęcie" loading="lazy" />`
+                : "";
+              const l2Pill = m.ignored_for_l2
+                ? '<span class="pill pill-muted">🚫 Pominięta w L2</span>'
+                : (m.compressed_to_l2 ? '<span class="pill pill-ok">🧵 W L2</span>' : '<span class="pill pill-blue">⏳ Czeka na L2</span>');
+              const ignBtn = m.ignored_for_l2
+                ? `<button type="button" class="btn btn-secondary btn-xs" data-thread-ignore-id="${m.msg_id}" data-thread-ignore-val="0">♻️ Przywróć do L2</button>`
+                : `<button type="button" class="btn btn-secondary btn-xs" data-thread-ignore-id="${m.msg_id}" data-thread-ignore-val="1">🚫 Ignoruj w L2</button>`;
+              return `<div class="thread-msg ${isRes ? "is-resident" : ""} ${m.ignored_for_l2 ? "is-ignored" : ""}">
+                <div class="thread-msg-head">
+                  <strong>${esc(m.sender_name || m.sender_person_id || "?")}</strong>
+                  <span>${esc(fmtTime(m.sent_at))}</span>
+                </div>
+                ${kindTag ? `<div>${kindTag}</div>` : ""}
+                ${thumb}
+                <div style="white-space:pre-wrap;word-break:break-word">${esc(m.content || "")}</div>
+                <div class="btn-row mt-4" style="justify-content:space-between">${l2Pill}${ignBtn}</div>
+              </div>`;
+            })
+            .join("")
+        : '<div class="muted-note">Brak wiadomości w tym wątku.</div>';
+      stage.scrollTop = stage.scrollHeight;
+    } catch (err) {
+      stage.innerHTML = `<div class="alert alert-err">Błąd ładowania wątku: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 11. Biometrics Similarity Matrix & Sample Outlier Cohesion
+  // -------------------------------------------------------------------------
+  ext.loadBiometricsMatrix = async function loadBiometricsMatrix() {
+    const tblWrap = $("#bio-matrix-table-wrap");
+    const risksBox = $("#bio-matrix-risks");
+    const outList = $("#bio-outliers-list");
+    const outCnt = $("#bio-outliers-cnt");
+    if (!tblWrap) return;
+    tblWrap.innerHTML = '<div class="muted-note">⏳ Obliczanie macierzy podobieństwa cosinusowego i spójności próbek WAV…</div>';
+    try {
+      const data = await apiJson("/api/audio/biometrics/matrix");
+      const persons = data.persons || [];
+      if (!data.available || !persons.length) {
+        tblWrap.innerHTML = '<div class="muted-note">Zarejestruj wzorce głosu przynajmniej 1 osoby, aby wyświetlić macierz podobieństwa i spójność próbek.</div>';
+        if (risksBox) risksBox.innerHTML = "";
+        if (outList) outList.innerHTML = "";
+        return;
+      }
+
+      const risks = data.risky_pairs || [];
+      if (risksBox) {
+        risksBox.innerHTML = risks.length
+          ? `<div class="alert alert-warn">⚠️ Wykryto zbliżone głosy względem progu (${Math.round(data.threshold * 100)}%): ${risks.map((r) => `<strong>${esc(r.name_a)} ↔ ${esc(r.name_b)} (${Math.round(r.similarity * 100)}%)</strong>`).join(" • ")}. Rozważ podniesienie progu lub dogranie wyraźniejszych próbek.</div>`
+          : `<div class="alert alert-ok">✅ Dobra separacja wszystkich ${persons.length} profili względem progu ${Math.round(data.threshold * 100)}% (min. przewaga ${Math.round(data.min_margin * 100)}%).</div>`;
+      }
+
+      const headCols = persons.map((p) => `<th>${esc(p.display_name)}</th>`).join("");
+      const bodyRows = (data.matrix || [])
+        .map((row) => {
+          const cells = persons
+            .map((col) => {
+              const v = Number(row.scores?.[col.person_id] ?? 0);
+              const pct = Math.round(v * 100);
+              let cls = "is-safe";
+              if (row.person_id === col.person_id) cls = "is-self";
+              else if (v >= data.threshold) cls = "is-risk";
+              else if (v >= data.threshold - 0.08) cls = "is-warn";
+              return `<td class="bio-matrix-cell ${cls}">${pct}%</td>`;
+            })
+            .join("");
+          return `<tr><th>${esc(row.display_name)}</th>${cells}</tr>`;
+        })
+        .join("");
+      tblWrap.innerHTML = `<table class="data-table"><thead><tr><th>Profil</th>${headCols}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+
+      const outs = data.outliers || [];
+      if (outCnt) {
+        outCnt.textContent = `${outs.length} / ${(data.samples || []).length} próbek`;
+        outCnt.className = `pill ${outs.length > 0 ? "pill-warn" : "pill-ok"}`;
+      }
+      if (outList) {
+        outList.innerHTML = outs.length
+          ? outs
+              .map((sp) => {
+                const playUrl = `/api/audio/biometrics/sample?person_id=${encodeURIComponent(sp.person_id)}&sample_id=${encodeURIComponent(sp.sample_id)}`;
+                return `<div class="inbox-item is-conflict">
+                  <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                    <span><strong>${esc(sp.display_name)}</strong> • <code>${esc(sp.sample_id)}</code> • <span class="pill pill-warn">spójność ${Math.round(sp.cohesion * 100)}%</span> • ${(sp.duration_ms / 1000).toFixed(1)} s ${sp.label ? `• „${esc(sp.label)}”` : ""}</span>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-secondary btn-xs" data-vp-play-url="${esc(playUrl)}">▶️ Odsłuchaj</button>
+                      <button type="button" class="btn btn-danger btn-xs" data-bio-del-sample-pid="${esc(sp.person_id)}" data-bio-del-sample-sid="${esc(sp.sample_id)}">🗑️ Usuń słabą próbkę</button>
+                    </div>
+                  </div>
+                </div>`;
+              })
+              .join("")
+          : '<div class="muted-note">✅ Wszystkie zapisane próbki WAV mają dobrą spójność (≥ 65%) z wzorcem swojej osoby.</div>';
+      }
+    } catch (err) {
+      tblWrap.innerHTML = `<div class="alert alert-err">Błąd macierzy biometrii: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 12. Smart Bulk Contact & Osoba# Match Suggestions (Persons Tab)
+  // -------------------------------------------------------------------------
+  ext.loadPersonMatchSuggestions = async function loadPersonMatchSuggestions() {
+    const list = $("#match-sug-list");
+    const pill = $("#match-sug-pill");
+    const highBtn = $("#btn-match-sug-accept-high");
+    if (!list) return;
+    try {
+      const data = await apiJson("/api/persons/match-suggestions?limit=30");
+      matchSuggestionsCache = data.suggestions || [];
+      const highCnt = matchSuggestionsCache.filter((s) => s.confidence >= 0.85).length;
+      if (pill) {
+        pill.textContent = `${matchSuggestionsCache.length} sugestii • ${data.unknown_clusters_count || 0} Osoba#`;
+        pill.className = `pill ${matchSuggestionsCache.length > 0 ? "pill-blue" : "pill-muted"}`;
+      }
+      if (highBtn) {
+        highBtn.disabled = highCnt === 0;
+        highBtn.textContent = highCnt > 0 ? `✅ Zatwierdź pewne (${highCnt} ≥ 85%)` : "✅ Zatwierdź pewne (≥ 85%)";
+      }
+      const contactRows = matchSuggestionsCache.map(
+        (s, i) => `<div class="inbox-item">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>
+              <span class="pill pill-purple">${esc(s.platform)}</span>
+              <strong>${esc(s.contact_name || s.sender_id)}</strong>
+              ${s.phone ? `<code>${esc(s.phone)}</code>` : ""}
+              → <strong>${esc(s.suggested_display_name)}</strong>
+              <span class="pill ${s.confidence >= 0.85 ? "pill-ok" : "pill-warn"}">${Math.round(s.confidence * 100)}% (${esc(s.reason)})</span>
+            </span>
+            <button type="button" class="btn btn-primary btn-xs" data-accept-match-idx="${i}">🔗 Przypisz</button>
+          </div>
+        </div>`
+      );
+      const clRows = (data.unknown_clusters || []).map(
+        (cl) => `<div class="inbox-item">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <span><span class="pill pill-warn">🔍 ${esc(cl.display_name || cl.cluster_id)}</span> ${cl.utterance_count} wyp. (${cl.samples_count} WAV) ${cl.last_text ? `• „${esc(cl.last_text.slice(0, 60))}”` : ""}</span>
+            <button type="button" class="btn btn-secondary btn-xs" data-goto-bio-cluster="${esc(cl.cluster_id)}">🧬 Przypisz w Biometrii →</button>
+          </div>
+        </div>`
+      );
+      list.innerHTML = [...contactRows, ...clRows].join("") || '<div class="muted-note">✅ Brak oczywistych niezmapowanych kontaktów ani nieznanych mówców Osoba#.</div>';
+    } catch (err) {
+      list.innerHTML = `<div class="muted-note">Błąd sugestii: ${esc(err.message)}</div>`;
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // 13. Proactive: Known Places & iCal Feeds Editor + Morning Briefing
+  // -------------------------------------------------------------------------
+  function addPlaceRow(name = "", minutes = 15) {
+    const wrap = $("#places-rows-wrap");
+    if (!wrap) return;
+    const row = document.createElement("div");
+    row.className = "kv-edit-row";
+    row.innerHTML = `
+      <input type="text" class="place-name-in" value="${esc(name)}" placeholder="Nazwa miejsca (np. przedszkole, dentysta)" />
+      <input type="number" class="place-min-in" min="0" max="360" value="${Number(minutes) || 0}" title="Czas dojazdu w minutach" />
+      <span class="muted-note">min</span>
+      <button type="button" class="btn btn-danger btn-xs" data-rm-edit-row="1" title="Usuń">✖</button>
+    `;
+    wrap.appendChild(row);
+  }
+
+  function addCalendarRow(url = "", owner = "", isWorkBusy = false) {
+    const wrap = $("#calendars-rows-wrap");
+    if (!wrap) return;
+    const row = document.createElement("div");
+    row.className = "kv-edit-row";
+    row.innerHTML = `
+      <select class="select-sm cal-owner-in" style="width:130px">
+        <option value="" ${!owner && !isWorkBusy ? "selected" : ""}>🏠 Wspólny</option>
+        <option value="przemek" ${owner === "przemek" && !isWorkBusy ? "selected" : ""}>🔐 Przemek</option>
+        <option value="marta" ${owner === "marta" && !isWorkBusy ? "selected" : ""}>🔐 Marta</option>
+        <option value="work_busy" ${isWorkBusy ? "selected" : ""}>💼 Praca (busy)</option>
+      </select>
+      <input type="text" class="cal-url-in" value="${esc(url)}" placeholder="https://…/calendar.ics" />
+      <button type="button" class="btn btn-secondary btn-xs" data-test-cal-row="1" title="Sprawdź i podejrzyj wydarzenia">🧪 Test</button>
+      <button type="button" class="btn btn-danger btn-xs" data-rm-edit-row="1" title="Usuń">✖</button>
+    `;
+    wrap.appendChild(row);
+  }
+
+  ext.loadPlacesAndCalendars = async function loadPlacesAndCalendars() {
+    const pWrap = $("#places-rows-wrap");
+    const cWrap = $("#calendars-rows-wrap");
+    if (!pWrap && !cWrap) return;
+    try {
+      const data = await apiJson("/api/proactive/places-calendars");
+      if (pWrap) {
+        pWrap.innerHTML = "";
+        const places = data.known_places || [];
+        if (places.length) places.forEach((p) => addPlaceRow(p.name, p.minutes));
+        else addPlaceRow("", 15);
+      }
+      if ($("#places-default-min")) $("#places-default-min").value = String(data.default_travel_minutes ?? 20);
+      if ($("#places-buffer-min")) $("#places-buffer-min").value = String(data.departure_buffer_minutes ?? 10);
+      if ($("#places-provider")) $("#places-provider").value = data.travel_provider || "static";
+      if (cWrap) {
+        cWrap.innerHTML = "";
+        const cals = data.calendars || [];
+        if (cals.length) cals.forEach((c) => addCalendarRow(c.url, c.owner, c.is_work_busy));
+        else addCalendarRow("", "", false);
+      }
+    } catch {}
+  };
+
+  async function runMorningBriefing(speak) {
+    const box = $("#proactive-briefing-box");
+    if (!box) return;
+    box.classList.remove("hidden");
+    box.innerHTML = `<div class="alert alert-info">⏳ Przygotowuję poranny briefing${speak ? " i syntetyzuję głos TTS" : ""}…</div>`;
+    try {
+      const res = await apiJson("/api/proactive/briefing", {
+        method: "POST",
+        body: JSON.stringify({ speaker: "przemek", speak: !!speak }),
+      });
+      if (res.wav_b64) {
+        audioQueue.unlock();
+        audioQueue.stop();
+        audioQueue.enqueueBase64Wav(res.wav_b64);
+      }
+      box.innerHTML = `<div class="alert alert-ok">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong>☀️ Poranny briefing Alfreda</strong>
+          <span class="muted-note">${res.upcoming_count} spotkań • ${res.digests_count} spraw z czatów${res.tts_latency_ms ? ` • TTS ${res.tts_latency_ms} ms` : ""}</span>
+        </div>
+        <div class="mt-8" style="white-space:pre-wrap">${esc(res.text)}</div>
+      </div>`;
+    } catch (err) {
+      box.innerHTML = `<div class="alert alert-err">Błąd briefingu: ${esc(err.message)}</div>`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 14. Backup & Restore Status + JSON Import Preview/Confirm (Config Tab)
+  // -------------------------------------------------------------------------
+  ext.loadBackupStatus = async function loadBackupStatus() {
+    const pill = $("#backup-status-pill");
+    const bar = $("#backup-stats-bar");
+    if (!bar) return;
+    try {
+      const st = await apiJson("/api/backup/status");
+      const c = st.counts || {};
+      if (pill) {
+        pill.textContent = `PG: ${st.postgres_size_mib} MiB • Biometria: ${(st.voiceprints_size_bytes / 1024).toFixed(0)} KB`;
+        pill.className = "pill pill-ok";
+      }
+      bar.innerHTML = [
+        `<span class="pill pill-blue">👥 Osoby: ${c.persons ?? 0}</span>`,
+        `<span class="pill pill-muted">🔐 Nadpisania zakresów: ${c.chat_scope_overrides ?? 0}</span>`,
+        `<span class="pill pill-muted">L1: ${c.memory_l1 ?? 0} • L2: ${c.memory_l2 ?? 0} • L3: ${c.memory_l3 ?? 0}</span>`,
+        `<span class="pill pill-muted">💬 Wiadomości: ${c.messages_archive ?? 0}</span>`,
+        `<span class="pill pill-ok">🔒 Eksport JSON nie zawiera sekretów</span>`,
+      ].join("");
+    } catch {}
+  };
+
+  // -------------------------------------------------------------------------
+  // 15. Audit Privacy Summary, Live PII Tester & Colorized Log Export
+  // -------------------------------------------------------------------------
+  ext.loadAuditSummary = async function loadAuditSummary() {
+    const pills = $("#audit-summary-pills");
+    if (!pills) return;
+    try {
+      const s = await apiJson("/api/audit/summary");
+      pills.innerHTML = [
+        `<span class="pill pill-ok">🏠 Lokalnie 24h: ${s.local_pct_24h}% (${s.local_turns_24h})</span>`,
+        `<span class="pill pill-blue">☁️ Gemini 24h: ${s.cloud_calls_24h} (7d: ${s.cloud_calls_7d})</span>`,
+        `<span class="pill ${s.cloud_blocked_7d > 0 ? "pill-warn" : "pill-muted"}">🛑 Zablok. egress 7d: ${s.cloud_blocked_7d}</span>`,
+        `<span class="pill pill-muted">📦 Wysłano 7d: ${(s.cloud_bytes_7d / 1024).toFixed(1)} KB</span>`,
+        `<span class="pill pill-muted">🏠 Akcje HA 7d: ${s.ha_actions_7d} (U19 blok: ${s.ha_blocked_7d})</span>`,
+      ].join("");
+    } catch {}
+  };
+
+  ext.renderColorizedLogs = function renderColorizedLogs(lines) {
+    return lines
+      .map((ln) => {
+        const up = ln.toUpperCase();
+        let cls = "is-info";
+        if (/\b(ERROR|ERR|FATAL|CRITICAL|TRACEBACK|EXCEPTION)\b/.test(up)) cls = "is-err";
+        else if (/\b(WARN|WRN|WARNING|TIMEOUT)\b/.test(up)) cls = "is-warn";
+        else if (/\b(READY|HEALTHY|SUCCESS|CONNECTED|PAIRED)\b/.test(up)) cls = "is-ok";
+        return `<span class="log-line ${cls}">${esc(ln)}</span>`;
+      })
+      .join("\n");
+  };
+
+  async function runPiiTester() {
+    const text = ($("#pii-test-input")?.value || "").trim();
+    const out = $("#pii-test-output");
+    if (!text) return showToast("Wpisz zdanie do testu maskowania PII", true);
+    try {
+      const r = await apiJson("/api/audit/test-pii", { method: "POST", body: JSON.stringify({ text }) });
+      const hlScrubbed = esc(r.scrubbed).replace(/(&lt;[A-Z_]+(?:_\d+)?&gt;|\[[A-Z_]+(?:_\d+)?\])/g, '<span class="pii-tag-hl">$1</span>');
+      const itemsHtml = (r.items || []).length
+        ? `<div class="dbg-pills mt-8">${r.items.map((x) => `<span class="pill pill-warn"><code>${esc(x.placeholder)}</code> ← ${esc(x.original)}</span>`).join("")}</div>`
+        : '<div class="muted-note mt-8">Brak wrażliwych danych PII wykrytych w tekście (imiona/relacje są dozwolone zgodnie z polityką Alfreda).</div>';
+      out.innerHTML = `
+        <div class="pii-diff-grid">
+          <div class="subcard"><div class="dbg-sec-title">Przed (tekst wejściowy)</div><div>${esc(r.original)}</div></div>
+          <div class="subcard"><div class="dbg-sec-title">Po anonimizacji (do Gemini • ${r.latency_ms} ms)</div><div>${hlScrubbed}</div></div>
+        </div>${itemsHtml}`;
+    } catch (err) {
+      out.innerHTML = `<div class="alert alert-err">Błąd testu PII: ${esc(err.message)}</div>`;
+    }
+  }
+
+  // -------------------------------------------------------------------------
+  // 16. Extended Command Palette (Ctrl+K) Quick Actions
+  // -------------------------------------------------------------------------
+  ext.extraPaletteItems = function extraPaletteItems() {
+    return [
+      { icon: "🧠", title: "Uruchom Dreaming: L2 → L3 + KG", sub: "Pamięć • Gemma-4-12B", run: () => { switchTab("memory"); $("#btn-dream-l2-l3")?.click(); } },
+      { icon: "➕", title: "Zapamiętaj stały fakt L3", sub: "Pamięć • Ręczne dodanie + pgvector", run: () => { switchTab("memory"); ext.openManualL3Modal(); } },
+      { icon: "🔎", title: "Otwórz RAG Playground (test wyszukiwania)", sub: "Pamięć • 0 zapytań LLM", run: () => { switchTab("memory"); const d = $("#rag-playground-drawer"); if (d) d.open = true; setTimeout(() => $("#rag-test-q")?.focus(), 80); } },
+      { icon: "🧪", title: "Uruchom testy dymne (Golden Prompts)", sub: "Status i System • 8 sprawdzeń, 0 Gemini", run: () => { switchTab("overview"); setTimeout(() => runSmokeTestsUI(), 120); } },
+      { icon: "☀️", title: "Wygeneruj Poranny briefing", sub: "Proaktywność • Co dzisiaj mamy?", run: () => { switchTab("proactive"); setTimeout(() => runMorningBriefing(false), 120); } },
+      { icon: "🎬", title: "Tryb domu HA: Kino (fallback Signal)", sub: "Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "movie" }) }).then(() => showToast("Ustawiono tryb domu: movie (Kino)")) },
+      { icon: "☀️", title: "Tryb domu HA: Dzień (głos OK)", sub: "Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "day" }) }).then(() => showToast("Ustawiono tryb domu: day (Dzień)")) },
+      { icon: "🥂", title: "Obecność HPS: Goście na 3 h", sub: "Tymczasowe nadpisanie TTL", run: () => applyPresenceOverride({ mode: "GUESTS", duration_minutes: 180, reason: "Ctrl+K Goście" }) },
+      { icon: "🔕", title: "Przełącz strefę prywatną: biuro", sub: "Redis • 0 nagrywania i chmury", run: () => apiJson("/api/privacy/zone", { method: "POST", body: JSON.stringify({ zone: "biuro", enabled: true }) }).then(() => showToast("Włączono tryb prywatny w strefie: biuro")) },
+      { icon: "📊", title: "Biometria: Macierz podobieństwa głosów", sub: "Biometria • Wykrywanie outlierów WAV", run: () => { switchTab("biometrics"); setTimeout(() => switchBioSubtab("matrix"), 120); } },
+      { icon: "📟", title: "Logi kontenera: orchestrator", sub: "Audyt i Logi", run: () => { switchTab("audit"); setTimeout(() => loadDockerLogs("orchestrator"), 100); } },
+      { icon: "📟", title: "Logi kontenera: audio-gateway", sub: "Audyt i Logi", run: () => { switchTab("audit"); setTimeout(() => loadDockerLogs("audio-gateway"), 100); } },
+      { icon: "📟", title: "Logi kontenera: mautrix-meta (Messenger)", sub: "Audyt i Logi", run: () => { switchTab("audit"); setTimeout(() => loadDockerLogs("mautrix-meta"), 100); } },
+      { icon: "💾", title: "Pobierz snapshot konfiguracji JSON", sub: "Backup • Bez sekretów", run: () => { window.location.href = "/api/backup/export"; } },
+    ];
+  };
+
+  // -------------------------------------------------------------------------
+  // Tab lifecycle hook called by app.js refreshActiveTab()
+  // -------------------------------------------------------------------------
+  ext.onTabLoad = function onTabLoad(tab) {
+    if (tab === "overview") {
+      ext.loadSystemTelemetry();
+      ext.loadPresenceStatus();
+      ext.loadAudioZones();
+    } else if (tab === "memory") {
+      ext.loadKnowledgeInbox();
+    } else if (tab === "persons") {
+      ext.loadPersonMatchSuggestions();
+    } else if (tab === "proactive") {
+      ext.loadPlacesAndCalendars();
+    } else if (tab === "config") {
+      ext.loadBackupStatus();
+    } else if (tab === "audit") {
+      ext.loadAuditSummary();
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Event Wiring
+  // -------------------------------------------------------------------------
+  document.addEventListener("DOMContentLoaded", () => {
+    $("#btn-telemetry-refresh")?.addEventListener("click", () => {
+      ext.loadSystemTelemetry();
+      ext.loadPresenceStatus();
+      ext.loadAudioZones();
+    });
+    $("#btn-run-smoke-tests")?.addEventListener("click", () => runSmokeTestsUI());
+
+    // HPS manual override form
+    $("#btn-hps-ov-apply")?.addEventListener("click", () =>
+      applyPresenceOverride({
+        mode: $("#hps-ov-mode")?.value || "GUESTS",
+        duration_minutes: Number($("#hps-ov-mins")?.value || 60),
+        remote_audience: !!$("#hps-ov-remote")?.checked,
+        private_mode: !!$("#hps-ov-private")?.checked,
+        reason: "Panel admina",
+      }).catch((e) => showToast(e.message, true))
+    );
+
+    // Knowledge Inbox & Manual L3 Fact
+    $("#btn-inbox-refresh")?.addEventListener("click", () => ext.loadKnowledgeInbox());
+    $("#btn-open-manual-l3")?.addEventListener("click", () => ext.openManualL3Modal());
+    $("#btn-manual-l3-close")?.addEventListener("click", () => $("#manual-l3-modal")?.classList.add("hidden"));
+    $("#btn-manual-l3-cancel")?.addEventListener("click", () => $("#manual-l3-modal")?.classList.add("hidden"));
+    $("#manual-l3-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const flags = $$(".ml3-flag:checked").map((x) => x.value);
+        await apiJson("/api/memory/l3/create", {
+          method: "POST",
+          body: JSON.stringify({
+            content: $("#ml3-content").value.trim(),
+            category: $("#ml3-category").value,
+            scope: $("#ml3-scope").value,
+            owner_id: $("#ml3-owner").value,
+            flags,
+          }),
+        });
+        $("#ml3-content").value = "";
+        $$(".ml3-flag").forEach((x) => { x.checked = false; });
+        $("#manual-l3-modal")?.classList.add("hidden");
+        showToast("Zapisano stały fakt L3 z wektorem pgvector");
+        await loadMemory();
+        await ext.loadKnowledgeInbox();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    $("#btn-backfill-embeddings")?.addEventListener("click", async () => {
+      const btn = $("#btn-backfill-embeddings");
+      if (btn) btn.disabled = true;
+      try {
+        const r = await apiJson("/api/memory/backfill-embeddings", { method: "POST", body: JSON.stringify({ limit: 50 }) });
+        showToast(`Dogenerowano wektory: L2=${r.l2_updated}, L3=${r.l3_updated} (${r.elapsed_ms} ms)`);
+        await ext.loadKnowledgeInbox();
+        if (activeTab === "memory") loadMemory().catch(() => {});
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+
+    // RAG Playground
+    $("#btn-rag-test-run")?.addEventListener("click", () => runRagPlayground());
+    $("#rag-test-q")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); runRagPlayground(); }
+    });
+
+    // Timeline & Thread Modals close
+    $("#btn-timeline-close")?.addEventListener("click", () => $("#timeline-modal")?.classList.add("hidden"));
+    $("#btn-thread-close")?.addEventListener("click", () => $("#chat-thread-modal")?.classList.add("hidden"));
+
+    // Biometrics Matrix
+    $("#btn-bio-matrix-refresh")?.addEventListener("click", () => ext.loadBiometricsMatrix());
+
+    // Person Match Suggestions
+    $("#btn-match-sug-refresh")?.addEventListener("click", () => ext.loadPersonMatchSuggestions());
+    $("#btn-match-sug-accept-high")?.addEventListener("click", async () => {
+      const high = matchSuggestionsCache.filter((s) => s.confidence >= 0.85);
+      if (!high.length) return;
+      let okCnt = 0;
+      for (const s of high) {
+        try {
+          await apiJson("/api/persons/link-contact", {
+            method: "POST",
+            body: JSON.stringify({
+              person_id: s.suggested_person_id,
+              platform: s.platform,
+              sender_id: s.sender_id,
+              display_name: s.contact_name,
+              phone: s.phone || "",
+              remap_messages: false,
+            }),
+          });
+          okCnt += 1;
+        } catch {}
+      }
+      showToast(`Przypisano hurtowo ${okCnt} kontaktów`);
+      await loadPersonsTab();
+      await ext.loadPersonMatchSuggestions();
+    });
+
+    // Proactive Places & Calendars Editor + Morning Briefing
+    $("#btn-places-add-row")?.addEventListener("click", () => addPlaceRow("", 15));
+    $("#btn-cal-add-row")?.addEventListener("click", () => addCalendarRow("", "", false));
+    $("#btn-places-save")?.addEventListener("click", async () => {
+      try {
+        const places = $$("#places-rows-wrap .kv-edit-row")
+          .map((row) => ({
+            name: row.querySelector(".place-name-in")?.value?.trim() || "",
+            minutes: Number(row.querySelector(".place-min-in")?.value || 0),
+          }))
+          .filter((p) => p.name);
+        await apiJson("/api/proactive/places/save", {
+          method: "POST",
+          body: JSON.stringify({
+            places,
+            default_travel_minutes: Number($("#places-default-min")?.value || 20),
+            departure_buffer_minutes: Number($("#places-buffer-min")?.value || 10),
+            travel_provider: $("#places-provider")?.value || "static",
+          }),
+        });
+        $("#places-save-status").innerHTML = `<div class="alert alert-ok">✅ Zapisano ${places.length} znanych miejsc i przeładowano estymator dojazdu.</div>`;
+        showToast("Zapisano znane miejsca i dojazd");
+        loadProactiveTab(false).catch(() => {});
+      } catch (err) {
+        $("#places-save-status").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      }
+    });
+    $("#btn-cal-save")?.addEventListener("click", async () => {
+      try {
+        const calendars = $$("#calendars-rows-wrap .kv-edit-row")
+          .map((row) => {
+            const ov = row.querySelector(".cal-owner-in")?.value || "";
+            return {
+              url: row.querySelector(".cal-url-in")?.value?.trim() || "",
+              owner: ov === "work_busy" ? "" : ov,
+              is_work_busy: ov === "work_busy",
+            };
+          })
+          .filter((c) => c.url);
+        await apiJson("/api/proactive/calendars/save", { method: "POST", body: JSON.stringify({ calendars }) });
+        $("#calendars-test-output").innerHTML = `<div class="alert alert-ok">✅ Zapisano ${calendars.length} kalendarzy ICS do .env.</div>`;
+        showToast("Zapisano kalendarze ICS");
+        loadProactiveTab(true).catch(() => {});
+      } catch (err) {
+        $("#calendars-test-output").innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      }
+    });
+    $("#btn-proactive-briefing")?.addEventListener("click", () => runMorningBriefing(false));
+    $("#btn-proactive-briefing-speak")?.addEventListener("click", () => runMorningBriefing(true));
+
+    // Backup JSON Import (Dry-run preview -> Confirm)
+    $("#backup-import-file")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      const box = $("#backup-import-preview");
+      try {
+        const parsed = JSON.parse(await f.text());
+        const prev = await apiJson("/api/backup/import", {
+          method: "POST",
+          body: JSON.stringify({ snapshot: parsed, confirm: false }),
+        });
+        pendingBackupSnapshot = parsed;
+        box.innerHTML = `<div class="alert alert-info">
+          <strong>Podgląd importu snapshotu:</strong> osoby: <strong>${prev.persons_count}</strong>, nadpisania zakresów: <strong>${prev.overrides_count}</strong>, klucze .env (bez sekretów): <strong>${(prev.config_keys || []).length}</strong>.
+          <div class="btn-row mt-8">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-backup-import-confirm">✅ Potwierdź przywrócenie</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-backup-import-cancel">Anuluj</button>
+          </div>
+        </div>`;
+      } catch (err) {
+        pendingBackupSnapshot = null;
+        box.innerHTML = `<div class="alert alert-err">Błąd pliku snapshotu: ${esc(err.message)}</div>`;
+      }
+    });
+
+    // Audit PII Tester + Log Copy/Download
+    $("#btn-pii-test-run")?.addEventListener("click", () => runPiiTester());
+    $("#pii-test-input")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); runPiiTester(); }
+    });
+    $("#btn-copy-logs")?.addEventListener("click", async () => {
+      const txt = $("#docker-logs-pre")?.textContent || "";
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast("Skopiowano przefiltrowane logi do schowka");
+      } catch {
+        showToast("Nie udało się skopiować do schowka", true);
+      }
+    });
+    $("#btn-download-logs")?.addEventListener("click", () => {
+      const svc = $("#log-service")?.value || "alfred";
+      const txt = $("#docker-logs-pre")?.textContent || "";
+      const blob = new Blob([txt], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `alfred-${svc}-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.log`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    });
+
+    // Delegated click handlers across dynamically rendered extension cards
+    document.addEventListener("click", async (e) => {
+      const t = e.target;
+
+      const jobBtn = t.closest?.("[data-job-jump-tab]");
+      if (jobBtn) {
+        const dt = $("#jobs-tray");
+        if (dt) dt.open = false;
+        switchTab(jobBtn.dataset.jobJumpTab);
+        return;
+      }
+
+      const hpsPreset = t.closest?.("[data-hps-preset]");
+      if (hpsPreset) {
+        applyPresenceOverride({
+          mode: hpsPreset.dataset.hpsPreset,
+          duration_minutes: Number(hpsPreset.dataset.hpsMins || 60),
+          remote_audience: hpsPreset.dataset.hpsRemote === "1",
+          private_mode: hpsPreset.dataset.hpsPrivate === "1",
+          reason: hpsPreset.dataset.hpsReason || "Preset",
+        }).catch((err) => showToast(err.message, true));
+        return;
+      }
+      if (t.closest?.("[data-hps-clear]")) {
+        applyPresenceOverride({ clear: true }).catch((err) => showToast(err.message, true));
+        return;
+      }
+
+      const zTts = t.closest?.("[data-zone-test-tts]");
+      if (zTts) {
+        const z = zTts.dataset.zoneTestTts;
+        zTts.disabled = true;
+        try {
+          const r = await apiJson("/api/audio/zones/announce", { method: "POST", body: JSON.stringify({ zone: z }) });
+          if (r.wav_b64) { audioQueue.unlock(); audioQueue.enqueueBase64Wav(r.wav_b64); }
+          showToast(`Wysłano test głosowy do strefy ${z} (${r.latency_ms} ms)`);
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          zTts.disabled = false;
+        }
+        return;
+      }
+
+      const zPriv = t.closest?.("[data-zone-toggle-priv]");
+      if (zPriv) {
+        try {
+          await apiJson("/api/privacy/zone", {
+            method: "POST",
+            body: JSON.stringify({ zone: zPriv.dataset.zoneTogglePriv, enabled: zPriv.dataset.zonePrivNext === "1" }),
+          });
+          showToast(`Zmieniono tryb prywatny strefy ${zPriv.dataset.zoneTogglePriv}`);
+          ext.loadAudioZones();
+          if (activeTab === "overview") loadOverview().catch(() => {});
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const rfb = t.closest?.("[data-router-fb-target]");
+      if (rfb) {
+        rfb.disabled = true;
+        try {
+          const r = await apiJson("/api/router/feedback", {
+            method: "POST",
+            body: JSON.stringify({
+              query: rfb.dataset.routerFbQ,
+              expected_label: rfb.dataset.routerFbTarget,
+              previous_label: rfb.dataset.routerFbPrev || "",
+            }),
+          });
+          const bar = rfb.closest(".router-fb-bar");
+          if (bar) {
+            bar.querySelectorAll(".router-fb-btn").forEach((b) => b.classList.toggle("is-current", b === rfb));
+          }
+          showToast(`Zapisano korektę routera → ${r.expected_label} (nowa predykcja: ${r.new_prediction} ${Math.round(r.new_confidence * 100)}%)`);
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          rfb.disabled = false;
+        }
+        return;
+      }
+
+      const inbAct = t.closest?.("[data-inbox-fact-act]");
+      if (inbAct) {
+        try {
+          await apiJson("/api/memory/inbox/confirm-fact", {
+            method: "POST",
+            body: JSON.stringify({ fact_id: Number(inbAct.dataset.inboxFactId), action: inbAct.dataset.inboxFactAct }),
+          });
+          showToast(inbAct.dataset.inboxFactAct === "confirm" ? "Zatwierdzono fakt L3" : "Usunięto fakt L3");
+          await ext.loadKnowledgeInbox();
+          if (activeTab === "memory") loadMemory().catch(() => {});
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const mrgBtn = t.closest?.("[data-inbox-merge-src]");
+      if (mrgBtn) {
+        try {
+          await apiJson("/api/kg/entity/merge", {
+            method: "POST",
+            body: JSON.stringify({
+              source_entity_id: Number(mrgBtn.dataset.inboxMergeSrc),
+              target_entity_id: Number(mrgBtn.dataset.inboxMergeDst),
+            }),
+          });
+          showToast("Scalono duplikaty encji w Grafie Wiedzy");
+          await ext.loadKnowledgeInbox();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const tlBtn = t.closest?.("[data-open-timeline-person]");
+      if (tlBtn) {
+        ext.openTimeline({ personId: tlBtn.dataset.openTimelinePerson, query: tlBtn.dataset.openTimelineName || "" });
+        return;
+      }
+      const tlFilt = t.closest?.("[data-tl-filter]");
+      if (tlFilt) {
+        timelineActiveKind = tlFilt.dataset.tlFilter;
+        renderTimelineItems();
+        return;
+      }
+
+      const thBtn = t.closest?.("[data-open-chat-thread]");
+      if (thBtn) {
+        ext.openChatThread({
+          platform: thBtn.dataset.openChatThread,
+          chatId: thBtn.dataset.chatId || "",
+          chatName: thBtn.dataset.chatName || "",
+        });
+        return;
+      }
+
+      const ignBtn = t.closest?.("[data-thread-ignore-id]");
+      if (ignBtn) {
+        try {
+          await apiJson("/api/memory/messages/ignore", {
+            method: "POST",
+            body: JSON.stringify({
+              msg_ids: [Number(ignBtn.dataset.threadIgnoreId)],
+              ignore: ignBtn.dataset.threadIgnoreVal === "1",
+            }),
+          });
+          showToast(ignBtn.dataset.threadIgnoreVal === "1" ? "Wiadomość wykluczona z L2/L3" : "Przywrócono wiadomość do L2/L3");
+          if (currentThreadCtx) ext.openChatThread(currentThreadCtx);
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const accMatch = t.closest?.("[data-accept-match-idx]");
+      if (accMatch) {
+        const s = matchSuggestionsCache[Number(accMatch.dataset.acceptMatchIdx)];
+        if (!s) return;
+        try {
+          await apiJson("/api/persons/link-contact", {
+            method: "POST",
+            body: JSON.stringify({
+              person_id: s.suggested_person_id,
+              platform: s.platform,
+              sender_id: s.sender_id,
+              display_name: s.contact_name,
+              phone: s.phone || "",
+              remap_messages: true,
+            }),
+          });
+          showToast(`Przypisano ${s.contact_name || s.sender_id} → ${s.suggested_display_name}`);
+          await loadPersonsTab();
+          await ext.loadPersonMatchSuggestions();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const clJump = t.closest?.("[data-goto-bio-cluster]");
+      if (clJump) {
+        switchTab("biometrics");
+        setTimeout(() => switchBioSubtab("clusters"), 120);
+        return;
+      }
+
+      if (t.closest?.("[data-rm-edit-row]")) {
+        t.closest(".kv-edit-row")?.remove();
+        return;
+      }
+
+      const testCal = t.closest?.("[data-test-cal-row]");
+      if (testCal) {
+        const row = testCal.closest(".kv-edit-row");
+        const url = row?.querySelector(".cal-url-in")?.value?.trim() || "";
+        const ov = row?.querySelector(".cal-owner-in")?.value || "";
+        const spec = ov ? `${ov}:${url}` : url;
+        const out = $("#calendars-test-output");
+        if (out) out.innerHTML = '<div class="muted-note">⏳ Pobieram i parsuję plik .ics…</div>';
+        try {
+          const r = await apiJson("/api/proactive/calendars/test", { method: "POST", body: JSON.stringify({ spec }) });
+          const prevLines = (r.preview || []).map((ev) => `• ${fmtTime(ev.start)} — <strong>${esc(ev.title)}</strong>${ev.location ? ` (${esc(ev.location)})` : ""}`).join("<br/>");
+          out.innerHTML = `<div class="alert alert-ok">✅ Kalendarz OK (${r.latency_ms} ms): sparsowano <strong>${r.total_parsed}</strong> wydarzeń, nadchodzących: <strong>${r.upcoming_count}</strong>.${prevLines ? `<div class="mt-4">${prevLines}</div>` : ""}</div>`;
+        } catch (err) {
+          if (out) out.innerHTML = `<div class="alert alert-err">Błąd testu kalendarza: ${esc(err.message)}</div>`;
+        }
+        return;
+      }
+
+      if (t.id === "btn-backup-import-confirm" && pendingBackupSnapshot) {
+        try {
+          const r = await apiJson("/api/backup/import", {
+            method: "POST",
+            body: JSON.stringify({ snapshot: pendingBackupSnapshot, confirm: true }),
+          });
+          pendingBackupSnapshot = null;
+          $("#backup-import-preview").innerHTML = `<div class="alert alert-ok">✅ Przywrócono snapshot: osoby=${r.persons_applied}, zakresy=${r.overrides_applied}, klucze .env=${(r.config_applied || []).length}.</div>`;
+          showToast("Przywrócono snapshot konfiguracji");
+          ext.loadBackupStatus();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+      if (t.id === "btn-backup-import-cancel") {
+        pendingBackupSnapshot = null;
+        $("#backup-import-preview").innerHTML = "";
+      }
+    });
+  });
+
+  window.AlfredExt = ext;
+})();

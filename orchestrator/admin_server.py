@@ -1337,6 +1337,10 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.warning("Admin startup: could not attach semantic embedder to past-L2 detector: %s", exc)
 
+        from orchestrator.admin_extensions import AdminExtensions  # noqa: PLC0415
+
+        self.ext = AdminExtensions(self)
+
     def _build_turn_handler(self) -> TurnHandler:
         ha = HomeAssistantClient(safety=self.safety, on_house_mode=self.privacy_store.set_house_mode)
         return TurnHandler(
@@ -1357,10 +1361,35 @@ class AlfredAdminContext:
         return self.hps.snapshot_zones()
 
     def _live_privacy_state_for(self, zone: str | None = None) -> PrivacyState:
+        ov = self.ext.get_presence_override() if hasattr(self, "ext") else None
+        priv_zones = self.privacy_store.list_private_zones()
+        if ov is not None:
+            try:
+                ov_mode = HouseMode(str(ov.get("mode") or "FAMILY"))
+            except ValueError:
+                ov_mode = HouseMode.FAMILY
+            ov_present: set[str] = {"przemek", "marta"}
+            if ov_mode == HouseMode.SOLO_PRZEMEK:
+                ov_present = {"przemek"}
+            elif ov_mode == HouseMode.SOLO_MARTA:
+                ov_present = {"marta"}
+            elif ov_mode == HouseMode.EMPTY:
+                ov_present = set()
+            elif ov_mode in (HouseMode.GUESTS, HouseMode.RELATIVES, HouseMode.STRANGERS):
+                ov_present = {"przemek", "marta", "guest"}
+            if ov.get("children_present"):
+                ov_present.add("romek")
+            zone_priv = bool(ov.get("private_mode")) or (bool(priv_zones) if zone is None else (zone in priv_zones))
+            return PrivacyState(
+                mode=ov_mode,
+                present_ids=frozenset(ov_present),
+                children_present=bool(ov.get("children_present")),
+                remote_audience=bool(ov.get("remote_audience")),
+                private_mode=zone_priv,
+            )
         snap = self.privacy_store.get_presence_snapshot()
         if snap:
             self.hps.apply_presence_event({"zones": snap})
-        priv_zones = self.privacy_store.list_private_zones()
         with self.hps._lock:
             self.hps._private_zones = set(priv_zones)
         if not self.hps.snapshot_zones():
@@ -1665,6 +1694,7 @@ class AlfredAdminContext:
             "containers_running": up,
             "containers_total": len(containers),
             "llms": llms,
+            "active_jobs": self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": []},
         }
         self._header_status_cache = (now, payload)
         return payload
@@ -1845,6 +1875,7 @@ class AlfredAdminContext:
         llms = self.probe_llms(containers=containers)
         ts_iso = dt.datetime.now().astimezone().isoformat()
         up = sum(1 for c in containers if c.get("state") == "running")
+        active_jobs = self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": []}
         self._header_status_cache = (
             time.monotonic(),
             {
@@ -1853,6 +1884,7 @@ class AlfredAdminContext:
                 "containers_running": up,
                 "containers_total": len(containers),
                 "llms": llms,
+                "active_jobs": active_jobs,
             },
         )
         return {
@@ -1861,6 +1893,7 @@ class AlfredAdminContext:
             "debug_mode": self.debug_mode,
             "containers": containers,
             "llms": llms,
+            "active_jobs": active_jobs,
             "redis": self.redis_stats(),
             "gemini_router": {
                 "api_key_set": bool(self.gemini.api_key),
@@ -6099,11 +6132,16 @@ print(json.dumps(tokens))
                     "blocked_tools": list(res.blocked_tools or []),
                 },
             }
+        if hasattr(self, "ext"):
+            self.ext.record_latency(
+                "chat",
+                backend=str(res.backend or ""),
+                model=str(model_used or ""),
+                route=res.route.value,
+                ttft_ms=out.get("ttft_ms"),
+                total_ms=out.get("total_ms"),
+            )
         return out
-
-
-# ---------------------------------------------------------------------------
-# HTTP Server & Router (JSON API + SSE Streaming + Static SPA)
 # ---------------------------------------------------------------------------
 
 
@@ -6417,6 +6455,59 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         else []
                     )
                     self._send_json({"contacts": contacts})
+                elif path == "/api/memory/inbox":
+                    lim = int((qs.get("limit") or ["50"])[0])
+                    self._send_json(ctx.ext.get_knowledge_inbox(limit=lim))
+                elif path == "/api/timeline":
+                    pid_q = (qs.get("person_id") or [""])[0]
+                    q_s = (qs.get("q") or [""])[0]
+                    lim = int((qs.get("limit") or ["80"])[0])
+                    self._send_json(ctx.ext.get_timeline(person_id=pid_q, query=q_s, limit=lim))
+                elif path == "/api/memory/chat-thread":
+                    plat = (qs.get("platform") or [""])[0]
+                    cid = (qs.get("chat_id") or [""])[0]
+                    cname = (qs.get("chat_name") or [""])[0]
+                    lim = int((qs.get("limit") or ["100"])[0])
+                    self._send_json(ctx.ext.get_chat_thread(platform=plat, chat_id=cid, chat_name=cname, limit=lim))
+                elif path == "/api/system/telemetry":
+                    self._send_json(ctx.ext.get_system_telemetry())
+                elif path == "/api/audio/zones":
+                    self._send_json(ctx.ext.get_audio_zones_map())
+                elif path == "/api/presence/status":
+                    self._send_json(ctx.ext.get_presence_status())
+                elif path == "/api/audit/summary":
+                    self._send_json(ctx.ext.get_audit_summary())
+                elif path == "/api/proactive/places-calendars":
+                    self._send_json(ctx.ext.get_places_and_calendars())
+                elif path == "/api/audio/biometrics/matrix":
+                    self._send_json(ctx.ext.get_biometrics_matrix())
+                elif path == "/api/persons/match-suggestions":
+                    lim = int((qs.get("limit") or ["40"])[0])
+                    self._send_json(ctx.ext.get_person_match_suggestions(limit=lim))
+                elif path == "/api/backup/status":
+                    self._send_json(ctx.ext.get_backup_status())
+                elif path == "/api/backup/export":
+                    snap = ctx.ext.export_config_snapshot()
+                    raw_b = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
+                    fname = f"alfred-config-snapshot-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(raw_b)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(raw_b)
+                    return
+                elif path == "/api/backup/pg-dump":
+                    sql_bytes, fname = ctx.ext.run_pg_dump_sql()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/sql; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(sql_bytes)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(sql_bytes)
+                    return
                 elif path.startswith("/api/media/message/"):
                     raw_mid = path[len("/api/media/message/") :].strip().strip("/")
                     if not raw_mid.isdigit():
@@ -7284,6 +7375,118 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             threshold=float(th_raw) if th_raw not in (None, "") else None,
                             min_margin=float(mg_raw) if mg_raw not in (None, "") else None,
                             cluster_threshold=float(cl_raw) if cl_raw not in (None, "") else None,
+                        )
+                    )
+                elif path == "/api/memory/inbox/confirm-fact":
+                    self._send_json(
+                        ctx.ext.handle_inbox_fact_action(
+                            int(body.get("fact_id") or 0),
+                            str(body.get("action") or "confirm"),
+                        )
+                    )
+                elif path == "/api/memory/l3/create":
+                    raw_flags = body.get("flags") if isinstance(body.get("flags"), list) else []
+                    raw_hid = body.get("hidden_from")
+                    if isinstance(raw_hid, str):
+                        raw_hid = [x.strip() for x in raw_hid.split(",") if x.strip()]
+                    raw_kn = body.get("known_to")
+                    if isinstance(raw_kn, str):
+                        raw_kn = [x.strip() for x in raw_kn.split(",") if x.strip()]
+                    self._send_json(
+                        ctx.ext.create_permanent_l3_fact(
+                            content=str(body.get("content") or ""),
+                            category=str(body.get("category") or "fact"),
+                            scope=str(body.get("scope") or "HOUSEHOLD"),
+                            owner_id=str(body.get("owner_id") or "przemek"),
+                            flags=raw_flags,
+                            hidden_from=raw_hid if isinstance(raw_hid, list) else [],
+                            known_to=raw_kn if isinstance(raw_kn, list) else [],
+                        )
+                    )
+                elif path == "/api/memory/backfill-embeddings":
+                    self._send_json(ctx.ext.backfill_missing_embeddings(limit=int(body.get("limit") or 50)))
+                elif path == "/api/memory/rag-test":
+                    self._send_json(
+                        ctx.ext.rag_playground_search(
+                            question=str(body.get("question") or ""),
+                            speaker=str(body.get("speaker") or "przemek"),
+                            zone=str(body.get("zone") or "biuro"),
+                            house_mode=str(body.get("house_mode") or "SOLO_PRZEMEK"),
+                            channel=str(body.get("channel") or "public"),
+                            children_present=bool(body.get("children_present", False)),
+                            remote_audience=bool(body.get("remote_audience", False)),
+                            private_mode=bool(body.get("private_mode", False)),
+                            top_k=int(body.get("top_k") or 8),
+                        )
+                    )
+                elif path == "/api/memory/messages/ignore":
+                    self._send_json(
+                        ctx.ext.set_messages_ignore_l2(
+                            list(body.get("msg_ids") or []),
+                            ignore=bool(body.get("ignore", True)),
+                        )
+                    )
+                elif path == "/api/audio/zones/announce":
+                    self._send_json(
+                        ctx.ext.announce_test_to_zone(
+                            str(body.get("zone") or "biuro"),
+                            str(body.get("text") or ""),
+                        )
+                    )
+                elif path == "/api/router/feedback":
+                    self._send_json(
+                        ctx.ext.submit_router_feedback(
+                            query=str(body.get("query") or ""),
+                            expected_label=str(body.get("expected_label") or ""),
+                            previous_label=str(body.get("previous_label") or ""),
+                        )
+                    )
+                elif path == "/api/presence/override":
+                    self._send_json(
+                        ctx.ext.set_presence_override(
+                            mode=str(body.get("mode") or ""),
+                            duration_minutes=int(body.get("duration_minutes") or 60),
+                            remote_audience=bool(body.get("remote_audience", False)),
+                            private_mode=bool(body.get("private_mode", False)),
+                            children_present=bool(body.get("children_present", False)),
+                            reason=str(body.get("reason") or ""),
+                            clear=bool(body.get("clear", False)),
+                        )
+                    )
+                elif path == "/api/audit/test-pii":
+                    self._send_json(ctx.ext.test_pii_scrubber(str(body.get("text") or "")))
+                elif path == "/api/system/smoke-test":
+                    self._send_json(ctx.ext.run_smoke_tests())
+                elif path == "/api/proactive/places/save":
+                    self._send_json(
+                        ctx.ext.save_known_places(
+                            places=list(body.get("places") or []),
+                            default_travel_minutes=body.get("default_travel_minutes"),
+                            departure_buffer_minutes=body.get("departure_buffer_minutes"),
+                            travel_provider=body.get("travel_provider"),
+                            home_location=body.get("home_location"),
+                        )
+                    )
+                elif path == "/api/proactive/calendars/save":
+                    self._send_json(ctx.ext.save_calendar_feeds(calendars=list(body.get("calendars") or [])))
+                elif path == "/api/proactive/calendars/test":
+                    self._send_json(ctx.ext.test_calendar_feed(str(body.get("spec") or "")))
+                elif path == "/api/proactive/briefing":
+                    self._send_json(
+                        ctx.ext.generate_morning_briefing(
+                            speaker=str(body.get("speaker") or "przemek"),
+                            speak=bool(body.get("speak", False)),
+                        )
+                    )
+                elif path == "/api/backup/import":
+                    snap = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body
+                    self._send_json(
+                        ctx.ext.import_config_snapshot(
+                            snap,
+                            dry_run=not bool(body.get("confirm", False)),
+                            import_persons=bool(body.get("import_persons", True)),
+                            import_overrides=bool(body.get("import_overrides", True)),
+                            import_config=bool(body.get("import_config", True)),
                         )
                     )
                 elif path == "/api/chat":

@@ -562,6 +562,7 @@ async function refreshActiveTab() {
     else if (activeTab === "config") await loadConfig();
     else if (activeTab === "audit") await loadAudit();
     else await pingHeaderStatus();
+    window.AlfredExt?.onTabLoad?.(activeTab);
   } catch (err) {
     showToast(`Błąd ładowania: ${err.message}`, true);
   }
@@ -600,6 +601,7 @@ function updateLiveStatusPill(data) {
   pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${bLbl} • Gemma ${gLbl}${qPart}${dbg}`;
   pill.title = [fmtTip("Bocian", bInfo), fmtTip("Gemma", gInfo), fmtTip("Qwen-Flash", qInfo)].join(" | ");
   pill.className = "pill " + (bOk && gOk ? "pill-ok" : "pill-warn");
+  if (data.active_jobs) window.AlfredExt?.renderJobsTray?.(data.active_jobs);
 }
 
 async function pingHeaderStatus({ silent = false } = {}) {
@@ -1238,6 +1240,10 @@ function renderAlfredDone(row, res) {
   }
   if (res.debug_context) {
     extras.push(renderDebugInspector(res.debug_context));
+  }
+  const prevUserQ = res.question || res.debug_context?.pii?.scrubbed_query || row.previousElementSibling?.querySelector?.(".msg-bubble")?.textContent || "";
+  if (window.AlfredExt?.buildRouterFeedbackHtml && prevUserQ && res.route && !res.denied) {
+    extras.push(window.AlfredExt.buildRouterFeedbackHtml(prevUserQ, res.route));
   }
   extra.innerHTML = extras.join("");
   $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
@@ -3603,6 +3609,7 @@ async function loadMemoryBrowse() {
       <td>${kindBadge}${l2Link}</td>
       <td><div class="${thumbHtml ? "chat-msg-media-row" : ""}">${thumbHtml}<div><div>${renderTextWithKnownPersonsHtml(r.content)}</div>
         <div class="btn-row mt-4">
+          <button type="button" class="btn btn-secondary btn-sm" data-open-chat-thread="${esc(r.platform)}" data-chat-id="${esc(r.chat_id || "")}" data-chat-name="${esc(r.chat_name || "")}" title="Otwórz widok wątku w stylu komunikatora (z opcją Ignoruj w L2)">💬 Wątek</button>
           ${r.has_media ? `<button type="button" class="btn btn-secondary btn-sm" data-lightbox-msg="${esc(r.id)}" title="Powiększ zdjęcie">🔍 Powiększ</button>` : ""}
           <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="messages" data-edit-item-id="${esc(r.id)}" title="Edytuj wiadomość">✏️</button>
           <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="messages" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
@@ -4199,6 +4206,7 @@ function renderKgInspectorNode(node, neighbors, rels) {
     ${kgPersonCardHtml}
     <div class="btn-row mt-8">
       <button type="button" class="btn btn-primary btn-sm" data-kg-ego-node="${esc(node.id)}">🎯 Ego</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-open-timeline-person="${esc(matchedPerson?.person_id || "")}" data-open-timeline-name="${esc(node.name)}" title="Chronologiczna oś czasu encji (L1/L2/L3/Czaty/KG)">🕒 Oś czasu</button>
       <button type="button" class="btn btn-secondary btn-sm" data-kg-pin-node="1">${node.pinned ? "📌 Odepnij" : "📌 Przypnij"}</button>
       <button type="button" class="btn btn-secondary btn-sm" data-kg-add-rel-from="${esc(node.name)}" title="Dodaj nową relację z tym węzłem jako podmiotem">+ Relacja</button>
       ${node.entity_id ? `<button type="button" class="btn btn-secondary btn-sm" data-kg-edit-entity="${node.entity_id}">✏️ Edytuj</button>` : ""}
@@ -4747,6 +4755,7 @@ function renderPersonsTable() {
           <td>${fbIds || fbNames ? `${fbIds}${fbNames}` : '<span class="muted-note">niezmapowane</span>'}${aliases}</td>
           <td><div class="btn-row">${msgBtn}${kgBtn}</div>${msgBreakdown}</td>
           <td><div class="btn-row">
+            <button type="button" class="btn btn-secondary btn-sm" data-open-timeline-person="${esc(p.person_id)}" data-open-timeline-name="${esc(p.display_name)}" title="Chronologiczna oś czasu tej osoby (L1/L2/L3/Czaty/KG)">🕒 Oś czasu</button>
             <button type="button" class="btn btn-secondary btn-sm" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Nagraj / zarządzaj biometrią głosu tej osoby">🧬 Głos</button>
             <button type="button" class="btn btn-secondary btn-sm" data-person-edit="${esc(p.person_id)}" title="Edytuj profil osoby">✏️ Edytuj</button>
             <button type="button" class="btn btn-secondary btn-sm" data-chat-as-person="${esc(p.person_id)}" title="Testuj czat Alfreda jako ta osoba">💬</button>
@@ -4881,6 +4890,7 @@ function switchBioSubtab(sub) {
   if (bioActiveSubtab === "inbox") loadBiometricsInbox().catch(() => {});
   else if (bioActiveSubtab === "l1") loadBiometricsL1Attribution().catch(() => {});
   else if (bioActiveSubtab === "clusters") renderBiometricsClusters();
+  else if (bioActiveSubtab === "matrix") window.AlfredExt?.loadBiometricsMatrix?.();
   else renderBiometricsHub();
 }
 
@@ -5837,7 +5847,7 @@ function renderBridgeChatScopesTable() {
       ? `<span class="pill pill-ok" title="Wspólny czat zdeduplikowany z parowań: ${esc(seenOwners.join(", "))}">👥 ${seenOwners.map((o) => esc(o.charAt(0).toUpperCase() + o.slice(1))).join(" + ")}</span>`
       : `właściciel: ${personLinkPillHtml(seenOwners[0] || c.owner_user_id)}`;
     return `<tr>
-      <td><strong>${esc(c.chat_name)}</strong>${chatPersonBadge}${overrideTag}<div class="muted-note mt-4">${ownerInfoHtml}</div></td>
+      <td><strong>${esc(c.chat_name)}</strong>${chatPersonBadge}${overrideTag} <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(c.platform)}" data-chat-id="${esc(c.chat_id)}" data-chat-name="${esc(c.chat_name)}" title="Podgląd wątku czatu w dymkach">💬</button><div class="muted-note mt-4">${ownerInfoHtml}</div></td>
       <td><span class="pill pill-purple">${esc(c.platform)}</span> <span class="pill pill-muted">${c.is_group ? "Grupa" : "1:1"}</span></td>
       <td><strong>${c.messages_count}</strong> <span class="muted-note">(L2: ${c.compressed_count})</span></td>
       <td class="muted-note">${fmtTime(c.latest)}</td>
@@ -7087,7 +7097,11 @@ function renderFilteredDockerLogs() {
   const nonEmptyFilt = filtered.filter((l) => l.length > 0).length;
   const cntEl = $("#log-line-count");
   if (cntEl) cntEl.textContent = q ? `${nonEmptyFilt}/${nonEmptyAll} linii` : `${nonEmptyAll} linii`;
-  pre.textContent = filtered.join("\n") || (q ? "(brak pasujących linii)" : "(puste logi)");
+  if (window.AlfredExt?.renderColorizedLogs && filtered.length) {
+    pre.innerHTML = window.AlfredExt.renderColorizedLogs(filtered);
+  } else {
+    pre.textContent = filtered.join("\n") || (q ? "(brak pasujących linii)" : "(puste logi)");
+  }
   pre.scrollTop = pre.scrollHeight;
 }
 
@@ -7124,6 +7138,7 @@ function buildCommandPaletteItems(query) {
     { icon: "📥", title: "Przejdź do Backfillu czatów", sub: "Integracje • 0 duplikatów", run: () => { switchTab("bridges"); $("#bf-days")?.focus(); } },
     { icon: "⛶", title: "Graf Wiedzy — Pełny ekran", sub: "Baza Wiedzy", run: () => { switchTab("kg"); setTimeout(() => $("#btn-kg-fullscreen")?.click(), 120); } },
     { icon: "◧", title: "Zwiń / rozwiń pasek boczny", sub: "Widok (Ctrl+B)", run: () => $("#btn-toggle-sidebar")?.click() },
+    ...(window.AlfredExt?.extraPaletteItems?.() || []),
   ];
   for (const p of (personsCache || []).slice(0, 150)) {
     const subParts = [
@@ -7334,6 +7349,9 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
       if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
       if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
+      if (!$("#manual-l3-modal")?.classList.contains("hidden")) { $("#manual-l3-modal").classList.add("hidden"); return; }
+      if (!$("#timeline-modal")?.classList.contains("hidden")) { $("#timeline-modal").classList.add("hidden"); return; }
+      if (!$("#chat-thread-modal")?.classList.contains("hidden")) { $("#chat-thread-modal").classList.add("hidden"); return; }
       if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
       return;
     }
