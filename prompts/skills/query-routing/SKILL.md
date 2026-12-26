@@ -30,8 +30,8 @@ Nocą, w zadaniu `DreamingJob.train_classifier_from_queue`: etykietuje niepewne 
 Sklasyfikuj wypowiedź domownika do dokładnie jednej kategorii:
 - LOCAL_HA: sterowanie urządzeniami domu (światło, temperatura, ekran, TV, tryby domu) albo dopisywanie/odhaczanie na liście zakupów;
 - LOCAL_PRIVATE: zdrowie (leki, choroby, alergie, lekarz, badania), finanse (faktury, rachunki, wydatki, paragony, przelewy, pensja), tajemnice i sekrety (np. zapisz prywatnie, niespodzianka w tajemnicy), sejf albo prywatność;
-- GEMINI_WITH_CONTEXT: pytanie wymagające kalendarza, planów rodziny, wiadomości, wywozu śmieci albo połączenia wiedzy ogólnej z rodziną (np. co spakować na nasz wyjazd, pomysł na prezent dla mamy albo brata);
-- GEMINI_GENERAL: czysta wiedza ogólna bez spraw domu (nauka, historia, geografia, przepisy, tłumaczenia, przeliczenia, ciekawostki, bajki).
+- GEMINI_WITH_CONTEXT: pytanie wymagające kalendarza, planów rodziny, wiadomości, wywozu śmieci albo połączenia wiedzy ogólnej z rodziną (np. co spakować na nasz wyjazd, pomysł na prezent dla mamy, brata albo Romka);
+- GEMINI_GENERAL: czysta wiedza ogólna bez spraw domu (nauka, historia, geografia, przepisy, tłumaczenia, przeliczenia, ciekawostki, bajki, porady zakupowe i polecenia produktów/prezentów bez wskazania tajemnicy, porównania typu X czy Y, wychowanie i zabawy dzieci, porady praktyczne).
 Uwaga: imiona, nazwiska, ksywki i pokrewieństwo (np. Przemek, Marta, syn Romek, brat, babcia) są danymi publicznymi i mogą trafiać do Gemini — samo ich wystąpienie nie oznacza LOCAL_PRIVATE.
 
 Wypowiedź: „{{query}}”

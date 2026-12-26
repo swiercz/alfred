@@ -133,12 +133,13 @@ class VoiceWorker:
             return None
 
         privacy = self.privacy_provider(zone)
+        q_emb = self.embedder.embed_query(question) if self.embedder is not None else None
         l3_candidates = (
             self.pg.search_memory_l3(
                 question,
                 limit=6,
                 include_unconfirmed=True,
-                query_embedding=self.embedder.embed_query(question),
+                query_embedding=q_emb,
             )
             if self.pg is not None
             else []
@@ -206,6 +207,7 @@ class VoiceWorker:
                 presence_label=self._format_presence(privacy, zone, display_name),
                 l3_candidates=l3_candidates,
                 l2_summary=l2_summary,
+                query_embedding=q_emb,
                 on_sentence=_on_sentence,
             )
             if result.chime_confirm and not result.sentences:

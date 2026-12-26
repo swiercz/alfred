@@ -150,13 +150,18 @@ def run_daemon(
     gemini = GeminiClient(egress=egress, router=gemini_router)
     classifier = get_default_classifier()
     try:
-        for q_text, lbl, _src in pg.load_router_examples():
+        for q_text, lbl, src in pg.load_router_examples():
             try:
-                classifier.add_example(q_text, RouteTarget(lbl))
+                classifier.learn(q_text, RouteTarget(lbl), source=src or "db")
             except ValueError:
                 continue
     except Exception as exc:
         log.warning("Could not load persisted router examples on startup: %s", exc)
+    try:
+        if classifier.attach_embedder(embedder):
+            log.info("Attached %s semantic vector index to AdaptiveQueryClassifier", type(embedder).__name__)
+    except Exception as exc:
+        log.warning("Could not attach semantic embedder to router: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
     signal_conn = SignalConnector()
     _calendar_conn = CalendarConnector()

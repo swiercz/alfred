@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Sequence
+
 from .classifier import AdaptiveQueryClassifier, RouteDecision, RouteTarget
 
 _DEFAULT_CLASSIFIER = AdaptiveQueryClassifier()
@@ -17,10 +19,16 @@ def classify_query(
     private_mode: bool = False,
     cloud_available: bool = True,
     classifier: AdaptiveQueryClassifier | None = None,
+    query_embedding: Sequence[float] | None = None,
 ) -> RouteDecision:
-    """Classify an incoming command/question in <0.5 ms using the adaptive local classifier."""
+    """Classify an incoming command/question in <0.5 ms using the hybrid semantic+lexical classifier."""
     clf = classifier or _DEFAULT_CLASSIFIER
-    return clf.classify(text, private_mode=private_mode, cloud_available=cloud_available)
+    return clf.classify(
+        text,
+        private_mode=private_mode,
+        cloud_available=cloud_available,
+        query_embedding=query_embedding,
+    )
 
 
 __all__ = ["AdaptiveQueryClassifier", "RouteDecision", "RouteTarget", "classify_query", "get_default_classifier"]

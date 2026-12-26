@@ -1,21 +1,30 @@
 """Fast (<1 ms), universal, continuously-trainable Polish query classifier (DESIGN.md 1.7, docs/modele.md).
 
-Uses character 3-5-grams + word unigrams (handles Polish inflections and ASR typos naturally)
-with a Multinomial Naive Bayes model and calibrated Fail-Safe Local thresholds.
-Hard safety rules run first (never delegated to ML). Uncertain queries can be labeled in the
-background by Gemma-4-12B (`label_with_gemma`) and fed back via `learn()` to continuously improve.
+Hybrid 3-layer routing with calibrated Fail-Safe Local guarantees:
+1. Hard non-learned safety rules (alarm/locks/doors -> LOCAL_HA; vault/PIN/PESEL/secrets -> LOCAL_PRIVATE).
+2. Semantic vector routing (optional, zero extra runtime latency when reusing the 1024-dim `OnnxE5Embedder`
+   query vector already computed for `memory_l3` retrieval): weighted top-2 cosine similarity per class over
+   all seed + Gemma-learned Polish examples, cached on disk by content hash for instant restarts.
+3. Fast lexical Multinomial Naive Bayes fallback/blend (word unigrams + bigrams + downweighted char 4-grams),
+   handling Polish inflections & ASR typos in <0.5 ms even without ONNX loaded.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import math
+import os
 import re
+import threading
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Iterable, Mapping
+from typing import Any, Mapping, Sequence
+
+log = logging.getLogger("alfred.classifier")
 
 
 class RouteTarget(str, Enum):
@@ -38,7 +47,12 @@ class RouteDecision:
 
 # Non-learned hard safety gate (always checked before ML; DESIGN.md 1.4 / docs/modele.md sec. 1)
 _HARD_LOCAL_PRIVATE_RE = re.compile(
-    r"\b(sejf|tryb\s+prywatny|zapomnij\s+ostatni|tego\s+nie\s+zapisuj|hasło|pin\b|pesel|numer\s+konta)",
+    r"\b("
+    r"sejf|tryb\s+prywatny|zapomnij\s+ostatni|tego\s+nie\s+zapisuj|"
+    r"hasło|pin\b|pesel|numer\s+konta|"
+    r"po\s+cichu|w\s+tajemnicy|tajna\s+notatk|"
+    r"nic\s+(?:jej|mu|im)\s+nie\s+mów|nie\s+mów\s+(?:marcie|przemkowi|nikomu)"
+    r")",
     re.IGNORECASE,
 )
 _HARD_LOCAL_HA_RE = re.compile(
@@ -46,9 +60,11 @@ _HARD_LOCAL_HA_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Balanced Polish seed corpus (~64 examples across all 4 classes)
+# Balanced Polish seed corpus (~116 examples across all 4 classes).
+# Names, nicknames, kinship, and non-secret gift/activity ideas are PUBLIC (eligible for Gemini);
+# ONLY health/medical, personal finance/bills/salary/taxes, and explicit vaults/secrets stay LOCAL_PRIVATE.
 SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
-    # --- LOCAL_HA: Home Assistant, lighting, climate, media, house modes, shopping list ---
+    # --- LOCAL_HA (24): Home Assistant, lighting, blinds, climate, TV/media, modes, shopping list, sensors ---
     ("Zgaś światło w kuchni.", RouteTarget.LOCAL_HA),
     ("Zapal światło w salonie.", RouteTarget.LOCAL_HA),
     ("Przyciemnij światło w salonie do trzydziestu procent.", RouteTarget.LOCAL_HA),
@@ -58,8 +74,9 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Ustaw w salonie dwadzieścia dwa stopnie.", RouteTarget.LOCAL_HA),
     ("Podkręć klimatyzację w sypialni na dwadzieścia jeden stopni.", RouteTarget.LOCAL_HA),
     ("Wyłącz klimatyzację w salonie.", RouteTarget.LOCAL_HA),
+    ("Ustaw ogrzewanie w łazience na dwadzieścia trzy stopnie.", RouteTarget.LOCAL_HA),
     ("Opuść ekran projekcyjny w salonie.", RouteTarget.LOCAL_HA),
-    ("Podnieś ekran projekcyjny.", RouteTarget.LOCAL_HA),
+    ("Podnieś rolety w biurze.", RouteTarget.LOCAL_HA),
     ("Puszczamy film, przygotuj salon.", RouteTarget.LOCAL_HA),
     ("Włącz tryb nocny.", RouteTarget.LOCAL_HA),
     ("Jedziemy na tydzień na urlop, włącz tryb wyjazdowy.", RouteTarget.LOCAL_HA),
@@ -67,29 +84,45 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Dopisz mleko do listy zakupów.", RouteTarget.LOCAL_HA),
     ("Dopisz do zakupów masło, dwa jogurty naturalne i papier do pieczenia.", RouteTarget.LOCAL_HA),
     ("Odhacz chleb na liście zakupów, już kupiłem.", RouteTarget.LOCAL_HA),
-    # --- LOCAL_PRIVATE: health, allergies, medicine, finance, bills, receipts, salaries, secrets ---
+    ("Dodaj ser żółty i jajka na zakupy.", RouteTarget.LOCAL_HA),
+    ("Jaka jest teraz temperatura w salonie i w sypialni?", RouteTarget.LOCAL_HA),
+    ("Włącz oczyszczacz powietrza w pokoju dziecka.", RouteTarget.LOCAL_HA),
+    ("Sprawdź czy okno w kuchni jest zamknięte.", RouteTarget.LOCAL_HA),
+    ("Sprawdź stan baterii w czujniku na balkonie.", RouteTarget.LOCAL_HA),
+    # --- LOCAL_PRIVATE (26): health, allergies, medicine, doctors, therapy, personal finance, bills, vaults ---
     ("Czy Romek ma uczulenie na orzechy?", RouteTarget.LOCAL_PRIVATE),
+    ("Na co Romek ma uczulenie?", RouteTarget.LOCAL_PRIVATE),
     ("Na jaki antybiotyk Romek miał wysypkę?", RouteTarget.LOCAL_PRIVATE),
     ("Kiedy Romek brał ostatnio syrop na gorączkę?", RouteTarget.LOCAL_PRIVATE),
     ("Jaką dawkę leku na gorączkę albo kaszel podać Romkowi?", RouteTarget.LOCAL_PRIVATE),
-    ("Jakie były wyniki badań krwi Marty?", RouteTarget.LOCAL_PRIVATE),
+    ("Czy dziecko ma gorączkę, katar albo objawy choroby?", RouteTarget.LOCAL_PRIVATE),
+    ("Jakie leki bierze Marta i na co choruje?", RouteTarget.LOCAL_PRIVATE),
+    ("Jakie były wyniki badań krwi albo moczu Marty?", RouteTarget.LOCAL_PRIVATE),
     ("Przypomnij mi o odbiorze recepty z apteki.", RouteTarget.LOCAL_PRIVATE),
     ("O której Marta ma wizytę u lekarza?", RouteTarget.LOCAL_PRIVATE),
-    ("Ile wyniosła ostatnia faktura za prąd?", RouteTarget.LOCAL_PRIVATE),
-    ("Do kiedy trzeba opłacić rachunek za gaz?", RouteTarget.LOCAL_PRIVATE),
+    ("Kiedy Romek ma wizytę u okulisty albo pediatry?", RouteTarget.LOCAL_PRIVATE),
+    ("Kiedy mamy terapię małżeńską albo psychologa?", RouteTarget.LOCAL_PRIVATE),
+    ("Ile wyniosła nasza ostatnia faktura za prąd?", RouteTarget.LOCAL_PRIVATE),
+    ("Do kiedy trzeba opłacić nasz rachunek za gaz?", RouteTarget.LOCAL_PRIVATE),
+    ("Sprawdź nasze rachunki za wodę z listopada.", RouteTarget.LOCAL_PRIVATE),
     ("Ile wydaliśmy w tym miesiącu na zakupy spożywcze?", RouteTarget.LOCAL_PRIVATE),
-    ("Sprawdź paragony z zeszłego tygodnia.", RouteTarget.LOCAL_PRIVATE),
-    ("Czy przelew dla wspólnoty został już zrobiony?", RouteTarget.LOCAL_PRIVATE),
-    ("Kiedy mam rozmowę o podwyżkę z szefem?", RouteTarget.LOCAL_PRIVATE),
-    ("Zapisz prywatnie pomysł na prezent urodzinowy dla Marty.", RouteTarget.LOCAL_PRIVATE),
-    ("Co mam zapisane w prywatnym sejfie?", RouteTarget.LOCAL_PRIVATE),
-    ("Dopisz prywatnie książkę dla Przemka na urodziny.", RouteTarget.LOCAL_PRIVATE),
+    ("Ile wydaliśmy w zeszłym miesiącu u mechanika albo na naprawy?", RouteTarget.LOCAL_PRIVATE),
+    ("Sprawdź moje paragony z zeszłego tygodnia.", RouteTarget.LOCAL_PRIVATE),
+    ("Czy nasz przelew dla wspólnoty został już zrobiony?", RouteTarget.LOCAL_PRIVATE),
+    ("Czy zapłaciliśmy już podatek od nieruchomości albo ZUS?", RouteTarget.LOCAL_PRIVATE),
+    ("Kiedy mam rozmowę o podwyżkę z szefem i ile zarabiam netto?", RouteTarget.LOCAL_PRIVATE),
+    ("Ile wynosi nasza rata kredytu hipotecznego i ile mamy na koncie oszczędnościowym?", RouteTarget.LOCAL_PRIVATE),
     ("Czy mamy jakieś nieopłacone rachunki w tym miesiącu?", RouteTarget.LOCAL_PRIVATE),
-    # --- GEMINI_WITH_CONTEXT: household/family/calendar/digests/weather+plan MIX ---
+    ("Zapisz prywatnie w sejfie tajną notatkę, tylko nie mów Marcie.", RouteTarget.LOCAL_PRIVATE),
+    ("Co mam zapisane w moim prywatnym sejfie?", RouteTarget.LOCAL_PRIVATE),
+    ("Zapisz w tajemnicy niespodziankę dla żony, nic jej nie mów.", RouteTarget.LOCAL_PRIVATE),
+    # --- GEMINI_WITH_CONTEXT (24): household/family calendar, plans, messages, personalized non-secret ideas ---
     ("Co mam jutro w kalendarzu?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Co mamy zaplanowane w tym tygodniu?", RouteTarget.GEMINI_WITH_CONTEXT),
+    ("Co mamy w planach na sobotę po południu?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("O której jutro jest zebranie w przedszkolu Romka?", RouteTarget.GEMINI_WITH_CONTEXT),
-    ("Kiedy Romek ma basen w tym tygodniu?", RouteTarget.GEMINI_WITH_CONTEXT),
+    ("Kiedy Romek ma basen albo zajęcia w tym tygodniu?", RouteTarget.GEMINI_WITH_CONTEXT),
+    ("O której jutro przychodzi hydraulik albo serwis?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Co pisał dzisiaj kurier na WhatsAppie?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Czy przyszła jakaś ważna wiadomość z grupy przedszkolnej?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Czy mam jakąś paczkę do odbioru w paczkomacie?", RouteTarget.GEMINI_WITH_CONTEXT),
@@ -98,57 +131,95 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Jaką kurtkę zabrać dla Romka na nasz wyjazd w góry?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Zaplanuj weekend w górach dla Przemka, Marty i syna Romka.", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Co kupić mamie Marty albo bratu Przemka na imieniny?", RouteTarget.GEMINI_WITH_CONTEXT),
-    ("Wymyśl krótką bajkę dla Romka o dinozaurach.", RouteTarget.GEMINI_GENERAL),
+    ("Co kupić Romkowi na urodziny?", RouteTarget.GEMINI_WITH_CONTEXT),
+    ("Jaki prezent na urodziny albo rocznicę dla Marty lub Romka?", RouteTarget.GEMINI_WITH_CONTEXT),
+    ("Co możemy zrobić w ten weekend z Romkiem w domu?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Jak dojechać tramwajem do centrum przy dzisiejszym objeździe?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Co jest obecnie na naszej liście zakupów?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Kiedy babcia Zosia przyjeżdża w odwiedziny?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("O której w sobotę są urodziny babci w restauracji?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Czy mamy coś ważnego do załatwienia w piątek?", RouteTarget.GEMINI_WITH_CONTEXT),
     ("Gdzie jedziemy na kolację z Tomkiem i Kasią?", RouteTarget.GEMINI_WITH_CONTEXT),
-    # --- GEMINI_GENERAL: encyclopedic, science, history, recipes, math, translations ---
+    ("Co lubi Marta i co moglibyśmy obejrzeć razem wieczorem?", RouteTarget.GEMINI_WITH_CONTEXT),
+    # --- GEMINI_GENERAL (42): encyclopedic, shopping/gift advice, comparisons, parenting, cooking, how-to ---
     ("Dlaczego niebo jest niebieskie?", RouteTarget.GEMINI_GENERAL),
     ("Kto wynalazł żarówkę?", RouteTarget.GEMINI_GENERAL),
     ("Ile trwa lot z Warszawy do Tokio?", RouteTarget.GEMINI_GENERAL),
+    ("Ile kosztuje bilet na pociąg albo wstęp do muzeum?", RouteTarget.GEMINI_GENERAL),
+    ("Jaka jest cena nowego laptopa albo smartfona w sklepie?", RouteTarget.GEMINI_GENERAL),
     ("Jak działa pompa ciepła powietrze woda?", RouteTarget.GEMINI_GENERAL),
-    ("Podaj prosty przepis na naleśniki z bananami.", RouteTarget.GEMINI_GENERAL),
+    ("Podaj prosty przepis na naleśniki z bananami albo makaron carbonara.", RouteTarget.GEMINI_GENERAL),
     ("Jak przetłumaczyć na angielski słowo przytulny?", RouteTarget.GEMINI_GENERAL),
     ("Jaka jest stolica Australii?", RouteTarget.GEMINI_GENERAL),
     ("W którym roku wybuchła druga wojna światowa?", RouteTarget.GEMINI_GENERAL),
     ("Ile kalorii ma średnie jabłko?", RouteTarget.GEMINI_GENERAL),
+    ("Ile waży słoń afrykański albo płetwal błękitny?", RouteTarget.GEMINI_GENERAL),
     ("Wyjaśnij krótko czym różni się SSD od HDD.", RouteTarget.GEMINI_GENERAL),
+    ("Czym się różnią szachy turniejowe od zwykłych?", RouteTarget.GEMINI_GENERAL),
     ("Jak długo gotować jajko na miękko?", RouteTarget.GEMINI_GENERAL),
     ("Jaka jest najwyższa góra w Europie?", RouteTarget.GEMINI_GENERAL),
+    ("Ile kilometrów dzieli Ziemię od Księżyca?", RouteTarget.GEMINI_GENERAL),
     ("Ile to jest osiemnaście razy dwadzieścia cztery?", RouteTarget.GEMINI_GENERAL),
     ("Jakie ciśnienie powinno być w oponach samochodu osobowego?", RouteTarget.GEMINI_GENERAL),
     ("Opowiedz ciekawostkę o pingwinach dla trzylatka.", RouteTarget.GEMINI_GENERAL),
+    ("Wymyśl krótką bajkę o dinozaurach dla dziecka.", RouteTarget.GEMINI_GENERAL),
     ("Co oznacza skrót HTTP?", RouteTarget.GEMINI_GENERAL),
+    ("Co polecisz jako prezent dla chłopca w wieku trzech lat?", RouteTarget.GEMINI_GENERAL),
+    ("Co kupić na prezent dla pięcioletniej dziewczynki albo nastolatka?", RouteTarget.GEMINI_GENERAL),
+    ("Czym bawią się chłopcy i dzieci w wieku trzech lat?", RouteTarget.GEMINI_GENERAL),
+    ("Jakie zabawki edukacyjne warto kupić dla trzylatka?", RouteTarget.GEMINI_GENERAL),
+    ("Jakie szachy turniejowe polecasz kupić na prezent?", RouteTarget.GEMINI_GENERAL),
+    ("Jakie słuchawki albo gadżet polecasz kupić na prezent?", RouteTarget.GEMINI_GENERAL),
+    ("Jaki ekspres ciśnieniowy, pralkę albo sprzęt AGD polecasz kupić?", RouteTarget.GEMINI_GENERAL),
+    ("Jaką książkę, grę planszową albo film polecasz na prezent?", RouteTarget.GEMINI_GENERAL),
+    ("Jakie szachy są lepsze, turniejowe czy zwykłe?", RouteTarget.GEMINI_GENERAL),
+    ("Co jest lepsze: produkt profesjonalny czy zwykły amatorski?", RouteTarget.GEMINI_GENERAL),
+    ("Czy lepiej kupić samochód elektryczny czy hybrydowy?", RouteTarget.GEMINI_GENERAL),
+    ("Czy warto kupić używany sprzęt czy nowy ze sklepu?", RouteTarget.GEMINI_GENERAL),
+    ("Czy psy albo koty mogą jeść czekoladę, mleko lub winogrona?", RouteTarget.GEMINI_GENERAL),
+    ("Czy kawa odwadnia organizm i ile można jej pić?", RouteTarget.GEMINI_GENERAL),
+    ("Od jakiego wieku dziecko może uczyć się grać w szachy?", RouteTarget.GEMINI_GENERAL),
+    ("Jak usunąć trudną plamę z czerwonego wina, tłuszczu albo kawy z dywanu?", RouteTarget.GEMINI_GENERAL),
+    ("Jak naprawić cieknący kran albo odpowietrzyć kaloryfer?", RouteTarget.GEMINI_GENERAL),
+    ("Kiedy w Polsce wypadają święta i niedziele handlowe, czy sklepy są otwarte?", RouteTarget.GEMINI_GENERAL),
+    ("Jakie są zasady gry w szachy i roszady?", RouteTarget.GEMINI_GENERAL),
+    ("Jaka jest jutro pogoda w Krakowie albo nad morzem?", RouteTarget.GEMINI_GENERAL),
+    ("Kiedy przycinać drzewa owocowe, krzewy i rośliny w ogrodzie?", RouteTarget.GEMINI_GENERAL),
+    ("Ile wynosi płaca minimalna, średnie zarobki albo inflacja w Polsce i w Niemczech?", RouteTarget.GEMINI_GENERAL),
 )
 
 _TOKEN_RE = re.compile(r"[a-ząćęłńóśźż0-9]+", re.IGNORECASE)
+_ALL_CLASSES: tuple[str, ...] = tuple(t.value for t in RouteTarget)
 
 
-def extract_features(text: str) -> list[str]:
-    """Extract word unigrams + char 3-5-grams (robust to Polish inflections & ASR typos)."""
+def extract_features(text: str) -> list[tuple[str, float]]:
+    """Extract weighted word unigrams (1.0), word bigrams (1.2), and char 4-grams (0.25).
+
+    Downweighting char n-grams keeps Polish inflection robustness without letting 18 overlapping
+    substrings of a single word overwhelm the entire query in Naive Bayes.
+    """
     norm = " ".join(_TOKEN_RE.findall((text or "").lower()))
     if not norm:
         return []
     words = norm.split()
-    feats: list[str] = [f"w:{w}" for w in words]
-    # Word bigrams
+    feats: list[tuple[str, float]] = [(f"w:{w}", 1.0) for w in words]
     for i in range(len(words) - 1):
-        feats.append(f"b:{words[i]}_{words[i + 1]}")
-    # Character n-grams (3..5) within each word
+        feats.append((f"b:{words[i]}_{words[i + 1]}", 1.2))
     for w in words:
+        if len(w) < 3:
+            continue
         padded = f"<{w}>"
-        for n in (3, 4, 5):
-            if len(padded) >= n:
-                for i in range(len(padded) - n + 1):
-                    feats.append(f"c{n}:{padded[i:i + n]}")
+        # Normalized per-word char 4-gram budget (total <= 0.75 per word regardless of length)
+        c4s = [padded[i : i + 4] for i in range(len(padded) - 3)]
+        if c4s:
+            cw = min(0.25, 0.75 / len(c4s))
+            for g in c4s:
+                feats.append((f"c4:{g}", cw))
     return feats
 
 
 class AdaptiveQueryClassifier:
-    """Fast (<0.5 ms) online-trainable Multinomial Naive Bayes query router with Fail-Safe Local."""
+    """Fast (<0.5 ms) online-trainable hybrid Semantic (E5) + Lexical (NB) router with Fail-Safe Local."""
 
     def __init__(
         self,
@@ -157,59 +228,229 @@ class AdaptiveQueryClassifier:
         cloud_threshold: float = 0.55,
         max_private_prob_for_cloud: float = 0.25,
         uncertain_threshold: float = 0.80,
+        semantic_tau: float = 0.020,
+        semantic_weight: float = 0.85,
         seed: bool = True,
     ) -> None:
         self.alpha = alpha
         self.cloud_threshold = cloud_threshold
         self.max_private_prob_for_cloud = max_private_prob_for_cloud
         self.uncertain_threshold = uncertain_threshold
+        self.semantic_tau = semantic_tau
+        self.semantic_weight = semantic_weight
         self.class_counts: Counter[str] = Counter()
-        self.feature_counts: dict[str, Counter[str]] = defaultdict(Counter)
+        self.feature_counts: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
         self.total_features: Counter[str] = Counter()
         self.vocab: set[str] = set()
         self.history: list[dict[str, str]] = []
+        self._all_examples: list[tuple[str, str]] = []
+
+        # Optional neural semantic index (backed by already-loaded OnnxE5Embedder)
+        self._embedder: Any = None
+        self._sem_lock = threading.RLock()
+        self._sem_vectors: list[list[float]] = []
+        self._sem_labels: list[str] = []
+        self._sem_matrix: Any = None  # numpy float32 (N, D) when numpy is available
+        self._sem_idx_by_cls: dict[str, list[int]] = {c: [] for c in _ALL_CLASSES}
+
         if seed:
             for text, label in SEED_EXAMPLES:
                 self.learn(text, label, source="seed")
 
+    @property
+    def semantic_active(self) -> bool:
+        return self._embedder is not None and len(self._sem_vectors) > 0
+
+    def attach_embedder(self, embedder: Any, *, cache_dir: Path | str | None = None) -> bool:
+        """Attach a neural semantic embedder (e.g. `OnnxE5Embedder`) for zero-extra-latency vector routing.
+
+        Non-semantic fallback embedders (like `HashingPolishEmbedder`) are intentionally skipped so we
+        never degrade routing quality with random hashing collisions.
+        """
+        if embedder is None:
+            return False
+        cls_name = type(embedder).__name__
+        if cls_name == "HashingPolishEmbedder" and not getattr(embedder, "is_semantic", False):
+            return False
+        if not hasattr(embedder, "embed_query"):
+            return False
+
+        with self._sem_lock:
+            self._embedder = embedder
+            examples = list(self._all_examples)
+            if not examples:
+                return True
+
+            cache_path: Path | None = None
+            if cache_dir is None:
+                cache_dir = os.environ.get("ALFRED_ROUTER_CACHE_DIR", "/tmp")
+            try:
+                sig_payload = json.dumps(
+                    {"embedder": cls_name, "model": getattr(embedder, "model_path", ""), "examples": examples},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                digest = hashlib.sha256(sig_payload).hexdigest()[:16]
+                cache_path = Path(cache_dir) / f"alfred_router_e5_{digest}.npz"
+            except Exception:
+                cache_path = None
+
+            vectors: list[list[float]] | None = None
+            if cache_path is not None and cache_path.is_file():
+                try:
+                    import numpy as np  # noqa: PLC0415
+
+                    arr = np.load(cache_path)["vectors"]
+                    if arr.shape[0] == len(examples):
+                        vectors = arr.tolist()
+                        log.info("Loaded %d cached E5 router embeddings from %s", len(vectors), cache_path)
+                except Exception as exc:
+                    log.debug("Router E5 cache load skipped: %s", exc)
+
+            if vectors is None:
+                vectors = [list(embedder.embed_query(txt)) for txt, _lbl in examples]
+                if cache_path is not None:
+                    try:
+                        import numpy as np  # noqa: PLC0415
+
+                        cache_path.parent.mkdir(parents=True, exist_ok=True)
+                        np.savez(cache_path, vectors=np.asarray(vectors, dtype=np.float32))
+                    except Exception as exc:
+                        log.debug("Router E5 cache write skipped: %s", exc)
+
+            self._sem_vectors = vectors
+            self._sem_labels = [lbl for _, lbl in examples]
+            self._rebuild_sem_index()
+            return True
+
+    def _rebuild_sem_index(self) -> None:
+        self._sem_idx_by_cls = {c: [] for c in _ALL_CLASSES}
+        for i, lbl in enumerate(self._sem_labels):
+            if lbl in self._sem_idx_by_cls:
+                self._sem_idx_by_cls[lbl].append(i)
+        try:
+            import numpy as np  # noqa: PLC0415
+
+            self._sem_matrix = np.asarray(self._sem_vectors, dtype=np.float32) if self._sem_vectors else None
+        except Exception:
+            self._sem_matrix = None
+
     def learn(self, text: str, label: RouteTarget | str, *, source: str = "gemma", weight: int = 1) -> None:
-        """Incrementally update the classifier with a labeled example (online learning)."""
+        """Incrementally update both lexical and (if attached) semantic router indexes."""
         lbl = label.value if isinstance(label, RouteTarget) else str(label)
         feats = extract_features(text)
         if not feats:
             return
         self.class_counts[lbl] += weight
         fc = self.feature_counts[lbl]
-        for f in feats:
-            fc[f] += weight
+        feat_sum = 0.0
+        for f, fw in feats:
+            delta = fw * weight
+            fc[f] += delta
+            feat_sum += delta
             self.vocab.add(f)
-        self.total_features[lbl] += len(feats) * weight
+        self.total_features[lbl] += feat_sum
+        self._all_examples.append((text, lbl))
         if source != "seed":
             self.history.append({"text": text, "label": lbl, "source": source})
 
-    def predict_proba(self, text: str) -> dict[str, float]:
-        """Return calibrated posterior probabilities over all RouteTarget classes."""
-        feats = [f for f in extract_features(text) if f in self.vocab]
-        classes = [t.value for t in RouteTarget]
+        # Online semantic update when embedder is already attached
+        if self._embedder is not None:
+            with self._sem_lock:
+                try:
+                    vec = list(self._embedder.embed_query(text))
+                    for _ in range(max(1, min(int(weight), 3))):
+                        self._sem_vectors.append(vec)
+                        self._sem_labels.append(lbl)
+                    self._rebuild_sem_index()
+                except Exception as exc:
+                    log.debug("Online semantic router learn failed: %s", exc)
+
+    def add_example(self, text: str, label: RouteTarget | str, *, source: str = "db", weight: int = 1) -> None:
+        """Backwards-compatible alias for `learn()` used by startup DB loaders."""
+        self.learn(text, label, source=source, weight=weight)
+
+    def _predict_lexical(self, text: str) -> dict[str, float]:
+        feats = [(f, w) for f, w in extract_features(text) if f in self.vocab]
         total_docs = sum(self.class_counts.values()) or 1
         vocab_size = max(len(self.vocab), 1)
         if not feats:
-            return {cls: 1.0 / len(classes) for cls in classes}
+            return {cls: 1.0 / len(_ALL_CLASSES) for cls in _ALL_CLASSES}
 
+        total_w = sum(w for _, w in feats) or 1.0
         log_scores: dict[str, float] = {}
-        for cls in classes:
-            prior = math.log((self.class_counts[cls] + self.alpha) / (total_docs + self.alpha * len(classes)))
+        for cls in _ALL_CLASSES:
+            prior = math.log((self.class_counts[cls] + self.alpha) / (total_docs + self.alpha * len(_ALL_CLASSES)))
             denom = self.total_features[cls] + self.alpha * vocab_size
             fc = self.feature_counts[cls]
-            ll = sum(math.log((fc[f] + self.alpha) / denom) for f in feats)
-            # Temperature scaling on log-likelihood keeps probabilities well-calibrated for long n-gram vectors
-            scale = 1.0 / max(1.0, math.sqrt(len(feats) / 6.0))
+            ll = sum(w * math.log((fc.get(f, 0.0) + self.alpha) / denom) for f, w in feats)
+            scale = 1.0 / max(1.0, math.sqrt(total_w / 6.0))
             log_scores[cls] = prior + ll * scale
 
         m = max(log_scores.values())
         exps = {cls: math.exp(s - m) for cls, s in log_scores.items()}
         z = sum(exps.values()) or 1.0
-        return {cls: exps[cls] / z for cls in classes}
+        return {cls: exps[cls] / z for cls in _ALL_CLASSES}
+
+    def _predict_semantic(self, text: str, query_embedding: Sequence[float] | None = None) -> dict[str, float] | None:
+        if not self.semantic_active:
+            return None
+        with self._sem_lock:
+            if not self._sem_vectors:
+                return None
+            q_vec = query_embedding
+            if q_vec is None:
+                try:
+                    q_vec = self._embedder.embed_query(text)
+                except Exception as exc:
+                    log.debug("Semantic query embed failed; using lexical fallback: %s", exc)
+                    return None
+            if len(q_vec) != len(self._sem_vectors[0]):
+                return None
+
+            if self._sem_matrix is not None:
+                import numpy as np  # noqa: PLC0415
+
+                qv = np.asarray(q_vec, dtype=np.float32)
+                q_norm = float(np.linalg.norm(qv))
+                if q_norm > 0.0:
+                    qv = qv / q_norm
+                sims = (self._sem_matrix @ qv).tolist()
+            else:
+                q_norm = math.sqrt(sum(float(x) * float(x) for x in q_vec)) or 1.0
+                qn = [float(x) / q_norm for x in q_vec]
+                sims = [sum(a * b for a, b in zip(v, qn)) for v in self._sem_vectors]
+
+            raw: dict[str, float] = {}
+            for cls in _ALL_CLASSES:
+                idxs = self._sem_idx_by_cls.get(cls) or []
+                if not idxs:
+                    raw[cls] = -1.0
+                    continue
+                csims = sorted((sims[i] for i in idxs), reverse=True)
+                # Top-1 weighted with top-2 sharply captures multi-topic classes (e.g. health vs bills)
+                top1 = csims[0]
+                top2 = csims[1] if len(csims) > 1 else top1
+                raw[cls] = 0.65 * top1 + 0.35 * top2
+
+        m = max(raw.values())
+        tau = max(1e-4, float(self.semantic_tau))
+        exps = {cls: math.exp((val - m) / tau) for cls, val in raw.items()}
+        z = sum(exps.values()) or 1.0
+        return {cls: exps[cls] / z for cls in _ALL_CLASSES}
+
+    def predict_proba(
+        self,
+        text: str,
+        *,
+        query_embedding: Sequence[float] | None = None,
+    ) -> dict[str, float]:
+        """Return calibrated posterior probabilities over all RouteTarget classes."""
+        lex = self._predict_lexical(text)
+        sem = self._predict_semantic(text, query_embedding=query_embedding)
+        if sem is None:
+            return lex
+        w = float(self.semantic_weight)
+        return {cls: w * sem[cls] + (1.0 - w) * lex[cls] for cls in _ALL_CLASSES}
 
     def classify(
         self,
@@ -217,8 +458,9 @@ class AdaptiveQueryClassifier:
         *,
         private_mode: bool = False,
         cloud_available: bool = True,
+        query_embedding: Sequence[float] | None = None,
     ) -> RouteDecision:
-        """Classify a query in <0.5 ms with hard safety gates and Fail-Safe Local fallback."""
+        """Classify a query in <0.5 ms (reusing E5 embedding when available) with Fail-Safe Local."""
         q = (text or "").strip()
 
         # 1. Hard non-learned safety rules (never delegated to ML)
@@ -232,11 +474,14 @@ class AdaptiveQueryClassifier:
                 allow_cloud=False,
             )
 
-        # 2. Fast ML scoring (always runs so LOCAL_HA stays local-with-tools even offline or in private_mode)
-        probs = self.predict_proba(q)
+        # 2. Hybrid ML scoring (runs before offline gate so LOCAL_HA keeps HA tools offline/private)
+        used_sem = self.semantic_active
+        probs = self.predict_proba(q, query_embedding=query_embedding)
         best_cls = max(probs, key=probs.get)
         best_prob = probs[best_cls]
         private_prob = probs[RouteTarget.LOCAL_PRIVATE.value]
+        cloud_prob = probs[RouteTarget.GEMINI_GENERAL.value] + probs[RouteTarget.GEMINI_WITH_CONTEXT.value]
+        mode_tag = "semantic+lexical" if used_sem else "adaptive classifier"
         uncertain = best_prob < self.uncertain_threshold
 
         # 3. Offline / private_mode gate: keep LOCAL_HA (100% local), force all other routes to LOCAL_PRIVATE
@@ -261,12 +506,17 @@ class AdaptiveQueryClassifier:
                 needs_background_label=False,
             )
 
-        # 4. Fail-Safe Local gate: never send to cloud if private probability is non-trivial or confidence is low
+        # 4. Fail-Safe Local gate: check combined cloud probability so splitting mass between
+        #    GEMINI_GENERAL and GEMINI_WITH_CONTEXT never falsely panics to LOCAL_PRIVATE,
+        #    while STILL blocking cloud whenever private_prob >= threshold or cloud_prob is low.
         if best_cls in (RouteTarget.GEMINI_GENERAL.value, RouteTarget.GEMINI_WITH_CONTEXT.value):
-            if private_prob >= self.max_private_prob_for_cloud or best_prob < self.cloud_threshold:
+            if private_prob >= self.max_private_prob_for_cloud or cloud_prob < self.cloud_threshold:
                 return RouteDecision(
                     target=RouteTarget.LOCAL_PRIVATE,
-                    reason=f"fail-safe local (best={best_cls}:{best_prob:.2f}, private={private_prob:.2f})",
+                    reason=(
+                        f"fail-safe local [{mode_tag}] "
+                        f"(best={best_cls}:{best_prob:.2f}, cloud={cloud_prob:.2f}, private={private_prob:.2f})"
+                    ),
                     needs_house_context=True,
                     allow_cloud=False,
                     confidence=best_prob,
@@ -277,7 +527,7 @@ class AdaptiveQueryClassifier:
         target = RouteTarget(best_cls)
         return RouteDecision(
             target=target,
-            reason=f"adaptive classifier ({best_cls}={best_prob:.2f})",
+            reason=f"{mode_tag} ({best_cls}={best_prob:.2f}, cloud={cloud_prob:.2f}, private={private_prob:.2f})",
             needs_house_context=target in (RouteTarget.LOCAL_PRIVATE, RouteTarget.GEMINI_WITH_CONTEXT),
             allow_cloud=target in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT),
             confidence=best_prob,

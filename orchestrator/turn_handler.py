@@ -17,7 +17,7 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 log = logging.getLogger("alfred.turn_handler")
 
@@ -114,6 +114,7 @@ class TurnHandler:
         l3_candidates: Iterable[L3Fact] = (),
         l2_summary: str = "",
         device_state: DeviceState | None = None,
+        query_embedding: Sequence[float] | None = None,
         on_sentence: Callable[[str], None] | None = None,
     ) -> TurnResult:
         """Route, filter context, execute tools or stream sentences to `on_sentence` (TTS)."""
@@ -143,6 +144,7 @@ class TurnHandler:
             question,
             private_mode=privacy.private_mode,
             cloud_available=cloud_ok,
+            query_embedding=query_embedding,
         )
         if decision.needs_background_label and self.pg is not None:
             # Queue uncertain queries for nightly Gemma labeling (zero daytime latency)

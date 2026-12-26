@@ -717,16 +717,22 @@ class AlfredAdminContext:
             ),
         )
 
-        # Load persisted classifier examples once on startup
+        # Load persisted classifier examples and attach semantic E5 embedder on startup
         self.classifier = get_default_classifier()
         try:
-            for q_text, lbl, _src in self.pg.load_router_examples():
+            for q_text, lbl, src in self.pg.load_router_examples():
                 try:
-                    self.classifier.add_example(q_text, RouteTarget(lbl))
+                    self.classifier.learn(q_text, RouteTarget(lbl), source=src or "db")
                 except ValueError:
                     continue
         except Exception as exc:
             log.debug("Admin startup: could not load router examples: %s", exc)
+        if self.embedder is not None:
+            try:
+                if self.classifier.attach_embedder(self.embedder):
+                    log.info("Admin startup: attached %s semantic index to query router", type(self.embedder).__name__)
+            except Exception as exc:
+                log.warning("Admin startup: could not attach semantic embedder to router: %s", exc)
 
     def _build_turn_handler(self) -> TurnHandler:
         ha = HomeAssistantClient(safety=self.safety)
@@ -1070,7 +1076,12 @@ class AlfredAdminContext:
 
         # 4. Pre-compute diagnostic router + PII scrub preview (mirrors exact TurnHandler decisions)
         cloud_ok = bool(self.gemini.api_key)
-        pre_decision = classify_query(q, private_mode=privacy.private_mode, cloud_available=cloud_ok)
+        pre_decision = classify_query(
+            q,
+            private_mode=privacy.private_mode,
+            cloud_available=cloud_ok,
+            query_embedding=q_emb,
+        )
         _, pii_map = self.scrubber.anonymize(q)
         pii_tags = list(pii_map.placeholder_to_original.keys())
 
@@ -1102,6 +1113,7 @@ class AlfredAdminContext:
                 presence_label=presence_label,
                 l3_candidates=public_l3,
                 l2_summary=l2_summary,
+                query_embedding=q_emb,
                 on_sentence=_wrapped_sentence,
             )
         else:
@@ -1117,6 +1129,7 @@ class AlfredAdminContext:
                 presence_label=presence_label,
                 l3_candidates=public_l3,
                 l2_summary=l2_summary,
+                query_embedding=q_emb,
                 on_sentence=_wrapped_sentence,
             )
 
@@ -1164,6 +1177,12 @@ class AlfredAdminContext:
                 "router_target": pre_decision.target.value,
                 "router_confidence": round(pre_decision.confidence, 3),
                 "router_reason": pre_decision.reason,
+                "router_semantic_active": self.classifier.semantic_active,
+                "router_probabilities": (
+                    {k: round(v, 3) for k, v in pre_decision.probabilities.items()}
+                    if pre_decision.probabilities
+                    else {}
+                ),
                 "memory_save": memory_save,
                 "l2_summary": l2_summary or "(brak bieżącej sesji L2 w strefie)",
                 "l3_facts": [
