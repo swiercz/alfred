@@ -503,60 +503,6 @@ class SherpaOnnxBackend:
         )
 
 
-class PolishGuardedSTTBackend:
-    """Fast multilingual STT (Parakeet ~0.4s) guarded by an automatic Polish-locked Whisper fallback.
-
-    On standard Polish speech (including Polish with English loanwords/phrases), returns Parakeet's
-    ~400 ms output immediately. Whenever Parakeet drifts into another language (Cyrillic, Czech/Slovak,
-    German, French, Spanish, or accidental English-only hallucination) or returns empty on audible speech,
-    re-transcribes immediately with `fallback` (`FasterWhisperBackend` locked to `language="pl"`).
-    """
-
-    def __init__(
-        self,
-        *,
-        primary: STTBackend,
-        fallback: STTBackend | None = None,
-        fallback_factory: Callable[[], STTBackend | None] | None = None,
-        dictionary: PolishHouseDictionary | None = None,
-    ) -> None:
-        self.primary = primary
-        self._fallback = fallback
-        self._fallback_factory = fallback_factory
-        self.dictionary = dictionary or PolishHouseDictionary()
-        self.model_name = f"{primary.model_name}+pl-guard"
-
-    def _get_fallback(self) -> STTBackend | None:
-        if self._fallback is None and self._fallback_factory is not None:
-            self._fallback = self._fallback_factory()
-        return self._fallback
-
-    def transcribe(self, pcm16: bytes, *, language: str = "pl") -> TranscriptionResult:
-        res = self.primary.transcribe(pcm16, language=language or "pl")
-        if language and language.lower() != "pl":
-            return res
-
-        wrong_lang, reason = detect_non_polish_language(res.text)
-        empty_on_audio = (not res.text.strip() or res.is_hallucination) and len(pcm16) >= SAMPLE_RATE  # >= 0.5 s audio
-        if not wrong_lang and not empty_on_audio:
-            return res
-
-        fb = self._get_fallback()
-        if fb is None:
-            return res
-
-        fb_res = fb.transcribe(pcm16, language="pl")
-        cleaned = self.dictionary.normalize(fb_res.text)
-        tag = reason if wrong_lang else "empty_rescue"
-        return TranscriptionResult(
-            text=cleaned,
-            model=f"{fb_res.model} (pl-guard:{tag})",
-            confidence=fb_res.confidence,
-            latency_ms=res.latency_ms + fb_res.latency_ms,
-            is_hallucination=fb_res.is_hallucination or is_hallucination(cleaned),
-        )
-
-
 @dataclass(frozen=True)
 class DualPassPolicy:
     """Decides when an utterance should be queued for the accurate 2nd-pass STT model."""

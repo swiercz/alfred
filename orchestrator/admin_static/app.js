@@ -52,6 +52,8 @@ let bioActiveSubtab = "profiles";
 let bioInboxCache = [];
 let bioL1Cache = [];
 let signalChatOverviewCache = null;
+const pendingSttRefines = new Map(); // refine_job_id -> { rowEl, ts, kind: 'transcript'|'user', wakePrefix: '' }
+let sttRefinePollTimer = null;
 let lastBiometricSpeaker = null; // last confident biometric person_id (e.g. 'przemek')
 let pendingVoiceBiometrics = null; // { text, speaker, biometrics } from push-to-talk when autosend is off
 let vpModalState = null; // { personId, displayName, phraseIdx }
@@ -403,6 +405,10 @@ function buildChatExportObject() {
         bio_score: e.bio_score ?? null,
         bio_confident: !!e.bio_confident,
         text: e.text || "",
+        text_fast: e.text_fast || null,
+        refined: !!e.refined,
+        refine_model: e.refine_model || null,
+        refine_latency_ms: e.refine_latency_ms ?? null,
         action: e.action || "ambient_ignored",
         badge: e.badge || "👂 Tło",
         zone: e.zone || "",
@@ -743,6 +749,18 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   const l1Tag = entry.l1_utterance_id != null ? ` <span class="pill pill-blue">L1 #${entry.l1_utterance_id}</span>` : "";
   const sttTag = entry.stt_ms != null ? `<span class="muted-note" style="font-size:11px">${esc(entry.stt_ms)} ms</span>` : "";
   const zoneTag = entry.zone ? `<span class="muted-note" style="font-size:11px">@ ${esc(entry.zone)}</span>` : "";
+  const shortAccModel = String(entry.refine_model || "large-v3-turbo").replace(/^faster-whisper:/i, "");
+  let refineBadgeHtml = "";
+  if (entry.refine_pending && entry.refine_job_id) {
+    refineBadgeHtml = `<span class="pill pill-muted tr-refine-pill is-pending" data-tr-refine-badge="${esc(entry.refine_job_id)}" title="Trwa 2. bieg dokładnej transkrypcji w tle (${esc(entry.refine_model || "faster-whisper:large-v3-turbo")})">⏳ ${esc(shortAccModel)}…</span>`;
+  } else if (entry.refined) {
+    const titleAttr = entry.text_fast && entry.text_fast !== entry.text
+      ? `Draft: „${entry.text_fast}” → Poprawiono przez ${entry.refine_model || shortAccModel}${entry.refine_latency_ms ? ` (${entry.refine_latency_ms} ms)` : ""}`
+      : `Potwierdzono w 2. biegu (${entry.refine_model || shortAccModel})`;
+    const cls = entry.text_fast && entry.text_fast !== entry.text ? "pill-ok" : "pill-muted";
+    const icon = entry.text_fast && entry.text_fast !== entry.text ? "✨" : "✓";
+    refineBadgeHtml = `<span class="pill ${cls} tr-refine-pill" title="${esc(titleAttr)}">${icon} ${esc(shortAccModel)}</span>`;
+  }
 
   row.innerHTML = `
     <div class="tr-line">
@@ -750,6 +768,7 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
       <span class="tr-speaker"><span class="tr-speaker-dot"></span><span class="tr-speaker-name">${esc(spName)}</span> ${bioTag}</span>
       <span class="tr-text">${esc(entry.text || "")}</span>
       <span class="tr-meta-right">
+        ${refineBadgeHtml}
         <span class="pill ${esc(entry.pill_class || "pill-muted")}">${esc(entry.badge || "👂 Tło")}</span>${l1Tag}
         ${zoneTag}
         ${sttTag}
@@ -759,6 +778,10 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   `;
   wrap.appendChild(row);
   wrap.scrollTop = wrap.scrollHeight;
+
+  if (entry.refine_pending && entry.refine_job_id) {
+    trackSttRefinement(entry.refine_job_id, { rowEl: row, ts: entry.ts || Date.now(), kind: "transcript" });
+  }
 
   if (persist) {
     const hist = loadChatHistory();
@@ -773,6 +796,10 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
       bio_confident: !!entry.bio_confident,
       bio_detected_name: entry.bio_detected_name || null,
       text: entry.text || "",
+      text_fast: entry.text_fast || null,
+      refined: !!entry.refined,
+      refine_model: entry.refine_model || null,
+      refine_latency_ms: entry.refine_latency_ms ?? null,
       action: entry.action || "ambient_ignored",
       badge: entry.badge || "👂 Tło",
       pill_class: entry.pill_class || "pill-muted",
@@ -784,6 +811,86 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
     saveChatHistory(hist);
   }
   return row;
+}
+
+function trackSttRefinement(jobId, meta) {
+  if (!jobId) return;
+  pendingSttRefines.set(String(jobId), { ...meta, startedAt: Date.now() });
+  if (!sttRefinePollTimer) {
+    sttRefinePollTimer = setInterval(() => {
+      pollPendingSttRefines().catch(() => {});
+    }, 700);
+  }
+}
+
+async function pollPendingSttRefines() {
+  if (!pendingSttRefines.size) {
+    if (sttRefinePollTimer) { clearInterval(sttRefinePollTimer); sttRefinePollTimer = null; }
+    return;
+  }
+  // Drop stale jobs older than 60 s
+  const now = Date.now();
+  for (const [jid, meta] of Array.from(pendingSttRefines.entries())) {
+    if (now - (meta.startedAt || 0) > 60000) pendingSttRefines.delete(jid);
+  }
+  const ids = Array.from(pendingSttRefines.keys());
+  if (!ids.length) {
+    if (sttRefinePollTimer) { clearInterval(sttRefinePollTimer); sttRefinePollTimer = null; }
+    return;
+  }
+  const data = await apiJson(`/api/audio/stt/refinements?ids=${encodeURIComponent(ids.join(","))}`);
+  const jobs = data.jobs || {};
+  let histDirty = false;
+  const hist = loadChatHistory();
+
+  for (const jid of ids) {
+    const job = jobs[jid];
+    if (!job || job.status === "pending") continue;
+    const meta = pendingSttRefines.get(jid);
+    pendingSttRefines.delete(jid);
+    if (!meta) continue;
+    const row = meta.rowEl;
+    const badgeEl = row?.querySelector(`[data-tr-refine-badge="${CSS.escape(jid)}"]`) || row?.querySelector(".tr-refine-pill");
+    const shortModel = String(job.model || "large-v3-turbo").replace(/^faster-whisper:/i, "");
+
+    if (job.status === "done" && job.text_refined) {
+      if (row) {
+        const textEl = row.querySelector(".tr-text");
+        if (textEl && job.changed) {
+          textEl.textContent = job.text_refined;
+          row.classList.remove("is-refined-flash");
+          void row.offsetWidth;
+          row.classList.add("is-refined-flash");
+        }
+        if (badgeEl) {
+          badgeEl.classList.remove("is-pending", "pill-muted", "pill-ok");
+          badgeEl.classList.add(job.changed ? "pill-ok" : "pill-muted");
+          badgeEl.textContent = job.changed ? `✨ ${shortModel}` : `✓ ${shortModel}`;
+          badgeEl.title = job.changed
+            ? `Draft: „${job.fast_text}” → Poprawiono w 2. biegu przez ${job.model} (${job.latency_ms} ms)`
+            : `Potwierdzono w 2. biegu przez ${job.model} (${job.latency_ms} ms)`;
+        }
+      }
+      if (meta.ts) {
+        const hit = hist.find((h) => h.role === "transcript" && h.ts === meta.ts);
+        if (hit) {
+          hit.text_fast = job.fast_text || hit.text;
+          hit.text = job.text_refined;
+          hit.refined = true;
+          hit.refine_model = job.model;
+          hit.refine_latency_ms = job.latency_ms;
+          histDirty = true;
+        }
+      }
+    } else if (badgeEl) {
+      badgeEl.remove();
+    }
+  }
+  if (histDirty) saveChatHistory(hist);
+  if (!pendingSttRefines.size && sttRefinePollTimer) {
+    clearInterval(sttRefinePollTimer);
+    sttRefinePollTimer = null;
+  }
 }
 
 function appendUserBubble(text, ctxLabel) {
@@ -1081,6 +1188,8 @@ async function sendChatMessage(question, opts = {}) {
     voice_reply: $("#chat-voice-reply").checked,
     enable_fillers: $("#chat-voice-fillers") ? $("#chat-voice-fillers").checked : true,
     biometrics: effBiometrics,
+    refine_job_id: opts.refineJobId || null,
+    inbox_clip_id: opts.inboxClipId || null,
   };
   audioQueue.unlock();
   if (!opts.keepQueue) audioQueue.stop();
@@ -2019,6 +2128,9 @@ const homeListener = {
           stt_ms: sttMs,
           inbox_clip_id: res.inbox_clip_id || null,
           l1_utterance_id: res.memory_save?.utterance_id ?? null,
+          refine_job_id: res.refine_job_id || null,
+          refine_pending: !!res.refine_pending,
+          refine_model: res.refine_model || null,
         },
         { persist: true }
       );
@@ -2108,6 +2220,8 @@ const homeListener = {
         wakeTag,
         resolvedSpeaker: res.speaker,
         biometrics: bio,
+        refineJobId: res.refine_job_id || null,
+        inboxClipId: res.inbox_clip_id || null,
       });
       return;
     }

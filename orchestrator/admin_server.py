@@ -48,7 +48,14 @@ from audio.speaker_id import (
     create_default_speaker_identifier,
     discover_speaker_model_path,
 )
-from audio.stt import PolishHouseDictionary, parse_wake_utterance
+from audio.stt import (
+    DualPassPolicy,
+    FasterWhisperBackend,
+    PolishHouseDictionary,
+    TranscriptionResult,
+    is_hallucination,
+    parse_wake_utterance,
+)
 from audio.vad import pcm16_rms
 from audio.tts import (
     DEFAULT_TTS_SPEED,
@@ -1129,6 +1136,7 @@ class AlfredAdminContext:
         bridges: BridgePairingController | None = None,
         tts_backend: Any = None,
         stt_backend: Any = None,
+        stt_accurate_backend: Any = None,
         speaker_identifier: SpeakerIdentifier | None = None,
         enable_embedder: bool = True,
         debug_mode: bool | None = None,
@@ -1145,6 +1153,19 @@ class AlfredAdminContext:
         self.filler_delay_s: float = max(0.0, float(os.environ.get("ALFRED_FILLER_DELAY_S", "0.75")))
         self._stt_lock = threading.Lock()
         self._stt_backend = stt_backend
+        self._stt_accurate_lock = threading.Lock()
+        self._stt_accurate_override = stt_accurate_backend
+        self._stt_accurate_backend = stt_accurate_backend
+        self._stt_accurate_init_attempted = stt_accurate_backend is not None
+        self._dual_pass_policy = DualPassPolicy(
+            mode=os.environ.get("ALFRED_STT_REFINE_MODE", "always").strip().lower() or "always",
+            min_refine_ms=int(os.environ.get("ALFRED_STT_MIN_REFINE_MS", "800") or "800"),
+        )
+        self._stt_refine_lock = threading.Lock()
+        self._stt_refine_q: queue.Queue[dict[str, Any] | None] = queue.Queue(maxsize=64)
+        self._stt_refine_results: dict[str, dict[str, Any]] = {}
+        self._stt_refine_order: list[str] = []
+        self._stt_refine_worker_started = False
         self._speaker_lock = threading.Lock()
         self._speaker_override = speaker_identifier
         self._speaker_id: SpeakerIdentifier | None = speaker_identifier
@@ -2903,6 +2924,278 @@ class AlfredAdminContext:
         with self._stt_lock:
             self._stt_backend = None
 
+    def _accurate_stt_model_name(self) -> str:
+        raw_env = self.env_mgr._read_raw_map()
+        val = raw_env.get(
+            "ALFRED_STT_ACCURATE_MODEL",
+            os.environ.get("ALFRED_STT_ACCURATE_MODEL", "large-v3-turbo"),
+        ).strip()
+        return val
+
+    def _has_accurate_stt_available(self) -> bool:
+        if self._stt_accurate_override is not None or self._stt_accurate_backend is not None:
+            return True
+        if self._stt_backend is not None and not hasattr(self._stt_backend, "primary") and type(self._stt_backend).__name__.startswith("_"):
+            # Unit test injected mock fast STT without an accurate backend -> skip heavy real model load
+            return False
+        mname = self._accurate_stt_model_name()
+        if not mname or mname.lower() in ("none", "off", "disabled", "0"):
+            return False
+        stt_root = Path(os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"))
+        if not stt_root.is_dir():
+            return False
+        # Verify cached model directory exists locally (strictly offline, never downloads during request)
+        low = mname.lower()
+        return any(low in p.name.lower() for p in stt_root.iterdir())
+
+    def get_accurate_stt_backend(self) -> Any:
+        """Lazily load heavier accurate Polish STT (`faster-whisper:large-v3-turbo` INT8) for 2nd-pass background refinement."""
+        if self._stt_accurate_override is not None:
+            return self._stt_accurate_override
+        with self._stt_accurate_lock:
+            if not self._stt_accurate_init_attempted:
+                self._stt_accurate_init_attempted = True
+                mname = self._accurate_stt_model_name()
+                if mname and mname.lower() not in ("none", "off", "disabled", "0") and self._has_accurate_stt_available():
+                    threads = max(1, min(int(os.environ.get("ALFRED_STT_ACCURATE_THREADS", "4") or "4"), 8))
+                    try:
+                        self._stt_accurate_backend = FasterWhisperBackend(
+                            mname,
+                            compute_type="int8",
+                            cpu_threads=threads,
+                            beam_size=3,
+                            download_root=os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"),
+                            dictionary=self._house_dict,
+                        )
+                        log.info("Loaded 2nd-pass accurate Polish STT backend: %s (int8, beam=3, threads=%d)", self._stt_accurate_backend.model_name, threads)
+                    except Exception as exc:
+                        log.warning("Could not load accurate 2nd-pass STT (%s): %s", mname, exc)
+                        self._stt_accurate_backend = None
+            return self._stt_accurate_backend
+
+    def _ensure_stt_refine_worker(self) -> None:
+        with self._stt_refine_lock:
+            if self._stt_refine_worker_started:
+                return
+            self._stt_refine_worker_started = True
+            t = threading.Thread(target=self._stt_refine_loop, name="admin-stt-accurate", daemon=True)
+            t.start()
+
+    def _update_inbox_clip_refined_text(self, clip_id: str | None, text_refined: str, model_name: str) -> None:
+        if not clip_id or not text_refined:
+            return
+        inbox = self._voiceprint_inbox_root()
+        if inbox is None or not inbox.is_dir():
+            return
+        with self._speaker_lock:
+            items = self._read_inbox_meta(inbox)
+            changed = False
+            for it in items:
+                if it.get("clip_id") == clip_id:
+                    it["text_fast"] = it.get("text_fast") or it.get("text") or ""
+                    it["text"] = text_refined[:260]
+                    it["stt_model_refined"] = model_name
+                    changed = True
+                    break
+            if changed:
+                self._write_inbox_meta(inbox, items)
+
+    def _apply_refinement_to_l1(self, rec: dict[str, Any]) -> None:
+        ext_uid = str(rec.get("external_utterance_id") or "").strip()
+        text_ref = str(rec.get("text_refined") or "").strip()
+        model_ref = str(rec.get("model") or "accurate").strip()
+        if not ext_uid or not text_ref or rec.get("l1_applied"):
+            return
+        try:
+            if hasattr(self.pg, "apply_l1_refinement"):
+                self.pg.apply_l1_refinement(
+                    external_utterance_id=ext_uid,
+                    text_refined=text_ref,
+                    stt_model_refined=model_ref,
+                    confidence=rec.get("confidence"),
+                )
+            try:
+                self.l1_stream.publish_refined(
+                    utterance_id=ext_uid,
+                    zone=str(rec.get("zone") or "biuro"),
+                    speaker=str(rec.get("speaker") or "unknown"),
+                    text=text_ref,
+                    stt_model=model_ref,
+                    confidence=rec.get("confidence"),
+                    ts=time.time(),
+                )
+            except Exception:
+                pass
+            rec["l1_applied"] = True
+        except Exception as exc:
+            log.debug("Could not apply L1 refinement for %s: %s", ext_uid, exc)
+
+    def _stt_refine_loop(self) -> None:
+        """Background 2nd-pass accurate Polish STT loop (never blocks live voice/chat responses)."""
+        while True:
+            task = self._stt_refine_q.get()
+            if task is None:
+                self._stt_refine_q.task_done()
+                break
+            job_id = str(task["job_id"])
+            try:
+                acc_backend = self.get_accurate_stt_backend()
+                if acc_backend is None:
+                    with self._stt_refine_lock:
+                        rec = self._stt_refine_results.get(job_id)
+                        if rec is not None:
+                            rec["status"] = "skipped"
+                            rec["reason"] = "accurate_model_unavailable"
+                    continue
+                t0 = time.monotonic()
+                res = acc_backend.transcribe(task["pcm16"], language="pl")
+                dt_ms = round((time.monotonic() - t0) * 1000, 1)
+                refined = self._house_dict.normalize(getattr(res, "text", "") or "")
+                is_hall = bool(getattr(res, "is_hallucination", False)) or is_hallucination(refined)
+                fast_text = str(task.get("fast_text") or "")
+                eff_text = fast_text if (is_hall or not refined) else refined
+                model_used = str(getattr(res, "model", None) or getattr(acc_backend, "model_name", "accurate"))
+                conf = round(float(getattr(res, "confidence", 0.9)), 3)
+                changed = eff_text.strip() != fast_text.strip()
+                clip_id: str | None = None
+                with self._stt_refine_lock:
+                    rec = self._stt_refine_results.get(job_id)
+                    if rec is not None:
+                        rec.update(
+                            {
+                                "status": "done",
+                                "text_refined": eff_text,
+                                "fast_text": fast_text,
+                                "changed": changed,
+                                "model": model_used,
+                                "confidence": conf,
+                                "latency_ms": dt_ms,
+                                "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                            }
+                        )
+                        clip_id = rec.get("inbox_clip_id")
+                        rec_copy = rec
+                    else:
+                        rec_copy = None
+                if rec_copy is not None and eff_text:
+                    self._apply_refinement_to_l1(rec_copy)
+                    if clip_id:
+                        self._update_inbox_clip_refined_text(clip_id, eff_text, model_used)
+            except Exception as exc:
+                log.warning("Background 2nd-pass STT failed for %s: %s", job_id, exc)
+                with self._stt_refine_lock:
+                    rec = self._stt_refine_results.get(job_id)
+                    if rec is not None:
+                        rec["status"] = "error"
+                        rec["error"] = str(exc)[:160]
+            finally:
+                self._stt_refine_q.task_done()
+
+    def _enqueue_stt_refinement(
+        self,
+        *,
+        pcm16: bytes,
+        fast_text: str,
+        fast_confidence: float,
+        fast_model: str,
+        duration_ms: int,
+        zone: str = "biuro",
+        speaker: str = "unknown",
+        inbox_clip_id: str | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Enqueue a non-blocking 2nd-pass accurate STT job; returns (job_id, accurate_model_label)."""
+        if not self._has_accurate_stt_available():
+            return None, None
+        fast_tr = TranscriptionResult(
+            text=fast_text,
+            model=fast_model,
+            confidence=fast_confidence,
+            latency_ms=0.0,
+            is_hallucination=is_hallucination(fast_text),
+        )
+        if not self._dual_pass_policy.should_refine(fast_tr, duration_ms=duration_ms):
+            return None, None
+        self._ensure_stt_refine_worker()
+        job_id = f"ref_{uuid.uuid4().hex[:10]}"
+        acc_label = (
+            getattr(self._stt_accurate_backend, "model_name", None)
+            or f"faster-whisper:{self._accurate_stt_model_name() or 'large-v3-turbo'}"
+        )
+        rec = {
+            "job_id": job_id,
+            "status": "pending",
+            "fast_text": fast_text,
+            "text_refined": None,
+            "changed": False,
+            "model": acc_label,
+            "confidence": None,
+            "latency_ms": None,
+            "zone": zone,
+            "speaker": speaker,
+            "inbox_clip_id": inbox_clip_id,
+            "external_utterance_id": None,
+            "l1_applied": False,
+            "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+        }
+        with self._stt_refine_lock:
+            self._stt_refine_results[job_id] = rec
+            self._stt_refine_order.append(job_id)
+            while len(self._stt_refine_order) > 200:
+                old_id = self._stt_refine_order.pop(0)
+                self._stt_refine_results.pop(old_id, None)
+        try:
+            self._stt_refine_q.put_nowait({"job_id": job_id, "pcm16": pcm16, "fast_text": fast_text})
+        except queue.Full:
+            with self._stt_refine_lock:
+                self._stt_refine_results.pop(job_id, None)
+            return None, None
+        return job_id, acc_label
+
+    def link_stt_refinement_l1(
+        self,
+        job_id: str | None,
+        *,
+        external_utterance_id: str | None,
+        speaker: str = "unknown",
+        zone: str = "biuro",
+    ) -> None:
+        """Attach an L1 `external_utterance_id` to an in-flight or finished 2nd-pass STT job."""
+        if not job_id or not external_utterance_id:
+            return
+        rec_ready: dict[str, Any] | None = None
+        with self._stt_refine_lock:
+            rec = self._stt_refine_results.get(job_id)
+            if rec is None:
+                return
+            rec["external_utterance_id"] = str(external_utterance_id)
+            if speaker:
+                rec["speaker"] = speaker
+            if zone:
+                rec["zone"] = zone
+            if rec.get("status") == "done" and not rec.get("l1_applied"):
+                rec_ready = rec
+        if rec_ready is not None:
+            self._apply_refinement_to_l1(rec_ready)
+
+    def get_stt_refinements(self, job_ids: list[str]) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
+        with self._stt_refine_lock:
+            for jid in job_ids[:50]:
+                rec = self._stt_refine_results.get(jid.strip())
+                if rec is not None:
+                    out[jid.strip()] = {
+                        "job_id": rec["job_id"],
+                        "status": rec["status"],
+                        "fast_text": rec["fast_text"],
+                        "text_refined": rec["text_refined"],
+                        "changed": bool(rec.get("changed", False)),
+                        "model": rec["model"],
+                        "confidence": rec["confidence"],
+                        "latency_ms": rec["latency_ms"],
+                        "l1_applied": bool(rec.get("l1_applied", False)),
+                    }
+        return out
+
     def get_speaker_identifier(self) -> SpeakerIdentifier | None:
         """Lazily load local CPU ONNX voice biometrics (CAM++_LM) + local voiceprint profiles."""
         if self._speaker_override is not None:
@@ -3894,18 +4187,37 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.debug("Biometrics inbox capture skipped: %s", exc)
         res_model = getattr(res, "model", None) or getattr(stt, "model_name", "polish-guarded-stt")
+        conf_val = round(float(getattr(res, "confidence", 1.0)), 3)
+        audio_ms = int(len(pcm16) / 32)  # 16000 Hz * 2 B = 32 B/ms
+        refine_job_id, refine_model = (
+            self._enqueue_stt_refinement(
+                pcm16=pcm16,
+                fast_text=text,
+                fast_confidence=conf_val,
+                fast_model=str(res_model),
+                duration_ms=audio_ms,
+                zone=capture_zone,
+                speaker=str(bio.get("detected_speaker") or "unknown"),
+                inbox_clip_id=inbox_clip_id,
+            )
+            if text
+            else (None, None)
+        )
         return {
             "text": text,
-            "confidence": round(float(getattr(res, "confidence", 1.0)), 3),
+            "confidence": conf_val,
             "model": str(res_model),
             "language": str(getattr(res, "language", "pl") or "pl"),
             "guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
             "fallback_used": "whisper" in str(res_model).lower() and "guarded" in str(getattr(stt, "model_name", "")).lower(),
             "decode_ms": round((t_dec - t0) * 1000, 1),
             "stt_ms": round((t_stt - t_dec) * 1000, 1),
-            "audio_ms": int(len(pcm16) / 32),  # 16000 Hz * 2 B = 32 B/ms
+            "audio_ms": audio_ms,
             "biometrics": bio,
             "inbox_clip_id": inbox_clip_id,
+            "refine_job_id": refine_job_id,
+            "refine_pending": refine_job_id is not None,
+            "refine_model": refine_model,
         }
 
     def process_continuous_audio_bytes(
@@ -4062,6 +4374,13 @@ class AlfredAdminContext:
             mem_res = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=text)
             if mem_res.get("utterance_id") is not None:
                 self._link_inbox_clip_l1(stt.get("inbox_clip_id"), mem_res.get("utterance_id"))
+            if mem_res.get("external_utterance_id") and stt.get("refine_job_id"):
+                self.link_stt_refinement_l1(
+                    stt.get("refine_job_id"),
+                    external_utterance_id=mem_res.get("external_utterance_id"),
+                    speaker=requester_id,
+                    zone=zone,
+                )
             base_out["action"] = "ambient_recorded" if mem_res.get("saved") else "ambient_ignored"
             base_out["saved_to_memory"] = bool(mem_res.get("saved"))
             base_out["memory_save"] = mem_res
@@ -4087,6 +4406,8 @@ class AlfredAdminContext:
             "stt_available": stt_ok,
             "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
             "stt_model": getattr(self._stt_backend, "model_name", "polish-guarded(parakeet+whisper-pl)") if stt_ok else None,
+            "stt_dual_pass": self._has_accurate_stt_available(),
+            "stt_accurate_model": f"faster-whisper:{self._accurate_stt_model_name()}" if self._has_accurate_stt_available() else None,
             "biometrics_available": bool(bio_st.get("available")),
             "biometrics_model": bio_st.get("model"),
             "biometrics_enrolled_count": int(bio_st.get("enrolled_count") or 0),
@@ -4530,6 +4851,8 @@ print(json.dumps(tokens))
         save_to_memory: bool = False,
         chat_mode: str = "auto",  # 'auto' | 'mediator' | 'research'
         biometrics: dict[str, Any] | None = None,
+        refine_job_id: str | None = None,
+        inbox_clip_id: str | None = None,
         on_sentence: Any = None,
     ) -> dict[str, Any]:
         """Execute the COMPLETE Alfred production pipeline (respecting mode-based vault access!).
@@ -4763,6 +5086,15 @@ print(json.dumps(tokens))
             memory_save = {"requested": True, "saved": False, "reason": "privacy_cmd_skipped"}
         else:
             memory_save = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=q)
+            if memory_save.get("utterance_id") is not None and inbox_clip_id:
+                self._link_inbox_clip_l1(inbox_clip_id, memory_save.get("utterance_id"))
+            if memory_save.get("external_utterance_id") and refine_job_id:
+                self.link_stt_refinement_l1(
+                    refine_job_id,
+                    external_utterance_id=memory_save.get("external_utterance_id"),
+                    speaker=requester_id,
+                    zone=zone,
+                )
         memory_save_ms = round((time.monotonic() - t_mem0) * 1000, 1)
 
         total_ms = round((time.monotonic() - t0) * 1000, 1)
@@ -5231,6 +5563,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
                 elif path == "/api/audio/status":
                     self._send_json(ctx.audio_status())
+                elif path == "/api/audio/stt/refinements":
+                    raw_ids = (qs.get("ids") or [""])[0]
+                    jids = [x.strip() for x in raw_ids.split(",") if x.strip()]
+                    self._send_json({"jobs": ctx.get_stt_refinements(jids)})
                 elif path == "/api/audio/chime":
                     kind = (qs.get("kind") or ["ack"])[0]
                     self._send_json(ctx.synthesize_chime_wav(kind))
@@ -6179,6 +6515,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         save_to_memory=bool(body.get("save_to_memory", False)),
                         chat_mode=str(body.get("chat_mode") or "auto"),
                         biometrics=body.get("biometrics") if isinstance(body.get("biometrics"), dict) else None,
+                        refine_job_id=str(body.get("refine_job_id") or "") or None,
+                        inbox_clip_id=str(body.get("inbox_clip_id") or "") or None,
                     )
                     self._send_json(res)
                 elif path == "/api/chat/stream":
@@ -6316,6 +6654,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     save_to_memory=bool(body.get("save_to_memory", False)),
                     chat_mode=str(body.get("chat_mode") or "auto"),
                     biometrics=raw_bio,
+                    refine_job_id=str(body.get("refine_job_id") or "") or None,
+                    inbox_clip_id=str(body.get("inbox_clip_id") or "") or None,
                     on_sentence=_on_sentence,
                 )
                 with filler_state_lock:

@@ -156,15 +156,33 @@ class _FakePG:
         self.l1_rows.append(
             {
                 "utterance_id": uid,
+                "external_utterance_id": kwargs.get("external_utterance_id"),
                 "zone": zone,
                 "speaker": speaker,
                 "text": text,
+                "text_refined": None,
+                "stt_model_refined": None,
                 "ts": dt.datetime.now(dt.timezone.utc).isoformat(),
                 "session_id": None,
                 "scope": "HOUSEHOLD",
             }
         )
         return uid
+
+    def apply_l1_refinement(
+        self,
+        *,
+        external_utterance_id: str,
+        text_refined: str,
+        stt_model_refined: str,
+        confidence: float | None = None,
+    ) -> bool:
+        for r in self.l1_rows:
+            if r.get("external_utterance_id") == external_utterance_id:
+                r["text_refined"] = text_refined
+                r["stt_model_refined"] = stt_model_refined
+                return True
+        return False
 
     def admin_list_l1_for_speaker_attribution(
         self,
@@ -230,7 +248,7 @@ class _StubSTT:
         self.text = text
 
     def transcribe(self, pcm16: bytes, language: str = "pl") -> Any:
-        return SimpleNamespace(text=self.text, confidence=0.95, language="pl", model="mock-stt", is_hallucination=False)
+        return SimpleNamespace(text=self.text, confidence=0.95, language="pl", model=self.model_name, is_hallucination=False)
 
 
 class _FakeBridges:
@@ -469,6 +487,44 @@ class BiometricsHubAndCleanupTests(unittest.TestCase):
         )
         self.assertTrue(upd["ok"])
         self.assertEqual(upd["config"]["group_modes"]["group.TEST123"], "always")
+
+    def test_dual_pass_background_stt_refines_transcript_l1_and_inbox(self) -> None:
+        # Attach a deterministic 2nd-pass accurate STT mock that corrects the fast draft
+        self.ctx._stt_accurate_override = _StubSTT("Kupiliśmy chleb żytni i masło z Biedronki.")
+        self.ctx._stt_accurate_override.model_name = "faster-whisper:large-v3-turbo"
+        wav = base64.b64encode(_make_tone_wav(180.0, duration_s=1.2)).decode("ascii")
+
+        listen_res = self._req(
+            "/api/audio/listen",
+            {
+                "audio_b64": wav,
+                "speaker": "przemek",
+                "zone": "kuchnia",
+                "house_mode": "SOLO_PRZEMEK",
+                "save_to_memory": True,
+            },
+        )
+        self.assertEqual(listen_res["text"], "Kupiliśmy chleb i masło.")
+        self.assertTrue(listen_res["refine_pending"])
+        jid = listen_res["refine_job_id"]
+        self.assertIsNotNone(jid)
+
+        # Wait briefly for background accurate worker thread to finish
+        self.ctx._stt_refine_q.join()
+        ref = self._req(f"/api/audio/stt/refinements?ids={jid}")
+        job = ref["jobs"][jid]
+        self.assertEqual(job["status"], "done")
+        self.assertTrue(job["changed"])
+        self.assertEqual(job["text_refined"], "Kupiliśmy chleb żytni i masło z Biedronki.")
+        self.assertEqual(job["model"], "faster-whisper:large-v3-turbo")
+        self.assertTrue(job["l1_applied"])
+
+        # Both memory_l1 AND post-factum inbox clip were updated with the refined text!
+        self.assertEqual(self.pg.l1_rows[-1]["text_refined"], "Kupiliśmy chleb żytni i masło z Biedronki.")
+        inbox = self._req("/api/audio/biometrics/inbox")
+        clip = next(c for c in inbox["clips"] if c["clip_id"] == listen_res["inbox_clip_id"])
+        self.assertEqual(clip["text"], "Kupiliśmy chleb żytni i masło z Biedronki.")
+        self.assertEqual(clip["stt_model_refined"], "faster-whisper:large-v3-turbo")
 
 
 class _StubSignalConnector(SignalConnector):
