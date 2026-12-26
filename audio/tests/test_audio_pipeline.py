@@ -829,6 +829,30 @@ class TestUnknownSpeakerClusteringAndPassiveBiometrics(unittest.TestCase):
             self.assertEqual(len(clusters), 1)
             self.assertEqual(clusters[0]["last_text"], "Kupimy jutro świeży chleb w piekarni.")
 
+    def test_canary_accurate_backend_selection_and_immediate_refine_without_whisper_packing(self) -> None:
+        from unittest.mock import patch
+        from audio.run_gateway import _build_accurate_stt
+
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td) / "canary-1b-v2"
+            cdir.mkdir()
+            for fn in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt"):
+                (cdir / fn).write_bytes(b"mock")
+            with patch("audio.run_gateway.SherpaOnnxBackend") as mock_sherpa:
+                mock_sherpa.return_value = MockSTTBackend("sherpa-onnx:canary-1b-v2")
+                acc = _build_accurate_stt(
+                    "canary-1b-v2",
+                    models_dir=td,
+                    acc_threads=4,
+                    acc_beam=2,
+                    acc_cpus="",
+                )
+                self.assertEqual(acc.model_name, "sherpa-onnx:canary-1b-v2")
+                mock_sherpa.assert_called_once()
+                _, kw = mock_sherpa.call_args
+                self.assertEqual(kw["model_type"], "nemo_canary")
+                self.assertEqual(kw["num_threads"], 4)
+
 
 if __name__ == "__main__":
     unittest.main()

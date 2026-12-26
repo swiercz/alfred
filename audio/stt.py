@@ -618,7 +618,6 @@ class SherpaOnnxBackend:
                 tokens=os.path.join(model_dir, "tokens.txt"),
                 src_lang="pl",
                 tgt_lang="pl",
-                use_pnc="yes",
                 num_threads=num_threads,
             )
         else:

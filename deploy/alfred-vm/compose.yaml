@@ -5,7 +5,7 @@
 #     • vCPU 0–4   (host phys 2–6)   -> gemma (5 phys cores, membind=0; HT 5–9)
 #     • vCPU 10–15 (host phys 7–12)  -> audio-gateway ONLY (6 phys cores, membind=0; HT 17–22 IDLE!)
 #         - Pass 1 (Parakeet + PL-guard + CAM++): pinned to 10–11 (2 dedicated phys cores)
-#         - Pass 2 (Whisper large-v3-turbo packed 30s batch): pinned to 12–15 (4 dedicated phys cores)
+#         - Pass 2 (Canary-1B-v2 INT8, no 30s padding, RTF ~0.55): pinned to 12–15 (4 dedicated phys cores)
 #     • vCPU 16,23 (host phys 13 + HT 53) + 5–9 -> admin-ui, orchestrator, webui, PG, Redis, bridges
 #   NUMA Node 1 (14 phys cores + 10 HT):
 #     • vCPU 24–37 (host phys 26–39) -> bocian 24/7 / qwen-flash Sun 03:30 (14 phys cores, membind=1)
@@ -196,7 +196,7 @@ services:
       ALFRED_STT_BACKEND: ${ALFRED_STT_BACKEND:-hybrid}
       ALFRED_STT_GUARD_MODE: ${ALFRED_STT_GUARD_MODE:-guarded}
       ALFRED_STT_FAST_MODEL: ${ALFRED_STT_FAST_MODEL:-small}
-      ALFRED_STT_ACCURATE_MODEL: ${ALFRED_STT_ACCURATE_MODEL:-large-v3-turbo}
+      ALFRED_STT_ACCURATE_MODEL: ${ALFRED_STT_ACCURATE_MODEL:-canary-1b-v2}
       ALFRED_STT_FAST_CPUS: ${ALFRED_STT_FAST_CPUS:-10-11}
       ALFRED_STT_ACCURATE_CPUS: ${ALFRED_STT_ACCURATE_CPUS:-12-15}
       ALFRED_STT_FAST_THREADS: ${ALFRED_STT_FAST_THREADS:-2}

@@ -68,6 +68,53 @@ def _build_in_pinned_thread(cpu_spec: str, fn):
     return holder.get("val")
 
 
+def _build_accurate_stt(
+    model_name: str,
+    *,
+    models_dir: str,
+    acc_threads: int,
+    acc_beam: int,
+    acc_cpus: str,
+):
+    raw = (model_name or "").strip()
+    if not raw or raw.lower() in ("none", "off", "disabled", "0"):
+        return None
+    norm = raw.lower()
+    if norm.startswith("sherpa-onnx:"):
+        raw = raw.split(":", 1)[1].strip()
+        norm = raw.lower()
+    if norm.startswith("canary"):
+        canary_dir = os.path.join(models_dir, raw)
+        if not os.path.isdir(canary_dir):
+            canary_dir = os.path.join(models_dir, "canary-1b-v2")
+        req_files = ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt")
+        if os.path.isdir(canary_dir) and all(os.path.isfile(os.path.join(canary_dir, f)) for f in req_files):
+            return _build_in_pinned_thread(
+                acc_cpus,
+                lambda: SherpaOnnxBackend(
+                    model_name=os.path.basename(canary_dir),
+                    model_dir=canary_dir,
+                    model_type="nemo_canary",
+                    num_threads=acc_threads,
+                ),
+            )
+        log.warning(
+            "Canary ONNX model not found in %s; falling back to faster-whisper:large-v3-turbo",
+            canary_dir,
+        )
+        raw = "large-v3-turbo"
+    return _build_in_pinned_thread(
+        acc_cpus,
+        lambda: FasterWhisperBackend(
+            raw,
+            compute_type="int8",
+            cpu_threads=acc_threads,
+            beam_size=acc_beam,
+            download_root=models_dir,
+        ),
+    )
+
+
 def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
     policy = DualPassPolicy(
         mode=args.refine_mode,
@@ -108,19 +155,12 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
             return PolishGuardedSTTBackend(primary=parakeet, fallback=pl_guard_fb)
 
         fast = _build_in_pinned_thread(fast_cpus, _build_fast)
-        accurate = (
-            _build_in_pinned_thread(
-                acc_cpus,
-                lambda: FasterWhisperBackend(
-                    args.accurate_model,
-                    compute_type="int8",
-                    cpu_threads=acc_threads,
-                    beam_size=acc_beam,
-                    download_root=args.models_dir,
-                ),
-            )
-            if args.accurate_model
-            else None
+        accurate = _build_accurate_stt(
+            args.accurate_model,
+            models_dir=args.models_dir,
+            acc_threads=acc_threads,
+            acc_beam=acc_beam,
+            acc_cpus=acc_cpus,
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     if args.backend == "faster-whisper":
@@ -134,19 +174,12 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
                 download_root=args.models_dir,
             ),
         )
-        accurate = (
-            _build_in_pinned_thread(
-                acc_cpus,
-                lambda: FasterWhisperBackend(
-                    args.accurate_model,
-                    compute_type="int8",
-                    cpu_threads=acc_threads,
-                    beam_size=acc_beam,
-                    download_root=args.models_dir,
-                ),
-            )
-            if args.accurate_model
-            else None
+        accurate = _build_accurate_stt(
+            args.accurate_model,
+            models_dir=args.models_dir,
+            acc_threads=acc_threads,
+            acc_beam=acc_beam,
+            acc_cpus=acc_cpus,
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     if args.backend == "sherpa-onnx":
@@ -159,19 +192,12 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
                 num_threads=fast_threads,
             ),
         )
-        canary_dir = os.path.join(args.models_dir, "canary-1b-v2")
-        accurate = (
-            _build_in_pinned_thread(
-                acc_cpus,
-                lambda: SherpaOnnxBackend(
-                    model_name="canary-1b-v2",
-                    model_dir=canary_dir,
-                    model_type="nemo_canary",
-                    num_threads=acc_threads,
-                ),
-            )
-            if os.path.isdir(canary_dir)
-            else None
+        accurate = _build_accurate_stt(
+            args.accurate_model or "canary-1b-v2",
+            models_dir=args.models_dir,
+            acc_threads=acc_threads,
+            acc_beam=acc_beam,
+            acc_cpus=acc_cpus,
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     raise ValueError(f"Unknown backend: {args.backend}")
@@ -212,7 +238,7 @@ def main() -> None:
         default=os.environ.get("ALFRED_STT_BACKEND", "hybrid"),
     )
     parser.add_argument("--fast-model", default=os.environ.get("ALFRED_STT_FAST_MODEL", "small"))
-    parser.add_argument("--accurate-model", default=os.environ.get("ALFRED_STT_ACCURATE_MODEL", "large-v3-turbo"))
+    parser.add_argument("--accurate-model", default=os.environ.get("ALFRED_STT_ACCURATE_MODEL", "canary-1b-v2"))
     parser.add_argument("--fast-threads", type=int, default=int(os.environ.get("ALFRED_STT_FAST_THREADS", "2")))
     parser.add_argument("--accurate-threads", type=int, default=int(os.environ.get("ALFRED_STT_ACCURATE_THREADS", "4")))
     parser.add_argument("--accurate-beam", type=int, default=int(os.environ.get("ALFRED_STT_ACCURATE_BEAM", "2")))

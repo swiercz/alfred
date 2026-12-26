@@ -781,10 +781,10 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   const l1Tag = entry.l1_utterance_id != null ? ` <span class="pill pill-blue">L1 #${entry.l1_utterance_id}</span>` : "";
   const sttTag = entry.stt_ms != null ? `<span class="muted-note" style="font-size:11px">${esc(entry.stt_ms)} ms</span>` : "";
   const zoneTag = entry.zone ? `<span class="muted-note" style="font-size:11px">@ ${esc(entry.zone)}</span>` : "";
-  const shortAccModel = String(entry.refine_model || "large-v3-turbo").replace(/^faster-whisper:/i, "");
+  const shortAccModel = String(entry.refine_model || "canary-1b-v2").replace(/^(?:faster-whisper|sherpa-onnx):/i, "");
   let refineBadgeHtml = "";
   if (entry.refine_pending && entry.refine_job_id) {
-    refineBadgeHtml = `<span class="pill pill-muted tr-refine-pill is-pending" data-tr-refine-badge="${esc(entry.refine_job_id)}" title="Trwa 2. bieg dokładnej transkrypcji w tle (${esc(entry.refine_model || "faster-whisper:large-v3-turbo")})">⏳ ${esc(shortAccModel)}…</span>`;
+    refineBadgeHtml = `<span class="pill pill-muted tr-refine-pill is-pending" data-tr-refine-badge="${esc(entry.refine_job_id)}" title="Trwa 2. bieg dokładnej transkrypcji w tle (${esc(entry.refine_model || "sherpa-onnx:canary-1b-v2")})">⏳ ${esc(shortAccModel)}…</span>`;
   } else if (entry.refined) {
     const titleAttr = entry.text_fast && entry.text_fast !== entry.text
       ? `Draft: „${entry.text_fast}” → Poprawiono przez ${entry.refine_model || shortAccModel}${entry.refine_latency_ms ? ` (${entry.refine_latency_ms} ms)` : ""}`
@@ -923,7 +923,7 @@ async function pollPendingSttRefines() {
     if (!meta) continue;
     const row = meta.rowEl;
     const badgeEl = row?.querySelector(`[data-tr-refine-badge="${CSS.escape(jid)}"]`) || row?.querySelector(".tr-refine-pill");
-    const shortModel = String(job.model || "large-v3-turbo").replace(/^faster-whisper:/i, "");
+    const shortModel = String(job.model || "canary-1b-v2").replace(/^(?:faster-whisper|sherpa-onnx):/i, "");
 
     if (job.status === "done" && job.text_refined) {
       if (row) {

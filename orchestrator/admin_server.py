@@ -56,6 +56,7 @@ from audio.stt import (
     DualPassPolicy,
     FasterWhisperBackend,
     PolishHouseDictionary,
+    SherpaOnnxBackend,
     TranscriptionResult,
     is_hallucination,
     parse_wake_utterance,
@@ -169,6 +170,7 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Opcjonalne źródła pull (kamery RTSP / legacy TCP: node=zone=url)", "secret": False, "editable": True},
     {"key": "ALFRED_GATEWAY_TOKEN", "group": "audio", "label": "Token Bearer dla Push AudioGateway (:8095, opcjonalny)", "secret": True, "editable": True},
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_ACCURATE_MODEL", "group": "audio", "label": "Model 2. biegu dokładnego STT (canary-1b-v2 / large-v3-turbo / off)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_THRESHOLD", "group": "audio", "label": "Biometria głosu: próg dopasowania cosinusowego (0.30–0.95)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_MIN_MARGIN", "group": "audio", "label": "Biometria głosu: minimalna przewaga nad 2. osobą (0.00–0.30)", "secret": False, "editable": True},
@@ -2949,9 +2951,17 @@ class AlfredAdminContext:
         raw_env = self.env_mgr._read_raw_map()
         val = raw_env.get(
             "ALFRED_STT_ACCURATE_MODEL",
-            os.environ.get("ALFRED_STT_ACCURATE_MODEL", "large-v3-turbo"),
+            os.environ.get("ALFRED_STT_ACCURATE_MODEL", "canary-1b-v2"),
         ).strip()
         return val
+
+    def _accurate_stt_label(self, mname: str | None = None) -> str:
+        raw = (mname if mname is not None else self._accurate_stt_model_name()) or "canary-1b-v2"
+        if ":" in raw:
+            return raw
+        if raw.lower().startswith("canary"):
+            return f"sherpa-onnx:{raw}"
+        return f"faster-whisper:{raw}"
 
     def _has_accurate_stt_available(self) -> bool:
         if self._stt_accurate_override is not None or self._stt_accurate_backend is not None:
@@ -2966,11 +2976,11 @@ class AlfredAdminContext:
         if not stt_root.is_dir():
             return False
         # Verify cached model directory exists locally (strictly offline, never downloads during request)
-        low = mname.lower()
+        low = mname.lower().replace("sherpa-onnx:", "").replace("faster-whisper:", "")
         return any(low in p.name.lower() for p in stt_root.iterdir())
 
     def get_accurate_stt_backend(self) -> Any:
-        """Lazily load heavier accurate Polish STT (`faster-whisper:large-v3-turbo` INT8) for 2nd-pass background refinement."""
+        """Lazily load accurate Polish Pass-2 STT (`sherpa-onnx:canary-1b-v2` or `faster-whisper:large-v3-turbo` INT8)."""
         if self._stt_accurate_override is not None:
             return self._stt_accurate_override
         with self._stt_accurate_lock:
@@ -2979,15 +2989,27 @@ class AlfredAdminContext:
                 mname = self._accurate_stt_model_name()
                 if mname and mname.lower() not in ("none", "off", "disabled", "0") and self._has_accurate_stt_available():
                     threads = max(1, min(int(os.environ.get("ALFRED_STT_ACCURATE_THREADS", "4") or "4"), 8))
+                    models_dir = os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt")
+                    clean_name = mname.split(":", 1)[1].strip() if ":" in mname else mname
                     try:
-                        self._stt_accurate_backend = FasterWhisperBackend(
-                            mname,
-                            compute_type="int8",
-                            cpu_threads=threads,
-                            beam_size=3,
-                            download_root=os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt"),
-                            dictionary=self._house_dict,
-                        )
+                        if clean_name.lower().startswith("canary"):
+                            canary_dir = os.path.join(models_dir, clean_name)
+                            self._stt_accurate_backend = SherpaOnnxBackend(
+                                model_name=clean_name,
+                                model_dir=canary_dir,
+                                model_type="nemo_canary",
+                                num_threads=threads,
+                                dictionary=self._house_dict,
+                            )
+                        else:
+                            self._stt_accurate_backend = FasterWhisperBackend(
+                                clean_name,
+                                compute_type="int8",
+                                cpu_threads=threads,
+                                beam_size=2,
+                                download_root=models_dir,
+                                dictionary=self._house_dict,
+                            )
                         log.info("Loaded 2nd-pass accurate Polish STT backend: %s (int8, beam=3, threads=%d)", self._stt_accurate_backend.model_name, threads)
                     except Exception as exc:
                         log.warning("Could not load accurate 2nd-pass STT (%s): %s", mname, exc)
@@ -3140,7 +3162,7 @@ class AlfredAdminContext:
         job_id = f"ref_{uuid.uuid4().hex[:10]}"
         acc_label = (
             getattr(self._stt_accurate_backend, "model_name", None)
-            or f"faster-whisper:{self._accurate_stt_model_name() or 'large-v3-turbo'}"
+            or self._accurate_stt_label()
         )
         rec = {
             "job_id": job_id,
@@ -4919,7 +4941,7 @@ class AlfredAdminContext:
             "stt_guard_mode": os.environ.get("ALFRED_STT_GUARD_MODE", "guarded"),
             "stt_model": getattr(self._stt_backend, "model_name", "polish-guarded(parakeet+whisper-pl)") if stt_ok else None,
             "stt_dual_pass": self._has_accurate_stt_available(),
-            "stt_accurate_model": f"faster-whisper:{self._accurate_stt_model_name()}" if self._has_accurate_stt_available() else None,
+            "stt_accurate_model": self._accurate_stt_label() if self._has_accurate_stt_available() else None,
             "connected_edge_nodes": [],
             "audio_gateway_stats": {},
             "biometrics_available": bool(bio_st.get("available")),

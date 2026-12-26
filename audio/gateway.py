@@ -1258,11 +1258,13 @@ class AudioGateway:
                 self._refine_q.task_done()
                 break
 
-            # Coalesce any already-pending short utterances into ONE <=26s 30s-window batch (0 ms extra wait!)
+            # Coalesce multiple queued utterances ONLY when the Pass 2 backend supports 30s batch packing
+            # (e.g. Whisper). Non-padded backends like Canary-1B-v2 refine each item immediately for lowest latency!
             batch: list[_RefineTask] = [first]
             total_s = first.segment.duration_ms / 1000.0
             saw_stop = False
-            while len(batch) < self.refine_batch_max_items and total_s < self.refine_batch_max_s:
+            supports_batch = callable(getattr(self.transcriber.accurate, "transcribe_batch", None))
+            while supports_batch and len(batch) < self.refine_batch_max_items and total_s < self.refine_batch_max_s:
                 try:
                     nxt = self._refine_q.get_nowait()
                 except queue.Empty:
