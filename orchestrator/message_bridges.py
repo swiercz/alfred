@@ -332,9 +332,23 @@ def is_management_room(
 
 
 def decode_audio_bytes_to_pcm16(audio_bytes: bytes, *, timeout_s: float = 20.0) -> bytes:
-    """Decode arbitrary voice-note audio bytes (ogg/opus/m4a/mp3/wav) to 16 kHz mono PCM16 in RAM via ffmpeg pipes."""
+    """Decode arbitrary voice-note audio bytes (ogg/opus/m4a/mp3/wav) to 16 kHz mono PCM16 in RAM.
+
+    Fast-path (~0.05 ms, 0 subprocesses) when input is already 16 kHz mono 16-bit PCM WAV
+    (e.g. browser continuous VAD segments); falls back to ffmpeg pipes for Opus/WebM/OGG/MP4.
+    """
     if not audio_bytes:
         return b""
+    if len(audio_bytes) >= 44 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE":
+        try:
+            import io  # noqa: PLC0415
+            import wave  # noqa: PLC0415
+
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                if wf.getnchannels() == 1 and wf.getsampwidth() == 2 and wf.getframerate() == 16000:
+                    return wf.readframes(wf.getnframes())
+        except Exception:
+            pass
     proc = subprocess.Popen(
         [
             "ffmpeg",

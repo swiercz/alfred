@@ -24,6 +24,7 @@ from audio.stt import (
     detect_non_polish_language,
     detect_wake_word,
     is_hallucination,
+    parse_wake_utterance,
 )
 from audio.tts import MockTTSBackend, StreamingTTSSynthesizer
 from audio.vad import AdaptiveEnergyVAD, SpeechSegmenter, UtteranceSegment
@@ -143,6 +144,28 @@ class TestAudioComponents(unittest.TestCase):
         is_w2, cmd2 = detect_wake_word("Kupiliśmy dwa kilo jabłek.")
         self.assertFalse(is_w2)
         self.assertEqual(cmd2, "Kupiliśmy dwa kilo jabłek.")
+
+        # Structured wake parsing for continuous home listening (standalone wake, trailing dot/!, stop barge-in)
+        p_cmd = parse_wake_utterance("Alfred. Włącz światło w kuchni.")
+        self.assertTrue(p_cmd.is_wake)
+        self.assertFalse(p_cmd.wake_only)
+        self.assertFalse(p_cmd.is_stop)
+        self.assertEqual(p_cmd.command, "Włącz światło w kuchni.")
+
+        for solo in ("Alfred", "Hej Alfred!", "Alfredzie?", "Panie Alfredzie."):
+            p_solo = parse_wake_utterance(solo)
+            self.assertTrue(p_solo.is_wake, solo)
+            self.assertTrue(p_solo.wake_only, solo)
+            self.assertEqual(p_solo.command, "", solo)
+
+        for stp in ("Alfred, stop", "Hej Alfred, cisza!", "Alfred przestań."):
+            p_stp = parse_wake_utterance(stp)
+            self.assertTrue(p_stp.is_wake, stp)
+            self.assertTrue(p_stp.is_stop, stp)
+
+        p_amb = parse_wake_utterance("Kupmy jutro mleko i chleb.")
+        self.assertFalse(p_amb.is_wake)
+        self.assertFalse(p_amb.wake_only)
 
         d = PolishHouseDictionary()
         self.assertIn("Przemek", d.initial_prompt())

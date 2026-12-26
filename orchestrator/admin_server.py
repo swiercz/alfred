@@ -39,8 +39,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_confirm
-from audio.stt import PolishHouseDictionary
+from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_ack, make_chime_confirm, make_chime_error
+from audio.stt import PolishHouseDictionary, parse_wake_utterance
 from audio.tts import (
     DEFAULT_TTS_SPEED,
     StreamingTTSSynthesizer,
@@ -2626,8 +2626,14 @@ class AlfredAdminContext:
             "text": res.text,
         }
 
-    def synthesize_chime_wav(self) -> dict[str, Any]:
-        ch = make_chime_confirm(sample_rate=22050)
+    def synthesize_chime_wav(self, kind: str = "confirm") -> dict[str, Any]:
+        k = (kind or "confirm").strip().lower()
+        if k == "ack":
+            ch = make_chime_ack(sample_rate=22050)
+        elif k == "error":
+            ch = make_chime_error(sample_rate=22050)
+        else:
+            ch = make_chime_confirm(sample_rate=22050)
         return {
             "wav_b64": base64.b64encode(ch.to_wav_bytes()).decode("ascii"),
             "sample_rate": ch.sample_rate,
@@ -2636,6 +2642,7 @@ class AlfredAdminContext:
             "model": ch.model,
             "text": "",
             "is_chime": True,
+            "kind": k if k in ("ack", "error") else "confirm",
         }
 
     def _filler_cache_key(self, voice: str | None = None) -> str:
@@ -2766,6 +2773,132 @@ class AlfredAdminContext:
             "stt_ms": round((t_stt - t_dec) * 1000, 1),
             "audio_ms": int(len(pcm16) / 32),  # 16000 Hz * 2 B = 32 B/ms
         }
+
+    def process_continuous_audio_bytes(
+        self,
+        raw_bytes: bytes,
+        *,
+        speaker: str = "przemek",
+        zone: str = "biuro",
+        house_mode: str = "SOLO_PRZEMEK",
+        private_mode: bool = False,
+        remote_audience: bool = False,
+        save_to_memory: bool = False,
+        armed: bool = False,
+        barge_in_only: bool = False,
+    ) -> dict[str, Any]:
+        """Process one browser-VAD speech segment identically to home `AudioGateway` + `VoiceWorker` wake rules.
+
+        Flow:
+        1. Local Polish-guarded STT (zero-subprocess 16 kHz WAV fast-path -> Parakeet + Whisper-PL fallback)
+        2. Wake-word & voice-stop detection (`Alfred`, `Hej Alfred`, `Alfred?`, `Alfred, stop`)
+        3. Resident-Only Wake authorization (`PersonRegistry` — child/guest ignored with 0 chime & 0 reply)
+        4. Ambient speech without wake word: never speaks aloud; if `save_to_memory=True` and recording is
+           allowed (respecting DESIGN.md 1.2 private_mode & remote_audience), archives to L1 (`memory_l1` + Redis).
+        """
+        stt = self.transcribe_audio_bytes(raw_bytes)
+        text = str(stt.get("text") or "").strip()
+        sp_key = (speaker or "przemek").strip().lower()
+        profile = self.hps.registry.get(sp_key)
+        voice_access = profile.voice_access if profile is not None else "none"
+        speaker_name = profile.display_name if profile is not None else (speaker.strip() or "Gość")
+        requester_id = profile.person_id if profile is not None else (sp_key or "guest")
+
+        try:
+            mode_enum = HouseMode(house_mode)
+        except ValueError:
+            mode_enum = HouseMode.SOLO_PRZEMEK
+        zone_priv = bool(private_mode) or self.privacy_store.is_private(zone)
+        privacy = PrivacyState(
+            mode=mode_enum,
+            present_ids=frozenset({requester_id}),
+            remote_audience=bool(remote_audience),
+            private_mode=zone_priv,
+        )
+
+        base_out: dict[str, Any] = {
+            **stt,
+            "speaker": requester_id,
+            "speaker_name": speaker_name,
+            "voice_access": voice_access,
+            "zone": zone,
+            "allow_recording": bool(privacy.allow_recording),
+            "is_wake": False,
+            "wake_only": False,
+            "is_stop": False,
+            "command": "",
+            "triggered_by": None,
+            "deny_reason": None,
+            "saved_to_memory": False,
+            "memory_save": {"requested": bool(save_to_memory), "saved": False, "reason": "disabled"},
+            "ack_wav_b64": None,
+        }
+
+        if not text:
+            base_out["action"] = "ignore"
+            base_out["reason"] = "silence_or_hallucination"
+            return base_out
+
+        parsed = parse_wake_utterance(text)
+        base_out["is_wake"] = parsed.is_wake
+        base_out["wake_only"] = parsed.wake_only
+        base_out["is_stop"] = parsed.is_stop
+
+        # 1. Explicit barge-in / stop command ("Alfred, stop", "Alfred, cisza", or bare "stop"/"cisza" while armed)
+        if parsed.is_stop and (parsed.is_wake or armed):
+            if voice_access == "none":
+                base_out["action"] = "wake_denied"
+                base_out["deny_reason"] = f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
+                return base_out
+            base_out["action"] = "stop_speaking"
+            base_out["command"] = parsed.command
+            base_out["triggered_by"] = "wake_word" if parsed.is_wake else "armed_window"
+            return base_out
+
+        # 2. Standalone wake word ("Alfred!" / "Hej Alfred?") -> play ack chime & open armed command window
+        if parsed.is_wake and parsed.wake_only:
+            if voice_access == "none":
+                base_out["action"] = "wake_denied"
+                base_out["deny_reason"] = f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
+                return base_out
+            base_out["action"] = "wake_armed"
+            base_out["triggered_by"] = "wake_word"
+            base_out["ack_wav_b64"] = self.synthesize_chime_wav("ack")["wav_b64"]
+            return base_out
+
+        # 3. Wake word + command OR armed follow-up window command
+        if parsed.is_wake or (armed and not barge_in_only):
+            if voice_access == "none":
+                base_out["action"] = "wake_denied"
+                base_out["deny_reason"] = f"Resident-Only Wake: {speaker_name} ma voice_access='none' (ignorowany)."
+                return base_out
+            cmd = parsed.command if parsed.is_wake else text
+            base_out["action"] = "command"
+            base_out["command"] = cmd
+            base_out["triggered_by"] = "wake_word" if parsed.is_wake else "armed_window"
+            if parsed.is_wake:
+                base_out["ack_wav_b64"] = self.synthesize_chime_wav("ack")["wav_b64"]
+            return base_out
+
+        # 4. Ambient speech without wake word (real home passive listening)
+        if barge_in_only:
+            base_out["action"] = "ignore"
+            base_out["reason"] = "ambient_during_tts"
+            return base_out
+
+        if save_to_memory:
+            if not privacy.allow_recording:
+                base_out["action"] = "ambient_private_dropped"
+                base_out["memory_save"] = {"requested": True, "saved": False, "reason": "privacy_blocked"}
+                return base_out
+            mem_res = self._record_chat_to_memory(zone=zone, speaker=requester_id, text=text)
+            base_out["action"] = "ambient_recorded" if mem_res.get("saved") else "ambient_ignored"
+            base_out["saved_to_memory"] = bool(mem_res.get("saved"))
+            base_out["memory_save"] = mem_res
+            return base_out
+
+        base_out["action"] = "ambient_ignored"
+        return base_out
 
     def audio_status(self) -> dict[str, Any]:
         tts_cfg = self.get_tts_config()
@@ -3882,6 +4015,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
                 elif path == "/api/audio/status":
                     self._send_json(ctx.audio_status())
+                elif path == "/api/audio/chime":
+                    kind = (qs.get("kind") or ["ack"])[0]
+                    self._send_json(ctx.synthesize_chime_wav(kind))
                 elif path == "/api/audio/tts/config":
                     self._send_json(ctx.get_tts_config())
                 elif path == "/api/dreaming/status":
@@ -4605,6 +4741,24 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise ValueError("Brak danych audio (audio_b64)")
                     raw_audio = base64.b64decode(b64)
                     self._send_json(ctx.transcribe_audio_bytes(raw_audio))
+                elif path == "/api/audio/listen":
+                    b64 = str(body.get("audio_b64") or "")
+                    if not b64:
+                        raise ValueError("Brak danych audio (audio_b64)")
+                    raw_audio = base64.b64decode(b64)
+                    self._send_json(
+                        ctx.process_continuous_audio_bytes(
+                            raw_audio,
+                            speaker=str(body.get("speaker") or "przemek"),
+                            zone=str(body.get("zone") or "biuro"),
+                            house_mode=str(body.get("house_mode") or "SOLO_PRZEMEK"),
+                            private_mode=bool(body.get("private_mode", False)),
+                            remote_audience=bool(body.get("remote_audience", False)),
+                            save_to_memory=bool(body.get("save_to_memory", False)),
+                            armed=bool(body.get("armed", False)),
+                            barge_in_only=bool(body.get("barge_in_only", False)),
+                        )
+                    )
                 elif path == "/api/chat":
                     res = ctx.run_full_flow_chat(
                         question=str(body.get("question") or ""),

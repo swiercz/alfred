@@ -55,6 +55,8 @@ const audioQueue = {
   playing: false,
   ctx: null,
   currentSrc: null,
+  onIdle: null,
+  onStart: null,
   unlock() {
     try {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -70,14 +72,22 @@ const audioQueue = {
   },
   async _next() {
     if (!this.items.length) {
+      const wasPlaying = this.playing;
       this.playing = false;
       const stopBtn = $("#btn-chat-stop-audio");
       if (stopBtn) stopBtn.classList.add("hidden");
+      if (wasPlaying && typeof this.onIdle === "function") {
+        try { this.onIdle(false); } catch {}
+      }
       return;
     }
+    const starting = !this.playing;
     this.playing = true;
     const stopBtn = $("#btn-chat-stop-audio");
     if (stopBtn) stopBtn.classList.remove("hidden");
+    if (starting && typeof this.onStart === "function") {
+      try { this.onStart(); } catch {}
+    }
     const b64 = this.items.shift();
     try {
       const bin = atob(b64);
@@ -117,6 +127,7 @@ const audioQueue = {
     }
   },
   stop() {
+    const wasPlaying = this.playing || this.items.length > 0;
     this.items = [];
     this.playing = false;
     if (this.currentSrc) {
@@ -128,8 +139,14 @@ const audioQueue = {
     }
     const stopBtn = $("#btn-chat-stop-audio");
     if (stopBtn) stopBtn.classList.add("hidden");
+    if (wasPlaying && typeof this.onIdle === "function") {
+      try { this.onIdle(true); } catch {}
+    }
   },
 };
+
+// Active SSE AbortController for instant voice/button barge-in
+let currentChatAbort = null;
 
 // Microphone Recorder State (MediaRecorder -> local Parakeet PL STT)
 let micRecorder = null;
@@ -544,6 +561,9 @@ function saveChatPrefs() {
         voice_reply: $("#chat-voice-reply").checked,
         voice_autosend: $("#chat-voice-autosend").checked,
         enable_fillers: $("#chat-voice-fillers") ? $("#chat-voice-fillers").checked : true,
+        vad_sensitivity: $("#chat-vad-sensitivity") ? $("#chat-vad-sensitivity").value : "normal",
+        continuous_followup: !!$("#chat-continuous-followup")?.checked,
+        continuous_bargein: !!$("#chat-continuous-bargein")?.checked,
       })
     );
   } catch {
@@ -568,6 +588,15 @@ function restoreChatPrefsAndHistory() {
       if (typeof prefs.voice_autosend === "boolean") $("#chat-voice-autosend").checked = prefs.voice_autosend;
       if (typeof prefs.enable_fillers === "boolean" && $("#chat-voice-fillers")) {
         $("#chat-voice-fillers").checked = prefs.enable_fillers;
+      }
+      if (prefs.vad_sensitivity && $("#chat-vad-sensitivity")) {
+        $("#chat-vad-sensitivity").value = prefs.vad_sensitivity;
+      }
+      if (typeof prefs.continuous_followup === "boolean" && $("#chat-continuous-followup")) {
+        $("#chat-continuous-followup").checked = prefs.continuous_followup;
+      }
+      if (typeof prefs.continuous_bargein === "boolean" && $("#chat-continuous-bargein")) {
+        $("#chat-continuous-bargein").checked = prefs.continuous_bargein;
       }
     }
   } catch {
@@ -834,10 +863,16 @@ function renderAlfredDone(row, res) {
   $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
 }
 
-async function sendChatMessage(question) {
+async function sendChatMessage(question, opts = {}) {
   const q = question.trim();
   if (!q) return;
   saveChatPrefs();
+  if (currentChatAbort) {
+    try { currentChatAbort.abort(); } catch {}
+    currentChatAbort = null;
+  }
+  const abortCtrl = new AbortController();
+  currentChatAbort = abortCtrl;
   const payload = {
     question: q,
     speaker: $("#chat-speaker").value,
@@ -853,11 +888,12 @@ async function sendChatMessage(question) {
     enable_fillers: $("#chat-voice-fillers") ? $("#chat-voice-fillers").checked : true,
   };
   audioQueue.unlock();
-  audioQueue.stop();
+  if (!opts.keepQueue) audioQueue.stop();
   const memTag = payload.save_to_memory ? " • 💾 pamięć ON" : "";
   const chTag = payload.channel === "private" ? " • 🔒 1:1" : "";
   const vTag = payload.voice_reply ? " • 🔊 głos" : "";
-  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}${vTag}`;
+  const wakeTag = opts.wakeTag ? ` • ${opts.wakeTag}` : "";
+  const ctxLabel = `${payload.speaker} @ ${payload.zone} • ${payload.house_mode}${chTag} • ${payload.chat_mode}${memTag}${vTag}${wakeTag}`;
   appendUserBubble(q, ctxLabel);
   const hist = loadChatHistory();
   hist.push({ role: "user", text: q, ctxLabel, request: payload, ts: Date.now() });
@@ -867,12 +903,17 @@ async function sendChatMessage(question) {
   const bubble = row.querySelector(".msg-bubble");
   const sendBtn = $("#chat-send");
   sendBtn.disabled = true;
+  if (typeof homeListener !== "undefined" && homeListener.active) {
+    homeListener.onChatTurnStart();
+  }
+  let anyAudioQueued = false;
 
   try {
     const res = await fetch("/api/chat/stream", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+      signal: abortCtrl.signal,
     });
     if (!res.ok || !res.body) {
       throw new Error(`HTTP ${res.status}`);
@@ -902,13 +943,19 @@ async function sendChatMessage(question) {
           bubble.textContent = streamed.join(" ");
           $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
         } else if (evName === "filler") {
-          if (parsed.wav_b64) audioQueue.enqueueBase64Wav(parsed.wav_b64);
+          if (parsed.wav_b64) {
+            anyAudioQueued = true;
+            audioQueue.enqueueBase64Wav(parsed.wav_b64);
+          }
           if (!streamed.length && parsed.text) {
             bubble.innerHTML = `<span class="filler-live">💬 „${esc(parsed.text)}”</span> <span class="muted-note">przygotowuję odpowiedź…</span>`;
             $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
           }
         } else if (evName === "audio") {
-          if (parsed.wav_b64) audioQueue.enqueueBase64Wav(parsed.wav_b64);
+          if (parsed.wav_b64) {
+            anyAudioQueued = true;
+            audioQueue.enqueueBase64Wav(parsed.wav_b64);
+          }
         } else if (evName === "done") {
           renderAlfredDone(row, parsed);
           const h2 = loadChatHistory();
@@ -924,13 +971,21 @@ async function sendChatMessage(question) {
       }
     }
   } catch (err) {
-    row.classList.add("denied");
-    bubble.textContent = `Błąd połączenia: ${err.message}`;
-    const h2 = loadChatHistory();
-    h2.push({ role: "error", text: `Błąd połączenia: ${err.message}`, ts: Date.now() });
-    saveChatHistory(h2);
+    if (err && err.name === "AbortError") {
+      bubble.innerHTML = `<span class="muted-note">⏹️ Przerwano (barge-in)</span>`;
+    } else {
+      row.classList.add("denied");
+      bubble.textContent = `Błąd połączenia: ${err.message}`;
+      const h2 = loadChatHistory();
+      h2.push({ role: "error", text: `Błąd połączenia: ${err.message}`, ts: Date.now() });
+      saveChatHistory(h2);
+    }
   } finally {
+    if (currentChatAbort === abortCtrl) currentChatAbort = null;
     sendBtn.disabled = false;
+    if (typeof homeListener !== "undefined" && homeListener.active) {
+      homeListener.onChatTurnFinished(anyAudioQueued);
+    }
   }
 }
 
@@ -977,6 +1032,9 @@ async function toggleMicRecording(cancelOnly = false) {
     return;
   }
   if (cancelOnly) return;
+  if (homeListener.active) {
+    homeListener.stop();
+  }
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     showToast("Przeglądarka wymaga HTTPS (https://172.23.0.7:8444) do obsługi mikrofonu", true);
@@ -1106,6 +1164,693 @@ async function toggleMicRecording(cancelOnly = false) {
 
   micRecorder.start(250);
 }
+
+// ---------------------------------------------------------------------------
+// Continuous Home Listening Mode (Browser 16 kHz VAD + 450 ms Pre-Roll + Wake Word "Alfred")
+// Mirrors real home AudioGateway + VoiceWorker 1:1 (chime ack, armed window, fillers, echo guard)
+// ---------------------------------------------------------------------------
+
+function encodePcm16MonoWavBase64(int16Chunks, sampleRate = 16000) {
+  let totalSamples = 0;
+  for (const c of int16Chunks) totalSamples += c.length;
+  const dataBytes = totalSamples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  writeStr(8, "WAVE");
+  writeStr(12, "fmt ");
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true);  // PCM format
+  view.setUint16(22, 1, true);  // mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, "data");
+  view.setUint32(40, dataBytes, true);
+  const dst = new Int16Array(buf, 44, totalSamples);
+  let offset = 0;
+  for (const c of int16Chunks) {
+    dst.set(c, offset);
+    offset += c.length;
+  }
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const step = 0x8000;
+  for (let i = 0; i < bytes.length; i += step) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(i + step, bytes.length)));
+  }
+  return btoa(bin);
+}
+
+const VAD_PRESETS = {
+  high:   { minRms: 0.010, snrRatio: 2.0, maxZcr: 0.45 },
+  normal: { minRms: 0.016, snrRatio: 2.4, maxZcr: 0.45 },
+  low:    { minRms: 0.026, snrRatio: 3.0, maxZcr: 0.45 },
+};
+
+const homeListener = {
+  active: false,
+  stream: null,
+  audioCtx: null,
+  sourceNode: null,
+  filterNode: null,
+  workletNode: null,
+  processorNode: null,
+  workletUrl: null,
+  ackWavB64: null,
+
+  // 16 kHz resampler & 30 ms (480 samples) frame accumulator
+  targetRate: 16000,
+  frameSize: 480,
+  resamplePos: 0,
+  resampleTail: null,
+  frameBuf: new Int16Array(480),
+  frameFill: 0,
+
+  // AdaptiveEnergyVAD + SpeechSegmenter state (exact match to audio/vad.py)
+  noiseFloor: 0.008,
+  preRoll: [],          // ring of up to 15 x 30 ms frames = 450 ms pre-roll
+  preRollMax: 15,
+  activeFrames: null,
+  onsetStreak: 0,
+  speechFrames: 0,
+  silenceFrames: 0,
+  maxFrames: 500,       // 15 s max utterance
+  minSpeechFrames: 9,   // 270 ms min speech
+
+  // Wake / Armed / Echo-Guard state
+  armedUntilMs: 0,
+  armedDurationMs: 8000,
+  armedTickTimer: null,
+  chatInFlight: false,
+  turnAudioPending: false,
+  echoCooldownUntilMs: 0,
+  sttInFlight: 0,
+  pendingSegments: [],
+  ambientLog: [],
+  state: "idle", // idle | speech | stt | armed | speaking
+
+  _vadPreset() {
+    const k = $("#chat-vad-sensitivity")?.value || "normal";
+    return VAD_PRESETS[k] || VAD_PRESETS.normal;
+  },
+
+  _bargeInEnabled() {
+    return !!$("#chat-continuous-bargein")?.checked;
+  },
+
+  _followUpEnabled() {
+    return !!$("#chat-continuous-followup")?.checked;
+  },
+
+  isArmed() {
+    return this.armedUntilMs > Date.now();
+  },
+
+  _resetCapture() {
+    this.activeFrames = null;
+    this.onsetStreak = 0;
+    this.speechFrames = 0;
+    this.silenceFrames = 0;
+  },
+
+  setState(newState, customLabel = null) {
+    this.state = newState;
+    const hud = $("#continuous-hud");
+    const lbl = $("#cont-status-label");
+    const btn = $("#btn-chat-continuous");
+    const topPill = $("#continuous-topbar-pill");
+    if (hud) hud.dataset.state = newState;
+
+    const labels = {
+      idle: "🏠 Nasłuch ciągły: czekam na „Alfred…”",
+      speech: "🎙️ Wykryto mowę — nagrywam wypowiedź…",
+      stt: "🧠 Rozpoznaję mowę (Polski STT)…",
+      armed: "🔔 Wybudzony — słucham polecenia…",
+      speaking: this._bargeInEnabled()
+        ? "🔊 Alfred odpowiada (barge-in aktywny: powiedz „Alfred, stop”)"
+        : "🔊 Alfred odpowiada (ochrona przed echem aktywna)",
+    };
+    if (lbl) lbl.textContent = customLabel || labels[newState] || labels.idle;
+    if (btn) {
+      btn.classList.toggle("active", this.active && newState !== "armed");
+      btn.classList.toggle("armed", this.active && newState === "armed");
+      btn.textContent = this.active ? (newState === "armed" ? "🔔 Słucham…" : "🟢 Nasłuch ON") : "🏠 Nasłuch";
+    }
+    if (topPill) {
+      topPill.classList.toggle("hidden", !this.active);
+      if (this.active) {
+        topPill.textContent = newState === "armed" ? "🔔 Alfred: słucham…" : (newState === "speaking" ? "🔊 Alfred mówi" : "🏠 Nasłuch: ON");
+        topPill.className = "pill cont-topbar-pill " + (newState === "armed" ? "pill-warn" : (newState === "speaking" ? "pill-blue" : "pill-ok"));
+      }
+    }
+  },
+
+  armWindow(durationMs = 8000, playChime = false) {
+    this.armedDurationMs = durationMs;
+    this.armedUntilMs = Date.now() + durationMs;
+    if (playChime && this.ackWavB64) {
+      audioQueue.unlock();
+      audioQueue.enqueueBase64Wav(this.ackWavB64);
+      this.echoCooldownUntilMs = Math.max(this.echoCooldownUntilMs, Date.now() + 260);
+    }
+    this.setState("armed");
+    const badge = $("#cont-armed-badge");
+    const prog = $("#cont-armed-progress");
+    const fill = $("#cont-armed-progress-fill");
+    if (badge) badge.classList.remove("hidden");
+    if (prog) prog.classList.remove("hidden");
+    if (fill) fill.style.width = "100%";
+
+    if (this.armedTickTimer) clearInterval(this.armedTickTimer);
+    this.armedTickTimer = setInterval(() => {
+      if (!this.active) {
+        this.disarmWindow();
+        return;
+      }
+      const left = this.armedUntilMs - Date.now();
+      if (left <= 0) {
+        // Don't expire mid-sentence while user is actively speaking!
+        if (this.activeFrames) {
+          this.armedUntilMs = Date.now() + 1500;
+          return;
+        }
+        this.disarmWindow();
+        return;
+      }
+      const sec = Math.ceil(left / 1000);
+      if (badge) badge.textContent = `🔔 Słucham polecenia… ${sec} s`;
+      if (fill) fill.style.width = `${Math.max(0, Math.min(100, (left / this.armedDurationMs) * 100))}%`;
+    }, 100);
+  },
+
+  disarmWindow() {
+    this.armedUntilMs = 0;
+    if (this.armedTickTimer) {
+      clearInterval(this.armedTickTimer);
+      this.armedTickTimer = null;
+    }
+    $("#cont-armed-badge")?.classList.add("hidden");
+    $("#cont-armed-progress")?.classList.add("hidden");
+    if (this.active && !this.chatInFlight && !audioQueue.playing && !this.activeFrames && this.sttInFlight === 0) {
+      this.setState("idle");
+    }
+  },
+
+  addAmbientEntry(entry) {
+    this.ambientLog.unshift(entry);
+    if (this.ambientLog.length > 25) this.ambientLog.length = 25;
+    const lastEl = $("#cont-ambient-last");
+    if (lastEl) lastEl.innerHTML = entry.summaryHtml;
+    const det = $("#cont-ambient-details");
+    const sum = $("#cont-ambient-summary");
+    const list = $("#cont-ambient-list");
+    if (det) det.classList.remove("hidden");
+    if (sum) sum.textContent = `📜 Dziennik tła (${this.ambientLog.length})`;
+    if (list) {
+      list.innerHTML = this.ambientLog.map((it) => `
+        <div class="cont-ambient-item">
+          <span class="muted-note">${esc(it.time)}</span>
+          <span class="pill ${esc(it.pillClass)}">${esc(it.badge)}</span>
+          <span>${esc(it.text)}</span>
+          <span class="muted-note">(${esc(it.sttMs)} ms)</span>
+        </div>
+      `).join("");
+    }
+  },
+
+  onChatTurnStart() {
+    this.chatInFlight = true;
+    this.turnAudioPending = false;
+    this.disarmWindow();
+    this._resetCapture();
+    if (this.active) this.setState("speaking");
+  },
+
+  onChatTurnFinished(queuedAudio) {
+    this.chatInFlight = false;
+    if (queuedAudio && audioQueue.playing) {
+      this.turnAudioPending = true;
+      return;
+    }
+    this._afterSpeakingEnded(false);
+  },
+
+  _afterSpeakingEnded(wasAborted) {
+    this.turnAudioPending = false;
+    this.echoCooldownUntilMs = Math.max(this.echoCooldownUntilMs, Date.now() + 420);
+    this._resetCapture();
+    if (!this.active) return;
+    if (!wasAborted && this._followUpEnabled() && !this.chatInFlight) {
+      this.armWindow(6000, false);
+    } else if (!this.isArmed() && !this.chatInFlight) {
+      this.setState("idle");
+    }
+  },
+
+  async start() {
+    if (this.active) return;
+    if (micRecorder && micRecorder.state === "recording") {
+      micCancelled = true;
+      micRecorder.stop();
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      showToast("Przeglądarka wymaga HTTPS (https://172.23.0.7:8444) do ciągłego nasłuchu", true);
+      return;
+    }
+
+    // Home-simulation defaults: unlock Web Audio & turn voice + fillers ON automatically
+    audioQueue.unlock();
+    if ($("#chat-voice-reply") && !$("#chat-voice-reply").checked) {
+      $("#chat-voice-reply").checked = true;
+    }
+    if ($("#chat-voice-fillers") && !$("#chat-voice-fillers").checked) {
+      $("#chat-voice-fillers").checked = true;
+    }
+    saveChatPrefs();
+
+    // Pre-fetch 120 ms wake-ack chime into RAM (0 ms playback on wake!)
+    if (!this.ackWavB64) {
+      apiJson("/api/audio/chime?kind=ack").then((r) => {
+        if (r && r.wav_b64) this.ackWavB64 = r.wav_b64;
+      }).catch(() => {});
+    }
+
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          channelCount: 1,
+        },
+      });
+    } catch (err) {
+      showToast(`Brak dostępu do mikrofonu: ${err.message}`, true);
+      return;
+    }
+
+    const AC = window.AudioContext || window.webkitAudioContext;
+    this.audioCtx = new AC();
+    if (this.audioCtx.state === "suspended") {
+      await this.audioCtx.resume().catch(() => {});
+    }
+    this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
+    this.filterNode = this.audioCtx.createBiquadFilter();
+    this.filterNode.type = "highpass";
+    this.filterNode.frequency.value = 85;
+    this.sourceNode.connect(this.filterNode);
+
+    // Reset DSP/VAD buffers
+    this.resamplePos = 0;
+    this.resampleTail = null;
+    this.frameBuf = new Int16Array(this.frameSize);
+    this.frameFill = 0;
+    this.noiseFloor = 0.008;
+    this.preRoll = [];
+    this._resetCapture();
+    this.pendingSegments = [];
+    this.echoCooldownUntilMs = Date.now() + 250;
+
+    // Prefer modern AudioWorklet (off-main-thread capture); clean ScriptProcessor fallback if unsupported
+    let attachedWorklet = false;
+    if (this.audioCtx.audioWorklet && typeof AudioWorkletNode !== "undefined") {
+      try {
+        const workletCode = `
+          class AlfredCaptureProcessor extends AudioWorkletProcessor {
+            process(inputs) {
+              const inp = inputs[0];
+              if (inp && inp[0] && inp[0].length) {
+                this.port.postMessage(inp[0].slice(0));
+              }
+              return true;
+            }
+          }
+          registerProcessor("alfred-capture-proc", AlfredCaptureProcessor);
+        `;
+        this.workletUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+        await this.audioCtx.audioWorklet.addModule(this.workletUrl);
+        this.workletNode = new AudioWorkletNode(this.audioCtx, "alfred-capture-proc", { numberOfInputs: 1, numberOfOutputs: 0 });
+        this.workletNode.port.onmessage = (ev) => {
+          if (this.active && ev.data) this._ingestFloat32(ev.data, this.audioCtx.sampleRate);
+        };
+        this.filterNode.connect(this.workletNode);
+        attachedWorklet = true;
+      } catch {
+        attachedWorklet = false;
+      }
+    }
+    if (!attachedWorklet) {
+      const proc = this.audioCtx.createScriptProcessor(2048, 1, 1);
+      proc.onaudioprocess = (ev) => {
+        if (!this.active) return;
+        const ch0 = ev.inputBuffer.getChannelData(0);
+        this._ingestFloat32(ch0, this.audioCtx.sampleRate);
+      };
+      // Silent sink keeps ScriptProcessor alive without echoing mic to speakers
+      const zeroGain = this.audioCtx.createGain();
+      zeroGain.gain.value = 0;
+      this.filterNode.connect(proc);
+      proc.connect(zeroGain);
+      zeroGain.connect(this.audioCtx.destination);
+      this.processorNode = proc;
+    }
+
+    this.active = true;
+    $("#continuous-hud")?.classList.remove("hidden");
+    this.setState("idle");
+    showToast("🏠 Tryb ciągłego nasłuchu włączony — powiedz „Alfred, …”");
+  },
+
+  stop() {
+    if (!this.active && !this.stream) return;
+    this.active = false;
+    this.disarmWindow();
+    this._resetCapture();
+    this.pendingSegments = [];
+    this.preRoll = [];
+    try { if (this.workletNode) this.workletNode.disconnect(); } catch {}
+    try { if (this.processorNode) this.processorNode.disconnect(); } catch {}
+    try { if (this.filterNode) this.filterNode.disconnect(); } catch {}
+    try { if (this.sourceNode) this.sourceNode.disconnect(); } catch {}
+    if (this.workletUrl) {
+      try { URL.revokeObjectURL(this.workletUrl); } catch {}
+      this.workletUrl = null;
+    }
+    if (this.audioCtx) {
+      try { this.audioCtx.close(); } catch {}
+      this.audioCtx = null;
+    }
+    if (this.stream) {
+      this.stream.getTracks().forEach((tr) => tr.stop());
+      this.stream = null;
+    }
+    this.workletNode = null;
+    this.processorNode = null;
+    this.filterNode = null;
+    this.sourceNode = null;
+    $("#continuous-hud")?.classList.add("hidden");
+    $("#continuous-topbar-pill")?.classList.add("hidden");
+    const btn = $("#btn-chat-continuous");
+    if (btn) {
+      btn.classList.remove("active", "armed");
+      btn.textContent = "🏠 Nasłuch";
+    }
+  },
+
+  _ingestFloat32(samples, inRate) {
+    const ratio = inRate / this.targetRate;
+    let src = samples;
+    if (this.resampleTail !== null) {
+      const merged = new Float32Array(samples.length + 1);
+      merged[0] = this.resampleTail;
+      merged.set(samples, 1);
+      src = merged;
+    }
+    let pos = this.resamplePos;
+    while (pos + 1 < src.length) {
+      const idx = Math.floor(pos);
+      const frac = pos - idx;
+      const val = src[idx] + (src[idx + 1] - src[idx]) * frac;
+      const clamped = Math.max(-1, Math.min(1, val));
+      this.frameBuf[this.frameFill++] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+      if (this.frameFill >= this.frameSize) {
+        const frame = new Int16Array(this.frameBuf);
+        this.frameFill = 0;
+        this._processVadFrame(frame);
+      }
+      pos += ratio;
+    }
+    this.resampleTail = src[src.length - 1];
+    this.resamplePos = pos - (src.length - 1);
+  },
+
+  _processVadFrame(frame) {
+    const now = Date.now();
+    const isSpeakingOrBusy = audioQueue.playing || this.chatInFlight;
+    const inEchoCooldown = now < this.echoCooldownUntilMs;
+    const bargeInMode = isSpeakingOrBusy && this._bargeInEnabled();
+
+    // Compute normalized RMS (0..1) and zero-crossing rate (0..1)
+    let acc = 0;
+    let crossings = 0;
+    let prev = frame[0];
+    for (let i = 0; i < frame.length; i++) {
+      const s = frame[i];
+      const nf = s / 32768.0;
+      acc += nf * nf;
+      if (i > 0 && ((prev >= 0 && s < 0) || (prev < 0 && s >= 0))) crossings++;
+      prev = s;
+    }
+    const rms = Math.sqrt(acc / frame.length);
+    const zcr = crossings / (frame.length - 1);
+
+    const preset = this._vadPreset();
+    const baseThresh = Math.max(preset.minRms, this.noiseFloor * preset.snrRatio);
+    const effThresh = bargeInMode ? baseThresh * 1.65 : baseThresh;
+
+    // Update live VU meter + dynamic threshold marker
+    const vuFill = $("#cont-vu-fill");
+    const vuTh = $("#cont-vu-thresh");
+    if (vuFill) vuFill.style.width = `${Math.min(100, Math.max(2, Math.round(rms * 650)))}%`;
+    if (vuTh) vuTh.style.left = `${Math.min(94, Math.max(5, Math.round(effThresh * 650)))}%`;
+
+    // Echo guard: discard mic audio while Alfred speaks (unless barge-in is explicitly enabled) or during echo tail
+    if (inEchoCooldown || (isSpeakingOrBusy && !bargeInMode)) {
+      if (this.activeFrames) this._resetCapture();
+      this.preRoll.length = 0;
+      if ((this.chatInFlight || this.turnAudioPending) && this.state !== "speaking") this.setState("speaking");
+      return;
+    }
+
+    const isSpeech = rms >= effThresh && zcr <= preset.maxZcr;
+    if (!isSpeech && !this.activeFrames) {
+      this.noiseFloor = 0.96 * this.noiseFloor + 0.04 * rms;
+      this.onsetStreak = 0;
+      this.preRoll.push(frame);
+      if (this.preRoll.length > this.preRollMax) this.preRoll.shift();
+      return;
+    }
+
+    if (isSpeech) {
+      if (!this.activeFrames) {
+        this.onsetStreak++;
+        this.preRoll.push(frame);
+        if (this.preRoll.length > this.preRollMax) this.preRoll.shift();
+        if (this.onsetStreak < 2) return; // Require >=60 ms speech onset to ignore single clicks
+        this.activeFrames = this.preRoll.slice();
+        this.preRoll = [];
+        this.speechFrames = this.onsetStreak;
+        this.silenceFrames = 0;
+        if (!bargeInMode) this.setState("speech");
+      } else {
+        this.activeFrames.push(frame);
+        this.speechFrames++;
+        this.silenceFrames = 0;
+      }
+    } else if (this.activeFrames) {
+      this.activeFrames.push(frame);
+      this.silenceFrames++;
+    }
+
+    if (!this.activeFrames) return;
+
+    const postRollFrames = this.isArmed() ? 33 : 25; // 1000 ms armed / 750 ms idle
+    const reachedSilence = this.silenceFrames >= postRollFrames;
+    const reachedMax = this.activeFrames.length >= this.maxFrames;
+    if (!reachedSilence && !reachedMax) return;
+
+    const framesOut = this.activeFrames;
+    const spFrames = this.speechFrames;
+    this._resetCapture();
+    if (spFrames < this.minSpeechFrames) {
+      if (!isSpeakingOrBusy) this.setState(this.isArmed() ? "armed" : "idle");
+      return;
+    }
+
+    const wavB64 = encodePcm16MonoWavBase64(framesOut, this.targetRate);
+    this._enqueueSegment({
+      wavB64,
+      armed: this.isArmed(),
+      bargeInOnly: bargeInMode,
+    });
+  },
+
+  _enqueueSegment(seg) {
+    // Keep queue bounded so slow STT never piles up stale segments
+    if (this.pendingSegments.length >= 2) this.pendingSegments.shift();
+    this.pendingSegments.push(seg);
+    if (this.sttInFlight === 0) this._drainSegments();
+  },
+
+  async _drainSegments() {
+    while (this.active && this.pendingSegments.length > 0) {
+      const seg = this.pendingSegments.shift();
+      this.sttInFlight++;
+      if (!seg.bargeInOnly && !this.chatInFlight && !audioQueue.playing) {
+        this.setState("stt");
+      }
+      try {
+        const res = await apiJson("/api/audio/listen", {
+          method: "POST",
+          body: JSON.stringify({
+            audio_b64: seg.wavB64,
+            speaker: $("#chat-speaker").value,
+            zone: $("#chat-zone").value,
+            house_mode: $("#chat-house-mode").value,
+            private_mode: $("#chat-private").checked,
+            remote_audience: $("#chat-remote").checked,
+            save_to_memory: $("#chat-save-memory").checked,
+            armed: seg.armed || this.isArmed(),
+            barge_in_only: seg.bargeInOnly,
+          }),
+        });
+        if (!this.active) break;
+        await this._handleListenResult(res);
+      } catch (err) {
+        if (this.active) {
+          showToast(`Błąd nasłuchu STT: ${err.message}`, true);
+        }
+      } finally {
+        this.sttInFlight = Math.max(0, this.sttInFlight - 1);
+      }
+    }
+    if (this.active && !this.chatInFlight && !audioQueue.playing && !this.activeFrames) {
+      this.setState(this.isArmed() ? "armed" : "idle");
+    }
+  },
+
+  async _handleListenResult(res) {
+    const act = res.action || "ignore";
+    const timeStr = new Date().toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const sttMs = res.stt_ms ?? 0;
+
+    if (act === "ignore") return;
+
+    if (act === "stop_speaking") {
+      if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
+      audioQueue.stop();
+      this.disarmWindow();
+      this.addAmbientEntry({
+        time: timeStr,
+        badge: "⏹️ Stop",
+        pillClass: "pill-warn",
+        text: res.text || "stop",
+        sttMs,
+        summaryHtml: `⏹️ Przerwano głosem: <strong>„${esc(res.text)}”</strong> (${esc(sttMs)} ms)`,
+      });
+      showToast("⏹️ Przerwano mowę Alfreda");
+      return;
+    }
+
+    if (act === "wake_denied") {
+      this.disarmWindow();
+      this.addAmbientEntry({
+        time: timeStr,
+        badge: "🚫 Wake blok",
+        pillClass: "pill-err",
+        text: `${res.speaker_name || res.speaker}: ${res.text}`,
+        sttMs,
+        summaryHtml: `🚫 <strong>Resident-Only Wake:</strong> „${esc(res.text)}” — mówca <code>${esc(res.speaker)}</code> zignorowany (0 dźwięku, DESIGN.md 1.6)`,
+      });
+      return;
+    }
+
+    if (act === "wake_armed") {
+      if (res.ack_wav_b64) this.ackWavB64 = res.ack_wav_b64;
+      if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
+      audioQueue.stop();
+      this.addAmbientEntry({
+        time: timeStr,
+        badge: "🔔 Wake",
+        pillClass: "pill-warn",
+        text: res.text,
+        sttMs,
+        summaryHtml: `🔔 Wybudzono słowem <strong>„${esc(res.text)}”</strong> — powiedz polecenie w ciągu 8 s…`,
+      });
+      this.armWindow(8000, true);
+      return;
+    }
+
+    if (act === "command") {
+      if (res.ack_wav_b64) this.ackWavB64 = res.ack_wav_b64;
+      this.disarmWindow();
+      if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
+      audioQueue.stop();
+      const cmd = (res.command || "").trim();
+      if (!cmd) return;
+      // Play gentle 120 ms rising wake-ack chime right before filler/answer (exact home UX!)
+      if (res.triggered_by === "wake_word" && res.ack_wav_b64 && $("#chat-voice-reply")?.checked) {
+        audioQueue.unlock();
+        audioQueue.enqueueBase64Wav(res.ack_wav_b64);
+      }
+      const wakeTag = res.triggered_by === "wake_word" ? "🔔 wake: Alfred" : "🔁 dopowiedzenie";
+      this.addAmbientEntry({
+        time: timeStr,
+        badge: res.triggered_by === "wake_word" ? "🔔 Polecenie" : "🔁 Kontynuacja",
+        pillClass: "pill-ok",
+        text: res.text,
+        sttMs,
+        summaryHtml: `🔔 Rozpoznano polecenie (${esc(sttMs)} ms): <strong>„${esc(cmd)}”</strong>`,
+      });
+      await sendChatMessage(cmd, { keepQueue: true, wakeTag });
+      return;
+    }
+
+    if (act === "ambient_recorded") {
+      this.addAmbientEntry({
+        time: timeStr,
+        badge: "💾 Tło → L1",
+        pillClass: "pill-blue",
+        text: res.text,
+        sttMs,
+        summaryHtml: `💾 <strong>Tło zapisane w L1</strong> (bez wake word, ${esc(sttMs)} ms): „${esc(res.text)}”`,
+      });
+      return;
+    }
+
+    if (act === "ambient_private_dropped") {
+      this.addAmbientEntry({
+        time: timeStr,
+        badge: "🔕 Prywatne",
+        pillClass: "pill-warn",
+        text: res.text,
+        sttMs,
+        summaryHtml: `🔕 <strong>Tryb prywatny / zdalny</strong> — wypowiedź bez wake word odrzucona (0 zapisu): „${esc(res.text)}”`,
+      });
+      return;
+    }
+
+    // ambient_ignored (save_to_memory OFF, no wake word)
+    this.addAmbientEntry({
+      time: timeStr,
+      badge: "👂 Tło",
+      pillClass: "pill-muted",
+      text: res.text,
+      sttMs,
+      summaryHtml: `👂 <strong>Tło</strong> (brak „Alfred”, ${esc(sttMs)} ms — pominięto): „${esc(res.text)}”`,
+    });
+  },
+};
+
+audioQueue.onStart = () => {
+  if (homeListener.active && (homeListener.chatInFlight || homeListener.turnAudioPending)) {
+    homeListener.setState("speaking");
+  }
+};
+audioQueue.onIdle = (wasAborted) => {
+  if (homeListener.active) {
+    if (homeListener.turnAudioPending) {
+      homeListener._afterSpeakingEnded(wasAborted);
+    } else {
+      // Short ack chime finished -> tiny echo tail then stay armed/idle
+      homeListener.echoCooldownUntilMs = Math.max(homeListener.echoCooldownUntilMs, Date.now() + 180);
+    }
+  }
+};
 
 // ---------------------------------------------------------------------------
 // TAB 2: OVERVIEW & SYSTEM STATUS
@@ -4994,8 +5739,23 @@ document.addEventListener("DOMContentLoaded", () => {
     if (dd) dd.open = false;
     copyChatHistoryJson();
   });
+  $("#btn-chat-continuous")?.addEventListener("click", () => {
+    if (homeListener.active) homeListener.stop();
+    else homeListener.start();
+  });
+  $("#btn-cont-stop")?.addEventListener("click", () => homeListener.stop());
+  $("#btn-cont-manual-wake")?.addEventListener("click", () => {
+    if (!homeListener.active) return;
+    if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
+    audioQueue.stop();
+    homeListener.armWindow(8000, true);
+  });
+  $("#continuous-topbar-pill")?.addEventListener("click", () => switchTab("chat"));
   $("#btn-chat-mic").addEventListener("click", () => toggleMicRecording(false));
-  $("#btn-chat-stop-audio").addEventListener("click", () => audioQueue.stop());
+  $("#btn-chat-stop-audio").addEventListener("click", () => {
+    if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
+    audioQueue.stop();
+  });
   document.addEventListener("keydown", (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -5010,6 +5770,17 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     if (e.key === "Escape") {
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
+      if (audioQueue.playing || currentChatAbort) {
+        e.preventDefault();
+        if (currentChatAbort) { try { currentChatAbort.abort(); } catch {} }
+        audioQueue.stop();
+        return;
+      }
+      if (homeListener.active && homeListener.isArmed()) {
+        e.preventDefault();
+        homeListener.disarmWindow();
+        return;
+      }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
       if (!$("#media-lightbox-modal")?.classList.contains("hidden")) { closeMediaLightbox(); return; }
@@ -5030,7 +5801,7 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (e.key === " ") { e.preventDefault(); $("#btn-kg-physics")?.click(); }
     }
   });
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend", "#chat-voice-fillers"].forEach((s) =>
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend", "#chat-voice-fillers", "#chat-vad-sensitivity", "#chat-continuous-followup", "#chat-continuous-bargein"].forEach((s) =>
     $(s)?.addEventListener("change", saveChatPrefs)
   );
   $("#chat-global-tts-pill")?.addEventListener("click", () => {

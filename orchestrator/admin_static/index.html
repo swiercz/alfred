@@ -56,6 +56,7 @@
           <button type="button" id="btn-toggle-sidebar" class="btn btn-secondary btn-sm" title="Zwiń / rozwiń pasek boczny (⌘B)">◧</button>
           <h1 id="page-title">Czat Alfreda — Pełny Flow Produkcyjny</h1>
           <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
+          <button type="button" id="continuous-topbar-pill" class="pill pill-ok cont-topbar-pill hidden" title="Tryb ciągłego nasłuchu domowego jest aktywny — kliknij, aby przejść do czatu">🏠 Nasłuch: ON</button>
         </div>
         <div class="topbar-right btn-row">
           <button type="button" id="btn-cmd-palette" class="btn btn-secondary btn-sm cmd-trigger" title="Szybka nawigacja, wyszukiwanie encji KG i akcje (Ctrl+K)">🔍 Szukaj / Akcje <kbd>Ctrl+K</kbd></button>
@@ -133,6 +134,14 @@
                   <option value="research">Research (web-research-brief + Signal)</option>
                 </select>
               </label>
+              <label title="Czułość detektora mowy (VAD) w trybie ciągłego nasłuchu domowego">
+                Czułość VAD (nasłuch ciągły)
+                <select id="chat-vad-sensitivity">
+                  <option value="high">Wysoka (cichy pokój / dalszy mikrofon)</option>
+                  <option value="normal" selected>Normalna (domyślna)</option>
+                  <option value="low">Niska (głośniejsze otoczenie / TV)</option>
+                </select>
+              </label>
             </div>
             <div class="controls-toggles">
               <label class="chk"><input type="checkbox" id="chat-children" /> 👶 CHILDREN_PRESENT</label>
@@ -143,6 +152,12 @@
               </label>
               <label class="chk" title="Gdy odpowiedź trwa > 0,75 s, Alfred wstawia krótki filler z pamięci RAM („Już sprawdzam.”, „Chwileczkę.”, „Moment.”) eliminujący niezręczną ciszę — dokładnie jak na głośnikach w domu">
                 <input type="checkbox" id="chat-voice-fillers" checked /> 💬 Fillery anty-cisza (0,75 s)
+              </label>
+              <label class="chk" title="Po zakończeniu odpowiedzi Alfreda zostawia 6-sekundowe okno dopowiedzenia bez powtarzania słowa „Alfred”">
+                <input type="checkbox" id="chat-continuous-followup" /> 🔁 Okno dopowiedzenia (6 s)
+              </label>
+              <label class="chk" title="Pozwala przerwać mówiącego Alfreda głosem („Alfred, stop” lub nowe polecenie). Zalecane słuchawki, aby głośniki nie powodowały echa.">
+                <input type="checkbox" id="chat-continuous-bargein" /> ⚡ Barge-in głosem (słuchawki)
               </label>
             </div>
             <div class="quick-prompts">
@@ -166,13 +181,39 @@
               Każda wiadomość przechodzi przez prawdziwy <strong>PersonRegistry → F16 → Hybrydowy Router E5 → <code>filter_l3_facts</code> (wspólne <code>HOUSEHOLD</code> + sejf mówcy w <code>SOLO_*</code> / 1:1) → SafetyPolicy / Bocian / GeminiModelRouter + PII Scrubbing</strong>.
             </div>
           </div>
+          <div id="continuous-hud" class="continuous-hud hidden" data-state="idle">
+            <div class="cont-hud-top">
+              <div class="cont-hud-status">
+                <span class="cont-dot" id="cont-status-dot"></span>
+                <strong id="cont-status-label">🏠 Nasłuch ciągły: czekam na „Alfred…”</strong>
+                <span id="cont-armed-badge" class="pill pill-warn hidden">🔔 Słucham polecenia… 8 s</span>
+              </div>
+              <div class="cont-hud-right">
+                <div class="cont-vu-wrap" title="Poziom mikrofonu (VAD 16 kHz + bufor pre-roll 450 ms); kreska oznacza adaptacyjny próg mowy">
+                  <div id="cont-vu-fill" class="cont-vu-fill"></div>
+                  <div id="cont-vu-thresh" class="cont-vu-thresh"></div>
+                </div>
+                <button type="button" id="btn-cont-manual-wake" class="btn btn-secondary btn-xs" title="Symuluj wybudzenie przyciskiem (otwiera 8 s okno polecenia bez mówienia „Alfred”)">🔔 Wybudź</button>
+                <button type="button" id="btn-cont-stop" class="btn btn-danger btn-xs" title="Wyłącz tryb ciągłego nasłuchu">⏹️ Stop</button>
+              </div>
+            </div>
+            <div id="cont-armed-progress" class="cont-armed-progress hidden"><div id="cont-armed-progress-fill" class="cont-armed-progress-fill"></div></div>
+            <div class="cont-hud-bottom">
+              <span id="cont-ambient-last" class="muted-note">👂 Powiedz <strong>„Alfred, …”</strong> (lub samo <strong>„Alfred”</strong> → poczekaj na sygnał → powiedz polecenie). Rozmowy bez wake word nie wywołują odpowiedzi.</span>
+              <details id="cont-ambient-details" class="cont-ambient-details hidden">
+                <summary id="cont-ambient-summary">📜 Dziennik tła (0)</summary>
+                <div id="cont-ambient-list" class="cont-ambient-list"></div>
+              </details>
+            </div>
+          </div>
           <div id="mic-status-bar" class="mic-status-bar hidden">
             <span id="mic-status-text">🎙️ Nagrywam… mów po polsku (kliknij ⏹️ aby zakończyć, Esc aby anulować)</span>
             <div class="mic-vu-wrap"><div id="mic-vu-fill" class="mic-vu-fill"></div></div>
           </div>
           <form id="chat-form" class="chat-input-bar">
-            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Mów do Alfreda (Polski STT: Parakeet + fallback Whisper PL — kliknij aby zacząć/zakończyć)">🎙️ Mów</button>
-            <input id="chat-input" type="text" placeholder="Napisz albo kliknij 🎙️ Mów do Alfreda..." autocomplete="off" />
+            <button type="button" id="btn-chat-continuous" class="btn btn-secondary continuous-btn" title="Tryb ciągłego nasłuchu domowego — przeglądarka stale nasłuchuje z VAD (pre-roll 450 ms) i reaguje dopiero po słowie „Alfred” (1:1 z domem)">🏠 Nasłuch</button>
+            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Jednorazowe nagranie (push-to-talk: kliknij aby zacząć/zakończyć)">🎙️ Mów</button>
+            <input id="chat-input" type="text" placeholder="Napisz, kliknij 🏠 Nasłuch („Alfred, …”) albo 🎙️ Mów..." autocomplete="off" />
             <button type="button" id="btn-chat-stop-audio" class="btn btn-danger btn-sm hidden" title="Przerwij mowę Alfreda (barge-in)">⏹️ Cisza</button>
             <button id="chat-send" type="submit" class="btn btn-primary">Wyślij</button>
           </form>

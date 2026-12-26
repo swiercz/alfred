@@ -30,7 +30,13 @@ _HALLUCINATION_PATTERNS = (
 )
 
 _WAKE_RE = re.compile(
-    r"^\s*(?:hej|cześć|słuchaj|ej|ok|okej)?[\s,]*alfred(?:zie|a)?\b[\s,:\-]*",
+    r"^\s*(?:(?:hej|cześć|słuchaj|ej|ok|okej|halo|panie|no|o)[\s,!.:?\-]*){0,2}"
+    r"alfred(?:zie|ku|a|y)?\b[\s,:\-.!?]*",
+    re.IGNORECASE,
+)
+
+_VOICE_STOP_CMD_RE = re.compile(
+    r"^\s*(?:stop|cisza|cicho|przestań|przestan|wystarczy|anuluj|nie\s+mów|nie\s+mow|spokój|spokoj|dzięki\s+wystarczy)\s*[\.!\?]*$",
     re.IGNORECASE,
 )
 
@@ -152,13 +158,57 @@ def is_hallucination(text: str) -> bool:
     return any(pat.search(cleaned) for pat in _HALLUCINATION_PATTERNS)
 
 
-def detect_wake_word(text: str, *, local_wake: bool = False) -> tuple[bool, str]:
-    """Return (is_wake, stripped_command_text)."""
-    cleaned = (text or "").strip()
+@dataclass(frozen=True)
+class WakeParseResult:
+    """Structured result of wake-word & voice-command parsing for continuous home listening."""
+
+    is_wake: bool
+    wake_only: bool
+    is_stop: bool
+    command: str
+    raw_text: str
+
+
+def parse_wake_utterance(text: str, *, local_wake: bool = False) -> WakeParseResult:
+    """Parse an utterance for wake word ('Alfred'), standalone wake ('Alfred?'), and voice stop/barge-in."""
+    cleaned = " ".join((text or "").split()).strip()
+    if not cleaned:
+        return WakeParseResult(is_wake=bool(local_wake), wake_only=bool(local_wake), is_stop=False, command="", raw_text="")
     m = _WAKE_RE.match(cleaned)
     if m:
-        return True, cleaned[m.end() :].strip() or cleaned
-    return bool(local_wake), cleaned
+        rem = cleaned[m.end() :].strip()
+        rem_alnum = re.sub(r"[\s\.\,\!\?\-–—:;\"'„”]+", "", rem)
+        if not rem_alnum:
+            return WakeParseResult(is_wake=True, wake_only=True, is_stop=False, command="", raw_text=cleaned)
+        return WakeParseResult(
+            is_wake=True,
+            wake_only=False,
+            is_stop=bool(_VOICE_STOP_CMD_RE.match(rem)),
+            command=rem,
+            raw_text=cleaned,
+        )
+    if local_wake:
+        rem_alnum = re.sub(r"[\s\.\,\!\?\-–—:;\"'„”]+", "", cleaned)
+        return WakeParseResult(
+            is_wake=True,
+            wake_only=not bool(rem_alnum),
+            is_stop=bool(_VOICE_STOP_CMD_RE.match(cleaned)),
+            command=cleaned if rem_alnum else "",
+            raw_text=cleaned,
+        )
+    return WakeParseResult(
+        is_wake=False,
+        wake_only=False,
+        is_stop=bool(_VOICE_STOP_CMD_RE.match(cleaned)),
+        command=cleaned,
+        raw_text=cleaned,
+    )
+
+
+def detect_wake_word(text: str, *, local_wake: bool = False) -> tuple[bool, str]:
+    """Return (is_wake, stripped_command_text)."""
+    res = parse_wake_utterance(text, local_wake=local_wake)
+    return res.is_wake, (res.command or res.raw_text)
 
 
 class PolishHouseDictionary:
@@ -196,8 +246,7 @@ class PolishHouseDictionary:
     )
 
     DEFAULT_FIXES = (
-        (re.compile(r"\balfret\b", re.IGNORECASE), "Alfred"),
-        (re.compile(r"\balfręd\b", re.IGNORECASE), "Alfred"),
+        (re.compile(r"\b(?:alfret|alfręd|alferd)\b", re.IGNORECASE), "Alfred"),
         (re.compile(r"\bpszemek\b", re.IGNORECASE), "Przemek"),
         (re.compile(r"\bromek\b", re.IGNORECASE), "Romek"),
         (re.compile(r"\b(?:łocap|łotsap|wotsap)(ie|a|em|u)?\b", re.IGNORECASE), lambda m: "WhatsApp" + (m.group(1) or "")),

@@ -1114,6 +1114,84 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(ctx._filler_cache, {})
                 ctx.debug_mode = False
 
+                # 10c. Continuous Home Listening Mode (/api/audio/chime + /api/audio/listen):
+                #      16 kHz mono WAV fast-path (0 ffmpeg subprocesses!), wake+cmd, standalone wake_armed,
+                #      armed follow-up, ambient ignored/recorded/private-dropped, voice stop, Resident-Only Wake!
+                ch_ack = get_json("/api/audio/chime?kind=ack")
+                self.assertTrue(base64.b64decode(ch_ack["wav_b64"]).startswith(b"RIFF"))
+                self.assertEqual(ch_ack["kind"], "ack")
+
+                import io
+                import wave
+
+                def _make_16k_wav_b64() -> str:
+                    buf = io.BytesIO()
+                    with wave.open(buf, "wb") as wf:
+                        wf.setnchannels(1)
+                        wf.setsampwidth(2)
+                        wf.setframerate(16000)
+                        wf.writeframes(b"\x02\x00" * 3200)  # 200 ms 16 kHz mono PCM16
+                    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+                wav16_b64 = _make_16k_wav_b64()
+                stt_reply = ["Hej Alfred, jaka jest pogoda?"]
+                ctx._stt_backend = MockSTTBackend("mock-pl", fn=lambda _pcm: (stt_reply[0], 0.96))
+
+                # 1) Wake word + command (uses zero-subprocess 16 kHz WAV fast-path!)
+                r_wc = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro"})
+                self.assertEqual(r_wc["action"], "command")
+                self.assertEqual(r_wc["command"], "jaka jest pogoda?")
+                self.assertEqual(r_wc["triggered_by"], "wake_word")
+                self.assertTrue(r_wc["is_wake"])
+                self.assertTrue(base64.b64decode(r_wc["ack_wav_b64"]).startswith(b"RIFF"))
+
+                # 2) Standalone wake word ("Alfred?") -> wake_armed + ack chime
+                stt_reply[0] = "Hej Alfred?"
+                r_wa = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro"})
+                self.assertEqual(r_wa["action"], "wake_armed")
+                self.assertTrue(r_wa["wake_only"])
+                self.assertTrue(base64.b64decode(r_wa["ack_wav_b64"]).startswith(b"RIFF"))
+
+                # 3) Armed follow-up without repeating "Alfred"
+                stt_reply[0] = "Jaka jest powierzchnia Polski?"
+                r_arm = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro", "armed": True})
+                self.assertEqual(r_arm["action"], "command")
+                self.assertEqual(r_arm["command"], "Jaka jest powierzchnia Polski?")
+                self.assertEqual(r_arm["triggered_by"], "armed_window")
+                self.assertIsNone(r_arm["ack_wav_b64"])
+
+                # 4) Ambient speech without wake word: ignored when save_to_memory=False
+                stt_reply[0] = "Kupmy jutro mleko i masło."
+                l1_before = len(fake_pg.saved_l1)
+                r_amb0 = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro", "save_to_memory": False})
+                self.assertEqual(r_amb0["action"], "ambient_ignored")
+                self.assertFalse(r_amb0["saved_to_memory"])
+                self.assertEqual(len(fake_pg.saved_l1), l1_before)
+
+                # 5) Ambient speech with save_to_memory=True -> saved to L1 (mirroring home AudioGateway!)
+                r_amb1 = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro", "save_to_memory": True})
+                self.assertEqual(r_amb1["action"], "ambient_recorded")
+                self.assertTrue(r_amb1["saved_to_memory"])
+                self.assertEqual(len(fake_pg.saved_l1), l1_before + 1)
+
+                # 6) Ambient speech in PRIVATE_MODE -> strictly dropped even when save_to_memory=True (DESIGN.md 1.2)
+                r_ambp = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro", "save_to_memory": True, "private_mode": True})
+                self.assertEqual(r_ambp["action"], "ambient_private_dropped")
+                self.assertFalse(r_ambp["saved_to_memory"])
+                self.assertEqual(len(fake_pg.saved_l1), l1_before + 1)
+
+                # 7) Voice barge-in stop command ("Alfred, cisza!")
+                stt_reply[0] = "Alfred, cisza!"
+                r_stp = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "przemek", "zone": "biuro", "barge_in_only": True})
+                self.assertEqual(r_stp["action"], "stop_speaking")
+                self.assertTrue(r_stp["is_stop"])
+
+                # 8) Resident-Only Wake: romek / guest ignored with ZERO chime & ZERO command
+                stt_reply[0] = "Alfred, włącz światło w salonie."
+                r_den = post_json("/api/audio/listen", {"audio_b64": wav16_b64, "speaker": "romek", "zone": "salon"})
+                self.assertEqual(r_den["action"], "wake_denied")
+                self.assertIsNone(r_den["ack_wav_b64"])
+
                 # 11. Interactive KG v2 (constant screen-space font + 4-level LOD), node-context, entity merge, Visibility Presets, Batch Cascading Reclassify, Backfill APIs
                 with urllib.request.urlopen(base + "/static/kg_graph.js", timeout=5) as js_r:
                     js_body = js_r.read().decode("utf-8")
