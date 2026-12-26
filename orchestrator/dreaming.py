@@ -309,6 +309,15 @@ class DreamingJob:
             max_msgs_per_batch=max_msgs_per_batch,
             platform=platform,
         )
+        person_reg = None
+        lid_map: dict[str, str] = {}
+        if hasattr(self.pg, "load_persons"):
+            try:
+                person_reg = self.pg.load_persons()
+                if hasattr(self.pg, "load_whatsapp_lid_map"):
+                    lid_map = self.pg.load_whatsapp_lid_map()
+            except Exception:
+                person_reg = None
         for batch in batches:
             msgs = batch.get("messages") or []
             if not msgs:
@@ -316,6 +325,8 @@ class DreamingJob:
             plat = str(batch.get("platform") or "whatsapp")
             chat_id = str(batch.get("chat_id") or "")
             chat_name = sanitize_untrusted(str(batch.get("chat_name") or chat_id or plat))[:80]
+            if person_reg is not None:
+                chat_name = person_reg.replace_known_phones_in_text(chat_name)[:80]
             batch_scope = str(batch.get("scope") or "HOUSEHOLD")
             if batch_scope not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
                 batch_scope = "HOUSEHOLD"
@@ -329,8 +340,12 @@ class DreamingJob:
 
             for m in msgs:
                 sender = sanitize_untrusted(str(m.get("sender_name") or "?"))[:40]
+                if person_reg is not None:
+                    sender = person_reg.normalize_participant(sender, lid_to_phone=lid_map)[:40]
                 raw_txt = sanitize_untrusted(str(m.get("content") or ""))
                 body = re.sub(r"\s+", " ", raw_txt).strip()[:500]
+                if person_reg is not None:
+                    body = person_reg.replace_known_phones_in_text(body)[:500]
                 sent_at = m.get("sent_at")
                 day_str = sent_at.strftime("%Y-%m-%d") if hasattr(sent_at, "strftime") else str(sent_at or "")[:10]
                 if day_str:
@@ -395,6 +410,24 @@ class DreamingJob:
             # Ensure informational chats (without explicit decisions/tasks) remain searchable in L2 & L3
             if not (new_l2.get("decisions") or new_l2.get("tasks") or new_l2.get("open_questions")):
                 new_l2["summary"] = " | ".join(clean_lines)[:420]
+            if person_reg is not None:
+                norm_parts: list[str] = []
+                seen_np: set[str] = set()
+                for p_raw in new_l2.get("participants") or []:
+                    np_s = person_reg.normalize_participant(str(p_raw or ""), lid_to_phone=lid_map)
+                    if np_s and np_s.lower() not in seen_np:
+                        seen_np.add(np_s.lower())
+                        norm_parts.append(np_s)
+                new_l2["participants"] = norm_parts or participants
+                new_l2["topic"] = person_reg.replace_known_phones_in_text(str(new_l2.get("topic") or ""))
+                for list_k in ("decisions", "tasks", "open_questions", "positions"):
+                    if isinstance(new_l2.get(list_k), list):
+                        new_l2[list_k] = [
+                            person_reg.replace_known_phones_in_text(str(x)) if isinstance(x, str) else x
+                            for x in new_l2[list_k]
+                        ]
+                if isinstance(new_l2.get("summary"), str):
+                    new_l2["summary"] = person_reg.replace_known_phones_in_text(new_l2["summary"])
 
             emb = None
             emb_text = l2_embedding_text(zone, new_l2)
@@ -515,8 +548,19 @@ class DreamingJob:
             self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="error")
             raise
 
+        person_reg_l3 = None
+        if hasattr(self.pg, "load_persons"):
+            try:
+                person_reg_l3 = self.pg.load_persons()
+            except Exception:
+                person_reg_l3 = None
+
         for nf in parsed.get("new_facts", []):
-            key = _norm_fact_key(nf.get("content", ""))
+            raw_content = str(nf.get("content", ""))
+            if person_reg_l3 is not None and raw_content:
+                raw_content = person_reg_l3.replace_known_phones_in_text(raw_content)
+                nf["content"] = raw_content
+            key = _norm_fact_key(raw_content)
             if not key:
                 continue
             ref_sids = self._resolve_l2_refs(nf.get("source_l2_refs"), idx_to_sid)
@@ -534,12 +578,15 @@ class DreamingJob:
             if priv_ref_scopes and not scope.startswith("PRIVATE:"):
                 scope = sorted(priv_ref_scopes)[0]
                 owner = scope.split(":", 1)[1]
+            about_s = str(nf.get("about", ""))
+            if person_reg_l3 is not None and about_s:
+                about_s = person_reg_l3.replace_known_phones_in_text(about_s)
             fid = self.pg.save_l3_fact_candidate(
                 scope=scope,
                 owner_id=owner,
                 category=nf.get("category", "other"),
                 content=nf["content"],
-                source=f"[dreaming:{kind}] {nf.get('about', '')}",
+                source=f"[dreaming:{kind}] {about_s}",
                 confirmed=False,
             )
             existing_by_key[key] = fid
@@ -553,14 +600,22 @@ class DreamingJob:
             stats["updates"] += 1
 
         for ent in parsed.get("entities", []):
+            ename = str(ent["name"])
+            if person_reg_l3 is not None:
+                ename = person_reg_l3.replace_known_phones_in_text(ename)
             self.pg.upsert_kg_entity(
-                kind=ent["kind"], name=ent["name"], aliases=ent.get("aliases", [])
+                kind=ent["kind"], name=ename, aliases=ent.get("aliases", [])
             )
             stats["entities"] += 1
 
         for rel in parsed.get("relations", []):
+            rsub = str(rel["subject"])
+            robj = str(rel["object"])
+            if person_reg_l3 is not None:
+                rsub = person_reg_l3.replace_known_phones_in_text(rsub)
+                robj = person_reg_l3.replace_known_phones_in_text(robj)
             self.pg.upsert_kg_relation(
-                subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"]
+                subject=rsub, predicate=rel["predicate"], obj=robj
             )
             stats["relations"] += 1
 

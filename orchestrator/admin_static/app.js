@@ -1827,6 +1827,7 @@ async function openLineageModal(layer, itemId) {
   modal.classList.remove("hidden");
 
   try {
+    if (!personsCache.length) await loadPersonsDirectorySilent();
     const data = await apiJson(`/api/debug/memory/lineage?layer=${encodeURIComponent(layer)}&id=${encodeURIComponent(itemId)}`);
     const it = data.item || {};
     const tok = data.filter_token || "";
@@ -1839,21 +1840,21 @@ async function openLineageModal(layer, itemId) {
 
     if (layer === "l3") {
       titleEl.textContent = `🔗 Źródła faktu L3 #${it.id}`;
-      subEl.textContent = `Kategoria: ${it.category || "—"} • pewność: ${Number(it.confidence ?? 1).toFixed(2)} • zapis: ${fmtTime(it.ts)} • źródło tekstowe: ${it.source || "—"}`;
+      subEl.textContent = `Kategoria: ${it.category || "—"} • pewność: ${Number(it.confidence ?? 1).toFixed(2)} • zapis: ${fmtTime(it.ts)} • źródło tekstowe: ${replaceKnownPhonesPlain(it.source || "—")}`;
       itemBox.innerHTML = `<div class="alert alert-info">
         <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <span class="pill pill-blue">${esc(it.category)}</span></div>
-        <strong>${esc(it.content)}</strong>
+        <strong>${renderTextWithKnownPersonsHtml(it.content)}</strong>
       </div>`;
     } else {
       let prettySum = it.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
-      titleEl.textContent = `🔗 Źródła wątku L2: ${it.topic || it.session_id}`;
+      titleEl.textContent = `🔗 Źródła wątku L2: ${replaceKnownPhonesPlain(it.topic || it.session_id)}`;
       subEl.textContent = `session_id: ${it.session_id} • strefa: ${it.zone} • aktualizacja: ${fmtTime(it.updated_at)}`;
       itemBox.innerHTML = `<div class="alert alert-info">
         <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <code>${esc(it.zone)}</code>
-          ${(it.participants || []).length ? `<span class="pill pill-muted">Uczestnicy: ${esc(it.participants.join(", "))}</span>` : ""}
+          ${(it.participants || []).length ? (it.participants || []).map((p) => personLinkPillHtml(p, { allowLink: true })).join(" ") : ""}
         </div>
-        <pre class="log-pre" style="max-height:110px;margin-top:4px">${esc(prettySum)}</pre>
+        <pre class="log-pre" style="max-height:110px;margin-top:4px">${renderTextWithKnownPersonsHtml(prettySum)}</pre>
       </div>`;
     }
 
@@ -1892,8 +1893,8 @@ async function openLineageModal(layer, itemId) {
             <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" data-open-lineage-layer="l2" data-open-lineage-id="${esc(t.session_id)}">🔍 Drzewo tego L2</button>
             <button type="button" class="btn btn-secondary btn-sm" data-lineage-jump="l2" data-lineage-q="session:${esc(t.session_id)}">Otwórz L2 →</button>
           </div>
-          <strong>${esc(t.topic || t.session_id)}</strong>
-          <div class="muted-note mt-4">${esc(sumText.slice(0, 320))}</div>
+          <strong>${renderTextWithKnownPersonsHtml(t.topic || t.session_id)}</strong>
+          <div class="muted-note mt-4">${renderTextWithKnownPersonsHtml(sumText.slice(0, 320))}</div>
         </div>`;
       }).join("");
       sections.push(`<div class="lineage-section">
@@ -1920,7 +1921,7 @@ async function openLineageModal(layer, itemId) {
             <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" data-open-lineage-layer="l3" data-open-lineage-id="${esc(f.id)}">🔍 Drzewo L3</button>
             <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l3" data-recl-id="${esc(f.id)}">🏷️</button>
           </div>
-          <div>${esc(f.content)}</div>
+          <div>${renderTextWithKnownPersonsHtml(f.content)}</div>
         </div>`;
       }).join("");
       sections.push(`<div class="lineage-section">
@@ -1973,11 +1974,11 @@ async function openLineageModal(layer, itemId) {
           <span>${fmtTime(m.ts)}</span>
           <span class="pill pill-purple">${platIcon} ${esc(m.platform)}</span>
           ${scopePillHtml(m.scope, m.flags)}
-          <strong>${esc(m.chat_name)}</strong>
+          <strong>${renderTextWithKnownPersonsHtml(m.chat_name)}</strong>
           <span>•</span> ${senderHtml}
           ${kindTag}
         </div>
-        <div class="${thumb ? "chat-msg-media-row mt-4" : ""}">${thumb}<div>${esc(m.content)}</div></div>
+        <div class="${thumb ? "chat-msg-media-row mt-4" : ""}">${thumb}<div>${renderTextWithKnownPersonsHtml(m.content)}</div></div>
       </div>`;
     }).join("");
     sections.push(`<div class="lineage-section">
@@ -1995,11 +1996,11 @@ async function openLineageModal(layer, itemId) {
         <div class="lineage-entry-meta">
           <span>${fmtTime(d.ts)}</span>
           <span class="pill pill-purple">${esc(d.platform)}</span>
-          <strong>${esc(d.chat_name)}</strong>
+          <strong>${renderTextWithKnownPersonsHtml(d.chat_name)}</strong>
           ${d.action_today ? '<span class="pill pill-warn">PILNE DZIŚ</span>' : ""}
           ${d.deadline ? `<code>termin: ${esc(d.deadline)}</code>` : ""}
         </div>
-        <div>${esc(d.summary)}</div>
+        <div>${renderTextWithKnownPersonsHtml(d.summary)}</div>
       </div>`).join("");
       sections.push(`<div class="lineage-section">
         <div class="lineage-section-head">
@@ -2219,6 +2220,7 @@ function closeMediaLightbox() {
 
 async function loadMemoryBrowse() {
   if (!debugModeEnabled) return;
+  if (!personsCache.length) await loadPersonsDirectorySilent();
   const layer = $("#browse-layer").value;
   const scope = $("#browse-scope") ? $("#browse-scope").value : "";
   const zone = $("#browse-zone").value;
@@ -2306,8 +2308,8 @@ async function loadMemoryBrowse() {
               <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l2" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
               <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="l2" data-del-item-id="${esc(r.id)}" title="Usuń wątek L2 (źródłowe L1/czaty zostaną odpięte)">🗑️</button>
             </div></td>
-        <td><strong>${esc(r.topic)}</strong><div class="quick-prompts mt-4">${(r.participants || []).map((p) => personLinkPillHtml(p, { allowLink: true, platform: (r.chat_platforms && r.chat_platforms[0]) || "whatsapp" })).join(" ") || '<span class="muted-note">—</span>'}</div></td>
-        <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
+        <td><strong>${renderTextWithKnownPersonsHtml(r.topic)}</strong><div class="quick-prompts mt-4">${(r.participants || []).map((p) => personLinkPillHtml(p, { allowLink: true, platform: (r.chat_platforms && r.chat_platforms[0]) || "whatsapp" })).join(" ") || '<span class="muted-note">—</span>'}</div></td>
+        <td><pre class="log-pre" style="max-height:140px">${renderTextWithKnownPersonsHtml(prettySum)}</pre></td>
       </tr>`;
     }).join("") || '<tr><td colspan="5" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
   } else if (layer === "l3") {
@@ -2335,14 +2337,14 @@ async function loadMemoryBrowse() {
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${ownerBadge}${flagsLine}${hiddenLine}</td>
       <td>
-        <div>${esc(r.content)}</div>
+        <div>${renderTextWithKnownPersonsHtml(r.content)}</div>
         <div class="source-bar">
           <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l3" data-open-lineage-id="${esc(r.id)}" title="Pokaż pełne drzewo źródeł (L2 → L1 i czaty)">🔍 Źródła</button>
           ${l2Pill}${l1Pill}${chatPill}
         </div>
         ${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}
       </td>
-      <td class="muted-note">${esc(r.source || "—")}</td>
+      <td class="muted-note">${renderTextWithKnownPersonsHtml(r.source || "—")}</td>
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
           <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div>
           <div class="btn-row mt-4">
@@ -2389,13 +2391,17 @@ async function loadMemoryBrowse() {
       const sharedPill = ownersArr.length >= 2
         ? ` <span class="pill pill-ok" title="Zdeduplikowana wiadomość widziana przez oba sparowane konta: ${esc(ownersArr.join(", "))}">👥 ${esc(ownersArr.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(" + "))}</span>`
         : "";
+      const chatPeer = !r.is_group ? findPersonInCache(r.chat_name) : null;
+      const chatTitleHtml = chatPeer
+        ? personLinkPillHtml(chatPeer)
+        : `<strong>${renderTextWithKnownPersonsHtml(r.chat_name)}</strong>`;
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span>${sharedPill}</div></td>
-      <td><strong>${esc(r.chat_name)}</strong><div class="mt-4">${senderBadge}</div></td>
+      <td>${chatTitleHtml}<div class="mt-4">${senderBadge}</div></td>
       <td>${kindBadge}${l2Link}</td>
-      <td><div class="${thumbHtml ? "chat-msg-media-row" : ""}">${thumbHtml}<div><div>${esc(r.content)}</div>
+      <td><div class="${thumbHtml ? "chat-msg-media-row" : ""}">${thumbHtml}<div><div>${renderTextWithKnownPersonsHtml(r.content)}</div>
         <div class="btn-row mt-4">
           ${r.has_media ? `<button type="button" class="btn btn-secondary btn-sm" data-lightbox-msg="${esc(r.id)}" title="Powiększ zdjęcie">🔍 Powiększ</button>` : ""}
           <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="messages" data-edit-item-id="${esc(r.id)}" title="Edytuj wiadomość">✏️</button>
@@ -2415,9 +2421,9 @@ async function loadMemoryBrowse() {
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.source_latest_at || r.ts)}</td>
-      <td>${scopePillHtml(r.scope)}<div class="mt-4"><strong>${esc(r.platform)}</strong>: ${esc(r.chat_name)}</div>${r.owner_user_id ? `<div class="mt-4">${personLinkPillHtml(r.owner_user_id)}</div>` : ""}</td>
+      <td>${scopePillHtml(r.scope)}<div class="mt-4"><strong>${esc(r.platform)}</strong>: ${renderTextWithKnownPersonsHtml(r.chat_name)}</div>${r.owner_user_id ? `<div class="mt-4">${personLinkPillHtml(r.owner_user_id)}</div>` : ""}</td>
       <td>${digestStatusPillHtml(r.status, r.action_today, r.recurrence)}</td>
-      <td>${esc(r.summary)}</td>
+      <td>${renderTextWithKnownPersonsHtml(r.summary)}</td>
       <td><code>${esc(r.deadline || "—")}</code>${expNote}
         <div class="btn-row mt-4">
           ${doneQuick}
@@ -3187,6 +3193,48 @@ let quickLinkCtx = null;
 function _normPhoneSuffix(val) {
   const digits = String(val || "").replace(/\D+/g, "");
   return digits.length >= 9 ? digits.slice(-9) : "";
+}
+
+const _TEXT_PHONE_RE = /(?:@whatsapp_\d{9,15}(?::[a-z0-9_.-]+)?|@?(?:\+|00)\d{1,3}(?:[\s\-\u00a0.]?\(?\d{2,4}\)?){2,5}|(?<![0-9:\-/.])\d{3}(?:[\s\-\u00a0]?\d{3}){2}(?![0-9\-/.])|(?<![0-9:\-/.])\d{11,15}(?![0-9\-/.]))(?:\s*\((?:WA|FB|Messenger|Signal|WhatsApp)\))?/gi;
+const _ISO_DATE_ONLY_RE = /^\d{4}[-/.]\d{2}[-/.]\d{2}$/;
+
+function _matchPhonePersonInCache(token) {
+  if (!token || !personsCache.length) return null;
+  const clean = String(token).replace(/\s*\((?:WA|FB|Signal|WhatsApp|Messenger)\)\s*$/i, "").split(":")[0].trim();
+  if (_ISO_DATE_ONLY_RE.test(clean)) return null;
+  const digits = clean.replace(/\D+/g, "");
+  if (digits.length < 9 || digits.length > 15) return null;
+  const tail9 = digits.slice(-9);
+  const hits = personsCache.filter((p) => (p.phone_numbers || []).some((ph) => _normPhoneSuffix(ph) === tail9));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+function replaceKnownPhonesPlain(text) {
+  const s = String(text ?? "");
+  if (!s || !personsCache.length || !/\d/.test(s)) return s;
+  return s.replace(_TEXT_PHONE_RE, (m) => {
+    const prof = _matchPhonePersonInCache(m);
+    return prof ? prof.display_name : m;
+  });
+}
+
+function renderTextWithKnownPersonsHtml(text) {
+  const s = String(text ?? "");
+  if (!s) return "";
+  if (!personsCache.length || !/\d/.test(s)) return esc(s);
+  let out = "";
+  let lastIdx = 0;
+  _TEXT_PHONE_RE.lastIndex = 0;
+  let match;
+  while ((match = _TEXT_PHONE_RE.exec(s)) !== null) {
+    const prof = _matchPhonePersonInCache(match[0]);
+    if (!prof) continue;
+    out += esc(s.slice(lastIdx, match.index));
+    out += personLinkPillHtml(prof);
+    lastIdx = match.index + match[0].length;
+  }
+  out += esc(s.slice(lastIdx));
+  return out;
 }
 
 function findPersonInCache(query) {

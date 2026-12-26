@@ -17,6 +17,16 @@ FULL_ACCESS_OWNERS = frozenset({"przemek", "marta"})
 
 _BRIDGE_SUFFIX_RE = re.compile(r"\s*\((?:WA|FB|Messenger|Signal|WhatsApp)\)\s*$", re.IGNORECASE)
 _PHONE_LIKE_RE = re.compile(r"(?:\+|00)?\d[\d\s\-().]{6,18}\d")
+_TEXT_PHONE_TOKEN_RE = re.compile(
+    r"(?:"
+    r"@whatsapp_\d{9,15}(?::[a-z0-9_.-]+)?"
+    r"|@?(?:\+|00)\d{1,3}(?:[\s\-\u00a0.]?\(?\d{2,4}\)?){2,5}"
+    r"|(?<![0-9:\-/.])\d{3}(?:[\s\-\u00a0]?\d{3}){2}(?![0-9\-/.])"
+    r"|(?<![0-9:\-/.])\d{11,15}(?![0-9\-/.])"
+    r")(?:\s*\((?:WA|FB|Messenger|Signal|WhatsApp)\))?",
+    re.IGNORECASE,
+)
+_ISO_DATE_RE = re.compile(r"^\d{4}[-/.]\d{2}[-/.]\d{2}$")
 _MXID_WA_RE = re.compile(r"^@?whatsapp_(?:lid-)?([a-z0-9_.-]+)(?::.*)?$", re.IGNORECASE)
 _MXID_FB_RE = re.compile(r"^@?(?:facebook|meta)_([a-z0-9_.-]+)(?::.*)?$", re.IGNORECASE)
 
@@ -334,6 +344,66 @@ class PersonRegistry:
                     return exact_hits[0]
 
         return None
+
+    def replace_known_phones_in_text(self, text: str) -> str:
+        """Replace phone numbers (and `@whatsapp_<phone>` / `<phone> (WA)`) belonging to known persons with `display_name`.
+
+        Strictly leaves unknown phone numbers, dates, prices, and arbitrary digit runs untouched.
+        """
+        raw = str(text or "")
+        if not raw or not any(ch.isdigit() for ch in raw):
+            return raw
+
+        def _sub(match: re.Match[str]) -> str:
+            tok = match.group(0)
+            core = strip_bridge_suffix(tok).strip()
+            if _ISO_DATE_RE.match(core):
+                return tok
+            # Strip optional Matrix domain suffix before extracting digits
+            no_dom = core.split(":", 1)[0]
+            digits = phone_digits(no_dom)
+            if len(digits) < 9 or len(digits) > 15:
+                return tok
+            hit = self.resolve_by_phone(digits)
+            if hit is None:
+                return tok
+            return hit.display_name
+
+        return _TEXT_PHONE_TOKEN_RE.sub(_sub, raw)
+
+    def replace_known_phones_in_json(self, raw_json: str) -> str:
+        """Apply `replace_known_phones_in_text` to every string leaf inside a JSON blob (preserving valid JSON)."""
+        s = str(raw_json or "")
+        if not s or not any(ch.isdigit() for ch in s):
+            return s
+        import json  # noqa: PLC0415
+
+        try:
+            obj = json.loads(s)
+        except Exception:
+            return self.replace_known_phones_in_text(s)
+
+        def _walk(node: Any) -> Any:
+            if isinstance(node, str):
+                return self.replace_known_phones_in_text(node)
+            if isinstance(node, list):
+                return [_walk(x) for x in node]
+            if isinstance(node, dict):
+                return {k: _walk(v) for k, v in node.items()}
+            return node
+
+        updated = _walk(obj)
+        return json.dumps(updated, ensure_ascii=False)
+
+    def normalize_participant(self, raw: str, *, lid_to_phone: Mapping[str, str] | None = None) -> str:
+        """Normalize a single L2 participant / speaker label using Persons Directory (phones, LIDs, WA/FB tags)."""
+        s = str(raw or "").strip()
+        if not s:
+            return s
+        hit = self.resolve_contact(sender_id=s if s.startswith("@") else "", sender_name=s, lid_to_phone=lid_to_phone)
+        if hit is not None:
+            return hit.display_name
+        return self.replace_known_phones_in_text(s)
 
 
 def default_household_registry() -> PersonRegistry:

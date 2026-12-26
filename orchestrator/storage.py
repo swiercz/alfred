@@ -642,7 +642,8 @@ class PostgresStore:
         return {"person": updated.to_dict()}
 
     def remap_archived_messages_to_persons(self, *, normalize_sender_names: bool = True) -> dict[str, Any]:
-        """Retroactively map existing `messages_archive` rows to canonical `persons.person_id` & display names."""
+        """Retroactively map `messages_archive`, `memory_l1`, `memory_l2`, `memory_l3`, `message_digests`, and KG
+        to canonical `persons.person_id` & display names (eliminating stale raw phone numbers everywhere)."""
         reg = self.load_persons()
         lid_map = self.load_whatsapp_lid_map()
 
@@ -684,20 +685,28 @@ class PostgresStore:
         checked = 0
         mapped = 0
         renamed = 0
+        chat_names_cleaned = 0
+        l1_updated = 0
+        l2_updated = 0
+        l3_updated = 0
+        digests_updated = 0
+        kg_updated = 0
         by_person: dict[str, int] = {}
         with self._tx() as cur:
+            # 1. messages_archive: sender_person_id, sender_name, and 1:1 chat_name
             cur.execute(
                 """
-                SELECT msg_id, platform, COALESCE(sender_id, ''), sender_name, sender_person_id
+                SELECT msg_id, platform, COALESCE(sender_id, ''), sender_name, sender_person_id, chat_name, is_group
                 FROM messages_archive
                 """
             )
             rows = cur.fetchall()
             checked = len(rows)
-            for mid, pl, sid, sname, cur_pid in rows:
+            for mid, pl, sid, sname, cur_pid, cname, is_grp in rows:
                 pl_s = str(pl)
                 sid_s = str(sid or "").strip()
                 sn_s = str(sname or "").strip()
+                cn_s = str(cname or "").strip()
                 clean_sn = strip_bridge_suffix(sn_s)
                 extra_phone = ""
                 eff_sid = sid_s
@@ -715,26 +724,156 @@ class PostgresStore:
                     phone=extra_phone,
                     lid_to_phone=lid_map,
                 )
-                if person is None:
-                    continue
-                new_name = person.display_name if normalize_sender_names else sn_s
-                need_update = (cur_pid != person.person_id) or (eff_sid and eff_sid != sid_s) or (new_name != sn_s)
+                new_pid = person.person_id if person is not None else cur_pid
+                new_name = (person.display_name if (person is not None and normalize_sender_names) else sn_s)
+                if person is None and normalize_sender_names:
+                    new_name = reg.replace_known_phones_in_text(sn_s)
+
+                new_cname = cn_s
+                if normalize_sender_names and cn_s:
+                    if not bool(is_grp):
+                        peer_hit = reg.resolve_contact(platform=pl_s, sender_name=cn_s, lid_to_phone=lid_map)
+                        if peer_hit is not None:
+                            new_cname = peer_hit.display_name
+                        else:
+                            new_cname = reg.replace_known_phones_in_text(cn_s)
+                    else:
+                        new_cname = reg.replace_known_phones_in_text(cn_s)
+
+                need_update = (
+                    (new_pid != cur_pid)
+                    or (eff_sid and eff_sid != sid_s)
+                    or (new_name != sn_s)
+                    or (new_cname != cn_s)
+                )
                 if need_update:
                     cur.execute(
                         """
                         UPDATE messages_archive
                         SET sender_person_id = %s,
                             sender_id = COALESCE(NULLIF(%s, ''), sender_id),
-                            sender_name = %s
+                            sender_name = %s,
+                            chat_name = %s
                         WHERE msg_id = %s
                         """,
-                        (person.person_id, eff_sid, new_name, int(mid)),
+                        (new_pid, eff_sid, new_name, new_cname, int(mid)),
                     )
                     if new_name != sn_s:
                         renamed += 1
-                mapped += 1
-                by_person[person.person_id] = by_person.get(person.person_id, 0) + 1
-        return {"checked": checked, "mapped": mapped, "display_names_cleaned": renamed, "by_person": by_person}
+                    if new_cname != cn_s:
+                        chat_names_cleaned += 1
+                if person is not None:
+                    mapped += 1
+                    by_person[person.person_id] = by_person.get(person.person_id, 0) + 1
+
+            # 2. memory_l1: speaker normalization if raw phone number was stored
+            cur.execute("SELECT utterance_id, speaker FROM memory_l1")
+            for uid, sp in cur.fetchall():
+                sp_s = str(sp or "")
+                new_sp = reg.normalize_participant(sp_s, lid_to_phone=lid_map)
+                if new_sp != sp_s:
+                    cur.execute("UPDATE memory_l1 SET speaker = %s WHERE utterance_id = %s", (new_sp, int(uid)))
+                    l1_updated += 1
+
+            # 3. memory_l2: participants, active_topic, rolling_summary, positions
+            cur.execute("SELECT session_id, participants, active_topic, rolling_summary, positions FROM memory_l2")
+            for sid_l2, parts_raw, topic_raw, sum_raw, pos_raw in cur.fetchall():
+                parts_in = list(parts_raw or [])
+                parts_out: list[str] = []
+                seen_parts: set[str] = set()
+                for p_el in parts_in:
+                    norm_p = reg.normalize_participant(str(p_el or ""), lid_to_phone=lid_map)
+                    if norm_p and norm_p.lower() not in seen_parts:
+                        seen_parts.add(norm_p.lower())
+                        parts_out.append(norm_p)
+                topic_in = str(topic_raw or "")
+                topic_out = reg.replace_known_phones_in_text(topic_in)
+                sum_in = str(sum_raw or "")
+                sum_out = reg.replace_known_phones_in_json(sum_in)
+                pos_in_json = json.dumps(list(pos_raw or []), ensure_ascii=False)
+                pos_out_json = reg.replace_known_phones_in_json(pos_in_json)
+                if parts_out != parts_in or topic_out != topic_in or sum_out != sum_in or pos_out_json != pos_in_json:
+                    cur.execute(
+                        """
+                        UPDATE memory_l2
+                        SET participants = %s::jsonb,
+                            active_topic = %s,
+                            rolling_summary = %s,
+                            positions = %s::jsonb
+                        WHERE session_id = %s
+                        """,
+                        (json.dumps(parts_out, ensure_ascii=False), topic_out, sum_out, pos_out_json, str(sid_l2)),
+                    )
+                    l2_updated += 1
+
+            # 4. memory_l3: content and source
+            cur.execute("SELECT fact_id, content, source FROM memory_l3")
+            for fid, cont_raw, src_raw in cur.fetchall():
+                cont_in, src_in = str(cont_raw or ""), str(src_raw or "")
+                cont_out = reg.replace_known_phones_in_text(cont_in)
+                src_out = reg.replace_known_phones_in_text(src_in)
+                if cont_out != cont_in or src_out != src_in:
+                    cur.execute(
+                        "UPDATE memory_l3 SET content = %s, source = %s WHERE fact_id = %s",
+                        (cont_out, src_out, int(fid)),
+                    )
+                    l3_updated += 1
+
+            # 5. message_digests: chat_name and summary
+            cur.execute("SELECT digest_id, chat_name, summary FROM message_digests")
+            for did, d_cn, d_sum in cur.fetchall():
+                cn_in, sum_in = str(d_cn or ""), str(d_sum or "")
+                cn_out = reg.replace_known_phones_in_text(cn_in)
+                sum_out = reg.replace_known_phones_in_text(sum_in)
+                if cn_out != cn_in or sum_out != sum_in:
+                    cur.execute(
+                        "UPDATE message_digests SET chat_name = %s, summary = %s WHERE digest_id = %s",
+                        (cn_out, sum_out, int(did)),
+                    )
+                    digests_updated += 1
+
+            # 6. kg_entities & kg_relations: replace raw phone node/endpoint names safely
+            cur.execute("SELECT entity_id, kind, name FROM kg_entities")
+            for eid, ekind, ename in cur.fetchall():
+                en_in = str(ename or "")
+                en_out = reg.replace_known_phones_in_text(en_in)
+                if en_out != en_in and en_out:
+                    cur.execute(
+                        "SELECT entity_id FROM kg_entities WHERE kind = %s AND name = %s AND entity_id <> %s LIMIT 1",
+                        (ekind, en_out, int(eid)),
+                    )
+                    if cur.fetchone() is None:
+                        cur.execute("UPDATE kg_entities SET name = %s, updated_at = NOW() WHERE entity_id = %s", (en_out, int(eid)))
+                        kg_updated += 1
+            cur.execute("SELECT relation_id, subject_name, predicate, object_name FROM kg_relations")
+            for rid, rsub, rpred, robj in cur.fetchall():
+                sub_in, obj_in = str(rsub or ""), str(robj or "")
+                sub_out = reg.replace_known_phones_in_text(sub_in)
+                obj_out = reg.replace_known_phones_in_text(obj_in)
+                if sub_out != sub_in or obj_out != obj_in:
+                    cur.execute(
+                        "SELECT relation_id FROM kg_relations WHERE subject_name = %s AND predicate = %s AND object_name = %s AND relation_id <> %s LIMIT 1",
+                        (sub_out, rpred, obj_out, int(rid)),
+                    )
+                    if cur.fetchone() is None:
+                        cur.execute(
+                            "UPDATE kg_relations SET subject_name = %s, object_name = %s WHERE relation_id = %s",
+                            (sub_out, obj_out, int(rid)),
+                        )
+                        kg_updated += 1
+
+        return {
+            "checked": checked,
+            "mapped": mapped,
+            "display_names_cleaned": renamed,
+            "chat_names_cleaned": chat_names_cleaned,
+            "l1_updated": l1_updated,
+            "l2_updated": l2_updated,
+            "l3_updated": l3_updated,
+            "digests_updated": digests_updated,
+            "kg_updated": kg_updated,
+            "by_person": by_person,
+        }
 
     def log_egress(self, rec: EgressRecord) -> None:
         """EgressGuard log_sink: persists metadata-only egress records (no payload content)."""

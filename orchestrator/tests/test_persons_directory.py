@@ -137,6 +137,26 @@ class TestPersonsDirectoryUnit(unittest.TestCase):
         )
         self.assertEqual(sc_coworker, "PRIVATE:przemek")
 
+    def test_replace_known_phones_in_text_json_and_participants(self) -> None:
+        reg = default_household_registry()
+        # Multiple phone formats -> display_name; unknown phones, dates & times untouched!
+        txt = "Dnia 2026-12-26 o 16:00 +48 665 763 670 (WA) i 517-459-221 ustalili z +48 500 111 222 (nieznany) i @whatsapp_48665763670:alfred.local"
+        cleaned = reg.replace_known_phones_in_text(txt)
+        self.assertEqual(
+            cleaned,
+            "Dnia 2026-12-26 o 16:00 Przemek i Marta ustalili z +48 500 111 222 (nieznany) i Przemek",
+        )
+        # Valid JSON preserved when normalizing L2 rolling_summary
+        raw_json = '{"decisions": ["+48 665 763 670 odbiera Romka"], "tasks": ["+48517459221 kupi bilety"]}'
+        cleaned_json = reg.replace_known_phones_in_json(raw_json)
+        import json as _json
+        parsed = _json.loads(cleaned_json)
+        self.assertEqual(parsed["decisions"], ["Przemek odbiera Romka"])
+        self.assertEqual(parsed["tasks"], ["Marta kupi bilety"])
+        self.assertEqual(reg.normalize_participant("+48 665 763 670 (WA)"), "Przemek")
+        self.assertEqual(reg.normalize_participant("48517459221"), "Marta")
+        self.assertEqual(reg.normalize_participant("+48 500 111 222 (WA)"), "+48 500 111 222 (WA)")
+
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL persons directory E2E")
 class TestPersonsDirectoryLivePostgres(unittest.TestCase):
@@ -144,6 +164,9 @@ class TestPersonsDirectoryLivePostgres(unittest.TestCase):
         pg = PostgresStore()
         pid = f"test_osoba_{os.getpid()}"
         msg_ids: list[int] = []
+        l2_sid = f"l2:test:remap_{pid}"
+        l3_fid: int | None = None
+        dig_id: int | None = None
         try:
             # Core owners cannot be deleted
             with self.assertRaises(PermissionError):
@@ -179,7 +202,7 @@ class TestPersonsDirectoryLivePostgres(unittest.TestCase):
                     platform=plat,
                     external_event_id=eid,
                     chat_id=f"!chat_{eid}",
-                    chat_name="Test",
+                    chat_name="+48 699 888 777 (WA)",
                     is_group=False,
                     sender_name=sname,
                     sender_id=sid,
@@ -190,19 +213,70 @@ class TestPersonsDirectoryLivePostgres(unittest.TestCase):
                 assert mid is not None
                 msg_ids.append(mid)
 
-            # Retroactive remap maps all 3 messages to Ciocia Krystyna and cleans sender_name!
+            # Seed L2, L3, and Digest rows containing the raw spaced phone number!
+            pg.upsert_l2_state(
+                session_id=l2_sid,
+                zone="chat:whatsapp",
+                state={
+                    "participants": ["+48 699 888 777 (WA)", "Przemek"],
+                    "topic": "Czat z +48 699 888 777",
+                    "decisions": ["+48 699 888 777 przyjedzie w niedzielę"],
+                    "tasks": [],
+                    "open_questions": [],
+                    "positions": ["+48699888777 potwierdziła"],
+                },
+            )
+            l3_fid = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD",
+                owner_id="przemek",
+                category="family",
+                content="+48 699 888 777 mieszka w Poznaniu.",
+                source="[dreaming] czat +48 699 888 777",
+                confirmed=True,
+            )
+            dig_id = pg.save_message_digest(
+                platform="whatsapp",
+                chat_id=f"!chat_t_wa_{pid}",
+                chat_name="+48 699 888 777 (WA)",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                summary="+48 699 888 777 zapytała o obiad.",
+                action_today=False,
+                source_msg_ids=[msg_ids[0]],
+            )
+
+            # Retroactive remap maps messages AND cleans raw phone numbers across L2, L3, digests & 1:1 chat_name!
             rm = pg.remap_archived_messages_to_persons(normalize_sender_names=True)
             self.assertEqual(rm["by_person"].get(pid), 3)
+            self.assertGreaterEqual(rm["chat_names_cleaned"], 3)
+            self.assertGreaterEqual(rm["l2_updated"], 1)
+            self.assertGreaterEqual(rm["l3_updated"], 1)
+            self.assertGreaterEqual(rm["digests_updated"], 1)
             with pg._tx() as cur:
                 cur.execute(
-                    "SELECT sender_person_id, sender_name FROM messages_archive WHERE msg_id = ANY(%s)",
+                    "SELECT sender_person_id, sender_name, chat_name FROM messages_archive WHERE msg_id = ANY(%s)",
                     (msg_ids,),
                 )
                 rows = cur.fetchall()
                 self.assertEqual(len(rows), 3)
-                for spid, sname in rows:
+                for spid, sname, cname in rows:
                     self.assertEqual(spid, pid)
                     self.assertEqual(sname, "Ciocia Krystyna")
+                    self.assertEqual(cname, "Ciocia Krystyna")
+                cur.execute("SELECT participants, active_topic, rolling_summary FROM memory_l2 WHERE session_id = %s", (l2_sid,))
+                l2_parts, l2_topic, l2_sum = cur.fetchone()
+                self.assertEqual(l2_parts, ["Ciocia Krystyna", "Przemek"])
+                self.assertEqual(l2_topic, "Czat z Ciocia Krystyna")
+                self.assertIn("Ciocia Krystyna przyjedzie", l2_sum)
+                self.assertNotIn("699", l2_sum)
+                cur.execute("SELECT content, source FROM memory_l3 WHERE fact_id = %s", (l3_fid,))
+                l3_c, l3_s = cur.fetchone()
+                self.assertEqual(l3_c, "Ciocia Krystyna mieszka w Poznaniu.")
+                self.assertIn("Ciocia Krystyna", l3_s)
+                cur.execute("SELECT chat_name, summary FROM message_digests WHERE digest_id = %s", (dig_id,))
+                d_cn, d_sum = cur.fetchone()
+                self.assertEqual(d_cn, "Ciocia Krystyna")
+                self.assertEqual(d_sum, "Ciocia Krystyna zapytała o obiad.")
 
             # Link an additional WhatsApp LID onto the same person
             linked = pg.link_contact_to_person(
@@ -238,6 +312,11 @@ class TestPersonsDirectoryLivePostgres(unittest.TestCase):
             self.assertEqual(match_row["kg_entity_name"], "Ciocia Krystyna")
         finally:
             with pg._tx() as cur:
+                if dig_id is not None:
+                    cur.execute("DELETE FROM message_digests WHERE digest_id = %s", (dig_id,))
+                if l3_fid is not None:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = %s", (l3_fid,))
+                cur.execute("DELETE FROM memory_l2 WHERE session_id = %s", (l2_sid,))
                 if msg_ids:
                     cur.execute("DELETE FROM messages_archive WHERE msg_id = ANY(%s)", (msg_ids,))
                 cur.execute("DELETE FROM kg_entities WHERE name = 'Ciocia Krystyna'")

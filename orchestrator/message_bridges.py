@@ -1014,6 +1014,29 @@ class MatrixReadOnlyIngestor:
             if resolved is not None:
                 sender_person_id = resolved.person_id
                 sender_name = resolved.display_name
+            else:
+                sender_name = reg.replace_known_phones_in_text(raw_sender_name)
+            if not is_group:
+                peer_uids = [u for u in human_members.keys() if not u.lower().startswith(f"@{owner.lower()}:")]
+                peer_hit = None
+                for puid in peer_uids:
+                    cand = reg.resolve_contact(
+                        platform=platform,
+                        sender_id=puid,
+                        sender_name=human_members.get(puid) or chat_name,
+                        lid_to_phone=lid_map,
+                    )
+                    if cand is not None and cand.person_id != owner.lower():
+                        peer_hit = cand
+                        break
+                if peer_hit is None:
+                    peer_hit = reg.resolve_contact(platform=platform, sender_name=chat_name, lid_to_phone=lid_map)
+                if peer_hit is not None:
+                    chat_name = peer_hit.display_name
+                else:
+                    chat_name = reg.replace_known_phones_in_text(chat_name)
+            else:
+                chat_name = reg.replace_known_phones_in_text(chat_name)
         override: str | None = None
         if self.scope_override_lookup:
             if canonical_chat_id and canonical_chat_id != room_id:
@@ -1425,6 +1448,12 @@ class MatrixReadOnlyIngestor:
         if not summary_text:
             summary_text = f"{source} — {first.sender_name}: {first.content[:180]}"
 
+        reg_d, _ = self._get_person_directory()
+        eff_chat_name = first.chat_name
+        if reg_d is not None:
+            summary_text = reg_d.replace_known_phones_in_text(summary_text)
+            eff_chat_name = reg_d.replace_known_phones_in_text(eff_chat_name)
+
         # Deterministic temporal guard: historical messages or past deadlines NEVER stay in "co na dzisiaj"!
         parsed_due = parse_deadline_date(deadline)
         status = "active"
@@ -1459,7 +1488,7 @@ class MatrixReadOnlyIngestor:
         digest_id = self.store.save_message_digest(
             platform=first.platform,
             chat_id=first.canonical_chat_id or first.chat_id,
-            chat_name=first.chat_name,
+            chat_name=eff_chat_name,
             owner_user_id=owner,
             scope=first.scope,
             summary=summary_text,
