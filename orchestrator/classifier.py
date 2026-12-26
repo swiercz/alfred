@@ -556,3 +556,230 @@ class AdaptiveQueryClassifier:
         lbl = RouteTarget(raw["label"])
         self.learn(text, lbl, source="gemma")
         return lbl
+
+
+# ---------------------------------------------------------------------------
+# Zero-Extra-Latency Semantic Past-Recall Trigger (gates historical memory_l2 search)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PastRecallDecision:
+    """Decision whether a query semantically asks about past conversations/discussions (L2 archive)."""
+
+    triggered: bool
+    score: float
+    reason: str
+
+
+PAST_RECALL_POSITIVES: tuple[str, ...] = (
+    "O czym rozmawialiśmy wcześniej?",
+    "O czym ostatnio rozmawialiśmy z Martą?",
+    "Co ustaliliśmy wczoraj albo w zeszłym tygodniu?",
+    "Co zdecydowaliśmy w tej rozmowie o wakacjach i remoncie?",
+    "Czy rozmawialiśmy kiedyś o zmianie samochodu albo przedszkola?",
+    "Co Marta mówiła wcześniej na temat wyjazdu?",
+    "Przypomnij mi naszą dawną rozmowę o remoncie łazienki.",
+    "Na czym stanęła nasza ostatnia dyskusja?",
+    "Co wtedy ustaliliśmy w sprawie zakupu działki?",
+    "Czy pamiętasz co mówiliśmy miesiąc temu o kredycie?",
+    "Wróćmy do tego wątku, o którym gadaliśmy parę dni temu.",
+    "Co było ustalone w tamtej rozmowie na WhatsAppie?",
+    "Jakie były argumenty i stanowiska w naszej dyskusji?",
+    "O czym pisał Tomek w zeszłym miesiącu na czacie?",
+    "Przypomnij co uzgodniliśmy w zeszłym roku na temat urlopu.",
+    "Kto miał się tym zająć według naszych wcześniejszych ustaleń?",
+    "Jak zakończyła się tamta rozmowa z wykonawcą?",
+    "Co dokładnie obiecałem załatwić podczas ostatniej rozmowy?",
+)
+
+PAST_RECALL_NEGATIVES: tuple[str, ...] = (
+    "Zgaś światło w kuchni.",
+    "Ustaw w salonie dwadzieścia dwa stopnie.",
+    "Dopisz mleko i chleb do listy zakupów.",
+    "Jaka jest teraz temperatura w salonie?",
+    "Dlaczego niebo jest niebieskie?",
+    "Czym się różnią szachy turniejowe od zwykłych?",
+    "Co polecisz jako prezent dla chłopca w wieku trzech lat?",
+    "Podaj prosty przepis na naleśniki.",
+    "Jaka jest najwyższa góra w Europie?",
+    "Ile trwa lot z Warszawy do Tokio?",
+    "Na co Romek ma uczulenie?",
+    "Co mam jutro w kalendarzu?",
+    "O której jutro jest zebranie w przedszkolu?",
+    "Kiedy jest następny wywóz śmieci?",
+    "Zaplanuj weekend w górach dla rodziny.",
+    "Ile kosztuje bilet na pociąg?",
+    "Jaka jest jutro pogoda w Krakowie?",
+    "Włącz tryb nocny w domu.",
+    "Co jest na naszej liście zakupów?",
+    "Ile kalorii ma jabłko?",
+    "Jak naprawić cieknący kran?",
+    "Jakie leki bierze Marta?",
+)
+
+_PAST_RECALL_LEXICAL_RE = re.compile(
+    r"\b("
+    r"rozmawialiśm\w*|ustaliliśm\w*|zdecydowaliśm\w*|uzgodniliśm\w*|gadaliśm\w*|wspominaliśm\w*|omawialiśm\w*|"
+    r"(?:mówił|powiedział|pisał|napisał|obiecał)[aąeęi]?[mś]?\s+(?:\w+\s+){0,2}(?:wcześniej|ostatnio|wczoraj|kiedyś|wtedy|temu)|"
+    r"przypomnij(?:\s+mi)?\s+(?:nasz[ąaęe]|tamt[ąaęe]|dawn[ąaęe]|poprzedni[ąaęe]|ostatni[ąaęe]|co\s+(?:ustal|uzgodn|mówi|zdecyd|pisa))|"
+    r"o\s+czym\s+(?:ostatnio\s+|wcześniej\s+|wczoraj\s+|kiedyś\s+)?(?:rozmaw|gad|pisa|mów)|"
+    r"na\s+czym\s+stanęł|"
+    r"(?:wcześniejsz|poprzedni|dawn|tamt|ostatni)\w*\s+(?:rozmow|ustaleni|dyskusj|wąt[ek]|czac)|"
+    r"wróćmy\s+do\s+(?:tego\s+wątku|tamtej\s+rozmowy|naszej\s+rozmowy)|"
+    r"w\s+zeszłym\s+(?:tygodniu|miesiącu|roku)|"
+    r"(?:parę|kilka|dwa|trzy|tydzień|miesiąc|rok)\s+(?:dni|tygodni|miesięcy|lat)?\s*temu"
+    r")",
+    re.IGNORECASE,
+)
+
+_FAST_NON_PAST_HA_RE = re.compile(
+    r"^\s*(?:alfred(?:zie)?[\s,]*)?(?:włącz|wyłącz|zgaś|zapal|przyciemnij|rozjaśnij|podnieś|opuść|ustaw|podkręć|dopisz|dodaj|odhacz)\b",
+    re.IGNORECASE,
+)
+
+
+class NeedsPastL2Detector:
+    """Sub-millisecond semantic detector gating historical `memory_l2` DB queries.
+
+    Reuses the already-computed 1024-dim `OnnxE5Embedder` query vector (0 extra inference cost)
+    so normal present/HA/encyclopedia turns incur ZERO extra DB queries and <0.2 ms overhead.
+    """
+
+    def __init__(self, *, margin: float = 0.015, min_pos_sim: float = 0.80) -> None:
+        self.margin = float(margin)
+        self.min_pos_sim = float(min_pos_sim)
+        self._embedder: Any = None
+        self._lock = threading.RLock()
+        self._pos_matrix: Any = None
+        self._neg_matrix: Any = None
+        self._pos_vecs: list[list[float]] = []
+        self._neg_vecs: list[list[float]] = []
+
+    @property
+    def semantic_active(self) -> bool:
+        return self._embedder is not None and len(self._pos_vecs) > 0 and len(self._neg_vecs) > 0
+
+    def attach_embedder(self, embedder: Any, *, cache_dir: Path | str | None = None) -> bool:
+        if embedder is None:
+            return False
+        cls_name = type(embedder).__name__
+        if cls_name == "HashingPolishEmbedder" and not getattr(embedder, "is_semantic", False):
+            return False
+        if not hasattr(embedder, "embed_query"):
+            return False
+
+        with self._lock:
+            self._embedder = embedder
+            if cache_dir is None:
+                cache_dir = os.environ.get("ALFRED_ROUTER_CACHE_DIR", "/tmp")
+            cache_path: Path | None = None
+            try:
+                sig = json.dumps(
+                    {
+                        "embedder": cls_name,
+                        "model": getattr(embedder, "model_path", ""),
+                        "pos": list(PAST_RECALL_POSITIVES),
+                        "neg": list(PAST_RECALL_NEGATIVES),
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                digest = hashlib.sha256(sig).hexdigest()[:16]
+                cache_path = Path(cache_dir) / f"alfred_past_l2_e5_{digest}.npz"
+            except Exception:
+                cache_path = None
+
+            pos_vecs: list[list[float]] | None = None
+            neg_vecs: list[list[float]] | None = None
+            if cache_path is not None and cache_path.is_file():
+                try:
+                    import numpy as np  # noqa: PLC0415
+
+                    z = np.load(cache_path)
+                    pa, na = z["pos"], z["neg"]
+                    if pa.shape[0] == len(PAST_RECALL_POSITIVES) and na.shape[0] == len(PAST_RECALL_NEGATIVES):
+                        pos_vecs = pa.tolist()
+                        neg_vecs = na.tolist()
+                except Exception as exc:
+                    log.debug("Past-L2 E5 cache load skipped: %s", exc)
+
+            if pos_vecs is None or neg_vecs is None:
+                pos_vecs = [list(embedder.embed_query(t)) for t in PAST_RECALL_POSITIVES]
+                neg_vecs = [list(embedder.embed_query(t)) for t in PAST_RECALL_NEGATIVES]
+                if cache_path is not None:
+                    try:
+                        import numpy as np  # noqa: PLC0415
+
+                        cache_path.parent.mkdir(parents=True, exist_ok=True)
+                        np.savez(
+                            cache_path,
+                            pos=np.asarray(pos_vecs, dtype=np.float32),
+                            neg=np.asarray(neg_vecs, dtype=np.float32),
+                        )
+                    except Exception as exc:
+                        log.debug("Past-L2 E5 cache write skipped: %s", exc)
+
+            self._pos_vecs = pos_vecs
+            self._neg_vecs = neg_vecs
+            try:
+                import numpy as np  # noqa: PLC0415
+
+                self._pos_matrix = np.asarray(pos_vecs, dtype=np.float32)
+                self._neg_matrix = np.asarray(neg_vecs, dtype=np.float32)
+            except Exception:
+                self._pos_matrix = None
+                self._neg_matrix = None
+            return True
+
+    def detect(self, text: str, *, query_embedding: Sequence[float] | None = None) -> PastRecallDecision:
+        q = (text or "").strip()
+        if not q:
+            return PastRecallDecision(False, 0.0, "empty")
+
+        lex_hit = bool(_PAST_RECALL_LEXICAL_RE.search(q))
+        if (_HARD_LOCAL_HA_RE.search(q) or _FAST_NON_PAST_HA_RE.search(q)) and not lex_hit:
+            return PastRecallDecision(False, -1.0, "ha_command_bypass")
+
+        if self.semantic_active:
+            with self._lock:
+                q_vec = query_embedding
+                if q_vec is None:
+                    try:
+                        q_vec = self._embedder.embed_query(q)
+                    except Exception:
+                        q_vec = None
+                if q_vec is not None and len(q_vec) == len(self._pos_vecs[0]):
+                    if self._pos_matrix is not None and self._neg_matrix is not None:
+                        import numpy as np  # noqa: PLC0415
+
+                        qv = np.asarray(q_vec, dtype=np.float32)
+                        q_norm = float(np.linalg.norm(qv))
+                        if q_norm > 0.0:
+                            qv = qv / q_norm
+                        p_sims = sorted((self._pos_matrix @ qv).tolist(), reverse=True)
+                        n_sims = sorted((self._neg_matrix @ qv).tolist(), reverse=True)
+                    else:
+                        q_norm = math.sqrt(sum(float(x) * float(x) for x in q_vec)) or 1.0
+                        qn = [float(x) / q_norm for x in q_vec]
+                        p_sims = sorted((sum(a * b for a, b in zip(v, qn)) for v in self._pos_vecs), reverse=True)
+                        n_sims = sorted((sum(a * b for a, b in zip(v, qn)) for v in self._neg_vecs), reverse=True)
+
+                    pos_s = 0.65 * p_sims[0] + 0.35 * (p_sims[1] if len(p_sims) > 1 else p_sims[0])
+                    neg_s = 0.65 * n_sims[0] + 0.35 * (n_sims[1] if len(n_sims) > 1 else n_sims[0])
+                    delta = pos_s - neg_s
+                    if lex_hit and pos_s >= (self.min_pos_sim - 0.05):
+                        return PastRecallDecision(
+                            True,
+                            round(delta, 4),
+                            f"semantic+lexical (pos={pos_s:.3f}, neg={neg_s:.3f}, delta={delta:+.4f})",
+                        )
+                    triggered = (pos_s >= self.min_pos_sim) and (delta >= self.margin)
+                    return PastRecallDecision(
+                        triggered,
+                        round(delta, 4),
+                        f"semantic (pos={pos_s:.3f}, neg={neg_s:.3f}, delta={delta:+.4f})",
+                    )
+
+        if lex_hit:
+            return PastRecallDecision(True, 1.0, "lexical past-recall cue")
+        return PastRecallDecision(False, 0.0, "lexical no past-recall cue")

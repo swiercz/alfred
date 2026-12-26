@@ -112,6 +112,9 @@ class _FakePG:
         self.purge_calls: list[dict[str, Any]] = []
         self.saved_l1: list[dict[str, Any]] = []
         self.vault_reads: list[dict[str, Any]] = []
+        self.l2_search_calls: list[str] = []
+        self.saved_l2: list[dict[str, Any]] = []
+        self.uncompressed_batches: list[dict[str, Any]] = []
         self.l3_rows = [
             L3Fact(fact_id=1, scope="HOUSEHOLD", content="Romek chodzi do przedszkola Motylki.", owner_id="przemek", category="family"),
             L3Fact(fact_id=2, scope="PRIVATE:przemek", content="TAJNY prezent urodzinowy dla Marty: zegarek.", owner_id="przemek", category="gift"),
@@ -130,7 +133,57 @@ class _FakePG:
         self.vault_reads.append(kwargs)
 
     def recent_l2_summaries(self, **_kw: Any) -> list[dict[str, Any]]:
-        return []
+        return [
+            {
+                "session_id": r["session_id"],
+                "zone": r["zone"],
+                "topic": r["state"].get("topic", ""),
+                "summary": " ".join(r["state"].get("decisions", [])),
+                "updated_at": "2026-12-26T01:00:00+00:00",
+            }
+            for r in self.saved_l2
+        ]
+
+    def search_memory_l2(self, query: str, **_kw: Any) -> list[dict[str, Any]]:
+        self.l2_search_calls.append(query)
+        return [
+            {
+                "session_id": "l2:chat:whatsapp:hist1:2026-11-10:1",
+                "zone": "chat:whatsapp",
+                "topic": "Marta — Remont łazienki",
+                "participants": ["Marta", "Przemek"],
+                "summary": "Ustalenia: remont łazienki zaczynamy w maju.",
+                "updated_at": "2026-11-10T18:00:00+00:00",
+            }
+        ]
+
+    def fetch_uncompressed_chat_batches(self, **_kw: Any) -> list[dict[str, Any]]:
+        return list(self.uncompressed_batches)
+
+    def upsert_l2_state(self, *, session_id: str, zone: str, state: dict[str, Any], embedding: Any = None) -> None:
+        self.saved_l2.append({"session_id": session_id, "zone": zone, "state": dict(state), "embedding": embedding})
+
+    def mark_messages_compressed_to_l2(self, msg_ids: list[int], _sid: str | None) -> int:
+        self.uncompressed_batches = []
+        return len(msg_ids)
+
+    def recent_l3_facts(self, **_kw: Any) -> list[L3Fact]:
+        return list(self.l3_rows[:1])
+
+    def save_l3_fact_candidate(self, **_kw: Any) -> int:
+        return 99
+
+    def set_l3_embedding(self, _fid: int, _emb: Any) -> None:
+        pass
+
+    def upsert_kg_entity(self, **_kw: Any) -> None:
+        pass
+
+    def upsert_kg_relation(self, **_kw: Any) -> None:
+        pass
+
+    def record_kb_job(self, **_kw: Any) -> int:
+        return 1
 
     def delete_recent_l1(self, **_kw: Any) -> int:
         return 2
@@ -152,7 +205,7 @@ class _FakePG:
         return {
             "vaults_accessible": False,
             "l1": {"total": 12, "last_24h": 4, "refined": 10, "earliest": None, "latest": None, "by_zone": []},
-            "l2": {"total": 3, "earliest": None, "latest": None, "by_zone": []},
+            "l2": {"total": 3, "with_embeddings": 2, "earliest": None, "latest": None, "by_zone": []},
             "l3": {"total_public": 1, "confirmed": 1, "with_embeddings": 1, "earliest": None, "latest": None, "by_category": []},
             "kg": {"entities": 2, "relations": 1},
             "messages": {"total_public": 0, "by_platform_kind": [], "digests_total": 0, "digests_action_today": 0},
@@ -181,9 +234,9 @@ class _FakePG:
     def admin_chat_apps_stats(self) -> dict[str, Any]:
         wa_n = len(getattr(self, "archived_messages", []))
         return {
-            "whatsapp": {"platform": "whatsapp", "messages_total": wa_n, "text_count": wa_n, "voice_count": 0, "image_count": 0, "unique_chats": 1 if wa_n else 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
-            "messenger": {"platform": "messenger", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
-            "signal": {"platform": "signal", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "whatsapp": {"platform": "whatsapp", "messages_total": wa_n, "text_count": wa_n, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": len(self.uncompressed_batches), "unique_chats": 1 if wa_n else 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "messenger": {"platform": "messenger", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
+            "signal": {"platform": "signal", "messages_total": 0, "text_count": 0, "voice_count": 0, "image_count": 0, "compressed_count": 0, "uncompressed_count": 0, "unique_chats": 0, "digests_total": 0, "digests_action_today": 0, "earliest": None, "latest": None, "top_chats": []},
         }
 
     def admin_delete_chat_messages(self, *, platform: str, chat_name: str = "", dry_run: bool = True) -> dict[str, Any]:
@@ -436,8 +489,57 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(len(fake_r.stream_entries), 0)
                 self.assertIn("<PHONE_1>", chat_res["pii_masked"])
                 self.assertIn("Canberra", chat_res["text"])
+                # Normal general query MUST NOT trigger historical L2 DB search (0 extra latency!)
+                self.assertFalse(chat_res["past_l2_triggered"])
+                self.assertEqual(chat_res["historical_l2_used"], 0)
+                self.assertEqual(fake_pg.l2_search_calls, [])
                 for sent_payload in fake_gem.received_prompts:
                     self.assertNotIn("TAJNY prezent", sent_payload)
+
+                # 2z. Past-recall query MUST trigger historical L2 search and stay 100% local (Bocian, 0 Gemini!)
+                gem_before_l2 = len(fake_gem.received_prompts)
+                with patch("orchestrator.turn_handler.stream_openai_sse", return_value=iter(["Ustaliliście start remontu łazienki w maju."])):
+                    past_res = post_json(
+                        "/api/chat",
+                        {
+                            "question": "Co ustaliliśmy w zeszłym miesiącu o remoncie łazienki?",
+                            "speaker": "przemek",
+                            "zone": "biuro",
+                            "house_mode": "SOLO_PRZEMEK",
+                        },
+                    )
+                self.assertTrue(past_res["past_l2_triggered"])
+                self.assertEqual(past_res["historical_l2_used"], 1)
+                self.assertEqual(len(fake_pg.l2_search_calls), 1)
+                self.assertEqual(past_res["backend"], "bocian")
+                self.assertEqual(len(fake_gem.received_prompts), gem_before_l2)
+                self.assertTrue(past_res["debug_context"]["past_l2_triggered"])
+                self.assertEqual(len(past_res["debug_context"]["past_l2_hits"]), 1)
+
+                # 2zz. On-demand chat archive -> L2/L3 compression endpoint (/api/bridges/compress)
+                fake_pg.uncompressed_batches = [
+                    {
+                        "platform": "whatsapp",
+                        "chat_id": "!r_compress:alfred.local",
+                        "chat_name": "Tomek",
+                        "is_group": False,
+                        "owner_user_id": "przemek",
+                        "messages": [
+                            {"msg_id": 77, "platform": "whatsapp", "chat_id": "!r_compress:alfred.local", "chat_name": "Tomek", "sender_name": "Tomek", "content": "Spotkamy się w sobotę o 18:00 w pizzerii.", "sent_at": "2026-12-20T12:00:00+00:00"},
+                        ],
+                    }
+                ]
+                def _fake_compress_skill(skill_name: str, _inputs: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+                    if skill_name == "l2-update":
+                        return {"choices": [{"message": {"content": json.dumps({"zone": "chat:whatsapp", "participants": ["Tomek"], "topic": "Kolacja w sobotę", "decisions": ["Spotkanie w sobotę o 18:00 w pizzerii."], "tasks": [], "open_questions": [], "positions": []}, ensure_ascii=False)}}]}
+                    return {"choices": [{"message": {"content": json.dumps({"new_facts": [{"content": "Spotkanie z Tomkiem w pizzerii w sobotę o 18:00.", "about": "Tomek", "category": "events", "scope": "HOUSEHOLD", "secret_cue": None}], "updates": [], "entities": [{"name": "Tomek", "kind": "person", "aliases": []}], "relations": []}, ensure_ascii=False)}}]}
+
+                with patch.object(ctx.llm, "run_skill", side_effect=_fake_compress_skill):
+                    comp_res = post_json("/api/bridges/compress", {"max_batches": 4, "run_l3": True})
+                self.assertEqual(comp_res["batches_processed"], 1)
+                self.assertEqual(comp_res["l2_sessions_created"], 1)
+                self.assertEqual(comp_res["l3"]["new_facts"], 1)
+                self.assertEqual(comp_res["remaining_uncompressed"], 0)
 
                 # 2a. Vault usage in Admin Web Chat MUST follow real HouseMode & channel rules!
                 #     - SOLO_PRZEMEK + public: unlocks PRIVATE:przemek, forces LOCAL Bocian (0 Gemini!),
@@ -800,6 +902,70 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                 all_e = created_e_ids + ([priv_e_id] if priv_e_id is not None else [])
                 if all_e:
                     cur.execute("DELETE FROM kg_entities WHERE entity_id = ANY(%s)", (all_e,))
+
+    def test_live_l2_hybrid_search_and_chat_batch_compression_flags(self) -> None:
+        from orchestrator.embeddings import HashingPolishEmbedder
+
+        pg = PostgresStore()
+        emb = HashingPolishEmbedder()
+        sid_old = "l2:test:hist_search_9921"
+        sid_cur = "l2:test:cur_search_9921"
+        ext_id = "test_compress_msg_9921"
+        msg_id: int | None = None
+        try:
+            st_old = {
+                "participants": ["Marta", "Przemek"],
+                "topic": "Remont tarasu drewnianego",
+                "decisions": ["Wybrano modrzew syberyjski, realizacja w czerwcu."],
+                "tasks": [{"who": "Przemek", "what": "zamówić deski modrzewiowe", "when": "maj"}],
+                "open_questions": [],
+                "positions": [],
+            }
+            pg.upsert_l2_state(
+                session_id=sid_old,
+                zone="chat:whatsapp",
+                state=st_old,
+                embedding=emb.embed_passage("Temat: Remont tarasu drewnianego. Wybrano modrzew syberyjski."),
+            )
+            pg.upsert_l2_state(
+                session_id=sid_cur,
+                zone="biuro",
+                state={"participants": ["Przemek"], "topic": "Bieżąca sesja tarasu", "decisions": ["test"], "tasks": [], "open_questions": [], "positions": []},
+                embedding=emb.embed_passage("Bieżąca sesja tarasu"),
+            )
+            hits = pg.search_memory_l2(
+                "Co ustaliliśmy o remoncie tarasu i modrzewiu?",
+                limit=4,
+                query_embedding=emb.embed_query("remont tarasu modrzew"),
+                exclude_session_ids=[sid_cur],
+            )
+            sids = [h["session_id"] for h in hits]
+            self.assertIn(sid_old, sids)
+            self.assertNotIn(sid_cur, sids)
+
+            # Verify uncompressed chat batch fetch + idempotent compression marking
+            msg_id = pg.save_archived_message(
+                platform="whatsapp",
+                external_event_id=ext_id,
+                chat_id="!test_chat_9921:alfred.local",
+                chat_name="TestChat9921",
+                is_group=False,
+                sender_name="Tomek",
+                owner_user_id="przemek",
+                content="Testowa wiadomość o remoncie tarasu modrzewiowego 9921.",
+            )
+            self.assertIsNotNone(msg_id)
+            batches = pg.fetch_uncompressed_chat_batches(max_batches=50, platform="whatsapp")
+            found = [b for b in batches if b["chat_id"] == "!test_chat_9921:alfred.local"]
+            self.assertEqual(len(found), 1)
+            self.assertEqual(pg.mark_messages_compressed_to_l2([int(msg_id)], sid_old), 1)
+            batches_after = pg.fetch_uncompressed_chat_batches(max_batches=50, platform="whatsapp")
+            self.assertFalse(any(b["chat_id"] == "!test_chat_9921:alfred.local" for b in batches_after))
+        finally:
+            with pg._tx() as cur:
+                cur.execute("DELETE FROM memory_l2 WHERE session_id IN (%s, %s)", (sid_old, sid_cur))
+                if msg_id is not None:
+                    cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (msg_id,))
 
 
 if __name__ == "__main__":

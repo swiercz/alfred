@@ -38,7 +38,7 @@ from .message_bridges import (
     build_local_voice_note_stt,
     parse_matrix_sync_accounts,
 )
-from .router import RouteTarget, get_default_classifier
+from .router import RouteTarget, get_default_classifier, get_default_past_l2_detector
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
 from .turn_handler import TurnHandler
@@ -162,6 +162,11 @@ def run_daemon(
             log.info("Attached %s semantic vector index to AdaptiveQueryClassifier", type(embedder).__name__)
     except Exception as exc:
         log.warning("Could not attach semantic embedder to router: %s", exc)
+    try:
+        if get_default_past_l2_detector().attach_embedder(embedder):
+            log.info("Attached %s semantic vector index to NeedsPastL2Detector", type(embedder).__name__)
+    except Exception as exc:
+        log.warning("Could not attach semantic embedder to NeedsPastL2Detector: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
     signal_conn = SignalConnector()
     _calendar_conn = CalendarConnector()
@@ -215,6 +220,7 @@ def run_daemon(
         pg=pg,
         embedder=embedder,
         l2_provider=pipeline.get_l2_summary,
+        active_l2_session_provider=pipeline.get_active_session_id,
         privacy_provider=hps.privacy_state_for,
         person_registry=hps.registry,
         signal_connector=signal_conn,

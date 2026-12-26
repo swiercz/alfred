@@ -9,7 +9,7 @@ import logging
 import os
 import re
 import time
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Sequence
 
 from .egress import EgressRecord
 from .embeddings import format_pgvector
@@ -24,6 +24,70 @@ def default_pg_dsn() -> str:
         "ALFRED_PG_DSN",
         "postgresql://alfred:alfred_local_dev@127.0.0.1:5432/alfred",
     )
+
+
+def format_l2_rolling_summary(raw: Any) -> str:
+    """Format stored `memory_l2.rolling_summary` JSON/text into a compact Polish human-readable summary."""
+    if not raw:
+        return ""
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            return raw
+    else:
+        parsed = raw
+    if not isinstance(parsed, dict):
+        return str(raw)
+    parts: list[str] = []
+    if parsed.get("summary"):
+        parts.append(str(parsed["summary"]))
+    if parsed.get("decisions"):
+        parts.append("Ustalenia: " + "; ".join(str(x) for x in parsed["decisions"]))
+    if parsed.get("tasks"):
+        t_items: list[str] = []
+        for x in parsed["tasks"]:
+            if isinstance(x, Mapping):
+                who = str(x.get("who") or "").strip()
+                what = str(x.get("what") or "").strip()
+                when = str(x.get("when") or "").strip()
+                piece = f"{who}: {what}".strip(": ")
+                if when:
+                    piece = f"{piece} ({when})"
+                if piece:
+                    t_items.append(piece)
+            elif x:
+                t_items.append(str(x))
+        if t_items:
+            parts.append("Zadania: " + "; ".join(t_items))
+    if parsed.get("open_questions"):
+        parts.append("Otwarte pytania: " + "; ".join(str(x) for x in parsed["open_questions"]))
+    return " ".join(parts)
+
+
+def l2_embedding_text(zone: str, state: Mapping[str, Any]) -> str:
+    """Build concise Polish text for embedding an L2 conversation thread into pgvector (1024-dim)."""
+    parts: list[str] = []
+    topic = str(state.get("topic") or state.get("active_topic") or "").strip()
+    if topic:
+        parts.append(f"Temat: {topic}")
+    if zone:
+        parts.append(f"Strefa: {zone}")
+    participants = [str(p).strip() for p in (state.get("participants") or []) if str(p).strip()]
+    if participants:
+        parts.append("Uczestnicy: " + ", ".join(participants))
+    summ = format_l2_rolling_summary(state)
+    if summ:
+        parts.append(summ)
+    positions = state.get("positions") or []
+    pos_txt = "; ".join(
+        f"{p.get('who', '')}: {p.get('stance', '')}".strip(": ")
+        for p in positions
+        if isinstance(p, Mapping) and (p.get("who") or p.get("stance"))
+    )
+    if pos_txt:
+        parts.append("Stanowiska: " + pos_txt)
+    return ". ".join(parts)
 
 
 class PostgresStore:
@@ -417,35 +481,12 @@ class PostgresStore:
                     """,
                     (int(days), int(limit)),
                 )
-            def _format_l2_summary(raw: Any) -> str:
-                if not raw:
-                    return ""
-                if isinstance(raw, str):
-                    try:
-                        parsed = json.loads(raw)
-                    except ValueError:
-                        return raw
-                else:
-                    parsed = raw
-                if not isinstance(parsed, dict):
-                    return str(raw)
-                parts: list[str] = []
-                if parsed.get("summary"):
-                    parts.append(str(parsed["summary"]))
-                if parsed.get("decisions"):
-                    parts.append("Ustalenia: " + "; ".join(str(x) for x in parsed["decisions"]))
-                if parsed.get("tasks"):
-                    parts.append("Zadania: " + "; ".join(str(x) for x in parsed["tasks"]))
-                if parsed.get("open_questions"):
-                    parts.append("Otwarte pytania: " + "; ".join(str(x) for x in parsed["open_questions"]))
-                return " ".join(parts)
-
             return [
                 {
                     "session_id": r[0],
                     "zone": r[1],
                     "topic": r[2],
-                    "summary": _format_l2_summary(r[3]),
+                    "summary": format_l2_rolling_summary(r[3]),
                     "updated_at": r[4].isoformat() if r[4] else "",
                 }
                 for r in cur.fetchall()
@@ -589,7 +630,7 @@ class PostgresStore:
             )
             return int(cur.rowcount)
 
-    # --- L2 rolling conversation state ---
+    # --- L2 rolling conversation state & historical thread search ---
 
     def upsert_l2_state(
         self,
@@ -597,20 +638,23 @@ class PostgresStore:
         session_id: str,
         zone: str,
         state: Mapping[str, Any],
+        embedding: list[float] | None = None,
     ) -> None:
-        """Persist L2 state permanently in PostgreSQL (expires_at = NULL)."""
+        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with optional 1024-dim embedding."""
+        vec_lit = format_pgvector(embedding) if embedding else None
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l2 (
-                    session_id, zone, participants, active_topic, positions, rolling_summary, expires_at
-                ) VALUES (%s, %s, %s::jsonb, %s, %s::jsonb, %s, NULL)
+                    session_id, zone, participants, active_topic, positions, rolling_summary, embedding, expires_at
+                ) VALUES (%s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL)
                 ON CONFLICT (session_id) DO UPDATE SET
                     updated_at = NOW(),
                     participants = EXCLUDED.participants,
                     active_topic = EXCLUDED.active_topic,
                     positions = EXCLUDED.positions,
-                    rolling_summary = EXCLUDED.rolling_summary
+                    rolling_summary = EXCLUDED.rolling_summary,
+                    embedding = COALESCE(EXCLUDED.embedding, memory_l2.embedding)
                 """,
                 (
                     session_id,
@@ -631,8 +675,233 @@ class PostgresStore:
                         },
                         ensure_ascii=False,
                     ),
+                    vec_lit,
                 ),
             )
+
+    def set_l2_embedding(self, session_id: str, embedding: list[float]) -> None:
+        with self._tx() as cur:
+            cur.execute(
+                "UPDATE memory_l2 SET embedding = %s::vector WHERE session_id = %s",
+                (format_pgvector(embedding), str(session_id)),
+            )
+
+    def search_memory_l2(
+        self,
+        query: str,
+        *,
+        limit: int = 4,
+        days: int = 365,
+        query_embedding: Sequence[float] | None = None,
+        max_vector_distance: float | None = None,
+        exclude_session_ids: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        """Hybrid RRF search over historical memory_l2 threads (GIN FTS + stem ILIKE + pgvector HNSW)."""
+        q = (query or "").strip()
+        if not q and not query_embedding:
+            return []
+        lim = max(1, min(int(limit), 12))
+        excl = [str(s) for s in exclude_session_ids if s]
+        base_clauses = ["updated_at >= NOW() - (%s * INTERVAL '1 day')"]
+        base_params: list[Any] = [int(days)]
+        if excl:
+            base_clauses.append("NOT (session_id = ANY(%s))")
+            base_params.append(excl)
+        base_where = " AND ".join(base_clauses)
+
+        rrf_k = 60.0
+        scores: dict[str, float] = {}
+        rows_by_id: dict[str, dict[str, Any]] = {}
+
+        def _row_to_item(r: tuple[Any, ...]) -> dict[str, Any]:
+            return {
+                "session_id": str(r[0]),
+                "zone": str(r[1]),
+                "topic": str(r[2] or ""),
+                "participants": list(r[3] or []),
+                "summary": format_l2_rolling_summary(r[4]),
+                "updated_at": r[5].isoformat() if r[5] else "",
+            }
+
+        with self._tx() as cur:
+            # 1. GIN FTS + Polish content-word stem ILIKE fallback
+            fts_rows: list[tuple[Any, ...]] = []
+            if q:
+                cur.execute(
+                    f"""
+                    SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                    FROM memory_l2
+                    WHERE {base_where}
+                      AND search_tsv @@ plainto_tsquery('simple', %s)
+                    ORDER BY ts_rank(search_tsv, plainto_tsquery('simple', %s)) DESC, updated_at DESC
+                    LIMIT %s
+                    """,
+                    (*base_params, q, q, lim * 2),
+                )
+                fts_rows = cur.fetchall()
+                if not fts_rows:
+                    stop = {
+                        "rozmawialiśmy", "ustaliliśmy", "zdecydowaliśmy", "uzgodniliśmy", "gadaliśmy",
+                        "mówiliśmy", "wczoraj", "ostatnio", "wcześniej", "kiedyś", "wtedy", "temu",
+                        "tydzień", "miesiąc", "zeszłym", "tygodniu", "miesiącu", "roku", "przypomnij",
+                        "pamiętasz", "naszą", "nasza", "naszej", "rozmowę", "rozmowie", "rozmowa",
+                        "dyskusja", "dyskusji", "temat", "sprawie", "wątek", "wątku", "czym", "jakie",
+                        "było", "były", "jest", "kiedy", "gdzie", "marta", "przemek", "czacie", "whatsappie",
+                    }
+                    tokens = [t for t in re.findall(r"[a-ząćęłńóśźż0-9]{4,}", q.lower()) if t not in stop]
+                    if tokens:
+                        like_parts: list[str] = []
+                        like_params: list[Any] = []
+                        for tok in sorted(tokens, key=len, reverse=True)[:4]:
+                            stem = tok[: max(4, len(tok) - 2)]
+                            like_parts.append("(active_topic ILIKE %s OR rolling_summary ILIKE %s)")
+                            like_params.extend([f"%{stem}%", f"%{stem}%"])
+                        cur.execute(
+                            f"""
+                            SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                            FROM memory_l2
+                            WHERE {base_where}
+                              AND ({' OR '.join(like_parts)})
+                            ORDER BY updated_at DESC
+                            LIMIT %s
+                            """,
+                            (*base_params, *like_params, lim * 2),
+                        )
+                        fts_rows = cur.fetchall()
+
+            for rank, r in enumerate(fts_rows, start=1):
+                item = _row_to_item(r)
+                sid = item["session_id"]
+                rows_by_id[sid] = item
+                scores[sid] = scores.get(sid, 0.0) + 1.0 / (rrf_k + rank)
+
+            # 2. Vector semantic search (pgvector HNSW cosine distance)
+            if query_embedding:
+                vec_lit = format_pgvector(query_embedding)
+                if max_vector_distance is not None:
+                    cur.execute(
+                        f"""
+                        SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                        FROM memory_l2
+                        WHERE {base_where}
+                          AND embedding IS NOT NULL
+                          AND (embedding <=> %s::vector) <= %s
+                        ORDER BY embedding <=> %s::vector ASC
+                        LIMIT %s
+                        """,
+                        (*base_params, vec_lit, float(max_vector_distance), vec_lit, lim * 2),
+                    )
+                else:
+                    cur.execute(
+                        f"""
+                        SELECT session_id, zone, active_topic, participants, rolling_summary, updated_at
+                        FROM memory_l2
+                        WHERE {base_where}
+                          AND embedding IS NOT NULL
+                        ORDER BY embedding <=> %s::vector ASC
+                        LIMIT %s
+                        """,
+                        (*base_params, vec_lit, lim * 2),
+                    )
+                for rank, r in enumerate(cur.fetchall(), start=1):
+                    item = _row_to_item(r)
+                    sid = item["session_id"]
+                    rows_by_id[sid] = item
+                    scores[sid] = scores.get(sid, 0.0) + 1.0 / (rrf_k + rank)
+
+        ranked = sorted(scores.keys(), key=lambda sid: scores[sid], reverse=True)[:lim]
+        return [rows_by_id[sid] for sid in ranked]
+
+    def fetch_uncompressed_chat_batches(
+        self,
+        *,
+        max_batches: int = 12,
+        max_msgs_per_batch: int = 30,
+        platform: str | None = None,
+        gap_days: int = 7,
+    ) -> list[dict[str, Any]]:
+        """Group uncompressed non-private messages_archive rows into coherent per-chat chronological batches."""
+        clauses = ["compressed_to_l2 = FALSE", "scope NOT LIKE 'PRIVATE:%%'"]
+        params: list[Any] = []
+        if platform in ("whatsapp", "messenger", "signal"):
+            clauses.append("platform = %s")
+            params.append(platform)
+        row_limit = max(100, int(max_batches) * int(max_msgs_per_batch) * 2)
+        params.append(row_limit)
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT msg_id, platform, chat_id, chat_name, is_group, sender_name,
+                       owner_user_id, kind, content, sent_at
+                FROM messages_archive
+                WHERE {' AND '.join(clauses)}
+                ORDER BY platform ASC, chat_id ASC, sent_at ASC, msg_id ASC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+
+        batches: list[dict[str, Any]] = []
+        cur_batch: dict[str, Any] | None = None
+        last_sent: dt.datetime | None = None
+        gap_delta = dt.timedelta(days=max(1, int(gap_days)))
+
+        for r in rows:
+            msg = {
+                "msg_id": int(r[0]),
+                "platform": str(r[1]),
+                "chat_id": str(r[2]),
+                "chat_name": str(r[3] or r[2]),
+                "is_group": bool(r[4]),
+                "sender_name": str(r[5] or "?"),
+                "owner_user_id": str(r[6] or "przemek"),
+                "kind": str(r[7] or "text"),
+                "content": str(r[8] or ""),
+                "sent_at": r[9],
+            }
+            need_new = (
+                cur_batch is None
+                or cur_batch["platform"] != msg["platform"]
+                or cur_batch["chat_id"] != msg["chat_id"]
+                or len(cur_batch["messages"]) >= max_msgs_per_batch
+                or (last_sent is not None and msg["sent_at"] is not None and (msg["sent_at"] - last_sent) > gap_delta)
+            )
+            if need_new:
+                if len(batches) >= max_batches:
+                    break
+                cur_batch = {
+                    "platform": msg["platform"],
+                    "chat_id": msg["chat_id"],
+                    "chat_name": msg["chat_name"],
+                    "is_group": msg["is_group"],
+                    "owner_user_id": msg["owner_user_id"],
+                    "messages": [],
+                }
+                batches.append(cur_batch)
+            cur_batch["messages"].append(msg)
+            last_sent = msg["sent_at"]
+        return batches
+
+    def mark_messages_compressed_to_l2(
+        self,
+        msg_ids: Sequence[int],
+        l2_session_id: str | None,
+    ) -> int:
+        ids = [int(x) for x in msg_ids]
+        if not ids:
+            return 0
+        with self._tx() as cur:
+            cur.execute(
+                """
+                UPDATE messages_archive
+                SET compressed_to_l2 = TRUE,
+                    l2_session_id = %s
+                WHERE msg_id = ANY(%s)
+                """,
+                (l2_session_id, ids),
+            )
+            return int(cur.rowcount)
 
     def get_l2_state(self, session_id: str) -> dict[str, Any] | None:
         with self._tx() as cur:
@@ -929,8 +1198,10 @@ class PostgresStore:
             cur.execute("SELECT zone, COUNT(*) FROM memory_l1 GROUP BY zone ORDER BY COUNT(*) DESC")
             l1_zones = [{"zone": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
-            cur.execute("SELECT COUNT(*), MIN(started_at), MAX(updated_at) FROM memory_l2")
-            l2_tot, l2_min, l2_max = cur.fetchone()
+            cur.execute(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE embedding IS NOT NULL), MIN(started_at), MAX(updated_at) FROM memory_l2"
+            )
+            l2_tot, l2_emb, l2_min, l2_max = cur.fetchone()
             cur.execute("SELECT zone, COUNT(*) FROM memory_l2 GROUP BY zone ORDER BY COUNT(*) DESC")
             l2_zones = [{"zone": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
 
@@ -997,6 +1268,7 @@ class PostgresStore:
             },
             "l2": {
                 "total": int(l2_tot or 0),
+                "with_embeddings": int(l2_emb or 0),
                 "earliest": l2_min.isoformat() if l2_min else None,
                 "latest": l2_max.isoformat() if l2_max else None,
                 "by_zone": l2_zones,
@@ -1137,6 +1409,8 @@ class PostgresStore:
                 "text_count": 0,
                 "voice_count": 0,
                 "image_count": 0,
+                "compressed_count": 0,
+                "uncompressed_count": 0,
                 "unique_chats": 0,
                 "digests_total": 0,
                 "digests_action_today": 0,
@@ -1152,6 +1426,8 @@ class PostgresStore:
                        COUNT(*) FILTER (WHERE kind = 'text'),
                        COUNT(*) FILTER (WHERE kind = 'voice'),
                        COUNT(*) FILTER (WHERE kind = 'image'),
+                       COUNT(*) FILTER (WHERE compressed_to_l2 = TRUE),
+                       COUNT(*) FILTER (WHERE compressed_to_l2 = FALSE),
                        COUNT(DISTINCT chat_id),
                        MIN(sent_at),
                        MAX(sent_at)
@@ -1170,9 +1446,11 @@ class PostgresStore:
                         "text_count": int(r[2] or 0),
                         "voice_count": int(r[3] or 0),
                         "image_count": int(r[4] or 0),
-                        "unique_chats": int(r[5] or 0),
-                        "earliest": r[6].isoformat() if r[6] else None,
-                        "latest": r[7].isoformat() if r[7] else None,
+                        "compressed_count": int(r[5] or 0),
+                        "uncompressed_count": int(r[6] or 0),
+                        "unique_chats": int(r[7] or 0),
+                        "earliest": r[8].isoformat() if r[8] else None,
+                        "latest": r[9].isoformat() if r[9] else None,
                     }
                 )
             cur.execute(

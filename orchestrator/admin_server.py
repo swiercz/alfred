@@ -44,6 +44,7 @@ from audio.tts import PiperTTSBackend, default_piper_model_path
 
 from .apartment import build_default_safety_policy
 from .connectors import SignalConnector
+from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
@@ -60,7 +61,7 @@ from .message_bridges import (
 )
 from .pii import PolishPiiScrubber
 from .privacy import HouseMode, PrivacyState, filter_l3_facts
-from .router import RouteTarget, classify_query, get_default_classifier
+from .router import RouteTarget, classify_query, get_default_classifier, get_default_past_l2_detector, needs_past_l2
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore
 from .streaming import GeminiClient, GeminiModelRouter
 from .turn_handler import TurnHandler, has_sensitive_context
@@ -799,6 +800,11 @@ class AlfredAdminContext:
                     log.info("Admin startup: attached %s semantic index to query router", type(self.embedder).__name__)
             except Exception as exc:
                 log.warning("Admin startup: could not attach semantic embedder to router: %s", exc)
+            try:
+                if get_default_past_l2_detector().attach_embedder(self.embedder):
+                    log.info("Admin startup: attached %s semantic index to NeedsPastL2Detector", type(self.embedder).__name__)
+            except Exception as exc:
+                log.warning("Admin startup: could not attach semantic embedder to past-L2 detector: %s", exc)
 
     def _build_turn_handler(self) -> TurnHandler:
         ha = HomeAssistantClient(safety=self.safety)
@@ -976,6 +982,41 @@ class AlfredAdminContext:
         res = ingestor.backfill_all_rooms(max_pages_per_room=max_pages_per_room)
         res["invites_accepted"] = invites_res
         return res
+
+    def compress_chat_archives(
+        self,
+        *,
+        max_batches: int = 8,
+        platform: str | None = None,
+        run_l3: bool = True,
+    ) -> dict[str, Any]:
+        """On-demand compression of archived WA/Messenger/Signal chats -> L2 (Gemma + pgvector) -> L3 + KG."""
+        job = DreamingJob(
+            llm=self.llm,
+            pg=self.pg,
+            classifier=self.classifier,
+            embedder=self.embedder,
+        )
+        chat_l2 = job.compress_chat_messages_to_l2(
+            max_batches=max(1, min(int(max_batches), 40)),
+            platform=platform or None,
+        )
+        l3_stats: dict[str, Any] = {
+            "new_facts": 0,
+            "updates": 0,
+            "entities": 0,
+            "relations": 0,
+            "skipped": True,
+        }
+        if run_l3 and chat_l2.get("l2_sessions_created", 0) > 0:
+            l3_stats = job.run_consolidation(kind="manual", lookback_days=1, lookback_hours=1)
+        chat_stats = self.pg.admin_chat_apps_stats()
+        remaining = sum(int(v.get("uncompressed_count") or 0) for v in chat_stats.values())
+        return {
+            **chat_l2,
+            "l3": l3_stats,
+            "remaining_uncompressed": remaining,
+        }
 
     # --- Local Polish Voice I/O (Piper PL TTS + Parakeet INT8 STT, 100% offline on Newton) ---
 
@@ -1387,12 +1428,18 @@ class AlfredAdminContext:
         vault_withheld = len(vault_candidates) > len(vault_allowed)
 
         l2_summary = ""
+        active_l2_sid: str | None = None
         try:
             recent_l2 = [s for s in self.pg.recent_l2_summaries(hours=6, limit=8) if s.get("zone") == zone]
             if recent_l2:
                 l2_summary = str(recent_l2[-1].get("summary") or "")
+                active_l2_sid = str(recent_l2[-1].get("session_id") or "") or None
         except Exception as exc:
             log.debug("Admin chat L2 fetch failed: %s", exc)
+
+        # Zero-extra-latency semantic past-recall gate: ONLY query historical memory_l2 when asking about past threads!
+        past_l2_dec = needs_past_l2(q, query_embedding=q_emb)
+        historical_l2: list[dict[str, Any]] = []
 
         # Search archived WhatsApp/Messenger/Signal messages & Gemma digests when privacy allows household context
         chat_messages: list[dict[str, Any]] = []
@@ -1401,6 +1448,19 @@ class AlfredAdminContext:
             (not privacy.remote_audience) and mode_enum in (HouseMode.SOLO_PRZEMEK, HouseMode.SOLO_MARTA, HouseMode.FAMILY)
         )
         if household_ok:
+            if past_l2_dec.triggered and hasattr(self.pg, "search_memory_l2"):
+                try:
+                    max_l2_dist = 0.25 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
+                    historical_l2 = self.pg.search_memory_l2(
+                        q,
+                        limit=4,
+                        days=365,
+                        query_embedding=q_emb,
+                        max_vector_distance=max_l2_dist,
+                        exclude_session_ids=(active_l2_sid,) if active_l2_sid else (),
+                    )
+                except Exception as exc:
+                    log.debug("Admin chat historical L2 search failed: %s", exc)
             try:
                 chat_messages = self.pg.search_messages_archive(q, limit=6)
             except Exception as exc:
@@ -1465,6 +1525,7 @@ class AlfredAdminContext:
                 presence_label=presence_label,
                 l3_candidates=raw_l3,
                 l2_summary=l2_summary,
+                historical_l2=historical_l2,
                 chat_messages=chat_messages,
                 message_digests=message_digests,
                 query_embedding=q_emb,
@@ -1489,7 +1550,7 @@ class AlfredAdminContext:
             "route": res.route.value,
             "pre_router_confidence": round(pre_decision.confidence, 3),
             "pre_router_reason": pre_decision.reason,
-            "sensitive_context_downgrade": has_sensitive_context(eff_allowed) or bool(chat_messages),
+            "sensitive_context_downgrade": has_sensitive_context(eff_allowed) or bool(chat_messages) or bool(historical_l2),
             "backend": res.backend,
             "model_used": (
                 self.gemini.last_used_model
@@ -1501,6 +1562,8 @@ class AlfredAdminContext:
             "pii_masked": pii_tags,
             "l3_used": len(eff_allowed),
             "l3_public_used": len(public_allowed),
+            "historical_l2_used": len(historical_l2),
+            "past_l2_triggered": bool(past_l2_dec.triggered),
             "messages_used": len(chat_messages),
             "digests_used": len(message_digests),
             "vault_used": vault_used,
@@ -1529,6 +1592,18 @@ class AlfredAdminContext:
                 "channel": ch,
                 "vault_used": vault_used,
                 "vault_withheld": vault_withheld,
+                "past_l2_triggered": bool(past_l2_dec.triggered),
+                "past_l2_score": past_l2_dec.score,
+                "past_l2_reason": past_l2_dec.reason,
+                "past_l2_hits": [
+                    {
+                        "session_id": h.get("session_id"),
+                        "zone": h.get("zone"),
+                        "topic": h.get("topic"),
+                        "updated_at": h.get("updated_at"),
+                    }
+                    for h in historical_l2
+                ],
                 "messages_archive_hits": len(chat_messages),
                 "digests_hits": len(message_digests),
                 "memory_save": memory_save,
@@ -1751,6 +1826,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/bridges/backfill":
                     pages = max(1, min(int(body.get("max_pages_per_room") or 15), 50))
                     self._send_json(ctx.trigger_bridges_backfill(max_pages_per_room=pages))
+                elif path == "/api/bridges/compress":
+                    max_b = max(1, min(int(body.get("max_batches") or 8), 40))
+                    plat = str(body.get("platform") or "").strip().lower() or None
+                    run_l3 = bool(body.get("run_l3", True))
+                    self._send_json(ctx.compress_chat_archives(max_batches=max_b, platform=plat, run_l3=run_l3))
                 elif path == "/api/bridges/whatsapp/import":
                     b64 = str(body.get("file_b64") or "")
                     text_raw = str(body.get("text") or "")

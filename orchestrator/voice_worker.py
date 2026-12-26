@@ -32,6 +32,7 @@ from .connectors import SignalConnector
 from .embeddings import Embedder, HashingPolishEmbedder
 from .persons import PersonRegistry
 from .privacy import HouseMode, PrivacyState
+from .router import needs_past_l2
 from .storage import PostgresStore, RedisL1Stream
 from .turn_handler import TurnHandler, TurnResult
 
@@ -50,6 +51,7 @@ class VoiceWorker:
         pg: PostgresStore | None = None,
         embedder: Embedder | None = None,
         l2_provider: Callable[[str], str] | None = None,
+        active_l2_session_provider: Callable[[str], str | None] | None = None,
         privacy_provider: Callable[[str], PrivacyState] | None = None,
         person_registry: PersonRegistry | None = None,
         signal_connector: SignalConnector | None = None,
@@ -64,6 +66,7 @@ class VoiceWorker:
         self.pg = pg
         self.embedder: Embedder = embedder or HashingPolishEmbedder()
         self.l2_provider = l2_provider
+        self.active_l2_session_provider = active_l2_session_provider
         self.privacy_provider = privacy_provider or (
             lambda _zone: PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset())
         )
@@ -147,10 +150,26 @@ class VoiceWorker:
             else []
         )
         l2_summary = self.l2_provider(zone) if self.l2_provider is not None else ""
+        active_l2_sid = self.active_l2_session_provider(zone) if self.active_l2_session_provider is not None else None
+        historical_l2: list[dict[str, Any]] = []
         chat_messages: list[dict[str, Any]] = []
         message_digests: list[dict[str, Any]] = []
         household_ok = (not privacy.remote_audience) and privacy.mode.value in ("SOLO_PRZEMEK", "SOLO_MARTA", "FAMILY")
         if household_ok and self.pg is not None:
+            past_dec = needs_past_l2(question, query_embedding=q_emb)
+            if past_dec.triggered and hasattr(self.pg, "search_memory_l2"):
+                try:
+                    max_l2_dist = 0.25 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
+                    historical_l2 = self.pg.search_memory_l2(
+                        question,
+                        limit=4,
+                        days=365,
+                        query_embedding=q_emb,
+                        max_vector_distance=max_l2_dist,
+                        exclude_session_ids=(active_l2_sid,) if active_l2_sid else (),
+                    )
+                except Exception:
+                    historical_l2 = []
             try:
                 chat_messages = self.pg.search_messages_archive(question, limit=6)
             except Exception:
@@ -222,6 +241,7 @@ class VoiceWorker:
                 presence_label=self._format_presence(privacy, zone, display_name),
                 l3_candidates=l3_candidates,
                 l2_summary=l2_summary,
+                historical_l2=historical_l2,
                 chat_messages=chat_messages,
                 message_digests=message_digests,
                 query_embedding=q_emb,

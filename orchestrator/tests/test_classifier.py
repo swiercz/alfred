@@ -7,7 +7,7 @@ import time
 import unittest
 from pathlib import Path
 
-from orchestrator.classifier import AdaptiveQueryClassifier, RouteTarget
+from orchestrator.classifier import AdaptiveQueryClassifier, NeedsPastL2Detector, RouteTarget
 
 
 class TestAdaptiveQueryClassifier(unittest.TestCase):
@@ -101,6 +101,49 @@ class TestAdaptiveQueryClassifier(unittest.TestCase):
             self.clf.classify("Dlaczego niebo jest niebieskie nad Wrocławiem?")
         avg_ms = (time.perf_counter() - t0) * 1000 / 100
         self.assertLess(avg_ms, 5.0)  # typically <0.3 ms
+
+    def test_needs_past_l2_detector_lexical_and_semantic(self) -> None:
+        det = NeedsPastL2Detector()
+        pos_cases = [
+            "O czym rozmawialiśmy w zeszłym tygodniu o remoncie?",
+            "Co ustaliliśmy z Martą w sprawie wakacji?",
+            "Przypomnij mi naszą dawną rozmowę o samochodzie.",
+            "Czy kiedyś gadaliśmy o kredycie?",
+            "Na czym stanęła nasza ostatnia dyskusja?",
+            "Co Tomek pisał dwa miesiące temu na czacie?",
+        ]
+        neg_cases = [
+            "Zgaś światło w salonie.",
+            "Dopisz mleko do listy zakupów.",
+            "Dlaczego niebo jest niebieskie?",
+            "Czym się różnią szachy turniejowe od zwykłych?",
+            "Co mam jutro w kalendarzu?",
+            "Na co Romek ma uczulenie?",
+        ]
+        for q in pos_cases:
+            with self.subTest(pos=q):
+                self.assertTrue(det.detect(q).triggered, q)
+        for q in neg_cases:
+            with self.subTest(neg=q):
+                self.assertFalse(det.detect(q).triggered, q)
+
+        class _FakePastEmb:
+            is_semantic = True
+
+            def embed_query(self, text: str) -> list[float]:
+                t = text.lower()
+                if any(k in t for k in ("rozmaw", "ustal", "wąt", "dyskus", "daw", "wcześniej", "zeszłym", "temu", "pisał", "obieca", "stanę", "zdecyd")):
+                    return [0.95, 0.3122]
+                return [0.3122, 0.95]
+
+        with tempfile.TemporaryDirectory() as td:
+            emb = _FakePastEmb()
+            self.assertTrue(det.attach_embedder(emb, cache_dir=td))
+            self.assertTrue(det.semantic_active)
+            d_pos = det.detect("Wróćmy do tamtego wątku o przedszkolu", query_embedding=emb.embed_query("wątek"))
+            d_neg = det.detect("Jaka jest najwyższa góra w Europie?", query_embedding=emb.embed_query("góra"))
+            self.assertTrue(d_pos.triggered)
+            self.assertFalse(d_neg.triggered)
 
 
 if __name__ == "__main__":

@@ -12,17 +12,26 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
 import re
 import time
 from typing import Any
 
 from .classifier import AdaptiveQueryClassifier
+from .egress import sanitize_untrusted
 from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient
-from .storage import PostgresStore
+from .storage import PostgresStore, l2_embedding_text
+
+log = logging.getLogger("alfred.dreaming")
 
 _VAULT_OWNERS = frozenset({"przemek", "marta"})
+_TRIVIAL_MEDIA_RE = re.compile(
+    r"^\s*\[?(?:obraz|zdjęcie|photo|image|sticker|naklejka|gif|wideo|video|film|załącznik|plik|audio|voice|głosówka|brak treści)\]?\s*$",
+    re.IGNORECASE,
+)
 
 
 def _norm_fact_key(text: str) -> str:
@@ -67,6 +76,134 @@ class DreamingJob:
     def _index_fact_embedding(self, fact_id: int | None, content: str) -> None:
         if fact_id and hasattr(self.pg, "set_l3_embedding"):
             self.pg.set_l3_embedding(int(fact_id), self.embedder.embed_passage(content))
+
+    def compress_chat_messages_to_l2(
+        self,
+        *,
+        max_batches: int = 12,
+        max_msgs_per_batch: int = 30,
+        platform: str | None = None,
+    ) -> dict[str, Any]:
+        """Compress uncompressed WhatsApp/Messenger/Signal archive batches into searchable L2 threads (Gemma + pgvector).
+
+        Idempotent: every processed message is marked `compressed_to_l2 = TRUE` with its `l2_session_id`.
+        The resulting `memory_l2` rows (`zone = 'chat:<platform>'`) are automatically picked up by hourly/nightly
+        and 90-day weekly consolidation to extract durable L3 facts (`pgvector`) and KG entities/relations.
+        """
+        stats: dict[str, Any] = {
+            "batches_processed": 0,
+            "messages_compressed": 0,
+            "l2_sessions_created": 0,
+            "skipped_trivial": 0,
+            "errors": 0,
+        }
+        if not hasattr(self.pg, "fetch_uncompressed_chat_batches"):
+            return stats
+
+        batches = self.pg.fetch_uncompressed_chat_batches(
+            max_batches=max_batches,
+            max_msgs_per_batch=max_msgs_per_batch,
+            platform=platform,
+        )
+        for batch in batches:
+            msgs = batch.get("messages") or []
+            if not msgs:
+                continue
+            plat = str(batch.get("platform") or "whatsapp")
+            chat_id = str(batch.get("chat_id") or "")
+            chat_name = sanitize_untrusted(str(batch.get("chat_name") or chat_id or plat))[:80]
+            msg_ids = [int(m["msg_id"]) for m in msgs]
+
+            clean_lines: list[str] = []
+            meaningful_chars = 0
+            participants: list[str] = []
+            seen_p: set[str] = set()
+            days: list[str] = []
+
+            for m in msgs:
+                sender = sanitize_untrusted(str(m.get("sender_name") or "?"))[:40]
+                raw_txt = sanitize_untrusted(str(m.get("content") or ""))
+                body = re.sub(r"\s+", " ", raw_txt).strip()[:500]
+                sent_at = m.get("sent_at")
+                day_str = sent_at.strftime("%Y-%m-%d") if hasattr(sent_at, "strftime") else str(sent_at or "")[:10]
+                if day_str:
+                    days.append(day_str)
+                if sender and sender not in seen_p:
+                    seen_p.add(sender)
+                    participants.append(sender)
+                if not body or _TRIVIAL_MEDIA_RE.match(body):
+                    continue
+                meaningful_chars += len(body)
+                date_tag = f"({day_str}) " if day_str else ""
+                clean_lines.append(f"[{sender}] {date_tag}{body}")
+
+            # Trivial media/emoji-only batch -> mark compressed without burning a Gemma call
+            if meaningful_chars < 15 or not clean_lines:
+                self.pg.mark_messages_compressed_to_l2(msg_ids, None)
+                stats["batches_processed"] += 1
+                stats["messages_compressed"] += len(msg_ids)
+                stats["skipped_trivial"] += 1
+                continue
+
+            zone = f"chat:{plat}"
+            first_day = days[0] if days else time.strftime("%Y-%m-%d")
+            last_day = days[-1] if days else first_day
+            date_span = first_day if first_day == last_day else f"{first_day}..{last_day}"
+            init_state = {
+                "zone": zone,
+                "participants": participants,
+                "topic": f"Czat {plat}: {chat_name} ({date_span})",
+                "decisions": [],
+                "tasks": [],
+                "open_questions": [],
+                "positions": [],
+            }
+            transcript = "\n".join(clean_lines)
+            chat_hash = hashlib.sha1(chat_id.encode("utf-8")).hexdigest()[:8]
+            session_id = f"l2:chat:{plat}:{chat_hash}:{first_day}:{msg_ids[0]}"
+
+            try:
+                resp = self.llm.run_skill(
+                    "l2-update",
+                    {
+                        "l2_state": json.dumps(init_state, ensure_ascii=False),
+                        "transcript": transcript,
+                    },
+                )
+                new_l2 = json.loads(resp["choices"][0]["message"]["content"])
+                if not isinstance(new_l2, dict):
+                    raise ValueError("l2-update did not return a JSON object")
+            except Exception as exc:
+                log.warning("Chat->L2 compression failed for %s (%s): %s", chat_name, session_id, exc)
+                stats["errors"] += 1
+                continue
+
+            new_l2["zone"] = zone
+            if not str(new_l2.get("topic") or "").strip():
+                new_l2["topic"] = init_state["topic"]
+            elif chat_name.lower() not in str(new_l2["topic"]).lower():
+                new_l2["topic"] = f"{chat_name} — {new_l2['topic']}"
+            if not new_l2.get("participants"):
+                new_l2["participants"] = participants
+            # Ensure informational chats (without explicit decisions/tasks) remain searchable in L2 & L3
+            if not (new_l2.get("decisions") or new_l2.get("tasks") or new_l2.get("open_questions")):
+                new_l2["summary"] = " | ".join(clean_lines)[:420]
+
+            emb = None
+            emb_text = l2_embedding_text(zone, new_l2)
+            if emb_text and self.embedder is not None:
+                try:
+                    emb = self.embedder.embed_passage(emb_text)
+                except Exception:
+                    emb = None
+
+            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=emb)
+            self.pg.mark_messages_compressed_to_l2(msg_ids, session_id)
+            stats["batches_processed"] += 1
+            stats["messages_compressed"] += len(msg_ids)
+            stats["l2_sessions_created"] += 1
+
+        return stats
 
     def train_classifier_from_queue(self, *, max_samples: int = 50) -> int:
         """Nightly job: label queued uncertain daytime queries using Gemma-4-12B."""
@@ -166,19 +303,22 @@ class DreamingJob:
         return stats
 
     def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
-        """Hourly daytime job on Gemma-4-12B: extract fresh L3 facts + pgvector embeddings from recent L2."""
-        return self.run_consolidation(
+        """Hourly daytime job on Gemma-4-12B: compress new chat messages -> L2, then extract fresh L3 + pgvector."""
+        chat_l2 = self.compress_chat_messages_to_l2(max_batches=8)
+        cons = self.run_consolidation(
             kind="hourly",
             lookback_days=1,
             lookback_hours=lookback_hours,
             date_label=date_label,
         )
+        return {"chat_l2": chat_l2, **cons}
 
     def run_nightly(self) -> dict[str, Any]:
-        """Nightly dreaming: train router classifier from daytime queue + consolidate last 24h."""
+        """Nightly dreaming: train router classifier, compress pending chat messages -> L2, consolidate last 24h."""
         labeled = self.train_classifier_from_queue()
+        chat_l2 = self.compress_chat_messages_to_l2(max_batches=20)
         cons = self.run_consolidation(kind="nightly", lookback_days=1)
-        return {"router_labeled": labeled, **cons}
+        return {"router_labeled": labeled, "chat_l2": chat_l2, **cons}
 
     def run_weekly_deep(self, *, lookback_days: int = 90, batch_size: int = 40) -> dict[str, Any]:
         """Weekly deep dreaming: 90-day lookback in batches using `weekly-dreaming` (Qwen3.8-Flash-Next / Gemma fallback)."""

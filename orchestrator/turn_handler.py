@@ -114,6 +114,7 @@ class TurnHandler:
         presence_label: str = "",
         l3_candidates: Iterable[L3Fact] = (),
         l2_summary: str = "",
+        historical_l2: Sequence[Mapping[str, Any]] = (),
         chat_messages: Sequence[Mapping[str, Any]] = (),
         message_digests: Sequence[Mapping[str, Any]] = (),
         device_state: DeviceState | None = None,
@@ -174,22 +175,33 @@ class TurnHandler:
         )
 
         raw_chat_msgs = list(chat_messages or ())
+        hist_l2_list = list(historical_l2 or ())
         digests_list = list(message_digests or ())
 
         route = decision.target
         # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:*, SECRET, health/finance,
-        # OR STRICT_LOCAL raw chat messages (WhatsApp/Messenger/Signal archive), force LOCAL_PRIVATE (Bocian)!
+        # OR STRICT_LOCAL raw chat messages / historical L2 threads, force LOCAL_PRIVATE (Bocian)!
         if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT):
-            if has_sensitive_context(allowed_facts) or raw_chat_msgs:
+            if has_sensitive_context(allowed_facts) or raw_chat_msgs or hist_l2_list:
                 route = RouteTarget.LOCAL_PRIVATE
             elif allowed_facts or l2_summary or digests_list:
                 route = RouteTarget.GEMINI_WITH_CONTEXT
 
         facts_text_local = self._format_facts(
-            allowed_facts, l2_summary, private_note, chat_messages=raw_chat_msgs, message_digests=digests_list
+            allowed_facts,
+            l2_summary,
+            private_note,
+            historical_l2=hist_l2_list,
+            chat_messages=raw_chat_msgs,
+            message_digests=digests_list,
         )
         facts_text_cloud = self._format_facts(
-            allowed_facts, l2_summary, private_note, chat_messages=(), message_digests=digests_list
+            allowed_facts,
+            l2_summary,
+            private_note,
+            historical_l2=(),
+            chat_messages=(),
+            message_digests=digests_list,
         )
 
         if route == RouteTarget.LOCAL_HA:
@@ -571,12 +583,22 @@ class TurnHandler:
         l2_summary: str,
         private_note: str | None,
         *,
+        historical_l2: Sequence[Mapping[str, Any]] = (),
         chat_messages: Sequence[Mapping[str, Any]] = (),
         message_digests: Sequence[Mapping[str, Any]] = (),
     ) -> str:
         lines: list[str] = []
         if l2_summary:
             lines.append(f"Bieżąca rozmowa: {l2_summary}")
+        if historical_l2:
+            lines.append("Powiązane archiwalne wątki rozmów (L2):")
+            for item in historical_l2:
+                day = str(item.get("updated_at") or "")[:10]
+                z = sanitize_untrusted(str(item.get("zone") or "dom"))
+                topic = sanitize_untrusted(str(item.get("topic") or "wątek"))
+                summ = sanitize_untrusted(str(item.get("summary") or ""))
+                head = f"[{day} | {z}]" if day else f"[{z}]"
+                lines.append(f"- {head} {topic}: {summ}" if summ else f"- {head} {topic}")
         for f in facts:
             lines.append(f"- {f.content}")
         if message_digests:

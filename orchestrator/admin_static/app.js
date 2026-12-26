@@ -363,6 +363,7 @@ function renderAlfredDone(row, res) {
   pills.push(`<span class="pill ${backendClass}">Backend: ${esc(res.backend + modelTag)}</span>`);
   pills.push(`<span class="pill pill-muted">TTFT: ${esc(res.ttft_ms)} ms • Razem: ${esc(res.total_ms)} ms</span>`);
   if (res.l3_used) pills.push(`<span class="pill pill-muted">L3 użyte: ${esc(res.l3_used)}</span>`);
+  if (res.historical_l2_used) pills.push(`<span class="pill pill-blue">🕰️ Wątki L2: ${esc(res.historical_l2_used)}</span>`);
   if (res.messages_used) pills.push(`<span class="pill pill-purple">💬 Archiwum czatów: ${esc(res.messages_used)}</span>`);
   if (res.digests_used) pills.push(`<span class="pill pill-blue">📝 Streszczenia czatów: ${esc(res.digests_used)}</span>`);
   if (res.vault_used) pills.push(`<span class="pill pill-warn">🔐 Sejf użyty (100% lokalnie)</span>`);
@@ -786,7 +787,7 @@ async function loadMemory() {
   setDebugModeUI(st.debug_mode);
   $("#memory-kpi-cards").innerHTML = [
     ["L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
-    ["L2 — Sesje rozmów", st.l2.total, `Ostatnia: ${fmtTime(st.l2.latest)}`],
+    ["L2 — Wątki rozmów", st.l2.total, `pgvector 1024-dim: ${st.l2.with_embeddings ?? 0} • Ostatnia: ${fmtTime(st.l2.latest)}`],
     ["L3 — Fakty jawne (0 sejfów)", st.l3.total_public, `Potwierdzone: ${st.l3.confirmed} • pgvector 1024-dim: ${st.l3.with_embeddings}`],
     ["Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples} przykł.`],
   ].map(([t, v, s]) => `<div class="kpi-card"><div class="kpi-title">${esc(t)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join("");
@@ -838,6 +839,7 @@ function renderChatAppsStatCards(containerSel, chatApps, bridgeHealth, withDelet
       <div class="kpi-value">${esc(s.messages_total ?? 0)} <span style="font-size:13px;font-weight:500;color:var(--text-muted)">wiad.</span></div>
       <div class="kpi-sub">Tekst: ${s.text_count ?? 0} • 🎙️ Głosówki F25: ${s.voice_count ?? 0} • 🖼️ Zdjęcia: ${s.image_count ?? 0}</div>
       <div class="kpi-sub mt-4">Czaty: ${s.unique_chats ?? 0} • Streszczenia Gemmy: ${s.digests_total ?? 0} (pilne dziś: ${s.digests_action_today ?? 0})</div>
+      <div class="kpi-sub mt-4">Kompresja L2/L3: <strong>${s.compressed_count ?? 0}</strong> gotowe • <strong>${s.uncompressed_count ?? 0}</strong> oczekuje</div>
       <div class="kpi-sub mt-4">Ostatnia: ${fmtTime(s.latest)}</div>
       ${topChips ? `<div class="quick-prompts mt-8">${topChips}</div>` : ""}
       ${delBtn}
@@ -1254,6 +1256,7 @@ async function loadBridgesTab() {
       </div>
       ${rowsHtml}
       <div class="kv-row"><span class="kv-key">Wiadomości w archiwum</span><span class="kv-val"><strong>${st.messages_total ?? 0}</strong> (🎙️ ${st.voice_count ?? 0})</span></div>
+      <div class="kv-row"><span class="kv-key">Kompresja L2/L3</span><span class="kv-val">${st.compressed_count ?? 0} gotowe • ${st.uncompressed_count ?? 0} czeka</span></div>
       <div class="kv-row"><span class="kv-key">Zarchiwizowane czaty / ostatnia</span><span class="kv-val">${st.unique_chats ?? 0} • ${fmtTime(st.latest)}</span></div>
     </div>`;
   };
@@ -1283,7 +1286,7 @@ async function loadBridgesTab() {
     </div>
     ${sigRows}
     <div class="kv-row"><span class="kv-key">Daemon signal-api</span><span class="kv-val">${sig.ok ? `<span class="pill pill-ok">v${esc(sig.about?.version || "?")} (${esc(sig.about?.mode || "?")})</span>` : `<span class="pill pill-err">OFFLINE</span>`}</span></div>
-    <div class="kv-row"><span class="kv-key">Wiadomości w archiwum</span><span class="kv-val"><strong>${sig.stats?.messages_total ?? 0}</strong></span></div>
+    <div class="kv-row"><span class="kv-key">Wiadomości w archiwum</span><span class="kv-val"><strong>${sig.stats?.messages_total ?? 0}</strong> (czeka L2: ${sig.stats?.uncompressed_count ?? 0})</span></div>
   </div>`;
 
   $("#paired-accounts-grid").innerHTML =
@@ -1311,6 +1314,26 @@ async function runBridgesBackfill() {
       Gotowe! Zaakceptowane pokoje mostków: <strong>${inv}</strong> • Przeskanowane czaty: <strong>${res.total_rooms ?? 0}</strong> • Nowe zarchiwizowane wiadomości: <strong>${res.total_archived_new ?? 0}</strong>.
     </div>`;
     showToast(`Zarchiwizowano ${res.total_archived_new ?? 0} nowych wiadomości z mostków`);
+    await loadBridgesTab();
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function runBridgesCompress() {
+  const btn = $("#btn-bridges-compress");
+  btn.disabled = true;
+  $("#bridges-backfill-result").innerHTML = '<div class="alert alert-info">🧠 Kompresuję kolejne wątki czatów (do 4 wątków na klik; reszta leci też automatycznie co godzinę i w nocy) przez lokalną Gemmę-4-12B do L2 (pgvector) oraz L3 + KG…</div>';
+  try {
+    const res = await apiJson("/api/bridges/compress", {
+      method: "POST",
+      body: JSON.stringify({ max_batches: 4, run_l3: true }),
+    });
+    const l3 = res.l3 || {};
+    $("#bridges-backfill-result").innerHTML = `<div class="alert alert-ok">
+      Gotowe! Przetworzone wątki: <strong>${res.batches_processed ?? 0}</strong> • Skompresowane wiadomości: <strong>${res.messages_compressed ?? 0}</strong> • Nowe wątki L2 (1024-dim): <strong>${res.l2_sessions_created ?? 0}</strong> • Nowe fakty L3: <strong>${l3.new_facts ?? 0}</strong> • Encje/Relacje KG: <strong>${l3.entities ?? 0}/${l3.relations ?? 0}</strong> • Pozostało do kompresji: <strong>${res.remaining_uncompressed ?? 0}</strong>.
+    </div>`;
+    showToast(`Skompresowano ${res.messages_compressed ?? 0} wiad. → ${res.l2_sessions_created ?? 0} L2, ${l3.new_facts ?? 0} L3`);
     await loadBridgesTab();
   } finally {
     btn.disabled = false;
@@ -1768,6 +1791,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Bridges
   $("#btn-bridges-backfill").addEventListener("click", () => runBridgesBackfill().catch((e) => showToast(e.message, true)));
+  $("#btn-bridges-compress").addEventListener("click", () => runBridgesCompress().catch((e) => showToast(e.message, true)));
   $("#wa-import-form").addEventListener("submit", (e) => runWhatsAppImport(e).catch((err) => showToast(err.message, true)));
   $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));
   $("#fb-user").addEventListener("change", () => pollMatrixBridge("messenger"));

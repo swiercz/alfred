@@ -328,6 +328,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="salon">salon</option>
                 <option value="kuchnia">kuchnia</option>
                 <option value="sypialnia">sypialnia</option>
+                <option value="chat:whatsapp">chat:whatsapp</option>
+                <option value="chat:messenger">chat:messenger</option>
+                <option value="chat:signal">chat:signal</option>
               </select>
               <input type="text" id="browse-q" placeholder="Filtruj tekst…" />
               <button id="btn-browse" class="btn btn-secondary btn-sm">Szukaj</button>
@@ -487,6 +490,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <h2>📡 Status mostków i synchronizacja archiwum</h2>
             <div class="btn-row">
               <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Dociągnij archiwum WA / Messenger</button>
+              <button type="button" id="btn-bridges-compress" class="btn btn-secondary btn-sm" title="Skompresuj zarchiwizowane wiadomości czatów przez lokalną Gemmę do wątków L2 i faktów L3 (pgvector)">🧠 Kompresuj czaty → L2/L3</button>
               <button type="button" id="btn-signal-refresh" class="btn btn-secondary btn-sm">↻ Odśwież konta</button>
             </div>
           </div>

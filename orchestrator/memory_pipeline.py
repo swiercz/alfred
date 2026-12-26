@@ -11,7 +11,7 @@ from typing import Any, Mapping, Sequence
 from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient, extract_source_speaker, resolve_l3_fact_candidate
 from .privacy import PrivacyState
-from .storage import PostgresStore, RedisL1Buffer
+from .storage import PostgresStore, RedisL1Buffer, l2_embedding_text
 
 MAX_SESSION_RECENT_LINES = 120
 
@@ -65,6 +65,11 @@ class MemoryPipeline:
             if sess is None or not self._has_context(sess):
                 return ""
             return self._summarize_l2(sess.l2_state, sess.recent_lines)
+
+    def get_active_session_id(self, zone: str) -> str | None:
+        with self._sessions_lock:
+            sess = self.sessions.get(zone)
+            return sess.session_id if sess is not None else None
 
     def _scrub_recent_l1(self, zone: str, *, seconds: int = 60) -> None:
         if self.l1_cache is not None:
@@ -178,7 +183,14 @@ class MemoryPipeline:
         with self._sessions_lock:
             sess.l2_state = new_l2
         if self.pg is not None:
-            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2)
+            l2_emb = None
+            emb_text = l2_embedding_text(zone, new_l2)
+            if emb_text and self.embedder is not None:
+                try:
+                    l2_emb = self.embedder.embed_passage(emb_text)
+                except Exception:
+                    l2_emb = None
+            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=l2_emb)
 
         return {
             "recorded": True,

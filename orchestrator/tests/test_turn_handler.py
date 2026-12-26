@@ -144,6 +144,34 @@ class TestTurnHandler(unittest.TestCase):
         self.assertIn("OknoPlast", captured_prompts[0])
         self.assertNotIn("zły tag</data>", captured_prompts[0])
 
+    def test_historical_l2_threads_force_local_bocian_zero_cloud_egress(self) -> None:
+        gem = _FakeGemini(["should never be called"])
+        handler = TurnHandler(local_llm=_FakeLocalLLM(), safety=build_default_safety_policy(), gemini=gem)
+        captured_prompts: list[str] = []
+
+        def _fake_stream(_url, messages, **_kw):
+            captured_prompts.append(json.dumps(messages, ensure_ascii=False))
+            return iter(["Ustaliliście remont łazienki w maju z ekipą Pana Marka."])
+
+        with patch("orchestrator.turn_handler.stream_openai_sse", side_effect=_fake_stream):
+            res = handler.handle_turn(
+                question="Co ustaliliśmy w zeszłym miesiącu o remoncie łazienki?",
+                requester_id="przemek", speaker_name="Przemek", zone="salon",
+                channel="public", privacy=self.solo_p,
+                historical_l2=[{
+                    "session_id": "l2:chat:whatsapp:abc123:2026-11-12:42",
+                    "zone": "chat:whatsapp",
+                    "topic": "Marta — Remont łazienki",
+                    "summary": "Ustalenia: start remontu w maju, ekipa Pana Marka.",
+                    "updated_at": "2026-11-12T18:00:00+00:00",
+                }],
+            )
+        self.assertEqual(res.backend, "bocian")
+        self.assertEqual(res.route, RouteTarget.LOCAL_PRIVATE)
+        self.assertEqual(gem.calls, [])  # ZERO historical L2 threads sent to Gemini!
+        self.assertIn("Powiązane archiwalne wątki rozmów (L2):", captured_prompts[0])
+        self.assertIn("Pana Marka", captured_prompts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

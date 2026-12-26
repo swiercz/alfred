@@ -4,13 +4,35 @@ from __future__ import annotations
 
 from typing import Sequence
 
-from .classifier import AdaptiveQueryClassifier, RouteDecision, RouteTarget
+from .classifier import (
+    AdaptiveQueryClassifier,
+    NeedsPastL2Detector,
+    PastRecallDecision,
+    RouteDecision,
+    RouteTarget,
+)
 
 _DEFAULT_CLASSIFIER = AdaptiveQueryClassifier()
+_DEFAULT_PAST_L2_DETECTOR = NeedsPastL2Detector()
 
 
 def get_default_classifier() -> AdaptiveQueryClassifier:
     return _DEFAULT_CLASSIFIER
+
+
+def get_default_past_l2_detector() -> NeedsPastL2Detector:
+    return _DEFAULT_PAST_L2_DETECTOR
+
+
+def needs_past_l2(
+    text: str,
+    *,
+    detector: NeedsPastL2Detector | None = None,
+    query_embedding: Sequence[float] | None = None,
+) -> PastRecallDecision:
+    """Return whether `text` semantically asks about past conversations/threads (zero extra latency)."""
+    det = detector or _DEFAULT_PAST_L2_DETECTOR
+    return det.detect(text, query_embedding=query_embedding)
 
 
 def classify_query(
@@ -31,4 +53,14 @@ def classify_query(
     )
 
 
-__all__ = ["AdaptiveQueryClassifier", "RouteDecision", "RouteTarget", "classify_query", "get_default_classifier"]
+__all__ = [
+    "AdaptiveQueryClassifier",
+    "NeedsPastL2Detector",
+    "PastRecallDecision",
+    "RouteDecision",
+    "RouteTarget",
+    "classify_query",
+    "get_default_classifier",
+    "get_default_past_l2_detector",
+    "needs_past_l2",
+]
