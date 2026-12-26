@@ -1,0 +1,635 @@
+"""Unit & Live tests for Alfred Proactive Notification Broker, Travel Time Estimator (+dojazd),
+HouseMode -> Signal Fallback, Calendar/Reminder/Urgent Digest Monitor, and Admin API."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.request
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from audio.tts import MockTTSBackend, StreamingTTSSynthesizer
+from orchestrator.admin_server import AlfredAdminContext, DockerUnixClient, create_server
+from orchestrator.connectors import CalendarConnector, CalendarEvent, SignalConnector, parse_calendar_feed_spec, parse_ics_events
+from orchestrator.privacy import HouseMode, PrivacyState
+from orchestrator.proactive import (
+    NotificationBroker,
+    ProactiveAlert,
+    ProactiveMonitor,
+    TravelTimeEstimator,
+    evaluate_voice_channel,
+    is_in_quiet_hours,
+)
+from orchestrator.storage import PostgresStore
+
+LIVE = os.environ.get("ALFRED_LIVE_TESTS") == "1"
+
+
+class _FakeSignal:
+    dry_run = False
+
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str]] = []
+
+    def send_message(self, recipient: str, message: str) -> dict[str, Any]:
+        self.sent.append((recipient, message))
+        return {"status": "ok", "http": 201}
+
+
+class _FakeProactivePG:
+    def __init__(self) -> None:
+        self.notifications: list[dict[str, Any]] = []
+        self.reminders: list[dict[str, Any]] = []
+        self.urgent_digests: list[dict[str, Any]] = []
+        self.bridge_health: list[dict[str, Any]] = []
+        self._dedup: set[str] = set()
+
+    def load_router_examples(self) -> list[tuple[str, str, str]]:
+        return []
+
+    def log_egress(self, _rec: Any) -> None:
+        pass
+
+    def notification_exists_dedup(self, dedup_key: str, *, within_hours: int = 24) -> bool:
+        return dedup_key in self._dedup
+
+    def log_notification(self, **kwargs: Any) -> int:
+        nid = len(self.notifications) + 1
+        row = {"id": nid, "ts": dt.datetime.now().isoformat(), **kwargs, "recipient": kwargs.get("recipient_person_id")}
+        self.notifications.append(row)
+        if kwargs.get("dedup_key") and kwargs.get("status") in ("sent", "dry_run", "suppressed"):
+            self._dedup.add(str(kwargs["dedup_key"]))
+        return nid
+
+    def list_notifications(self, *, limit: int = 50, include_vaults: bool = False, source: str | None = None) -> list[dict[str, Any]]:
+        out = []
+        for n in reversed(self.notifications):
+            if source and n.get("source") != source:
+                continue
+            sc = str(n.get("scope") or "HOUSEHOLD")
+            red = sc.startswith("PRIVATE:") and not include_vaults
+            out.append({
+                **n,
+                "title": "[Prywatne powiadomienie z sejfu]" if red else n.get("title"),
+                "message": "[Ukryte]" if red else n.get("message"),
+                "redacted": red,
+            })
+        return out[:limit]
+
+    def create_reminder(self, **kwargs: Any) -> dict[str, Any]:
+        rid = len(self.reminders) + 1
+        rec = {
+            "id": rid,
+            "title": kwargs["title"],
+            "details": kwargs.get("details", ""),
+            "due_at": kwargs["due_at"].isoformat() if isinstance(kwargs["due_at"], dt.datetime) else kwargs["due_at"],
+            "due_dt": kwargs["due_at"],
+            "location": kwargs.get("location", ""),
+            "travel_minutes": kwargs.get("travel_minutes"),
+            "lead_minutes": kwargs.get("lead_minutes", 15),
+            "recipient": kwargs.get("recipient_person_id", "household"),
+            "scope": kwargs.get("scope", "HOUSEHOLD"),
+            "flags": list(kwargs.get("flags") or []),
+            "severity": kwargs.get("severity", "urgent"),
+            "source": kwargs.get("source", "manual"),
+            "status": "pending",
+        }
+        self.reminders.append(rec)
+        return {k: v for k, v in rec.items() if k != "due_dt"}
+
+    def list_reminders(self, *, include_done: bool = False, include_vaults: bool = False, limit: int = 80) -> list[dict[str, Any]]:
+        out = []
+        for r in self.reminders:
+            if not include_done and r["status"] in ("done", "dismissed"):
+                continue
+            if not include_vaults and r["scope"] != "HOUSEHOLD":
+                continue
+            out.append({k: v for k, v in r.items() if k != "due_dt"})
+        return out[:limit]
+
+    def fetch_pending_reminders(self, *, horizon_hours: int = 24) -> list[dict[str, Any]]:
+        return [
+            {**r, "due_at": r["due_dt"]}
+            for r in self.reminders
+            if r["status"] in ("pending", "prep_sent")
+        ]
+
+    def update_reminder_status(self, reminder_id: int, status: str) -> bool:
+        for r in self.reminders:
+            if r["id"] == reminder_id:
+                r["status"] = status
+                return True
+        return False
+
+    def delete_reminder(self, reminder_id: int) -> bool:
+        before = len(self.reminders)
+        self.reminders = [r for r in self.reminders if r["id"] != reminder_id]
+        return len(self.reminders) < before
+
+    def recent_urgent_digests_all_scopes(self, *, hours: int = 6, limit: int = 20) -> list[dict[str, Any]]:
+        return list(self.urgent_digests)[:limit]
+
+    def admin_recent_audit(self, **_kw: Any) -> dict[str, list[dict[str, Any]]]:
+        return {"bridge_health": list(self.bridge_health)}
+
+
+class _FakeRedisSimple:
+    def __init__(self) -> None:
+        self.kv: dict[str, str] = {}
+        self.sets: dict[str, set[str]] = {}
+
+    def get(self, k: str) -> str | None:
+        return self.kv.get(k)
+
+    def set(self, k: str, v: str, **_kw: Any) -> None:
+        self.kv[k] = v
+
+    def sadd(self, k: str, v: str) -> None:
+        self.sets.setdefault(k, set()).add(v)
+
+    def srem(self, k: str, v: str) -> None:
+        self.sets.setdefault(k, set()).discard(v)
+
+    def smembers(self, k: str) -> set[str]:
+        return set(self.sets.get(k, set()))
+
+
+class TestProactiveUnit(unittest.TestCase):
+    def test_quiet_hours_overnight_and_same_day(self) -> None:
+        self.assertTrue(is_in_quiet_hours(dt.datetime(2026, 12, 26, 23, 15), "22:00-07:00"))
+        self.assertTrue(is_in_quiet_hours(dt.datetime(2026, 12, 26, 6, 45), "22:00-07:00"))
+        self.assertFalse(is_in_quiet_hours(dt.datetime(2026, 12, 26, 14, 0), "22:00-07:00"))
+        self.assertFalse(is_in_quiet_hours(dt.datetime(2026, 12, 26, 23, 30), "off"))
+        self.assertTrue(is_in_quiet_hours(dt.datetime(2026, 12, 26, 14, 0), "13:00-15:00"))
+
+    def test_voice_vs_signal_channel_policy_matrix(self) -> None:
+        day_time = dt.datetime(2026, 12, 26, 14, 0)
+        night_time = dt.datetime(2026, 12, 26, 23, 30)
+        zones = {"biuro": {"przemek"}, "salon": {"marta"}}
+
+        # 1. FAMILY + day + HOUSEHOLD -> Voice only (no redundant Signal spam)
+        d_fam = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="household", scope="HOUSEHOLD", occupied_zones=zones,
+        )
+        self.assertTrue(d_fam.allow_voice)
+        self.assertEqual(d_fam.chosen_channel, "voice")
+        self.assertEqual(d_fam.signal_recipients, ())
+
+        # 2. SOLO_PRZEMEK + HOUSEHOLD -> Voice for Przemek in biuro + Signal for absent Marta!
+        d_solo_hh = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="household", scope="HOUSEHOLD", occupied_zones={"biuro": {"przemek"}},
+        )
+        self.assertTrue(d_solo_hh.allow_voice)
+        self.assertEqual(d_solo_hh.target_zone, "biuro")
+        self.assertEqual(d_solo_hh.chosen_channel, "voice+signal")
+        self.assertEqual(d_solo_hh.signal_recipients, ("marta",))
+
+        # 3. Vault PRIVATE:przemek in FAMILY -> NEVER voice! Strictly Signal to Przemek only!
+        d_vault_block = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="przemek", scope="PRIVATE:przemek",
+        )
+        self.assertFalse(d_vault_block.allow_voice)
+        self.assertEqual(d_vault_block.fallback_reason, "vault_scope_mismatch")
+        self.assertEqual(d_vault_block.signal_recipients, ("przemek",))
+
+        # 4. Vault PRIVATE:przemek in SOLO_PRZEMEK -> Voice allowed!
+        d_vault_ok = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="przemek", scope="PRIVATE:przemek", occupied_zones={"biuro": {"przemek"}},
+        )
+        self.assertTrue(d_vault_ok.allow_voice)
+        self.assertEqual(d_vault_ok.target_zone, "biuro")
+        self.assertEqual(d_vault_ok.signal_recipients, ())
+
+        # 5. GUESTS -> Signal fallback (unless PUBLIC flag)
+        d_guests = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.GUESTS, present_ids=frozenset({"przemek", "marta", "guest_1"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="household", scope="HOUSEHOLD",
+        )
+        self.assertFalse(d_guests.allow_voice)
+        self.assertEqual(d_guests.fallback_reason, "guests_present")
+        self.assertEqual(d_guests.signal_recipients, ("przemek", "marta"))
+
+        d_guests_pub = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.GUESTS, present_ids=frozenset({"przemek", "marta", "guest_1"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="household", scope="HOUSEHOLD", flags=("PUBLIC",),
+        )
+        self.assertTrue(d_guests_pub.allow_voice)
+
+        # 6. REMOTE_AUDIENCE (call in progress) -> ALWAYS Signal!
+        d_call = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"}), remote_audience=True),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="przemek", scope="HOUSEHOLD",
+        )
+        self.assertFalse(d_call.allow_voice)
+        self.assertEqual(d_call.fallback_reason, "remote_audience")
+
+        # 7. Private mode -> ALWAYS Signal!
+        d_priv = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"}), private_mode=True),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
+            recipient="przemek", scope="HOUSEHOLD",
+        )
+        self.assertFalse(d_priv.allow_voice)
+        self.assertEqual(d_priv.fallback_reason, "private_mode")
+
+        # 8. HA movie / night mode & quiet hours -> Signal (critical bypasses quiet/movie!)
+        d_movie = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            ha_house_mode="movie", quiet_hours="22:00-07:00", now=day_time,
+            recipient="household", scope="HOUSEHOLD",
+        )
+        self.assertFalse(d_movie.allow_voice)
+        self.assertEqual(d_movie.fallback_reason, "ha_house_mode:movie")
+
+        d_qh = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            ha_house_mode="day", quiet_hours="22:00-07:00", now=night_time,
+            recipient="household", scope="HOUSEHOLD",
+        )
+        self.assertFalse(d_qh.allow_voice)
+        self.assertEqual(d_qh.fallback_reason, "quiet_hours")
+
+        d_crit = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            ha_house_mode="night", quiet_hours="22:00-07:00", now=night_time,
+            recipient="household", scope="HOUSEHOLD", severity="critical",
+        )
+        self.assertTrue(d_crit.allow_voice)
+
+        # 9. EMPTY & STRANGERS & CHILDREN_PRESENT + HIDE_FROM_CHILDREN -> Signal
+        d_empty = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.EMPTY, present_ids=frozenset()),
+            ha_house_mode="day", quiet_hours="off", now=day_time,
+        )
+        self.assertEqual(d_empty.fallback_reason, "house_empty")
+
+        d_child = evaluate_voice_channel(
+            PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta", "romek"}), children_present=True),
+            ha_house_mode="day", quiet_hours="off", now=day_time,
+            flags=("HIDE_FROM_CHILDREN",),
+        )
+        self.assertEqual(d_child.fallback_reason, "children_present")
+
+    def test_travel_time_estimator_online_known_fallback_and_osrm(self) -> None:
+        est_engine = TravelTimeEstimator(
+            home_location="52.4064,16.9252",
+            known_places={"przedszkole": 10, "przedszkole maple bear": 12, "dworzec": 22},
+            default_travel_minutes=20,
+            departure_buffer_minutes=10,
+            provider="static",
+        )
+        # Online / empty
+        self.assertTrue(est_engine.estimate("").is_online)
+        self.assertTrue(est_engine.estimate("https://meet.google.com/xyz").is_online)
+        self.assertTrue(est_engine.estimate("Zoom call").is_online)
+        self.assertEqual(est_engine.estimate("Online").total_lead_minutes, 0)
+
+        # Known place match (longest key 'przedszkole maple bear' beats 'przedszkole')
+        kp = est_engine.estimate("Przedszkole Maple Bear Poznań")
+        self.assertEqual(kp.source, "known_place")
+        self.assertEqual(kp.minutes, 12)
+        self.assertEqual(kp.total_lead_minutes, 22)
+
+        # Manual override
+        man = est_engine.estimate("ul. Nieznana 5", manual_minutes=35)
+        self.assertEqual(man.source, "manual")
+        self.assertEqual(man.minutes, 35)
+        self.assertEqual(man.total_lead_minutes, 45)
+
+        # Fallback estimate
+        fb = est_engine.estimate("ul. Głogowska 12, Poznań")
+        self.assertEqual(fb.source, "estimated")
+        self.assertEqual(fb.minutes, 20)
+
+        # OSRM live route mocked & cached
+        osrm_engine = TravelTimeEstimator(
+            home_location="52.4064,16.9252",
+            known_places={},
+            default_travel_minutes=20,
+            departure_buffer_minutes=10,
+            provider="osrm",
+        )
+        with patch.object(osrm_engine, "_query_osrm_minutes", return_value=27) as mock_osrm:
+            r1 = osrm_engine.estimate("ul. Święty Marcin 80, Poznań")
+            r2 = osrm_engine.estimate("ul. Święty Marcin 80, Poznań")
+            self.assertEqual(r1.source, "osrm")
+            self.assertEqual(r1.minutes, 27)
+            self.assertEqual(r2.minutes, 27)
+            self.assertEqual(mock_osrm.call_count, 1)  # cached!
+
+    def test_broker_voice_delivery_failsafe_signal_fallback_and_dedup(self) -> None:
+        pg = _FakeProactivePG()
+        sig = _FakeSignal()
+        voiced: list[tuple[str, str]] = []
+        tts = StreamingTTSSynthesizer(MockTTSBackend())
+
+        broker = NotificationBroker(
+            pg=pg,
+            signal_connector=sig,  # type: ignore[arg-type]
+            tts=tts,
+            on_voice=lambda z, res: voiced.append((z, res.text)),
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            occupied_zones_provider=lambda: {"salon": {"przemek", "marta"}},
+            ha_house_mode_provider=lambda: "day",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+            quiet_hours_provider=lambda: "22:00-07:00",
+        )
+        day_dt = dt.datetime(2026, 12, 26, 15, 0)
+        alert = ProactiveAlert(
+            source="calendar",
+            title="Dentysta (16:00)",
+            spoken_text="Pora wyjść do dentysty o 16:00.",
+            signal_text="🚗 Pora wyjść: Dentysta (16:00)",
+            dedup_key="cal:dent1:leave_now",
+        )
+        r1 = broker.dispatch(alert, now=day_dt)
+        self.assertTrue(r1.delivered)
+        self.assertEqual(r1.channel, "voice")
+        self.assertEqual(len(voiced), 1)
+        self.assertEqual(len(sig.sent), 0)
+
+        # Duplicate dedup_key MUST NOT fire again!
+        r_dup = broker.dispatch(alert, now=day_dt)
+        self.assertTrue(r_dup.deduplicated)
+        self.assertEqual(len(voiced), 1)
+
+        # Fail-safe: when voice output raises an exception, broker MUST fall back to Signal!
+        def _broken_voice(_z: str, _res: Any) -> None:
+            raise OSError("Wyse audio offline")
+
+        broker.on_voice = _broken_voice
+        alert2 = ProactiveAlert(
+            source="reminder",
+            title="Odbiór paczki",
+            spoken_text="Odbierz paczkę.",
+            signal_text="📦 Odbierz paczkę przed 18:00.",
+            recipient="przemek",
+            dedup_key="rem:paczka:1",
+        )
+        r_fb = broker.dispatch(alert2, now=day_dt)
+        self.assertTrue(r_fb.delivered)
+        self.assertEqual(r_fb.channel, "signal")
+        self.assertEqual(r_fb.fallback_reason, "voice_delivery_failed")
+        self.assertEqual(sig.sent, [("+48665763670", "📦 Odbierz paczkę przed 18:00.")])
+
+    def test_proactive_monitor_calendar_travel_work_busy_reminders_and_urgent_digest(self) -> None:
+        pg = _FakeProactivePG()
+        sig = _FakeSignal()
+        voiced: list[tuple[str, str]] = []
+        now = dt.datetime(2026, 12, 26, 14, 30)
+
+        # Mocked events:
+        # 1) Dentist in 30 min (15:00), physical location (20m travel + 10m buffer -> leave NOW at 14:30!)
+        # 2) Work busy in 10 min (14:40), must NEVER expose title/location!
+        ics_hh = (
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:dent-1\r\n"
+            "DTSTART:20261226T150000\r\nSUMMARY:Dentysta\r\nLOCATION:ul. Głogowska 12\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        ics_work = (
+            "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:work-1\r\n"
+            "DTSTART:20261226T144000\r\nSUMMARY:CONFIDENTIAL BOARD REVIEW\r\nLOCATION:Secret HQ\r\n"
+            "END:VEVENT\r\nEND:VCALENDAR\r\n"
+        )
+        evs_hh = parse_ics_events(ics_hh, owner="household", scope="HOUSEHOLD", is_work_busy=False)
+        evs_wb = parse_ics_events(ics_work, owner="przemek", scope="PRIVATE:przemek", is_work_busy=True)
+        self.assertNotIn("CONFIDENTIAL", evs_wb[0].summary)
+        self.assertEqual(evs_wb[0].location, "")
+        self.assertEqual(parse_calendar_feed_spec("work_busy:https://cal.test/w.ics")[3], True)
+
+        fake_cal = MagicMock(spec=CalendarConnector)
+        fake_cal.ics_urls = ("https://cal.test/hh.ics", "work_busy:https://cal.test/w.ics")
+        fake_cal.upcoming_events.return_value = evs_hh + evs_wb
+
+        # Add a pending reminder due in 25 min at Przedszkole (known place = 10 min + 10 min buffer -> leave in 5 min -> prep!)
+        pg.create_reminder(
+            title="Odbiór Romka",
+            due_at=now + dt.timedelta(minutes=30),  # 15:00, travel 10+10=20 -> leave 14:40 (in 10 min -> prep!)
+            location="Przedszkole Maple Bear",
+            recipient_person_id="household",
+            scope="HOUSEHOLD",
+        )
+        # Add an urgent PRIVATE:przemek chat digest while house is in FAMILY mode -> MUST go to Przemek's Signal ONLY!
+        pg.urgent_digests.append({
+            "digest_id": 55,
+            "platform": "whatsapp",
+            "chat_name": "Szef",
+            "owner": "przemek",
+            "scope": "PRIVATE:przemek",
+            "summary": "Wyślij raport do 16:00.",
+            "deadline": "16:00",
+        })
+
+        broker = NotificationBroker(
+            pg=pg,
+            signal_connector=sig,  # type: ignore[arg-type]
+            tts=StreamingTTSSynthesizer(MockTTSBackend()),
+            on_voice=lambda z, res: voiced.append((z, res.text)),
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            occupied_zones_provider=lambda: {"salon": {"przemek", "marta"}},
+            ha_house_mode_provider=lambda: "day",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+            quiet_hours_provider=lambda: "22:00-07:00",
+        )
+        travel = TravelTimeEstimator(
+            known_places={"przedszkole": 10},
+            default_travel_minutes=20,
+            departure_buffer_minutes=10,
+            provider="static",
+        )
+        mon = ProactiveMonitor(broker=broker, calendar=fake_cal, travel=travel, pg=pg)
+        out = mon.run_once(now=now, force_refresh_calendar=True)
+        self.assertEqual(out["dispatched_count"], 4)
+
+        # Dentist (HOUSEHOLD, FAMILY) & Reminder (HOUSEHOLD, FAMILY) -> spoken aloud!
+        spoken_all = " | ".join(t for _z, t in voiced)
+        self.assertIn("Dentysta", spoken_all)
+        self.assertIn("20 minut", spoken_all)
+        self.assertIn("Odbiór Romka", spoken_all)
+        self.assertIn("10 minut", spoken_all)
+        # Private work_busy & PRIVATE:przemek urgent digest -> NEVER spoken in FAMILY mode, sent ONLY to Przemek's Signal!
+        self.assertNotIn("służbowe", spoken_all)
+        self.assertNotIn("Szef", spoken_all)
+        self.assertEqual(len(sig.sent), 2)
+        for phone, msg in sig.sent:
+            self.assertEqual(phone, "+48665763670")
+            self.assertNotIn("CONFIDENTIAL", msg)
+        # Re-running immediately produces 0 duplicates!
+        out2 = mon.run_once(now=now)
+        self.assertEqual(out2["dispatched_count"], 0)
+
+    def test_admin_http_proactive_endpoints_and_simulator(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            env_p = Path(td) / ".env"
+            env_p.write_text("ALFRED_RESIDENT_PHONES=przemek:+48665763670,marta:+48517459221\n", encoding="utf-8")
+            fake_pg = _FakeProactivePG()
+            fake_r = _FakeRedisSimple()
+
+            ctx = AlfredAdminContext(
+                pg=fake_pg,  # type: ignore[arg-type]
+                env_path=env_p,
+                docker=DockerUnixClient("/nonexistent/docker.sock"),
+                tts_backend=MockTTSBackend(),
+                enable_embedder=False,
+                debug_mode=False,
+            )
+            ctx.privacy_store._r = fake_r
+            ctx.proactive_broker.signal_connector = _FakeSignal()  # type: ignore[assignment]
+
+            srv = create_server(ctx, host="127.0.0.1", port=0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            base = f"http://127.0.0.1:{port}"
+            try:
+                def get_json(path: str) -> dict[str, Any]:
+                    with urllib.request.urlopen(base + path, timeout=5) as r:
+                        return json.loads(r.read().decode("utf-8"))
+
+                def post_json(path: str, body: dict[str, Any]) -> dict[str, Any]:
+                    req = urllib.request.Request(
+                        base + path,
+                        data=json.dumps(body).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=10) as r:
+                        return json.loads(r.read().decode("utf-8"))
+
+                # 1. Flip HA house mode to 'movie' -> overview policy switches to Signal fallback!
+                hm = post_json("/api/proactive/house-mode", {"mode": "movie"})
+                self.assertEqual(hm["ha_house_mode"], "movie")
+                self.assertFalse(hm["policy"]["allow_voice"])
+                self.assertEqual(hm["policy"]["fallback_reason"], "ha_house_mode:movie")
+
+                # 2. Create reminder & verify in overview
+                due_iso = (dt.datetime.now() + dt.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+                rem = post_json("/api/proactive/reminders", {
+                    "title": "Szczepienie Romka",
+                    "due_at": due_iso,
+                    "location": "Przychodnia ul. Polna 10",
+                    "travel_minutes": 18,
+                    "recipient": "household",
+                    "scope": "HOUSEHOLD",
+                })
+                self.assertEqual(rem["reminder"]["title"], "Szczepienie Romka")
+                ov = get_json("/api/proactive/overview")
+                self.assertEqual(len(ov["upcoming"]), 1)
+                self.assertEqual(ov["upcoming"][0]["travel_minutes"], 18)
+
+                # 3. Simulator: GUESTS mode -> Signal fallback; FAMILY + day -> Voice + audio_wav_b64!
+                sim_guests = post_json("/api/proactive/test", {
+                    "title": "Wizyta u dentysty",
+                    "location": "ul. Głogowska 12",
+                    "house_mode": "GUESTS",
+                    "ha_house_mode": "day",
+                    "dry_run": True,
+                })
+                self.assertEqual(sim_guests["delivery"]["channel"], "signal")
+                self.assertEqual(sim_guests["delivery"]["fallback_reason"], "guests_present")
+                self.assertEqual(sim_guests["travel"]["minutes"], 20)
+
+                sim_voice = post_json("/api/proactive/test", {
+                    "title": "Wizyta u dentysty",
+                    "location": "ul. Głogowska 12",
+                    "house_mode": "FAMILY",
+                    "ha_house_mode": "day",
+                    "dry_run": True,
+                })
+                # Note: at night local clock quiet_hours might trigger; pass severity=critical or check channel!
+                if not is_in_quiet_hours(dt.datetime.now()):
+                    self.assertEqual(sim_voice["delivery"]["channel"], "voice")
+                    self.assertIn("audio_wav_b64", sim_voice)
+
+                # 4. Delete reminder
+                del_res = post_json("/api/proactive/reminders/status", {"id": rem["reminder"]["id"], "action": "delete"})
+                self.assertTrue(del_res["deleted"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
+
+@unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL proactive tests")
+class TestProactiveLivePostgres(unittest.TestCase):
+    def test_live_notifications_and_reminders_vault_redaction_and_dedup(self) -> None:
+        pg = PostgresStore()
+        rem_id = None
+        pub_nid = None
+        priv_nid = None
+        tag = f"PRO_LIVE_{os.getpid()}"
+        try:
+            rem = pg.create_reminder(
+                title=f"Spotkanie testowe {tag}",
+                due_at=dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1),
+                location="ul. Testowa 1",
+                travel_minutes=15,
+                recipient_person_id="household",
+                scope="HOUSEHOLD",
+            )
+            rem_id = rem["id"]
+            self.assertTrue(any(r["id"] == rem_id for r in pg.list_reminders(include_vaults=False)))
+            self.assertTrue(pg.update_reminder_status(rem_id, "notified"))
+
+            dkey = f"test:dedup:{tag}"
+            self.assertFalse(pg.notification_exists_dedup(dkey))
+            pub_nid = pg.log_notification(
+                source="calendar",
+                severity="urgent",
+                title=f"Jawny alert {tag}",
+                message="Pora wyjść na spotkanie.",
+                recipient_person_id="household",
+                scope="HOUSEHOLD",
+                channel="voice",
+                dedup_key=dkey,
+                status="sent",
+            )
+            self.assertTrue(pg.notification_exists_dedup(dkey))
+
+            priv_nid = pg.log_notification(
+                source="message_digest",
+                severity="urgent",
+                title=f"TAJNY ALERT {tag}",
+                message="Ściśle tajna treść z sejfu Przemka",
+                recipient_person_id="przemek",
+                scope="PRIVATE:przemek",
+                channel="signal",
+                fallback_reason="vault_scope_mismatch",
+                status="sent",
+            )
+            # Without debug/vaults, private notification content MUST be redacted!
+            norm = {n["id"]: n for n in pg.list_notifications(limit=20, include_vaults=False)}
+            self.assertTrue(norm[priv_nid]["redacted"])
+            self.assertNotIn("TAJNY", norm[priv_nid]["title"])
+            self.assertNotIn("Ściśle tajna", norm[priv_nid]["message"])
+            # With debug/vaults, full title/message visible
+            dbg = {n["id"]: n for n in pg.list_notifications(limit=20, include_vaults=True)}
+            self.assertFalse(dbg[priv_nid]["redacted"])
+            self.assertIn("TAJNY", dbg[priv_nid]["title"])
+        finally:
+            with pg._tx() as cur:
+                if rem_id is not None:
+                    cur.execute("DELETE FROM proactive_reminders WHERE reminder_id = %s", (rem_id,))
+                nids = [x for x in (pub_nid, priv_nid) if x is not None]
+                if nids:
+                    cur.execute("DELETE FROM notifications WHERE notification_id = ANY(%s)", (nids,))
+
+
+if __name__ == "__main__":
+    unittest.main()

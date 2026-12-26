@@ -100,10 +100,21 @@ class CalendarEvent:
     end: dt.datetime | None
     summary: str
     location: str = ""
+    uid: str = ""
+    description: str = ""
+    owner: str = "household"  # 'household' | 'przemek' | 'marta'
+    scope: str = "HOUSEHOLD"  # 'HOUSEHOLD' | 'PRIVATE:przemek' | 'PRIVATE:marta'
+    is_work_busy: bool = False
 
 
-def parse_ics_events(ics_text: str) -> list[CalendarEvent]:
-    """Zero-dependency iCalendar (.ics) parser supporting VEVENT SUMMARY/DTSTART/DTEND/LOCATION."""
+def parse_ics_events(
+    ics_text: str,
+    *,
+    owner: str = "household",
+    scope: str = "HOUSEHOLD",
+    is_work_busy: bool = False,
+) -> list[CalendarEvent]:
+    """Zero-dependency iCalendar (.ics) parser supporting VEVENT UID/SUMMARY/DTSTART/DTEND/LOCATION/DESCRIPTION."""
     # Unfold RFC 5545 folded lines
     unfolded = re.sub(r"\r?\n[ \t]", "", ics_text or "")
     events: list[CalendarEvent] = []
@@ -119,14 +130,21 @@ def parse_ics_events(ics_text: str) -> list[CalendarEvent]:
         if line == "END:VEVENT":
             in_event = False
             start = _parse_ics_dt(cur.get("DTSTART", ""))
-            summary = sanitize_untrusted(cur.get("SUMMARY", "")).strip()
+            raw_summary = sanitize_untrusted(cur.get("SUMMARY", "")).strip()
+            summary = "Spotkanie służbowe (zajęty termin)" if is_work_busy else raw_summary
             if start is not None and summary:
+                uid = (cur.get("UID") or "").strip() or f"{start.isoformat()}:{summary[:48]}"
                 events.append(
                     CalendarEvent(
                         start=start,
                         end=_parse_ics_dt(cur.get("DTEND", "")),
                         summary=summary,
-                        location=sanitize_untrusted(cur.get("LOCATION", "")).strip(),
+                        location="" if is_work_busy else sanitize_untrusted(cur.get("LOCATION", "")).strip(),
+                        uid=uid,
+                        description="" if is_work_busy else sanitize_untrusted(cur.get("DESCRIPTION", "")).strip()[:400],
+                        owner=owner,
+                        scope=scope,
+                        is_work_busy=is_work_busy,
                     )
                 )
             continue
@@ -143,7 +161,13 @@ def _parse_ics_dt(val: str) -> dt.datetime | None:
     v = (val or "").strip()
     if not v:
         return None
-    for fmt in ("%Y%m%dT%H%M%SZ", "%Y%m%dT%H%M%S", "%Y%m%d"):
+    if v.endswith("Z"):
+        try:
+            utc_dt = dt.datetime.strptime(v, "%Y%m%dT%H%M%SZ").replace(tzinfo=dt.timezone.utc)
+            return utc_dt.astimezone().replace(tzinfo=None)
+        except ValueError:
+            pass
+    for fmt in ("%Y%m%dT%H%M%S", "%Y%m%d"):
         try:
             parsed = dt.datetime.strptime(v, fmt)
             return parsed
@@ -152,9 +176,30 @@ def _parse_ics_dt(val: str) -> dt.datetime | None:
     return None
 
 
+def parse_calendar_feed_spec(raw_spec: str) -> tuple[str, str, str, bool]:
+    """Parse an ICS feed spec supporting optional owner prefix:
+    - `https://...` -> (url, 'household', 'HOUSEHOLD', False)
+    - `przemek:https://...` -> (url, 'przemek', 'PRIVATE:przemek', False)
+    - `marta:https://...` -> (url, 'marta', 'PRIVATE:marta', False)
+    - `work_busy:https://...` -> (url, 'przemek', 'PRIVATE:przemek', True)
+    """
+    s = (raw_spec or "").strip()
+    low = s.lower()
+    for pfx, owner, scope, wb in (
+        ("work_busy:", "przemek", "PRIVATE:przemek", True),
+        ("przemek_work:", "przemek", "PRIVATE:przemek", True),
+        ("przemek:", "przemek", "PRIVATE:przemek", False),
+        ("marta:", "marta", "PRIVATE:marta", False),
+        ("household:", "household", "HOUSEHOLD", False),
+    ):
+        if low.startswith(pfx):
+            return s[len(pfx) :].strip(), owner, scope, wb
+    return s, "household", "HOUSEHOLD", False
+
+
 @dataclass
 class CalendarConnector:
-    """Fetches upcoming household events from one or more private iCal/CalDAV URLs."""
+    """Fetches upcoming household & resident events from one or more private iCal/CalDAV URLs."""
 
     ics_urls: tuple[str, ...] = ()
     timeout: int = 15
@@ -166,16 +211,21 @@ class CalendarConnector:
 
     def upcoming_events(self, *, days: int = 2, now: dt.datetime | None = None) -> list[CalendarEvent]:
         ref = now or dt.datetime.now()
+        if ref.tzinfo is not None:
+            ref = ref.astimezone().replace(tzinfo=None)
         end = ref + dt.timedelta(days=days)
         all_events: list[CalendarEvent] = []
-        for url in self.ics_urls:
+        for raw_spec in self.ics_urls:
+            url, owner, scope, is_work_busy = parse_calendar_feed_spec(raw_spec)
+            if not url:
+                continue
             try:
                 with urllib.request.urlopen(url, timeout=self.timeout) as resp:
                     text = resp.read().decode("utf-8", errors="replace")
             except Exception as exc:
                 log.warning("Failed to fetch iCal feed %s: %s", url, exc)
                 continue
-            for ev in parse_ics_events(text):
+            for ev in parse_ics_events(text, owner=owner, scope=scope, is_work_busy=is_work_busy):
                 if ref - dt.timedelta(hours=1) <= ev.start <= end:
                     all_events.append(ev)
         all_events.sort(key=lambda e: e.start)

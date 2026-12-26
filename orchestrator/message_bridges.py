@@ -1075,7 +1075,7 @@ class MatrixReadOnlyIngestor:
             summary_text = f"{source} — {first.sender_name}: {first.content[:180]}"
 
         urgency = "high" if action_today else "low"
-        self.store.save_message_digest(
+        digest_id = self.store.save_message_digest(
             platform=first.platform,
             chat_id=first.chat_id,
             chat_name=first.chat_name,
@@ -1094,9 +1094,11 @@ class MatrixReadOnlyIngestor:
             try:
                 self.on_urgent_digest(
                     {
+                        "digest_id": digest_id,
                         "platform": first.platform,
                         "chat_name": first.chat_name,
                         "owner": owner,
+                        "scope": first.scope,
                         "summary": summary_text,
                         "deadline": deadline,
                     }

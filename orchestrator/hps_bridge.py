@@ -54,17 +54,27 @@ class HpsPresenceBridge:
     _private_zones: set[str] = field(default_factory=set, repr=False)
     _remote_audience_zones: set[str] = field(default_factory=set, repr=False)
     on_private_change: Callable[[str, bool], None] | None = field(default=None, repr=False)
+    on_presence_change: Callable[[dict[str, list[str]]], None] | None = field(default=None, repr=False)
 
     def apply_presence_event(self, payload: Mapping[str, Any]) -> None:
         """Apply a zone presence snapshot: `{"zones": {"salon": ["przemek", "marta"], "biuro": ["przemek"]}}`."""
         zones = payload.get("zones")
         if not isinstance(zones, Mapping):
             return
+        snap: dict[str, list[str]] = {}
         with self._lock:
             self.zone_occupants.clear()
             for zone, ids in zones.items():
                 if isinstance(ids, (list, tuple, set)):
-                    self.zone_occupants[str(zone)] = {str(p) for p in ids}
+                    clean = {str(p) for p in ids}
+                    self.zone_occupants[str(zone)] = clean
+                    snap[str(zone)] = sorted(clean)
+        if self.on_presence_change is not None:
+            self.on_presence_change(snap)
+
+    def snapshot_zones(self) -> dict[str, set[str]]:
+        with self._lock:
+            return {z: set(ids) for z, ids in self.zone_occupants.items() if ids}
 
     def set_private_mode(self, zone: str, enabled: bool) -> None:
         with self._lock:
@@ -95,19 +105,19 @@ class HpsPresenceBridge:
         cat = "guest" if person_id.startswith("guest") else "stranger"
         return PresentPerson(person_id=person_id, category=cat, is_child=False, zone=zone)
 
-    def privacy_state_for(self, zone: str) -> PrivacyState:
-        """Compute effective PrivacyState for `zone` (including acoustically open rooms)."""
-        audible = _audible_zones(zone)
+    def privacy_state_for(self, zone: str | None) -> PrivacyState:
+        """Compute effective PrivacyState for `zone` (or the whole apartment when `zone is None`)."""
         with self._lock:
+            target_zones = set(self.zone_occupants.keys()) if zone is None else _audible_zones(zone)
             present: list[PresentPerson] = []
             seen: set[str] = set()
-            for z in audible:
+            for z in sorted(target_zones):
                 for pid in sorted(self.zone_occupants.get(z, ())):
                     if pid not in seen:
                         seen.add(pid)
                         present.append(self._to_present_person(pid, z))
-            priv_mode = zone in self._private_zones
-            remote_aud = zone in self._remote_audience_zones
+            priv_mode = bool(self._private_zones) if zone is None else (zone in self._private_zones)
+            remote_aud = bool(self._remote_audience_zones) if zone is None else (zone in self._remote_audience_zones)
         return resolve_privacy_state(
             present,
             call_signals=CallSignals(one_sided_speech=remote_aud),

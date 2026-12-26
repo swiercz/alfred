@@ -7,6 +7,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 const TAB_TITLES = {
   chat: "Czat Alfreda — Pełny Flow Produkcyjny",
   overview: "Status Systemu, Kontenery Docker i Router Gemini",
+  proactive: "Proaktywność — Spotkania (+Dojazd), Przypomnienia & Fallback Signal",
   memory: "Pamięć L1 / L2 / L3, Dreaming & Kasowanie",
   kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
   bridges: "Integracje z Aplikacjami Czatowymi i Zakresy Sejfów",
@@ -459,6 +460,7 @@ function stopBridgePolling() {
 async function refreshActiveTab() {
   try {
     if (activeTab === "overview") await loadOverview();
+    else if (activeTab === "proactive") await loadProactiveTab(false);
     else if (activeTab === "memory") await loadMemory();
     else if (activeTab === "kg") await loadKG();
     else if (activeTab === "bridges") await loadBridgesTab();
@@ -3070,8 +3072,204 @@ const GROUP_TITLES = {
   signal: "💬 Signal 1:1",
   audio: "🎙️ Audio Wyse, STT i Piper PL TTS",
   calendar: "📅 Kalendarze iCal / ICS",
+  proactive: "🔔 Proaktywność, Cisza Nocna i Czas Dojazdu",
   bridges: "🔒 Mostki Matrix Hard Read-Only (tylko podgląd)",
 };
+
+// ---------------------------------------------------------------------------
+// TAB 2B: PROACTIVE ALERTS, MEETINGS (+TRAVEL) & VOICE->SIGNAL FALLBACK
+// ---------------------------------------------------------------------------
+
+function initDefaultReminderDateTime() {
+  const inp = $("#pro-rem-due");
+  if (!inp || inp.value) return;
+  const d = new Date(Date.now() + 45 * 60000);
+  const pad = (n) => String(n).padStart(2, "0");
+  inp.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function channelBadgeHtml(ch) {
+  const c = String(ch || "suppressed").toLowerCase();
+  if (c === "voice") return '<span class="pill pill-ok">🔊 Głos (mieszkanie)</span>';
+  if (c === "voice+signal") return '<span class="pill pill-blue">🔊+💬 Głos + Signal</span>';
+  if (c === "signal") return '<span class="pill pill-purple">💬 Signal 1:1</span>';
+  return '<span class="pill pill-muted">🔇 Wstrzymane</span>';
+}
+
+function proactiveSourceLabel(src) {
+  const map = {
+    calendar: "📅 Kalendarz",
+    reminder: "⏰ Przypomnienie",
+    message_digest: "💬 Pilny czat",
+    system_health: "🩺 System",
+    manual_test: "🧪 Test",
+  };
+  return map[src] || src || "—";
+}
+
+async function loadProactiveTab(forceRefreshCal = false) {
+  initDefaultReminderDateTime();
+  const data = await apiJson(`/api/proactive/overview?refresh=${forceRefreshCal ? 1 : 0}`);
+  if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
+  const p = data.policy || {};
+  const tc = data.travel_config || {};
+
+  // Policy live banner
+  const ban = $("#proactive-policy-banner");
+  if (ban) {
+    const chBadge = channelBadgeHtml(p.chosen_channel);
+    const sigBadge = data.signal_ready
+      ? '<span class="pill pill-ok">Signal: aktywny</span>'
+      : '<span class="pill pill-warn">Signal: dry-run (skonfiguruj numer)</span>';
+    const qhTxt = p.in_quiet_hours ? `<span class="pill pill-warn">🌙 Cisza nocna (${esc(p.quiet_hours)})</span>` : `<span class="pill pill-muted">Cisza: ${esc(p.quiet_hours || "wył.")}</span>`;
+    const fbTxt = p.fallback_label ? `<div class="mt-4">↪️ <strong>Powód przełączenia na Signal:</strong> ${esc(p.fallback_label)}</div>` : "";
+    const sigRecs = (p.signal_recipients || []).length ? ` • Odbiorcy Signal: <code>${esc(p.signal_recipients.join(", "))}</code>` : "";
+    const zoneTxt = p.target_zone ? ` • Strefa głosu: <code>${esc(p.target_zone)}</code>` : "";
+    ban.innerHTML = `<div class="alert ${p.allow_voice ? "alert-ok" : "alert-info"}">
+      <div class="dbg-pills" style="margin-bottom:4px">
+        ${chBadge}
+        <span class="pill pill-blue">HouseMode: ${esc(p.house_mode || "?")}</span>
+        <span class="pill ${p.ha_house_mode && p.ha_house_mode !== "day" ? "pill-warn" : "pill-muted"}">HA: ${esc(p.ha_house_mode || "day")}</span>
+        ${p.remote_audience ? '<span class="pill pill-warn">📞 REMOTE_AUDIENCE</span>' : ""}
+        ${p.private_mode ? '<span class="pill pill-warn">🔕 TRYB PRYWATNY</span>' : ""}
+        ${qhTxt}
+        ${sigBadge}
+      </div>
+      <div>${p.allow_voice ? "🔊 W obecnym trybie mieszkania pilne komunikaty wspólne są ogłaszane <strong>głosowo</strong>." : "💬 Obecny tryb mieszkania nie pozwala na głos — pilne komunikaty idą automatycznie na <strong>Signal 1:1</strong>."}${zoneTxt}${sigRecs}</div>
+      ${fbTxt}
+    </div>`;
+  }
+
+  // Highlight active HA mode button
+  $$("[data-ha-mode]").forEach((btn) => {
+    const isActive = btn.dataset.haMode === (p.ha_house_mode || "day");
+    btn.classList.toggle("btn-primary", isActive);
+    btn.classList.toggle("btn-secondary", !isActive);
+  });
+
+  const tPill = $("#proactive-travel-pill");
+  if (tPill) {
+    const kpCnt = Object.keys(tc.known_places || {}).length;
+    tPill.textContent = `🚗 Dojazd: ${tc.provider || "static"} • dom. ${tc.default_travel_minutes ?? 20}m (+${tc.departure_buffer_minutes ?? 10}m) • znane: ${kpCnt} • iCal: ${tc.calendar_feeds_count ?? 0}`;
+  }
+
+  // Upcoming meetings & reminders
+  const up = data.upcoming || [];
+  if ($("#proactive-upcoming-count")) $("#proactive-upcoming-count").textContent = `${up.length} pozycji`;
+  const upBody = $("#proactive-upcoming-tbody");
+  if (upBody) {
+    upBody.innerHTML = up.length
+      ? up.map((it) => {
+          const leaveInfo = !it.is_online && it.travel_minutes > 0
+            ? `<div class="muted-note">🚗 Wyjście: <strong>${esc(it.leave_hhmm)}</strong></div>`
+            : `<div class="muted-note">💻 Online / bez dojazdu</div>`;
+          const travelCell = !it.is_online && it.travel_minutes > 0
+            ? `<span class="pill pill-warn">${it.travel_minutes} min</span><div class="muted-note">${esc(it.travel_label || "")}</div>`
+            : `<span class="pill pill-muted">0 min</span>`;
+          const actions = it.kind === "reminder"
+            ? `<div class="btn-row">
+                 <button type="button" class="btn btn-secondary btn-sm" data-rem-status="done" data-rem-id="${it.id}" title="Oznacz jako zrobione">✓</button>
+                 <button type="button" class="btn btn-danger btn-sm" data-rem-status="delete" data-rem-id="${it.id}" title="Usuń">🗑️</button>
+               </div>`
+            : '<span class="pill pill-muted">iCal</span>';
+          return `<tr>
+            <td><strong>${esc(it.start_hhmm || "—")}</strong>${leaveInfo}</td>
+            <td><strong>${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}${it.details ? `<div class="muted-note">${esc(it.details)}</div>` : ""}</td>
+            <td>${travelCell}</td>
+            <td>${scopePillHtml(it.scope)}<div class="muted-note">→ ${esc(it.recipient || "household")}</div></td>
+            <td>${actions}</td>
+          </tr>`;
+        }).join("")
+      : '<tr><td colspan="5" class="muted-note">Brak nadchodzących spotkań w iCal i przypomnień. Dodaj termin powyżej lub wklej linki ICS w Konfiguracji.</td></tr>';
+  }
+
+  // Notifications history table
+  const notifs = data.notifications || [];
+  if ($("#proactive-log-count")) $("#proactive-log-count").textContent = `${notifs.length} wpisów`;
+  const nBody = $("#proactive-log-tbody");
+  if (nBody) {
+    nBody.innerHTML = notifs.length
+      ? notifs.map((n) => {
+          const stCls = n.status === "sent" ? "pill-ok" : (n.status === "dry_run" ? "pill-blue" : (n.status === "failed" ? "pill-err" : "pill-muted"));
+          const fb = n.fallback_reason ? `<div class="muted-note">↪️ ${esc(n.fallback_reason)}</div>` : (n.zone ? `<div class="muted-note">📍 strefa: ${esc(n.zone)}</div>` : "");
+          return `<tr>
+            <td style="white-space:nowrap">${fmtTime(n.ts)}</td>
+            <td>${esc(proactiveSourceLabel(n.source))}</td>
+            <td><strong>${esc(n.title)}</strong><div class="muted-note">${esc(n.message)}</div></td>
+            <td>${scopePillHtml(n.scope, n.flags)}<div class="muted-note">→ ${esc(n.recipient)}</div></td>
+            <td>${channelBadgeHtml(n.channel)}${fb}</td>
+            <td><span class="pill ${stCls}">${esc(n.status)}</span></td>
+          </tr>`;
+        }).join("")
+      : '<tr><td colspan="6" class="muted-note">Brak wysłanych jeszcze powiadomień proaktywnych.</td></tr>';
+  }
+}
+
+async function createProactiveReminder(e) {
+  e.preventDefault();
+  const title = ($("#pro-rem-title").value || "").trim();
+  const due = ($("#pro-rem-due").value || "").trim();
+  if (!title || !due) return;
+  const travelRaw = ($("#pro-rem-travel").value || "").trim();
+  await apiJson("/api/proactive/reminders", {
+    method: "POST",
+    body: JSON.stringify({
+      title,
+      due_at: due,
+      location: ($("#pro-rem-loc").value || "").trim(),
+      travel_minutes: travelRaw === "" ? null : Number(travelRaw),
+      recipient: $("#pro-rem-recipient").value,
+      scope: $("#pro-rem-scope").value,
+      severity: $("#pro-rem-severity").value,
+    }),
+  });
+  $("#pro-rem-title").value = "";
+  $("#pro-rem-loc").value = "";
+  $("#pro-rem-travel").value = "";
+  showToast(`Dodano przypomnienie: ${title}`);
+  await loadProactiveTab(false);
+}
+
+async function runProactiveSim(dryRun) {
+  audioQueue.unlock();
+  const res = await apiJson("/api/proactive/test", {
+    method: "POST",
+    body: JSON.stringify({
+      title: ($("#pro-sim-title").value || "Spotkanie").trim(),
+      location: ($("#pro-sim-loc").value || "").trim(),
+      house_mode: $("#pro-sim-house-mode").value,
+      ha_house_mode: $("#pro-sim-ha-mode").value,
+      recipient: $("#pro-sim-recipient").value,
+      scope: $("#pro-sim-scope").value,
+      stage: $("#pro-sim-stage").value,
+      remote_audience: !!$("#pro-sim-remote").checked,
+      private_mode: !!$("#pro-sim-private").checked,
+      children_present: !!$("#pro-sim-children").checked,
+      dry_run: dryRun,
+    }),
+  });
+  const d = res.delivery || {};
+  const tr = res.travel || {};
+  const audioHint = res.audio_wav_b64 ? ' • <span class="pill pill-ok">🔊 Odtwarzam podgląd głosu…</span>' : "";
+  if (res.audio_wav_b64) audioQueue.enqueueBase64Wav(res.audio_wav_b64);
+  const sigTo = (d.signal_sent_to || []).length ? `<div><strong>Odbiorcy Signal:</strong> <code>${esc(d.signal_sent_to.join(", "))}</code></div>` : "";
+  const fb = d.fallback_label ? `<div><strong>Powód fallbacku na Signal:</strong> ${esc(d.fallback_label)} (<code>${esc(d.fallback_reason || "")}</code>)</div>` : "";
+  $("#pro-sim-result").innerHTML = `<div class="alert ${d.voice_sent ? "alert-ok" : "alert-info"}">
+    <div class="dbg-pills" style="margin-bottom:6px">
+      ${channelBadgeHtml(d.channel)}
+      <span class="pill pill-muted">Tryb: ${esc(d.house_mode || "?")}</span>
+      <span class="pill pill-blue">🚗 ${esc(tr.label || `${tr.minutes} min`)}</span>
+      <span class="pill pill-muted">${dryRun ? "SYMULACJA" : "WYSŁANO"}</span>
+      ${audioHint}
+    </div>
+    ${fb}
+    ${sigTo}
+    <div class="mt-4"><strong>🗣️ Komunikat głosowy:</strong> ${esc(res.spoken_text)}</div>
+    <div class="mt-4"><strong>💬 Wiadomość Signal:</strong><pre class="log-pre mt-4" style="max-height:110px">${esc(res.signal_text)}</pre></div>
+  </div>`;
+  showToast(dryRun ? `Symulacja: wybrano kanał ${d.channel}` : `Wysłano alert kanałem: ${d.channel}`);
+  await loadProactiveTab(false);
+}
 
 async function loadConfig() {
   const data = await apiJson("/api/config");
@@ -3189,7 +3387,8 @@ function buildCommandPaletteItems(query) {
   const items = [
     { icon: "💬", title: "Czat (Pełny Flow)", sub: "Zakładka 1", run: () => switchTab("chat") },
     { icon: "📊", title: "Status i System", sub: "Zakładka 2 • Kontenery, Gemini, Redis", run: () => switchTab("overview") },
-    { icon: "🧠", title: "Pamięć & Dreaming", sub: "Zakładka 3 • L1/L2/L3, Sejfy, Kasowanie", run: () => switchTab("memory") },
+    { icon: "🔔", title: "Proaktywność i Dojazd", sub: "Zakładka 3 • Spotkania, Przypomnienia, Fallback Signal", run: () => switchTab("proactive") },
+    { icon: "🧠", title: "Pamięć & Dreaming", sub: "Zakładka 4 • L1/L2/L3, Sejfy, Kasowanie", run: () => switchTab("memory") },
     { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Zakładka 4 • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
     { icon: "📱", title: "Integracje Czatów", sub: "Zakładka 5 • WhatsApp, Messenger, Signal, Backfill", run: () => switchTab("bridges") },
     { icon: "🔑", title: "Tokeny i Konfiguracja", sub: "Zakładka 6 • .env, Home Assistant", run: () => switchTab("config") },
@@ -4156,6 +4355,47 @@ document.addEventListener("DOMContentLoaded", () => {
       $("#signal-test-result").innerHTML = `<div class="alert alert-ok"><code>${esc(JSON.stringify(r))}</code></div>`;
     } catch (e) {
       $("#signal-test-result").innerHTML = `<div class="alert alert-err">${esc(e.message)}</div>`;
+    }
+  });
+
+  // Proactive Alerts, Reminders & Voice/Signal Simulator
+  $("#btn-proactive-refresh")?.addEventListener("click", () => loadProactiveTab(true).catch((e) => showToast(e.message, true)));
+  $("#btn-proactive-check-now")?.addEventListener("click", async () => {
+    try {
+      const r = await apiJson("/api/proactive/check", { method: "POST", body: "{}" });
+      showToast(`Skan proaktywny zakończony: wysłano ${r.dispatched_count ?? 0} powiadomień`);
+      await loadProactiveTab(false);
+    } catch (e) {
+      showToast(e.message, true);
+    }
+  });
+  $("#proactive-rem-form")?.addEventListener("submit", (e) => createProactiveReminder(e).catch((err) => showToast(err.message, true)));
+  $("#btn-pro-sim-dry")?.addEventListener("click", () => runProactiveSim(true).catch((e) => showToast(e.message, true)));
+  $("#btn-pro-sim-send")?.addEventListener("click", () => runProactiveSim(false).catch((e) => showToast(e.message, true)));
+  document.addEventListener("click", async (e) => {
+    const haBtn = e.target.closest("[data-ha-mode]");
+    if (haBtn) {
+      try {
+        const mode = haBtn.dataset.haMode;
+        await apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode }) });
+        showToast(`Ustawiono tryb domu HA: ${mode}`);
+        await loadProactiveTab(false);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+    const remBtn = e.target.closest("[data-rem-status]");
+    if (remBtn) {
+      try {
+        const id = Number(remBtn.dataset.remId);
+        const action = remBtn.dataset.remStatus;
+        await apiJson("/api/proactive/reminders/status", { method: "POST", body: JSON.stringify({ id, action }) });
+        showToast(action === "delete" ? "Usunięto przypomnienie" : "Zaktualizowano przypomnienie");
+        await loadProactiveTab(false);
+      } catch (err) {
+        showToast(err.message, true);
+      }
     }
   });
 

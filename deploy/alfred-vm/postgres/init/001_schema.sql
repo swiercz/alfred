@@ -307,3 +307,57 @@ CREATE TABLE IF NOT EXISTS bridge_health (
     last_check_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     details JSONB NOT NULL DEFAULT '{}'::jsonb
 );
+
+-- ============================================================================
+-- 9. Proactive Notification Broker & Urgent Reminders / Meetings (DESIGN 3.3.M)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS notifications (
+    notification_id BIGSERIAL PRIMARY KEY,
+    ts TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    source TEXT NOT NULL,
+    severity TEXT NOT NULL DEFAULT 'normal'
+        CHECK (severity IN ('info', 'normal', 'urgent', 'critical')),
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    recipient_person_id TEXT NOT NULL DEFAULT 'household',
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    desired_channel TEXT NOT NULL DEFAULT 'voice',
+    channel TEXT NOT NULL,
+    fallback_reason TEXT,
+    house_mode TEXT,
+    zone TEXT,
+    dedup_key TEXT,
+    status TEXT NOT NULL DEFAULT 'sent'
+        CHECK (status IN ('queued', 'sent', 'dry_run', 'failed', 'suppressed')),
+    metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+    sent_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_notifications_ts ON notifications (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_notifications_dedup ON notifications (dedup_key, ts DESC) WHERE dedup_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_notifications_recipient ON notifications (recipient_person_id, ts DESC);
+
+CREATE TABLE IF NOT EXISTS proactive_reminders (
+    reminder_id BIGSERIAL PRIMARY KEY,
+    title TEXT NOT NULL,
+    details TEXT NOT NULL DEFAULT '',
+    due_at TIMESTAMPTZ NOT NULL,
+    location TEXT NOT NULL DEFAULT '',
+    travel_minutes INTEGER,
+    lead_minutes INTEGER NOT NULL DEFAULT 15,
+    recipient_person_id TEXT NOT NULL DEFAULT 'household'
+        CHECK (recipient_person_id IN ('przemek', 'marta', 'household')),
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    flags TEXT[] NOT NULL DEFAULT '{}',
+    severity TEXT NOT NULL DEFAULT 'urgent'
+        CHECK (severity IN ('info', 'normal', 'urgent', 'critical')),
+    source TEXT NOT NULL DEFAULT 'manual',
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'prep_sent', 'notified', 'done', 'dismissed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    notified_at TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS idx_proactive_reminders_due ON proactive_reminders (status, due_at ASC);

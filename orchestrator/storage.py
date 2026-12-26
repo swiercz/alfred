@@ -4099,6 +4099,348 @@ class PostgresStore:
             )
             return int(cur.fetchone()[0])
 
+    # ------------------------------------------------------------------
+    # Proactive Notification Broker & Reminders (DESIGN.md 3.3.M, 4.2)
+    # ------------------------------------------------------------------
+
+    def notification_exists_dedup(self, dedup_key: str, *, within_hours: int = 24) -> bool:
+        """Check whether a non-failed notification with `dedup_key` was already recorded recently."""
+        dk = (dedup_key or "").strip()
+        if not dk:
+            return False
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT 1
+                FROM notifications
+                WHERE dedup_key = %s
+                  AND status IN ('sent', 'dry_run', 'suppressed')
+                  AND ts >= NOW() - (%s || ' hours')::interval
+                LIMIT 1
+                """,
+                (dk, int(max(1, within_hours))),
+            )
+            return cur.fetchone() is not None
+
+    def log_notification(
+        self,
+        *,
+        source: str,
+        severity: str,
+        title: str,
+        message: str,
+        recipient_person_id: str,
+        scope: str = "HOUSEHOLD",
+        flags: Sequence[str] | None = None,
+        desired_channel: str = "voice",
+        channel: str = "voice",
+        fallback_reason: str | None = None,
+        house_mode: str | None = None,
+        zone: str | None = None,
+        dedup_key: str | None = None,
+        status: str = "sent",
+        metadata: dict[str, Any] | None = None,
+    ) -> int:
+        sev = severity if severity in ("info", "normal", "urgent", "critical") else "normal"
+        sc = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
+        st = status if status in ("queued", "sent", "dry_run", "failed", "suppressed") else "sent"
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO notifications (
+                    source, severity, title, message, recipient_person_id, scope, flags,
+                    desired_channel, channel, fallback_reason, house_mode, zone,
+                    dedup_key, status, metadata, sent_at
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s, %s, %s::jsonb,
+                    CASE WHEN %s IN ('sent', 'dry_run') THEN NOW() ELSE NULL END
+                )
+                RETURNING notification_id
+                """,
+                (
+                    source,
+                    sev,
+                    title[:240],
+                    message[:2000],
+                    recipient_person_id or "household",
+                    sc,
+                    list(flags or []),
+                    desired_channel,
+                    channel,
+                    fallback_reason,
+                    house_mode,
+                    zone,
+                    dedup_key or None,
+                    st,
+                    json.dumps(metadata or {}, ensure_ascii=False),
+                    st,
+                ),
+            )
+            return int(cur.fetchone()[0])
+
+    def list_notifications(
+        self,
+        *,
+        limit: int = 50,
+        include_vaults: bool = False,
+        source: str | None = None,
+    ) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit), 200))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if source:
+            clauses.append("source = %s")
+            params.append(source)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(lim)
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT notification_id, ts, source, severity, title, message,
+                       recipient_person_id, scope, flags, desired_channel, channel,
+                       fallback_reason, house_mode, zone, dedup_key, status, metadata, sent_at
+                FROM notifications
+                {where}
+                ORDER BY ts DESC
+                LIMIT %s
+                """,
+                params,
+            )
+            out: list[dict[str, Any]] = []
+            for r in cur.fetchall():
+                sc = str(r[7] or "HOUSEHOLD")
+                is_priv = sc.startswith("PRIVATE:") or "SECRET" in (r[8] or [])
+                redacted = is_priv and not include_vaults
+                out.append(
+                    {
+                        "id": int(r[0]),
+                        "ts": r[1].isoformat() if r[1] else None,
+                        "source": str(r[2]),
+                        "severity": str(r[3]),
+                        "title": "[Prywatne powiadomienie z sejfu]" if redacted else str(r[4]),
+                        "message": "[Ukryte — włącz tryb Debug aby zobaczyć treść z sejfu]" if redacted else str(r[5]),
+                        "recipient": str(r[6]),
+                        "scope": sc,
+                        "flags": list(r[8] or []),
+                        "desired_channel": str(r[9]),
+                        "channel": str(r[10]),
+                        "fallback_reason": r[11],
+                        "house_mode": r[12],
+                        "zone": r[13],
+                        "dedup_key": r[14],
+                        "status": str(r[15]),
+                        "metadata": {} if redacted else (dict(r[16]) if isinstance(r[16], dict) else {}),
+                        "sent_at": r[17].isoformat() if r[17] else None,
+                        "redacted": redacted,
+                    }
+                )
+            return out
+
+    def create_reminder(
+        self,
+        *,
+        title: str,
+        due_at: dt.datetime,
+        details: str = "",
+        location: str = "",
+        travel_minutes: int | None = None,
+        lead_minutes: int = 15,
+        recipient_person_id: str = "household",
+        scope: str = "HOUSEHOLD",
+        flags: Sequence[str] | None = None,
+        severity: str = "urgent",
+        source: str = "manual",
+    ) -> dict[str, Any]:
+        ttl = (title or "").strip()
+        if not ttl:
+            raise ValueError("Tytuł przypomnienia nie może być pusty")
+        rec = recipient_person_id if recipient_person_id in ("przemek", "marta", "household") else "household"
+        sc = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
+        sev = severity if severity in ("info", "normal", "urgent", "critical") else "urgent"
+        due = due_at if due_at.tzinfo is not None else due_at.astimezone()
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO proactive_reminders (
+                    title, details, due_at, location, travel_minutes, lead_minutes,
+                    recipient_person_id, scope, flags, severity, source
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING reminder_id, created_at
+                """,
+                (
+                    ttl[:240],
+                    (details or "").strip()[:1000],
+                    due,
+                    (location or "").strip()[:300],
+                    int(travel_minutes) if travel_minutes is not None else None,
+                    max(0, min(int(lead_minutes), 180)),
+                    rec,
+                    sc,
+                    list(flags or []),
+                    sev,
+                    source or "manual",
+                ),
+            )
+            rid, created_at = cur.fetchone()
+        return {
+            "id": int(rid),
+            "title": ttl[:240],
+            "details": (details or "").strip()[:1000],
+            "due_at": due.isoformat(),
+            "location": (location or "").strip()[:300],
+            "travel_minutes": int(travel_minutes) if travel_minutes is not None else None,
+            "lead_minutes": max(0, min(int(lead_minutes), 180)),
+            "recipient": rec,
+            "scope": sc,
+            "flags": list(flags or []),
+            "severity": sev,
+            "source": source or "manual",
+            "status": "pending",
+            "created_at": created_at.isoformat() if created_at else None,
+        }
+
+    def list_reminders(
+        self,
+        *,
+        include_done: bool = False,
+        include_vaults: bool = False,
+        limit: int = 80,
+    ) -> list[dict[str, Any]]:
+        lim = max(1, min(int(limit), 200))
+        clauses: list[str] = []
+        if not include_done:
+            clauses.append("status IN ('pending', 'prep_sent', 'notified')")
+        if not include_vaults:
+            clauses.append("scope = 'HOUSEHOLD'")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT reminder_id, title, details, due_at, location, travel_minutes,
+                       lead_minutes, recipient_person_id, scope, flags, severity,
+                       source, status, created_at, notified_at
+                FROM proactive_reminders
+                {where}
+                ORDER BY
+                    CASE WHEN status IN ('pending', 'prep_sent') THEN 0 ELSE 1 END,
+                    due_at ASC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            return [
+                {
+                    "id": int(r[0]),
+                    "title": str(r[1]),
+                    "details": str(r[2] or ""),
+                    "due_at": r[3].isoformat() if r[3] else None,
+                    "location": str(r[4] or ""),
+                    "travel_minutes": int(r[5]) if r[5] is not None else None,
+                    "lead_minutes": int(r[6] or 15),
+                    "recipient": str(r[7]),
+                    "scope": str(r[8]),
+                    "flags": list(r[9] or []),
+                    "severity": str(r[10]),
+                    "source": str(r[11]),
+                    "status": str(r[12]),
+                    "created_at": r[13].isoformat() if r[13] else None,
+                    "notified_at": r[14].isoformat() if r[14] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+    def fetch_pending_reminders(self, *, horizon_hours: int = 24) -> list[dict[str, Any]]:
+        """Fetch all active reminders (including vaults — broker enforces scope/Signal rules)."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT reminder_id, title, details, due_at, location, travel_minutes,
+                       lead_minutes, recipient_person_id, scope, flags, severity,
+                       source, status, created_at, notified_at
+                FROM proactive_reminders
+                WHERE status IN ('pending', 'prep_sent')
+                  AND due_at >= NOW() - INTERVAL '30 minutes'
+                  AND due_at <= NOW() + (%s || ' hours')::interval
+                ORDER BY due_at ASC
+                """,
+                (int(max(1, horizon_hours)),),
+            )
+            return [
+                {
+                    "id": int(r[0]),
+                    "title": str(r[1]),
+                    "details": str(r[2] or ""),
+                    "due_at": r[3],
+                    "location": str(r[4] or ""),
+                    "travel_minutes": int(r[5]) if r[5] is not None else None,
+                    "lead_minutes": int(r[6] or 15),
+                    "recipient": str(r[7]),
+                    "scope": str(r[8]),
+                    "flags": list(r[9] or []),
+                    "severity": str(r[10]),
+                    "source": str(r[11]),
+                    "status": str(r[12]),
+                    "created_at": r[13],
+                    "notified_at": r[14],
+                }
+                for r in cur.fetchall()
+            ]
+
+    def update_reminder_status(self, reminder_id: int, status: str) -> bool:
+        if status not in ("pending", "prep_sent", "notified", "done", "dismissed"):
+            raise ValueError(f"Nieprawidłowy status przypomnienia: {status!r}")
+        with self._tx() as cur:
+            cur.execute(
+                """
+                UPDATE proactive_reminders
+                SET status = %s,
+                    notified_at = CASE WHEN %s IN ('prep_sent', 'notified') THEN NOW() ELSE notified_at END
+                WHERE reminder_id = %s
+                """,
+                (status, status, int(reminder_id)),
+            )
+            return cur.rowcount > 0
+
+    def delete_reminder(self, reminder_id: int) -> bool:
+        with self._tx() as cur:
+            cur.execute("DELETE FROM proactive_reminders WHERE reminder_id = %s", (int(reminder_id),))
+            return cur.rowcount > 0
+
+    def recent_urgent_digests_all_scopes(self, *, hours: int = 6, limit: int = 20) -> list[dict[str, Any]]:
+        """Fetch recent `action_today=TRUE` message digests across all scopes for proactive broker delivery."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT digest_id, platform, chat_id, chat_name, owner_user_id, scope,
+                       flags, action_today, urgency, summary, deadline, created_at
+                FROM message_digests
+                WHERE action_today = TRUE
+                  AND created_at >= NOW() - (%s || ' hours')::interval
+                ORDER BY created_at DESC
+                LIMIT %s
+                """,
+                (int(max(1, hours)), int(max(1, limit))),
+            )
+            return [
+                {
+                    "digest_id": int(r[0]),
+                    "platform": str(r[1]),
+                    "chat_id": str(r[2]),
+                    "chat_name": str(r[3]),
+                    "owner": str(r[4]),
+                    "scope": str(r[5] or "HOUSEHOLD"),
+                    "flags": list(r[6] or []),
+                    "action_today": bool(r[7]),
+                    "urgency": str(r[8]),
+                    "summary": str(r[9]),
+                    "deadline": r[10],
+                    "created_at": r[11],
+                }
+                for r in cur.fetchall()
+            ]
+
 
 class RedisL1Stream:
     """Durable event-driven IPC (Redis Streams) from ASR/transcription to orchestrator workers."""
@@ -4326,3 +4668,41 @@ class RedisPrivacyStore:
             return {str(z) for z in self._r.smembers(self.key)}
         except Exception:
             return set()
+
+    def set_house_mode(self, mode: str) -> None:
+        """Persist active HA operating mode (`day` | `night` | `movie` | `away` | `holiday`) in Redis."""
+        m = (mode or "day").strip().lower()
+        if m not in ("day", "night", "movie", "away", "holiday"):
+            raise ValueError(f"Nieprawidłowy tryb domu HA: {mode!r}")
+        try:
+            self._r.set("alfred:ha_house_mode", m)
+        except Exception as exc:
+            log.warning("RedisPrivacyStore.set_house_mode(%s) failed: %s", m, exc)
+
+    def get_house_mode(self) -> str:
+        try:
+            val = self._r.get("alfred:ha_house_mode")
+            return str(val).strip().lower() if val else "day"
+        except Exception:
+            return "day"
+
+    def set_presence_snapshot(self, zones: dict[str, list[str]]) -> None:
+        """Share live HPS zone presence snapshot across orchestrator and admin-ui."""
+        try:
+            payload = json.dumps({"zones": zones, "ts": time.time()}, ensure_ascii=False)
+            self._r.set("alfred:hps:presence_snapshot", payload, ex=600)
+        except Exception as exc:
+            log.debug("RedisPrivacyStore.set_presence_snapshot failed: %s", exc)
+
+    def get_presence_snapshot(self) -> dict[str, list[str]]:
+        try:
+            raw = self._r.get("alfred:hps:presence_snapshot")
+            if not raw:
+                return {}
+            data = json.loads(raw)
+            z = data.get("zones") if isinstance(data, dict) else None
+            if isinstance(z, dict):
+                return {str(k): [str(x) for x in v] for k, v in z.items() if isinstance(v, list)}
+            return {}
+        except Exception:
+            return {}

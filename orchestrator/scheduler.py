@@ -39,6 +39,7 @@ from .message_bridges import (
     parse_matrix_sync_accounts,
     parse_resident_phones,
 )
+from .proactive import NotificationBroker, ProactiveMonitor, TravelTimeEstimator
 from .router import RouteTarget, get_default_classifier, get_default_past_l2_detector
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
@@ -106,6 +107,10 @@ def _load_env_file_overrides() -> None:
         "ALFRED_CALENDAR_ICS_URLS", "MATRIX_RO_URL", "MATRIX_SYNC_ACCOUNTS",
         "ALFRED_PIPER_VOICE", "ALFRED_RESIDENT_PHONES", "ALFRED_HOUSEHOLD_CHAT_KEYWORDS",
         "ALFRED_STT_GUARD_MODE",
+        "ALFRED_PROACTIVE_ENABLED", "ALFRED_QUIET_HOURS", "ALFRED_HOME_LOCATION",
+        "ALFRED_KNOWN_PLACES_TRAVEL", "ALFRED_DEFAULT_TRAVEL_MINUTES",
+        "ALFRED_DEPARTURE_BUFFER_MINUTES", "ALFRED_TRAVEL_PROVIDER", "ALFRED_OSRM_URL",
+        "ALFRED_HA_HOUSE_MODE_ENTITY",
     }
     try:
         with open(env_file, encoding="utf-8") as fh:
@@ -141,11 +146,17 @@ def run_daemon(
     egress = EgressGuard(log_sink=pg.log_egress)
     llm = LocalLLMClient()
     safety = build_default_safety_policy()
-    ha = HomeAssistantClient(safety=safety)
     privacy_store = RedisPrivacyStore(host=redis_host, port=redis_port)
-    hps = HpsPresenceBridge(on_private_change=privacy_store.set_private)
+    ha = HomeAssistantClient(safety=safety, on_house_mode=privacy_store.set_house_mode)
+    hps = HpsPresenceBridge(
+        on_private_change=privacy_store.set_private,
+        on_presence_change=privacy_store.set_presence_snapshot,
+    )
     for z in privacy_store.list_private_zones():
         hps.set_private_mode(z, True)
+    saved_zones = privacy_store.get_presence_snapshot()
+    if saved_zones:
+        hps.apply_presence_event({"zones": saved_zones})
     redis_l1 = RedisL1Buffer(host=redis_l1_host, port=redis_l1_port)
     tts_bus = RedisTtsBus(host=redis_host, port=redis_port)
     gemini_router = GeminiModelRouter(redis_client=tts_bus._r)
@@ -171,7 +182,42 @@ def run_daemon(
         log.warning("Could not attach semantic embedder to NeedsPastL2Detector: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
     signal_conn = SignalConnector()
-    _calendar_conn = CalendarConnector()
+    calendar_conn = CalendarConnector()
+
+    l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
+    wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
+    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1, embedder=embedder)
+    tts = build_default_tts()
+
+    def _resolve_ha_house_mode() -> str:
+        ent = os.environ.get("ALFRED_HA_HOUSE_MODE_ENTITY", "").strip()
+        if ent and not ha.dry_run:
+            try:
+                st = ha.get_state(ent)
+                if st and st.get("state"):
+                    val = str(st["state"]).strip().lower()
+                    if val in ("day", "night", "movie", "away", "holiday"):
+                        return val
+            except Exception:
+                pass
+        return privacy_store.get_house_mode()
+
+    proactive_broker = NotificationBroker(
+        pg=pg,
+        signal_connector=signal_conn,
+        tts=tts,
+        on_voice=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
+        privacy_provider=hps.privacy_state_for,
+        occupied_zones_provider=hps.snapshot_zones,
+        ha_house_mode_provider=_resolve_ha_house_mode,
+        person_registry=hps.registry,
+    )
+    proactive_monitor = ProactiveMonitor(
+        broker=proactive_broker,
+        calendar=calendar_conn,
+        travel=TravelTimeEstimator(),
+        pg=pg,
+    )
 
     matrix_ro_url = os.environ.get("MATRIX_RO_URL", "").strip()
     matrix_client = MatrixReadOnlyClient(matrix_ro_url) if matrix_ro_url else None
@@ -189,6 +235,7 @@ def run_daemon(
             sync_token_set=lambda owner, tok: tts_bus._r.set(f"alfred:matrix:sync_token:{owner}", tok),
             resident_identifiers=res_ids,
             scope_override_lookup=pg.get_chat_scope_override,
+            on_urgent_digest=proactive_monitor.notify_urgent_digest,
         )
     bridge_monitor = BridgeHealthMonitor(
         matrix_client=matrix_client,
@@ -207,10 +254,6 @@ def run_daemon(
         on_private_mode=hps.set_private_mode,
     )
 
-    l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
-    wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
-    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1, embedder=embedder)
-    tts = build_default_tts()
     filler_bank = FillerBank()
     try:
         n_fillers = filler_bank.preload(tts.backend)
@@ -334,17 +377,30 @@ def run_daemon(
             else:
                 stop.wait(5.0)
 
+    def _proactive_loop() -> None:
+        while not stop.is_set():
+            enabled = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+            if enabled:
+                try:
+                    out = proactive_monitor.run_once()
+                    if out.get("dispatched_count"):
+                        log.info("Proactive monitor dispatched %d alert(s): %s", out["dispatched_count"], out["dispatched"])
+                except Exception as exc:
+                    log.warning("Proactive monitor tick error: %s", exc)
+            stop.wait(30.0)
+
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
         threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
         threading.Thread(target=_voice_loop, name="voice-worker", daemon=True),
         threading.Thread(target=_cron_loop, name="cron-scheduler", daemon=True),
         threading.Thread(target=_bridges_loop, name="bridges-ro-worker", daemon=True),
+        threading.Thread(target=_proactive_loop, name="proactive-monitor", daemon=True),
     ]
     for t in threads:
         t.start()
     log.info(
-        "Alfred 24/7 Orchestrator daemon started (L1, Voice, HPS, Cron, Bridges RO=%d accounts)",
+        "Alfred 24/7 Orchestrator daemon started (L1, Voice, HPS, Cron, Proactive, Bridges RO=%d accounts)",
         len(matrix_accounts),
     )
 

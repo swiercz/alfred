@@ -41,10 +41,10 @@ from typing import Any
 
 from audio.chimes import make_chime_confirm
 from audio.stt import PolishHouseDictionary
-from audio.tts import PiperTTSBackend, default_piper_model_path
+from audio.tts import PiperTTSBackend, StreamingTTSSynthesizer, default_piper_model_path
 
 from .apartment import build_default_safety_policy
-from .connectors import SignalConnector
+from .connectors import CalendarConnector, SignalConnector
 from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
@@ -71,8 +71,9 @@ from .privacy import (
     allowed_scopes_for_turn,
     filter_l3_facts,
 )
+from .proactive import NotificationBroker, ProactiveAlert, ProactiveMonitor, TravelTimeEstimator
 from .router import RouteTarget, classify_query, get_default_classifier, get_default_past_l2_detector, needs_past_l2
-from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore
+from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
 from .turn_handler import TurnHandler, has_sensitive_context
 
@@ -113,7 +114,16 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
     {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
     {"key": "ALFRED_PIPER_VOICE", "group": "audio", "label": "Głos lokalnego Piper PL TTS", "secret": False, "editable": True},
-    {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki)", "secret": False, "editable": True},
+    {"key": "ALFRED_CALENDAR_ICS_URLS", "group": "calendar", "label": "Kalendarze iCal / ICS (przecinki; opcj. przemek:/marta:/work_busy:)", "secret": False, "editable": True},
+    {"key": "ALFRED_PROACTIVE_ENABLED", "group": "proactive", "label": "Proaktywne powiadomienia (1/0)", "secret": False, "editable": True},
+    {"key": "ALFRED_QUIET_HOURS", "group": "proactive", "label": "Cisza nocna — fallback na Signal (np. 22:00-07:00 lub off)", "secret": False, "editable": True},
+    {"key": "ALFRED_HOME_LOCATION", "group": "proactive", "label": "Adres / współrzędne domu (np. 52.4064,16.9252 do OSRM)", "secret": False, "editable": True},
+    {"key": "ALFRED_KNOWN_PLACES_TRAVEL", "group": "proactive", "label": "Znane miejsca i czas dojazdu (miejsce=min, przecinki)", "secret": False, "editable": True},
+    {"key": "ALFRED_DEFAULT_TRAVEL_MINUTES", "group": "proactive", "label": "Domyślny szacunkowy czas dojazdu (min)", "secret": False, "editable": True},
+    {"key": "ALFRED_DEPARTURE_BUFFER_MINUTES", "group": "proactive", "label": "Zapas czasu przed wyjściem / parking (min)", "secret": False, "editable": True},
+    {"key": "ALFRED_TRAVEL_PROVIDER", "group": "proactive", "label": "Silnik dojazdu (static / auto / osrm)", "secret": False, "editable": True},
+    {"key": "ALFRED_OSRM_URL", "group": "proactive", "label": "URL serwera OSRM (opcjonalnie)", "secret": False, "editable": True},
+    {"key": "ALFRED_HA_HOUSE_MODE_ENTITY", "group": "proactive", "label": "Encja trybu domu HA (np. input_select.tryb_domu)", "secret": False, "editable": True},
     {"key": "ALFRED_RESIDENT_PHONES", "group": "bridges", "label": "Telefony domowników (Sejf vs HOUSEHOLD)", "secret": False, "editable": True},
     {"key": "ALFRED_HOUSEHOLD_CHAT_KEYWORDS", "group": "bridges", "label": "Słowa-klucze wspólnych grup (HOUSEHOLD)", "secret": False, "editable": True},
     {"key": "ALFRED_BACKFILL_DAYS", "group": "bridges", "label": "Domyślna długość backfillu czatów (dni, 0=pełna)", "secret": False, "editable": True},
@@ -999,6 +1009,7 @@ class AlfredAdminContext:
         self.redis_l1_port = int(redis_l1_port or os.environ.get("ALFRED_REDIS_L1_PORT", "6380"))
 
         self.privacy_store = RedisPrivacyStore(host=self.redis_host, port=self.redis_port)
+        self.tts_bus = RedisTtsBus(host=self.redis_host, port=self.redis_port)
         self.redis_l1 = RedisL1Buffer(host=self.redis_l1_host, port=self.redis_l1_port)
         self.l1_stream = RedisL1Stream(
             host=self.redis_host, port=self.redis_port, stream_key="stream:l1_transcripts"
@@ -1016,6 +1027,24 @@ class AlfredAdminContext:
         self.scrubber = PolishPiiScrubber(use_presidio=False)
         self.hps = HpsPresenceBridge(on_private_change=self.privacy_store.set_private)
         self.embedder = create_default_embedder() if enable_embedder else None
+        self.travel = TravelTimeEstimator()
+        self.proactive_broker = NotificationBroker(
+            pg=self.pg,
+            signal_connector=SignalConnector(),
+            tts=None,  # resolved lazily via get_tts_backend() so Piper only loads on demand
+            on_voice=lambda z, res: self.tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
+            privacy_provider=self._live_privacy_state_for,
+            occupied_zones_provider=self._live_occupied_zones,
+            ha_house_mode_provider=self.privacy_store.get_house_mode,
+            person_registry=self.hps.registry,
+            resident_phones_provider=self._resident_phones,
+        )
+        self.proactive_monitor = ProactiveMonitor(
+            broker=self.proactive_broker,
+            calendar=CalendarConnector(),
+            travel=self.travel,
+            pg=self.pg,
+        )
 
         matrix_ro_url = os.environ.get("MATRIX_RO_URL", "http://webui:8009").strip()
         self.matrix_ro_client = MatrixReadOnlyClient(matrix_ro_url) if matrix_ro_url else None
@@ -1055,7 +1084,7 @@ class AlfredAdminContext:
                 log.warning("Admin startup: could not attach semantic embedder to past-L2 detector: %s", exc)
 
     def _build_turn_handler(self) -> TurnHandler:
-        ha = HomeAssistantClient(safety=self.safety)
+        ha = HomeAssistantClient(safety=self.safety, on_house_mode=self.privacy_store.set_house_mode)
         return TurnHandler(
             local_llm=self.llm,
             safety=self.safety,
@@ -1066,6 +1095,166 @@ class AlfredAdminContext:
             on_forget=lambda zone, secs: self.redis_l1.forget_last(zone, seconds=secs),
             on_private_mode=self.privacy_store.set_private,
         )
+
+    def _live_occupied_zones(self) -> dict[str, set[str]]:
+        snap = self.privacy_store.get_presence_snapshot()
+        if snap:
+            self.hps.apply_presence_event({"zones": snap})
+        return self.hps.snapshot_zones()
+
+    def _live_privacy_state_for(self, zone: str | None = None) -> PrivacyState:
+        snap = self.privacy_store.get_presence_snapshot()
+        if snap:
+            self.hps.apply_presence_event({"zones": snap})
+        priv_zones = self.privacy_store.list_private_zones()
+        with self.hps._lock:
+            self.hps._private_zones = set(priv_zones)
+        if not self.hps.snapshot_zones():
+            # Fallback when HPS hasn't published a presence snapshot yet: FAMILY during day
+            return PrivacyState(
+                mode=HouseMode.FAMILY,
+                present_ids=frozenset({"przemek", "marta"}),
+                children_present=False,
+                remote_audience=False,
+                private_mode=bool(priv_zones) if zone is None else (zone in priv_zones),
+            )
+        return self.hps.privacy_state_for(zone)
+
+    def _ensure_proactive_tts(self) -> None:
+        if self.proactive_broker.tts is None:
+            try:
+                self.proactive_broker.tts = StreamingTTSSynthesizer(self.get_tts_backend())
+            except Exception as exc:
+                log.debug("Could not attach TTS backend to proactive broker: %s", exc)
+
+    def proactive_overview(self, *, force_refresh_calendar: bool = False) -> dict[str, Any]:
+        self.travel.reload_from_env()
+        self.proactive_monitor.calendar = CalendarConnector()
+        self.proactive_broker.signal_connector = SignalConnector()
+        policy = self.proactive_broker.current_policy_snapshot()
+        upcoming = self.proactive_monitor.preview_upcoming_schedule(
+            include_vaults=self.debug_mode,
+            force_refresh_calendar=force_refresh_calendar,
+        )
+        notifications = (
+            self.pg.list_notifications(limit=60, include_vaults=self.debug_mode)
+            if hasattr(self.pg, "list_notifications")
+            else []
+        )
+        enabled = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+        return {
+            "enabled": enabled,
+            "policy": policy,
+            "upcoming": upcoming,
+            "notifications": notifications,
+            "travel_config": {
+                "home_location": self.travel.home_location,
+                "known_places": dict(self.travel.known_places),
+                "default_travel_minutes": self.travel.default_travel_minutes,
+                "departure_buffer_minutes": self.travel.departure_buffer_minutes,
+                "provider": self.travel.provider,
+                "calendar_feeds_count": len(self.proactive_monitor.calendar.ics_urls),
+            },
+            "signal_ready": not self.proactive_broker.signal_connector.dry_run,
+            "debug_mode": self.debug_mode,
+        }
+
+    def run_proactive_check_now(self) -> dict[str, Any]:
+        self._ensure_proactive_tts()
+        self.travel.reload_from_env()
+        self.proactive_monitor.calendar = CalendarConnector()
+        self.proactive_broker.signal_connector = SignalConnector()
+        return self.proactive_monitor.run_once(force_refresh_calendar=True)
+
+    def simulate_or_send_proactive_test(self, body: dict[str, Any]) -> dict[str, Any]:
+        self._ensure_proactive_tts()
+        self.travel.reload_from_env()
+        self.proactive_broker.signal_connector = SignalConnector()
+
+        title = str(body.get("title") or "Wizyta u dentysty").strip()
+        location = str(body.get("location") or "").strip()
+        details = str(body.get("details") or "").strip()
+        start_in = max(1, min(int(body.get("start_in_minutes") or 30), 1440))
+        manual_travel = body.get("travel_minutes")
+        manual_travel_int = int(manual_travel) if manual_travel not in (None, "") else None
+        recipient = str(body.get("recipient") or "household").strip().lower()
+        scope = str(body.get("scope") or "HOUSEHOLD").strip()
+        flags = [str(f).strip().upper() for f in (body.get("flags") or []) if str(f).strip()]
+        severity = str(body.get("severity") or "urgent").strip().lower()
+        stage = str(body.get("stage") or "leave_now").strip().lower()
+        dry_run = bool(body.get("dry_run", True))
+
+        now_dt = dt.datetime.now()
+        start_dt = now_dt + dt.timedelta(minutes=start_in)
+        est = self.travel.estimate(location, manual_minutes=manual_travel_int)
+
+        raw_hm = str(body.get("house_mode") or "LIVE").strip().upper()
+        privacy_override: PrivacyState | None = None
+        if raw_hm != "LIVE":
+            hm = HouseMode(raw_hm)
+            present_map = {
+                HouseMode.EMPTY: frozenset(),
+                HouseMode.SOLO_PRZEMEK: frozenset({"przemek"}),
+                HouseMode.SOLO_MARTA: frozenset({"marta"}),
+                HouseMode.FAMILY: frozenset({"przemek", "marta"}),
+                HouseMode.RELATIVES: frozenset({"przemek", "marta", "relative_1"}),
+                HouseMode.CARETAKER: frozenset({"romek", "caretaker_1"}),
+                HouseMode.GUESTS: frozenset({"przemek", "marta", "guest_1"}),
+                HouseMode.STRANGERS: frozenset({"stranger_1"}),
+            }
+            privacy_override = PrivacyState(
+                mode=hm,
+                present_ids=present_map.get(hm, frozenset()),
+                children_present=bool(body.get("children_present", False)),
+                remote_audience=bool(body.get("remote_audience", False)),
+                private_mode=bool(body.get("private_mode", False)),
+            )
+
+        raw_ha_mode = str(body.get("ha_house_mode") or "LIVE").strip().lower()
+        ha_override = None if raw_ha_mode == "live" else raw_ha_mode
+
+        alert = self.proactive_monitor.build_meeting_alert(
+            title=title,
+            start=start_dt,
+            location=location,
+            travel_est=est,
+            stage=stage if stage in ("prep", "leave_now", "starting_soon") else "leave_now",
+            recipient=recipient,
+            scope=scope,
+            source="manual_test",
+            dedup_key="",
+            details=details,
+            flags=flags,
+            severity=severity,
+        )
+        res = self.proactive_broker.dispatch(
+            alert,
+            now=now_dt,
+            privacy_override=privacy_override,
+            ha_house_mode_override=ha_override,
+            dry_run=dry_run,
+            ignore_dedup=True,
+        )
+        out: dict[str, Any] = {
+            "dry_run": dry_run,
+            "travel": {
+                "minutes": est.minutes,
+                "buffer_minutes": est.buffer_minutes,
+                "total_lead_minutes": est.total_lead_minutes,
+                "source": est.source,
+                "is_online": est.is_online,
+                "label": est.label,
+            },
+            "spoken_text": alert.spoken_text,
+            "signal_text": alert.signal_text,
+            "delivery": res.to_dict(),
+        }
+        if res.spoken_audio is not None and res.voice_sent:
+            try:
+                out["audio_wav_b64"] = base64.b64encode(res.spoken_audio.to_wav_bytes()).decode("ascii")
+            except Exception:
+                pass
+        return out
 
     def probe_llms(self) -> dict[str, dict[str, Any]]:
         targets = {
@@ -2772,6 +2961,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     bridge = (qs.get("bridge") or ["whatsapp"])[0]
                     user = (qs.get("user") or ["przemek"])[0]
                     self._send_json(ctx.bridges.poll_management_room(bridge=bridge, user=user))
+                elif path == "/api/proactive/overview":
+                    refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
+                    self._send_json(ctx.proactive_overview(force_refresh_calendar=refresh))
                 else:
                     self._send_json({"error": f"Unknown endpoint: {path}"}, 404)
             except PermissionError as exc:
@@ -3138,6 +3330,39 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     enabled = bool(body.get("private"))
                     ctx.privacy_store.set_private(zone, enabled)
                     self._send_json({"zone": zone, "private": enabled, "private_zones": sorted(ctx.privacy_store.list_private_zones())})
+                elif path == "/api/proactive/house-mode":
+                    mode = str(body.get("mode") or "day").strip().lower()
+                    ctx.privacy_store.set_house_mode(mode)
+                    self._send_json({"ha_house_mode": ctx.privacy_store.get_house_mode(), "policy": ctx.proactive_broker.current_policy_snapshot()})
+                elif path == "/api/proactive/reminders":
+                    due_at = parse_iso_datetime(str(body.get("due_at") or ""))
+                    tm = body.get("travel_minutes")
+                    tm_int = int(tm) if tm not in (None, "") else None
+                    rem = ctx.pg.create_reminder(
+                        title=str(body.get("title") or "").strip(),
+                        due_at=due_at,
+                        details=str(body.get("details") or ""),
+                        location=str(body.get("location") or ""),
+                        travel_minutes=tm_int,
+                        lead_minutes=int(body.get("lead_minutes") or 15),
+                        recipient_person_id=str(body.get("recipient") or "household").strip().lower(),
+                        scope=str(body.get("scope") or "HOUSEHOLD").strip(),
+                        flags=[str(f).strip().upper() for f in (body.get("flags") or []) if str(f).strip()],
+                        severity=str(body.get("severity") or "urgent").strip().lower(),
+                        source="manual",
+                    )
+                    self._send_json({"reminder": rem})
+                elif path == "/api/proactive/reminders/status":
+                    rid = int(body["id"])
+                    act = str(body.get("action") or body.get("status") or "done").strip().lower()
+                    if act == "delete":
+                        self._send_json({"deleted": ctx.pg.delete_reminder(rid), "id": rid})
+                    else:
+                        self._send_json({"updated": ctx.pg.update_reminder_status(rid, act), "id": rid, "status": act})
+                elif path == "/api/proactive/check":
+                    self._send_json(ctx.run_proactive_check_now())
+                elif path == "/api/proactive/test":
+                    self._send_json(ctx.simulate_or_send_proactive_test(body))
                 elif path == "/api/docker/restart":
                     svc = str(body.get("service") or "").strip()
                     self._send_json(ctx.docker.restart_service(svc))
