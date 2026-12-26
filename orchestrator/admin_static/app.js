@@ -1437,7 +1437,7 @@ function cleanupMicResources() {
   const btn = $("#btn-chat-mic");
   if (btn) {
     btn.classList.remove("recording");
-    btn.textContent = "🎙️ Mów";
+    btn.innerHTML = '🎙️ Mów <kbd>Spacja</kbd>';
   }
   const bar = $("#mic-status-bar");
   if (bar) bar.classList.add("hidden");
@@ -1580,6 +1580,7 @@ async function toggleMicRecording(cancelOnly = false) {
   }
 
   micStartMs = Date.now();
+  if (document.activeElement === $("#chat-input")) $("#chat-input")?.blur();
   const btn = $("#btn-chat-mic");
   const bar = $("#mic-status-bar");
   const txtEl = $("#mic-status-text");
@@ -1587,7 +1588,7 @@ async function toggleMicRecording(cancelOnly = false) {
   btn.textContent = "⏹️ 0:00";
   if (bar && txtEl) {
     bar.classList.remove("hidden");
-    txtEl.textContent = "🎙️ Nagrywam… mów do mikrofonu (kliknij ⏹️ aby wysłać, Esc aby anulować)";
+    txtEl.textContent = "🎙️ Nagrywam… mów do mikrofonu (Spacja lub ⏹️ aby wysłać, Esc aby anulować)";
   }
   micTimer = setInterval(() => {
     const sec = Math.floor((Date.now() - micStartMs) / 1000);
@@ -7358,11 +7359,23 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#manual-l3-modal")?.classList.contains("hidden")) { $("#manual-l3-modal").classList.add("hidden"); return; }
       if (!$("#timeline-modal")?.classList.contains("hidden")) { $("#timeline-modal").classList.add("hidden"); return; }
       if (!$("#chat-thread-modal")?.classList.contains("hidden")) { $("#chat-thread-modal").classList.add("hidden"); return; }
+      if (activeTab === "chat" && document.activeElement === $("#chat-input")) { $("#chat-input").blur(); return; }
       if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
       return;
     }
-    // Single-key KG canvas shortcuts when not typing in inputs
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    // Spacebar starts/stops voice note ("Mów") on the Chat tab when not typing or in a modal
+    if (activeTab === "chat" && (e.code === "Space" || e.key === " ") && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const anyModalOpen = !!document.querySelector(".modal-backdrop:not(.hidden)");
+      const isTypingField = ["input", "textarea", "select"].includes(tag) || !!e.target?.isContentEditable;
+      const isOtherInteractive = ["button", "a", "summary"].includes(tag) && e.target?.id !== "btn-chat-mic";
+      if (!anyModalOpen && !isTypingField && !isOtherInteractive) {
+        e.preventDefault();
+        if (!e.repeat) toggleMicRecording(false);
+        return;
+      }
+    }
+    // Single-key KG canvas shortcuts when not typing in inputs
     if (activeTab === "kg" && kgExplorer && !["input", "textarea", "select"].includes(tag) && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.key === "+" || e.key === "=") { e.preventDefault(); kgExplorer.zoomByCenter(1.25); }
       else if (e.key === "-") { e.preventDefault(); kgExplorer.zoomByCenter(0.8); }

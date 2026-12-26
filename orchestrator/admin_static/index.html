@@ -319,13 +319,13 @@
             </div>
           </div>
           <div id="mic-status-bar" class="mic-status-bar hidden">
-            <span id="mic-status-text">🎙️ Nagrywam… mów po polsku (kliknij ⏹️ aby zakończyć, Esc aby anulować)</span>
+            <span id="mic-status-text">🎙️ Nagrywam… mów po polsku (Spacja lub ⏹️ aby wysłać, Esc aby anulować)</span>
             <div class="mic-vu-wrap"><div id="mic-vu-fill" class="mic-vu-fill"></div></div>
           </div>
           <form id="chat-form" class="chat-input-bar">
             <button type="button" id="btn-chat-continuous" class="btn btn-secondary continuous-btn" title="Tryb ciągłego nasłuchu domowego — przeglądarka stale nasłuchuje z VAD (pre-roll 450 ms) i reaguje dopiero po słowie „Alfred” (1:1 z domem)">🏠 Nasłuch</button>
-            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Jednorazowe nagranie (push-to-talk: kliknij aby zacząć/zakończyć)">🎙️ Mów</button>
-            <input id="chat-input" type="text" placeholder="Napisz, kliknij 🏠 Nasłuch („Alfred, …”) albo 🎙️ Mów..." autocomplete="off" />
+            <button type="button" id="btn-chat-mic" class="btn btn-secondary mic-btn" title="Jednorazowe nagranie głosówki (skrót: Spacja poza polem tekstowym = start/stop, Esc = anuluj)">🎙️ Mów <kbd>Spacja</kbd></button>
+            <input id="chat-input" type="text" placeholder="Napisz, naciśnij Spację (poza polem) dla głosówki albo kliknij 🏠 Nasłuch…" autocomplete="off" />
             <button type="button" id="btn-chat-stop-audio" class="btn btn-danger btn-sm hidden" title="Przerwij mowę Alfreda (barge-in)">⏹️ Cisza</button>
             <button id="chat-send" type="submit" class="btn btn-primary">Wyślij</button>
           </form>
