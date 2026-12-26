@@ -244,6 +244,7 @@ def run_daemon(
             on_urgent_digest=proactive_monitor.notify_urgent_digest,
             person_registry_provider=pg.load_persons,
             lid_map_provider=pg.load_whatsapp_lid_map,
+            bridge_ts_lookup=pg.lookup_bridge_message_timestamp,
         )
     bridge_monitor = BridgeHealthMonitor(
         matrix_client=matrix_client,

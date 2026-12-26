@@ -103,6 +103,7 @@ class PostgresStore:
 
     def __init__(self, dsn: str | None = None) -> None:
         self.dsn = dsn or default_pg_dsn()
+        self._bridge_ts_cache: dict[str, tuple[float, dict[str, dt.datetime]]] = {}
 
     def _connect(self):
         import psycopg2  # noqa: PLC0415
@@ -1116,15 +1117,29 @@ class PostgresStore:
         """Fetch L2 threads eligible for L2->L3 consolidation (incremental by default via watermark columns)."""
         clauses: list[str] = []
         params: list[Any] = []
-        if hours is not None:
-            clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 hour')")
-            params.append(int(hours))
+        if only_pending and not deep:
+            # Never-consolidated threads (e.g. freshly backfilled historical chats whose `updated_at`
+            # reflects the true past conversation date) must always be eligible for L2->L3 extraction.
+            if hours is not None:
+                clauses.append(
+                    "(consolidated_at IS NULL OR (updated_at > consolidated_at AND updated_at >= NOW() - (%s * INTERVAL '1 hour')))"
+                )
+                params.append(int(hours))
+            else:
+                clauses.append(
+                    "(consolidated_at IS NULL OR (updated_at > consolidated_at AND updated_at >= NOW() - (%s * INTERVAL '1 day')))"
+                )
+                params.append(int(days))
         else:
-            clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 day')")
-            params.append(int(days))
-        if only_pending:
-            col = "deep_consolidated_at" if deep else "consolidated_at"
-            clauses.append(f"({col} IS NULL OR updated_at > {col})")
+            if hours is not None:
+                clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 hour')")
+                params.append(int(hours))
+            else:
+                clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 day')")
+                params.append(int(days))
+            if only_pending:
+                col = "deep_consolidated_at" if deep else "consolidated_at"
+                clauses.append(f"({col} IS NULL OR updated_at > {col})")
         params.append(max(1, int(limit)))
         with self._tx() as cur:
             cur.execute(
@@ -1429,18 +1444,19 @@ class PostgresStore:
         state: Mapping[str, Any],
         embedding: list[float] | None = None,
         scope: str = "HOUSEHOLD",
+        updated_at: dt.datetime | None = None,
     ) -> None:
-        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with optional 1024-dim embedding & scope."""
+        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with optional 1024-dim embedding, scope & real event timestamp."""
         vec_lit = format_pgvector(embedding) if embedding else None
         eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l2 (
-                    session_id, zone, scope, participants, active_topic, positions, rolling_summary, embedding, expires_at
-                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL)
+                    session_id, zone, scope, participants, active_topic, positions, rolling_summary, embedding, expires_at, updated_at
+                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL, COALESCE(%s, NOW()))
                 ON CONFLICT (session_id) DO UPDATE SET
-                    updated_at = NOW(),
+                    updated_at = COALESCE(%s, NOW()),
                     scope = EXCLUDED.scope,
                     participants = EXCLUDED.participants,
                     active_topic = EXCLUDED.active_topic,
@@ -1469,6 +1485,8 @@ class PostgresStore:
                         ensure_ascii=False,
                     ),
                     vec_lit,
+                    updated_at,
+                    updated_at,
                 ),
             )
 
@@ -1778,6 +1796,288 @@ class PostgresStore:
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
+
+    def update_archived_message_replacement(
+        self,
+        *,
+        external_event_id: str,
+        content: str,
+        kind: str | None = None,
+        asr_confidence: float | None = None,
+    ) -> int | None:
+        """Apply a Matrix `m.replace` edit / async media backfill onto the original message row WITHOUT altering `sent_at`."""
+        eid = (external_event_id or "").strip()
+        if not eid or not (content or "").strip():
+            return None
+        with self._tx() as cur:
+            cur.execute(
+                """
+                UPDATE messages_archive
+                SET content = %s,
+                    kind = COALESCE(%s, kind),
+                    asr_confidence = COALESCE(%s, asr_confidence)
+                WHERE external_event_id = %s
+                RETURNING msg_id
+                """,
+                (content, kind, asr_confidence, eid),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else None
+
+    def _load_bridge_message_ts_map(self, platform: str) -> dict[str, dt.datetime]:
+        """Read-only 60s-cached `{mxid: native_sent_at_utc}` map from `mautrix_whatsapp.message` / `mautrix_meta.message`."""
+        pl = (platform or "").strip().lower()
+        dbname = "mautrix_whatsapp" if pl == "whatsapp" else ("mautrix_meta" if pl == "messenger" else "")
+        if not dbname:
+            return {}
+        now_m = time.monotonic()
+        cached = self._bridge_ts_cache.get(dbname)
+        if cached is not None and (now_m - cached[0]) < 60.0:
+            return cached[1]
+        out: dict[str, dt.datetime] = {}
+        conn = None
+        try:
+            conn = self._connect_sibling_db(dbname)
+            with conn.cursor() as cur:
+                cur.execute("SELECT mxid, timestamp FROM message WHERE mxid IS NOT NULL AND timestamp IS NOT NULL")
+                for mxid, raw_ts in cur.fetchall():
+                    if not mxid or not raw_ts:
+                        continue
+                    v = float(raw_ts)
+                    secs = v / 1e9 if v > 1e16 else (v / 1e6 if v > 1e14 else (v / 1e3 if v > 1e11 else v))
+                    try:
+                        out[str(mxid)] = dt.datetime.fromtimestamp(secs, tz=dt.timezone.utc)
+                    except (OverflowError, OSError, ValueError):
+                        continue
+        except Exception as exc:
+            log.debug("Could not read native message timestamps from %s: %s", dbname, exc)
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        self._bridge_ts_cache[dbname] = (now_m, out)
+        return out
+
+    def lookup_bridge_message_timestamp(self, platform: str, external_event_id: str) -> dt.datetime | None:
+        """Return native WhatsApp / Messenger sent_at UTC timestamp for a Matrix event ID if present in Mautrix DB."""
+        if not external_event_id:
+            return None
+        return self._load_bridge_message_ts_map(platform).get(external_event_id)
+
+    def repair_chat_message_timestamps(self) -> dict[str, Any]:
+        """Idempotently repair chat message dates in PostgreSQL so every row carries its real message timestamp:
+
+        1. Merges duplicate Matrix `m.replace` rows (async media downloads / edits stamped with import time)
+           back onto their original event row while preserving the original `sent_at` (and updating digest links).
+        2. Aligns all WhatsApp/Messenger `messages_archive.sent_at` rows with native `mautrix_*.message.timestamp`.
+        3. Syncs `message_digests.source_latest_at` (auto-expiring stale >24h one-shot `action_today` digests).
+        4. Syncs chat `memory_l2.updated_at` (`zone LIKE 'chat:%'`) to `MAX(messages_archive.sent_at)`.
+        """
+        stats: dict[str, int] = {
+            "checked_messages": 0,
+            "m_replace_merged_and_deleted": 0,
+            "m_replace_retargeted": 0,
+            "sent_at_aligned_to_native": 0,
+            "digests_realigned": 0,
+            "stale_digests_expired": 0,
+            "l2_threads_realigned": 0,
+        }
+        # Invalidate cache to get fresh native timestamps from Mautrix bridges
+        self._bridge_ts_cache.clear()
+        native_maps = {
+            "whatsapp": self._load_bridge_message_ts_map("whatsapp"),
+            "messenger": self._load_bridge_message_ts_map("messenger"),
+        }
+
+        # Read all messages_archive event_ids first
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT msg_id, platform, external_event_id, kind, content, asr_confidence, sent_at, l2_session_id, compressed_to_l2
+                FROM messages_archive
+                WHERE platform IN ('whatsapp', 'messenger')
+                """
+            )
+            all_rows = cur.fetchall()
+        stats["checked_messages"] = len(all_rows)
+        by_eid = {str(r[2]): r for r in all_rows if r[2]}
+
+        # 1. Query Synapse (read-only) for any archived events that are `m.replace` edits / async media updates
+        replace_links: list[tuple[str, str, dt.datetime | None, str | None]] = []
+        if by_eid:
+            conn_syn = None
+            try:
+                conn_syn = self._connect_sibling_db("synapse")
+                with conn_syn.cursor() as cs:
+                    cs.execute(
+                        """
+                        SELECT
+                            e.event_id,
+                            ej.json::jsonb->'content'->'m.relates_to'->>'event_id' AS target_id,
+                            orig.origin_server_ts AS orig_ts_ms,
+                            COALESCE(
+                                ej.json::jsonb->'content'->'m.new_content'->>'body',
+                                ej.json::jsonb->'content'->>'body'
+                            ) AS new_body
+                        FROM events e
+                        JOIN event_json ej ON ej.event_id = e.event_id
+                        LEFT JOIN events orig ON orig.event_id = ej.json::jsonb->'content'->'m.relates_to'->>'event_id'
+                        WHERE e.event_id = ANY(%s)
+                          AND ej.json::jsonb->'content'->'m.relates_to'->>'rel_type' = 'm.replace'
+                        """,
+                        (list(by_eid.keys()),),
+                    )
+                    for rep_eid, target_eid, orig_ts_ms, new_body in cs.fetchall():
+                        if not rep_eid or not target_eid:
+                            continue
+                        orig_dt = (
+                            dt.datetime.fromtimestamp(float(orig_ts_ms) / 1000.0, tz=dt.timezone.utc)
+                            if orig_ts_ms
+                            else None
+                        )
+                        replace_links.append((str(rep_eid), str(target_eid), orig_dt, str(new_body) if new_body else None))
+            except Exception as exc:
+                log.debug("Could not inspect synapse for m.replace repair: %s", exc)
+            finally:
+                if conn_syn is not None:
+                    try:
+                        conn_syn.close()
+                    except Exception:
+                        pass
+
+        with self._tx() as cur:
+            # 1a. Merge duplicate `m.replace` rows into their original event row (preserving original `sent_at`!)
+            for rep_eid, target_eid, orig_dt, _new_body in replace_links:
+                rep_row = by_eid.get(rep_eid)
+                if rep_row is None:
+                    continue
+                rep_mid, plat, _, rep_kind, rep_content, rep_asr, _, rep_l2, rep_comp = rep_row
+                orig_row = by_eid.get(target_eid)
+                native_orig_dt = native_maps.get(str(plat), {}).get(target_eid) or orig_dt
+
+                if orig_row is not None:
+                    orig_mid, _, _, orig_kind, orig_content, orig_asr, orig_sent_at, orig_l2, orig_comp = orig_row
+                    # Keep upgraded media kind / caption / transcript while NEVER overwriting `sent_at` with import time
+                    better_kind = rep_kind if (rep_kind in ("image", "voice") and orig_kind == "text") else orig_kind
+                    clean_rep_content = re.sub(r"^\*\s+", "", str(rep_content or "")).strip()
+                    use_rep_content = (
+                        (rep_kind in ("image", "voice") and orig_kind == "text")
+                        or (clean_rep_content and len(clean_rep_content) > len(str(orig_content or "")))
+                    )
+                    new_content = clean_rep_content if use_rep_content else orig_content
+                    new_asr = rep_asr if rep_asr is not None else orig_asr
+                    new_l2 = orig_l2 or rep_l2
+                    new_comp = bool(orig_comp or rep_comp)
+                    eff_orig_ts = native_orig_dt or orig_sent_at
+                    cur.execute(
+                        """
+                        UPDATE messages_archive
+                        SET kind = %s,
+                            content = %s,
+                            asr_confidence = %s,
+                            sent_at = %s,
+                            l2_session_id = %s,
+                            compressed_to_l2 = %s
+                        WHERE msg_id = %s
+                        """,
+                        (better_kind, new_content, new_asr, eff_orig_ts, new_l2, new_comp, int(orig_mid)),
+                    )
+                    # Repoint any message_digests.source_msg_ids references from duplicate -> original msg_id
+                    cur.execute(
+                        """
+                        UPDATE message_digests
+                        SET source_msg_ids = ARRAY(
+                            SELECT DISTINCT x FROM unnest(array_replace(source_msg_ids, %s::bigint, %s::bigint)) AS x
+                        )
+                        WHERE %s::bigint = ANY(source_msg_ids)
+                        """,
+                        (int(rep_mid), int(orig_mid), int(rep_mid)),
+                    )
+                    cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (int(rep_mid),))
+                    by_eid.pop(rep_eid, None)
+                    stats["m_replace_merged_and_deleted"] += 1
+                elif native_orig_dt is not None:
+                    # Original placeholder was not archived; retarget this row to original event_id + true sent_at
+                    cur.execute(
+                        """
+                        UPDATE messages_archive
+                        SET external_event_id = %s,
+                            sent_at = %s
+                        WHERE msg_id = %s
+                        """,
+                        (target_eid, native_orig_dt, int(rep_mid)),
+                    )
+                    by_eid.pop(rep_eid, None)
+                    stats["m_replace_retargeted"] += 1
+
+            # 2. Align all remaining WA / Messenger messages to native Mautrix bridge timestamps when differing > 5s
+            for eid, row in list(by_eid.items()):
+                mid, plat, _, _, _, _, sent_at, _, _ = row
+                native_ts = native_maps.get(str(plat), {}).get(eid)
+                if native_ts is None or sent_at is None:
+                    continue
+                if abs((sent_at - native_ts).total_seconds()) > 5.0:
+                    cur.execute(
+                        "UPDATE messages_archive SET sent_at = %s WHERE msg_id = %s",
+                        (native_ts, int(mid)),
+                    )
+                    stats["sent_at_aligned_to_native"] += 1
+
+            # 3. Realign `message_digests.source_latest_at` to true MAX(sent_at) of source_msg_ids
+            #    and auto-expire stale (>24h) one-shot `action_today` digests that were inflated by m.replace dates
+            cur.execute(
+                """
+                WITH real_latest AS (
+                    SELECT d.digest_id, MAX(m.sent_at) AS max_sent_at
+                    FROM message_digests d
+                    JOIN messages_archive m ON m.msg_id = ANY(d.source_msg_ids)
+                    GROUP BY d.digest_id
+                )
+                UPDATE message_digests d
+                SET source_latest_at = rl.max_sent_at
+                FROM real_latest rl
+                WHERE d.digest_id = rl.digest_id
+                  AND (d.source_latest_at IS NULL OR ABS(EXTRACT(EPOCH FROM (d.source_latest_at - rl.max_sent_at))) > 5)
+                """
+            )
+            stats["digests_realigned"] = int(cur.rowcount)
+
+            cur.execute(
+                """
+                UPDATE message_digests
+                SET status = 'expired',
+                    expires_at = source_latest_at + INTERVAL '24 hours'
+                WHERE action_today = TRUE
+                  AND status = 'active'
+                  AND COALESCE(recurrence, 'none') = 'none'
+                  AND source_latest_at IS NOT NULL
+                  AND source_latest_at < NOW() - INTERVAL '24 hours'
+                """
+            )
+            stats["stale_digests_expired"] = int(cur.rowcount)
+
+            # 4. Realign chat `memory_l2.updated_at` to true MAX(sent_at) of their linked messages
+            cur.execute(
+                """
+                WITH real_l2 AS (
+                    SELECT l2_session_id, MAX(sent_at) AS max_sent_at
+                    FROM messages_archive
+                    WHERE l2_session_id IS NOT NULL
+                    GROUP BY l2_session_id
+                )
+                UPDATE memory_l2 l2
+                SET updated_at = rl.max_sent_at
+                FROM real_l2 rl
+                WHERE l2.session_id = rl.l2_session_id
+                  AND l2.zone LIKE 'chat:%%'
+                  AND ABS(EXTRACT(EPOCH FROM (l2.updated_at - rl.max_sent_at))) > 5
+                """
+            )
+            stats["l2_threads_realigned"] = int(cur.rowcount)
+
+        return stats
 
     def search_archived_messages(
         self,
@@ -3250,7 +3550,8 @@ class PostgresStore:
                         "urgency": r[6],
                         "summary": r[7],
                         "deadline": r[8],
-                        "ts": r[9].isoformat() if r[9] else None,
+                        "ts": (r[15] or r[9]).isoformat() if (r[15] or r[9]) else None,
+                        "created_at": r[9].isoformat() if r[9] else None,
                         "flags": list(r[10] or []),
                         "status": str(r[11] or "active"),
                         "recurrence": str(r[12] or "none"),
@@ -3633,7 +3934,7 @@ class PostgresStore:
                 counts["digests"] = _exec(
                     cur,
                     "message_digests",
-                    "created_at",
+                    "COALESCE(source_latest_at, created_at)",
                     "scope NOT LIKE 'PRIVATE:%%'",
                     [],
                 )

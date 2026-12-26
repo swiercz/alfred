@@ -12,7 +12,9 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
+import inspect
 import json
 import logging
 import re
@@ -402,7 +404,30 @@ class DreamingJob:
                 except Exception:
                     emb = None
 
-            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=emb, scope=batch_scope)
+            last_msg_ts: dt.datetime | None = None
+            for m in msgs:
+                raw_ts = m.get("sent_at")
+                if isinstance(raw_ts, dt.datetime):
+                    ts_utc = raw_ts.astimezone(dt.timezone.utc) if raw_ts.tzinfo else raw_ts.replace(tzinfo=dt.timezone.utc)
+                    if last_msg_ts is None or ts_utc > last_msg_ts:
+                        last_msg_ts = ts_utc
+            upsert_kwargs: dict[str, Any] = {
+                "session_id": session_id,
+                "zone": zone,
+                "state": new_l2,
+                "embedding": emb,
+                "scope": batch_scope,
+            }
+            if last_msg_ts is not None:
+                try:
+                    sig = inspect.signature(self.pg.upsert_l2_state)
+                    if "updated_at" in sig.parameters or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                    ):
+                        upsert_kwargs["updated_at"] = last_msg_ts
+                except (TypeError, ValueError):
+                    pass
+            self.pg.upsert_l2_state(**upsert_kwargs)
             self.pg.mark_messages_compressed_to_l2(msg_ids, session_id)
             stats["batches_processed"] += 1
             stats["messages_compressed"] += len(msg_ids)

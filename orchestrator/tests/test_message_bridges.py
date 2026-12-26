@@ -16,8 +16,10 @@ from orchestrator.message_bridges import (
     BridgeHealthMonitor,
     MatrixReadOnlyClient,
     MatrixReadOnlyIngestor,
+    _parse_wa_datetime,
     decode_audio_bytes_to_pcm16,
     detect_bridge_platform,
+    epoch_to_utc,
     format_polish_today,
     is_management_room,
     parse_matrix_sync_accounts,
@@ -45,6 +47,24 @@ class _FakeArchiveStore:
         self.messages.append({"msg_id": mid, **kwargs})
         return mid
 
+    def update_archived_message_replacement(
+        self,
+        *,
+        external_event_id: str,
+        content: str,
+        kind: str | None = None,
+        asr_confidence: float | None = None,
+    ) -> int | None:
+        for row in self.messages:
+            if row["external_event_id"] == external_event_id:
+                row["content"] = content
+                if kind is not None:
+                    row["kind"] = kind
+                if asr_confidence is not None:
+                    row["asr_confidence"] = asr_confidence
+                return int(row["msg_id"])
+        return None
+
     def save_message_digest(self, **kwargs: Any) -> int:
         did = len(self.digests) + 1
         self.digests.append({"digest_id": did, **kwargs})
@@ -62,18 +82,25 @@ class _FakeMatrixROClient(MatrixReadOnlyClient):
         media: dict[str, bytes] | None = None,
         room_messages: dict[str, list[dict[str, Any]]] | None = None,
         room_states: dict[str, list[dict[str, Any]]] | None = None,
+        room_events: dict[str, dict[str, Any]] | None = None,
     ) -> None:
         super().__init__("http://fake-ro-gateway:8009")
         self._sync_payloads = list(sync_payloads or [])
         self._media = dict(media or {})
         self._room_messages = {k: list(v) for k, v in (room_messages or {}).items()}
         self._room_states = dict(room_states or {})
+        self._room_events = dict(room_events or {})
         self.sync_calls: list[dict[str, Any]] = []
         self.health_map: dict[str, tuple[bool, int, str]] = {
             "/health/synapse": (True, 200, "OK"),
             "/health/mautrix-whatsapp": (True, 200, "{}"),
             "/health/mautrix-meta": (True, 200, "{}"),
         }
+
+    def get_room_event(self, room_id: str, event_id: str, *, token: str) -> dict[str, Any]:
+        if event_id not in self._room_events:
+            raise KeyError(event_id)
+        return dict(self._room_events[event_id])
 
     def get_room_state(self, room_id: str, *, token: str) -> list[dict[str, Any]]:
         return list(self._room_states.get(room_id, []))
@@ -643,6 +670,170 @@ class TestMessageBridgesUnit(unittest.TestCase):
         self.assertEqual(r3_marta["total_duplicates_skipped"], 11)  # 10 from page1 + $wa_p2_20d
         self.assertEqual(len(store.messages), 13)
         self.assertEqual(len({m["external_event_id"] for m in store.messages}), 13)  # 0 duplicates!
+
+    def test_m_replace_preserves_original_message_timestamp_and_native_ts_wins(self) -> None:
+        """Matrix m.replace (async media backfill / edits) must NEVER insert a duplicate row with import time."""
+        now = dt.datetime(2026, 12, 26, 14, 0, tzinfo=dt.timezone.utc)
+        orig_ts_1 = dt.datetime(2025, 5, 10, 9, 15, tzinfo=dt.timezone.utc)
+        orig_ts_2 = dt.datetime(2026, 11, 20, 18, 30, tzinfo=dt.timezone.utc)
+        old_ts_3 = dt.datetime(2022, 1, 18, 12, 0, tzinfo=dt.timezone.utc)
+        native_ts_4 = dt.datetime(2026, 10, 5, 7, 45, tzinfo=dt.timezone.utc)
+
+        rid = "!wa_ts:alfred.local"
+        states = {
+            rid: [
+                {"type": "m.room.name", "state_key": "", "content": {"name": "Marta"}},
+                {"type": "m.bridge", "state_key": "wa", "content": {"protocol": {"id": "whatsapp"}}},
+                {"type": "m.room.member", "state_key": "@przemek:alfred.local", "content": {"membership": "join", "displayname": "Przemek"}},
+                {"type": "m.room.member", "state_key": "@whatsapp_48517459221:alfred.local", "content": {"membership": "join", "displayname": "Marta"}},
+            ]
+        }
+        # Scenario A: $orig_1 already archived with 2025-05-10, then m.replace arrives with TODAY's timestamp (media downloaded).
+        # Scenario B: backwards pagination hits $rep_2 (TODAY's ts) on page 1 BEFORE $orig_2 (2026-11-20) on page 2!
+        # Scenario C: $rep_3 targets a 2022 photo (outside 90d lookback_days) even though $rep_3 has TODAY's timestamp!
+        # Scenario D: $ev_4 has Synapse import-time origin_server_ts, but native bridge DB has true 2026-10-05 timestamp!
+        orig_ev_2 = {
+            "type": "m.room.message",
+            "event_id": "$orig_2",
+            "sender": "@whatsapp_48517459221:alfred.local",
+            "origin_server_ts": int(orig_ts_2.timestamp() * 1000),
+            "content": {"msgtype": "m.notice", "body": "Downloading media..."},
+        }
+        orig_ev_3 = {
+            "type": "m.room.message",
+            "event_id": "$orig_3",
+            "sender": "@whatsapp_48517459221:alfred.local",
+            "origin_server_ts": int(old_ts_3.timestamp() * 1000),
+            "content": {"msgtype": "m.notice", "body": "Downloading media..."},
+        }
+        pages = {
+            rid: [
+                {
+                    "chunk": [
+                        {
+                            "type": "m.room.message",
+                            "event_id": "$rep_1",
+                            "sender": "@whatsapp_48517459221:alfred.local",
+                            "origin_server_ts": int(now.timestamp() * 1000),
+                            "content": {
+                                "msgtype": "m.image",
+                                "body": "* foto_maj.jpg",
+                                "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig_1"},
+                                "m.new_content": {"msgtype": "m.image", "body": "Zdjęcie z majówki"},
+                            },
+                        },
+                        {
+                            "type": "m.room.message",
+                            "event_id": "$rep_2",
+                            "sender": "@whatsapp_48517459221:alfred.local",
+                            "origin_server_ts": int(now.timestamp() * 1000),
+                            "content": {
+                                "msgtype": "m.image",
+                                "body": "* rachunek.jpg",
+                                "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig_2"},
+                                "m.new_content": {"msgtype": "m.image", "body": "Rachunek za prąd"},
+                            },
+                        },
+                        {
+                            "type": "m.room.message",
+                            "event_id": "$rep_3",
+                            "sender": "@whatsapp_48517459221:alfred.local",
+                            "origin_server_ts": int(now.timestamp() * 1000),
+                            "content": {
+                                "msgtype": "m.image",
+                                "body": "* stare_2022.jpg",
+                                "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig_3"},
+                                "m.new_content": {"msgtype": "m.image", "body": "Stare zdjęcie z 2022"},
+                            },
+                        },
+                        {
+                            "type": "m.room.message",
+                            "event_id": "$ev_4",
+                            "sender": "@whatsapp_48517459221:alfred.local",
+                            "origin_server_ts": int(now.timestamp() * 1000),  # wrong import-time Synapse ts
+                            "content": {"msgtype": "m.text", "body": "Wiadomość z października"},
+                        },
+                    ],
+                    "end": "p2",
+                },
+                {"chunk": [orig_ev_2], "end": ""},
+            ]
+        }
+
+        store = _FakeArchiveStore()
+        store.save_archived_message(
+            platform="whatsapp",
+            external_event_id="$orig_1",
+            chat_id=rid,
+            chat_name="Marta",
+            is_group=False,
+            sender_name="Marta",
+            owner_user_id="przemek",
+            kind="text",
+            content="Downloading media...",
+            sent_at=orig_ts_1,
+        )
+
+        native_lookup = {
+            ("whatsapp", "$orig_1"): orig_ts_1,
+            ("whatsapp", "$ev_4"): native_ts_4,
+        }
+        client = _FakeMatrixROClient(
+            room_messages=pages,
+            room_states=states,
+            room_events={"$orig_2": orig_ev_2, "$orig_3": orig_ev_3},
+        )
+        ing = MatrixReadOnlyIngestor(
+            client=client,
+            accounts=[("przemek", "tok")],
+            store=store,
+            llm=None,
+            bridge_ts_lookup=lambda plat, eid: native_lookup.get((plat, eid)),
+        )
+        ing.backfill_all_rooms(lookback_days=90, force=True, now=now)
+
+        # Must have ONLY 3 rows ($orig_1, $orig_2, $ev_4): zero $rep_* duplicates, and $orig_3 (2022) skipped by 90d cutoff!
+        by_id = {m["external_event_id"]: m for m in store.messages}
+        self.assertEqual(set(by_id.keys()), {"$orig_1", "$orig_2", "$ev_4"})
+        # $orig_1 kept 2025-05-10 date (wait: outside 90d cutoff, so untouched or updated if lookback=0; let's check lookback=0 too!)
+        self.assertEqual(by_id["$orig_1"]["sent_at"], orig_ts_1)
+        # $orig_2 got upgraded image caption from $rep_2 WITH original 2026-11-20 timestamp (NOT today's import time!)
+        self.assertEqual(by_id["$orig_2"]["sent_at"], orig_ts_2)
+        self.assertEqual(by_id["$orig_2"]["kind"], "image")
+        self.assertIn("Rachunek za prąd", by_id["$orig_2"]["content"])
+        # $ev_4 got native bridge 2026-10-05 timestamp instead of Synapse's today timestamp!
+        self.assertEqual(by_id["$ev_4"]["sent_at"], native_ts_4)
+        # Now verify full-history (lookback=0) merges $rep_1 into $orig_1 preserving 2025-05-10!
+        client2 = _FakeMatrixROClient(
+            room_messages={rid: [{"chunk": [pages[rid][0]["chunk"][0]], "end": ""}]},
+            room_states=states,
+        )
+        ing2 = MatrixReadOnlyIngestor(
+            client=client2,
+            accounts=[("przemek", "tok")],
+            store=store,
+            llm=None,
+            bridge_ts_lookup=lambda plat, eid: native_lookup.get((plat, eid)),
+        )
+        ing2.backfill_all_rooms(lookback_days=0, force=True, now=now)
+        self.assertEqual(len(store.messages), 3)  # still 0 duplicates!
+        self.assertEqual(by_id["$orig_1"]["sent_at"], orig_ts_1)
+        self.assertEqual(by_id["$orig_1"]["kind"], "image")
+        self.assertIn("Zdjęcie z majówki", by_id["$orig_1"]["content"])
+
+    def test_epoch_to_utc_and_wa_export_datetime_parsing(self) -> None:
+        # Nanoseconds (mautrix), milliseconds (Synapse/Signal), seconds
+        ns_dt = epoch_to_utc(1760000000000000000)
+        ms_dt = epoch_to_utc(1760000000000)
+        s_dt = epoch_to_utc(1760000000)
+        self.assertEqual(ns_dt, ms_dt)
+        self.assertEqual(ms_dt, s_dt)
+        self.assertIsNone(epoch_to_utc(None))
+        # Polish DD.MM.YYYY and ISO YYYY-MM-DD in Europe/Warsaw (summer CEST = UTC+2, winter CET = UTC+1)
+        summer = _parse_wa_datetime("15.07.2026", "14:30")
+        self.assertEqual(summer, dt.datetime(2026, 7, 15, 12, 30, tzinfo=dt.timezone.utc))
+        winter_iso = _parse_wa_datetime("2026-01-10", "09:00")
+        self.assertEqual(winter_iso, dt.datetime(2026, 1, 10, 8, 0, tzinfo=dt.timezone.utc))
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL + Gemma message archive E2E")

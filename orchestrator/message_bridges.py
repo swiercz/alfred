@@ -36,6 +36,7 @@ import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Protocol
+from zoneinfo import ZoneInfo
 
 from audio.stt import PolishHouseDictionary, STTBackend
 
@@ -478,6 +479,12 @@ class MatrixReadOnlyClient:
         rid = urllib.parse.quote(room_id, safe="")
         return self.get_json(f"/_matrix/client/v3/rooms/{rid}/messages", token=token, params=params, timeout=30.0)
 
+    def get_room_event(self, room_id: str, event_id: str, *, token: str) -> dict[str, Any]:
+        """Read-only single event lookup (GET /_matrix/client/v3/rooms/{roomId}/event/{eventId}) for resolving m.replace originals."""
+        rid = urllib.parse.quote(room_id, safe="")
+        eid = urllib.parse.quote(event_id, safe="")
+        return self.get_json(f"/_matrix/client/v3/rooms/{rid}/event/{eid}", token=token, timeout=15.0)
+
     def probe_health(self, path: str, *, timeout: float = 5.0) -> tuple[bool, int, str]:
         self._assert_read_only_path(path)
         url = f"{self.base_url}{path}"
@@ -506,6 +513,32 @@ class ArchivedChatMessage:
     scope: str = "HOUSEHOLD"
     asr_confidence: float | None = None
     sent_at: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
+
+
+def epoch_to_utc(raw_ts: Any) -> dt.datetime | None:
+    """Convert Unix epoch in ns / us / ms / s (or datetime) to timezone-aware UTC datetime."""
+    if raw_ts is None or raw_ts == "":
+        return None
+    if isinstance(raw_ts, dt.datetime):
+        return raw_ts.astimezone(dt.timezone.utc) if raw_ts.tzinfo else raw_ts.replace(tzinfo=dt.timezone.utc)
+    try:
+        val = float(raw_ts)
+    except (TypeError, ValueError):
+        return None
+    if val <= 0:
+        return None
+    if val > 1e16:  # nanoseconds (mautrix-whatsapp / mautrix-meta message.timestamp)
+        secs = val / 1e9
+    elif val > 1e14:  # microseconds
+        secs = val / 1e6
+    elif val > 1e11:  # milliseconds (Matrix origin_server_ts, Signal timestamp)
+        secs = val / 1e3
+    else:  # seconds
+        secs = val
+    try:
+        return dt.datetime.fromtimestamp(secs, tz=dt.timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 class MessageArchiveStore(Protocol):
@@ -549,6 +582,7 @@ class MatrixReadOnlyIngestor:
         scope_override_lookup: Callable[[str, str], str | None] | None = None,
         person_registry_provider: Callable[[], PersonRegistry] | None = None,
         lid_map_provider: Callable[[], dict[str, str]] | None = None,
+        bridge_ts_lookup: Callable[[str, str], dt.datetime | None] | None = None,
     ) -> None:
         self.client = client
         self.accounts = list(accounts)
@@ -566,12 +600,15 @@ class MatrixReadOnlyIngestor:
         self.scope_override_lookup = scope_override_lookup
         self._person_registry_provider = person_registry_provider
         self._lid_map_provider = lid_map_provider
+        self._bridge_ts_lookup = bridge_ts_lookup
         self._persons_cache: tuple[float, PersonRegistry | None, dict[str, str]] = (0.0, None, {})
+        self._orig_event_ts_cache: dict[str, dt.datetime | None] = {}
 
         self._since: dict[str, str] = {}
         self._rooms: dict[str, _RoomMeta] = {}
         self.stats = {
             "messages_archived": 0,
+            "replacements_merged": 0,
             "voice_notes_transcribed": 0,
             "digests_saved": 0,
             "urgent_alerts": 0,
@@ -664,6 +701,67 @@ class MatrixReadOnlyIngestor:
             raw_bytes = None
             pcm16 = None
 
+    def _resolve_original_event_timestamp(
+        self,
+        *,
+        platform: str,
+        room_id: str,
+        target_event_id: str,
+        token: str,
+    ) -> dt.datetime | None:
+        """Resolve the ORIGINAL message timestamp for an `m.replace` event without ever using the edit/import time."""
+        if target_event_id in self._orig_event_ts_cache:
+            return self._orig_event_ts_cache[target_event_id]
+        found: dt.datetime | None = None
+        if self._bridge_ts_lookup is not None:
+            try:
+                found = self._bridge_ts_lookup(platform, target_event_id)
+            except Exception:
+                found = None
+        if found is None and hasattr(self.client, "get_room_event"):
+            try:
+                orig_ev = self.client.get_room_event(room_id, target_event_id, token=token)
+                if isinstance(orig_ev, dict):
+                    found = epoch_to_utc(orig_ev.get("origin_server_ts"))
+            except Exception:
+                found = None
+        if len(self._orig_event_ts_cache) > 5000:
+            self._orig_event_ts_cache.clear()
+        self._orig_event_ts_cache[target_event_id] = found
+        return found
+
+    def _resolve_event_sent_at(
+        self,
+        *,
+        platform: str,
+        room_id: str,
+        event_id: str,
+        ev: dict[str, Any],
+        token: str,
+        fallback_now: dt.datetime | None = None,
+    ) -> dt.datetime | None:
+        """Return the true message sent_at timestamp (native bridge DB timestamp > Matrix origin_server_ts)."""
+        content = ev.get("content") or {}
+        relates = content.get("m.relates_to") if isinstance(content, dict) else None
+        if isinstance(relates, dict) and relates.get("rel_type") == "m.replace" and relates.get("event_id"):
+            return self._resolve_original_event_timestamp(
+                platform=platform,
+                room_id=room_id,
+                target_event_id=str(relates["event_id"]),
+                token=token,
+            )
+        if self._bridge_ts_lookup is not None:
+            try:
+                native_ts = self._bridge_ts_lookup(platform, event_id)
+                if native_ts is not None:
+                    return native_ts
+            except Exception:
+                pass
+        syn_ts = epoch_to_utc(ev.get("origin_server_ts"))
+        if syn_ts is not None:
+            return syn_ts
+        return fallback_now or dt.datetime.now(dt.timezone.utc)
+
     def _archive_single_event(
         self,
         *,
@@ -679,7 +777,7 @@ class MatrixReadOnlyIngestor:
         sender = str(ev.get("sender") or "")
         event_id = str(ev.get("event_id") or "")
         content = ev.get("content") or {}
-        if not event_id:
+        if not event_id or not isinstance(content, dict):
             return None, None
 
         if meta.is_space:
@@ -698,26 +796,34 @@ class MatrixReadOnlyIngestor:
             self.stats["skipped_unbridged"] += 1
             return None, None
 
-        msgtype = str(content.get("msgtype") or "m.text")
+        # Matrix `m.replace` (message edits + mautrix async media backfill):
+        # NEVER archive as a brand-new row with today's edit/download timestamp!
+        # Instead extract `m.new_content` and merge onto the original event preserving its true `sent_at`.
+        relates = content.get("m.relates_to")
+        is_replace = isinstance(relates, dict) and relates.get("rel_type") == "m.replace" and bool(relates.get("event_id"))
+        target_event_id = str(relates["event_id"]) if is_replace else event_id
+        eff_content = content.get("m.new_content") if (is_replace and isinstance(content.get("m.new_content"), dict)) else content
+
+        msgtype = str(eff_content.get("msgtype") or "m.text")
         kind = "text"
         asr_conf: float | None = None
         if msgtype in ("m.text", "m.notice", "m.emote"):
-            raw_text = str(content.get("body") or "").strip()
+            raw_text = str(eff_content.get("body") or "").strip()
         elif msgtype == "m.audio":
             kind = "voice"
-            mxc_url = str(content.get("url") or "")
+            mxc_url = str(eff_content.get("url") or "")
             if mxc_url.startswith("mxc://"):
                 try:
                     raw_text, asr_conf = self._transcribe_voice_note(mxc_url, token=token)
                 except Exception as exc:
                     self.stats["errors"] += 1
-                    log.warning("Voice-note F25 transcription failed (%s): %s", event_id, exc)
+                    log.warning("Voice-note F25 transcription failed (%s): %s", target_event_id, exc)
                     raw_text = "[Wiadomość głosowa — błąd lokalnej transkrypcji]"
             else:
-                raw_text = str(content.get("body") or "[Wiadomość głosowa]")
+                raw_text = str(eff_content.get("body") or "[Wiadomość głosowa]")
         elif msgtype == "m.image":
             kind = "image"
-            caption = str(content.get("body") or "").strip()
+            caption = str(eff_content.get("body") or "").strip()
             raw_text = f"[Zdjęcie: {caption}]" if caption else "[Zdjęcie]"
         else:
             return None, None
@@ -726,6 +832,40 @@ class MatrixReadOnlyIngestor:
             return None, None
 
         safe_text = sanitize_untrusted(raw_text)
+
+        if is_replace:
+            # 1. If the original event is already archived, update its content/kind in-place WITHOUT touching `sent_at`!
+            if hasattr(self.store, "update_archived_message_replacement"):
+                updated_id = self.store.update_archived_message_replacement(
+                    external_event_id=target_event_id,
+                    content=safe_text,
+                    kind=kind,
+                    asr_confidence=asr_conf,
+                )
+                if updated_id is not None:
+                    self.stats["replacements_merged"] += 1
+                    return None, None
+            # 2. If `m.replace` arrived BEFORE the original event (e.g. backwards pagination page 1 before page 2),
+            # resolve the original message's TRUE timestamp and store under `target_event_id` so the later placeholder is skipped.
+            sent_at = self._resolve_original_event_timestamp(
+                platform=platform,
+                room_id=room_id,
+                target_event_id=target_event_id,
+                token=token,
+            )
+            if sent_at is None:
+                # Never fabricate a row with the import/download timestamp when original timestamp is unknown
+                return None, None
+        else:
+            sent_at = self._resolve_event_sent_at(
+                platform=platform,
+                room_id=room_id,
+                event_id=event_id,
+                ev=ev,
+                token=token,
+                fallback_now=now,
+            ) or (now or dt.datetime.now(dt.timezone.utc))
+
         raw_sender_name = sanitize_untrusted(meta.members.get(sender) or sender.split(":", 1)[0].lstrip("@"))
         sender_person_id: str | None = None
         sender_name = raw_sender_name
@@ -760,16 +900,9 @@ class MatrixReadOnlyIngestor:
             override_scope=override,
         )
 
-        ts_ms = ev.get("origin_server_ts")
-        sent_at = (
-            dt.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=dt.timezone.utc)
-            if ts_ms
-            else (now or dt.datetime.now(dt.timezone.utc))
-        )
-
         msg_id = self.store.save_archived_message(
             platform=platform,
-            external_event_id=event_id,
+            external_event_id=target_event_id,
             chat_id=room_id,
             chat_name=chat_name,
             is_group=is_group,
@@ -785,7 +918,7 @@ class MatrixReadOnlyIngestor:
         )
         msg = ArchivedChatMessage(
             platform=platform,
-            external_event_id=event_id,
+            external_event_id=target_event_id,
             chat_id=room_id,
             chat_name=chat_name,
             is_group=is_group,
@@ -828,7 +961,8 @@ class MatrixReadOnlyIngestor:
         member_ids = list(meta.members.keys())
         if is_management_room(room_members=member_ids, bridge_protocol=meta.bridge_protocol, room_name=meta.name):
             return []
-        if detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol) is None:
+        room_platform = detect_bridge_platform(room_members=member_ids, bridge_protocol=meta.bridge_protocol)
+        if room_platform is None:
             return []
 
         ref_now = now or dt.datetime.now(dt.timezone.utc)
@@ -867,11 +1001,13 @@ class MatrixReadOnlyIngestor:
             page_within_window = 0
             reached_cutoff = False
             for ev in reversed(chunk):
-                ts_ms = ev.get("origin_server_ts")
-                ev_dt = (
-                    dt.datetime.fromtimestamp(float(ts_ms) / 1000.0, tz=dt.timezone.utc)
-                    if ts_ms
-                    else None
+                ev_dt = self._resolve_event_sent_at(
+                    platform=room_platform,
+                    room_id=room_id,
+                    event_id=str(ev.get("event_id") or ""),
+                    ev=ev,
+                    token=token,
+                    fallback_now=None,
                 )
                 if ev_dt is not None and (oldest_seen is None or ev_dt < oldest_seen):
                     oldest_seen = ev_dt
@@ -1395,6 +1531,8 @@ def _parse_wa_datetime(date_s: str, time_s: str) -> dt.datetime:
     fmts = (
         "%d.%m.%Y %H:%M",
         "%d.%m.%Y %H:%M:%S",
+        "%Y.%m.%d %H:%M",
+        "%Y.%m.%d %H:%M:%S",
         "%d.%m.%y %H:%M",
         "%d.%m.%y %H:%M:%S",
         "%m.%d.%y %I:%M %p",
@@ -1403,12 +1541,17 @@ def _parse_wa_datetime(date_s: str, time_s: str) -> dt.datetime:
         "%d.%m.%y %I:%M:%S %p",
     )
     combo = f"{d_norm} {t_norm}"
-    local_tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
+    tz_name = os.environ.get("TZ", "Europe/Warsaw").strip() or "Europe/Warsaw"
+    try:
+        local_tz: dt.tzinfo = ZoneInfo(tz_name)
+    except Exception:
+        local_tz = dt.datetime.now().astimezone().tzinfo or dt.timezone.utc
     for fmt in fmts:
         try:
             return dt.datetime.strptime(combo, fmt).replace(tzinfo=local_tz).astimezone(dt.timezone.utc)
         except ValueError:
             continue
+    log.warning("Could not parse WhatsApp export timestamp %r; falling back to UTC now", combo)
     return dt.datetime.now(dt.timezone.utc)
 
 

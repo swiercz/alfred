@@ -77,9 +77,22 @@ class SignalConnector:
                 out.append(
                     {
                         "source": str(env.get("source") or ""),
-                        "timestamp": env.get("timestamp"),
+                        "timestamp": dm.get("timestamp") or env.get("timestamp"),
                         "text": text,
                         "attachments": attachments,
+                    }
+                )
+                continue
+            sync_sent = (env.get("syncMessage") or {}).get("sentMessage") or {}
+            s_text = sanitize_untrusted(str(sync_sent.get("message") or ""))
+            s_att = sync_sent.get("attachments") or []
+            if s_text or s_att:
+                out.append(
+                    {
+                        "source": str(env.get("source") or self.sender_number),
+                        "timestamp": sync_sent.get("timestamp") or env.get("timestamp"),
+                        "text": s_text,
+                        "attachments": s_att,
                     }
                 )
         return out

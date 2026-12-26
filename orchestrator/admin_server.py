@@ -57,6 +57,7 @@ from .message_bridges import (
     MatrixReadOnlyIngestor,
     build_local_voice_note_stt,
     decode_audio_bytes_to_pcm16,
+    epoch_to_utc,
     import_whatsapp_export,
     parse_matrix_sync_accounts,
     parse_resident_phones,
@@ -1635,11 +1636,7 @@ class AlfredAdminContext:
                 if not src or not txt:
                     continue
                 ts_raw = m.get("timestamp")
-                sent_at = (
-                    dt.datetime.fromtimestamp(float(ts_raw) / 1000.0, tz=dt.timezone.utc)
-                    if ts_raw
-                    else dt.datetime.now(dt.timezone.utc)
-                )
+                sent_at = epoch_to_utc(ts_raw) or dt.datetime.now(dt.timezone.utc)
                 if cutoff_ts is not None and sent_at < cutoff_ts:
                     continue
                 resolved_p = (
@@ -1775,6 +1772,11 @@ class AlfredAdminContext:
                 scope_override_lookup=override_fn,
                 person_registry_provider=self.pg.load_persons if hasattr(self.pg, "load_persons") else None,
                 lid_map_provider=self.pg.load_whatsapp_lid_map if hasattr(self.pg, "load_whatsapp_lid_map") else None,
+                bridge_ts_lookup=(
+                    self.pg.lookup_bridge_message_timestamp
+                    if hasattr(self.pg, "lookup_bridge_message_timestamp")
+                    else None
+                ),
             )
             mres = ingestor.backfill_all_rooms(
                 max_pages_per_room=max_pages_per_room,
@@ -3484,6 +3486,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if rid in (None, ""):
                         raise ValueError("Wymagane relation_id")
                     self._send_json({"deleted": ctx.pg.admin_kg_delete_relation(int(rid))})
+                elif path == "/api/bridges/repair-timestamps":
+                    self._send_json(ctx.pg.repair_chat_message_timestamps())
                 elif path == "/api/bridges/logins/purge":
                     if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "WYLOGUJ":
                         raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'WYLOGUJ'")
