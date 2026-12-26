@@ -853,6 +853,32 @@ class TestUnknownSpeakerClusteringAndPassiveBiometrics(unittest.TestCase):
                 self.assertEqual(kw["model_type"], "nemo_canary")
                 self.assertEqual(kw["num_threads"], 4)
 
+    def test_biometrics_config_persistence_and_hot_reload(self) -> None:
+        from audio.speaker_id import load_biometrics_config, save_biometrics_config
+
+        with tempfile.TemporaryDirectory() as td:
+            vp_dir = Path(td) / "voiceprints"
+            vp_path = vp_dir / "profiles.json"
+            sid = SpeakerIdentifier(
+                extractor=lambda _p: [1.0, 0.0, 0.0],
+                threshold=0.58,
+                min_margin=0.06,
+                cluster_threshold=0.48,
+                profiles_path=vp_path,
+            )
+            cfg_file = save_biometrics_config(vp_dir, threshold=0.64, min_margin=0.09, cluster_threshold=0.52)
+            self.assertTrue(cfg_file.is_file())
+            loaded = load_biometrics_config(vp_dir)
+            self.assertAlmostEqual(loaded["threshold"], 0.64, places=3)
+            self.assertAlmostEqual(loaded["min_margin"], 0.09, places=3)
+            self.assertAlmostEqual(loaded["cluster_threshold"], 0.52, places=3)
+
+            # Hot-reload updates live SpeakerIdentifier thresholds cleanly
+            self.assertTrue(sid.reload_if_changed())
+            self.assertAlmostEqual(sid.threshold, 0.64, places=3)
+            self.assertAlmostEqual(sid.min_margin, 0.09, places=3)
+            self.assertAlmostEqual(sid.cluster_threshold, 0.52, places=3)
+
 
 if __name__ == "__main__":
     unittest.main()

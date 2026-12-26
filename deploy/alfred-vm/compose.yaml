@@ -209,7 +209,7 @@ services:
     volumes:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
-      - voiceprints_data:/data/voiceprints
+      - ${ALFRED_VOICEPRINTS_DIR:-./data/voiceprints}:/data/voiceprints
       - ./.env:/config/.env:ro
     depends_on:
       redis:
@@ -291,7 +291,7 @@ services:
     volumes:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
-      - voiceprints_data:/data/voiceprints
+      - ${ALFRED_VOICEPRINTS_DIR:-./data/voiceprints}:/data/voiceprints
       - ./.env:/config/.env:ro
     depends_on:
       redis:
@@ -421,7 +421,7 @@ services:
     volumes:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
-      - voiceprints_data:/data/voiceprints
+      - ${ALFRED_VOICEPRINTS_DIR:-./data/voiceprints}:/data/voiceprints
       - ./.env:/config/.env
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
@@ -478,4 +478,3 @@ volumes:
   bridge_registrations: {}
   mautrix_whatsapp_data: {}
   mautrix_meta_data: {}
-  voiceprints_data: {}

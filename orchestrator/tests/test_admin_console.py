@@ -564,7 +564,10 @@ class TestAdminConsoleUnit(unittest.TestCase):
     def test_admin_http_api_vault_isolation_purge_and_full_flow_chat_mocked_gemini(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             env_p = Path(td) / ".env"
-            env_p.write_text("GEMINI_API_KEY=test_key_1234567890\n", encoding="utf-8")
+            env_p.write_text(
+                f"GEMINI_API_KEY=test_key_1234567890\nALFRED_VOICEPRINTS_FILE={Path(td) / 'voiceprints' / 'profiles.json'}\n",
+                encoding="utf-8",
+            )
             fake_pg = _FakePG()
             fake_gem = _FakeGemini()
             fake_r = _FakeRedis()
@@ -1579,7 +1582,11 @@ class TestAdminConsoleUnit(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             env_path = Path(td) / ".env"
-            env_path.write_text("GEMINI_API_KEY=keep_me_secret\nMATRIX_SYNC_ACCOUNTS=przemek:old_p,marta:old_m\n", encoding="utf-8")
+            vp_test_path = Path(td) / "voiceprints" / "profiles.json"
+            env_path.write_text(
+                f"GEMINI_API_KEY=keep_me_secret\nMATRIX_SYNC_ACCOUNTS=przemek:old_p,marta:old_m\nALFRED_VOICEPRINTS_FILE={vp_test_path}\n",
+                encoding="utf-8",
+            )
             env_mgr_guard = EnvConfigManager(env_path)
             with self.assertRaises(PermissionError):
                 env_mgr_guard.set_internal_key("GEMINI_API_KEY", "hacked")
@@ -1649,15 +1656,25 @@ class TestAdminConsoleUnit(unittest.TestCase):
             pg = _FakeNukePG()
             r_main = _FakeRedisFull()
             r_l1 = _FakeRedisFull()
+            iso_sid = SpeakerIdentifier(
+                extractor=lambda _p: [1.0, 0.0, 0.0],
+                model_name="mock-isolated",
+                profiles_path=vp_test_path,
+            )
+            iso_sid.enroll("przemek", b"\x10\x05" * 16000)
+            iso_sid.save_profiles()
             ctx = AlfredAdminContext(
                 pg=pg,
                 env_path=env_path,
                 docker=_FakeDockerFull(),  # type: ignore[arg-type]
                 gemini=_FakeGemini(),  # type: ignore[arg-type]
                 bridges=_FakeBridgesFull(),  # type: ignore[arg-type]
+                speaker_identifier=iso_sid,
                 enable_embedder=False,
                 debug_mode=False,
             )
+            # Strict isolation guard: factory reset test MUST NEVER touch live /data/voiceprints!
+            self.assertTrue(str(ctx._voiceprint_samples_root()).startswith(str(Path(td))))
             ctx.privacy_store._r = r_main
             ctx.redis_l1._r = r_l1
 
@@ -1741,7 +1758,10 @@ class TestAdminConsoleUnit(unittest.TestCase):
         """
         with tempfile.TemporaryDirectory() as td:
             env_p = Path(td) / ".env"
-            env_p.write_text("GEMINI_API_KEY=test_key_1234567890\n", encoding="utf-8")
+            env_p.write_text(
+                f"GEMINI_API_KEY=test_key_1234567890\nALFRED_VOICEPRINTS_FILE={Path(td) / 'voiceprints' / 'profiles.json'}\n",
+                encoding="utf-8",
+            )
 
             class _AdversarialPG(_FakePG):
                 def __init__(self) -> None:
@@ -1794,6 +1814,11 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 bridges=_FakeBridges(),  # type: ignore[arg-type]
                 tts_backend=MockTTSBackend(),
                 stt_backend=MockSTTBackend(model_name="mock-parakeet"),
+                speaker_identifier=SpeakerIdentifier(
+                    extractor=lambda _p: [1.0, 0.0],
+                    model_name="mock-isolated",
+                    profiles_path=Path(td) / "voiceprints" / "profiles.json",
+                ),
                 enable_embedder=False,
                 debug_mode=True,
             )

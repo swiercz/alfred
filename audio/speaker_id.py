@@ -81,6 +81,70 @@ def _pcm16_to_wav_bytes(pcm16: bytes, sample_rate: int = SAMPLE_RATE) -> bytes:
     return buf.getvalue()
 
 
+def load_biometrics_config(root_dir: str | Path) -> dict[str, float]:
+    """Load persisted biometrics thresholds from `<root_dir>/config.json` (STRICT_LOCAL)."""
+    cfg_path = Path(root_dir) / "config.json"
+    if not cfg_path.is_file():
+        return {}
+    try:
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return {}
+        out: dict[str, float] = {}
+        if raw.get("threshold") is not None:
+            th = float(raw["threshold"])
+            if 0.30 <= th <= 0.95:
+                out["threshold"] = th
+        if raw.get("min_margin") is not None:
+            mg = float(raw["min_margin"])
+            if 0.0 <= mg <= 0.30:
+                out["min_margin"] = mg
+        if raw.get("cluster_threshold") is not None:
+            cth = float(raw["cluster_threshold"])
+            if 0.30 <= cth <= 0.90:
+                out["cluster_threshold"] = cth
+        return out
+    except Exception as exc:
+        log.debug("Could not read biometrics config %s: %s", cfg_path, exc)
+        return {}
+
+
+def save_biometrics_config(
+    root_dir: str | Path,
+    *,
+    threshold: float,
+    min_margin: float,
+    cluster_threshold: float,
+) -> Path:
+    """Atomically persist biometrics thresholds to `<root_dir>/config.json` (0600 perms, survives restarts & rebuilds)."""
+    root = Path(root_dir)
+    root.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(root, 0o700)
+    except OSError:
+        pass
+    cfg_path = root / "config.json"
+    payload = {
+        "version": 1,
+        "threshold": round(float(threshold), 3),
+        "min_margin": round(float(min_margin), 3),
+        "cluster_threshold": round(float(cluster_threshold), 3),
+        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+    }
+    tmp = cfg_path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    try:
+        os.chmod(tmp, 0o600)
+    except OSError:
+        pass
+    os.replace(tmp, cfg_path)
+    try:
+        os.chmod(cfg_path, 0o600)
+    except OSError:
+        pass
+    return cfg_path
+
+
 def cosine_similarity(a: Sequence[float], b: Sequence[float]) -> float:
     if len(a) != len(b) or not a:
         return 0.0
@@ -715,6 +779,7 @@ class SpeakerIdentifier:
         else:
             self.cluster_store = None
         self._last_mtime_ns: int = 0
+        self._last_cfg_mtime_ns: int = 0
 
     def enroll(self, person_id: str, pcm16: bytes) -> list[float]:
         pid = (person_id or "").strip().lower()
@@ -1179,9 +1244,34 @@ class SpeakerIdentifier:
                 pass
         return True
 
-    def reload_if_changed(self) -> bool:
+    def reload_config_if_changed(self) -> bool:
+        """Hot-reload persisted thresholds from `<profiles_dir>/config.json` when updated."""
         if self.profiles_path is None:
             return False
+        cfg_path = self.profiles_path.parent / "config.json"
+        if not cfg_path.is_file():
+            return False
+        try:
+            mtime = cfg_path.stat().st_mtime_ns
+        except OSError:
+            return False
+        if mtime == self._last_cfg_mtime_ns:
+            return False
+        cfg = load_biometrics_config(self.profiles_path.parent)
+        with self._lock:
+            if "threshold" in cfg:
+                self.threshold = cfg["threshold"]
+            if "min_margin" in cfg:
+                self.min_margin = cfg["min_margin"]
+            if "cluster_threshold" in cfg:
+                self.cluster_threshold = cfg["cluster_threshold"]
+            self._last_cfg_mtime_ns = mtime
+        return bool(cfg)
+
+    def reload_if_changed(self) -> bool:
+        cfg_changed = self.reload_config_if_changed()
+        if self.profiles_path is None:
+            return cfg_changed
         if not self.profiles_path.is_file():
             # File was removed (e.g. biometrics wipe / factory reset): clear in-memory profiles cleanly
             with self._lock:
@@ -1191,17 +1281,17 @@ class SpeakerIdentifier:
                     self.updated_at.clear()
                     self._last_mtime_ns = 0
                     return True
-            return False
+            return cfg_changed
         try:
             mtime = self.profiles_path.stat().st_mtime_ns
         except OSError:
-            return False
+            return cfg_changed
         if mtime != self._last_mtime_ns:
             try:
-                return self.reload_from_file(self.profiles_path)
+                return self.reload_from_file(self.profiles_path) or cfg_changed
             except Exception as exc:
                 log.debug("Hot-reload of speaker profiles skipped: %s", exc)
-        return False
+        return cfg_changed
 
     @classmethod
     def load_profiles(cls, path: str | Path, *, extractor: Callable[[bytes], Sequence[float]], **kwargs) -> "SpeakerIdentifier":
@@ -1253,20 +1343,36 @@ def create_default_speaker_identifier(
         or os.environ.get("ALFRED_VOICEPRINTS_FILE", "").strip()
         or "/data/voiceprints/profiles.json"
     )
+    persisted_cfg = load_biometrics_config(eff_profiles.parent)
     eff_thresh = (
         float(threshold)
         if threshold is not None
-        else float(os.environ.get("ALFRED_SPEAKER_THRESHOLD", str(DEFAULT_SPEAKER_THRESHOLD)))
+        else float(
+            persisted_cfg.get(
+                "threshold",
+                os.environ.get("ALFRED_SPEAKER_THRESHOLD", str(DEFAULT_SPEAKER_THRESHOLD)),
+            )
+        )
     )
     eff_margin = (
         float(min_margin)
         if min_margin is not None
-        else float(os.environ.get("ALFRED_SPEAKER_MIN_MARGIN", str(DEFAULT_SPEAKER_MIN_MARGIN)))
+        else float(
+            persisted_cfg.get(
+                "min_margin",
+                os.environ.get("ALFRED_SPEAKER_MIN_MARGIN", str(DEFAULT_SPEAKER_MIN_MARGIN)),
+            )
+        )
     )
     eff_cl_thresh = (
         float(cluster_threshold)
         if cluster_threshold is not None
-        else float(os.environ.get("ALFRED_CLUSTER_THRESHOLD", str(DEFAULT_CLUSTER_THRESHOLD)))
+        else float(
+            persisted_cfg.get(
+                "cluster_threshold",
+                os.environ.get("ALFRED_CLUSTER_THRESHOLD", str(DEFAULT_CLUSTER_THRESHOLD)),
+            )
+        )
     )
     ext = SherpaSpeakerExtractor(mp, num_threads=num_threads)
     ident = SpeakerIdentifier(
@@ -1277,11 +1383,39 @@ def create_default_speaker_identifier(
         model_name=ext.model_name,
         profiles_path=eff_profiles,
     )
+    if persisted_cfg:
+        try:
+            ident._last_cfg_mtime_ns = (eff_profiles.parent / "config.json").stat().st_mtime_ns
+        except OSError:
+            pass
     if eff_profiles.is_file():
         try:
             ident.reload_from_file(eff_profiles)
         except Exception as exc:
             log.warning("Could not load voiceprints from %s: %s", eff_profiles, exc)
+    # Self-healing persistence: if profiles.json is empty/missing but saved WAV samples exist, rebuild centroids!
+    samples_dir = eff_profiles.parent / "samples"
+    if not ident.profiles and samples_dir.is_dir():
+        rebuilt_any = False
+        for pdir in sorted(samples_dir.iterdir()):
+            if not pdir.is_dir():
+                continue
+            pcms: list[bytes] = []
+            for wf in sorted(pdir.glob("*.wav")):
+                try:
+                    with wave.open(str(wf), "rb") as wfh:
+                        if wfh.getnchannels() == 1 and wfh.getsampwidth() == 2 and wfh.getframerate() == SAMPLE_RATE:
+                            pcms.append(wfh.readframes(wfh.getnframes()))
+                except Exception:
+                    continue
+            if pcms and ident.rebuild_profile_from_pcms(pdir.name, pcms) is not None:
+                rebuilt_any = True
+        if rebuilt_any:
+            try:
+                ident.save_profiles()
+                log.info("Auto-rebuilt %d voiceprint profiles from persisted WAV samples in %s", len(ident.profiles), samples_dir)
+            except Exception as exc:
+                log.warning("Could not save auto-rebuilt voiceprints: %s", exc)
     cl_cnt = len(ident.cluster_store.list_clusters()) if ident.cluster_store is not None else 0
     log.info(
         "Loaded local speaker biometrics %s (dim=%d, threshold=%.2f, margin=%.2f, cluster_threshold=%.2f, enrolled=%d, unknown_clusters=%d)",

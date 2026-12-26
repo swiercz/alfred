@@ -51,6 +51,8 @@ from audio.speaker_id import (
     discover_speaker_model_path,
     format_cluster_display_name,
     is_unknown_cluster_id,
+    load_biometrics_config,
+    save_biometrics_config,
 )
 from audio.stt import (
     DualPassPolicy,
@@ -3322,7 +3324,7 @@ class AlfredAdminContext:
         return out
 
     def get_speaker_identifier(self) -> SpeakerIdentifier | None:
-        """Lazily load local CPU ONNX voice biometrics (CAM++_LM) + local voiceprint profiles."""
+        """Lazily load local CPU ONNX voice biometrics (CAM++_LM) + persisted local voiceprints & config.json."""
         if self._speaker_override is not None:
             return self._speaker_override
         with self._speaker_lock:
@@ -3330,13 +3332,21 @@ class AlfredAdminContext:
                 self._speaker_init_attempted = True
                 try:
                     raw_env = self.env_mgr._read_raw_map()
-                    th_raw = raw_env.get("ALFRED_SPEAKER_THRESHOLD") or os.environ.get("ALFRED_SPEAKER_THRESHOLD")
-                    mg_raw = raw_env.get("ALFRED_SPEAKER_MIN_MARGIN") or os.environ.get("ALFRED_SPEAKER_MIN_MARGIN")
-                    cl_raw = raw_env.get("ALFRED_CLUSTER_THRESHOLD") or os.environ.get("ALFRED_CLUSTER_THRESHOLD")
-                    th = float(th_raw) if th_raw else DEFAULT_SPEAKER_THRESHOLD
-                    mg = float(mg_raw) if mg_raw else DEFAULT_SPEAKER_MIN_MARGIN
-                    cl_th = float(cl_raw) if cl_raw else DEFAULT_CLUSTER_THRESHOLD
+                    vp_file_raw = (
+                        raw_env.get("ALFRED_VOICEPRINTS_FILE")
+                        or os.environ.get("ALFRED_VOICEPRINTS_FILE")
+                        or "/data/voiceprints/profiles.json"
+                    ).strip()
+                    vp_path = Path(vp_file_raw)
+                    persisted_cfg = load_biometrics_config(vp_path.parent)
+                    th_raw = persisted_cfg.get("threshold") or raw_env.get("ALFRED_SPEAKER_THRESHOLD") or os.environ.get("ALFRED_SPEAKER_THRESHOLD")
+                    mg_raw = persisted_cfg.get("min_margin") if "min_margin" in persisted_cfg else (raw_env.get("ALFRED_SPEAKER_MIN_MARGIN") or os.environ.get("ALFRED_SPEAKER_MIN_MARGIN"))
+                    cl_raw = persisted_cfg.get("cluster_threshold") or raw_env.get("ALFRED_CLUSTER_THRESHOLD") or os.environ.get("ALFRED_CLUSTER_THRESHOLD")
+                    th = float(th_raw) if th_raw is not None else DEFAULT_SPEAKER_THRESHOLD
+                    mg = float(mg_raw) if mg_raw is not None else DEFAULT_SPEAKER_MIN_MARGIN
+                    cl_th = float(cl_raw) if cl_raw is not None else DEFAULT_CLUSTER_THRESHOLD
                     self._speaker_id = create_default_speaker_identifier(
+                        profiles_path=vp_path,
                         threshold=th,
                         min_margin=mg,
                         cluster_threshold=cl_th,
@@ -3418,7 +3428,11 @@ class AlfredAdminContext:
         sid = self.get_speaker_identifier()
         if sid is not None and sid.profiles_path is not None:
             return sid.profiles_path.parent / "samples"
-        env_p = os.environ.get("ALFRED_VOICEPRINTS_FILE", "").strip()
+        try:
+            env_vp = self.env_mgr._read_raw_map().get("ALFRED_VOICEPRINTS_FILE", "").strip()
+        except Exception:
+            env_vp = ""
+        env_p = env_vp or os.environ.get("ALFRED_VOICEPRINTS_FILE", "").strip()
         if env_p:
             return Path(env_p).parent / "samples"
         return None
@@ -4507,12 +4521,27 @@ class AlfredAdminContext:
                 self.env_mgr.update(updates)
             except Exception as exc:
                 log.debug("Could not persist speaker thresholds to .env: %s", exc)
+            eff_th = float(sid.threshold) if sid is not None else float(updates.get("ALFRED_SPEAKER_THRESHOLD", DEFAULT_SPEAKER_THRESHOLD))
+            eff_mg = float(sid.min_margin) if sid is not None else float(updates.get("ALFRED_SPEAKER_MIN_MARGIN", DEFAULT_SPEAKER_MIN_MARGIN))
+            eff_cl = float(sid.cluster_threshold) if sid is not None else float(updates.get("ALFRED_CLUSTER_THRESHOLD", DEFAULT_CLUSTER_THRESHOLD))
+            # Persist thresholds right next to profiles.json (`config.json`) so they survive rebuilds, .env resets, and Redis flushes!
+            sroot = self._voiceprint_samples_root()
+            if sroot is not None:
+                try:
+                    save_biometrics_config(
+                        sroot.parent,
+                        threshold=eff_th,
+                        min_margin=eff_mg,
+                        cluster_threshold=eff_cl,
+                    )
+                except Exception as exc:
+                    log.debug("Could not persist biometrics config.json: %s", exc)
             # Sync live threshold/margin/cluster_threshold to unified AudioGateway via Redis
             try:
                 cfg_payload = {
-                    "threshold": float(sid.threshold) if sid is not None else float(updates.get("ALFRED_SPEAKER_THRESHOLD", DEFAULT_SPEAKER_THRESHOLD)),
-                    "min_margin": float(sid.min_margin) if sid is not None else float(updates.get("ALFRED_SPEAKER_MIN_MARGIN", DEFAULT_SPEAKER_MIN_MARGIN)),
-                    "cluster_threshold": float(sid.cluster_threshold) if sid is not None else float(updates.get("ALFRED_CLUSTER_THRESHOLD", DEFAULT_CLUSTER_THRESHOLD)),
+                    "threshold": eff_th,
+                    "min_margin": eff_mg,
+                    "cluster_threshold": eff_cl,
                 }
                 self.privacy_store._r.set("alfred:biometrics:config", json.dumps(cfg_payload))
             except Exception:

@@ -479,7 +479,10 @@ class TestProactiveUnit(unittest.TestCase):
     def test_admin_http_proactive_endpoints_and_simulator(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             env_p = Path(td) / ".env"
-            env_p.write_text("ALFRED_RESIDENT_PHONES=przemek:+48665763670,marta:+48517459221\n", encoding="utf-8")
+            env_p.write_text(
+                f"ALFRED_RESIDENT_PHONES=przemek:+48665763670,marta:+48517459221\nALFRED_VOICEPRINTS_FILE={Path(td) / 'voiceprints' / 'profiles.json'}\n",
+                encoding="utf-8",
+            )
             fake_pg = _FakeProactivePG()
             fake_r = _FakeRedisSimple()
 
