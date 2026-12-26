@@ -1848,6 +1848,8 @@ class PostgresStore:
         sent_at: dt.datetime | None = None,
         sender_id: str | None = None,
         sender_person_id: str | None = None,
+        media_url: str | None = None,
+        media_mime: str | None = None,
     ) -> int | None:
         """Persist an incoming message idempotently (returns msg_id or None if already archived)."""
         with self._tx() as cur:
@@ -1856,8 +1858,8 @@ class PostgresStore:
                 INSERT INTO messages_archive (
                     platform, external_event_id, chat_id, chat_name, is_group,
                     sender_name, sender_id, sender_person_id,
-                    owner_user_id, scope, kind, content, asr_confidence, sent_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
+                    owner_user_id, scope, kind, content, media_url, media_mime, asr_confidence, sent_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, COALESCE(%s, NOW()))
                 ON CONFLICT (external_event_id) DO NOTHING
                 RETURNING msg_id
                 """,
@@ -1874,6 +1876,8 @@ class PostgresStore:
                     scope,
                     kind,
                     content,
+                    media_url,
+                    media_mime,
                     asr_confidence,
                     sent_at,
                 ),
@@ -1888,6 +1892,8 @@ class PostgresStore:
         content: str,
         kind: str | None = None,
         asr_confidence: float | None = None,
+        media_url: str | None = None,
+        media_mime: str | None = None,
     ) -> int | None:
         """Apply a Matrix `m.replace` edit / async media backfill onto the original message row WITHOUT altering `sent_at`."""
         eid = (external_event_id or "").strip()
@@ -1899,14 +1905,141 @@ class PostgresStore:
                 UPDATE messages_archive
                 SET content = %s,
                     kind = COALESCE(%s, kind),
-                    asr_confidence = COALESCE(%s, asr_confidence)
+                    asr_confidence = COALESCE(%s, asr_confidence),
+                    media_url = COALESCE(%s, media_url),
+                    media_mime = COALESCE(%s, media_mime)
                 WHERE external_event_id = %s
                 RETURNING msg_id
                 """,
-                (content, kind, asr_confidence, eid),
+                (content, kind, asr_confidence, media_url, media_mime, eid),
             )
             row = cur.fetchone()
             return int(row[0]) if row else None
+
+    def get_archived_message_media(self, msg_id: int, *, include_vaults: bool = False) -> dict[str, Any] | None:
+        """Fetch media metadata for a chat message while strictly enforcing vault isolation."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT msg_id, platform, owner_user_id, scope, flags, kind,
+                       media_url, media_mime, chat_name, sender_name, content, sent_at
+                FROM messages_archive
+                WHERE msg_id = %s
+                """,
+                (int(msg_id),),
+            )
+            r = cur.fetchone()
+        if r is None:
+            return None
+        scope = str(r[3] or "HOUSEHOLD")
+        flags = list(r[4] or [])
+        if not include_vaults and (scope.startswith("PRIVATE:") or "SECRET" in flags):
+            raise PermissionError("Dostęp do zdjęcia w sejfie osobistym jest zablokowany (wymagany tryb DEBUG)")
+        return {
+            "msg_id": int(r[0]),
+            "platform": str(r[1]),
+            "owner_user_id": str(r[2] or "przemek"),
+            "scope": scope,
+            "flags": flags,
+            "kind": str(r[5]),
+            "media_url": str(r[6] or "") or None,
+            "media_mime": str(r[7] or "") or None,
+            "chat_name": str(r[8] or ""),
+            "sender_name": str(r[9] or ""),
+            "content": str(r[10] or ""),
+            "sent_at": r[11].isoformat() if r[11] else None,
+        }
+
+    def backfill_archived_media_urls(self) -> dict[str, int]:
+        """Populate `messages_archive.media_url` & `media_mime` for existing image rows from local Synapse `event_json`."""
+        stats = {"checked_images": 0, "updated": 0, "from_direct": 0, "from_m_replace": 0}
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT msg_id, external_event_id
+                FROM messages_archive
+                WHERE kind = 'image' AND (media_url IS NULL OR media_url = '')
+                """
+            )
+            missing = [(int(r[0]), str(r[1])) for r in cur.fetchall() if r[1]]
+        stats["checked_images"] = len(missing)
+        if not missing:
+            return stats
+        eids = [eid for _, eid in missing]
+        found: dict[str, tuple[str, str | None, str]] = {}  # eid -> (url, mime, source)
+        conn_syn = None
+        try:
+            conn_syn = self._connect_sibling_db("synapse")
+            with conn_syn.cursor() as cs:
+                # 1. Direct image events
+                cs.execute(
+                    """
+                    SELECT ej.event_id,
+                           ej.json::jsonb->'content'->>'url',
+                           ej.json::jsonb->'content'->'info'->>'mimetype'
+                    FROM event_json ej
+                    WHERE ej.event_id = ANY(%s)
+                      AND ej.json::jsonb->'content'->>'url' LIKE 'mxc://%%'
+                    """,
+                    (eids,),
+                )
+                for eid, url, mime in cs.fetchall():
+                    if eid and url:
+                        found[str(eid)] = (str(url), str(mime) if mime else None, "direct")
+                # 2. Async media backfill `m.replace` events targeting original image events (latest wins)
+                cs.execute(
+                    """
+                    SELECT DISTINCT ON (ej.json::jsonb->'content'->'m.relates_to'->>'event_id')
+                           ej.json::jsonb->'content'->'m.relates_to'->>'event_id' AS target_id,
+                           COALESCE(
+                               NULLIF(ej.json::jsonb->'content'->'m.new_content'->>'url', ''),
+                               NULLIF(ej.json::jsonb->'content'->>'url', '')
+                           ) AS mxc_url,
+                           COALESCE(
+                               ej.json::jsonb->'content'->'m.new_content'->'info'->>'mimetype',
+                               ej.json::jsonb->'content'->'info'->>'mimetype'
+                           ) AS mime
+                    FROM event_json ej
+                    JOIN events e ON e.event_id = ej.event_id
+                    WHERE ej.json::jsonb->'content'->'m.relates_to'->>'rel_type' = 'm.replace'
+                      AND ej.json::jsonb->'content'->'m.relates_to'->>'event_id' = ANY(%s)
+                      AND COALESCE(
+                              NULLIF(ej.json::jsonb->'content'->'m.new_content'->>'url', ''),
+                              NULLIF(ej.json::jsonb->'content'->>'url', '')
+                          ) LIKE 'mxc://%%'
+                    ORDER BY ej.json::jsonb->'content'->'m.relates_to'->>'event_id', e.origin_server_ts DESC
+                    """,
+                    (eids,),
+                )
+                for tid, url, mime in cs.fetchall():
+                    if tid and url:
+                        found[str(tid)] = (str(url), str(mime) if mime else None, "m_replace")
+        except Exception as exc:
+            log.debug("Could not backfill media URLs from synapse: %s", exc)
+        finally:
+            if conn_syn is not None:
+                try:
+                    conn_syn.close()
+                except Exception:
+                    pass
+        if found:
+            with self._tx() as cur:
+                for mid, eid in missing:
+                    hit = found.get(eid)
+                    if not hit:
+                        continue
+                    url, mime, src = hit
+                    cur.execute(
+                        "UPDATE messages_archive SET media_url = %s, media_mime = COALESCE(%s, media_mime) WHERE msg_id = %s",
+                        (url, mime, mid),
+                    )
+                    if cur.rowcount > 0:
+                        stats["updated"] += 1
+                        if src == "direct":
+                            stats["from_direct"] += 1
+                        else:
+                            stats["from_m_replace"] += 1
+        return stats
 
     def _load_bridge_message_ts_map(self, platform: str) -> dict[str, dt.datetime]:
         """Read-only 60s-cached `{mxid: native_sent_at_utc}` map from `mautrix_whatsapp.message` / `mautrix_meta.message`."""
@@ -3585,13 +3718,18 @@ class PostgresStore:
                 elif person_filter_id is not None:
                     clauses.append("sender_person_id = %s")
                     params.append(person_filter_id)
+                elif q.lower().startswith("kind:"):
+                    kval = q.split(":", 1)[1].strip().lower()
+                    if kval in ("image", "voice", "text"):
+                        clauses.append("kind = %s")
+                        params.append(kval)
                 elif q:
                     clauses.append("(content ILIKE %s OR chat_name ILIKE %s OR sender_name ILIKE %s OR coalesce(l2_session_id, '') ILIKE %s OR coalesce(sender_person_id, '') ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id, media_url, media_mime
                     FROM messages_archive
                     WHERE {' AND '.join(clauses)}
                     ORDER BY sent_at DESC LIMIT %s
@@ -3614,6 +3752,8 @@ class PostgresStore:
                         "flags": list(r[11] or []),
                         "sender_id": r[12],
                         "sender_person_id": r[13],
+                        "has_media": bool(r[14] and str(r[14]).startswith("mxc://")),
+                        "media_mime": r[15],
                     }
                     for r in cur.fetchall()
                 ]
@@ -3746,7 +3886,7 @@ class PostgresStore:
                 f"""
                 SELECT ma.msg_id, ma.platform, ma.chat_id, ma.chat_name, ma.is_group, ma.sender_name,
                        ma.owner_user_id, ma.scope, ma.flags, ma.kind, ma.content, ma.asr_confidence,
-                       ma.sent_at, ma.l2_session_id
+                       ma.sent_at, ma.l2_session_id, ma.media_url, ma.media_mime, ma.sender_person_id
                 FROM messages_archive ma
                 WHERE ma.l2_session_id = ANY(%s){ma_vg}
                 ORDER BY ma.sent_at ASC
@@ -3770,6 +3910,9 @@ class PostgresStore:
                     "asr_confidence": float(r[11]) if r[11] is not None else None,
                     "ts": r[12].isoformat() if r[12] else None,
                     "l2_session_id": r[13],
+                    "has_media": bool(r[14] and str(r[14]).startswith("mxc://")),
+                    "media_mime": r[15],
+                    "sender_person_id": r[16],
                 }
                 for r in cur.fetchall()
             ]

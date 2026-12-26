@@ -1496,6 +1496,58 @@ class AlfredAdminContext:
             },
         }
 
+    def fetch_archived_message_media(
+        self,
+        msg_id: int,
+        *,
+        thumbnail: bool = True,
+        width: int = 320,
+        height: int = 320,
+    ) -> tuple[bytes, str]:
+        """Read-only, vault-isolated proxy for archived chat image thumbnails & full photos via Synapse RO gateway."""
+        _SAFE_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"})
+        meta = self.pg.get_archived_message_media(int(msg_id), include_vaults=self.debug_mode)
+        if meta is None or not meta.get("media_url"):
+            raise FileNotFoundError(f"Brak zapisanego zdjęcia dla wiadomości #{msg_id}")
+        mxc_url = str(meta["media_url"])
+        if not mxc_url.startswith("mxc://"):
+            raise FileNotFoundError(f"Nieobsługiwany adres media dla wiadomości #{msg_id}")
+        if self.matrix_ro_client is None:
+            raise RuntimeError("Brak skonfigurowanego klienta MATRIX_RO_URL")
+        accounts = parse_matrix_sync_accounts(os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
+        if not accounts:
+            raise RuntimeError("Brak tokenów MATRIX_SYNC_ACCOUNTS do odczytu mediów z Synapse")
+        owner = str(meta.get("owner_user_id") or "przemek").strip().lower()
+        ordered_tokens = [tok for u, tok in accounts if u.lower() == owner] + [
+            tok for u, tok in accounts if u.lower() != owner
+        ]
+        last_exc: Exception | None = None
+        for tok in ordered_tokens:
+            try:
+                data, mime = self.matrix_ro_client.download_mxc_media(
+                    mxc_url,
+                    token=tok,
+                    thumbnail=thumbnail,
+                    width=width,
+                    height=height,
+                    max_bytes=12 * 1024 * 1024,
+                )
+                eff_mime = (mime or meta.get("media_mime") or "image/jpeg").split(";", 1)[0].strip().lower()
+                if eff_mime not in _SAFE_IMAGE_MIMES:
+                    stored_mime = str(meta.get("media_mime") or "").split(";", 1)[0].strip().lower()
+                    if stored_mime in _SAFE_IMAGE_MIMES:
+                        eff_mime = stored_mime
+                    else:
+                        raise PermissionError(f"Zablokowany typ MIME media: {eff_mime!r}")
+                return data, eff_mime
+            except (PermissionError, FileNotFoundError):
+                raise
+            except Exception as exc:
+                last_exc = exc
+        if last_exc is not None:
+            raise FileNotFoundError(f"Nie udało się pobrać zdjęcia z Synapse: {last_exc}") from last_exc
+        raise FileNotFoundError(f"Brak dostępu do zdjęcia #{msg_id}")
+
     def bridges_accounts_summary(self) -> dict[str, Any]:
         """Unified visual summary of paired WhatsApp, Messenger, and Signal accounts + archive stats & chat scopes."""
         health = self.bridge_monitor.check_all()
@@ -3138,6 +3190,33 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         else []
                     )
                     self._send_json({"contacts": contacts})
+                elif path.startswith("/api/media/message/"):
+                    raw_mid = path[len("/api/media/message/") :].strip().strip("/")
+                    if not raw_mid.isdigit():
+                        self._send_json({"error": "Invalid message id"}, 400)
+                        return
+                    thumb = (qs.get("thumb") or ["1"])[0].strip().lower() not in ("0", "false", "no")
+                    w = int((qs.get("w") or ["320"])[0])
+                    h = int((qs.get("h") or ["320"])[0])
+                    try:
+                        img_bytes, img_mime = ctx.fetch_archived_message_media(
+                            int(raw_mid), thumbnail=thumb, width=w, height=h
+                        )
+                    except PermissionError as exc:
+                        self._send_json({"error": str(exc)}, 403)
+                        return
+                    except FileNotFoundError as exc:
+                        self._send_json({"error": str(exc)}, 404)
+                        return
+                    self.send_response(200)
+                    self.send_header("Content-Type", img_mime)
+                    self.send_header("Content-Length", str(len(img_bytes)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Content-Security-Policy", "default-src 'none'; img-src 'self'")
+                    self.send_header("Cache-Control", "private, max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(img_bytes)
+                    return
                 else:
                     self._send_json({"error": f"Unknown endpoint: {path}"}, 404)
             except PermissionError as exc:
@@ -3510,7 +3589,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise ValueError("Wymagane relation_id")
                     self._send_json({"deleted": ctx.pg.admin_kg_delete_relation(int(rid))})
                 elif path == "/api/bridges/repair-timestamps":
-                    self._send_json(ctx.pg.repair_chat_message_timestamps())
+                    res_rep = ctx.pg.repair_chat_message_timestamps()
+                    res_media = ctx.pg.backfill_archived_media_urls()
+                    self._send_json({**res_rep, "media_backfill": res_media})
+                elif path == "/api/bridges/backfill-media-urls":
+                    self._send_json(ctx.pg.backfill_archived_media_urls())
                 elif path == "/api/bridges/logins/purge":
                     if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "WYLOGUJ":
                         raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'WYLOGUJ'")

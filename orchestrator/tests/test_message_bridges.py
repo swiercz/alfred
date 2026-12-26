@@ -54,6 +54,8 @@ class _FakeArchiveStore:
         content: str,
         kind: str | None = None,
         asr_confidence: float | None = None,
+        media_url: str | None = None,
+        media_mime: str | None = None,
     ) -> int | None:
         for row in self.messages:
             if row["external_event_id"] == external_event_id:
@@ -62,6 +64,10 @@ class _FakeArchiveStore:
                     row["kind"] = kind
                 if asr_confidence is not None:
                     row["asr_confidence"] = asr_confidence
+                if media_url is not None:
+                    row["media_url"] = media_url
+                if media_mime is not None:
+                    row["media_mime"] = media_mime
                 return int(row["msg_id"])
         return None
 
@@ -719,7 +725,12 @@ class TestMessageBridgesUnit(unittest.TestCase):
                                 "msgtype": "m.image",
                                 "body": "* foto_maj.jpg",
                                 "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig_1"},
-                                "m.new_content": {"msgtype": "m.image", "body": "Zdjęcie z majówki"},
+                                "m.new_content": {
+                                    "msgtype": "m.image",
+                                    "body": "Zdjęcie z majówki",
+                                    "url": "mxc://alfred.local/majowka001",
+                                    "info": {"mimetype": "image/jpeg"},
+                                },
                             },
                         },
                         {
@@ -731,7 +742,12 @@ class TestMessageBridgesUnit(unittest.TestCase):
                                 "msgtype": "m.image",
                                 "body": "* rachunek.jpg",
                                 "m.relates_to": {"rel_type": "m.replace", "event_id": "$orig_2"},
-                                "m.new_content": {"msgtype": "m.image", "body": "Rachunek za prąd"},
+                                "m.new_content": {
+                                    "msgtype": "m.image",
+                                    "body": "Rachunek za prąd",
+                                    "url": "mxc://alfred.local/rachunek002",
+                                    "info": {"mimetype": "image/png"},
+                                },
                             },
                         },
                         {
@@ -797,10 +813,12 @@ class TestMessageBridgesUnit(unittest.TestCase):
         self.assertEqual(set(by_id.keys()), {"$orig_1", "$orig_2", "$ev_4"})
         # $orig_1 kept 2025-05-10 date (wait: outside 90d cutoff, so untouched or updated if lookback=0; let's check lookback=0 too!)
         self.assertEqual(by_id["$orig_1"]["sent_at"], orig_ts_1)
-        # $orig_2 got upgraded image caption from $rep_2 WITH original 2026-11-20 timestamp (NOT today's import time!)
+        # $orig_2 got upgraded image caption + mxc:// media_url from $rep_2 WITH original 2026-11-20 timestamp!
         self.assertEqual(by_id["$orig_2"]["sent_at"], orig_ts_2)
         self.assertEqual(by_id["$orig_2"]["kind"], "image")
         self.assertIn("Rachunek za prąd", by_id["$orig_2"]["content"])
+        self.assertEqual(by_id["$orig_2"]["media_url"], "mxc://alfred.local/rachunek002")
+        self.assertEqual(by_id["$orig_2"]["media_mime"], "image/png")
         # $ev_4 got native bridge 2026-10-05 timestamp instead of Synapse's today timestamp!
         self.assertEqual(by_id["$ev_4"]["sent_at"], native_ts_4)
         # Now verify full-history (lookback=0) merges $rep_1 into $orig_1 preserving 2025-05-10!
@@ -820,6 +838,8 @@ class TestMessageBridgesUnit(unittest.TestCase):
         self.assertEqual(by_id["$orig_1"]["sent_at"], orig_ts_1)
         self.assertEqual(by_id["$orig_1"]["kind"], "image")
         self.assertIn("Zdjęcie z majówki", by_id["$orig_1"]["content"])
+        self.assertEqual(by_id["$orig_1"]["media_url"], "mxc://alfred.local/majowka001")
+        self.assertEqual(by_id["$orig_1"]["media_mime"], "image/jpeg")
 
     def test_epoch_to_utc_and_wa_export_datetime_parsing(self) -> None:
         # Nanoseconds (mautrix), milliseconds (Synapse/Signal), seconds

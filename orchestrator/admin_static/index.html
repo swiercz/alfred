@@ -385,6 +385,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
           <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
+          <div id="browse-media-chips" class="quick-prompts mt-8 hidden">
+            <span class="muted-note">Szybki filtr czatów:</span>
+            <button type="button" class="chip" data-msg-kind-chip="">💬 Wszystkie</button>
+            <button type="button" class="chip" data-msg-kind-chip="kind:image">🖼️ Tylko zdjęcia</button>
+            <button type="button" class="chip" data-msg-kind-chip="kind:voice">🎙️ Głosówki</button>
+          </div>
           <div id="browse-batch-bar" class="batch-bar hidden">
             <span id="browse-batch-count">Zaznaczono: <strong>0</strong></span>
             <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone</button>
@@ -1850,6 +1856,26 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <button type="submit" id="btn-edit-item-save" class="btn btn-primary">💾 Zapisz zmiany</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Chat Photo Lightbox (Full-Resolution Preview) -->
+  <div id="media-lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card lightbox-card">
+      <div class="card-header">
+        <div>
+          <h2 id="lightbox-title">🖼️ Podgląd zdjęcia</h2>
+          <div id="lightbox-meta" class="muted-note mt-4"></div>
+        </div>
+        <div class="btn-row">
+          <a id="lightbox-download" class="btn btn-secondary btn-sm" download>⬇️ Pobierz</a>
+          <button type="button" id="btn-lightbox-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+        </div>
+      </div>
+      <div class="lightbox-stage mt-8">
+        <img id="lightbox-img" class="lightbox-img" alt="Podgląd zdjęcia z czatu" />
+      </div>
+      <div id="lightbox-caption" class="muted-note mt-8"></div>
     </div>
   </div>
 

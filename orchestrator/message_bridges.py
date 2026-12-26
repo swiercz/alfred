@@ -428,8 +428,44 @@ class MatrixReadOnlyClient:
                 raise ValueError(f"Voice note exceeds {max_bytes} byte safety limit")
             return data
 
+    def get_bytes_with_mime(
+        self,
+        path: str,
+        *,
+        token: str | None = None,
+        max_bytes: int = MAX_VOICE_MEDIA_BYTES,
+        timeout: float | None = None,
+    ) -> tuple[bytes, str]:
+        self._assert_read_only_path(path)
+        url = f"{self.base_url}{path}"
+        headers: dict[str, str] = {}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError(f"Media exceeds {max_bytes} byte safety limit")
+            mime = str(resp.headers.get("Content-Type") or "application/octet-stream").split(";", 1)[0].strip().lower()
+            return data, mime
+
     def download_mxc(self, mxc_url: str, *, token: str) -> bytes:
         """Download Matrix mxc://server/media_id attachment read-only (v1 authenticated media + v3 fallback)."""
+        data, _ = self.download_mxc_media(mxc_url, token=token, thumbnail=False)
+        return data
+
+    def download_mxc_media(
+        self,
+        mxc_url: str,
+        *,
+        token: str,
+        thumbnail: bool = False,
+        width: int = 320,
+        height: int = 320,
+        method: str = "scale",
+        max_bytes: int = MAX_VOICE_MEDIA_BYTES,
+    ) -> tuple[bytes, str]:
+        """Download Matrix mxc:// media or resized thumbnail read-only via authenticated v1 media (with v3 fallback)."""
         if not mxc_url.startswith("mxc://"):
             raise ValueError(f"Invalid mxc URL: {mxc_url!r}")
         rest = mxc_url[len("mxc://") :]
@@ -438,12 +474,27 @@ class MatrixReadOnlyClient:
         server, media_id = rest.split("/", 1)
         s_q = urllib.parse.quote(server, safe="")
         m_q = urllib.parse.quote(media_id, safe="")
-        try:
-            return self.get_bytes(f"/_matrix/client/v1/media/download/{s_q}/{m_q}", token=token)
-        except urllib.error.HTTPError as exc:
-            if exc.code in (404, 405):
-                return self.get_bytes(f"/_matrix/media/v3/download/{s_q}/{m_q}", token=token)
-            raise
+        paths: list[str] = []
+        if thumbnail:
+            w = max(64, min(int(width), 1024))
+            h = max(64, min(int(height), 1024))
+            meth = "crop" if method == "crop" else "scale"
+            paths.append(f"/_matrix/client/v1/media/thumbnail/{s_q}/{m_q}?width={w}&height={h}&method={meth}")
+            paths.append(f"/_matrix/media/v3/thumbnail/{s_q}/{m_q}?width={w}&height={h}&method={meth}")
+        paths.append(f"/_matrix/client/v1/media/download/{s_q}/{m_q}")
+        paths.append(f"/_matrix/media/v3/download/{s_q}/{m_q}")
+        last_exc: Exception | None = None
+        for p in paths:
+            try:
+                return self.get_bytes_with_mime(p, token=token, max_bytes=max_bytes)
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                if exc.code in (400, 404, 405, 502):
+                    continue
+                raise
+        if last_exc is not None:
+            raise last_exc
+        raise FileNotFoundError(f"Could not download {mxc_url!r}")
 
     def sync(self, *, token: str, since: str | None = None, timeout_ms: int = 10000) -> dict[str, Any]:
         params: dict[str, Any] = {"timeout": int(timeout_ms)}
@@ -513,6 +564,8 @@ class ArchivedChatMessage:
     scope: str = "HOUSEHOLD"
     asr_confidence: float | None = None
     sent_at: dt.datetime = field(default_factory=lambda: dt.datetime.now(dt.timezone.utc))
+    media_url: str | None = None
+    media_mime: str | None = None
 
 
 def epoch_to_utc(raw_ts: Any) -> dt.datetime | None:
@@ -807,6 +860,8 @@ class MatrixReadOnlyIngestor:
         msgtype = str(eff_content.get("msgtype") or "m.text")
         kind = "text"
         asr_conf: float | None = None
+        media_url: str | None = None
+        media_mime: str | None = None
         if msgtype in ("m.text", "m.notice", "m.emote"):
             raw_text = str(eff_content.get("body") or "").strip()
         elif msgtype == "m.audio":
@@ -825,6 +880,12 @@ class MatrixReadOnlyIngestor:
             kind = "image"
             caption = str(eff_content.get("body") or "").strip()
             raw_text = f"[Zdjęcie: {caption}]" if caption else "[Zdjęcie]"
+            raw_mxc = str(eff_content.get("url") or "").strip()
+            if raw_mxc.startswith("mxc://"):
+                media_url = raw_mxc
+            info_obj = eff_content.get("info")
+            if isinstance(info_obj, dict) and info_obj.get("mimetype"):
+                media_mime = str(info_obj.get("mimetype")).strip()[:80]
         else:
             return None, None
 
@@ -834,13 +895,15 @@ class MatrixReadOnlyIngestor:
         safe_text = sanitize_untrusted(raw_text)
 
         if is_replace:
-            # 1. If the original event is already archived, update its content/kind in-place WITHOUT touching `sent_at`!
+            # 1. If the original event is already archived, update its content/kind/media in-place WITHOUT touching `sent_at`!
             if hasattr(self.store, "update_archived_message_replacement"):
                 updated_id = self.store.update_archived_message_replacement(
                     external_event_id=target_event_id,
                     content=safe_text,
                     kind=kind,
                     asr_confidence=asr_conf,
+                    media_url=media_url,
+                    media_mime=media_mime,
                 )
                 if updated_id is not None:
                     self.stats["replacements_merged"] += 1
@@ -915,6 +978,8 @@ class MatrixReadOnlyIngestor:
             content=safe_text,
             asr_confidence=asr_conf,
             sent_at=sent_at,
+            media_url=media_url,
+            media_mime=media_mime,
         )
         msg = ArchivedChatMessage(
             platform=platform,
@@ -929,6 +994,8 @@ class MatrixReadOnlyIngestor:
             content=safe_text,
             asr_confidence=asr_conf,
             sent_at=sent_at,
+            media_url=media_url,
+            media_mime=media_mime,
         )
         if msg_id is not None:
             self.stats["messages_archived"] += 1

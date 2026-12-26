@@ -273,6 +273,8 @@ CREATE TABLE IF NOT EXISTS messages_archive (
     flags TEXT[] NOT NULL DEFAULT '{}',
     kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'voice', 'image')),
     content TEXT NOT NULL,
+    media_url TEXT,
+    media_mime TEXT,
     asr_confidence REAL,
     compressed_to_l2 BOOLEAN NOT NULL DEFAULT FALSE,
     l2_session_id TEXT,

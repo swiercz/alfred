@@ -1398,3 +1398,51 @@ tr.row-highlight {
   animation: rowPulseHighlight 2.2s ease-out;
   outline: 1px solid rgba(56, 189, 248, 0.55);
 }
+
+/* Chat Image Thumbnails & Lightbox */
+.chat-msg-media-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.chat-thumb-wrap {
+  flex-shrink: 0;
+}
+.chat-msg-thumb {
+  display: block;
+  max-width: 136px;
+  max-height: 108px;
+  min-width: 54px;
+  min-height: 44px;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(8, 14, 28, 0.7);
+  cursor: zoom-in;
+  transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+.chat-msg-thumb:hover {
+  transform: scale(1.04);
+  border-color: rgba(56, 189, 248, 0.8);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+}
+.lightbox-card {
+  max-width: 92vw;
+  width: auto;
+  min-width: min(560px, 92vw);
+}
+.lightbox-stage {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: rgba(4, 8, 18, 0.88);
+  border-radius: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+}
+.lightbox-img {
+  max-width: 86vw;
+  max-height: 72vh;
+  object-fit: contain;
+  border-radius: 6px;
+}

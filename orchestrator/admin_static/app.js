@@ -1808,20 +1808,25 @@ async function openLineageModal(layer, itemId) {
 
     // 4. Archived Chat Messages (WhatsApp / Messenger / Signal)
     const chats = data.chat_messages || [];
+    for (const m of chats) browseRowsCache[String(m.id)] = m;
     const chatRows = chats.map((m) => {
       const isV = String(m.scope || "").startsWith("PRIVATE:");
       const platIcon = m.platform === "whatsapp" ? "💚" : (m.platform === "messenger" ? "💙" : "💬");
-      const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ głosówka F25</span>' : `<code>${esc(m.kind)}</code>`;
+      const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ zdjęcie</span>' : `<code>${esc(m.kind)}</code>`);
+      const thumb = chatThumbHtml(m);
+      const senderHtml = m.sender_person_id
+        ? personLinkPillHtml(m.sender_person_id, { label: m.sender_name || m.sender_person_id })
+        : `<span>${esc(m.sender_name)}</span>`;
       return `<div class="lineage-entry ${isV ? "is-vault" : ""}">
         <div class="lineage-entry-meta">
           <span>${fmtTime(m.ts)}</span>
           <span class="pill pill-purple">${platIcon} ${esc(m.platform)}</span>
           ${scopePillHtml(m.scope, m.flags)}
           <strong>${esc(m.chat_name)}</strong>
-          <span>• ${esc(m.sender_name)}</span>
+          <span>•</span> ${senderHtml}
           ${kindTag}
         </div>
-        <div>${esc(m.content)}</div>
+        <div class="${thumb ? "chat-msg-media-row mt-4" : ""}">${thumb}<div>${esc(m.content)}</div></div>
       </div>`;
     }).join("");
     sections.push(`<div class="lineage-section">
@@ -2027,12 +2032,50 @@ async function deleteMemoryItems(layer, ids) {
   await Promise.all([loadMemoryBrowse(), loadMemory()]);
 }
 
+function chatThumbHtml(r) {
+  if (!r || !r.has_media) return "";
+  const url = `/api/media/message/${encodeURIComponent(r.id)}?thumb=1&w=320&h=320`;
+  return `<div class="chat-thumb-wrap"><img class="chat-msg-thumb" loading="lazy" decoding="async" src="${url}" alt="${esc(r.content || "Zdjęcie z czatu")}" title="Kliknij, aby powiększyć zdjęcie" data-lightbox-msg="${esc(r.id)}" onerror="this.closest('.chat-thumb-wrap').innerHTML='<span class=\\'pill pill-muted\\'>🖼️ niedostępne</span>'" /></div>`;
+}
+
+function openMediaLightbox(msgId) {
+  const modal = $("#media-lightbox-modal");
+  const img = $("#lightbox-img");
+  if (!modal || !img) return;
+  const row = browseRowsCache[String(msgId)] || null;
+  const fullUrl = `/api/media/message/${encodeURIComponent(msgId)}?thumb=0`;
+  img.src = fullUrl;
+  const dl = $("#lightbox-download");
+  if (dl) {
+    dl.href = fullUrl;
+    const ext = row && row.media_mime === "image/png" ? "png" : (row && row.media_mime === "image/webp" ? "webp" : "jpg");
+    dl.download = `alfred-chat-${msgId}.${ext}`;
+  }
+  $("#lightbox-title").textContent = row ? `🖼️ ${row.chat_name || "Zdjęcie z czatu"}` : `🖼️ Zdjęcie #${msgId}`;
+  $("#lightbox-meta").innerHTML = row
+    ? `${scopePillHtml(row.scope, row.flags)} <span class="pill pill-purple">${esc(row.platform)}</span> • ${row.sender_person_id ? personLinkPillHtml(row.sender_person_id, { label: row.sender_name || row.sender_person_id }) : esc(row.sender_name || "—")} • ${fmtTime(row.ts)}`
+    : `Wiadomość #${esc(msgId)}`;
+  $("#lightbox-caption").textContent = row && row.content ? row.content : "";
+  modal.classList.remove("hidden");
+}
+
+function closeMediaLightbox() {
+  const modal = $("#media-lightbox-modal");
+  if (modal) modal.classList.add("hidden");
+  const img = $("#lightbox-img");
+  if (img) img.removeAttribute("src");
+}
+
 async function loadMemoryBrowse() {
   if (!debugModeEnabled) return;
   const layer = $("#browse-layer").value;
   const scope = $("#browse-scope") ? $("#browse-scope").value : "";
   const zone = $("#browse-zone").value;
   const q = $("#browse-q").value.trim();
+  const mediaChips = $("#browse-media-chips");
+  if (mediaChips) {
+    mediaChips.classList.toggle("hidden", layer !== "messages");
+  }
   browseSelectedIds.clear();
   updateBrowseBatchBar();
   const data = await apiJson(
@@ -2187,18 +2230,23 @@ async function loadMemoryBrowse() {
       const senderBadge = r.sender_person_id
         ? personLinkPillHtml(r.sender_person_id, { label: r.sender_name || r.sender_person_id })
         : `${esc(r.sender_name)} <button type="button" class="person-link-pill is-subtle" data-quick-link-plat="${esc(r.platform)}" data-quick-link-sid="${esc(r.sender_id || "")}" data-quick-link-name="${esc(r.sender_name || "")}" title="Przypisz nadawcę do osoby w Katalogu osób">🔗 Przypisz</button>`;
+      const thumbHtml = chatThumbHtml(r);
+      const kindBadge = r.kind === "image"
+        ? `<span class="pill pill-blue">🖼️ ${esc(r.kind)}</span>`
+        : (r.kind === "voice" ? `<span class="pill pill-warn">🎙️ ${esc(r.kind)}</span>` : `<code>${esc(r.kind)}</code>`);
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
       <td>${fmtTime(r.ts)}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span></div></td>
       <td><strong>${esc(r.chat_name)}</strong><div class="mt-4">${senderBadge}</div></td>
-      <td><code>${esc(r.kind)}</code>${l2Link}</td>
-      <td><div>${esc(r.content)}</div>
+      <td>${kindBadge}${l2Link}</td>
+      <td><div class="${thumbHtml ? "chat-msg-media-row" : ""}">${thumbHtml}<div><div>${esc(r.content)}</div>
         <div class="btn-row mt-4">
+          ${r.has_media ? `<button type="button" class="btn btn-secondary btn-sm" data-lightbox-msg="${esc(r.id)}" title="Powiększ zdjęcie">🔍 Powiększ</button>` : ""}
           <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="messages" data-edit-item-id="${esc(r.id)}" title="Edytuj wiadomość">✏️</button>
           <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="messages" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
           <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="messages" data-del-item-id="${esc(r.id)}" title="Usuń wiadomość">🗑️</button>
-        </div></td>
+        </div></div></div></td>
     </tr>`;
     }).join("") || '<tr><td colspan="6" class="muted-note">Brak zarchiwizowanych wiadomości</td></tr>';
   } else {
@@ -2921,6 +2969,7 @@ async function loadPersonsDirectorySilent() {
 async function openPersonInDirectory(personId, { edit = false } = {}) {
   const pid = String(personId || "").trim().toLowerCase();
   if (!pid) return;
+  closeMediaLightbox();
   closeLineageModal();
   closeQuickLinkModal();
   if (activeTab !== "persons") {
@@ -4418,6 +4467,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (micRecorder && micRecorder.state === "recording") { e.preventDefault(); toggleMicRecording(true); return; }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
+      if (!$("#media-lightbox-modal")?.classList.contains("hidden")) { closeMediaLightbox(); return; }
       if (!$("#person-modal")?.classList.contains("hidden")) { closePersonModal(); return; }
       if (!$("#quick-link-person-modal")?.classList.contains("hidden")) { closeQuickLinkModal(); return; }
       if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
@@ -4605,6 +4655,14 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(t.dataset.digestAct === "done" ? "Oznaczono jako zrobione ✓" : (t.dataset.digestAct === "snooze" ? "Przełożono na jutro (+24h) 💤" : "Zaktualizowano zadanie"));
       if (activeTab === "proactive") await loadProactiveTab(false);
       else if (activeTab === "memory") await loadMemoryBrowse();
+    } else if (t.closest && t.closest("[data-lightbox-msg]")) {
+      const mid = t.closest("[data-lightbox-msg]").getAttribute("data-lightbox-msg");
+      if (mid) openMediaLightbox(mid);
+    } else if (t.closest && t.closest("[data-msg-kind-chip]")) {
+      const qv = t.closest("[data-msg-kind-chip]").getAttribute("data-msg-kind-chip") || "";
+      $("#browse-layer").value = "messages";
+      $("#browse-q").value = qv;
+      await loadMemoryBrowse();
     } else if (t.closest && t.closest("[data-goto-tab]")) {
       const tb = t.closest("[data-goto-tab]").getAttribute("data-goto-tab");
       if (tb) switchTab(tb);
@@ -5053,6 +5111,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#contacts-search")?.addEventListener("input", () => {
     clearTimeout(browseSearchTimer);
     browseSearchTimer = setTimeout(() => loadBridgeContactsDiscovery().catch(() => {}), 220);
+  });
+
+  // Media Lightbox Modal controls
+  $("#btn-lightbox-close")?.addEventListener("click", closeMediaLightbox);
+  $("#media-lightbox-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#media-lightbox-modal")) closeMediaLightbox();
   });
 
   // Edit Item Modal handlers
