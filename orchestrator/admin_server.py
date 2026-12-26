@@ -256,6 +256,91 @@ class DockerUnixClient:
             raise RuntimeError(f"Docker restart {cname} failed (HTTP {status}): {body.decode('utf-8', 'replace')}")
         return {"service": service, "container": cname, "restarted": True}
 
+    def stop_service(self, service: str, *, timeout: int = 10) -> dict[str, Any]:
+        if service not in RESTARTABLE_SERVICES:
+            raise PermissionError(f"Service {service!r} cannot be stopped from Admin UI")
+        if not self.available():
+            raise RuntimeError("Docker socket unavailable")
+        cname = f"alfred-{service}-1"
+        status, body = self._request(
+            "POST", f"/containers/{urllib.parse.quote(cname)}/stop?t={int(timeout)}", timeout=float(timeout) + 15.0
+        )
+        if status not in (200, 204, 304):
+            raise RuntimeError(f"Docker stop {cname} failed (HTTP {status}): {body.decode('utf-8', 'replace')}")
+        return {"service": service, "container": cname, "stopped": True}
+
+    def start_service(self, service: str) -> dict[str, Any]:
+        if service not in RESTARTABLE_SERVICES:
+            raise PermissionError(f"Service {service!r} cannot be started from Admin UI")
+        if not self.available():
+            raise RuntimeError("Docker socket unavailable")
+        cname = f"alfred-{service}-1"
+        status, body = self._request("POST", f"/containers/{urllib.parse.quote(cname)}/start", timeout=20.0)
+        if status not in (200, 204, 304):
+            raise RuntimeError(f"Docker start {cname} failed (HTTP {status}): {body.decode('utf-8', 'replace')}")
+        return {"service": service, "container": cname, "started": True}
+
+    def wait_service_healthy(self, service: str, *, timeout_s: float = 45.0) -> bool:
+        if service not in RESTARTABLE_SERVICES:
+            raise PermissionError(f"Service {service!r} is not whitelisted")
+        if not self.available():
+            return False
+        cname = f"alfred-{service}-1"
+        deadline = time.monotonic() + float(timeout_s)
+        while time.monotonic() < deadline:
+            try:
+                st, raw = self._request("GET", f"/containers/{urllib.parse.quote(cname)}/json", timeout=5.0)
+                if st == 200:
+                    info = json.loads(raw.decode("utf-8"))
+                    state = info.get("State") or {}
+                    health = (state.get("Health") or {}).get("Status")
+                    if health == "healthy":
+                        return True
+                    if health is None and state.get("Running"):
+                        return True
+            except Exception:
+                pass
+            time.sleep(1.0)
+        return False
+
+    def exec_in_service(self, service: str, cmd: list[str], *, timeout: float = 30.0) -> tuple[int, str]:
+        if service not in RESTARTABLE_SERVICES:
+            raise PermissionError(f"Exec in service {service!r} is not permitted from Admin UI")
+        if not self.available():
+            raise RuntimeError("Docker socket unavailable")
+        cname = f"alfred-{service}-1"
+        payload = json.dumps({"AttachStdout": True, "AttachStderr": True, "Tty": False, "Cmd": list(cmd)}).encode("utf-8")
+        st, raw = self._request(
+            "POST",
+            f"/containers/{urllib.parse.quote(cname)}/exec",
+            body=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=15.0,
+        )
+        if st not in (200, 201):
+            raise RuntimeError(f"Docker exec create w {cname} failed (HTTP {st}): {raw.decode('utf-8', 'replace')}")
+        exec_id = json.loads(raw.decode("utf-8")).get("Id")
+        if not exec_id:
+            raise RuntimeError("Docker exec did not return an Id")
+        st2, out_raw = self._request(
+            "POST",
+            f"/exec/{urllib.parse.quote(exec_id)}/start",
+            body=json.dumps({"Detach": False, "Tty": False}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            timeout=float(timeout),
+        )
+        out_txt = self._demux_docker_logs(out_raw)
+        if st2 != 200:
+            raise RuntimeError(f"Docker exec start w {cname} failed (HTTP {st2}): {out_txt[:300]}")
+        exit_code = 0
+        try:
+            st3, insp = self._request("GET", f"/exec/{urllib.parse.quote(exec_id)}/json", timeout=10.0)
+            if st3 == 200:
+                exit_code = int(json.loads(insp.decode("utf-8")).get("ExitCode") or 0)
+        except Exception:
+            pass
+        return exit_code, out_txt
+
     def tail_logs(self, service: str, *, tail: int = 80) -> str:
         if service not in LOGGABLE_SERVICES:
             raise PermissionError(f"Logs for service {service!r} are not permitted")
@@ -536,6 +621,38 @@ class EnvConfigManager:
             for k, v in clean.items():
                 os.environ[k] = v
         return sorted(clean.keys())
+
+    def set_internal_key(self, key: str, value: str) -> None:
+        """Update an internal runtime key (e.g. MATRIX_SYNC_ACCOUNTS after Synapse DB reset) in-place (chmod 0600)."""
+        allowed = {"MATRIX_SYNC_ACCOUNTS"}
+        if key not in allowed:
+            raise PermissionError(f"Internal env update not allowed for {key!r}")
+        sval = str(value).strip()
+        if "\n" in sval or "\r" in sval or "\x00" in sval:
+            raise ValueError(f"Invalid control character in {key}")
+        with self._lock:
+            existing_lines = (
+                self.env_path.read_text(encoding="utf-8").splitlines() if self.env_path.is_file() else []
+            )
+            out_lines: list[str] = []
+            seen = False
+            for line in existing_lines:
+                m = re.match(r"^([A-Z0-9_]+)=(.*)$", line)
+                if m and m.group(1) == key:
+                    out_lines.append(f"{key}={sval}")
+                    seen = True
+                else:
+                    out_lines.append(line)
+            if not seen:
+                out_lines.append(f"{key}={sval}")
+            self.env_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.env_path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(out_lines) + "\n")
+            try:
+                os.chmod(self.env_path, 0o600)
+            except OSError:
+                pass
+            os.environ[key] = sval
 
 
 # ---------------------------------------------------------------------------
@@ -2440,6 +2557,271 @@ class AlfredAdminContext:
         res["orchestrator_restarted"] = orchestrator_restarted
         return res
 
+    def _reprovision_synapse_after_reset(self) -> dict[str, Any]:
+        """Clear Synapse media_store on disk and re-register @przemek / @marta + fresh MATRIX_SYNC_ACCOUNTS."""
+        if not self.docker.available():
+            return {"reprovisioned": False, "reason": "docker_socket_unavailable"}
+
+        # Wait for freshly reset Synapse to finish migrating its schema and pass /health
+        healthy = self.docker.wait_service_healthy("matrix-synapse", timeout_s=50.0)
+        if not healthy:
+            # Also allow direct HTTP /health probe in case Docker healthcheck interval lags
+            syn_url = self.bridges.synapse_url.rstrip("/")
+            for _ in range(15):
+                try:
+                    with urllib.request.urlopen(f"{syn_url}/health", timeout=3) as resp:
+                        if 200 <= resp.status < 300:
+                            healthy = True
+                            break
+                except Exception:
+                    time.sleep(1.0)
+        if not healthy:
+            return {"reprovisioned": False, "reason": "synapse_not_healthy_timeout"}
+
+        # Clear cached bridged media files inside /data/media_store
+        media_cleared = False
+        try:
+            rc_m, _ = self.docker.exec_in_service(
+                "matrix-synapse",
+                ["sh", "-c", "rm -rf /data/media_store/* 2>/dev/null || true"],
+                timeout=20.0,
+            )
+            media_cleared = rc_m == 0
+        except Exception as exc:
+            log.warning("Could not clear Synapse media_store: %s", exc)
+
+        # Register @przemek (admin) and @marta (non-admin) and log in to obtain fresh access tokens
+        prov_script = """
+import json, os, secrets, subprocess, urllib.request
+tokens = {}
+for user, admin_flag in (("przemek", "-a"), ("marta", "--no-admin")):
+    cred = f"/data/.alfred_cred_{user}"
+    if os.path.isfile(cred):
+        pw = open(cred, encoding="utf-8").read().strip()
+    else:
+        pw = ""
+    if not pw:
+        pw = secrets.token_urlsafe(24)
+        with open(cred, "w", encoding="utf-8") as fh:
+            fh.write(pw + "\\n")
+        try:
+            os.chmod(cred, 0o600)
+        except OSError:
+            pass
+    subprocess.run(
+        ["register_new_matrix_user", "-u", user, "-p", pw, admin_flag, "-c", "/data/homeserver.yaml", "http://127.0.0.1:8008"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+    )
+    payload = json.dumps({
+        "type": "m.login.password",
+        "identifier": {"type": "m.id.user", "user": user},
+        "password": pw,
+        "initial_device_display_name": "Alfred Read-Only Archiver",
+    }).encode("utf-8")
+    req = urllib.request.Request(
+        "http://127.0.0.1:8008/_matrix/client/v3/login",
+        data=payload,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        tokens[user] = json.loads(resp.read().decode("utf-8"))["access_token"]
+print(json.dumps(tokens))
+"""
+        rc, out = self.docker.exec_in_service("matrix-synapse", ["python3", "-c", prov_script], timeout=35.0)
+        if rc != 0:
+            return {"reprovisioned": False, "media_cleared": media_cleared, "error": f"synapse_provision_rc_{rc}"}
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip().startswith("{")]
+        if not lines:
+            return {"reprovisioned": False, "media_cleared": media_cleared, "error": "synapse_provision_no_json"}
+        toks = json.loads(lines[-1])
+        sync_val = f"przemek:{toks['przemek']},marta:{toks['marta']}"
+        self.env_mgr.set_internal_key("MATRIX_SYNC_ACCOUNTS", sync_val)
+        return {
+            "reprovisioned": True,
+            "media_cleared": media_cleared,
+            "accounts_provisioned": ["przemek", "marta"],
+            "env_updated": True,
+        }
+
+    def wipe_all_databases(
+        self,
+        *,
+        dry_run: bool = True,
+        wipe_alfred_db: bool = True,
+        reset_persons: bool = False,
+        wipe_bridges_db: bool = True,
+        wipe_redis: bool = True,
+        wipe_signal: bool = True,
+    ) -> dict[str, Any]:
+        """Preview (`dry_run=True`) or execute (`dry_run=False`) a complete Factory Reset across ALL Alfred databases:
+        PostgreSQL (`alfred`, `synapse`, `mautrix_whatsapp`, `mautrix_meta`), Redis (`:6379` + RAM `:6380`), and Signal.
+        Preserves `.env` (API keys), LLM/STT/TTS models, and auto-reprovisions Matrix accounts after Synapse reset.
+        """
+        pg_overview = (
+            self.pg.admin_all_databases_overview(include_vaults=self.debug_mode)
+            if hasattr(self.pg, "admin_all_databases_overview")
+            else {}
+        )
+        redis_main_keys = 0
+        redis_l1_keys = 0
+        try:
+            redis_main_keys = int(self.privacy_store._r.dbsize())
+        except Exception:
+            pass
+        try:
+            redis_l1_keys = int(self.redis_l1._r.dbsize())
+        except Exception:
+            pass
+        sig_accounts: list[str] = []
+        sig_online = False
+        try:
+            sst = self.bridges.signal_status()
+            sig_online = bool(sst.get("ok"))
+            sig_accounts = [str(a) for a in (sst.get("accounts") or []) if a]
+        except Exception:
+            pass
+
+        preview_payload = {
+            "dry_run": dry_run,
+            "targets": {
+                "wipe_alfred_db": bool(wipe_alfred_db),
+                "reset_persons": bool(reset_persons),
+                "wipe_bridges_db": bool(wipe_bridges_db),
+                "wipe_redis": bool(wipe_redis),
+                "wipe_signal": bool(wipe_signal),
+            },
+            "postgres": pg_overview,
+            "redis": {
+                "main_keys": redis_main_keys,
+                "l1_ram_keys": redis_l1_keys,
+                "total_keys": redis_main_keys + redis_l1_keys,
+            },
+            "signal": {
+                "online": sig_online,
+                "accounts_count": len(sig_accounts),
+            },
+            "env_preserved": True,
+            "models_preserved": True,
+        }
+        if dry_run:
+            return preview_payload
+
+        if not any((wipe_alfred_db, wipe_bridges_db, wipe_redis, wipe_signal)):
+            raise ValueError("Wybierz przynajmniej jedną bazę danych do wyczyszczenia")
+
+        docker_avail = bool(self.docker and self.docker.available())
+        stopped_services: list[str] = []
+        started_services: list[str] = []
+        errors: list[str] = []
+
+        # 1. Stop writers cleanly before wiping databases
+        to_stop: list[str] = []
+        if wipe_alfred_db or wipe_redis or wipe_bridges_db:
+            to_stop.extend(["orchestrator", "l1-archiver"])
+        if wipe_bridges_db:
+            to_stop.extend(["mautrix-whatsapp", "mautrix-meta", "matrix-synapse"])
+
+        if docker_avail:
+            for svc in to_stop:
+                try:
+                    self.docker.stop_service(svc, timeout=10)
+                    stopped_services.append(svc)
+                except Exception as exc:
+                    errors.append(f"stop {svc}: {exc}")
+
+        alfred_res: dict[str, Any] = {"skipped": True}
+        sibling_res: dict[str, Any] = {}
+        redis_res: dict[str, Any] = {"main_flushed": False, "l1_flushed": False}
+        signal_res: dict[str, Any] = {"skipped": True}
+        synapse_reprov: dict[str, Any] = {"skipped": True}
+
+        try:
+            # 2. Clear Signal linked sessions (local only, does not unregister phone number)
+            if wipe_signal:
+                try:
+                    signal_res = self.bridges.purge_chat_logins(
+                        platforms=["signal"],
+                        users=["przemek", "marta"],
+                        redis_client=None,
+                        clear_sync_tokens=False,
+                    )
+                except Exception as exc:
+                    signal_res = {"error": str(exc)}
+                    errors.append(f"signal: {exc}")
+
+            # 3. Truncate ALL operational/memory/audit tables in `alfred` PostgreSQL DB
+            if wipe_alfred_db:
+                alfred_res = self.pg.admin_wipe_alfred_database_complete(reset_persons=bool(reset_persons))
+
+            # 4. Wipe ALL bridge PostgreSQL databases (`synapse`, `mautrix_whatsapp`, `mautrix_meta`)
+            if wipe_bridges_db:
+                for sdb in ("mautrix_whatsapp", "mautrix_meta", "synapse"):
+                    try:
+                        sibling_res[sdb] = self.pg.admin_reset_sibling_database(sdb)
+                    except Exception as exc:
+                        sibling_res[sdb] = {"wiped": False, "error": str(exc)}
+                        errors.append(f"pg:{sdb}: {exc}")
+
+            # 5. FLUSHALL on BOTH Redis instances (`redis:6379` + `redis-l1:6380`)
+            if wipe_redis:
+                try:
+                    self.privacy_store._r.flushall()
+                    redis_res["main_flushed"] = True
+                except Exception as exc:
+                    redis_res["main_error"] = str(exc)
+                    errors.append(f"redis-main: {exc}")
+                try:
+                    self.redis_l1._r.flushall()
+                    redis_res["l1_flushed"] = True
+                except Exception as exc:
+                    redis_res["l1_error"] = str(exc)
+                    errors.append(f"redis-l1: {exc}")
+
+            # 6. Bring Matrix Synapse back first & auto-reprovision @przemek / @marta + fresh MATRIX_SYNC_ACCOUNTS
+            if wipe_bridges_db and docker_avail:
+                try:
+                    self.docker.start_service("matrix-synapse")
+                    started_services.append("matrix-synapse")
+                    synapse_reprov = self._reprovision_synapse_after_reset()
+                except Exception as exc:
+                    synapse_reprov = {"reprovisioned": False, "error": str(exc)}
+                    errors.append(f"synapse-reprovision: {exc}")
+                for bsvc in ("mautrix-whatsapp", "mautrix-meta"):
+                    try:
+                        self.docker.start_service(bsvc)
+                        started_services.append(bsvc)
+                    except Exception as exc:
+                        errors.append(f"start {bsvc}: {exc}")
+        finally:
+            # 7. Always bring core Alfred daemons (`l1-archiver`, `orchestrator`) back online cleanly!
+            if docker_avail:
+                for core_svc in ("l1-archiver", "orchestrator"):
+                    if core_svc in stopped_services:
+                        try:
+                            self.docker.start_service(core_svc)
+                            started_services.append(core_svc)
+                        except Exception as exc:
+                            errors.append(f"start {core_svc}: {exc}")
+
+        return {
+            "dry_run": False,
+            "ok": len(errors) == 0,
+            "targets": preview_payload["targets"],
+            "alfred_db": alfred_res,
+            "sibling_dbs": sibling_res,
+            "redis": redis_res,
+            "signal": signal_res,
+            "synapse_reprovision": synapse_reprov,
+            "services_stopped": stopped_services,
+            "services_started": started_services,
+            "errors": errors,
+            "env_preserved": True,
+            "models_preserved": True,
+        }
+
     def _record_chat_to_memory(self, *, zone: str, speaker: str, text: str) -> dict[str, Any]:
         """Persist a Web Chat user utterance into permanent L1 (PG) and feed stream:l1_transcripts (L2/L3)."""
         uid = f"webchat:{uuid.uuid4().hex[:12]}"
@@ -3575,6 +3957,33 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         ctx.wipe_all_memory(
                             dry_run=False,
                             include_vaults=bool(body.get("include_vaults", False)),
+                        )
+                    )
+                elif path == "/api/system/wipe-all-databases/preview":
+                    self._send_json(
+                        ctx.wipe_all_databases(
+                            dry_run=True,
+                            wipe_alfred_db=bool(body.get("wipe_alfred_db", True)),
+                            reset_persons=bool(body.get("reset_persons", False)),
+                            wipe_bridges_db=bool(body.get("wipe_bridges_db", True)),
+                            wipe_redis=bool(body.get("wipe_redis", True)),
+                            wipe_signal=bool(body.get("wipe_signal", True)),
+                        )
+                    )
+                elif path == "/api/system/wipe-all-databases":
+                    phrase = str(body.get("confirm_phrase") or "").strip().upper()
+                    if not body.get("confirm") or phrase != "USUN WSZYSTKO":
+                        raise ValueError(
+                            "Wymagane potwierdzenie confirm=true oraz wpisanie dokładnej frazy 'USUN WSZYSTKO'"
+                        )
+                    self._send_json(
+                        ctx.wipe_all_databases(
+                            dry_run=False,
+                            wipe_alfred_db=bool(body.get("wipe_alfred_db", True)),
+                            reset_persons=bool(body.get("reset_persons", False)),
+                            wipe_bridges_db=bool(body.get("wipe_bridges_db", True)),
+                            wipe_redis=bool(body.get("wipe_redis", True)),
+                            wipe_signal=bool(body.get("wipe_signal", True)),
                         )
                     )
                 elif path == "/api/kg/entity/merge":

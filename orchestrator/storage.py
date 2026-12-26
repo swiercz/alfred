@@ -5795,6 +5795,234 @@ class PostgresStore:
             "chat_logins_preserved": True,
         }
 
+    def admin_all_databases_overview(self, *, include_vaults: bool = False) -> dict[str, Any]:
+        """Return safe row/size inventory across ALL Alfred PostgreSQL databases (alfred, synapse, mautrix_*)."""
+        alfred_counts: dict[str, int] = {}
+        alfred_size = 0
+        persons_total = 0
+        persons_custom = 0
+        with self._tx() as cur:
+            cur.execute("SELECT pg_database_size(current_database())")
+            alfred_size = int(cur.fetchone()[0] or 0)
+
+            def _cnt(table: str, where_pub: str = "TRUE") -> int:
+                w = "TRUE" if include_vaults else where_pub
+                cur.execute(f"SELECT COUNT(*) FROM {table} WHERE {w}")
+                return int(cur.fetchone()[0] or 0)
+
+            alfred_counts["memory_l1"] = _cnt("memory_l1", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["memory_l2"] = _cnt("memory_l2", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["memory_l3"] = _cnt(
+                "memory_l3", "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+            )
+            alfred_counts["memory_l3_sources"] = _cnt("memory_l3_sources") if include_vaults else 0
+            if not include_vaults:
+                cur.execute(
+                    """
+                    SELECT COUNT(*) FROM memory_l3_sources s
+                    JOIN memory_l3 f ON f.fact_id = s.fact_id
+                    WHERE f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))
+                    """
+                )
+                alfred_counts["memory_l3_sources"] = int(cur.fetchone()[0] or 0)
+            alfred_counts["kg_entities"] = _cnt("kg_entities", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["kg_relations"] = _cnt("kg_relations", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["messages_archive"] = _cnt("messages_archive", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["message_digests"] = _cnt("message_digests", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["chat_scope_overrides"] = _cnt("chat_scope_overrides", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["proactive_reminders"] = _cnt("proactive_reminders", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["notifications"] = _cnt("notifications", "scope NOT LIKE 'PRIVATE:%%'")
+            alfred_counts["router_training_queue"] = _cnt("router_training_queue")
+            alfred_counts["router_training_examples"] = _cnt("router_training_examples")
+            alfred_counts["kb_jobs"] = _cnt("kb_jobs")
+            alfred_counts["actions_log"] = _cnt("actions_log")
+            alfred_counts["egress_log"] = _cnt("egress_log")
+            alfred_counts["bridge_health"] = _cnt("bridge_health")
+            if include_vaults:
+                alfred_counts["vault_access_log"] = _cnt("vault_access_log")
+            cur.execute("SELECT COUNT(*), COUNT(*) FILTER (WHERE person_id NOT IN ('przemek', 'marta', 'romek')) FROM persons")
+            pr = cur.fetchone()
+            persons_total, persons_custom = int(pr[0] or 0), int(pr[1] or 0)
+
+        def _inspect_sibling(dbname: str, queries: dict[str, str]) -> dict[str, Any]:
+            info: dict[str, Any] = {"available": False, "tables": 0, "size_bytes": 0, "counts": {}}
+            conn = None
+            try:
+                conn = self._connect_sibling_db(dbname)
+                with conn.cursor() as cur:
+                    cur.execute("SELECT pg_database_size(current_database())")
+                    info["size_bytes"] = int(cur.fetchone()[0] or 0)
+                    cur.execute("SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'")
+                    info["tables"] = int(cur.fetchone()[0] or 0)
+                    for k, sql in queries.items():
+                        try:
+                            cur.execute(sql)
+                            info["counts"][k] = int(cur.fetchone()[0] or 0)
+                        except Exception:
+                            conn.rollback()
+                            info["counts"][k] = 0
+                info["available"] = True
+            except Exception as exc:
+                info["error"] = str(exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            return info
+
+        synapse_info = _inspect_sibling(
+            "synapse",
+            {
+                "rooms": "SELECT COUNT(*) FROM rooms",
+                "events": "SELECT COUNT(*) FROM events",
+                "media": "SELECT COUNT(*) FROM local_media_repository",
+                "users": "SELECT COUNT(*) FROM users",
+            },
+        )
+        wa_info = _inspect_sibling(
+            "mautrix_whatsapp",
+            {
+                "portals": "SELECT COUNT(*) FROM portal",
+                "messages": "SELECT COUNT(*) FROM message",
+                "ghosts": "SELECT COUNT(*) FROM ghost",
+                "logins": "SELECT COUNT(*) FROM user_login",
+            },
+        )
+        meta_info = _inspect_sibling(
+            "mautrix_meta",
+            {
+                "portals": "SELECT COUNT(*) FROM portal",
+                "messages": "SELECT COUNT(*) FROM message",
+                "ghosts": "SELECT COUNT(*) FROM ghost",
+                "logins": "SELECT COUNT(*) FROM user_login",
+            },
+        )
+
+        return {
+            "alfred": {
+                "available": True,
+                "size_bytes": alfred_size,
+                "counts": alfred_counts,
+                "total_rows": sum(alfred_counts.values()),
+                "persons_total": persons_total,
+                "persons_custom": persons_custom,
+                "vaults_visible": bool(include_vaults),
+            },
+            "synapse": synapse_info,
+            "mautrix_whatsapp": wa_info,
+            "mautrix_meta": meta_info,
+        }
+
+    def admin_wipe_alfred_database_complete(self, *, reset_persons: bool = False) -> dict[str, Any]:
+        """Truncate EVERY data, memory, KG, chat, proactive, override, and audit table in `alfred` DB (incl. vaults).
+
+        When `reset_persons=True`, also wipes custom contacts and restores the 3 canonical default resident profiles
+        (`przemek`, `marta`, `romek`) so core Alfred policies & prompts remain operational.
+        """
+        tables = [
+            "memory_l3_sources",
+            "memory_l3",
+            "memory_l2",
+            "memory_l1",
+            "kg_entities",
+            "kg_relations",
+            "messages_archive",
+            "message_digests",
+            "chat_scope_overrides",
+            "proactive_reminders",
+            "notifications",
+            "router_training_queue",
+            "router_training_examples",
+            "kb_jobs",
+            "actions_log",
+            "egress_log",
+            "vault_access_log",
+            "bridge_health",
+        ]
+        with self._tx() as cur:
+            cur.execute(f"TRUNCATE TABLE {', '.join(tables)} RESTART IDENTITY CASCADE")
+            if reset_persons:
+                cur.execute("TRUNCATE TABLE persons CASCADE")
+                cur.execute(
+                    """
+                    INSERT INTO persons (
+                        person_id, display_name, voice_access, relation, grammatical_gender,
+                        name_forms, address_form, greet_by_name, notify_service,
+                        phone_number, phone_numbers, signal_id
+                    ) VALUES
+                        ('przemek', 'Przemek', 'full', 'domownik', 'm',
+                         '{"D":"Przemka","C":"Przemkowi","B":"Przemka","N":"Przemkiem","Ms":"Przemku","W":"Przemku"}'::jsonb,
+                         'ty', TRUE, 'signal:przemek', '+48665763670', ARRAY['+48665763670'], '+48665763670'),
+                        ('marta', 'Marta', 'full', 'domownik', 'f',
+                         '{"D":"Marty","C":"Marcie","B":"Martę","N":"Martą","Ms":"Marcie","W":"Marto"}'::jsonb,
+                         'ty', TRUE, 'signal:marta', '+48517459221', ARRAY['+48517459221'], '+48517459221'),
+                        ('romek', 'Romek', 'none', 'syn', 'm',
+                         '{"D":"Romka","C":"Romkowi","B":"Romka","N":"Romkiem","Ms":"Romku","W":"Romku"}'::jsonb,
+                         'ty', TRUE, NULL, NULL, '{}', NULL)
+                    ON CONFLICT (person_id) DO NOTHING
+                    """
+                )
+        self._bridge_ident_cache.clear()
+        return {
+            "database": "alfred",
+            "tables_truncated": tables,
+            "tables_count": len(tables),
+            "vaults_wiped": True,
+            "persons_reset_to_defaults": bool(reset_persons),
+        }
+
+    def admin_reset_sibling_database(self, dbname: str) -> dict[str, Any]:
+        """Completely wipe all tables & data in a whitelisted bridge database (`synapse`, `mautrix_whatsapp`, `mautrix_meta`).
+
+        Uses `DROP SCHEMA public CASCADE; CREATE SCHEMA public;` after terminating active backends so the
+        database's exact encoding & collation (notably `LC_COLLATE='C'` required by Synapse) are preserved and
+        each service automatically re-creates its clean schema on restart.
+        """
+        allowed = {"synapse", "mautrix_whatsapp", "mautrix_meta"}
+        target = (dbname or "").strip()
+        if target not in allowed:
+            raise PermissionError(f"Reset bazy {dbname!r} jest niedozwolony (dozwolone: {sorted(allowed)})")
+
+        # Terminate active connections to target database first (from alfred DB connection)
+        terminated = 0
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(pg_terminate_backend(pid))
+                FROM pg_stat_activity
+                WHERE datname = %s AND pid <> pg_backend_pid()
+                """,
+                (target,),
+            )
+            terminated = int(cur.fetchone()[0] or 0)
+
+        conn = None
+        tables_before = 0
+        try:
+            conn = self._connect_sibling_db(target)
+            conn.autocommit = True
+            with conn.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public'")
+                tables_before = int(cur.fetchone()[0] or 0)
+                cur.execute("DROP SCHEMA public CASCADE")
+                cur.execute("CREATE SCHEMA public")
+                cur.execute("GRANT ALL ON SCHEMA public TO CURRENT_USER")
+        finally:
+            if conn is not None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+        self._bridge_ident_cache.clear()
+        return {
+            "database": target,
+            "wiped": True,
+            "tables_dropped": tables_before,
+            "backends_terminated": terminated,
+        }
+
     def admin_recent_audit(
         self,
         *,
@@ -6537,7 +6765,7 @@ class PostgresStore:
         include_vaults: bool = False,
     ) -> dict[str, Any]:
         """Preview or delete any chosen subset of data categories while always preserving persons & chat logins."""
-        valid = {"l1", "l2", "l3", "kg", "messages", "digests", "proactive", "router", "kb_jobs"}
+        valid = {"l1", "l2", "l3", "kg", "messages", "digests", "proactive", "router", "kb_jobs", "audit", "overrides"}
         chosen = sorted({str(c).strip().lower() for c in categories if str(c).strip().lower() in valid})
         if not chosen:
             raise ValueError("Wybierz przynajmniej jedną kategorię danych do usunięcia")
@@ -6589,6 +6817,14 @@ class PostgresStore:
                 counts["router_examples"] = _do(cur, "router_training_examples")
             if "kb_jobs" in chosen:
                 counts["kb_jobs"] = _do(cur, "kb_jobs")
+            if "audit" in chosen:
+                counts["actions_log"] = _do(cur, "actions_log")
+                counts["egress_log"] = _do(cur, "egress_log")
+                counts["bridge_health"] = _do(cur, "bridge_health")
+                if include_vaults and not dry_run:
+                    cur.execute("DELETE FROM vault_access_log")
+            if "overrides" in chosen:
+                counts["chat_scope_overrides"] = _do(cur, "chat_scope_overrides", "scope NOT LIKE 'PRIVATE:%%'")
 
         counts["total"] = sum(counts.values())
         return {

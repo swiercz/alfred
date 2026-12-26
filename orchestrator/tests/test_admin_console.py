@@ -1244,6 +1244,176 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 sent_cmds = [c.args[2] for c in mock_send.call_args_list]
                 self.assertEqual(sent_cmds, ["!wa cancel", "!wa login qr"])
 
+    def test_factory_reset_wipe_all_databases_api_guards_and_orchestration(self) -> None:
+        """Full HTTP API test for Factory Reset across ALL DBs (alfred, synapse, mautrix_*, Redis, Signal) + whitelists."""
+        # 1. Security whitelist checks
+        dk_guard = DockerUnixClient("/nonexistent/docker.sock")
+        with self.assertRaises(PermissionError):
+            dk_guard.stop_service("postgres")
+        with self.assertRaises(PermissionError):
+            dk_guard.start_service("bocian")
+        with self.assertRaises(PermissionError):
+            dk_guard.exec_in_service("gemma", ["ls"])
+        pg_guard = PostgresStore.__new__(PostgresStore)
+        with self.assertRaises(PermissionError):
+            pg_guard.admin_reset_sibling_database("postgres")
+        with self.assertRaises(PermissionError):
+            pg_guard.admin_reset_sibling_database("alfred")
+
+        with tempfile.TemporaryDirectory() as td:
+            env_path = Path(td) / ".env"
+            env_path.write_text("GEMINI_API_KEY=keep_me_secret\nMATRIX_SYNC_ACCOUNTS=przemek:old_p,marta:old_m\n", encoding="utf-8")
+            env_mgr_guard = EnvConfigManager(env_path)
+            with self.assertRaises(PermissionError):
+                env_mgr_guard.set_internal_key("GEMINI_API_KEY", "hacked")
+
+            events: list[str] = []
+
+            class _FakeNukePG(_FakePG):
+                def admin_all_databases_overview(self, *, include_vaults: bool = False) -> dict[str, Any]:
+                    return {
+                        "alfred": {"available": True, "size_bytes": 102400, "counts": {"memory_l1": 3}, "total_rows": 3, "persons_total": 4, "persons_custom": 1, "vaults_visible": include_vaults},
+                        "synapse": {"available": True, "size_bytes": 204800, "tables": 177, "counts": {"rooms": 5, "events": 50, "media": 4, "users": 9}},
+                        "mautrix_whatsapp": {"available": True, "size_bytes": 65536, "tables": 42, "counts": {"portals": 4, "messages": 40, "ghosts": 8, "logins": 1}},
+                        "mautrix_meta": {"available": True, "size_bytes": 32768, "tables": 51, "counts": {"portals": 0, "messages": 0, "ghosts": 0, "logins": 0}},
+                    }
+
+                def admin_wipe_alfred_database_complete(self, *, reset_persons: bool = False) -> dict[str, Any]:
+                    events.append(f"wipe_alfred:reset_persons={reset_persons}")
+                    return {"database": "alfred", "tables_truncated": ["memory_l1"], "tables_count": 18, "vaults_wiped": True, "persons_reset_to_defaults": reset_persons}
+
+                def admin_reset_sibling_database(self, dbname: str) -> dict[str, Any]:
+                    events.append(f"wipe_sibling:{dbname}")
+                    return {"database": dbname, "wiped": True, "tables_dropped": 42, "backends_terminated": 1}
+
+            class _FakeRedisFull(_FakeRedis):
+                def dbsize(self) -> int:
+                    return 7
+
+                def flushall(self) -> None:
+                    events.append("redis:flushall")
+                    self.flushdb()
+
+            class _FakeDockerFull:
+                def available(self) -> bool:
+                    return True
+
+                def list_alfred_containers(self) -> list[dict[str, Any]]:
+                    return []
+
+                def stop_service(self, svc: str, *, timeout: int = 10) -> dict[str, Any]:
+                    events.append(f"stop:{svc}")
+                    return {"service": svc, "stopped": True}
+
+                def start_service(self, svc: str) -> dict[str, Any]:
+                    events.append(f"start:{svc}")
+                    return {"service": svc, "started": True}
+
+                def wait_service_healthy(self, svc: str, *, timeout_s: float = 45.0) -> bool:
+                    events.append(f"wait_healthy:{svc}")
+                    return True
+
+                def exec_in_service(self, svc: str, cmd: list[str], *, timeout: float = 30.0) -> tuple[int, str]:
+                    events.append(f"exec:{svc}:{cmd[0]}")
+                    if cmd[0] == "python3":
+                        return 0, json.dumps({"przemek": "new_tok_p_999", "marta": "new_tok_m_999"})
+                    return 0, ""
+
+            class _FakeBridgesFull:
+                synapse_url = "http://synapse.local:8008"
+
+                def signal_status(self) -> dict[str, Any]:
+                    return {"ok": True, "accounts": ["+48665763670"]}
+
+                def purge_chat_logins(self, **kwargs: Any) -> dict[str, Any]:
+                    events.append(f"signal_purge:{','.join(kwargs.get('platforms', []))}")
+                    return {"platforms": ["signal"], "results": {"signal": {"status": "cleared"}}}
+
+            pg = _FakeNukePG()
+            r_main = _FakeRedisFull()
+            r_l1 = _FakeRedisFull()
+            ctx = AlfredAdminContext(
+                pg=pg,
+                env_path=env_path,
+                docker=_FakeDockerFull(),  # type: ignore[arg-type]
+                gemini=_FakeGemini(),  # type: ignore[arg-type]
+                bridges=_FakeBridgesFull(),  # type: ignore[arg-type]
+                enable_embedder=False,
+                debug_mode=False,
+            )
+            ctx.privacy_store._r = r_main
+            ctx.redis_l1._r = r_l1
+
+            srv = create_server(ctx, host="127.0.0.1", port=0)
+            port = srv.server_address[1]
+            t = threading.Thread(target=srv.serve_forever, daemon=True)
+            t.start()
+            try:
+                def post_json(path: str, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{port}{path}",
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    try:
+                        with urllib.request.urlopen(req, timeout=5) as resp:
+                            return resp.status, json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as exc:
+                        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+                # 2. Preview returns all 4 PG DBs + 2 Redises + Signal without mutating anything
+                st_prev, prev = post_json("/api/system/wipe-all-databases/preview", {})
+                self.assertEqual(st_prev, 200)
+                self.assertTrue(prev["dry_run"])
+                self.assertEqual(prev["postgres"]["synapse"]["tables"], 177)
+                self.assertEqual(prev["redis"]["total_keys"], 14)
+                self.assertEqual(prev["signal"]["accounts_count"], 1)
+                self.assertEqual(events, [])
+
+                # 3. Wrong confirmation phrase MUST be rejected with HTTP 400
+                st_bad, _ = post_json("/api/system/wipe-all-databases", {"confirm": True, "confirm_phrase": "USUN"})
+                self.assertEqual(st_bad, 400)
+                self.assertEqual(events, [])
+
+                # 4. Exact phrase "USUN WSZYSTKO" runs full clean Factory Reset & Synapse auto-reprovision!
+                st_ok, res = post_json(
+                    "/api/system/wipe-all-databases",
+                    {
+                        "confirm": True,
+                        "confirm_phrase": "USUN WSZYSTKO",
+                        "wipe_alfred_db": True,
+                        "reset_persons": True,
+                        "wipe_bridges_db": True,
+                        "wipe_redis": True,
+                        "wipe_signal": True,
+                    },
+                )
+                self.assertEqual(st_ok, 200)
+                self.assertTrue(res["ok"])
+                self.assertTrue(res["alfred_db"]["persons_reset_to_defaults"])
+                self.assertTrue(res["synapse_reprovision"]["reprovisioned"])
+                self.assertEqual(res["sibling_dbs"]["synapse"]["wiped"], True)
+                self.assertTrue(res["redis"]["main_flushed"])
+                self.assertTrue(res["redis"]["l1_flushed"])
+
+                # Exact lifecycle ordering: stop writers -> wipe -> start synapse + reprovision -> start bridges + core
+                self.assertLess(events.index("stop:matrix-synapse"), events.index("wipe_sibling:synapse"))
+                self.assertLess(events.index("wipe_sibling:synapse"), events.index("start:matrix-synapse"))
+                self.assertLess(events.index("wait_healthy:matrix-synapse"), events.index("exec:matrix-synapse:python3"))
+                self.assertLess(events.index("exec:matrix-synapse:python3"), events.index("start:orchestrator"))
+                self.assertEqual(events.count("redis:flushall"), 2)
+                self.assertIn("signal_purge:signal", events)
+                self.assertIn("wipe_alfred:reset_persons=True", events)
+
+                # .env preserves GEMINI_API_KEY and received fresh MATRIX_SYNC_ACCOUNTS!
+                env_txt = env_path.read_text(encoding="utf-8")
+                self.assertIn("GEMINI_API_KEY=keep_me_secret", env_txt)
+                self.assertIn("MATRIX_SYNC_ACCOUNTS=przemek:new_tok_p_999,marta:new_tok_m_999", env_txt)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL vault-isolation & purge E2E")
 class TestAdminConsoleLivePostgres(unittest.TestCase):
@@ -1824,6 +1994,27 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                 if fid is not None:
                     cur.execute("DELETE FROM memory_l3 WHERE fact_id = %s", (fid,))
                 cur.execute("DELETE FROM memory_l2 WHERE session_id = %s", (sid,))
+
+    def test_live_all_databases_overview_and_selective_audit_preview_nondestructive(self) -> None:
+        """Strictly read-only live PostgreSQL test across all 4 DBs (alfred, synapse, mautrix_whatsapp, mautrix_meta)."""
+        pg = PostgresStore()
+        ov_pub = pg.admin_all_databases_overview(include_vaults=False)
+        self.assertTrue(ov_pub["alfred"]["available"])
+        self.assertGreater(ov_pub["alfred"]["size_bytes"], 0)
+        self.assertNotIn("vault_access_log", ov_pub["alfred"]["counts"])
+        self.assertTrue(ov_pub["synapse"]["available"])
+        self.assertGreater(ov_pub["synapse"]["tables"], 0)
+        self.assertTrue(ov_pub["mautrix_whatsapp"]["available"])
+        self.assertTrue(ov_pub["mautrix_meta"]["available"])
+
+        ov_dbg = pg.admin_all_databases_overview(include_vaults=True)
+        self.assertIn("vault_access_log", ov_dbg["alfred"]["counts"])
+        self.assertGreaterEqual(ov_dbg["alfred"]["total_rows"], ov_pub["alfred"]["total_rows"])
+
+        sel_prev = pg.admin_selective_wipe(categories=["audit", "overrides"], dry_run=True, include_vaults=False)
+        self.assertTrue(sel_prev["dry_run"])
+        self.assertIn("actions_log", sel_prev["counts"])
+        self.assertIn("chat_scope_overrides", sel_prev["counts"])
 
 
 if __name__ == "__main__":

@@ -1457,6 +1457,9 @@ function switchCleanupSubtab(sub) {
   cleanupActiveSubtab = sub || "selective";
   $$("#cleanup-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.cleanupSubtab === cleanupActiveSubtab));
   $$(".cleanup-panel").forEach((p) => p.classList.toggle("active", p.id === `cleanup-panel-${cleanupActiveSubtab}`));
+  if (cleanupActiveSubtab === "nuke") {
+    runWipeAllDatabases(true).catch(() => {});
+  }
 }
 
 async function loadCleanupTab() {
@@ -1587,6 +1590,154 @@ async function runPurge(dryRun) {
     showToast(`Usunięto ${counts.total} rekordów z wybranego okresu`);
     await loadMemory();
   }
+}
+
+function fmtBytesShort(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 ** 3)).toFixed(2)} GiB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 ** 2)).toFixed(1)} MiB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KiB`;
+  return `${n} B`;
+}
+
+function renderAllDatabasesCards(data) {
+  const wrap = $("#nuke-db-cards");
+  if (!wrap) return;
+  const pg = data.postgres || {};
+  const alf = pg.alfred || {};
+  const syn = pg.synapse || {};
+  const wa = pg.mautrix_whatsapp || {};
+  const fb = pg.mautrix_meta || {};
+  const red = data.redis || {};
+  const sig = data.signal || {};
+
+  const card = (title, badge, pillCls, lines) => `
+    <div class="kpi-card">
+      <div class="card-header"><div class="kpi-title">${title}</div><span class="pill ${pillCls}">${esc(badge)}</span></div>
+      <div class="kpi-sub mt-4" style="line-height:1.45">${lines.join("<br/>")}</div>
+    </div>`;
+
+  wrap.innerHTML = [
+    card("🐘 PostgreSQL: alfred", fmtBytesShort(alf.size_bytes), "pill-purple", [
+      `Widocznych rekordów: <strong>${alf.total_rows ?? 0}</strong>${alf.vaults_visible ? " (z sejfami)" : " (+ sejfy na ślepo)"}`,
+      `L1: ${alf.counts?.memory_l1 ?? 0} • L2: ${alf.counts?.memory_l2 ?? 0} • L3: ${alf.counts?.memory_l3 ?? 0} • Czaty: ${alf.counts?.messages_archive ?? 0}`,
+      `Osoby: ${alf.persons_total ?? 0} (własne: ${alf.persons_custom ?? 0})`,
+    ]),
+    card("🕸️ PostgreSQL: synapse", syn.available ? fmtBytesShort(syn.size_bytes) : "niedostępna", syn.available ? "pill-blue" : "pill-muted", syn.available ? [
+      `Tabele: <strong>${syn.tables ?? 0}</strong> • Pokoje: <strong>${syn.counts?.rooms ?? 0}</strong>`,
+      `Zdarzenia: <strong>${syn.counts?.events ?? 0}</strong> • Media: <strong>${syn.counts?.media ?? 0}</strong>`,
+      `Użytkownicy Matrix: ${syn.counts?.users ?? 0}`,
+    ] : [esc(syn.error || "Brak połączenia")]),
+    card("💚 PostgreSQL: mautrix_whatsapp", wa.available ? fmtBytesShort(wa.size_bytes) : "niedostępna", wa.available ? "pill-ok" : "pill-muted", wa.available ? [
+      `Tabele: <strong>${wa.tables ?? 0}</strong> • Loginy: <strong>${wa.counts?.logins ?? 0}</strong>`,
+      `Portale: <strong>${wa.counts?.portals ?? 0}</strong> • Wiadomości: <strong>${wa.counts?.messages ?? 0}</strong>`,
+      `Kontakty (ghosts): ${wa.counts?.ghosts ?? 0}`,
+    ] : [esc(wa.error || "Brak połączenia")]),
+    card("💙 PostgreSQL: mautrix_meta", fb.available ? fmtBytesShort(fb.size_bytes) : "niedostępna", fb.available ? "pill-blue" : "pill-muted", fb.available ? [
+      `Tabele: <strong>${fb.tables ?? 0}</strong> • Loginy: <strong>${fb.counts?.logins ?? 0}</strong>`,
+      `Portale: <strong>${fb.counts?.portals ?? 0}</strong> • Wiadomości: <strong>${fb.counts?.messages ?? 0}</strong>`,
+      `Kontakty (ghosts): ${fb.counts?.ghosts ?? 0}`,
+    ] : [esc(fb.error || "Brak połączenia")]),
+    card("⚡ Redis (:6379 + L1 RAM :6380)", `${red.total_keys ?? 0} kluczy`, "pill-warn", [
+      `Redis główny (:6379): <strong>${red.main_keys ?? 0}</strong> kluczy`,
+      `Redis L1 RAM (:6380): <strong>${red.l1_ram_keys ?? 0}</strong> kluczy`,
+      `Strumienie, tokeny sync, stan prywatności`,
+    ]),
+    card("📱 Signal (signal-api)", sig.online ? `${sig.accounts_count ?? 0} kont` : "offline", sig.online ? "pill-blue" : "pill-muted", [
+      `Status: <strong>${sig.online ? "online" : "offline"}</strong>`,
+      `Sparowane lokalne urządzenia: <strong>${sig.accounts_count ?? 0}</strong>`,
+      `Usunięcie tylko lokalne (nie wyrejestrowuje telefonu)`,
+    ]),
+  ].join("");
+}
+
+function updateNukeButtonState() {
+  const phrase = ($("#nuke-confirm-phrase")?.value || "").trim().toUpperCase();
+  const anySelected = !!(
+    $("#nuke-alfred-db")?.checked ||
+    $("#nuke-bridges-db")?.checked ||
+    $("#nuke-redis")?.checked ||
+    $("#nuke-signal")?.checked
+  );
+  if ($("#btn-nuke-exec")) {
+    $("#btn-nuke-exec").disabled = phrase !== "USUN WSZYSTKO" || !anySelected;
+  }
+}
+
+async function runWipeAllDatabases(dryRun) {
+  const payload = {
+    wipe_alfred_db: !!$("#nuke-alfred-db")?.checked,
+    reset_persons: !!$("#nuke-reset-persons")?.checked,
+    wipe_bridges_db: !!$("#nuke-bridges-db")?.checked,
+    wipe_redis: !!$("#nuke-redis")?.checked,
+    wipe_signal: !!$("#nuke-signal")?.checked,
+  };
+  if (!dryRun) {
+    payload.confirm = true;
+    payload.confirm_phrase = ($("#nuke-confirm-phrase")?.value || "").trim();
+  }
+  const ep = dryRun ? "/api/system/wipe-all-databases/preview" : "/api/system/wipe-all-databases";
+  const btn = $("#btn-nuke-exec");
+  if (!dryRun) {
+    if (btn) btn.disabled = true;
+    $("#nuke-result").innerHTML = '<div class="alert alert-info">⏳ Zatrzymywanie usług, czyszczenie wszystkich wybranych baz danych, odtwarzanie kont Matrix i ponowny start kontenerów (może to potrwać 15–40 s)…</div>';
+  }
+  const res = await apiJson(ep, { method: "POST", body: JSON.stringify(payload) });
+  if (dryRun) {
+    renderAllDatabasesCards(res);
+    const selectedLabels = [];
+    if (payload.wipe_alfred_db) selectedLabels.push(`alfred (${res.postgres?.alfred?.total_rows ?? 0} wid. + sejfy)`);
+    if (payload.wipe_bridges_db) selectedLabels.push(`synapse + mautrix_whatsapp + mautrix_meta`);
+    if (payload.wipe_redis) selectedLabels.push(`Redis (${res.redis?.total_keys ?? 0} kluczy)`);
+    if (payload.wipe_signal) selectedLabels.push(`Signal (${res.signal?.accounts_count ?? 0} kont)`);
+    if (payload.reset_persons) selectedLabels.push(`reset katalogu osób do domyślnych`);
+    $("#nuke-result").innerHTML = `<div class="alert alert-info">
+      Podgląd Factory Reset: wybrane cele — <strong>${esc(selectedLabels.join(" • ") || "brak")}</strong>.<br/>
+      Aby wykonać pełne czyszczenie, wpisz dokładnie <code>USUN WSZYSTKO</code> w polu powyżej.
+    </div>`;
+    updateNukeButtonState();
+    return;
+  }
+
+  clearChatHistory();
+  if ($("#nuke-confirm-phrase")) $("#nuke-confirm-phrase").value = "";
+  updateNukeButtonState();
+  const lines = [];
+  if (res.alfred_db && !res.alfred_db.skipped) {
+    lines.push(`🐘 PostgreSQL <code>alfred</code>: wyczyszczono ${res.alfred_db.tables_count ?? 18} tabel (w tym sejfy)${res.alfred_db.persons_reset_to_defaults ? " + przywrócono domyślny katalog osób" : ""}`);
+  }
+  if (res.sibling_dbs && Object.keys(res.sibling_dbs).length) {
+    const sb = Object.entries(res.sibling_dbs)
+      .map(([db, r]) => `${db}: ${r.wiped ? `OK (${r.tables_dropped ?? 0} tabel)` : `błąd: ${r.error || "?"}`}`)
+      .join(" • ");
+    lines.push(`🌉 Bazy mostków: ${esc(sb)}`);
+  }
+  if (res.synapse_reprovision && !res.synapse_reprovision.skipped) {
+    lines.push(
+      res.synapse_reprovision.reprovisioned
+        ? `🔑 Synapse: wyczyszczono media i automatycznie odtworzono konta <code>@przemek</code>, <code>@marta</code> oraz <code>MATRIX_SYNC_ACCOUNTS</code> w <code>.env</code>`
+        : `⚠️ Synapse re-provisioning: ${esc(res.synapse_reprovision.error || res.synapse_reprovision.reason || "niepełny")}`
+    );
+  }
+  if (payload.wipe_redis) {
+    lines.push(`⚡ Redis: główny=${res.redis?.main_flushed ? "FLUSHALL OK" : "błąd"}, L1 RAM=${res.redis?.l1_flushed ? "FLUSHALL OK" : "błąd"}`);
+  }
+  if (payload.wipe_signal) {
+    lines.push(`📱 Signal: ${esc(res.signal?.results?.signal?.status || res.signal?.error || "wyczyszczono")}`);
+  }
+  if ((res.services_started || []).length) {
+    lines.push(`🔄 Ponownie uruchomione kontenery: <code>${esc(res.services_started.join(", "))}</code>`);
+  }
+  if ((res.errors || []).length) {
+    lines.push(`⚠️ Ostrzeżenia: ${esc(res.errors.join("; "))}`);
+  }
+  $("#nuke-result").innerHTML = `<div class="alert ${res.ok ? "alert-ok" : "alert-warn"}">
+    <strong>${res.ok ? "✅ Factory Reset wszystkich baz danych zakończony pomyślnie!" : "⚠️ Factory Reset zakończony z ostrzeżeniami"}</strong>
+    <div class="mt-4" style="line-height:1.5">${lines.join("<br/>")}</div>
+  </div>`;
+  showToast(res.ok ? "Wyczyszczono wszystkie bazy danych — system gotowy na czysto!" : "Czyszczenie baz zakończone z ostrzeżeniami", !res.ok);
+  await Promise.all([loadCleanupTab(), runWipeAllDatabases(true).catch(() => {})]);
 }
 
 function renderBrowseLineageBanner(layer, q) {
@@ -2324,6 +2475,154 @@ async function runWipeAll(dryRun) {
     showToast("Cała pamięć Alfreda została usunięta (loginy czatów zachowane)");
     await loadMemory();
   }
+}
+
+function fmtBytesShort(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n >= 1024 * 1024 * 1024) return `${(n / (1024 ** 3)).toFixed(2)} GiB`;
+  if (n >= 1024 * 1024) return `${(n / (1024 ** 2)).toFixed(1)} MiB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(0)} KiB`;
+  return `${n} B`;
+}
+
+function renderAllDatabasesCards(data) {
+  const wrap = $("#nuke-db-cards");
+  if (!wrap) return;
+  const pg = data.postgres || {};
+  const alf = pg.alfred || {};
+  const syn = pg.synapse || {};
+  const wa = pg.mautrix_whatsapp || {};
+  const fb = pg.mautrix_meta || {};
+  const red = data.redis || {};
+  const sig = data.signal || {};
+
+  const card = (title, badge, pillCls, lines) => `
+    <div class="kpi-card">
+      <div class="card-header"><div class="kpi-title">${title}</div><span class="pill ${pillCls}">${esc(badge)}</span></div>
+      <div class="kpi-sub mt-4" style="line-height:1.45">${lines.join("<br/>")}</div>
+    </div>`;
+
+  wrap.innerHTML = [
+    card("🐘 PostgreSQL: alfred", fmtBytesShort(alf.size_bytes), "pill-purple", [
+      `Widocznych rekordów: <strong>${alf.total_rows ?? 0}</strong>${alf.vaults_visible ? " (z sejfami)" : " (+ sejfy na ślepo)"}`,
+      `L1: ${alf.counts?.memory_l1 ?? 0} • L2: ${alf.counts?.memory_l2 ?? 0} • L3: ${alf.counts?.memory_l3 ?? 0} • Czaty: ${alf.counts?.messages_archive ?? 0}`,
+      `Osoby: ${alf.persons_total ?? 0} (własne: ${alf.persons_custom ?? 0})`,
+    ]),
+    card("🕸️ PostgreSQL: synapse", syn.available ? fmtBytesShort(syn.size_bytes) : "niedostępna", syn.available ? "pill-blue" : "pill-muted", syn.available ? [
+      `Tabele: <strong>${syn.tables ?? 0}</strong> • Pokoje: <strong>${syn.counts?.rooms ?? 0}</strong>`,
+      `Zdarzenia: <strong>${syn.counts?.events ?? 0}</strong> • Media: <strong>${syn.counts?.media ?? 0}</strong>`,
+      `Użytkownicy Matrix: ${syn.counts?.users ?? 0}`,
+    ] : [esc(syn.error || "Brak połączenia")]),
+    card("💚 PostgreSQL: mautrix_whatsapp", wa.available ? fmtBytesShort(wa.size_bytes) : "niedostępna", wa.available ? "pill-ok" : "pill-muted", wa.available ? [
+      `Tabele: <strong>${wa.tables ?? 0}</strong> • Loginy: <strong>${wa.counts?.logins ?? 0}</strong>`,
+      `Portale: <strong>${wa.counts?.portals ?? 0}</strong> • Wiadomości: <strong>${wa.counts?.messages ?? 0}</strong>`,
+      `Kontakty (ghosts): ${wa.counts?.ghosts ?? 0}`,
+    ] : [esc(wa.error || "Brak połączenia")]),
+    card("💙 PostgreSQL: mautrix_meta", fb.available ? fmtBytesShort(fb.size_bytes) : "niedostępna", fb.available ? "pill-blue" : "pill-muted", fb.available ? [
+      `Tabele: <strong>${fb.tables ?? 0}</strong> • Loginy: <strong>${fb.counts?.logins ?? 0}</strong>`,
+      `Portale: <strong>${fb.counts?.portals ?? 0}</strong> • Wiadomości: <strong>${fb.counts?.messages ?? 0}</strong>`,
+      `Kontakty (ghosts): ${fb.counts?.ghosts ?? 0}`,
+    ] : [esc(fb.error || "Brak połączenia")]),
+    card("⚡ Redis (:6379 + L1 RAM :6380)", `${red.total_keys ?? 0} kluczy`, "pill-warn", [
+      `Redis główny (:6379): <strong>${red.main_keys ?? 0}</strong> kluczy`,
+      `Redis L1 RAM (:6380): <strong>${red.l1_ram_keys ?? 0}</strong> kluczy`,
+      `Strumienie, tokeny sync, stan prywatności`,
+    ]),
+    card("📱 Signal (signal-api)", sig.online ? `${sig.accounts_count ?? 0} kont` : "offline", sig.online ? "pill-blue" : "pill-muted", [
+      `Status: <strong>${sig.online ? "online" : "offline"}</strong>`,
+      `Sparowane lokalne urządzenia: <strong>${sig.accounts_count ?? 0}</strong>`,
+      `Usunięcie tylko lokalne (nie wyrejestrowuje telefonu)`,
+    ]),
+  ].join("");
+}
+
+function updateNukeButtonState() {
+  const phrase = ($("#nuke-confirm-phrase")?.value || "").trim().toUpperCase();
+  const anySelected = !!(
+    $("#nuke-alfred-db")?.checked ||
+    $("#nuke-bridges-db")?.checked ||
+    $("#nuke-redis")?.checked ||
+    $("#nuke-signal")?.checked
+  );
+  if ($("#btn-nuke-exec")) {
+    $("#btn-nuke-exec").disabled = phrase !== "USUN WSZYSTKO" || !anySelected;
+  }
+}
+
+async function runWipeAllDatabases(dryRun) {
+  const payload = {
+    wipe_alfred_db: !!$("#nuke-alfred-db")?.checked,
+    reset_persons: !!$("#nuke-reset-persons")?.checked,
+    wipe_bridges_db: !!$("#nuke-bridges-db")?.checked,
+    wipe_redis: !!$("#nuke-redis")?.checked,
+    wipe_signal: !!$("#nuke-signal")?.checked,
+  };
+  if (!dryRun) {
+    payload.confirm = true;
+    payload.confirm_phrase = ($("#nuke-confirm-phrase")?.value || "").trim();
+  }
+  const ep = dryRun ? "/api/system/wipe-all-databases/preview" : "/api/system/wipe-all-databases";
+  const btn = $("#btn-nuke-exec");
+  if (!dryRun) {
+    if (btn) btn.disabled = true;
+    $("#nuke-result").innerHTML = '<div class="alert alert-info">⏳ Zatrzymywanie usług, czyszczenie wszystkich wybranych baz danych, odtwarzanie kont Matrix i ponowny start kontenerów (może to potrwać 15–40 s)…</div>';
+  }
+  const res = await apiJson(ep, { method: "POST", body: JSON.stringify(payload) });
+  if (dryRun) {
+    renderAllDatabasesCards(res);
+    const selectedLabels = [];
+    if (payload.wipe_alfred_db) selectedLabels.push(`alfred (${res.postgres?.alfred?.total_rows ?? 0} wid. + sejfy)`);
+    if (payload.wipe_bridges_db) selectedLabels.push(`synapse + mautrix_whatsapp + mautrix_meta`);
+    if (payload.wipe_redis) selectedLabels.push(`Redis (${res.redis?.total_keys ?? 0} kluczy)`);
+    if (payload.wipe_signal) selectedLabels.push(`Signal (${res.signal?.accounts_count ?? 0} kont)`);
+    if (payload.reset_persons) selectedLabels.push(`reset katalogu osób do domyślnych`);
+    $("#nuke-result").innerHTML = `<div class="alert alert-info">
+      Podgląd Factory Reset: wybrane cele — <strong>${esc(selectedLabels.join(" • ") || "brak")}</strong>.<br/>
+      Aby wykonać pełne czyszczenie, wpisz dokładnie <code>USUN WSZYSTKO</code> w polu powyżej.
+    </div>`;
+    updateNukeButtonState();
+    return;
+  }
+
+  clearChatHistory();
+  if ($("#nuke-confirm-phrase")) $("#nuke-confirm-phrase").value = "";
+  updateNukeButtonState();
+  const lines = [];
+  if (res.alfred_db && !res.alfred_db.skipped) {
+    lines.push(`🐘 PostgreSQL <code>alfred</code>: wyczyszczono ${res.alfred_db.tables_count ?? 18} tabel (w tym sejfy)${res.alfred_db.persons_reset_to_defaults ? " + przywrócono domyślny katalog osób" : ""}`);
+  }
+  if (res.sibling_dbs && Object.keys(res.sibling_dbs).length) {
+    const sb = Object.entries(res.sibling_dbs)
+      .map(([db, r]) => `${db}: ${r.wiped ? `OK (${r.tables_dropped ?? 0} tabel)` : `błąd: ${r.error || "?"}`}`)
+      .join(" • ");
+    lines.push(`🌉 Bazy mostków: ${esc(sb)}`);
+  }
+  if (res.synapse_reprovision && !res.synapse_reprovision.skipped) {
+    lines.push(
+      res.synapse_reprovision.reprovisioned
+        ? `🔑 Synapse: wyczyszczono media i automatycznie odtworzono konta <code>@przemek</code>, <code>@marta</code> oraz <code>MATRIX_SYNC_ACCOUNTS</code> w <code>.env</code>`
+        : `⚠️ Synapse re-provisioning: ${esc(res.synapse_reprovision.error || res.synapse_reprovision.reason || "niepełny")}`
+    );
+  }
+  if (payload.wipe_redis) {
+    lines.push(`⚡ Redis: główny=${res.redis?.main_flushed ? "FLUSHALL OK" : "błąd"}, L1 RAM=${res.redis?.l1_flushed ? "FLUSHALL OK" : "błąd"}`);
+  }
+  if (payload.wipe_signal) {
+    lines.push(`📱 Signal: ${esc(res.signal?.results?.signal?.status || res.signal?.error || "wyczyszczono")}`);
+  }
+  if ((res.services_started || []).length) {
+    lines.push(`🔄 Ponownie uruchomione kontenery: <code>${esc(res.services_started.join(", "))}</code>`);
+  }
+  if ((res.errors || []).length) {
+    lines.push(`⚠️ Ostrzeżenia: ${esc(res.errors.join("; "))}`);
+  }
+  $("#nuke-result").innerHTML = `<div class="alert ${res.ok ? "alert-ok" : "alert-warn"}">
+    <strong>${res.ok ? "✅ Factory Reset wszystkich baz danych zakończony pomyślnie!" : "⚠️ Factory Reset zakończony z ostrzeżeniami"}</strong>
+    <div class="mt-4" style="line-height:1.5">${lines.join("<br/>")}</div>
+  </div>`;
+  showToast(res.ok ? "Wyczyszczono wszystkie bazy danych — system gotowy na czysto!" : "Czyszczenie baz zakończone z ostrzeżeniami", !res.ok);
+  await Promise.all([loadCleanupTab(), runWipeAllDatabases(true).catch(() => {})]);
 }
 
 // ---------------------------------------------------------------------------
@@ -5225,6 +5524,21 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-wipe-exec").addEventListener("click", () => {
     if (!confirm("UWAGA: Trwale usunąć CAŁĄ pamięć Alfreda (L1, L2, L3, KG, czaty, Redis)? Loginy aplikacji czatowych pozostaną zachowane.")) return;
     runWipeAll(false).catch((e) => showToast(e.message, true));
+  });
+
+  // Factory Reset — Wipe EVERYTHING across ALL databases (alfred, synapse, mautrix_*, Redis, Signal)
+  $("#btn-nuke-preview")?.addEventListener("click", () => runWipeAllDatabases(true).catch((e) => showToast(e.message, true)));
+  $("#nuke-confirm-phrase")?.addEventListener("input", updateNukeButtonState);
+  ["#nuke-alfred-db", "#nuke-bridges-db", "#nuke-redis", "#nuke-signal", "#nuke-reset-persons"].forEach((sel) => {
+    $(sel)?.addEventListener("change", updateNukeButtonState);
+  });
+  $("#btn-nuke-exec")?.addEventListener("click", () => {
+    if (!confirm("OSTATNIE OSTRZEŻENIE: Trwale usunąć WSZYSTKO ze wszystkich zaznaczonych baz danych (PostgreSQL alfred / synapse / mautrix_whatsapp / mautrix_meta, Redis, Signal, sejfy)? Tej operacji NIE DA SIĘ cofnąć!")) return;
+    runWipeAllDatabases(false).catch((e) => {
+      $("#nuke-result").innerHTML = `<div class="alert alert-err">Błąd Factory Reset: ${esc(e.message)}</div>`;
+      showToast(`Błąd Factory Reset: ${e.message}`, true);
+      updateNukeButtonState();
+    });
   });
 
   // Pairing Modal controls

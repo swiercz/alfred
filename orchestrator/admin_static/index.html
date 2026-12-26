@@ -1042,6 +1042,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <button type="button" class="subtab-btn" data-cleanup-subtab="chat">💬 Platforma / Czat</button>
             <button type="button" class="subtab-btn" data-cleanup-subtab="wipe">☢️ Usuń całą pamięć</button>
             <button type="button" class="subtab-btn" data-cleanup-subtab="logins">🔓 Loginy czatów</button>
+            <button type="button" class="subtab-btn" data-cleanup-subtab="nuke" style="border-color:rgba(239,68,68,.55);color:#fca5a5">💥 Wszystkie bazy (Reset)</button>
           </div>
         </div>
 
@@ -1071,6 +1072,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="proactive" /> <div><strong>🔔 Przypomnienia i dziennik powiadomień</strong><div class="muted-note" id="sel-cnt-proactive">Ładowanie…</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="router" /> <div><strong>🧭 Dane douczania routera (Gemma)</strong><div class="muted-note" id="sel-cnt-router">Ładowanie…</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="kb_jobs" /> <div><strong>⚙️ Historia zadań Dreaming (kb_jobs)</strong><div class="muted-note" id="sel-cnt-kb_jobs">Ładowanie…</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="audit" /> <div><strong>📜 Logi audytu (egress / HA / zdrowie)</strong><div class="muted-note" id="sel-cnt-audit">actions_log, egress_log, bridge_health</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" class="sel-wipe-cat" value="overrides" /> <div><strong>🔐 Nadpisania zakresów czatów</strong><div class="muted-note" id="sel-cnt-overrides">chat_scope_overrides</div></div></label>
               <label class="cleanup-cat-card"><input type="checkbox" id="sel-wipe-webchat" /> <div><strong>💻 Lokalna historia czatu w przeglądarce</strong><div class="muted-note">Wyczyść historię czatu z tego panelu</div></div></label>
             </div>
 
@@ -1225,6 +1228,60 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-purge-logins" class="btn btn-danger btn-sm" disabled>🔓 Usuń wybrane loginy aplikacji czatowych</button>
             </div>
             <div id="purge-logins-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 6: Factory Reset — Wipe EVERYTHING from ALL Databases -->
+        <div id="cleanup-panel-nuke" class="cleanup-panel mt-12">
+          <div class="card card-danger">
+            <div class="card-header">
+              <div>
+                <h2>💥 Usuwanie wszystkiego ze wszystkich baz danych (Factory Reset)</h2>
+                <div class="muted-note mt-4">Pełne wyzerowanie <strong>wszystkich</strong> baz danych PostgreSQL (<code>alfred</code>, <code>synapse</code>, <code>mautrix_whatsapp</code>, <code>mautrix_meta</code>), obu instancji <strong>Redis</strong> (<code>:6379</code> + RAM <code>:6380</code>), plików mediów Synapse oraz lokalnych sesji <strong>Signal</strong>. Po resecie konta Matrix (<code>@przemek</code>, <code>@marta</code>) i <code>MATRIX_SYNC_ACCOUNTS</code> są automatycznie odtwarzane, więc system jest od razu gotowy do czystego parowania.</div>
+              </div>
+              <span class="pill pill-err">OPERACJA NIEODWRACALNA</span>
+            </div>
+
+            <div class="grid-3 mt-12" id="nuke-db-cards">
+              <div class="kpi-card"><div class="kpi-title">Ładowanie stanu wszystkich baz…</div></div>
+            </div>
+
+            <div class="grid-2 mt-12" style="gap:10px">
+              <div class="subcard subcard-danger">
+                <strong>💥 Co zostanie trwale usunięte ze wszystkich baz:</strong>
+                <div class="muted-note mt-4">
+                  • <strong>PostgreSQL <code>alfred</code></strong>: wszystkie tabele pamięci L1/L2/L3, Graf Wiedzy, archiwum czatów, streszczenia, przypomnienia, powiadomienia, router, logi audytu, nadpisania zakresów <strong>oraz wszystkie sejfy <code>PRIVATE:*</code></strong><br/>
+                  • <strong>PostgreSQL <code>synapse</code> + <code>/data/media_store</code></strong>: wszystkie pokoje, zdarzenia, zdjęcia/media i użytkownicy-duchy Matrix<br/>
+                  • <strong>PostgreSQL <code>mautrix_whatsapp</code> i <code>mautrix_meta</code></strong>: wszystkie sesje parowania, portale, mapy LID i historia mostków<br/>
+                  • <strong>Redis (<code>:6379</code>) i Redis L1 RAM (<code>:6380</code>)</strong>: <code>FLUSHALL</code> (strumienie, tokeny sync, obecność, cache)<br/>
+                  • <strong>Signal (<code>signal-api</code>)</strong>: lokalne sparowane urządzenia + historia czatu w przeglądarce
+                </div>
+              </div>
+              <div class="subcard">
+                <strong>🛡️ Co pozostaje zachowane / automatycznie odtworzone:</strong>
+                <div class="muted-note mt-4">
+                  • Plik konfiguracji <code>.env</code> (klucze Gemini API, Home Assistant, ustawienia audio/proaktywne)<br/>
+                  • Lokalne modele AI (Bocian, Gemma, Qwen-Flash, Whisper/Parakeet, Piper, E5)<br/>
+                  • Kontenery Docker i certyfikaty Caddy<br/>
+                  • <strong>Automatyczny re-provisioning</strong>: po wyczyszczeniu bazy <code>synapse</code> Alfred sam odtworzy konta <code>@przemek</code> i <code>@marta</code> oraz zaktualizuje <code>MATRIX_SYNC_ACCOUNTS</code> w <code>.env</code>, a następnie czysto uruchomi mostki i <code>orchestrator</code>
+                </div>
+              </div>
+            </div>
+
+            <div class="cleanup-cat-grid mt-12">
+              <label class="cleanup-cat-card"><input type="checkbox" id="nuke-alfred-db" checked /> <div><strong>🐘 PostgreSQL <code>alfred</code> (wszystkie 18 tabel + sejfy <code>PRIVATE:*</code>)</strong><div class="muted-note">L1, L2, L3, KG, czaty, streszczenia, przypomnienia, router, audyt, nadpisania</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" id="nuke-bridges-db" checked /> <div><strong>🌉 PostgreSQL mostków (<code>synapse</code>, <code>mautrix_whatsapp</code>, <code>mautrix_meta</code>) + media</strong><div class="muted-note">Pełny reset schematów, wyczyszczenie <code>media_store</code> i automatyczne odtworzenie kont Matrix</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" id="nuke-redis" checked /> <div><strong>⚡ Redis (<code>:6379</code>) + Redis L1 RAM (<code>:6380</code>)</strong><div class="muted-note"><code>FLUSHALL</code> na obu instancjach Redis</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" id="nuke-signal" checked /> <div><strong>📱 Signal (<code>signal-api</code>)</strong><div class="muted-note">Usuń lokalnie sparowane urządzenia Signal (bez wyrejestrowania numeru z telefonu)</div></div></label>
+              <label class="cleanup-cat-card"><input type="checkbox" id="nuke-reset-persons" /> <div><strong>👥 Zresetuj Katalog osób (<code>persons</code>) do domyślnych</strong><div class="muted-note">Usuwa dodane kontakty; przywraca wyłącznie bazowe profile (Przemek, Marta, Romek)</div></div></label>
+            </div>
+
+            <div class="wipe-confirm-row mt-12">
+              <button type="button" id="btn-nuke-preview" class="btn btn-secondary btn-sm">🔍 Odśwież podgląd wszystkich baz</button>
+              <input type="text" id="nuke-confirm-phrase" placeholder="Wpisz USUN WSZYSTKO aby odblokować" style="max-width:270px" autocomplete="off" />
+              <button type="button" id="btn-nuke-exec" class="btn btn-danger btn-sm" disabled>💥 Usuń wszystko ze wszystkich baz danych</button>
+            </div>
+            <div id="nuke-result" class="mt-8"></div>
           </div>
         </div>
       </section>
