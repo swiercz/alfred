@@ -29,7 +29,8 @@ x-llama: &llama
   networks: [models]
   stop_grace_period: 30s
   healthcheck:
-    test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
+    # ik_llama.cpp /health blocks during prompt prefill on -np 1; fall back to non-blocking /props once weights are loaded
+    test: ["CMD-SHELL", "curl -fsS -m 1 -o /dev/null http://127.0.0.1:8080/health || curl -fsS -m 2 http://127.0.0.1:8080/props | grep -q total_slots"]
     interval: 30s
     timeout: 5s
     retries: 3

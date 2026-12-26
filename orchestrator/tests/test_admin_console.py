@@ -2988,6 +2988,93 @@ class TestUnknownSpeakerClustersAndRetroactivePromotion(unittest.TestCase):
                     cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (l3_ids,))
                 cur.execute("DELETE FROM memory_l2 WHERE session_id = ANY(%s)", ([sid1, sid10],))
 
+    def test_probe_llms_busy_props_fallback_and_stopped_qwen(self) -> None:
+        """probe_llms must skip stopped qwen-flash, treat 503 no-slot-available as busy,
+        and fall back to /props when /health times out during ik_llama.cpp prompt prefill."""
+        import io
+        import socket
+        import types
+
+        ctx = AlfredAdminContext.__new__(AlfredAdminContext)
+        ctx.llm = types.SimpleNamespace(
+            urls={"continuous": "http://bocian.test:8080", "night": "http://gemma.test:8080"},
+            _ssl_context=lambda _u: None,
+        )
+
+        class _Resp:
+            def __init__(self, status: int, payload: dict) -> None:
+                self.status = status
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        seen_urls: list[str] = []
+
+        def fake_urlopen(req, timeout=None, context=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            seen_urls.append(url)
+            if url == "http://bocian.test:8080/health":
+                return _Resp(200, {"status": "ok", "slots_idle": 2, "slots_processing": 0})
+            if url == "http://gemma.test:8080/health":
+                raise socket.timeout("timed out")
+            if url == "http://gemma.test:8080/props":
+                return _Resp(200, {"model_alias": "gemma-4-12b", "total_slots": 1})
+            raise AssertionError(f"Unexpected probe URL: {url}")
+
+        containers = [
+            {"service": "bocian", "state": "running"},
+            {"service": "gemma", "state": "running"},
+            {"service": "qwen-flash", "state": "exited"},
+        ]
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            res = ctx.probe_llms(containers=containers)
+
+        self.assertTrue(res["bocian"]["ok"])
+        self.assertFalse(res["bocian"]["busy"])
+        self.assertTrue(res["gemma"]["ok"])
+        self.assertTrue(res["gemma"]["busy"])
+        self.assertEqual(res["gemma"]["status"], "processing")
+        self.assertEqual(res["gemma"]["slots_processing"], 1)
+        self.assertFalse(res["qwen-flash"]["ok"])
+        self.assertEqual(res["qwen-flash"]["status"], "stopped")
+        self.assertFalse(any("qwen" in u for u in seen_urls))
+
+        # Also verify HTTP 503 "no slot available" and "loading model" handling
+        def fake_urlopen_503(req, timeout=None, context=None):
+            url = req.full_url if hasattr(req, "full_url") else str(req)
+            if url == "http://bocian.test:8080/health":
+                raise urllib.error.HTTPError(
+                    url,
+                    503,
+                    "Service Unavailable",
+                    {},
+                    io.BytesIO(json.dumps({"status": "loading model"}).encode("utf-8")),
+                )
+            if url == "http://gemma.test:8080/health":
+                raise urllib.error.HTTPError(
+                    url,
+                    503,
+                    "Service Unavailable",
+                    {},
+                    io.BytesIO(json.dumps({"status": "no slot available", "slots_idle": 0, "slots_processing": 1}).encode("utf-8")),
+                )
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen_503):
+            res2 = ctx.probe_llms(containers=containers)
+
+        self.assertFalse(res2["bocian"]["ok"])
+        self.assertTrue(res2["bocian"].get("loading"))
+        self.assertTrue(res2["gemma"]["ok"])
+        self.assertTrue(res2["gemma"]["busy"])
+
 
 if __name__ == "__main__":
     unittest.main()

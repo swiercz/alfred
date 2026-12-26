@@ -1553,17 +1553,93 @@ class AlfredAdminContext:
         def _probe_one(name: str, base: str) -> tuple[str, dict[str, Any]]:
             if name == "qwen-flash" and running_services is not None and "qwen-flash" not in running_services:
                 return name, {"ok": False, "status": "stopped", "error": "wyłączony (harmonogram ndz 03:30)"}
+
+            def _probe_props_fallback() -> dict[str, Any] | None:
+                """ik_llama.cpp /health blocks during prompt prefill (llama_decode on -np 1),
+                while /props answers in ~1-2 ms once weights are loaded."""
+                tp = time.monotonic()
+                try:
+                    preq = urllib.request.Request(f"{base.rstrip('/')}/props", method="GET")
+                    with urllib.request.urlopen(preq, timeout=0.8, context=self.llm._ssl_context(base)) as pr:
+                        pbody = json.loads(pr.read().decode("utf-8"))
+                        total_slots = int(pbody.get("total_slots") or 0)
+                        if pr.status == 200 and (total_slots > 0 or pbody.get("model_alias")):
+                            return {
+                                "ok": True,
+                                "busy": True,
+                                "status": "processing",
+                                "slots_idle": 0,
+                                "slots_processing": max(1, total_slots),
+                                "model_alias": pbody.get("model_alias"),
+                                "latency_ms": round((time.monotonic() - tp) * 1000, 1),
+                            }
+                except urllib.error.HTTPError as pexc:
+                    try:
+                        pbody = json.loads(pexc.read().decode("utf-8"))
+                        raw_msg = f"{pbody.get('status') or ''} {pbody.get('error') or ''}".lower()
+                        if "loading" in raw_msg:
+                            return {
+                                "ok": False,
+                                "loading": True,
+                                "status": "loading model",
+                                "error": "ładowanie modelu do RAM",
+                            }
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+                return None
+
             t0 = time.monotonic()
             try:
                 req = urllib.request.Request(f"{base.rstrip('/')}/health", method="GET")
-                with urllib.request.urlopen(req, timeout=1.5, context=self.llm._ssl_context(base)) as r:
+                with urllib.request.urlopen(req, timeout=0.35, context=self.llm._ssl_context(base)) as r:
                     body = json.loads(r.read().decode("utf-8"))
+                    st_str = str(body.get("status") or "").lower()
+                    slots_proc = int(body.get("slots_processing") or 0)
+                    slots_idle = body.get("slots_idle")
+                    is_busy = st_str == "no slot available" or (slots_proc > 0 and slots_idle == 0)
+                    is_ok = r.status == 200 and (st_str == "ok" or is_busy)
                     return name, {
-                        "ok": r.status == 200 and body.get("status") == "ok",
+                        "ok": is_ok,
+                        "busy": bool(is_busy),
                         "latency_ms": round((time.monotonic() - t0) * 1000, 1),
                         **body,
                     }
+            except urllib.error.HTTPError as exc:
+                try:
+                    body = json.loads(exc.read().decode("utf-8"))
+                    st_str = str(body.get("status") or "").lower()
+                    err_str = str(body.get("error") or "").lower()
+                    if st_str == "no slot available" or int(body.get("slots_processing") or 0) > 0:
+                        return name, {
+                            "ok": True,
+                            "busy": True,
+                            "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+                            **body,
+                        }
+                    if "loading" in st_str or "loading" in err_str:
+                        return name, {
+                            "ok": False,
+                            "loading": True,
+                            "status": "loading model",
+                            "error": "ładowanie modelu do RAM",
+                        }
+                except Exception:
+                    pass
+                return name, {"ok": False, "error": str(exc)[:120]}
             except Exception as exc:
+                is_timeout = isinstance(exc, (TimeoutError, socket.timeout)) or (
+                    isinstance(exc, urllib.error.URLError)
+                    and (
+                        isinstance(exc.reason, (TimeoutError, socket.timeout))
+                        or "timed out" in str(exc.reason).lower()
+                    )
+                ) or "timed out" in str(exc).lower()
+                if is_timeout:
+                    fb = _probe_props_fallback()
+                    if fb is not None:
+                        return name, fb
                 return name, {"ok": False, "error": str(exc)[:120]}
 
         res: dict[str, dict[str, Any]] = {}
@@ -1766,12 +1842,25 @@ class AlfredAdminContext:
     def overview(self) -> dict[str, Any]:
         persons_ov = self.list_persons_overview()
         containers = self.docker.list_alfred_containers()
+        llms = self.probe_llms(containers=containers)
+        ts_iso = dt.datetime.now().astimezone().isoformat()
+        up = sum(1 for c in containers if c.get("state") == "running")
+        self._header_status_cache = (
+            time.monotonic(),
+            {
+                "timestamp": ts_iso,
+                "debug_mode": self.debug_mode,
+                "containers_running": up,
+                "containers_total": len(containers),
+                "llms": llms,
+            },
+        )
         return {
-            "timestamp": dt.datetime.now().astimezone().isoformat(),
+            "timestamp": ts_iso,
             "vaults_accessible": bool(self.debug_mode),
             "debug_mode": self.debug_mode,
             "containers": containers,
-            "llms": self.probe_llms(containers=containers),
+            "llms": llms,
             "redis": self.redis_stats(),
             "gemini_router": {
                 "api_key_set": bool(self.gemini.api_key),

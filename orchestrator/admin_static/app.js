@@ -548,6 +548,9 @@ function stopBridgePolling() {
 
 async function refreshActiveTab() {
   try {
+    if (activeTab !== "overview" && activeTab !== "chat") {
+      pingHeaderStatus({ silent: true });
+    }
     if (activeTab === "overview") await loadOverview();
     else if (activeTab === "proactive") await loadProactiveTab(false);
     else if (activeTab === "memory") await loadMemory();
@@ -575,11 +578,27 @@ function updateLiveStatusPill(data) {
     ? Number(data.containers_total)
     : (data.containers || []).length;
   const dbg = data.debug_mode ? " • 🐛 DEBUG" : "";
-  const bOk = !!data.llms?.bocian?.ok;
-  const gOk = !!data.llms?.gemma?.ok;
-  const qOk = !!data.llms?.["qwen-flash"]?.ok;
-  const qPart = qOk ? " • Qwen ON" : "";
-  pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${bOk ? "OK" : "OFF"} • Gemma ${gOk ? "OK" : "OFF"}${qPart}${dbg}`;
+  const bInfo = data.llms?.bocian || {};
+  const gInfo = data.llms?.gemma || {};
+  const qInfo = data.llms?.["qwen-flash"] || {};
+  const bOk = !!bInfo.ok;
+  const gOk = !!gInfo.ok;
+  const qOk = !!qInfo.ok;
+  const fmtLbl = (inf) => (inf.ok ? (inf.busy ? "⚙️" : "OK") : (inf.loading ? "⏳" : "OFF"));
+  const fmtTip = (name, inf) => {
+    if (inf.ok) {
+      const state = inf.busy ? "pracuje (wszystkie sloty zajęte)" : "wolny";
+      const lat = inf.latency_ms != null ? `, ${inf.latency_ms} ms` : "";
+      return `${name}: ${state}${lat}`;
+    }
+    if (inf.loading) return `${name}: ładowanie modelu do RAM`;
+    return `${name}: ${inf.error || "wyłączony"}`;
+  };
+  const bLbl = fmtLbl(bInfo);
+  const gLbl = fmtLbl(gInfo);
+  const qPart = qOk ? (qInfo.busy ? " • Qwen ⚙️" : " • Qwen ON") : (qInfo.loading ? " • Qwen ⏳" : "");
+  pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${bLbl} • Gemma ${gLbl}${qPart}${dbg}`;
+  pill.title = [fmtTip("Bocian", bInfo), fmtTip("Gemma", gInfo), fmtTip("Qwen-Flash", qInfo)].join(" | ");
   pill.className = "pill " + (bOk && gOk ? "pill-ok" : "pill-warn");
 }
 
@@ -2401,8 +2420,12 @@ async function loadOverview() {
     const info = ov.llms?.[k] || {};
     const ok = !!info.ok;
     const badge = ok
-      ? `<span class="pill pill-ok">ONLINE (${info.latency_ms} ms)</span>`
-      : (k === "qwen-flash" ? `<span class="pill pill-muted">UŚPIONY (niedziela 03:30)</span>` : `<span class="pill pill-err">OFFLINE</span>`);
+      ? (info.busy
+        ? `<span class="pill pill-blue">⚙️ PRACUJE (${info.latency_ms} ms)</span>`
+        : `<span class="pill pill-ok">ONLINE (${info.latency_ms} ms)</span>`)
+      : (info.loading
+        ? `<span class="pill pill-warn">⏳ ŁADOWANIE MODELU</span>`
+        : (k === "qwen-flash" ? `<span class="pill pill-muted">UŚPIONY (niedziela 03:30)</span>` : `<span class="pill pill-err">OFFLINE</span>`));
     const slots = ok ? `Sloty wolne: ${info.slots_idle ?? "?"}, zajęte: ${info.slots_processing ?? 0}` : (info.error || "Zatrzymany");
     return `<div class="kpi-card">
       <div class="card-header"><div class="kpi-title">${esc(title)}</div>${badge}</div>
