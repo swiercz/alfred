@@ -564,20 +564,36 @@ async function refreshActiveTab() {
   }
 }
 
-async function pingHeaderStatus() {
+function updateLiveStatusPill(data) {
+  const pill = $("#live-status-pill");
+  if (!pill || !data) return;
+  if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
+  const up = data.containers_running != null
+    ? Number(data.containers_running)
+    : (data.containers || []).filter((c) => c.state === "running").length;
+  const tot = data.containers_total != null
+    ? Number(data.containers_total)
+    : (data.containers || []).length;
+  const dbg = data.debug_mode ? " • 🐛 DEBUG" : "";
+  const bOk = !!data.llms?.bocian?.ok;
+  const gOk = !!data.llms?.gemma?.ok;
+  const qOk = !!data.llms?.["qwen-flash"]?.ok;
+  const qPart = qOk ? " • Qwen ON" : "";
+  pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${bOk ? "OK" : "OFF"} • Gemma ${gOk ? "OK" : "OFF"}${qPart}${dbg}`;
+  pill.className = "pill " + (bOk && gOk ? "pill-ok" : "pill-warn");
+}
+
+async function pingHeaderStatus({ silent = false } = {}) {
   try {
-    const ov = await apiJson("/api/overview");
-    setDebugModeUI(ov.debug_mode);
-    const up = (ov.containers || []).filter((c) => c.state === "running").length;
-    const tot = (ov.containers || []).length;
-    const pill = $("#live-status-pill");
-    const dbg = ov.debug_mode ? " • 🐛 DEBUG" : "";
-    pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}${dbg}`;
-    pill.className = "pill " + (ov.llms?.bocian?.ok && ov.llms?.gemma?.ok ? "pill-ok" : "pill-warn");
+    const st = await apiJson("/api/status/header");
+    updateLiveStatusPill(st);
   } catch {
+    if (silent) return;
     const pill = $("#live-status-pill");
-    pill.textContent = "Błąd połączenia z API";
-    pill.className = "pill pill-err";
+    if (pill && pill.textContent.includes("Ładowanie")) {
+      pill.textContent = "Błąd połączenia z API";
+      pill.className = "pill pill-err";
+    }
   }
 }
 
@@ -2373,12 +2389,7 @@ audioQueue.onIdle = (wasAborted) => {
 
 async function loadOverview() {
   const ov = await apiJson("/api/overview");
-  setDebugModeUI(ov.debug_mode);
-  const up = (ov.containers || []).filter((c) => c.state === "running").length;
-  const pill = $("#live-status-pill");
-  const dbg = ov.debug_mode ? " • 🐛 DEBUG" : "";
-  pill.textContent = `● ${up}/${ov.containers.length} kontenerów • Bocian ${ov.llms?.bocian?.ok ? "OK" : "OFF"} • Gemma ${ov.llms?.gemma?.ok ? "OK" : "OFF"}${dbg}`;
-  pill.className = "pill " + (ov.llms?.bocian?.ok && ov.llms?.gemma?.ok ? "pill-ok" : "pill-warn");
+  updateLiveStatusPill(ov);
 
   // LLM cards
   const llmMeta = [
@@ -7141,11 +7152,15 @@ document.addEventListener("DOMContentLoaded", () => {
   loadBiometricsStatus({ silent: true });
   loadGlobalTtsConfig({ silent: true });
 
+  // Always load topbar LLM & container status immediately on every tab (fixes stuck "Ładowanie…")
+  pingHeaderStatus();
+  setInterval(() => {
+    if (!document.hidden) pingHeaderStatus({ silent: true });
+  }, 30000);
+
   const initialTab = (window.location.hash || "").replace(/^#/, "");
   if (initialTab && TAB_TITLES[initialTab]) {
     switchTab(initialTab);
-  } else {
-    pingHeaderStatus();
   }
 
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));

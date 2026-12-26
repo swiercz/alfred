@@ -1533,27 +1533,65 @@ class AlfredAdminContext:
                 pass
         return out
 
-    def probe_llms(self) -> dict[str, dict[str, Any]]:
+    def probe_llms(self, *, containers: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
         targets = {
             "bocian": self.llm.urls["continuous"],
             "gemma": self.llm.urls["night"],
             "qwen-flash": os.environ.get("QWEN_HEALTH_URL", "http://qwen-flash:8080"),
         }
-        res: dict[str, dict[str, Any]] = {}
-        for name, base in targets.items():
+        # Avoid 2.5s DNS timeout probing qwen-flash when Docker confirms its container is stopped (runs Sun 03:30)
+        running_services: set[str] | None = None
+        if containers:
+            running_services = {
+                str(c.get("service") or "").strip().lower()
+                for c in containers
+                if str(c.get("state") or "").strip().lower() == "running"
+            }
+
+        def _probe_one(name: str, base: str) -> tuple[str, dict[str, Any]]:
+            if name == "qwen-flash" and running_services is not None and "qwen-flash" not in running_services:
+                return name, {"ok": False, "status": "stopped", "error": "wyłączony (harmonogram ndz 03:30)"}
             t0 = time.monotonic()
             try:
                 req = urllib.request.Request(f"{base.rstrip('/')}/health", method="GET")
-                with urllib.request.urlopen(req, timeout=2.5, context=self.llm._ssl_context(base)) as r:
+                with urllib.request.urlopen(req, timeout=1.5, context=self.llm._ssl_context(base)) as r:
                     body = json.loads(r.read().decode("utf-8"))
-                    res[name] = {
+                    return name, {
                         "ok": r.status == 200 and body.get("status") == "ok",
                         "latency_ms": round((time.monotonic() - t0) * 1000, 1),
                         **body,
                     }
             except Exception as exc:
-                res[name] = {"ok": False, "error": str(exc)[:120]}
+                return name, {"ok": False, "error": str(exc)[:120]}
+
+        res: dict[str, dict[str, Any]] = {}
+        with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+            futs = [pool.submit(_probe_one, name, base) for name, base in targets.items()]
+            for fut in futs:
+                k, v = fut.result()
+                res[k] = v
         return res
+
+    def header_status(self) -> dict[str, Any]:
+        """Ultra-fast topbar status payload (containers + parallel LLM health, cached 4s, ~20ms cold)."""
+        now = time.monotonic()
+        cached = getattr(self, "_header_status_cache", None)
+        if cached is not None and (now - float(cached[0])) < 4.0:
+            return cached[1]
+        containers = self.docker.list_alfred_containers()
+        llms = self.probe_llms(containers=containers)
+        up = sum(1 for c in containers if c.get("state") == "running")
+        payload = {
+            "timestamp": dt.datetime.now().astimezone().isoformat(),
+            "debug_mode": self.debug_mode,
+            "containers_running": up,
+            "containers_total": len(containers),
+            "llms": llms,
+        }
+        self._header_status_cache = (now, payload)
+        return payload
 
     def redis_stats(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -1727,12 +1765,13 @@ class AlfredAdminContext:
 
     def overview(self) -> dict[str, Any]:
         persons_ov = self.list_persons_overview()
+        containers = self.docker.list_alfred_containers()
         return {
             "timestamp": dt.datetime.now().astimezone().isoformat(),
             "vaults_accessible": bool(self.debug_mode),
             "debug_mode": self.debug_mode,
-            "containers": self.docker.list_alfred_containers(),
-            "llms": self.probe_llms(),
+            "containers": containers,
+            "llms": self.probe_llms(containers=containers),
             "redis": self.redis_stats(),
             "gemini_router": {
                 "api_key_set": bool(self.gemini.api_key),
@@ -6036,6 +6075,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._serve_static("index.html")
                 elif path.startswith("/static/"):
                     self._serve_static(path[len("/static/") :])
+                elif path == "/api/status/header":
+                    self._send_json(ctx.header_status())
                 elif path == "/api/overview":
                     self._send_json(ctx.overview())
                 elif path == "/api/memory/stats":
