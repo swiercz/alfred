@@ -39,7 +39,7 @@ Porządkujesz wiedzę domu z dnia {{date}}. Masz streszczenia rozmów z tego dni
 </data>
 
 Zwróć wyłącznie JSON:
-- new_facts: nowe trwałe fakty warte zapamiętania za tydzień albo później (także nowe wersje zmienionych faktów): content, about, category, scope (zachowaj zakres z rozmowy; w razie wątpliwości sejf osoby), secret_cue (dosłowna prośba o tajemnicę albo null — dla zwykłych faktów zawsze null). Pomiń fakty już będące w bazie i drobiazgi ważne tylko dziś (np. obiad);
+- new_facts: nowe trwałe fakty warte zapamiętania za tydzień albo później (także nowe wersje zmienionych faktów): content, about, category, scope (zachowaj zakres z rozmowy; w razie wątpliwości sejf osoby), secret_cue (dosłowna prośba o tajemnicę albo null — dla zwykłych faktów zawsze null), source_l2_refs (lista numerów N z tagów [L2#N] rozmów źródłowych albo []). Pomiń fakty już będące w bazie i drobiazgi ważne tylko dziś (np. obiad);
 - updates: fakty z bazy, które się zdezaktualizowały albo są sprzeczne z nowymi: [{"fact_id": ..., "change": "outdated" albo "contradicted", "note": krótko po polsku}];
 - entities: osoby, miejsca, wydarzenia, przedmioty, organizacje i tematy z nowych faktów (także domownicy, których dotyczy fakt): [{"name": ..., "kind": "person", "place", "event", "object", "organization" albo "topic", "aliases": [...]}];
 - relations: tylko pewne powiązania: [{"subject": nazwa, "predicate": krótki opis po polsku, "object": nazwa}]; niepewne powiązania osób pomiń.

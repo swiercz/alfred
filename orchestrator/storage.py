@@ -303,7 +303,7 @@ class PostgresStore:
         stt_model_refined: str,
         confidence: float | None = None,
     ) -> bool:
-        """Apply accurate 2nd-pass STT text to an archived L1 utterance (also updates search_tsv)."""
+        """Apply accurate 2nd-pass STT text to an archived L1 utterance (updates search_tsv & flags L2 recompress)."""
         with self._tx() as cur:
             cur.execute(
                 """
@@ -313,10 +313,152 @@ class PostgresStore:
                     stt_model_refined = %s,
                     confidence = COALESCE(%s, confidence)
                 WHERE external_utterance_id = %s
+                RETURNING session_id
                 """,
                 (text_refined, text_refined, stt_model_refined, confidence, external_utterance_id),
             )
-            return cur.rowcount > 0
+            row = cur.fetchone()
+            if not row:
+                return False
+            sid = row[0]
+            if sid:
+                cur.execute(
+                    "UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = %s",
+                    (sid,),
+                )
+            return True
+
+    def link_l1_to_l2_session(
+        self,
+        session_id: str,
+        *,
+        utterance_ids: Sequence[int] = (),
+        external_utterance_ids: Sequence[str] = (),
+    ) -> int:
+        """Link archived memory_l1 rows to the memory_l2 session_id that compressed them."""
+        uids = [int(x) for x in utterance_ids if x is not None]
+        ext_ids = [str(x) for x in external_utterance_ids if x]
+        if not uids and not ext_ids:
+            return 0
+        updated = 0
+        with self._tx() as cur:
+            if uids:
+                cur.execute(
+                    "UPDATE memory_l1 SET session_id = %s WHERE utterance_id = ANY(%s)",
+                    (session_id, uids),
+                )
+                updated += int(cur.rowcount)
+            if ext_ids:
+                cur.execute(
+                    "UPDATE memory_l1 SET session_id = %s WHERE external_utterance_id = ANY(%s)",
+                    (session_id, ext_ids),
+                )
+                updated += int(cur.rowcount)
+        return updated
+
+    def fetch_uncompressed_l1_batches(
+        self,
+        *,
+        max_batches: int = 12,
+        max_utts_per_batch: int = 30,
+        zone: str | None = None,
+        gap_minutes: int = 30,
+    ) -> list[dict[str, Any]]:
+        """Group memory_l1 utterances without an L2 session (`session_id IS NULL`) into per-zone time batches."""
+        clauses = ["session_id IS NULL"]
+        params: list[Any] = []
+        if zone:
+            clauses.append("zone = %s")
+            params.append(zone)
+        row_limit = max(100, int(max_batches) * int(max_utts_per_batch) * 2)
+        params.append(row_limit)
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT utterance_id, zone, speaker, COALESCE(text_refined, text) AS eff_text, ts, external_utterance_id
+                FROM memory_l1
+                WHERE {' AND '.join(clauses)}
+                ORDER BY zone ASC, ts ASC, utterance_id ASC
+                LIMIT %s
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+
+        batches: list[dict[str, Any]] = []
+        cur_batch: dict[str, Any] | None = None
+        last_ts: dt.datetime | None = None
+        gap_delta = dt.timedelta(minutes=max(1, int(gap_minutes)))
+
+        for r in rows:
+            utt = {
+                "utterance_id": int(r[0]),
+                "zone": str(r[1]),
+                "speaker": str(r[2] or "domownik"),
+                "text": str(r[3] or ""),
+                "ts": r[4],
+                "external_utterance_id": r[5],
+            }
+            need_new = (
+                cur_batch is None
+                or cur_batch["zone"] != utt["zone"]
+                or len(cur_batch["utterances"]) >= max_utts_per_batch
+                or (last_ts is not None and utt["ts"] is not None and (utt["ts"] - last_ts) > gap_delta)
+            )
+            if need_new:
+                if len(batches) >= max_batches:
+                    break
+                cur_batch = {"zone": utt["zone"], "utterances": []}
+                batches.append(cur_batch)
+            cur_batch["utterances"].append(utt)
+            last_ts = utt["ts"]
+        return batches
+
+    def fetch_l2_needing_recompress(self, *, limit: int = 8) -> list[dict[str, Any]]:
+        """Return L2 sessions flagged `needs_recompress = TRUE` (e.g. after 2nd-pass Whisper refinement) with their L1 lines."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT session_id, zone, participants, active_topic
+                FROM memory_l2
+                WHERE needs_recompress = TRUE
+                ORDER BY updated_at ASC
+                LIMIT %s
+                """,
+                (max(1, int(limit)),),
+            )
+            sess_rows = cur.fetchall()
+            out: list[dict[str, Any]] = []
+            for s in sess_rows:
+                sid = str(s[0])
+                cur.execute(
+                    """
+                    SELECT utterance_id, speaker, COALESCE(text_refined, text) AS eff_text, ts
+                    FROM memory_l1
+                    WHERE session_id = %s
+                    ORDER BY ts ASC, utterance_id ASC
+                    LIMIT 120
+                    """,
+                    (sid,),
+                )
+                utts = [
+                    {"utterance_id": int(u[0]), "speaker": str(u[1] or "domownik"), "text": str(u[2] or ""), "ts": u[3]}
+                    for u in cur.fetchall()
+                ]
+                out.append(
+                    {
+                        "session_id": sid,
+                        "zone": str(s[1]),
+                        "participants": list(s[2] or []),
+                        "topic": str(s[3] or ""),
+                        "utterances": utts,
+                    }
+                )
+            return out
+
+    def clear_l2_recompress_flag(self, session_id: str) -> None:
+        with self._tx() as cur:
+            cur.execute("UPDATE memory_l2 SET needs_recompress = FALSE WHERE session_id = %s", (str(session_id),))
 
     def delete_recent_l1(self, *, zone: str, seconds: int = 60) -> int:
         """Delete recent L1 rows from PostgreSQL (used by F16 'zapomnij' and REMOTE_AUDIENCE ~60s scrub)."""
@@ -491,6 +633,180 @@ class PostgresStore:
                 }
                 for r in cur.fetchall()
             ]
+
+    def fetch_l2_for_consolidation(
+        self,
+        *,
+        days: int = 1,
+        hours: int | None = None,
+        limit: int = 100,
+        only_pending: bool = True,
+        deep: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Fetch L2 threads eligible for L2->L3 consolidation (incremental by default via watermark columns)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        if hours is not None:
+            clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 hour')")
+            params.append(int(hours))
+        else:
+            clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 day')")
+            params.append(int(days))
+        if only_pending:
+            col = "deep_consolidated_at" if deep else "consolidated_at"
+            clauses.append(f"({col} IS NULL OR updated_at > {col})")
+        params.append(max(1, int(limit)))
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT session_id, zone, active_topic, rolling_summary, updated_at, consolidated_at, deep_consolidated_at
+                FROM (
+                    SELECT session_id, zone, active_topic, rolling_summary, updated_at, consolidated_at, deep_consolidated_at
+                    FROM memory_l2
+                    WHERE {' AND '.join(clauses)}
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                ) sub
+                ORDER BY updated_at ASC
+                """,
+                tuple(params),
+            )
+            return [
+                {
+                    "session_id": str(r[0]),
+                    "zone": str(r[1]),
+                    "topic": str(r[2] or ""),
+                    "summary": format_l2_rolling_summary(r[3]),
+                    "updated_at": r[4].isoformat() if r[4] else "",
+                    "consolidated_at": r[5].isoformat() if r[5] else None,
+                    "deep_consolidated_at": r[6].isoformat() if r[6] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+    def mark_l2_consolidated(self, session_ids: Sequence[str], *, deep: bool = False) -> int:
+        sids = [str(s) for s in session_ids if s]
+        if not sids:
+            return 0
+        with self._tx() as cur:
+            if deep:
+                cur.execute(
+                    """
+                    UPDATE memory_l2
+                    SET deep_consolidated_at = NOW(),
+                        consolidated_at = COALESCE(consolidated_at, NOW())
+                    WHERE session_id = ANY(%s)
+                    """,
+                    (sids,),
+                )
+            else:
+                cur.execute(
+                    "UPDATE memory_l2 SET consolidated_at = NOW() WHERE session_id = ANY(%s)",
+                    (sids,),
+                )
+            return int(cur.rowcount)
+
+    def link_l3_to_l2_sources(
+        self,
+        fact_id: int,
+        l2_session_ids: Sequence[str],
+        *,
+        relation_type: str = "extracted",
+    ) -> int:
+        """Record M:N provenance between a memory_l3 fact and its source memory_l2 session(s).
+
+        When a new L2 thread corroborates an existing L3 fact (`relation_type='corroborated'`),
+        automatically boosts `memory_l3.confidence` (capped at 1.0).
+        """
+        rel = relation_type if relation_type in ("extracted", "corroborated", "updated") else "extracted"
+        sids = list(dict.fromkeys(str(s) for s in l2_session_ids if s))
+        if not fact_id or not sids:
+            return 0
+        inserted = 0
+        with self._tx() as cur:
+            for sid in sids:
+                cur.execute(
+                    """
+                    INSERT INTO memory_l3_sources (fact_id, l2_session_id, relation_type)
+                    SELECT %s, m.session_id, %s
+                    FROM memory_l2 m
+                    WHERE m.session_id = %s
+                    ON CONFLICT (fact_id, l2_session_id, relation_type) DO NOTHING
+                    """,
+                    (int(fact_id), rel, sid),
+                )
+                inserted += int(cur.rowcount)
+            if rel == "corroborated" and inserted > 0:
+                cur.execute(
+                    "UPDATE memory_l3 SET confidence = LEAST(1.0, confidence + %s) WHERE fact_id = %s",
+                    (0.05 * inserted, int(fact_id)),
+                )
+        return inserted
+
+    def dreaming_queue_summary(self) -> dict[str, Any]:
+        """Live counts of pending L1->L2, L2->L3, and Weekly 90d dreaming work + recent kb_jobs (vault-free)."""
+        with self._tx() as cur:
+            cur.execute("SELECT COUNT(*) FROM memory_l1 WHERE session_id IS NULL")
+            l1_unlinked = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM memory_l1 WHERE session_id IS NOT NULL")
+            l1_linked = int(cur.fetchone()[0])
+            cur.execute(
+                "SELECT COUNT(*) FROM messages_archive WHERE compressed_to_l2 = FALSE AND scope NOT LIKE 'PRIVATE:%%'"
+            )
+            chats_uncompressed = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM memory_l2 WHERE needs_recompress = TRUE")
+            l2_recompress = int(cur.fetchone()[0])
+            cur.execute("SELECT COUNT(*) FROM memory_l2 WHERE consolidated_at IS NULL OR updated_at > consolidated_at")
+            l2_pending_l3 = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT COUNT(*),
+                       COUNT(*) FILTER (WHERE deep_consolidated_at IS NULL OR updated_at > deep_consolidated_at)
+                FROM memory_l2
+                WHERE updated_at >= NOW() - INTERVAL '90 days'
+                """
+            )
+            l2_total_90d, l2_pending_weekly = cur.fetchone()
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM memory_l3_sources s
+                JOIN memory_l3 f ON f.fact_id = s.fact_id
+                WHERE f.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(f.flags))
+                """
+            )
+            l3_links = int(cur.fetchone()[0])
+            cur.execute(
+                """
+                SELECT job_id, kind, started_at, finished_at, lookback_days, status, stats
+                FROM kb_jobs
+                ORDER BY started_at DESC
+                LIMIT 8
+                """
+            )
+            jobs = [
+                {
+                    "job_id": int(r[0]),
+                    "kind": r[1],
+                    "started_at": r[2].isoformat() if r[2] else None,
+                    "finished_at": r[3].isoformat() if r[3] else None,
+                    "lookback_days": int(r[4] or 0),
+                    "status": r[5],
+                    "stats": r[6] or {},
+                }
+                for r in cur.fetchall()
+            ]
+        return {
+            "l1_uncompressed_voice": l1_unlinked,
+            "l1_linked_to_l2": l1_linked,
+            "l1_uncompressed_chats": chats_uncompressed,
+            "l2_needs_recompress": l2_recompress,
+            "l2_pending_l3": l2_pending_l3,
+            "l2_pending_weekly_90d": int(l2_pending_weekly or 0),
+            "l2_total_90d": int(l2_total_90d or 0),
+            "l3_linked_sources": l3_links,
+            "recent_jobs": jobs,
+        }
 
     def recent_l3_facts(self, *, days: int = 90, limit: int = 200) -> list[L3Fact]:
         with self._tx() as cur:
@@ -1613,7 +1929,7 @@ class PostgresStore:
                 cur.execute(
                     f"""
                     SELECT utterance_id, zone, speaker, text, text_refined, stt_model_fast, stt_model_refined,
-                           confidence, priority, node_id, audio_duration_ms, ts
+                           confidence, priority, node_id, audio_duration_ms, ts, session_id
                     FROM memory_l1
                     WHERE {' AND '.join(clauses)}
                     ORDER BY ts DESC LIMIT %s
@@ -1634,6 +1950,7 @@ class PostgresStore:
                         "node_id": r[9],
                         "duration_ms": int(r[10]) if r[10] is not None else None,
                         "ts": r[11].isoformat() if r[11] else None,
+                        "session_id": r[12],
                     }
                     for r in cur.fetchall()
                 ]
@@ -1642,18 +1959,28 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 if z:
-                    clauses.append("zone = %s")
+                    clauses.append("m.zone = %s")
                     params.append(z)
                 if q:
-                    clauses.append("(active_topic ILIKE %s OR rolling_summary ILIKE %s)")
-                    params.extend([f"%{q}%", f"%{q}%"])
+                    clauses.append("(m.active_topic ILIKE %s OR m.rolling_summary ILIKE %s OR m.session_id ILIKE %s)")
+                    params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT session_id, zone, active_topic, participants, positions, rolling_summary, started_at, updated_at
-                    FROM memory_l2
+                    SELECT m.session_id, m.zone, m.active_topic, m.participants, m.positions, m.rolling_summary,
+                           m.started_at, m.updated_at, m.consolidated_at, m.deep_consolidated_at, m.needs_recompress,
+                           (m.embedding IS NOT NULL) AS has_embedding,
+                           (SELECT COUNT(*) FROM memory_l1 l1 WHERE l1.session_id = m.session_id) AS l1_count,
+                           (SELECT COUNT(*) FROM messages_archive ma WHERE ma.l2_session_id = m.session_id AND ma.scope NOT LIKE 'PRIVATE:%%') AS chat_msg_count,
+                           (SELECT COUNT(DISTINCT s.fact_id)
+                            FROM memory_l3_sources s
+                            JOIN memory_l3 f ON f.fact_id = s.fact_id
+                            WHERE s.l2_session_id = m.session_id
+                              AND f.scope NOT LIKE 'PRIVATE:%%'
+                              AND NOT ('SECRET' = ANY(f.flags))) AS l3_count
+                    FROM memory_l2 m
                     WHERE {' AND '.join(clauses)}
-                    ORDER BY updated_at DESC LIMIT %s
+                    ORDER BY m.updated_at DESC LIMIT %s
                     """,
                     tuple(params),
                 )
@@ -1667,25 +1994,44 @@ class PostgresStore:
                         "summary": r[5],
                         "started_at": r[6].isoformat() if r[6] else None,
                         "updated_at": r[7].isoformat() if r[7] else None,
+                        "consolidated_at": r[8].isoformat() if r[8] else None,
+                        "deep_consolidated_at": r[9].isoformat() if r[9] else None,
+                        "needs_recompress": bool(r[10]),
+                        "has_embedding": bool(r[11]),
+                        "l1_count": int(r[12] or 0),
+                        "chat_msg_count": int(r[13] or 0),
+                        "l3_count": int(r[14] or 0),
                     }
                     for r in cur.fetchall()
                 ]
 
             if layer == "l3":
                 # HARD VAULT ISOLATION: never return PRIVATE:* or SECRET rows (even in debug mode!)
-                clauses = ["scope NOT LIKE 'PRIVATE:%%'", "NOT ('SECRET' = ANY(flags))"]
+                clauses = ["f.scope NOT LIKE 'PRIVATE:%%'", "NOT ('SECRET' = ANY(f.flags))"]
                 params = []
                 if q:
-                    clauses.append("(content ILIKE %s OR category ILIKE %s OR source ILIKE %s)")
+                    clauses.append("(f.content ILIKE %s OR f.category ILIKE %s OR f.source ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT fact_id, scope, category, owner_id, content, source, confidence, confirmed,
-                           flags, known_to, hidden_from, (embedding IS NOT NULL) AS has_embedding, created_at
-                    FROM memory_l3
+                    SELECT f.fact_id, f.scope, f.category, f.owner_id, f.content, f.source, f.confidence, f.confirmed,
+                           f.flags, f.known_to, f.hidden_from, (f.embedding IS NOT NULL) AS has_embedding, f.created_at,
+                           COALESCE(
+                               (SELECT json_agg(json_build_object(
+                                    'session_id', s.l2_session_id,
+                                    'zone', m.zone,
+                                    'topic', m.active_topic,
+                                    'relation_type', s.relation_type
+                                ))
+                                FROM memory_l3_sources s
+                                JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id),
+                               '[]'::json
+                           ) AS source_l2
+                    FROM memory_l3 f
                     WHERE {' AND '.join(clauses)}
-                    ORDER BY created_at DESC LIMIT %s
+                    ORDER BY f.created_at DESC LIMIT %s
                     """,
                     tuple(params),
                 )
@@ -1704,6 +2050,7 @@ class PostgresStore:
                         "hidden_from": list(r[10] or []),
                         "has_embedding": bool(r[11]),
                         "ts": r[12].isoformat() if r[12] else None,
+                        "source_l2": list(r[13] or []),
                     }
                     for r in cur.fetchall()
                 ]
@@ -2372,14 +2719,16 @@ class PostgresStore:
         flags: list[str] | None = None,
         known_to: list[str] | None = None,
         hidden_from: list[str] | None = None,
+        confidence: float | None = None,
         confirmed: bool = False,
     ) -> int:
+        eff_conf = float(confidence) if confidence is not None else (1.0 if confirmed else 0.85)
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l3 (
-                    scope, flags, known_to, hidden_from, owner_id, category, content, source, confirmed
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    scope, flags, known_to, hidden_from, owner_id, category, content, source, confidence, confirmed
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING fact_id
                 """,
                 (
@@ -2391,6 +2740,7 @@ class PostgresStore:
                     category,
                     content,
                     source,
+                    eff_conf,
                     bool(confirmed),
                 ),
             )

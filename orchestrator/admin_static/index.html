@@ -223,6 +223,77 @@
 
         <div class="grid-4" id="memory-kpi-cards"></div>
 
+        <!-- Manual Dreaming Triggers (L1->L2, L2->L3, Weekly 90d) + Lineage Queue Status -->
+        <div class="card">
+          <div class="card-header">
+            <h2>🌙 Ręczne uruchamianie Dreaming i powiązania L1 → L2 ↔ L3</h2>
+            <div class="btn-row">
+              <span id="dreaming-state-pill" class="pill pill-muted">Bezczynny</span>
+              <button type="button" id="btn-dreaming-refresh" class="btn btn-secondary btn-sm">↻ Status kolejek</button>
+            </div>
+          </div>
+          <div id="dreaming-queues-bar" class="quick-prompts mt-4"></div>
+          <div class="grid-3 mt-12">
+            <div class="kpi-card">
+              <div class="card-header">
+                <div class="kpi-title">⚡ 1. Kompresja L1 → L2</div>
+                <span class="pill pill-blue">Gemma-4-12B</span>
+              </div>
+              <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Whisper <code>refined</code> i opcjonalnie kompresuje czaty do L2 (<code>pgvector</code>).</div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="dream-l1-chats" checked /> Z czatami WA/Msg/Signal</label>
+              </div>
+              <div class="inline-controls mt-8">
+                <select id="dream-l1-batches" class="select-sm" title="Maksymalna liczba paczek">
+                  <option value="4" selected>Do 4 paczek</option>
+                  <option value="8">Do 8 paczek</option>
+                  <option value="16">Do 16 paczek</option>
+                </select>
+                <button type="button" id="btn-dream-l1-l2" class="btn btn-primary btn-sm">⚡ Uruchom L1 → L2</button>
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="card-header">
+                <div class="kpi-title">🧠 2. Konsolidacja L2 → L3 + KG</div>
+                <span class="pill pill-blue">Gemma-4-12B</span>
+              </div>
+              <div class="kpi-sub">Wydobywa fakty L3 (<code>pgvector</code>), encje i relacje KG oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code> (przyrostowo bez powtarzania niezmienionych L2).</div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="dream-l2-force" /> Wymuś ponownie (także skonsolidowane)</label>
+              </div>
+              <div class="inline-controls mt-8">
+                <select id="dream-l2-days" class="select-sm" title="Zakres dni wstecz">
+                  <option value="1">Ostatnie 24 h</option>
+                  <option value="7" selected>Ostatnie 7 dni</option>
+                  <option value="30">Ostatnie 30 dni</option>
+                  <option value="90">Ostatnie 90 dni</option>
+                </select>
+                <button type="button" id="btn-dream-l2-l3" class="btn btn-primary btn-sm">🧠 Uruchom L2 → L3</button>
+              </div>
+            </div>
+
+            <div class="kpi-card">
+              <div class="card-header">
+                <div class="kpi-title">🌙 3. Weekly Dreaming (90 dni)</div>
+                <span class="pill pill-purple">Głębokie łączenie</span>
+              </div>
+              <div class="kpi-sub">Łączy fakty z wielu tygodni, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3.</div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="dream-weekly-only-pending" /> Tylko nowe/zmienione L2 (szybciej)</label>
+              </div>
+              <div class="inline-controls mt-8">
+                <select id="dream-weekly-engine" class="select-sm" title="Wybierz model wykonawczy">
+                  <option value="gemma" selected>Gemma-4-12B (od razu, bez pauzy Bociana)</option>
+                  <option value="qwen-flash">Qwen3.8-Flash-Next (swap Bociana ~7–10 min)</option>
+                </select>
+                <button type="button" id="btn-dream-weekly" class="btn btn-primary btn-sm">🌙 Uruchom Weekly</button>
+              </div>
+            </div>
+          </div>
+          <div id="dreaming-job-status" class="mt-12"></div>
+        </div>
+
         <!-- Chat Apps Per-Platform Stats & Selective Delete (preserves logins) -->
         <div class="card">
           <div class="card-header">

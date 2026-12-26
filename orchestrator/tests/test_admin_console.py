@@ -185,6 +185,45 @@ class _FakePG:
     def record_kb_job(self, **_kw: Any) -> int:
         return 1
 
+    def fetch_uncompressed_l1_batches(self, **_kw: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "zone": "biuro",
+                "utterances": [
+                    {"utterance_id": 101, "zone": "biuro", "speaker": "przemek", "text": "Spotykamy się z Tomkiem w sobotę o 18:00.", "ts": "2026-12-25T10:00:00+00:00"},
+                ],
+            }
+        ] if not getattr(self, "_l1_done", False) else []
+
+    def link_l1_to_l2_session(self, session_id: str, **_kw: Any) -> int:
+        self._l1_done = True
+        return 1
+
+    def fetch_l2_needing_recompress(self, **_kw: Any) -> list[dict[str, Any]]:
+        return []
+
+    def fetch_l2_for_consolidation(self, **_kw: Any) -> list[dict[str, Any]]:
+        return self.recent_l2_summaries()
+
+    def mark_l2_consolidated(self, sids: list[str], **_kw: Any) -> int:
+        return len(sids)
+
+    def link_l3_to_l2_sources(self, fact_id: int, sids: list[str], **_kw: Any) -> int:
+        return len(sids)
+
+    def dreaming_queue_summary(self) -> dict[str, Any]:
+        return {
+            "l1_uncompressed_voice": 0 if getattr(self, "_l1_done", False) else 1,
+            "l1_linked_to_l2": 1 if getattr(self, "_l1_done", False) else 0,
+            "l1_uncompressed_chats": len(self.uncompressed_batches),
+            "l2_needs_recompress": 0,
+            "l2_pending_l3": len(self.saved_l2),
+            "l2_pending_weekly_90d": len(self.saved_l2),
+            "l2_total_90d": len(self.saved_l2),
+            "l3_linked_sources": 1,
+            "recent_jobs": [],
+        }
+
     def delete_recent_l1(self, **_kw: Any) -> int:
         return 2
 
@@ -540,6 +579,37 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertEqual(comp_res["l2_sessions_created"], 1)
                 self.assertEqual(comp_res["l3"]["new_facts"], 1)
                 self.assertEqual(comp_res["remaining_uncompressed"], 0)
+
+                # 2zzz. Manual Dreaming triggers API (GET /api/dreaming/status + L1->L2, L2->L3, Weekly Gemma & Qwen swap)
+                d_stat0 = get_json("/api/dreaming/status")
+                self.assertFalse(d_stat0["job"]["running"])
+                self.assertIn("l1_uncompressed_voice", d_stat0["queues"])
+
+                def _fake_dreaming_skill(skill_name: str, _inputs: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+                    if skill_name == "l2-update":
+                        return {"choices": [{"message": {"content": json.dumps({"zone": "biuro", "participants": ["przemek"], "topic": "Spotkanie sobota", "decisions": ["Spotkanie z Tomkiem w sobotę o 18:00."], "tasks": [], "open_questions": [], "positions": []}, ensure_ascii=False)}}]}
+                    if skill_name == "weekly-dreaming":
+                        return {"choices": [{"message": {"content": json.dumps({"new_facts": [], "updates": [], "entity_merges": [], "relations": []}, ensure_ascii=False)}}]}
+                    return {"choices": [{"message": {"content": json.dumps({"new_facts": [{"content": "Spotkanie z Tomkiem w sobotę o 18:00.", "about": "Tomek", "category": "events", "scope": "HOUSEHOLD", "secret_cue": None, "source_l2_refs": [1]}], "updates": [], "entities": [], "relations": []}, ensure_ascii=False)}}]}
+
+                with patch.object(ctx.llm, "run_skill", side_effect=_fake_dreaming_skill):
+                    r_l1 = post_json("/api/dreaming/l1-to-l2", {"max_batches": 4, "include_chats": False, "sync": True})
+                    self.assertEqual(r_l1["job"]["status"], "done")
+                    self.assertEqual(r_l1["job"]["result"]["voice_l2_created"], 1)
+
+                    r_l2 = post_json("/api/dreaming/l2-to-l3", {"lookback_days": 7, "force": False, "sync": True})
+                    self.assertEqual(r_l2["job"]["status"], "done")
+                    self.assertEqual(r_l2["job"]["result"]["new_facts"], 1)
+                    self.assertEqual(r_l2["job"]["result"]["l3_links_created"], 1)
+
+                    r_wk = post_json("/api/dreaming/weekly", {"lookback_days": 90, "engine": "gemma", "sync": True})
+                    self.assertEqual(r_wk["job"]["status"], "done")
+                    self.assertEqual(r_wk["job"]["engine"], "gemma")
+
+                with patch.object(ctx.docker, "run_weekly_qwen_swap", return_value={"exit_code": 0, "engine": "qwen-flash", "output_tail": "ok"}):
+                    r_qwen = post_json("/api/dreaming/weekly", {"lookback_days": 90, "engine": "qwen-flash", "sync": True})
+                    self.assertEqual(r_qwen["job"]["status"], "done")
+                    self.assertEqual(r_qwen["job"]["engine"], "qwen-flash")
 
                 # 2a. Vault usage in Admin Web Chat MUST follow real HouseMode & channel rules!
                 #     - SOLO_PRZEMEK + public: unlocks PRIVATE:przemek, forces LOCAL Bocian (0 Gemini!),
@@ -966,6 +1036,96 @@ class TestAdminConsoleLivePostgres(unittest.TestCase):
                 cur.execute("DELETE FROM memory_l2 WHERE session_id IN (%s, %s)", (sid_old, sid_cur))
                 if msg_id is not None:
                     cur.execute("DELETE FROM messages_archive WHERE msg_id = %s", (msg_id,))
+
+    def test_live_full_lineage_l1_to_l2_to_l3_and_incremental_watermarks(self) -> None:
+        pg = PostgresStore()
+        ext_uid = "test_lineage_l1_9933"
+        sid1 = "l2:test:lineage_a_9933"
+        sid2 = "l2:test:lineage_b_9933"
+        l1_id: int | None = None
+        pub_fid: int | None = None
+        priv_fid: int | None = None
+        try:
+            # 1. L1 saved unlinked -> appears in fetch_uncompressed_l1_batches -> link_l1_to_l2_session
+            l1_id = pg.save_l1_utterance(
+                zone="biuro",
+                speaker="przemek",
+                text="Testowa wypowiedź lineage 9933.",
+                external_utterance_id=ext_uid,
+            )
+            unlinked = pg.fetch_uncompressed_l1_batches(max_batches=50, zone="biuro")
+            self.assertTrue(any(u["utterance_id"] == l1_id for b in unlinked for u in b["utterances"]))
+
+            pg.upsert_l2_state(
+                session_id=sid1,
+                zone="biuro",
+                state={"participants": ["przemek"], "topic": "Lineage Test A 9933", "decisions": ["Fakt 9933."], "tasks": [], "open_questions": [], "positions": []},
+            )
+            pg.upsert_l2_state(
+                session_id=sid2,
+                zone="chat:whatsapp",
+                state={"participants": ["przemek", "marta"], "topic": "Lineage Test B 9933", "decisions": ["Potwierdzenie 9933."], "tasks": [], "open_questions": [], "positions": []},
+            )
+            self.assertEqual(pg.link_l1_to_l2_session(sid1, external_utterance_ids=[ext_uid]), 1)
+
+            # 2. Whisper 2nd-pass refinement on linked L1 MUST flag memory_l2.needs_recompress = TRUE!
+            self.assertTrue(pg.apply_l1_refinement(external_utterance_id=ext_uid, text_refined="Poprawiona wypowiedź 9933.", stt_model_refined="whisper-turbo"))
+            recomp = pg.fetch_l2_needing_recompress(limit=20)
+            self.assertTrue(any(r["session_id"] == sid1 for r in recomp))
+            pg.clear_l2_recompress_flag(sid1)
+
+            # 3. M:N L2 -> L3 lineage (extracted + corroborated confidence bump) + vault isolation!
+            pub_fid = pg.save_l3_fact_candidate(
+                scope="HOUSEHOLD",
+                owner_id="przemek",
+                category="home",
+                content="Jawny fakt lineage 9933.",
+                source="[dreaming:manual] 9933",
+                confidence=0.80,
+                confirmed=False,
+            )
+            priv_fid = pg.save_l3_fact_candidate(
+                scope="PRIVATE:przemek",
+                owner_id="przemek",
+                category="gift",
+                content="Tajny fakt lineage 9933.",
+                source="[dreaming:manual] 9933",
+                flags=["SECRET"],
+                confirmed=False,
+            )
+            self.assertEqual(pg.link_l3_to_l2_sources(pub_fid, [sid1], relation_type="extracted"), 1)
+            self.assertEqual(pg.link_l3_to_l2_sources(pub_fid, [sid2], relation_type="corroborated"), 1)
+            self.assertEqual(pg.link_l3_to_l2_sources(priv_fid, [sid1], relation_type="extracted"), 1)
+
+            # Confidence bumped 0.80 -> 0.85, and admin_browse_memory shows both L2 sources for pub_fid and l3_count=1 (vault excluded!) for sid1
+            l3_browse = pg.admin_browse_memory("l3", limit=20, query="9933")
+            pub_row = next(r for r in l3_browse if r["id"] == pub_fid)
+            self.assertAlmostEqual(pub_row["confidence"], 0.85, places=2)
+            self.assertEqual({s["session_id"] for s in pub_row["source_l2"]}, {sid1, sid2})
+            self.assertFalse(any(r["id"] == priv_fid for r in l3_browse))
+
+            l2_browse = pg.admin_browse_memory("l2", limit=20, query="9933")
+            sid1_row = next(r for r in l2_browse if r["id"] == sid1)
+            self.assertEqual(sid1_row["l1_count"], 1)
+            self.assertEqual(sid1_row["l3_count"], 1)  # priv_fid strictly excluded!
+
+            # 4. Incremental consolidation watermark skips already-consolidated L2 threads!
+            self.assertEqual(pg.mark_l2_consolidated([sid1], deep=False), 1)
+            pending = pg.fetch_l2_for_consolidation(days=7, only_pending=True, deep=False)
+            p_sids = {r["session_id"] for r in pending}
+            self.assertNotIn(sid1, p_sids)
+            self.assertIn(sid2, p_sids)
+
+            qsum = pg.dreaming_queue_summary()
+            self.assertGreaterEqual(qsum["l3_linked_sources"], 2)
+        finally:
+            with pg._tx() as cur:
+                if l1_id is not None:
+                    cur.execute("DELETE FROM memory_l1 WHERE utterance_id = %s", (l1_id,))
+                fids = [x for x in (pub_fid, priv_fid) if x is not None]
+                if fids:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (fids,))
+                cur.execute("DELETE FROM memory_l2 WHERE session_id IN (%s, %s)", (sid1, sid2))
 
 
 if __name__ == "__main__":

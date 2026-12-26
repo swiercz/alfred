@@ -158,10 +158,18 @@ class DockerUnixClient:
     def available(self) -> bool:
         return os.path.exists(self.socket_path)
 
-    def _request(self, method: str, path: str, *, timeout: float = 10.0) -> tuple[int, bytes]:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float = 10.0,
+    ) -> tuple[int, bytes]:
         conn = _UnixHTTPConnection(self.socket_path, timeout=timeout)
         try:
-            conn.request(method, path)
+            conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
             return resp.status, resp.read()
         finally:
@@ -238,6 +246,59 @@ class DockerUnixClient:
             raise RuntimeError(f"Docker logs {cname} failed (HTTP {status})")
         # Strip Docker multiplexed 8-byte stream framing headers when present
         return self._demux_docker_logs(raw)
+
+    def run_weekly_qwen_swap(self, *, timeout: float = 1800.0) -> dict[str, Any]:
+        """Strictly whitelisted exec inside `alfred-weekly-scheduler-1` running `run_weekly_qwen_flash.sh`."""
+        if not self.available():
+            raise RuntimeError("Docker socket niedostępny — nie można uruchomić swapa Qwen3.8-Flash-Next")
+        cname = "alfred-weekly-scheduler-1"
+        exec_payload = json.dumps(
+            {
+                "AttachStdout": True,
+                "AttachStderr": True,
+                "Tty": False,
+                "Cmd": [
+                    "sh",
+                    "-c",
+                    'sh "${HOST_REPO_ROOT:-/home/swiercz/git/alfred}/deploy/alfred-vm/tools/run_weekly_qwen_flash.sh"',
+                ],
+            }
+        ).encode("utf-8")
+        st, raw = self._request(
+            "POST",
+            f"/containers/{urllib.parse.quote(cname)}/exec",
+            body=exec_payload,
+            headers={"Content-Type": "application/json"},
+            timeout=15.0,
+        )
+        if st not in (200, 201):
+            raise RuntimeError(f"Docker exec create w {cname} nie powiódł się (HTTP {st}): {raw.decode('utf-8', 'replace')}")
+        exec_id = json.loads(raw.decode("utf-8")).get("Id")
+        if not exec_id:
+            raise RuntimeError("Docker exec nie zwrócił identyfikatora zadania")
+
+        start_body = json.dumps({"Detach": False, "Tty": False}).encode("utf-8")
+        st2, out_raw = self._request(
+            "POST",
+            f"/exec/{urllib.parse.quote(exec_id)}/start",
+            body=start_body,
+            headers={"Content-Type": "application/json"},
+            timeout=timeout,
+        )
+        output = self._demux_docker_logs(out_raw)
+        if st2 != 200:
+            raise RuntimeError(f"Docker exec start nie powiódł się (HTTP {st2}): {output[:300]}")
+
+        exit_code = 0
+        try:
+            st3, insp_raw = self._request("GET", f"/exec/{urllib.parse.quote(exec_id)}/json", timeout=10.0)
+            if st3 == 200:
+                exit_code = int(json.loads(insp_raw.decode("utf-8")).get("ExitCode") or 0)
+        except Exception:
+            pass
+        if exit_code != 0:
+            raise RuntimeError(f"run_weekly_qwen_flash.sh zakończył się kodem {exit_code}: {output[-500:]}")
+        return {"exit_code": exit_code, "engine": "qwen-flash", "output_tail": output[-2000:]}
 
     @staticmethod
     def _demux_docker_logs(raw: bytes) -> str:
@@ -744,6 +805,21 @@ class AlfredAdminContext:
         self._stt_lock = threading.Lock()
         self._stt_backend = stt_backend
         self._house_dict = PolishHouseDictionary()
+        self._dreaming_lock = threading.Lock()
+        self._dreaming_state: dict[str, Any] = {
+            "running": False,
+            "job_id": None,
+            "action": None,
+            "engine": None,
+            "phase": "idle",
+            "status": "idle",
+            "started_at": None,
+            "finished_at": None,
+            "started_mono": None,
+            "elapsed_s": 0.0,
+            "result": None,
+            "error": None,
+        }
         self.pg = pg or PostgresStore()
         self.redis_host = redis_host or os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
         self.redis_port = int(redis_port or os.environ.get("ALFRED_REDIS_PORT", "6379"))
@@ -1017,6 +1093,142 @@ class AlfredAdminContext:
             "l3": l3_stats,
             "remaining_uncompressed": remaining,
         }
+
+    # --- Manual Dreaming Triggers (L1->L2, L2->L3, Weekly 90d Gemma/Qwen-Flash) ---
+
+    def _dreaming_state_snapshot(self) -> dict[str, Any]:
+        with self._dreaming_lock:
+            st = dict(self._dreaming_state)
+        mono = st.pop("started_mono", None)
+        if st.get("running") and mono is not None:
+            st["elapsed_s"] = round(max(0.0, time.monotonic() - float(mono)), 1)
+        return st
+
+    def get_dreaming_status(self) -> dict[str, Any]:
+        queues = self.pg.dreaming_queue_summary() if hasattr(self.pg, "dreaming_queue_summary") else {}
+        return {"job": self._dreaming_state_snapshot(), "queues": queues}
+
+    def start_dreaming_job(
+        self,
+        action: str,
+        *,
+        max_batches: int = 8,
+        include_chats: bool = True,
+        zone: str | None = None,
+        lookback_days: int = 7,
+        force: bool = False,
+        only_pending: bool = False,
+        engine: str = "gemma",
+        sync: bool = False,
+    ) -> dict[str, Any]:
+        """Start a tracked manual dreaming job (`l1_to_l2`, `l2_to_l3`, or `weekly`) asynchronously (or sync for tests)."""
+        act = action.strip().lower()
+        if act not in ("l1_to_l2", "l2_to_l3", "weekly"):
+            raise ValueError(f"Nieznany etap dreaming: {action!r}")
+        eng = "qwen-flash" if (act == "weekly" and str(engine or "").strip().lower() == "qwen-flash") else "gemma"
+
+        with self._dreaming_lock:
+            if self._dreaming_state.get("running"):
+                raise RuntimeError(
+                    f"Zadanie dreaming ({self._dreaming_state.get('action')}) już działa — poczekaj na zakończenie."
+                )
+            job_id = f"dream-{uuid.uuid4().hex[:8]}"
+            now_iso = dt.datetime.now().astimezone().isoformat()
+            self._dreaming_state = {
+                "running": True,
+                "job_id": job_id,
+                "action": act,
+                "engine": eng,
+                "phase": "Uruchamianie zadania…",
+                "status": "running",
+                "started_at": now_iso,
+                "finished_at": None,
+                "started_mono": time.monotonic(),
+                "elapsed_s": 0.0,
+                "result": None,
+                "error": None,
+            }
+
+        def _set_phase(txt: str) -> None:
+            with self._dreaming_lock:
+                self._dreaming_state["phase"] = txt
+
+        def _runner() -> None:
+            try:
+                job = DreamingJob(
+                    llm=self.llm,
+                    pg=self.pg,
+                    classifier=self.classifier,
+                    embedder=self.embedder,
+                )
+                if act == "l1_to_l2":
+                    _set_phase("Kompresja L1 (głos/czat) i archiwów komunikatorów → L2 (Gemma + pgvector)…")
+                    res = job.compress_l1_to_l2(
+                        max_batches=max(1, min(int(max_batches), 40)),
+                        zone=(zone or "").strip() or None,
+                        include_chats=bool(include_chats),
+                        max_chat_batches=max(1, min(int(max_batches), 40)),
+                        record_job=True,
+                    )
+                elif act == "l2_to_l3":
+                    days_val = max(1, min(int(lookback_days), 365))
+                    _set_phase(
+                        f"Konsolidacja L2 → L3 + Graf Wiedzy (Gemma, okno {days_val} dni, "
+                        f"{'wszystkie wątki' if force else 'tylko oczekujące'})…"
+                    )
+                    res = job.run_consolidation(
+                        kind="manual",
+                        lookback_days=days_val,
+                        only_pending=not bool(force),
+                    )
+                else:  # weekly
+                    days_val = max(7, min(int(lookback_days or 90), 365))
+                    if eng == "qwen-flash":
+                        _set_phase(
+                            "Swap Bocian → Qwen3.8-Flash-Next (ładowanie ~5–6 min) i 90-dniowe Weekly Dreaming…"
+                        )
+                        res = self.docker.run_weekly_qwen_swap()
+                    else:
+                        _set_phase(f"Głębokie Weekly Dreaming ({days_val} dni) na lokalnej Gemmie-4-12B…")
+                        res = job.run_weekly_deep(
+                            lookback_days=days_val,
+                            only_pending=bool(only_pending),
+                        )
+
+                with self._dreaming_lock:
+                    mono = self._dreaming_state.get("started_mono")
+                    self._dreaming_state.update(
+                        {
+                            "running": False,
+                            "phase": "Zakończono pomyślnie",
+                            "status": "done",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "result": res,
+                            "error": None,
+                        }
+                    )
+            except Exception as exc:
+                log.exception("Manual dreaming job %s (%s) failed", job_id, act)
+                with self._dreaming_lock:
+                    mono = self._dreaming_state.get("started_mono")
+                    self._dreaming_state.update(
+                        {
+                            "running": False,
+                            "phase": f"Błąd: {exc}",
+                            "status": "error",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "error": str(exc),
+                        }
+                    )
+
+        if sync:
+            _runner()
+            return self.get_dreaming_status()
+
+        threading.Thread(target=_runner, name=f"admin-dreaming-{act}", daemon=True).start()
+        return self.get_dreaming_status()
 
     # --- Local Polish Voice I/O (Piper PL TTS + Parakeet INT8 STT, 100% offline on Newton) ---
 
@@ -1735,6 +1947,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"service": svc, "logs": ctx.docker.tail_logs(svc, tail=tail)})
                 elif path == "/api/audio/status":
                     self._send_json(ctx.audio_status())
+                elif path == "/api/dreaming/status":
+                    self._send_json(ctx.get_dreaming_status())
                 elif path == "/api/bridges/accounts":
                     self._send_json(ctx.bridges_accounts_summary())
                 elif path == "/api/bridges/signal/status":
@@ -1831,6 +2045,29 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     plat = str(body.get("platform") or "").strip().lower() or None
                     run_l3 = bool(body.get("run_l3", True))
                     self._send_json(ctx.compress_chat_archives(max_batches=max_b, platform=plat, run_l3=run_l3))
+                elif path in ("/api/dreaming/l1-to-l2", "/api/dreaming/l2-to-l3", "/api/dreaming/weekly"):
+                    act_map = {
+                        "/api/dreaming/l1-to-l2": "l1_to_l2",
+                        "/api/dreaming/l2-to-l3": "l2_to_l3",
+                        "/api/dreaming/weekly": "weekly",
+                    }
+                    act = act_map[path]
+                    try:
+                        sync_mode = bool(body.get("sync", False))
+                        st = ctx.start_dreaming_job(
+                            act,
+                            max_batches=int(body.get("max_batches") or 8),
+                            include_chats=bool(body.get("include_chats", True)),
+                            zone=str(body.get("zone") or "") or None,
+                            lookback_days=int(body.get("lookback_days") or (90 if act == "weekly" else 7)),
+                            force=bool(body.get("force", False)),
+                            only_pending=bool(body.get("only_pending", False)),
+                            engine=str(body.get("engine") or "gemma"),
+                            sync=sync_mode,
+                        )
+                        self._send_json(st, status=200 if sync_mode else 202)
+                    except RuntimeError as conflict_exc:
+                        self._send_json({"error": str(conflict_exc), **ctx.get_dreaming_status()}, status=409)
                 elif path == "/api/bridges/whatsapp/import":
                     b64 = str(body.get("file_b64") or "")
                     text_raw = str(body.get("text") or "")

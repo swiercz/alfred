@@ -22,6 +22,7 @@ let activeTab = "chat";
 let debugModeEnabled = false;
 let waPollTimer = null;
 let fbPollTimer = null;
+let dreamingPollTimer = null;
 let kgCache = { entities: [], relations: [] };
 
 // ---------------------------------------------------------------------------
@@ -193,6 +194,7 @@ function setDebugModeUI(enabled) {
 function stopBridgePolling() {
   if (waPollTimer) { clearInterval(waPollTimer); waPollTimer = null; }
   if (fbPollTimer) { clearInterval(fbPollTimer); fbPollTimer = null; }
+  if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
 }
 
 async function refreshActiveTab() {
@@ -807,9 +809,118 @@ async function loadMemory() {
 
   if (!$("#purge-start").value) setPresetRange(60);
   renderChatAppsStatCards("#memory-chat-apps-cards", st.chat_apps || {}, {}, true);
+  await loadDreamingStatus();
   if (st.debug_mode) {
     await loadMemoryBrowse();
   }
+}
+
+function renderDreamingStatus(data) {
+  const job = data.job || {};
+  const q = data.queues || {};
+  const running = !!job.running;
+
+  const pill = $("#dreaming-state-pill");
+  if (pill) {
+    if (running) {
+      pill.textContent = `⏳ Działa: ${job.action} (${job.engine}) • ${job.elapsed_s ?? 0} s`;
+      pill.className = "pill pill-warn";
+    } else if (job.status === "done") {
+      pill.textContent = `✅ Ostatnie: ${job.action} (${job.elapsed_s ?? 0} s)`;
+      pill.className = "pill pill-ok";
+    } else if (job.status === "error") {
+      pill.textContent = `❌ Błąd: ${job.action}`;
+      pill.className = "pill pill-err";
+    } else {
+      pill.textContent = "Bezczynny";
+      pill.className = "pill pill-muted";
+    }
+  }
+
+  ["#btn-dream-l1-l2", "#btn-dream-l2-l3", "#btn-dream-weekly"].forEach((sel) => {
+    const b = $(sel);
+    if (b) b.disabled = running;
+  });
+
+  const qBar = $("#dreaming-queues-bar");
+  if (qBar) {
+    qBar.innerHTML = [
+      `<span class="pill ${(q.l1_uncompressed_voice || 0) > 0 ? "pill-warn" : "pill-ok"}">L1 głos/czat czeka: ${q.l1_uncompressed_voice ?? 0} (powiązane: ${q.l1_linked_to_l2 ?? 0})</span>`,
+      `<span class="pill ${(q.l1_uncompressed_chats || 0) > 0 ? "pill-purple" : "pill-ok"}">Czaty do L2: ${q.l1_uncompressed_chats ?? 0}</span>`,
+      `<span class="pill ${(q.l2_needs_recompress || 0) > 0 ? "pill-warn" : "pill-muted"}">Whisper refined do przeliczenia: ${q.l2_needs_recompress ?? 0}</span>`,
+      `<span class="pill ${(q.l2_pending_l3 || 0) > 0 ? "pill-warn" : "pill-ok"}">L2 czeka na L3: ${q.l2_pending_l3 ?? 0}</span>`,
+      `<span class="pill pill-blue">Weekly 90d czeka: ${q.l2_pending_weekly_90d ?? 0} / ${q.l2_total_90d ?? 0}</span>`,
+      `<span class="pill pill-ok">Powiązania L2 ↔ L3: ${q.l3_linked_sources ?? 0}</span>`,
+    ].join(" ");
+  }
+
+  const box = $("#dreaming-job-status");
+  if (box) {
+    if (running) {
+      box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Przetwarzanie…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s, silnik: <code>${esc(job.engine || "gemma")}</code>)</div>`;
+    } else if (job.status === "done" && job.result) {
+      box.innerHTML = `<div class="alert alert-ok">
+        ✅ Zakończono <strong>${esc(job.action)}</strong> (${esc(job.engine)}, ${esc(job.elapsed_s ?? 0)} s):
+        <pre class="log-pre mt-8" style="max-height:140px">${esc(JSON.stringify(job.result, null, 2))}</pre>
+      </div>`;
+    } else if (job.status === "error") {
+      box.innerHTML = `<div class="alert alert-err">❌ Błąd zadania <strong>${esc(job.action)}</strong>: ${esc(job.error || job.phase)}</div>`;
+    } else {
+      box.innerHTML = "";
+    }
+  }
+}
+
+async function loadDreamingStatus() {
+  try {
+    const data = await apiJson("/api/dreaming/status");
+    const wasRunning = !!dreamingPollTimer;
+    renderDreamingStatus(data);
+    if (data.job?.running) {
+      if (!dreamingPollTimer) {
+        dreamingPollTimer = setInterval(() => loadDreamingStatus(), 2500);
+      }
+    } else if (wasRunning) {
+      clearInterval(dreamingPollTimer);
+      dreamingPollTimer = null;
+      if (data.job?.status === "done") {
+        showToast(`Dreaming (${data.job.action}) zakończony`);
+      } else if (data.job?.status === "error") {
+        showToast(`Błąd dreaming: ${data.job.error}`, true);
+      }
+      if (activeTab === "memory") {
+        const st = await apiJson("/api/memory/stats");
+        renderMemoryStatsOnly(st);
+        if (st.debug_mode) await loadMemoryBrowse();
+      }
+    }
+  } catch (err) {
+    if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
+  }
+}
+
+function renderMemoryStatsOnly(st) {
+  setDebugModeUI(st.debug_mode);
+  $("#memory-kpi-cards").innerHTML = [
+    ["L1 — Surowe transkrypcje", st.l1.total, `Ostatnie 24 h: ${st.l1.last_24h} • Whisper refined: ${st.l1.refined} • RAM: ${st.redis?.l1_ram_memory_human || "?"}`],
+    ["L2 — Wątki rozmów", st.l2.total, `pgvector 1024-dim: ${st.l2.with_embeddings ?? 0} • Ostatnia: ${fmtTime(st.l2.latest)}`],
+    ["L3 — Fakty jawne (0 sejfów)", st.l3.total_public, `Potwierdzone: ${st.l3.confirmed} • pgvector 1024-dim: ${st.l3.with_embeddings}`],
+    ["Graf Wiedzy & Archiwum", `${st.kg.entities} / ${st.kg.relations}`, `Wiadomości czatów: ${st.messages.total_public} • Streszczenia: ${st.messages.digests_total} • Router: ${st.router_training.examples} przykł.`],
+  ].map(([t, v, s]) => `<div class="kpi-card"><div class="kpi-title">${esc(t)}</div><div class="kpi-value">${esc(v)}</div><div class="kpi-sub">${esc(s)}</div></div>`).join("");
+  renderChatAppsStatCards("#memory-chat-apps-cards", st.chat_apps || {}, {}, true);
+}
+
+async function triggerManualDreaming(endpoint, payload, confirmMsg = "") {
+  if (confirmMsg && !confirm(confirmMsg)) return;
+  const data = await apiJson(endpoint, {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  renderDreamingStatus(data);
+  if (data.job?.running && !dreamingPollTimer) {
+    dreamingPollTimer = setInterval(() => loadDreamingStatus(), 2500);
+  }
+  showToast(`Uruchomiono dreaming: ${data.job?.action || endpoint}`);
 }
 
 function renderChatAppsStatCards(containerSel, chatApps, bridgeHealth, withDeleteBtns) {
@@ -918,16 +1029,19 @@ async function loadMemoryBrowse() {
   const body = $("#browse-tbody");
 
   if (layer === "l1") {
-    head.innerHTML = "<tr><th>Czas</th><th>Strefa / Węzeł</th><th>Mówca</th><th>Tekst fast / refined</th><th>STT / Pewność</th></tr>";
+    head.innerHTML = "<tr><th>Czas</th><th>Strefa / Węzeł</th><th>Mówca</th><th>Tekst fast / refined</th><th>Wątek L2 &amp; STT</th></tr>";
     body.innerHTML = rows.map((r) => {
       const refLine = r.text_refined && r.text_refined !== r.text
         ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
+      const l2Tag = r.session_id
+        ? `<span class="pill pill-ok" title="${esc(r.session_id)}">🔗 ${esc(r.session_id.slice(0, 26))}</span>`
+        : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
         <td>${fmtTime(r.ts)}</td>
         <td><code>${esc(r.zone)}</code><div class="muted-note">${esc(r.node_id || "—")}</div></td>
         <td>${esc(r.speaker)}</td>
         <td>${esc(r.text)}${refLine}</td>
-        <td class="muted-note">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")}<br/>conf: ${r.confidence ?? "—"}</td>
+        <td>${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div></td>
       </tr>`;
     }).join("") || '<tr><td colspan="5" class="muted-note">Brak wpisów L1</td></tr>';
   } else if (layer === "redis_l1") {
@@ -937,26 +1051,39 @@ async function loadMemoryBrowse() {
       <td>${esc(r.speaker)}</td><td>${esc(r.text)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
-    head.innerHTML = "<tr><th>Aktualizacja</th><th>Strefa</th><th>Temat / Uczestnicy</th><th>Streszczenie i Stanowiska L2</th></tr>";
+    head.innerHTML = "<tr><th>Aktualizacja</th><th>Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Stanowiska L2</th></tr>";
     body.innerHTML = rows.map((r) => {
       let prettySum = r.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
+      const badges = [
+        r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak vec</span>',
+        r.consolidated_at ? '<span class="pill pill-ok">L3 ✓</span>' : '<span class="pill pill-warn">czeka L3</span>',
+        r.deep_consolidated_at ? '<span class="pill pill-purple">90d ✓</span>' : '',
+        r.needs_recompress ? '<span class="pill pill-err">refined!</span>' : '',
+      ].filter(Boolean).join(" ");
       return `<tr>
-        <td>${fmtTime(r.updated_at)}</td><td><code>${esc(r.zone)}</code></td>
+        <td>${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
+        <td><code>${esc(r.zone)}</code><div class="mt-4">${badges}</div>
+            <div class="muted-note mt-4">L1: ${r.l1_count ?? 0} • Czaty: ${r.chat_msg_count ?? 0} • L3: ${r.l3_count ?? 0}</div></td>
         <td><strong>${esc(r.topic)}</strong><div class="muted-note">${esc((r.participants || []).join(", "))}</div></td>
         <td><pre class="log-pre" style="max-height:140px">${esc(prettySum)}</pre></td>
       </tr>`;
     }).join("") || '<tr><td colspan="4" class="muted-note">Brak sesji L2</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = "<tr><th>Data</th><th>Kategoria / Zakres</th><th>Treść faktu (wyłącznie jawne)</th><th>Źródło</th><th>Meta</th></tr>";
-    body.innerHTML = rows.map((r) => `<tr>
+    head.innerHTML = "<tr><th>Data</th><th>Kategoria / Zakres</th><th>Treść faktu i źródłowe wątki L2</th><th>Źródło</th><th>Meta</th></tr>";
+    body.innerHTML = rows.map((r) => {
+      const srcBadges = (r.source_l2 || []).map((s) =>
+        `<span class="pill pill-blue" title="${esc(s.session_id)}">🔗 [${esc(s.zone)}] ${esc((s.topic || s.session_id || "").slice(0, 36))} (${esc(s.relation_type)})</span>`
+      ).join(" ");
+      return `<tr>
       <td>${fmtTime(r.ts)}</td>
       <td><span class="pill pill-blue">${esc(r.category)}</span><div class="mt-4"><code>${esc(r.scope)}</code></div></td>
-      <td>${esc(r.content)}</td>
+      <td>${esc(r.content)}${srcBadges ? `<div class="quick-prompts mt-4">${srcBadges}</div>` : ""}</td>
       <td class="muted-note">${esc(r.source || "—")}</td>
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
-          <div class="muted-note mt-4">conf: ${r.confidence ?? 1} • ${r.confirmed ? "potw." : "kand."}</div></td>
-    </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak jawnych faktów L3</td></tr>';
+          <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div></td>
+    </tr>`;
+    }).join("") || '<tr><td colspan="5" class="muted-note">Brak jawnych faktów L3</td></tr>';
   } else if (layer === "kg") {
     head.innerHTML = "<tr><th>Data</th><th>Podmiot</th><th>Relacja</th><th>Obiekt</th><th>Źródło</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
@@ -1725,7 +1852,35 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Memory
+  // Memory & Manual Dreaming Triggers
+  $("#btn-dreaming-refresh").addEventListener("click", () => loadDreamingStatus().catch((e) => showToast(e.message, true)));
+  $("#btn-dream-l1-l2").addEventListener("click", () =>
+    triggerManualDreaming("/api/dreaming/l1-to-l2", {
+      max_batches: Number($("#dream-l1-batches").value || 4),
+      include_chats: $("#dream-l1-chats").checked,
+    }).catch((e) => showToast(e.message, true))
+  );
+  $("#btn-dream-l2-l3").addEventListener("click", () =>
+    triggerManualDreaming("/api/dreaming/l2-to-l3", {
+      lookback_days: Number($("#dream-l2-days").value || 7),
+      force: $("#dream-l2-force").checked,
+    }).catch((e) => showToast(e.message, true))
+  );
+  $("#btn-dream-weekly").addEventListener("click", () => {
+    const engine = $("#dream-weekly-engine").value;
+    const msg = engine === "qwen-flash"
+      ? "Uruchomić Weekly Dreaming 90 dni na Qwen3.8-Flash-Next? Bocian zostanie zatrzymany na ok. 7–10 min i automatycznie przywrócony po zakończeniu."
+      : "";
+    triggerManualDreaming(
+      "/api/dreaming/weekly",
+      {
+        lookback_days: 90,
+        engine,
+        only_pending: $("#dream-weekly-only-pending").checked,
+      },
+      msg
+    ).catch((e) => showToast(e.message, true));
+  });
   $$(".preset-range").forEach((b) => b.addEventListener("click", () => setPresetRange(Number(b.dataset.mins))));
   $("#btn-purge-preview").addEventListener("click", () => runPurge(true).catch((e) => showToast(e.message, true)));
   $("#btn-purge-exec").addEventListener("click", () => {

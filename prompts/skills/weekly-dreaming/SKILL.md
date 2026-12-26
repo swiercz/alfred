@@ -43,7 +43,7 @@ Przeglądasz pamięć domu za okres: {{window}}. Połącz fakty z wielu tygodni,
 </data>
 
 Zwróć wyłącznie JSON:
-- new_facts: wyłącznie nowe trwałe wzorce, nawyki albo zmiany wynikające z rozmów (także nowe wersje zmienionych lub sprzecznych faktów z L3), których jeszcze nie ma w L3 (content, about, category, scope — zachowaj zakres z rozmowy, secret_cue — dosłowna prośba o tajemnicę albo null dla zwykłych faktów); jeśli nic nowego nie ma, pusta lista [];
+- new_facts: wyłącznie nowe trwałe wzorce, nawyki albo zmiany wynikające z rozmów (także nowe wersje zmienionych lub sprzecznych faktów z L3), których jeszcze nie ma w L3 (content, about, category, scope — zachowaj zakres z rozmowy, secret_cue — dosłowna prośba o tajemnicę albo null dla zwykłych faktów, source_l2_refs — lista numerów N z tagów [L2#N] rozmów źródłowych albo []); jeśli nic nowego nie ma, pusta lista [];
 - updates: fakty z L3, które stały się nieaktualne, sprzeczne albo są duplikatem innego faktu: [{"fact_id": ..., "change": "outdated"|"contradicted"|"duplicate", "note": krótko po polsku}]; nietkniętych i aktualnych faktów nie wpisuj;
 - entity_merges: pary encji oznaczające tę samą osobę, miejsce lub organizację: [{"canonical": pełna nazwa, "alias": krótsza/inna nazwa, "kind": "person"|"place"|"event"|"object"|"organization"|"topic"}];
 - relations: nowe pewne relacje między encjami: [{"subject": nazwa, "predicate": krótki opis po polsku, "object": nazwa}].

@@ -191,6 +191,18 @@ class MemoryPipeline:
                 except Exception:
                     l2_emb = None
             self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=l2_emb)
+            # Back-link L1 rows persisted by standalone L1Archiver (`persist_l1=False`) to this L2 session_id
+            if not persist_l1 and hasattr(self.pg, "link_l1_to_l2_session"):
+                ext_ids = [
+                    str(u.get("external_utterance_id") or u.get("utterance_id"))
+                    for u in utterances
+                    if u.get("external_utterance_id") or u.get("utterance_id")
+                ]
+                if ext_ids:
+                    try:
+                        self.pg.link_l1_to_l2_session(session_id, external_utterance_ids=ext_ids)
+                    except Exception:
+                        pass
 
         return {
             "recorded": True,
@@ -225,6 +237,11 @@ class MemoryPipeline:
                 )
                 if fact_id and hasattr(self.pg, "set_l3_embedding"):
                     self.pg.set_l3_embedding(int(fact_id), self.embedder.embed_passage(resolved["content"]))
+                if fact_id and hasattr(self.pg, "link_l3_to_l2_sources") and session.session_id:
+                    try:
+                        self.pg.link_l3_to_l2_sources(int(fact_id), [session.session_id], relation_type="extracted")
+                    except Exception:
+                        pass
                 resolved["fact_id"] = fact_id
             saved.append(resolved)
         return saved

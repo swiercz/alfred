@@ -23,6 +23,12 @@ class _FakePG:
         self.saved_l2: list[dict] = []
         self.marked_compressed: list[tuple[list[int], str | None]] = []
         self.uncompressed_batches: list[dict] = []
+        self.unlinked_l1_batches: list[dict] = []
+        self.recompress_l2_items: list[dict] = []
+        self.linked_l1: list[tuple[str, list[int]]] = []
+        self.cleared_recompress: list[str] = []
+        self.consolidated_sids: list[tuple[list[str], bool]] = []
+        self.l3_source_links: list[tuple[int, list[str], str]] = []
 
     def pop_pending_router_samples(self, *, limit: int = 50):
         return self.queue[:limit]
@@ -34,7 +40,37 @@ class _FakePG:
         self.saved_examples.append((query_text, label))
 
     def recent_l2_summaries(self, *, days: int = 1, hours: int | None = None, limit: int = 100):
-        return [{"zone": "salon", "topic": "ferie", "summary": "Wyjazd do Szklarskiej Poręby", "updated_at": "2027-02-01"}]
+        return [{"session_id": "l2:salon:1", "zone": "salon", "topic": "ferie", "summary": "Wyjazd do Szklarskiej Poręby", "updated_at": "2027-02-01"}]
+
+    def fetch_l2_for_consolidation(self, *, days: int = 1, hours: int | None = None, limit: int = 100, only_pending: bool = True, deep: bool = False):
+        return self.recent_l2_summaries(days=days, hours=hours, limit=limit)
+
+    def fetch_uncompressed_l1_batches(self, *, max_batches: int = 12, max_utts_per_batch: int = 30, zone=None, gap_minutes: int = 30):
+        return list(self.unlinked_l1_batches[:max_batches])
+
+    def fetch_l2_needing_recompress(self, *, limit: int = 8):
+        return list(self.recompress_l2_items[:limit])
+
+    def clear_l2_recompress_flag(self, session_id: str):
+        self.cleared_recompress.append(session_id)
+
+    def link_l1_to_l2_session(self, session_id: str, *, utterance_ids=(), external_utterance_ids=()):
+        ids = list(utterance_ids)
+        self.linked_l1.append((session_id, ids))
+        done = set(ids)
+        self.unlinked_l1_batches = [
+            b for b in self.unlinked_l1_batches if not any(u["utterance_id"] in done for u in b["utterances"])
+        ]
+        return len(ids)
+
+    def mark_l2_consolidated(self, session_ids, *, deep: bool = False):
+        self.consolidated_sids.append((list(session_ids), deep))
+        return len(session_ids)
+
+    def link_l3_to_l2_sources(self, fact_id: int, l2_session_ids, *, relation_type: str = "extracted"):
+        sids = list(l2_session_ids)
+        self.l3_source_links.append((fact_id, sids, relation_type))
+        return len(sids)
 
     def fetch_uncompressed_chat_batches(self, *, max_batches: int = 12, max_msgs_per_batch: int = 30, platform=None, gap_days: int = 7):
         return list(self.uncompressed_batches[:max_batches])
@@ -95,6 +131,7 @@ class _FakeLLM:
                 "category": "events",
                 "scope": "HOUSEHOLD",
                 "secret_cue": None,
+                "source_l2_refs": [1],
             }],
             "updates": [],
             "relations": [{"subject": "Przemek", "predicate": "jedzie do", "object": "Szklarska Poręba"}],
@@ -199,6 +236,49 @@ class TestDreamingJob(unittest.TestCase):
         # Second call is 100% idempotent (0 batches left!)
         res2 = job.compress_chat_messages_to_l2()
         self.assertEqual(res2["batches_processed"], 0)
+
+    def test_l1_to_l2_voice_and_whisper_recompress_plus_l2_l3_lineage(self) -> None:
+        pg = _FakePG()
+        pg.unlinked_l1_batches = [
+            {
+                "zone": "biuro",
+                "utterances": [
+                    {"utterance_id": 501, "zone": "biuro", "speaker": "przemek", "text": "Jedziemy na ferie do Szklarskiej Poręby.", "ts": "2027-02-01T10:00:00+00:00"},
+                ],
+            }
+        ]
+        pg.recompress_l2_items = [
+            {
+                "session_id": "l2:salon:refined1",
+                "zone": "salon",
+                "participants": ["marta"],
+                "topic": "Basen",
+                "utterances": [
+                    {"utterance_id": 490, "speaker": "marta", "text": "Romek ma basen we wtorki o 17:00.", "ts": "2027-02-01T09:00:00+00:00"},
+                ],
+            }
+        ]
+        llm = _FakeLLM()
+        job = DreamingJob(llm=llm, pg=pg)
+        l1_res = job.compress_l1_to_l2(include_chats=False, record_job=True)
+        self.assertEqual(l1_res["voice_l2_created"], 1)
+        self.assertEqual(l1_res["voice_utterances_compressed"], 1)
+        self.assertEqual(l1_res["recompressed_l2"], 1)
+        self.assertEqual(pg.cleared_recompress, ["l2:salon:refined1"])
+        self.assertEqual(len(pg.linked_l1), 1)
+        self.assertEqual(pg.linked_l1[0][1], [501])
+
+        # Consolidation links L3 fact -> L2 source session_id and marks L2 consolidated
+        cons = job.run_consolidation(kind="manual", lookback_days=7, only_pending=True)
+        self.assertEqual(cons["new_facts"], 1)
+        self.assertEqual(cons["l3_links_created"], 1)
+        self.assertEqual(pg.l3_source_links[-1], (1, ["l2:salon:1"], "extracted"))
+        self.assertEqual(pg.consolidated_sids[-1], (["l2:salon:1"], False))
+
+        # Weekly deep marks L2 deep_consolidated_at
+        wk = job.run_weekly_deep(lookback_days=90)
+        self.assertEqual(wk["new_facts"], 1)
+        self.assertEqual(pg.consolidated_sids[-1], (["l2:salon:1"], True))
 
 
 if __name__ == "__main__":

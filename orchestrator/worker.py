@@ -39,9 +39,10 @@ def run_l1_worker() -> int:
         entry_ids: list[str] = []
         for eid, fields in batch:
             entry_ids.append(eid)
-            by_zone.setdefault(fields["zone"], []).append(
-                {"speaker": fields["speaker"], "text": fields["text"]}
-            )
+            item = {"speaker": fields["speaker"], "text": fields["text"]}
+            if fields.get("utterance_id"):
+                item["external_utterance_id"] = str(fields["utterance_id"])
+            by_zone.setdefault(fields["zone"], []).append(item)
         for zone, utterances in by_zone.items():
             res = pipe.process_chunk(zone=zone, utterances=utterances, privacy=default_privacy)
             print(

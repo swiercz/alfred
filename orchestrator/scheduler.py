@@ -253,8 +253,12 @@ def run_daemon(
                     zone = str(fields.get("zone") or "salon")
                     speaker = str(fields.get("speaker") or "unknown")
                     text = str(fields.get("text") or "").strip()
+                    uid = str(fields.get("utterance_id") or "").strip()
                     if text:
-                        by_zone.setdefault(zone, []).append({"speaker": speaker, "text": text})
+                        item: dict[str, str] = {"speaker": speaker, "text": text}
+                        if uid:
+                            item["external_utterance_id"] = uid
+                        by_zone.setdefault(zone, []).append(item)
                     acked.append(eid)
                 for zone, utts in by_zone.items():
                     # persist_l1=False because standalone L1Archiver persists raw L1 to memory_l1

@@ -77,6 +77,208 @@ class DreamingJob:
         if fact_id and hasattr(self.pg, "set_l3_embedding"):
             self.pg.set_l3_embedding(int(fact_id), self.embedder.embed_passage(content))
 
+    def _resolve_l2_refs(
+        self,
+        raw_refs: Any,
+        idx_to_sid: dict[int, str],
+    ) -> list[str]:
+        """Map LLM integer `source_l2_refs` (1-based) deterministically to real `memory_l2.session_id`s."""
+        sids: list[str] = []
+        if isinstance(raw_refs, list):
+            for r in raw_refs:
+                try:
+                    sid = idx_to_sid.get(int(r))
+                    if sid and sid not in sids:
+                        sids.append(sid)
+                except (TypeError, ValueError):
+                    continue
+        if not sids and len(idx_to_sid) == 1:
+            sids = [next(iter(idx_to_sid.values()))]
+        return sids
+
+    def _link_l3_sources(self, fact_id: int | None, sids: list[str], *, relation_type: str) -> int:
+        if fact_id and sids and hasattr(self.pg, "link_l3_to_l2_sources"):
+            try:
+                return int(self.pg.link_l3_to_l2_sources(int(fact_id), sids, relation_type=relation_type))
+            except Exception as exc:
+                log.debug("link_l3_to_l2_sources failed for fact %s: %s", fact_id, exc)
+        return 0
+
+    def compress_l1_to_l2(
+        self,
+        *,
+        max_batches: int = 12,
+        max_utts_per_batch: int = 30,
+        zone: str | None = None,
+        include_chats: bool = True,
+        max_chat_batches: int = 12,
+        record_job: bool = False,
+    ) -> dict[str, Any]:
+        """Compress unlinked voice/web-chat L1 (`session_id IS NULL`), Whisper-refined L2, and optionally chat archives -> L2."""
+        stats: dict[str, Any] = {
+            "voice_batches": 0,
+            "voice_utterances_compressed": 0,
+            "voice_l2_created": 0,
+            "recompressed_l2": 0,
+            "chat_batches": 0,
+            "chat_messages_compressed": 0,
+            "chat_l2_created": 0,
+            "skipped_trivial": 0,
+            "errors": 0,
+        }
+
+        # 1. Re-compress any L2 threads whose L1 utterances were refined by 2nd-pass Whisper
+        if hasattr(self.pg, "fetch_l2_needing_recompress"):
+            for item in self.pg.fetch_l2_needing_recompress(limit=max_batches):
+                sid = item["session_id"]
+                z = item["zone"]
+                utts = item.get("utterances") or []
+                if not utts:
+                    if hasattr(self.pg, "clear_l2_recompress_flag"):
+                        self.pg.clear_l2_recompress_flag(sid)
+                    continue
+                lines = [
+                    f"[{sanitize_untrusted(str(u.get('speaker') or 'domownik'))[:40]}] "
+                    f"{re.sub(r'\\s+', ' ', sanitize_untrusted(str(u.get('text') or ''))).strip()[:500]}"
+                    for u in utts
+                    if str(u.get("text") or "").strip()
+                ]
+                if not lines:
+                    if hasattr(self.pg, "clear_l2_recompress_flag"):
+                        self.pg.clear_l2_recompress_flag(sid)
+                    continue
+                participants = list(dict.fromkeys([str(u.get("speaker") or "domownik") for u in utts]))
+                init_state = {
+                    "zone": z,
+                    "participants": participants,
+                    "topic": item.get("topic") or "",
+                    "decisions": [],
+                    "tasks": [],
+                    "open_questions": [],
+                    "positions": [],
+                }
+                try:
+                    resp = self.llm.run_skill(
+                        "l2-update",
+                        {"l2_state": json.dumps(init_state, ensure_ascii=False), "transcript": "\n".join(lines)},
+                    )
+                    new_l2 = json.loads(resp["choices"][0]["message"]["content"])
+                    new_l2["zone"] = z
+                    if not new_l2.get("participants"):
+                        new_l2["participants"] = participants
+                    emb = self.embedder.embed_passage(l2_embedding_text(z, new_l2)) if self.embedder is not None else None
+                    self.pg.upsert_l2_state(session_id=sid, zone=z, state=new_l2, embedding=emb)
+                    if hasattr(self.pg, "clear_l2_recompress_flag"):
+                        self.pg.clear_l2_recompress_flag(sid)
+                    stats["recompressed_l2"] += 1
+                except Exception as exc:
+                    log.warning("Recompress L2 %s failed: %s", sid, exc)
+                    stats["errors"] += 1
+
+        # 2. Compress unlinked voice/web-chat memory_l1 batches (`WHERE session_id IS NULL`)
+        if hasattr(self.pg, "fetch_uncompressed_l1_batches"):
+            batches = self.pg.fetch_uncompressed_l1_batches(
+                max_batches=max_batches,
+                max_utts_per_batch=max_utts_per_batch,
+                zone=zone,
+            )
+            for batch in batches:
+                utts = batch.get("utterances") or []
+                if not utts:
+                    continue
+                z = str(batch.get("zone") or "salon")
+                utt_ids = [int(u["utterance_id"]) for u in utts]
+                clean_lines: list[str] = []
+                participants: list[str] = []
+                seen_p: set[str] = set()
+                first_ts = utts[0].get("ts")
+                day_str = first_ts.strftime("%Y-%m-%d") if hasattr(first_ts, "strftime") else time.strftime("%Y-%m-%d")
+                for u in utts:
+                    sp = sanitize_untrusted(str(u.get("speaker") or "domownik"))[:40]
+                    txt = re.sub(r"\s+", " ", sanitize_untrusted(str(u.get("text") or ""))).strip()[:500]
+                    if sp and sp not in seen_p:
+                        seen_p.add(sp)
+                        participants.append(sp)
+                    if txt:
+                        clean_lines.append(f"[{sp}] {txt}")
+                session_id = f"l2:{z}:{day_str}:{utt_ids[0]}"
+                if not clean_lines:
+                    if hasattr(self.pg, "link_l1_to_l2_session"):
+                        self.pg.link_l1_to_l2_session(session_id, utterance_ids=utt_ids)
+                    stats["skipped_trivial"] += 1
+                    continue
+
+                init_state = {
+                    "zone": z,
+                    "participants": participants,
+                    "topic": "",
+                    "decisions": [],
+                    "tasks": [],
+                    "open_questions": [],
+                    "positions": [],
+                }
+                try:
+                    resp = self.llm.run_skill(
+                        "l2-update",
+                        {"l2_state": json.dumps(init_state, ensure_ascii=False), "transcript": "\n".join(clean_lines)},
+                    )
+                    new_l2 = json.loads(resp["choices"][0]["message"]["content"])
+                    if not isinstance(new_l2, dict):
+                        raise ValueError("l2-update returned non-object")
+                except Exception as exc:
+                    log.warning("Voice L1->L2 compression failed for %s: %s", session_id, exc)
+                    stats["errors"] += 1
+                    continue
+
+                new_l2["zone"] = z
+                if not new_l2.get("participants"):
+                    new_l2["participants"] = participants
+                if not str(new_l2.get("topic") or "").strip():
+                    new_l2["topic"] = f"Rozmowa w strefie {z} ({day_str})"
+                if not (new_l2.get("decisions") or new_l2.get("tasks") or new_l2.get("open_questions")):
+                    new_l2["summary"] = " | ".join(clean_lines)[:420]
+
+                emb = None
+                emb_text = l2_embedding_text(z, new_l2)
+                if emb_text and self.embedder is not None:
+                    try:
+                        emb = self.embedder.embed_passage(emb_text)
+                    except Exception:
+                        emb = None
+                self.pg.upsert_l2_state(session_id=session_id, zone=z, state=new_l2, embedding=emb)
+                if hasattr(self.pg, "link_l1_to_l2_session"):
+                    self.pg.link_l1_to_l2_session(session_id, utterance_ids=utt_ids)
+                stats["voice_batches"] += 1
+                stats["voice_utterances_compressed"] += len(utt_ids)
+                stats["voice_l2_created"] += 1
+
+        # 3. Optionally compress pending WhatsApp/Messenger/Signal chat archives into L2 too
+        chat_stats: dict[str, Any] = {
+            "batches_processed": 0,
+            "messages_compressed": 0,
+            "l2_sessions_created": 0,
+            "skipped_trivial": 0,
+            "errors": 0,
+        }
+        if include_chats:
+            chat_stats = self.compress_chat_messages_to_l2(max_batches=max_chat_batches)
+            stats["chat_batches"] = chat_stats["batches_processed"]
+            stats["chat_messages_compressed"] = chat_stats["messages_compressed"]
+            stats["chat_l2_created"] = chat_stats["l2_sessions_created"]
+            stats["skipped_trivial"] += chat_stats["skipped_trivial"]
+            stats["errors"] += chat_stats["errors"]
+        stats["chat_l2"] = chat_stats
+
+        if record_job and hasattr(self.pg, "record_kb_job"):
+            total_done = stats["voice_l2_created"] + stats["recompressed_l2"] + stats["chat_l2_created"]
+            self.pg.record_kb_job(
+                kind="manual",
+                lookback_days=1,
+                stats={"stage": "l1_to_l2", **{k: v for k, v in stats.items() if k != "chat_l2"}},
+                status="done" if total_done > 0 or stats["skipped_trivial"] > 0 else "skipped_empty",
+            )
+        return stats
+
     def compress_chat_messages_to_l2(
         self,
         *,
@@ -224,17 +426,29 @@ class DreamingJob:
         lookback_days: int = 1,
         lookback_hours: int | None = None,
         date_label: str | None = None,
+        only_pending: bool = True,
     ) -> dict[str, Any]:
-        """Run `knowledge-consolidation` on Gemma-4-12B for the given lookback window (hours or days)."""
-        if lookback_hours is not None:
+        """Run `knowledge-consolidation` on Gemma-4-12B (incremental via L2 `consolidated_at` + M:N L2->L3 lineage)."""
+        if hasattr(self.pg, "fetch_l2_for_consolidation"):
+            l2_rows = self.pg.fetch_l2_for_consolidation(
+                days=lookback_days,
+                hours=lookback_hours,
+                only_pending=only_pending,
+                deep=False,
+            )
+        elif lookback_hours is not None:
             l2_rows = self.pg.recent_l2_summaries(hours=lookback_hours)
         else:
             l2_rows = self.pg.recent_l2_summaries(days=lookback_days)
         l3_rows = self.pg.recent_l3_facts(days=max(lookback_days, 90))
         stats: dict[str, Any] = {
+            "stage": "l2_to_l3",
+            "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
             "existing_l3_count": len(l3_rows),
             "new_facts": 0,
+            "corroborated": 0,
+            "l3_links_created": 0,
             "updates": 0,
             "entities": 0,
             "relations": 0,
@@ -243,17 +457,22 @@ class DreamingJob:
             self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="skipped_empty")
             return stats
 
-        l2_text = "\n".join(
-            f"Temat {idx} ({r['zone']}, HOUSEHOLD): {r['topic']} — {r['summary']}"
-            for idx, r in enumerate(l2_rows, start=1)
-        )
+        idx_to_sid: dict[int, str] = {}
+        l2_lines: list[str] = []
+        for idx, r in enumerate(l2_rows, start=1):
+            sid = str(r.get("session_id") or "")
+            if sid:
+                idx_to_sid[idx] = sid
+            day = str(r.get("updated_at") or "")[:10]
+            l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, HOUSEHOLD): {r['topic']} — {r['summary']}")
+        l2_text = "\n".join(l2_lines)
         l3_text = (
             "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
             if l3_rows
             else "brak"
         )
         today = date_label or time.strftime("%Y-%m-%d")
-        existing_keys = {_norm_fact_key(f.content) for f in l3_rows}
+        existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
         try:
             resp = self.llm.run_skill(
                 "knowledge-consolidation",
@@ -267,9 +486,16 @@ class DreamingJob:
 
         for nf in parsed.get("new_facts", []):
             key = _norm_fact_key(nf.get("content", ""))
-            if not key or key in existing_keys:
+            if not key:
                 continue
-            existing_keys.add(key)
+            ref_sids = self._resolve_l2_refs(nf.get("source_l2_refs"), idx_to_sid)
+            if key in existing_by_key:
+                # Fact already exists -> record corroborating L2 link(s) & bump confidence!
+                n_links = self._link_l3_sources(existing_by_key[key], ref_sids, relation_type="corroborated")
+                if n_links > 0:
+                    stats["corroborated"] += 1
+                    stats["l3_links_created"] += n_links
+                continue
             scope, owner = _enforce_dreaming_scope(nf)
             fid = self.pg.save_l3_fact_candidate(
                 scope=scope,
@@ -279,7 +505,9 @@ class DreamingJob:
                 source=f"[dreaming:{kind}] {nf.get('about', '')}",
                 confirmed=False,
             )
+            existing_by_key[key] = fid
             self._index_fact_embedding(fid, nf["content"])
+            stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
             stats["new_facts"] += 1
 
         for upd in parsed.get("updates", []):
@@ -299,36 +527,58 @@ class DreamingJob:
             )
             stats["relations"] += 1
 
+        if hasattr(self.pg, "mark_l2_consolidated") and idx_to_sid:
+            self.pg.mark_l2_consolidated(list(idx_to_sid.values()), deep=False)
+
         self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="done")
         return stats
 
     def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
-        """Hourly daytime job on Gemma-4-12B: compress new chat messages -> L2, then extract fresh L3 + pgvector."""
-        chat_l2 = self.compress_chat_messages_to_l2(max_batches=8)
+        """Hourly daytime job on Gemma-4-12B: compress unlinked L1 + chats -> L2, then incrementally extract L3 + lineage."""
+        l1_l2 = self.compress_l1_to_l2(max_batches=8, include_chats=True, max_chat_batches=8)
         cons = self.run_consolidation(
             kind="hourly",
             lookback_days=1,
             lookback_hours=lookback_hours,
             date_label=date_label,
+            only_pending=True,
         )
-        return {"chat_l2": chat_l2, **cons}
+        return {"l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
     def run_nightly(self) -> dict[str, Any]:
-        """Nightly dreaming: train router classifier, compress pending chat messages -> L2, consolidate last 24h."""
+        """Nightly dreaming: train router classifier, compress pending L1 + chats -> L2, consolidate pending L2 -> L3."""
         labeled = self.train_classifier_from_queue()
-        chat_l2 = self.compress_chat_messages_to_l2(max_batches=20)
-        cons = self.run_consolidation(kind="nightly", lookback_days=1)
-        return {"router_labeled": labeled, "chat_l2": chat_l2, **cons}
+        l1_l2 = self.compress_l1_to_l2(max_batches=20, include_chats=True, max_chat_batches=20)
+        cons = self.run_consolidation(kind="nightly", lookback_days=1, only_pending=True)
+        return {"router_labeled": labeled, "l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
-    def run_weekly_deep(self, *, lookback_days: int = 90, batch_size: int = 40) -> dict[str, Any]:
+    def run_weekly_deep(
+        self,
+        *,
+        lookback_days: int = 90,
+        batch_size: int = 40,
+        only_pending: bool = False,
+    ) -> dict[str, Any]:
         """Weekly deep dreaming: 90-day lookback in batches using `weekly-dreaming` (Qwen3.8-Flash-Next / Gemma fallback)."""
-        l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=400)
+        if hasattr(self.pg, "fetch_l2_for_consolidation"):
+            l2_rows = self.pg.fetch_l2_for_consolidation(
+                days=lookback_days,
+                limit=400,
+                only_pending=only_pending,
+                deep=True,
+            )
+        else:
+            l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=400)
         l3_rows = self.pg.recent_l3_facts(days=lookback_days, limit=300)
         stats: dict[str, Any] = {
+            "stage": "weekly_deep",
+            "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
             "existing_l3_count": len(l3_rows),
             "batches": 0,
             "new_facts": 0,
+            "corroborated": 0,
+            "l3_links_created": 0,
             "updates": 0,
             "entity_merges": 0,
             "relations": 0,
@@ -348,17 +598,22 @@ class DreamingJob:
             if existing_ent_rows
             else "brak"
         )
-        existing_keys = {_norm_fact_key(f.content) for f in l3_rows}
+        existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
         window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
         batches = [l2_rows[i : i + max(1, batch_size)] for i in range(0, len(l2_rows), max(1, batch_size))] or [[]]
+        processed_sids: list[str] = []
 
         try:
             for batch in batches:
-                l2_text = (
-                    "\n".join(f"[{r['updated_at'][:10]}, {r['zone']}] {r['topic']}: {r['summary']}" for r in batch)
-                    if batch
-                    else "brak nowych rozmów"
-                )
+                idx_to_sid: dict[int, str] = {}
+                b_lines: list[str] = []
+                for idx, r in enumerate(batch, start=1):
+                    sid = str(r.get("session_id") or "")
+                    if sid:
+                        idx_to_sid[idx] = sid
+                        processed_sids.append(sid)
+                    b_lines.append(f"[L2#{idx} | {str(r.get('updated_at') or '')[:10]} | {r['zone']}] {r['topic']}: {r['summary']}")
+                l2_text = "\n".join(b_lines) if b_lines else "brak nowych rozmów"
                 resp = self.llm.run_skill(
                     "weekly-dreaming",
                     {
@@ -373,9 +628,15 @@ class DreamingJob:
 
                 for nf in parsed.get("new_facts", []):
                     key = _norm_fact_key(nf.get("content", ""))
-                    if not key or key in existing_keys:
+                    if not key:
                         continue
-                    existing_keys.add(key)
+                    ref_sids = self._resolve_l2_refs(nf.get("source_l2_refs"), idx_to_sid)
+                    if key in existing_by_key:
+                        n_links = self._link_l3_sources(existing_by_key[key], ref_sids, relation_type="corroborated")
+                        if n_links > 0:
+                            stats["corroborated"] += 1
+                            stats["l3_links_created"] += n_links
+                        continue
                     scope, owner = _enforce_dreaming_scope(nf)
                     fid = self.pg.save_l3_fact_candidate(
                         scope=scope,
@@ -385,7 +646,9 @@ class DreamingJob:
                         source=f"[dreaming:weekly] {nf.get('about', '')}",
                         confirmed=False,
                     )
+                    existing_by_key[key] = fid
                     self._index_fact_embedding(fid, nf["content"])
+                    stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
                     stats["new_facts"] += 1
 
                 for upd in parsed.get("updates", []):
@@ -404,6 +667,9 @@ class DreamingJob:
             stats["error"] = str(exc)
             self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="error")
             raise
+
+        if hasattr(self.pg, "mark_l2_consolidated") and processed_sids:
+            self.pg.mark_l2_consolidated(processed_sids, deep=True)
 
         self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="done")
         return stats
