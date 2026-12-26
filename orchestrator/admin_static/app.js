@@ -337,6 +337,9 @@ function buildChatExportObject() {
         private_channel_note: r.private_channel_note || null,
         chime_confirm: !!r.chime_confirm,
         has_more: !!r.has_more,
+        filler_played: !!r.filler_played,
+        filler_text: r.filler_text || null,
+        filler_delay_ms: r.filler_delay_ms ?? null,
         debug_context: r.debug_context || null,
         raw_response: r,
       };
@@ -364,6 +367,8 @@ function buildChatExportObject() {
       remote_audience: !!$("#chat-remote")?.checked,
       private_mode: !!$("#chat-private")?.checked,
       save_to_memory: !!$("#chat-save-memory")?.checked,
+      voice_reply: !!$("#chat-voice-reply")?.checked,
+      enable_fillers: $("#chat-voice-fillers") ? !!$("#chat-voice-fillers").checked : true,
     },
     messages,
   };
@@ -538,6 +543,7 @@ function saveChatPrefs() {
         save_to_memory: $("#chat-save-memory").checked,
         voice_reply: $("#chat-voice-reply").checked,
         voice_autosend: $("#chat-voice-autosend").checked,
+        enable_fillers: $("#chat-voice-fillers") ? $("#chat-voice-fillers").checked : true,
       })
     );
   } catch {
@@ -560,6 +566,9 @@ function restoreChatPrefsAndHistory() {
       $("#chat-save-memory").checked = !!prefs.save_to_memory;
       $("#chat-voice-reply").checked = !!prefs.voice_reply;
       if (typeof prefs.voice_autosend === "boolean") $("#chat-voice-autosend").checked = prefs.voice_autosend;
+      if (typeof prefs.enable_fillers === "boolean" && $("#chat-voice-fillers")) {
+        $("#chat-voice-fillers").checked = prefs.enable_fillers;
+      }
     }
   } catch {
     // ignore
@@ -782,6 +791,10 @@ function renderAlfredDone(row, res) {
     pills.push(`<span class="pill pill-warn">PII zamaskowane: ${esc(res.pii_masked.join(", "))}</span>`);
   }
   if (res.chime_confirm) pills.push(`<span class="pill pill-ok">🔔 CHIME_CONFIRM</span>`);
+  if (res.filler_played) {
+    const fMs = res.filler_delay_ms != null ? ` (${res.filler_delay_ms} ms)` : "";
+    pills.push(`<span class="pill pill-muted" title="Anti-silence filler z pamięci RAM">💬 Filler: „${esc(res.filler_text || "Już sprawdzam.")}”${esc(fMs)}</span>`);
+  }
   if (res.has_more) pills.push(`<span class="pill pill-muted">[MORE]</span>`);
   if (res.saved_to_memory) {
     pills.push(`<span class="pill pill-ok">💾 Zapisano do pamięci (L1→L2/L3)</span>`);
@@ -837,6 +850,7 @@ async function sendChatMessage(question) {
     private_mode: $("#chat-private").checked,
     save_to_memory: $("#chat-save-memory").checked,
     voice_reply: $("#chat-voice-reply").checked,
+    enable_fillers: $("#chat-voice-fillers") ? $("#chat-voice-fillers").checked : true,
   };
   audioQueue.unlock();
   audioQueue.stop();
@@ -887,6 +901,12 @@ async function sendChatMessage(question) {
           streamed.push(parsed.sentence);
           bubble.textContent = streamed.join(" ");
           $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+        } else if (evName === "filler") {
+          if (parsed.wav_b64) audioQueue.enqueueBase64Wav(parsed.wav_b64);
+          if (!streamed.length && parsed.text) {
+            bubble.innerHTML = `<span class="filler-live">💬 „${esc(parsed.text)}”</span> <span class="muted-note">przygotowuję odpowiedź…</span>`;
+            $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+          }
         } else if (evName === "audio") {
           if (parsed.wav_b64) audioQueue.enqueueBase64Wav(parsed.wav_b64);
         } else if (evName === "done") {
@@ -5010,7 +5030,7 @@ document.addEventListener("DOMContentLoaded", () => {
       else if (e.key === " ") { e.preventDefault(); $("#btn-kg-physics")?.click(); }
     }
   });
-  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend"].forEach((s) =>
+  ["#chat-speaker", "#chat-zone", "#chat-house-mode", "#chat-channel", "#chat-mode", "#chat-children", "#chat-remote", "#chat-private", "#chat-save-memory", "#chat-voice-reply", "#chat-voice-autosend", "#chat-voice-fillers"].forEach((s) =>
     $(s)?.addEventListener("change", saveChatPrefs)
   );
   $("#chat-global-tts-pill")?.addEventListener("click", () => {

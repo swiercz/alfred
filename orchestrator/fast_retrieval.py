@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Sequence
 
 from .classifier import (
+    _FAST_NON_PAST_HA_RE,
     _HARD_LOCAL_HA_RE,
     _PAST_RECALL_LEXICAL_RE,
     PastRecallDecision,
@@ -22,9 +23,16 @@ from .classifier import (
     agenda_horizon_days,
     has_explicit_chat_cue,
     is_daily_agenda_query,
+    is_math_calculation_query,
     needs_chat_archive_lookup,
 )
-from .memory_cache import HotMemoryCache, KGMatchResult, normalize_query_key
+from .memory_cache import (
+    _CORE_HOUSEHOLD_NAMES,
+    HotMemoryCache,
+    KGMatchResult,
+    _fold_pl,
+    normalize_query_key,
+)
 from .privacy import L3Fact, PrivacyState, allowed_scopes_for_turn, filter_l3_facts
 from .router import classify_query, needs_past_l2
 from .turn_handler import collect_agenda_items, filter_l3_for_daily_agenda
@@ -39,6 +47,11 @@ _FAST_F16_CMD_RE = re.compile(
 
 _VERBATIM_QUOTE_RE = re.compile(
     r"\b(dokładnie\s+(?:powiedział|mówił|pisał|napisał|brzmiał)|dosłowni\w*|zacytuj|cytat\w*|słowo\s+w\s+słowo)\b",
+    re.IGNORECASE,
+)
+
+_DETAIL_ELABORATION_RE = re.compile(
+    r"\b(opowiedz(?:\s+coś|\s+więcej)?\s+o|powiedz\s+(?:coś\s+)?więcej\s+o|co\s+wiesz\s+o|szczegół\w*\s+(?:o|na\s+temat|w\s+sprawie)|jak\s+wygląda\w*\s+sprawa)\b",
     re.IGNORECASE,
 )
 
@@ -162,6 +175,25 @@ class FastMemoryRetriever:
                 timings_ms=timings,
             )
 
+        # Pure arithmetic/math queries ("To jest 1234 razy 4565."): 0 ms ONNX, 0 ms PG, 0 false L3 hits!
+        if is_math_calculation_query(q):
+            t_rt0 = time.perf_counter()
+            math_dec = classify_query(
+                q,
+                private_mode=privacy.private_mode,
+                cloud_available=cloud_available,
+            )
+            timings["router_ms"] = round((time.perf_counter() - t_rt0) * 1000, 2)
+            return RetrievalBundle(
+                pre_decision=math_dec,
+                allowed_scopes=allowed_scopes,
+                max_tier_reached="T0_FAST_MATH",
+                stopped_early=True,
+                stop_reason="pure_math_bypass",
+                cache_hits=cache_hits,
+                timings_ms=timings,
+            )
+
         is_agenda = is_daily_agenda_query(q)
         explicit_chat = has_explicit_chat_cue(q)
         explicit_verbatim = bool(_VERBATIM_QUOTE_RE.search(q))
@@ -258,16 +290,38 @@ class FastMemoryRetriever:
         timings["router_ms"] = round((time.perf_counter() - t_rt0) * 1000, 2)
 
         if pre_decision.target == RouteTarget.LOCAL_HA:
-            return RetrievalBundle(
-                pre_decision=pre_decision,
-                query_embedding=q_emb,
-                allowed_scopes=allowed_scopes,
-                max_tier_reached="T0_FAST_HA",
-                stopped_early=True,
-                stop_reason="semantic_ha_bypass",
-                cache_hits=cache_hits,
-                timings_ms=timings,
-            )
+            # Structural KG guard: never drop matched non-core KG memory (e.g. "czyszczenie rynien i naprawy")
+            # on a low-confidence semantic LOCAL_HA guess that lacks an explicit HA control verb!
+            non_core_kg = [
+                e for e in kg_match.entities if _fold_pl(str(e.get("name") or "")) not in _CORE_HOUSEHOLD_NAMES
+            ]
+            has_ha_verb = bool(_FAST_NON_PAST_HA_RE.search(q) or _HARD_LOCAL_HA_RE.search(q))
+            if non_core_kg and not has_ha_verb and pre_decision.confidence < 0.72:
+                ent_label = str(non_core_kg[0].get("name") or "")
+                use_local = kg_match.has_private or privacy.private_mode or not cloud_available
+                pre_decision = RouteDecision(
+                    target=RouteTarget.LOCAL_PRIVATE if use_local else RouteTarget.GEMINI_WITH_CONTEXT,
+                    reason=(
+                        f"kg_override_low_conf_ha (entity={ent_label!r}, "
+                        f"ha_conf={pre_decision.confidence:.2f})"
+                    ),
+                    needs_house_context=True,
+                    allow_cloud=not use_local,
+                    confidence=pre_decision.confidence,
+                    probabilities=pre_decision.probabilities,
+                    needs_background_label=True,
+                )
+            else:
+                return RetrievalBundle(
+                    pre_decision=pre_decision,
+                    query_embedding=q_emb,
+                    allowed_scopes=allowed_scopes,
+                    max_tier_reached="T0_FAST_HA",
+                    stopped_early=True,
+                    stop_reason="semantic_ha_bypass",
+                    cache_hits=cache_hits,
+                    timings_ms=timings,
+                )
 
         t_gate0 = time.perf_counter()
         past_l2_dec = needs_past_l2(q, query_embedding=q_emb)
@@ -431,14 +485,16 @@ class FastMemoryRetriever:
         stop_reason = "kg_and_l3_sufficient"
 
         explicit_past_lex = bool(_PAST_RECALL_LEXICAL_RE.search(q))
-        need_l2_escalation = (
-            bool(allowed_scopes)
-            and pre_decision.target != RouteTarget.GEMINI_GENERAL
-            and (
-                explicit_verbatim
-                or (past_l2_dec.triggered and (explicit_past_lex or not eff_allowed))
-                or (bool(kg_match.l2_ids) and not eff_allowed and not is_agenda)
+        explicit_elaborate = bool(_DETAIL_ELABORATION_RE.search(q))
+        need_l2_escalation = bool(allowed_scopes) and (
+            (
+                pre_decision.target != RouteTarget.GEMINI_GENERAL
+                and (
+                    explicit_verbatim
+                    or (past_l2_dec.triggered and (explicit_past_lex or not eff_allowed))
+                )
             )
+            or (bool(kg_match.l2_ids) and (not eff_allowed or explicit_elaborate) and not is_agenda)
         )
         if need_l2_escalation and self.pg is not None:
             t_l20 = time.perf_counter()
@@ -453,13 +509,14 @@ class FastMemoryRetriever:
                             guided_l2_ids.append(sid)
                 except Exception:
                     pass
+            l2_limit = 2 if (explicit_elaborate and eff_allowed and not explicit_past_lex and not explicit_verbatim) else 4
             if guided_l2_ids and hasattr(self.pg, "fetch_l2_by_session_ids"):
                 try:
                     historical_l2 = self.pg.fetch_l2_by_session_ids(
                         guided_l2_ids,
                         allowed_scopes=allowed_scopes,
                         exclude_session_ids=excl,
-                        limit=4,
+                        limit=l2_limit,
                     )
                 except Exception as exc:
                     log.debug("FastMemoryRetriever KG-guided L2 fetch failed: %s", exc)

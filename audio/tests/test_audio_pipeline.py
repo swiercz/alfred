@@ -147,6 +147,8 @@ class TestAudioComponents(unittest.TestCase):
         d = PolishHouseDictionary()
         self.assertIn("Przemek", d.initial_prompt())
         self.assertEqual(d.normalize("Pszemek i Alfret rozmawiają"), "Przemek i Alfred rozmawiają")
+        self.assertEqual(d.normalize("- Opowiedz coś o o czyszczeniu rynien."), "Opowiedz coś o czyszczeniu rynien.")
+        self.assertEqual(d.normalize("-5 stopni na dworze"), "-5 stopni na dworze")
 
     def test_vad_segmenter_pre_and_post_roll(self) -> None:
         seg = SpeechSegmenter(node_id="wyse-office", zone="biuro", vad=AdaptiveEnergyVAD())

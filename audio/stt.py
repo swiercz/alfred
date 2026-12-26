@@ -221,6 +221,11 @@ class PolishHouseDictionary:
 
     def normalize(self, text: str) -> str:
         out = " ".join((text or "").split())
+        # Strip stray leading dialogue/list dashes produced by ASR (e.g. "- Opowiedz coś..." -> "Opowiedz coś..."),
+        # while preserving negative numbers like "-5 stopni".
+        out = re.sub(r"^[\-–—•*]+\s+(?=[^\d])", "", out)
+        # Collapse accidental immediate stutter repeats of short Polish prepositions/conjunctions (e.g. "o o" -> "o")
+        out = re.sub(r"\b(a|i|o|w|z|u|do|na|po|ze|co)\s+\1\b", r"\1", out, flags=re.IGNORECASE)
         for pat, repl in self.fixes:
             out = pat.sub(repl, out)
         return out

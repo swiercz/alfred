@@ -39,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
-from audio.chimes import make_chime_confirm
+from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_confirm
 from audio.stt import PolishHouseDictionary
 from audio.tts import (
     DEFAULT_TTS_SPEED,
@@ -1119,6 +1119,10 @@ class AlfredAdminContext:
         self._tts_lock = threading.Lock()
         self._tts_override = tts_backend
         self._tts_cache: dict[str, Any] = {}
+        self._filler_lock = threading.Lock()
+        self._filler_cache: dict[str, list[dict[str, Any]]] = {}
+        self._filler_idx: int = 0
+        self.filler_delay_s: float = max(0.0, float(os.environ.get("ALFRED_FILLER_DELAY_S", "0.75")))
         self._stt_lock = threading.Lock()
         self._stt_backend = stt_backend
         self._house_dict = PolishHouseDictionary()
@@ -2503,12 +2507,13 @@ class AlfredAdminContext:
         except Exception:
             pass
 
-        # Refresh proactive broker's TTS instance in admin-ui immediately
+        # Refresh proactive broker's TTS instance in admin-ui immediately & warm anti-silence fillers
         if self._tts_override is None:
             try:
                 self.proactive_broker.tts = StreamingTTSSynthesizer(self.get_tts_backend())
             except Exception as exc:
                 log.warning("Could not refresh proactive broker TTS after switch: %s", exc)
+            threading.Thread(target=self.preload_fillers, name="admin-filler-rewarm", daemon=True).start()
 
         orchestrator_restarted = False
         if restart_orchestrator and self.docker and self.docker.available():
@@ -2528,6 +2533,8 @@ class AlfredAdminContext:
     def reset_tts_cache(self) -> None:
         with self._tts_lock:
             self._tts_cache.clear()
+        with self._filler_lock:
+            self._filler_cache.clear()
 
     def list_tts_voices(self, *, engine: str | None = None) -> list[dict[str, str]]:
         """List available voices for the active global TTS engine (or a requested engine)."""
@@ -2630,6 +2637,80 @@ class AlfredAdminContext:
             "text": "",
             "is_chime": True,
         }
+
+    def _filler_cache_key(self, voice: str | None = None) -> str:
+        if self._tts_override is not None:
+            return f"override:{getattr(self._tts_override, 'model_name', 'mock')}"
+        cfg = self._effective_global_tts()
+        eff_eng = cfg["engine"]
+        eff_voice = (voice or "").strip() or cfg["voice"]
+        if eff_voice.startswith("pl_PL-") and eff_eng != "piper":
+            eff_eng = "piper"
+        eff_steps = int(cfg["supertonic_steps"]) if eff_eng == "supertonic-3" else 0
+        eff_speed = float(cfg["speed"])
+        return f"{eff_eng}:{eff_voice}:{eff_steps}:{eff_speed:.2f}"
+
+    def preload_fillers(
+        self,
+        voice: str | None = None,
+        *,
+        phrases: tuple[str, ...] = DEFAULT_FILLER_PHRASES,
+    ) -> int:
+        """Pre-synthesize short Polish anti-silence fillers into RAM (0 ms playback latency, parity with VoiceWorker)."""
+        key = self._filler_cache_key(voice=voice)
+        with self._filler_lock:
+            existing = self._filler_cache.get(key)
+            if existing:
+                return len(existing)
+        backend = self.get_tts_backend(voice=voice)
+        built: list[dict[str, Any]] = []
+        for phrase in phrases:
+            try:
+                res = backend.synthesize(phrase)
+                if not res.pcm16:
+                    continue
+                wav_b64 = base64.b64encode(res.to_wav_bytes()).decode("ascii")
+                built.append(
+                    {
+                        "wav_b64": wav_b64,
+                        "sample_rate": res.sample_rate,
+                        "duration_ms": res.duration_ms,
+                        "latency_ms": 0.0,
+                        "model": res.model,
+                        "text": phrase,
+                        "is_filler": True,
+                    }
+                )
+            except Exception as exc:
+                log.warning("Admin filler pre-synthesis failed for %r: %s", phrase, exc)
+        if built:
+            with self._filler_lock:
+                self._filler_cache[key] = built
+            log.info("Preloaded %d anti-silence voice fillers in RAM for %s", len(built), key)
+        return len(built)
+
+    def next_filler_wav(self, voice: str | None = None) -> dict[str, Any] | None:
+        """Return next pre-cached filler WAV payload in ~0 ms (round-robin, auto-populates if cold)."""
+        key = self._filler_cache_key(voice=voice)
+        with self._filler_lock:
+            items = self._filler_cache.get(key)
+        if not items:
+            self.preload_fillers(voice=voice)
+            with self._filler_lock:
+                items = self._filler_cache.get(key)
+        if not items:
+            return None
+        with self._filler_lock:
+            item = dict(items[self._filler_idx % len(items)])
+            self._filler_idx += 1
+        return item
+
+    def next_filler_text(self) -> str:
+        """Return next short Polish filler phrase round-robin (text-only simulation mode)."""
+        with self._filler_lock:
+            phrase = DEFAULT_FILLER_PHRASES[self._filler_idx % len(DEFAULT_FILLER_PHRASES)]
+            self._filler_idx += 1
+        return phrase
 
     def get_stt_backend(self) -> Any:
         if self._stt_backend is not None:
@@ -4569,6 +4650,15 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
 
             voice_reply = bool(body.get("voice_reply", False))
             voice_id = str(body.get("voice") or "").strip() or None
+            enable_fillers = bool(body.get("enable_fillers", True))
+            if body.get("filler_delay_ms") is not None:
+                try:
+                    filler_delay_s = max(0.0, float(body["filler_delay_ms"]) / 1000.0)
+                except (TypeError, ValueError):
+                    filler_delay_s = ctx.filler_delay_s
+            else:
+                filler_delay_s = ctx.filler_delay_s
+
             tts_q: queue.Queue[str | None] | None = queue.Queue() if voice_reply else None
             tts_thread: threading.Thread | None = None
             audio_sent = 0
@@ -4593,7 +4683,57 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 tts_thread = threading.Thread(target=_tts_worker, name="admin-chat-tts", daemon=True)
                 tts_thread.start()
 
+            # Anti-silence filler timer (1:1 parity with home VoiceWorker: fires at ~0.75 s if no output yet)
+            first_output = threading.Event()
+            filler_state_lock = threading.Lock()
+            filler_played = False
+            filler_text: str | None = None
+            filler_delay_actual_ms: float | None = None
+            t_stream_start = time.monotonic()
+            filler_timer: threading.Timer | None = None
+
+            # Respect Resident-Only Wake: never speak/emit a filler to an unauthorized speaker (e.g. guest/child)
+            sp_key = str(body.get("speaker") or "przemek").strip().lower()
+            sp_profile = ctx.hps.registry.get(sp_key)
+            speaker_wake_allowed = sp_profile is not None and sp_profile.voice_access != "none"
+
+            if enable_fillers and filler_delay_s > 0 and speaker_wake_allowed:
+                def _maybe_filler() -> None:
+                    nonlocal filler_played, filler_text, filler_delay_actual_ms
+                    if first_output.is_set():
+                        return
+                    payload: dict[str, Any] | None = None
+                    if voice_reply:
+                        try:
+                            payload = ctx.next_filler_wav(voice=voice_id)
+                        except Exception as exc:
+                            log.warning("Admin chat filler TTS failed: %s", exc)
+                            payload = {"text": ctx.next_filler_text(), "is_filler": True}
+                    else:
+                        payload = {"text": ctx.next_filler_text(), "is_filler": True}
+                    if not payload:
+                        return
+                    with filler_state_lock:
+                        if first_output.is_set():
+                            return
+                        filler_played = True
+                        filler_text = str(payload.get("text") or "")
+                        filler_delay_actual_ms = round((time.monotonic() - t_stream_start) * 1000, 1)
+                        payload["delay_ms"] = filler_delay_actual_ms
+                        try:
+                            _emit("filler", payload)
+                        except Exception as exc:
+                            log.debug("Admin chat filler SSE emit skipped: %s", exc)
+
+                filler_timer = threading.Timer(filler_delay_s, _maybe_filler)
+                filler_timer.daemon = True
+                filler_timer.start()
+
             def _on_sentence(s: str) -> None:
+                with filler_state_lock:
+                    first_output.set()
+                if filler_timer is not None:
+                    filler_timer.cancel()
                 _emit("sentence", {"sentence": s})
                 if tts_q is not None:
                     tts_q.put(s)
@@ -4612,6 +4752,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     chat_mode=str(body.get("chat_mode") or "auto"),
                     on_sentence=_on_sentence,
                 )
+                with filler_state_lock:
+                    first_output.set()
+                if filler_timer is not None:
+                    filler_timer.cancel()
                 if tts_q is not None and tts_thread is not None:
                     tts_q.put(None)
                     tts_thread.join(timeout=20.0)
@@ -4620,8 +4764,24 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             _emit("audio", ctx.synthesize_chime_wav())
                         except Exception as exc:
                             log.warning("Admin chat chime synthesis failed: %s", exc)
+                res["filler_played"] = filler_played
+                res["filler_text"] = filler_text
+                res["filler_delay_ms"] = filler_delay_actual_ms
+                if isinstance(res.get("debug_context"), dict):
+                    res["debug_context"]["filler"] = {
+                        "enabled": bool(enable_fillers),
+                        "delay_threshold_ms": round(filler_delay_s * 1000, 1),
+                        "played": filler_played,
+                        "text": filler_text,
+                        "emitted_at_ms": filler_delay_actual_ms,
+                        "voice_audio": bool(voice_reply and filler_played),
+                    }
                 _emit("done", res)
             except Exception as exc:
+                with filler_state_lock:
+                    first_output.set()
+                if filler_timer is not None:
+                    filler_timer.cancel()
                 if tts_q is not None:
                     tts_q.put(None)
                 _emit("error", {"error": str(exc)})
@@ -4666,8 +4826,9 @@ def main() -> None:
     def _warmup_voice_models() -> None:
         try:
             ctx.get_tts_backend()
+            ctx.preload_fillers()
         except Exception as exc:
-            log.debug("Admin voice TTS warmup skipped: %s", exc)
+            log.debug("Admin voice TTS/filler warmup skipped: %s", exc)
         try:
             ctx.get_stt_backend()
         except Exception as exc:

@@ -161,6 +161,11 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Jaka jest najwyższa góra w Europie?", RouteTarget.GEMINI_GENERAL),
     ("Ile kilometrów dzieli Ziemię od Księżyca?", RouteTarget.GEMINI_GENERAL),
     ("Ile to jest osiemnaście razy dwadzieścia cztery?", RouteTarget.GEMINI_GENERAL),
+    ("To jest 1234 razy 4565.", RouteTarget.GEMINI_GENERAL),
+    ("Policz 385 razy 1327 albo 500 podzielone przez 8.", RouteTarget.GEMINI_GENERAL),
+    ("Ile to jest piętnaście procent z dwustu czterdziestu?", RouteTarget.GEMINI_GENERAL),
+    ("Opowiedz coś o historii Polski albo starożytnym Rzymie.", RouteTarget.GEMINI_GENERAL),
+    ("Opowiedz coś o konserwacji domu, remoncie albo naprawach dachu.", RouteTarget.GEMINI_GENERAL),
     ("Jakie ciśnienie powinno być w oponach samochodu osobowego?", RouteTarget.GEMINI_GENERAL),
     ("Opowiedz ciekawostkę o pingwinach dla trzylatka.", RouteTarget.GEMINI_GENERAL),
     ("Wymyśl krótką bajkę o dinozaurach dla dziecka.", RouteTarget.GEMINI_GENERAL),
@@ -481,6 +486,25 @@ class AdaptiveQueryClassifier:
                 allow_cloud=False,
             )
 
+        # 1b. Pure arithmetic / math calculations (including STT-clipped "To jest 1234 razy 4565."):
+        #     never need personal memory and must not suffer E5 false-positive L3 downgrades.
+        if is_math_calculation_query(q):
+            if private_mode or not cloud_available:
+                return RouteDecision(
+                    target=RouteTarget.LOCAL_PRIVATE,
+                    reason="pure math calculation (private_mode / offline -> local)",
+                    needs_house_context=False,
+                    allow_cloud=False,
+                    confidence=1.0,
+                )
+            return RouteDecision(
+                target=RouteTarget.GEMINI_GENERAL,
+                reason="pure math calculation -> GEMINI_GENERAL",
+                needs_house_context=False,
+                allow_cloud=True,
+                confidence=1.0,
+            )
+
         # 2. Hybrid ML scoring (runs before offline gate so LOCAL_HA keeps HA tools offline/private)
         used_sem = self.semantic_active
         probs = self.predict_proba(q, query_embedding=query_embedding)
@@ -799,6 +823,7 @@ class NeedsPastL2Detector:
 _DAILY_AGENDA_RE = re.compile(
     r"(?:"
     r"\bco\s+(?:mam|mamy|jest|słychać|zaplanowan\w*)?\s*(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|pojutrze)\b"
+    r"|^\s*(?:alfred(?:zie)?[\s,]*)?(?:a\s+)?(?:co\s+)?(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|pojutrze)\s*[\.!\?]*$"
     r"|\b(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro)\s+(?:do\s+zrobienia|w\s+kalendarzu|w\s+planach|zaplanowan\w*|mam|mamy)\b"
     r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*|termin\w*|wydarzeni\w*)\s+(?:na\s+)?(?:dzisiaj|dziś|dzis|jutro|ten\s+tydzień|weekend|tydzień)\b"
     r"|\b(?:jaki|jakie)\s+(?:mam|mamy|są|jest)\s+(?:plan\w*|zadani\w*|spotkani\w*|przypomnieni\w*)\s*[\.!\?]*$"
@@ -807,6 +832,54 @@ _DAILY_AGENDA_RE = re.compile(
     r")",
     re.IGNORECASE,
 )
+
+_MATH_BINARY_OP_RE = re.compile(
+    r"(?:\b(?:razy|pomnóż|pomnoż\w*|podziel\w*|plus|minus|dodać|odjąć)\b|\bprocent\s+z\b|[×÷*]|\d\s+[+\-/]\s+\d)",
+    re.IGNORECASE,
+)
+_MATH_UNARY_OP_RE = re.compile(
+    r"(?:\bpierwiastek(?:\s+(?:kwadratowy|sześcienny))?\s+z\b|\bdo\s+(?:kwadratu|sześcianu|potęgi)\b)",
+    re.IGNORECASE,
+)
+_MATH_NUMBER_TOKEN_RE = re.compile(
+    r"(?:\b\d+(?:[.,]\d+)?\b|\b(?:"
+    r"zero|jeden|jedna|jedno|dwa|dwie|trzy|cztery|pięć|sześć|siedem|osiem|dziewięć|dziesięć|"
+    r"jedenaście|dwanaście|trzynaście|czternaście|piętnaście|szesnaście|siedemnaście|osiemnaście|dziewiętnaście|"
+    r"dwadzieścia|trzydzieści|czterdzieści|pięćdziesiąt|sześćdziesiąt|siedemdziesiąt|osiemdziesiąt|dziewięćdziesiąt|"
+    r"sto|dwieście|trzysta|czterysta|pięćset|sześćset|siedemset|osiemset|dziewięćset|"
+    r"tysiąc\w*|milion\w*"
+    r")\b)",
+    re.IGNORECASE,
+)
+_MATH_NON_PURE_RE = re.compile(
+    r"(?:\+\d{2}\s*\d|\b\d{3}-\d{3}-\d{3}\b|\b\d{4}-\d{2}-\d{2}\b|\b("
+    r"stopni\w*|światł\w*|lamp\w*|rolet\w*|klimat\w*|ogrzew\w*|alarm\w*|zamek\w*|drzwi\w*|"
+    r"faktur\w*|rachunk\w*|kredyt\w*|rat[ayę]|zarabi\w*|pensj\w*|paragon\w*|wydat\w*|wydaliś\w*|przelew\w*|podatk\w*|zus\b|"
+    r"kalendarz\w*|wizyt\w*|lek\w*|dawk\w*|syrop\w*|alergi\w*|uczuleni\w*|gorączk\w*|"
+    r"romek|romk\w*|mart[aeyę]|przemek|przemk\w*|zuzann\w*|babci\w*|"
+    r"whatsapp\w*|messenger\w*|signal\w*|skrzynk\w*|paczkomat\w*|ryni\w*|wodomierz\w*|pełnomocnictw\w*|"
+    r"telefon\w*|numer\w*|dziennie|tygodniowo|miesięcznie|w\s+tygodniu|w\s+miesiącu|w\s+roku"
+    r")\b)",
+    re.IGNORECASE,
+)
+
+
+def is_math_calculation_query(text: str) -> bool:
+    """True when `text` is a pure arithmetic/calculation query (including STT-clipped 'To jest 1234 razy 4565.')."""
+    q = (text or "").strip()
+    if not q or len(q) > 120:
+        return False
+    if _HARD_LOCAL_PRIVATE_RE.search(q) or _HARD_LOCAL_HA_RE.search(q) or _MATH_NON_PURE_RE.search(q):
+        return False
+    words = _TOKEN_RE.findall(q)
+    if len(words) > 14:
+        return False
+    nums = _MATH_NUMBER_TOKEN_RE.findall(q)
+    if _MATH_UNARY_OP_RE.search(q) and len(nums) >= 1:
+        return True
+    if _MATH_BINARY_OP_RE.search(q) and len(nums) >= 2:
+        return True
+    return False
 
 _WEEK_HORIZON_RE = re.compile(
     r"\b(tydzień|tygodniu|weekend|sobot[ęea]|niedziel[ęea]|poniedziałek|wtorek|środ[ęea]|czwartek|piątek)\b",

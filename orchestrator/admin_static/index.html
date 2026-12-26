@@ -84,7 +84,7 @@
               <option value="GUESTS">🎉 GUESTS</option>
               <option value="STRANGERS">🚪 STRANGERS</option>
             </select>
-            <label class="chk chk-voice" title="Alfred od razu mówi odpowiedź zdanie po zdaniu aktualnie wybranym globalnym syntezatorem TTS (oraz odtwarza dźwięk potwierdzenia dla komend HA)">
+            <label class="chk chk-voice" title="Alfred od razu mówi odpowiedź zdanie po zdaniu aktualnie wybranym globalnym syntezatorem TTS, a po 0,75 s ciszy odtwarza natychmiastowy filler z RAM („Już sprawdzam.”) oraz dźwięk potwierdzenia dla komend HA">
               <input type="checkbox" id="chat-voice-reply" /> 🔊 Głos
             </label>
             <button type="button" id="chat-global-tts-pill" class="btn btn-secondary btn-sm" title="Aktywny globalny model TTS całego Alfreda — kliknij, aby zmienić w Konfiguracji">🔊 TTS: ładowanie… ⚙️</button>
@@ -140,6 +140,9 @@
               <label class="chk"><input type="checkbox" id="chat-private" /> 🔕 PRIVATE_MODE (0 chmury)</label>
               <label class="chk" title="Po zakończeniu nagrywania mikrofonem automatycznie rozpoznaj mowę (Polski STT) i wyślij do Alfreda">
                 <input type="checkbox" id="chat-voice-autosend" checked /> 🎙️ Auto-wyślij po nagraniu
+              </label>
+              <label class="chk" title="Gdy odpowiedź trwa > 0,75 s, Alfred wstawia krótki filler z pamięci RAM („Już sprawdzam.”, „Chwileczkę.”, „Moment.”) eliminujący niezręczną ciszę — dokładnie jak na głośnikach w domu">
+                <input type="checkbox" id="chat-voice-fillers" checked /> 💬 Fillery anty-cisza (0,75 s)
               </label>
             </div>
             <div class="quick-prompts">

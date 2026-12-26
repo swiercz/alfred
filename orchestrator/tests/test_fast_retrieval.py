@@ -15,7 +15,7 @@ from orchestrator.llm_client import LocalLLMClient
 from orchestrator.memory_cache import HotMemoryCache, KGIndex, L3HotIndex
 from orchestrator.persons import default_household_registry
 from orchestrator.privacy import L3Fact, PresentPerson, resolve_privacy_state
-from orchestrator.router import RouteTarget
+from orchestrator.router import RouteDecision, RouteTarget
 from orchestrator.storage import PostgresStore
 from orchestrator.streaming import GeminiClient
 from orchestrator.turn_handler import TurnHandler
@@ -494,6 +494,80 @@ class TestFastHierarchicalRetrieval(unittest.TestCase):
         )
         self.assertEqual(captured[0]["skill"], "house-control")
         self.assertEqual(captured[0]["extra_body"], {"cache_prompt": True, "id_slot": 1})
+
+    def test_t0_pure_math_bypass_skips_onnx_and_never_pulls_l3(self) -> None:
+        pg = _SpyPG()
+        emb = _CountingEmbedder()
+        cache = HotMemoryCache(pg=pg, redis_client=_FakeRedis())
+        ret = FastMemoryRetriever(pg=pg, cache=cache, embedder=emb)
+
+        b = ret.retrieve(
+            question="To jest 1234 razy 4565.",
+            zone="biuro",
+            requester_id="przemek",
+            channel="public",
+            privacy=self.solo_p,
+            cloud_available=True,
+            person_registry=self.reg,
+        )
+        self.assertEqual(b.pre_decision.target, RouteTarget.GEMINI_GENERAL)
+        self.assertEqual(b.max_tier_reached, "T0_FAST_MATH")
+        self.assertEqual(b.stop_reason, "pure_math_bypass")
+        self.assertEqual(emb.calls, [])
+        self.assertEqual(b.eff_allowed_l3, [])
+        self.assertEqual(pg.l3_loads, 0)
+        self.assertEqual(pg.archive_calls, [])
+
+    def test_kg_guard_overrides_low_conf_semantic_ha_and_fetches_l2_for_elaboration(self) -> None:
+        pg = _SpyPG()
+        emb = _CountingEmbedder()
+        cache = HotMemoryCache(pg=pg, redis_client=_FakeRedis())
+        ret = FastMemoryRetriever(pg=pg, cache=cache, embedder=emb)
+
+        # Simulate the exact live log bug: "- Opowiedz coś o o czyszczeniu rynien." scored LOCAL_HA=0.499!
+        low_ha = RouteDecision(
+            target=RouteTarget.LOCAL_HA,
+            reason="semantic+lexical (LOCAL_HA=0.50)",
+            needs_house_context=False,
+            allow_cloud=False,
+            confidence=0.499,
+            probabilities={"LOCAL_HA": 0.499, "LOCAL_PRIVATE": 0.216, "GEMINI_GENERAL": 0.125, "GEMINI_WITH_CONTEXT": 0.16},
+        )
+        with patch("orchestrator.fast_retrieval.classify_query", return_value=low_ha):
+            b = ret.retrieve(
+                question="- Opowiedz coś o o czyszczeniu rynien.",
+                zone="biuro",
+                requester_id="przemek",
+                channel="public",
+                privacy=self.solo_p,
+                cloud_available=True,
+                person_registry=self.reg,
+            )
+        self.assertEqual(b.pre_decision.target, RouteTarget.LOCAL_PRIVATE)
+        self.assertIn("kg_override_low_conf_ha", b.pre_decision.reason)
+        self.assertTrue(any("czyszczenie rynien" in e["name"] for e in b.kg_entities))
+        self.assertEqual(b.max_tier_reached, "T3_L2")
+        self.assertEqual(len(b.historical_l2), 1)
+        self.assertIn("obie strony kamienicy", b.historical_l2[0]["summary"])
+
+    def test_bare_na_dzisiaj_triggers_daily_agenda_and_filters_stale_l3(self) -> None:
+        pg = _SpyPG()
+        emb = _CountingEmbedder()
+        cache = HotMemoryCache(pg=pg, redis_client=_FakeRedis())
+        ret = FastMemoryRetriever(pg=pg, cache=cache, embedder=emb)
+
+        b = ret.retrieve(
+            question="Na dzisiaj",
+            zone="biuro",
+            requester_id="przemek",
+            channel="public",
+            privacy=self.solo_p,
+            cloud_available=True,
+            person_registry=self.reg,
+        )
+        self.assertTrue(b.daily_agenda_query)
+        # Old July fact #18 (source_date=2026-07-20) must be filtered out on daily agenda queries!
+        self.assertFalse(any(f.fact_id == 18 for f in b.eff_allowed_l3))
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL pool + KG links test")

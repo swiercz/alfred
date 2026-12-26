@@ -14,6 +14,7 @@ from orchestrator.classifier import (
     agenda_horizon_days,
     has_explicit_chat_cue,
     is_daily_agenda_query,
+    is_math_calculation_query,
     needs_chat_archive_lookup,
 )
 
@@ -163,6 +164,10 @@ class TestAdaptiveQueryClassifier(unittest.TestCase):
         for q in (
             "Co na dzisiaj?",
             "CO na dzisiaj?",
+            "Na dzisiaj",
+            "Na dziś",
+            "Dzisiaj?",
+            "A na jutro?",
             "Co mam dziś do zrobienia?",
             "Co mamy jutro w kalendarzu?",
             "Jaki mam plan na ten tydzień?",
@@ -193,6 +198,38 @@ class TestAdaptiveQueryClassifier(unittest.TestCase):
         self.assertTrue(needs_chat_archive_lookup("Co pisał Tomek na WhatsAppie o oknach?", route=RouteTarget.GEMINI_WITH_CONTEXT))
         self.assertTrue(needs_chat_archive_lookup("Co ustaliliśmy w sprawie rynien?", route=RouteTarget.GEMINI_WITH_CONTEXT, past_l2_triggered=True))
         self.assertTrue(needs_chat_archive_lookup("Na co Romek ma uczulenie?", route=RouteTarget.LOCAL_PRIVATE))
+
+    def test_pure_math_calculation_detection_and_routing(self) -> None:
+        for q in (
+            "To jest 1234 razy 4565.",
+            "To jest dwanaście 385 razy 1327.",
+            "Ile to jest osiemnaście razy dwadzieścia cztery?",
+            "Ile to jest 500 podzielić na 8?",
+            "15 procent z 240",
+            "Pierwiastek z 144",
+            "25 + 17",
+        ):
+            with self.subTest(math_q=q):
+                self.assertTrue(is_math_calculation_query(q), q)
+                dec_on = self.clf.classify(q, cloud_available=True)
+                self.assertEqual(dec_on.target, RouteTarget.GEMINI_GENERAL)
+                self.assertFalse(dec_on.needs_house_context)
+                dec_off = self.clf.classify(q, private_mode=True, cloud_available=True)
+                self.assertEqual(dec_off.target, RouteTarget.LOCAL_PRIVATE)
+                self.assertFalse(dec_off.needs_house_context)
+
+        for q in (
+            "Ustaw w salonie 22 stopnie.",
+            "Przyciemnij światło w salonie do 30 procent.",
+            "Ile razy w tygodniu Romek ma basen?",
+            "Ile wynosi nasza rata kredytu 2500 plus 400?",
+            "Jaka jest stolica Australii? Mój numer +48 601-234-567",
+            "Spotkanie dnia 2026-12-26 w biurze.",
+            "Opowiedz coś o czyszczeniu rynien.",
+            "Na dzisiaj",
+        ):
+            with self.subTest(not_math_q=q):
+                self.assertFalse(is_math_calculation_query(q), q)
 
 
 if __name__ == "__main__":

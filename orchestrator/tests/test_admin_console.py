@@ -7,6 +7,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -1013,6 +1014,105 @@ class TestAdminConsoleUnit(unittest.TestCase):
                 self.assertIn("event: audio", sse_txt)
                 self.assertIn("event: done", sse_txt)
                 self.assertGreaterEqual(len(fake_tts.calls), 2)
+
+                # 10b. Admin Web Chat anti-silence fillers (1:1 parity with VoiceWorker!):
+                #      - Slow LLM (> filler_delay_ms) -> emits pre-cached `event: filler` (base64 WAV) BEFORE `event: sentence`!
+                #      - Fast LLM (< filler_delay_ms) -> cancels timer, NO `event: filler`!
+                #      - Denied speaker (romek) -> NEVER emits `event: filler`!
+                ctx.debug_mode = True
+                self.assertEqual(ctx.preload_fillers(), 3)
+
+                def _parse_sse(raw_sse: str) -> list[tuple[str, dict[str, Any]]]:
+                    evts: list[tuple[str, dict[str, Any]]] = []
+                    for blk in raw_sse.split("\n\n"):
+                        if not blk.strip():
+                            continue
+                        ev_name, data_s = "message", ""
+                        for ln in blk.splitlines():
+                            if ln.startswith("event:"):
+                                ev_name = ln[6:].strip()
+                            elif ln.startswith("data:"):
+                                data_s += ln[5:].strip()
+                        if data_s:
+                            evts.append((ev_name, json.loads(data_s)))
+                    return evts
+
+                orig_run = ctx.run_full_flow_chat
+
+                def _slow_run(*a: Any, **kw: Any) -> dict[str, Any]:
+                    time.sleep(0.16)
+                    return orig_run(*a, **kw)
+
+                with patch.object(ctx, "run_full_flow_chat", side_effect=_slow_run):
+                    req_slow = urllib.request.Request(
+                        base + "/api/chat/stream",
+                        data=json.dumps({
+                            "question": "Jaka jest stolica Australii?",
+                            "speaker": "przemek",
+                            "zone": "biuro",
+                            "voice_reply": True,
+                            "enable_fillers": True,
+                            "filler_delay_ms": 40,
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_slow, timeout=10) as sr_slow:
+                        evts_slow = _parse_sse(sr_slow.read().decode("utf-8"))
+                names_slow = [e[0] for e in evts_slow]
+                self.assertIn("filler", names_slow)
+                self.assertLess(names_slow.index("filler"), names_slow.index("sentence"))
+                filler_evt = next(p for n, p in evts_slow if n == "filler")
+                self.assertTrue(filler_evt.get("is_filler"))
+                self.assertIn(filler_evt.get("text"), ("Już sprawdzam.", "Chwileczkę.", "Moment."))
+                self.assertTrue(base64.b64decode(filler_evt["wav_b64"]).startswith(b"RIFF"))
+                done_slow = next(p for n, p in evts_slow if n == "done")
+                self.assertTrue(done_slow["filler_played"])
+                self.assertEqual(done_slow["filler_text"], filler_evt["text"])
+                self.assertTrue(done_slow["debug_context"]["filler"]["played"])
+
+                # Fast response cancels filler timer cleanly -> 0 filler events!
+                req_fast = urllib.request.Request(
+                    base + "/api/chat/stream",
+                    data=json.dumps({
+                        "question": "Jaka jest stolica Australii?",
+                        "speaker": "przemek",
+                        "zone": "biuro",
+                        "voice_reply": True,
+                        "enable_fillers": True,
+                        "filler_delay_ms": 1500,
+                    }).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_fast, timeout=10) as sr_fast:
+                    evts_fast = _parse_sse(sr_fast.read().decode("utf-8"))
+                self.assertNotIn("filler", [e[0] for e in evts_fast])
+                self.assertFalse(next(p for n, p in evts_fast if n == "done")["filler_played"])
+
+                # Denied speaker (romek) NEVER gets a filler even with tiny delay!
+                with patch.object(ctx, "run_full_flow_chat", side_effect=_slow_run):
+                    req_denied = urllib.request.Request(
+                        base + "/api/chat/stream",
+                        data=json.dumps({
+                            "question": "Włącz światło",
+                            "speaker": "romek",
+                            "zone": "salon",
+                            "voice_reply": True,
+                            "enable_fillers": True,
+                            "filler_delay_ms": 10,
+                        }).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req_denied, timeout=10) as sr_den:
+                        evts_den = _parse_sse(sr_den.read().decode("utf-8"))
+                self.assertNotIn("filler", [e[0] for e in evts_den])
+
+                # reset_tts_cache() clears preloaded filler cache too
+                ctx.reset_tts_cache()
+                self.assertEqual(ctx._filler_cache, {})
+                ctx.debug_mode = False
 
                 # 11. Interactive KG v2 (constant screen-space font + 4-level LOD), node-context, entity merge, Visibility Presets, Batch Cascading Reclassify, Backfill APIs
                 with urllib.request.urlopen(base + "/static/kg_graph.js", timeout=5) as js_r:
