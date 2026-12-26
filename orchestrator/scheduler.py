@@ -27,9 +27,11 @@ from .connectors import CalendarConnector, SignalConnector
 from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
+from .fast_retrieval import FastMemoryRetriever
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
+from .memory_cache import HotMemoryCache
 from .memory_pipeline import MemoryPipeline
 from .message_bridges import (
     BridgeHealthMonitor,
@@ -204,7 +206,20 @@ def run_daemon(
 
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
     wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
-    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1, embedder=embedder)
+    try:
+        pg.ensure_kg_links_schema()
+        pg.rebuild_kg_links_and_scopes()
+    except Exception as exc:
+        log.warning("Orchestrator startup KG schema/scope check skipped: %s", exc)
+    hot_cache = HotMemoryCache(pg=pg, redis_client=tts_bus._r)
+    try:
+        hot_cache.get_kg_index()
+        hot_cache.get_l3_index()
+        log.info("Warmed Redis/RAM hot KG + L3 memory indexes")
+    except Exception as exc:
+        log.debug("Orchestrator startup cache warmup skipped: %s", exc)
+    retriever = FastMemoryRetriever(pg=pg, cache=hot_cache, embedder=embedder, calendar=calendar_conn)
+    pipeline = MemoryPipeline(llm=llm, pg=pg, l1_cache=redis_l1, embedder=embedder, hot_cache=hot_cache)
     tts = build_default_tts()
 
     def _resolve_ha_house_mode() -> str:
@@ -295,6 +310,8 @@ def run_daemon(
         person_registry=hps.registry,
         signal_connector=signal_conn,
         calendar_connector=calendar_conn,
+        hot_cache=hot_cache,
+        retriever=retriever,
         filler_bank=filler_bank,
         on_audio=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
     )

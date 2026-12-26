@@ -30,19 +30,12 @@ from audio.tts import StreamingTTSSynthesizer, SynthesisResult
 
 from .connectors import CalendarConnector, SignalConnector
 from .embeddings import Embedder, HashingPolishEmbedder
+from .fast_retrieval import FastMemoryRetriever
+from .memory_cache import HotMemoryCache
 from .persons import PersonRegistry
-from .privacy import HouseMode, PrivacyState, allowed_scopes_for_turn
-from .router import (
-    RouteTarget,
-    agenda_horizon_days,
-    classify_query,
-    has_explicit_chat_cue,
-    is_daily_agenda_query,
-    needs_chat_archive_lookup,
-    needs_past_l2,
-)
+from .privacy import HouseMode, PrivacyState
 from .storage import PostgresStore, RedisL1Stream
-from .turn_handler import TurnHandler, TurnResult, collect_agenda_items, filter_l3_for_daily_agenda
+from .turn_handler import TurnHandler, TurnResult
 
 log = logging.getLogger("alfred.voice_worker")
 
@@ -64,6 +57,8 @@ class VoiceWorker:
         person_registry: PersonRegistry | None = None,
         signal_connector: SignalConnector | None = None,
         calendar_connector: CalendarConnector | None = None,
+        hot_cache: HotMemoryCache | None = None,
+        retriever: FastMemoryRetriever | None = None,
         filler_bank: FillerBank | None = None,
         filler_delay_s: float = 0.75,
         on_audio: Callable[[str, SynthesisResult], None] | None = None,
@@ -82,6 +77,13 @@ class VoiceWorker:
         self.person_registry = person_registry
         self.signal_connector = signal_connector
         self.calendar_connector = calendar_connector
+        self.hot_cache = hot_cache or HotMemoryCache(pg=pg)
+        self.retriever = retriever or FastMemoryRetriever(
+            pg=pg,
+            cache=self.hot_cache,
+            embedder=self.embedder,
+            calendar=calendar_connector,
+        )
         self.filler_bank = filler_bank
         self.filler_delay_s = filler_delay_s
         self.on_audio = on_audio
@@ -146,99 +148,31 @@ class VoiceWorker:
             return None
 
         privacy = self.privacy_provider(zone)
-        q_emb = self.embedder.embed_query(question) if self.embedder is not None else None
         gem = getattr(self.turn_handler, "gemini", None)
         cloud_ok = gem is not None and bool(getattr(gem, "api_key", ""))
-        pre_decision = classify_query(
-            question,
-            private_mode=privacy.private_mode,
+        bundle = self.retriever.retrieve(
+            question=question,
+            zone=zone,
+            requester_id=speaker,
+            channel="public",
+            privacy=privacy,
             cloud_available=cloud_ok,
-            query_embedding=q_emb,
+            person_registry=self.person_registry,
+            calendar=self.calendar_connector,
+            active_l2_provider=self.l2_provider,
+            active_l2_session_provider=self.active_l2_session_provider,
         )
-        is_agenda = is_daily_agenda_query(question)
-        explicit_chat = has_explicit_chat_cue(question)
-
-        max_dist = 0.185 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
-        l3_candidates = (
-            self.pg.search_memory_l3(
-                question,
-                limit=6,
-                include_unconfirmed=True,
-                query_embedding=q_emb,
-                max_vector_distance=max_dist,
-            )
-            if (self.pg is not None and pre_decision.target != RouteTarget.LOCAL_HA)
-            else []
-        )
-        if is_agenda and l3_candidates:
-            l3_candidates = filter_l3_for_daily_agenda(l3_candidates)
-        l2_summary = (
-            self.l2_provider(zone)
-            if (self.l2_provider is not None and pre_decision.target not in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA))
-            else ""
-        )
-        active_l2_sid = self.active_l2_session_provider(zone) if self.active_l2_session_provider is not None else None
-        historical_l2: list[dict[str, Any]] = []
-        chat_messages: list[dict[str, Any]] = []
-        message_digests: list[dict[str, Any]] = []
-        agenda_items: list[dict[str, Any]] = []
-        allowed_scopes = allowed_scopes_for_turn(privacy, channel="public", requester_id=speaker)
-        if allowed_scopes and self.pg is not None:
-            past_dec = needs_past_l2(question, query_embedding=q_emb)
-            if (
-                past_dec.triggered
-                and pre_decision.target not in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA)
-                and hasattr(self.pg, "search_memory_l2")
-            ):
-                try:
-                    max_l2_dist = 0.21 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
-                    historical_l2 = self.pg.search_memory_l2(
-                        question,
-                        limit=4,
-                        days=365,
-                        query_embedding=q_emb,
-                        max_vector_distance=max_l2_dist,
-                        exclude_session_ids=(active_l2_sid,) if active_l2_sid else (),
-                        allowed_scopes=allowed_scopes,
-                    )
-                except Exception:
-                    historical_l2 = []
-            if is_agenda:
-                agenda_items = collect_agenda_items(
-                    pg=self.pg,
-                    calendar=self.calendar_connector,
-                    allowed_scopes=allowed_scopes,
-                    horizon_days=agenda_horizon_days(question),
-                )
-                try:
-                    message_digests = self.pg.recent_message_digests(
-                        action_today_only=True,
-                        days=7,
-                        limit=5,
-                        allowed_scopes=allowed_scopes,
-                    )
-                except Exception:
-                    message_digests = []
-            if needs_chat_archive_lookup(
-                question,
-                route=pre_decision.target,
-                past_l2_triggered=past_dec.triggered,
-                probabilities=pre_decision.probabilities,
-            ):
-                try:
-                    chat_messages = self.pg.search_messages_archive(question, limit=4, allowed_scopes=allowed_scopes)
-                except Exception:
-                    chat_messages = []
-            if explicit_chat and not message_digests:
-                try:
-                    message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
-                except Exception:
-                    message_digests = []
-        household_roster = ""
-        if self.person_registry is not None and (
-            pre_decision.target != RouteTarget.GEMINI_GENERAL or self.person_registry.mentions_known_person(question)
-        ):
-            household_roster = self.person_registry.public_household_roster()
+        q_emb = bundle.query_embedding
+        l3_candidates = bundle.raw_l3
+        l2_summary = bundle.l2_summary
+        historical_l2 = bundle.historical_l2
+        chat_messages = bundle.chat_messages
+        message_digests = bundle.message_digests
+        agenda_items = bundle.agenda_items
+        kg_relations = bundle.kg_relations
+        is_agenda = bundle.daily_agenda_query
+        household_roster = bundle.household_roster
+        pre_decision = bundle.pre_decision
         strict_local_tts = bool(privacy.private_mode)
 
         # Parallel TTS queue: synthesis runs concurrently with LLM SSE streaming
@@ -305,8 +239,10 @@ class VoiceWorker:
                 chat_messages=chat_messages,
                 message_digests=message_digests,
                 agenda_items=agenda_items,
+                kg_relations=kg_relations,
                 daily_agenda_query=is_agenda,
                 household_roster=household_roster,
+                pre_decision=pre_decision,
                 query_embedding=q_emb,
                 on_sentence=_on_sentence,
             )

@@ -57,9 +57,11 @@ from .connectors import CalendarConnector, SignalConnector
 from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
+from .fast_retrieval import FastMemoryRetriever
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .llm_client import LocalLLMClient
+from .memory_cache import HotMemoryCache
 from .message_bridges import (
     BridgeHealthMonitor,
     MatrixReadOnlyClient,
@@ -1192,6 +1194,34 @@ class AlfredAdminContext:
             travel=self.travel,
             pg=self.pg,
         )
+
+        # Ensure KG provenance schema & scopes are healthy on startup, then initialize Redis HotMemoryCache + FastMemoryRetriever
+        use_live_cache = isinstance(self.pg, PostgresStore)
+        if use_live_cache:
+            try:
+                self.pg.ensure_kg_links_schema()
+                kg_fix = self.pg.rebuild_kg_links_and_scopes()
+                if kg_fix.get("links_created") or kg_fix.get("entities_repaired") or kg_fix.get("relations_repaired"):
+                    log.info("Admin startup KG provenance/scope check: %s", kg_fix)
+            except Exception as exc:
+                log.warning("Admin startup KG schema/scope check skipped: %s", exc)
+        self.hot_cache = HotMemoryCache(
+            pg=self.pg,
+            redis_client=self.privacy_store._r if use_live_cache else None,
+        )
+        self.retriever = FastMemoryRetriever(
+            pg=self.pg,
+            cache=self.hot_cache,
+            embedder=self.embedder,
+            calendar=self.proactive_monitor.calendar,
+        )
+        if use_live_cache:
+            try:
+                self.hot_cache.get_kg_index()
+                self.hot_cache.get_l3_index()
+                log.info("Admin startup: warmed Redis/RAM hot KG + L3 memory indexes")
+            except Exception as exc:
+                log.debug("Admin startup cache warmup skipped: %s", exc)
 
         matrix_ro_url = os.environ.get("MATRIX_RO_URL", "http://webui:8009").strip()
         self.matrix_ro_client = MatrixReadOnlyClient(matrix_ro_url) if matrix_ro_url else None
@@ -2715,6 +2745,7 @@ class AlfredAdminContext:
                 streams_trimmed.append(skey)
             except Exception:
                 pass
+        self.hot_cache.invalidate_all()
 
         # Restart orchestrator so in-RAM L2 ZoneSessions & classifier reset cleanly
         try:
@@ -2950,6 +2981,7 @@ print(json.dumps(tokens))
                 except Exception as exc:
                     redis_res["l1_error"] = str(exc)
                     errors.append(f"redis-l1: {exc}")
+            self.hot_cache.invalidate_all()
 
             # 6. Bring Matrix Synapse back first & auto-reprovision @przemek / @marta + fresh MATRIX_SYNC_ACCOUNTS
             if wipe_bridges_db and docker_avail:
@@ -3147,140 +3179,38 @@ print(json.dumps(tokens))
             private_mode=bool(zone_priv),
         )
 
-        # 3. Embed query & run fast (<1 ms) pre-routing FIRST so GEMINI_GENERAL / LOCAL_HA skip heavy archive queries!
-        allowed_scopes = allowed_scopes_for_turn(privacy, channel=ch, requester_id=requester_id)
-        t_emb0 = time.monotonic()
-        q_emb = None
-        if self.embedder is not None:
-            try:
-                q_emb = self.embedder.embed_query(q)
-            except Exception as exc:
-                log.debug("Admin chat embed failed: %s", exc)
-        embed_ms = round((time.monotonic() - t_emb0) * 1000, 1)
-
-        t_rt0 = time.monotonic()
+        # 3. Hierarchical fast memory retrieval: T0 Pre-Gate -> T1 Redis/RAM KG -> T2 RAM L3/Agenda -> T3 L2 -> T4 Archive
         cloud_ok = bool(self.gemini.api_key)
-        pre_decision = classify_query(
-            q,
-            private_mode=privacy.private_mode,
+        bundle = self.retriever.retrieve(
+            question=q,
+            zone=zone,
+            requester_id=requester_id,
+            channel=ch,
+            privacy=privacy,
             cloud_available=cloud_ok,
-            query_embedding=q_emb,
+            person_registry=self.hps.registry,
+            calendar=self.proactive_monitor.calendar,
         )
-        router_ms = round((time.monotonic() - t_rt0) * 1000, 1)
-
-        is_agenda = is_daily_agenda_query(q)
-        explicit_chat = has_explicit_chat_cue(q)
-
-        t_l30 = time.monotonic()
-        raw_l3 = []
-        # Calibrated E5-large cosine distance ceiling: true topical hits <= 0.175, unrelated noise >= 0.192
-        max_dist = 0.185 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
-        if pre_decision.target != RouteTarget.LOCAL_HA:
-            try:
-                raw_l3 = self.pg.search_memory_l3(
-                    q,
-                    limit=6,
-                    include_unconfirmed=True,
-                    query_embedding=q_emb,
-                    max_vector_distance=max_dist,
-                )
-            except Exception as exc:
-                log.debug("Admin chat L3 search failed: %s", exc)
-        if is_agenda and raw_l3:
-            raw_l3 = filter_l3_for_daily_agenda(raw_l3)
-        l3_search_ms = round((time.monotonic() - t_l30) * 1000, 1)
-
-        # Evaluate effective allowed facts (without double-logging vault audit; TurnHandler performs audit)
-        eff_allowed, _ = filter_l3_facts(raw_l3, privacy, channel=ch, requester_id=requester_id, on_vault_read=None)
-        allowed_ids = {id(f) for f in eff_allowed}
-        public_allowed = [f for f in eff_allowed if not f.scope.startswith("PRIVATE:") and "SECRET" not in f.flags]
-        vault_candidates = [f for f in raw_l3 if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags]
-        vault_allowed = [f for f in eff_allowed if f.scope.startswith("PRIVATE:") or "SECRET" in f.flags]
-        vault_used = len(vault_allowed) > 0
-        vault_withheld = len(vault_candidates) > len(vault_allowed)
-        l3_withheld = [f for f in raw_l3 if id(f) not in allowed_ids]
-
-        t_gate0 = time.monotonic()
-        # Zero-extra-latency semantic past-recall gate: ONLY query historical memory_l2 when asking about past threads!
-        past_l2_dec = needs_past_l2(q, query_embedding=q_emb)
-        past_l2_gate_ms = round((time.monotonic() - t_gate0) * 1000, 1)
-
-        t_ctx0 = time.monotonic()
-        l2_summary = ""
-        active_l2_sid: str | None = None
-        if pre_decision.target not in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA):
-            try:
-                recent_l2 = [
-                    s
-                    for s in self.pg.recent_l2_summaries(hours=6, limit=12)
-                    if s.get("zone") == zone and str(s.get("scope") or "HOUSEHOLD") in allowed_scopes
-                ]
-                if recent_l2:
-                    l2_summary = str(recent_l2[-1].get("summary") or "")
-                    active_l2_sid = str(recent_l2[-1].get("session_id") or "") or None
-            except Exception as exc:
-                log.debug("Admin chat L2 fetch failed: %s", exc)
-
-        historical_l2: list[dict[str, Any]] = []
-        chat_messages: list[dict[str, Any]] = []
-        message_digests: list[dict[str, Any]] = []
-        agenda_items: list[dict[str, Any]] = []
-        if allowed_scopes:
-            if (
-                past_l2_dec.triggered
-                and pre_decision.target not in (RouteTarget.GEMINI_GENERAL, RouteTarget.LOCAL_HA)
-                and hasattr(self.pg, "search_memory_l2")
-            ):
-                try:
-                    max_l2_dist = 0.21 if type(self.embedder).__name__ == "OnnxE5Embedder" else None
-                    historical_l2 = self.pg.search_memory_l2(
-                        q,
-                        limit=4,
-                        days=365,
-                        query_embedding=q_emb,
-                        max_vector_distance=max_l2_dist,
-                        exclude_session_ids=(active_l2_sid,) if active_l2_sid else (),
-                        allowed_scopes=allowed_scopes,
-                    )
-                except Exception as exc:
-                    log.debug("Admin chat historical L2 search failed: %s", exc)
-            if is_agenda:
-                agenda_items = collect_agenda_items(
-                    pg=self.pg,
-                    calendar=self.proactive_monitor.calendar,
-                    allowed_scopes=allowed_scopes,
-                    horizon_days=agenda_horizon_days(q),
-                )
-                try:
-                    message_digests = self.pg.recent_message_digests(
-                        action_today_only=True,
-                        days=7,
-                        limit=5,
-                        allowed_scopes=allowed_scopes,
-                    )
-                except Exception as exc:
-                    log.debug("Admin chat daily digests fetch failed: %s", exc)
-            if needs_chat_archive_lookup(
-                q,
-                route=pre_decision.target,
-                past_l2_triggered=past_l2_dec.triggered,
-                probabilities=pre_decision.probabilities,
-            ):
-                try:
-                    chat_messages = self.pg.search_messages_archive(q, limit=4, allowed_scopes=allowed_scopes)
-                except Exception as exc:
-                    log.debug("Admin chat messages_archive search failed: %s", exc)
-            if explicit_chat and not message_digests:
-                try:
-                    message_digests = self.pg.recent_message_digests(limit=5, days=14, allowed_scopes=allowed_scopes)
-                except Exception as exc:
-                    log.debug("Admin chat digests fetch failed: %s", exc)
-        context_fetch_ms = round((time.monotonic() - t_ctx0) * 1000, 1)
-
-        # Public household roster (names/kinship/gender ONLY — zero phones/secrets; public per user policy)
-        household_roster = ""
-        if pre_decision.target != RouteTarget.GEMINI_GENERAL or self.hps.registry.mentions_known_person(q):
-            household_roster = self.hps.registry.public_household_roster()
+        allowed_scopes = bundle.allowed_scopes
+        q_emb = bundle.query_embedding
+        pre_decision = bundle.pre_decision
+        is_agenda = bundle.daily_agenda_query
+        raw_l3 = bundle.raw_l3
+        eff_allowed = bundle.eff_allowed_l3
+        public_allowed = bundle.public_allowed_l3
+        l3_withheld = bundle.l3_withheld
+        vault_used = bundle.vault_used
+        vault_withheld = bundle.vault_withheld
+        past_l2_dec = bundle.past_l2_decision
+        l2_summary = bundle.l2_summary
+        active_l2_sid = bundle.active_l2_session_id
+        historical_l2 = bundle.historical_l2
+        chat_messages = bundle.chat_messages
+        message_digests = bundle.message_digests
+        agenda_items = bundle.agenda_items
+        kg_entities = bundle.kg_entities
+        kg_relations = bundle.kg_relations
+        household_roster = bundle.household_roster
 
         # 4. PII scrub preview & exact Layer-0 downgrade diagnostics (mirrors TurnHandler 1:1)
         t_pii0 = time.monotonic()
@@ -3289,6 +3219,7 @@ print(json.dumps(tokens))
         pii_ms = round((time.monotonic() - t_pii0) * 1000, 1)
 
         allow_cloud = (not privacy.private_mode) and cloud_ok
+        sensitive_kg = has_sensitive_items(kg_relations)
         sensitive_agenda = has_sensitive_items(agenda_items)
         sensitive_digests = has_sensitive_items(message_digests)
         downgrade_reasons: list[str] = []
@@ -3296,6 +3227,8 @@ print(json.dumps(tokens))
             downgrade_reasons.append("private_mode")
         if has_sensitive_context(eff_allowed):
             downgrade_reasons.append("vault_or_sensitive_l3")
+        if sensitive_kg:
+            downgrade_reasons.append("private_kg_relations")
         if sensitive_agenda:
             downgrade_reasons.append("private_agenda")
         if sensitive_digests:
@@ -3363,8 +3296,10 @@ print(json.dumps(tokens))
                 chat_messages=chat_messages,
                 message_digests=message_digests,
                 agenda_items=agenda_items,
+                kg_relations=kg_relations,
                 daily_agenda_query=is_agenda,
                 household_roster=household_roster,
+                pre_decision=pre_decision,
                 query_embedding=q_emb,
                 on_sentence=_tracked_sentence,
             )
@@ -3389,11 +3324,7 @@ print(json.dumps(tokens))
             else ("bocian-s-1.01" if res.backend == "bocian" else res.backend)
         )
         timings_ms = {
-            "embed_ms": embed_ms,
-            "l3_search_ms": l3_search_ms,
-            "past_l2_gate_ms": past_l2_gate_ms,
-            "context_fetch_ms": context_fetch_ms,
-            "router_ms": router_ms,
+            **bundle.timings_ms,
             "pii_ms": pii_ms,
             "llm_ttft_ms": llm_first_ms if llm_first_ms is not None else llm_total_ms,
             "llm_total_ms": llm_total_ms,
@@ -3409,6 +3340,7 @@ print(json.dumps(tokens))
             "pre_router_reason": pre_decision.reason,
             "sensitive_context_downgrade": (
                 has_sensitive_context(eff_allowed)
+                or sensitive_kg
                 or sensitive_agenda
                 or sensitive_digests
                 or bool(chat_messages)
@@ -3421,6 +3353,7 @@ print(json.dumps(tokens))
             "timings_ms": timings_ms,
             "allowed_scopes": allowed_scopes,
             "pii_masked": pii_tags,
+            "kg_used": len(kg_relations),
             "l3_used": len(eff_allowed),
             "l3_public_used": len(public_allowed),
             "historical_l2_used": len(historical_l2),
@@ -3429,6 +3362,9 @@ print(json.dumps(tokens))
             "digests_used": len(message_digests),
             "agenda_used": len(agenda_items),
             "daily_agenda_query": is_agenda,
+            "max_tier_reached": bundle.max_tier_reached,
+            "stopped_early": bundle.stopped_early,
+            "stop_reason": bundle.stop_reason,
             "vault_used": vault_used,
             "vault_withheld": vault_withheld,
             "channel": ch,
@@ -3470,6 +3406,7 @@ print(json.dumps(tokens))
                 chat_messages=chat_messages,
                 message_digests=message_digests,
                 agenda_items=agenda_items,
+                kg_relations=kg_relations,
                 daily_agenda_query=is_agenda,
                 household_roster=household_roster if res.route != RouteTarget.LOCAL_HA else "",
             )
@@ -3520,6 +3457,28 @@ print(json.dumps(tokens))
                 ],
                 # Rich structured diagnostics for Admin Chat Debug Inspector
                 "timings_ms": timings_ms,
+                "retrieval": {
+                    "max_tier_reached": bundle.max_tier_reached,
+                    "stopped_early": bundle.stopped_early,
+                    "stop_reason": bundle.stop_reason,
+                    "cache_hits": bundle.cache_hits,
+                    "kg_entities_matched": [
+                        {"id": e.get("id"), "kind": e.get("kind"), "name": e.get("name"), "scope": e.get("scope")}
+                        for e in kg_entities
+                    ],
+                    "kg_relations_used": [
+                        {
+                            "id": r.get("id"),
+                            "subject": r.get("subject"),
+                            "predicate": r.get("predicate"),
+                            "object": r.get("object"),
+                            "scope": r.get("scope"),
+                        }
+                        for r in kg_relations
+                    ],
+                    "kg_linked_l3_ids": bundle.kg_linked_l3_ids,
+                    "kg_linked_l2_ids": bundle.kg_linked_l2_ids,
+                },
                 "privacy": {
                     "house_mode": mode_enum.value,
                     "zone": zone,

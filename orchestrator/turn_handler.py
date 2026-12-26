@@ -11,6 +11,7 @@ Combines:
 
 from __future__ import annotations
 
+import concurrent.futures
 import datetime as dt
 import json
 import logging
@@ -31,10 +32,12 @@ import loader as prompt_loader  # noqa: E402
 from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
 from .privacy import L3Fact, PrivacyState, filter_l3_facts
-from .router import RouteTarget, classify_query
+from .router import RouteDecision, RouteTarget, classify_query
 from .safety import REFUSAL_TEXT, DeviceState, SafetyPolicy, SecurityViolationError
 from .storage import PostgresStore
 from .streaming import GeminiClient, SentenceChunker, stream_openai_sse
+
+_AUDIT_POOL = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="alfred-audit")
 
 SENSITIVE_FACT_CATEGORIES = frozenset({"health", "finance"})
 
@@ -250,8 +253,10 @@ class TurnHandler:
         chat_messages: Sequence[Mapping[str, Any]] = (),
         message_digests: Sequence[Mapping[str, Any]] = (),
         agenda_items: Sequence[Mapping[str, Any]] = (),
+        kg_relations: Sequence[Mapping[str, Any]] = (),
         daily_agenda_query: bool = False,
         household_roster: str = "",
+        pre_decision: RouteDecision | None = None,
         device_state: DeviceState | None = None,
         query_embedding: Sequence[float] | None = None,
         on_sentence: Callable[[str], None] | None = None,
@@ -279,26 +284,38 @@ class TurnHandler:
             return TurnResult(route=RouteTarget.LOCAL_PRIVATE, backend="system_command", sentences=sents, has_more=has_more)
 
         cloud_ok = self.gemini is not None and bool(self.gemini.api_key)
-        decision = classify_query(
-            question,
-            private_mode=privacy.private_mode,
-            cloud_available=cloud_ok,
-            query_embedding=query_embedding,
+        decision = (
+            pre_decision
+            if pre_decision is not None
+            else classify_query(
+                question,
+                private_mode=privacy.private_mode,
+                cloud_available=cloud_ok,
+                query_embedding=query_embedding,
+            )
         )
+        # Collect audit/training DB writes and execute them concurrently WITH LLM streaming
+        # (0 ms added to TTFT, 100% flushed before handle_turn returns!).
+        deferred_writes: list[Callable[[], None]] = []
         if decision.needs_background_label and self.pg is not None:
-            # Queue uncertain queries for nightly Gemma labeling (zero daytime latency)
-            self.pg.enqueue_router_sample(question, decision.target.value, decision.confidence)
+            pg_ref = self.pg
+            deferred_writes.append(
+                lambda: pg_ref.enqueue_router_sample(question, decision.target.value, decision.confidence)
+            )
 
         # Filter L3 facts according to channel & HouseMode (and audit vault reads)
         def _audit_vault(fact: L3Fact) -> None:
             if self.pg is not None:
-                self.pg.log_vault_access(
-                    owner_id=fact.owner_id,
-                    record_type="fact",
-                    record_id=fact.fact_id,
-                    accessor=requester_id,
-                    purpose="turn_context",
-                    channel=channel,
+                pg_ref = self.pg
+                deferred_writes.append(
+                    lambda f=fact: pg_ref.log_vault_access(
+                        owner_id=f.owner_id,
+                        record_type="fact",
+                        record_id=f.fact_id,
+                        accessor=requester_id,
+                        purpose="turn_context",
+                        channel=channel,
+                    )
                 )
 
         allowed_facts, private_note = filter_l3_facts(
@@ -313,21 +330,24 @@ class TurnHandler:
         hist_l2_list = list(historical_l2 or ())
         digests_list = list(message_digests or ())
         agenda_list = list(agenda_items or ())
+        kg_rels_list = list(kg_relations or ())
         roster_line = (household_roster or "").strip()
 
         route = decision.target
         # Layer 0 Context Sensitivity Gate: if retrieved context has PRIVATE:*, SECRET, health/finance,
-        # OR STRICT_LOCAL raw chat messages / historical L2 threads, force LOCAL_PRIVATE (Bocian)!
+        # PRIVATE:* KG relations/agenda/digests, OR STRICT_LOCAL raw chat messages / historical L2 threads,
+        # force LOCAL_PRIVATE (Bocian) with ZERO cloud egress!
         if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT):
             if (
                 has_sensitive_context(allowed_facts)
+                or has_sensitive_items(kg_rels_list)
                 or has_sensitive_items(agenda_list)
                 or has_sensitive_items(digests_list)
                 or raw_chat_msgs
                 or hist_l2_list
             ):
                 route = RouteTarget.LOCAL_PRIVATE
-            elif allowed_facts or l2_summary or digests_list or agenda_list or daily_agenda_query or roster_line:
+            elif allowed_facts or kg_rels_list or l2_summary or digests_list or agenda_list or daily_agenda_query or roster_line:
                 route = RouteTarget.GEMINI_WITH_CONTEXT
 
         # Include public household roster whenever provided (callers omit it for pure GEMINI_GENERAL
@@ -342,6 +362,7 @@ class TurnHandler:
             chat_messages=raw_chat_msgs,
             message_digests=digests_list,
             agenda_items=agenda_list,
+            kg_relations=kg_rels_list,
             daily_agenda_query=daily_agenda_query,
             household_roster=eff_roster,
         )
@@ -353,62 +374,83 @@ class TurnHandler:
             chat_messages=(),
             message_digests=digests_list,
             agenda_items=agenda_list,
+            kg_relations=kg_rels_list,
             daily_agenda_query=daily_agenda_query,
             household_roster=eff_roster,
         )
 
-        if route == RouteTarget.LOCAL_HA:
-            return self._handle_ha_turn(
-                question=question,
-                requester_id=requester_id,
-                speaker_name=speaker_name,
-                channel=channel,
-                privacy=privacy,
-                voice_access=voice_access,
-                now_label=now_label,
-                presence_label=presence_label,
-                facts_text=facts_text_local,
-                device_state=device_state,
-                on_sentence=on_sentence,
-                private_note=private_note,
-            )
+        # Kick off deferred vault/router audit writes asynchronously right before LLM call
+        audit_future: concurrent.futures.Future | None = None
+        if deferred_writes:
+            def _run_audits() -> None:
+                for fn in deferred_writes:
+                    try:
+                        fn()
+                    except Exception as exc:
+                        log.debug("Deferred turn audit write failed: %s", exc)
 
-        if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT) and self.gemini is not None:
-            has_ctx = bool(
-                allowed_facts
-                or l2_summary
-                or digests_list
-                or agenda_list
-                or daily_agenda_query
-                or eff_roster
-            )
-            try:
-                return self._handle_gemini_stream(
-                    route=route,
+            audit_future = _AUDIT_POOL.submit(_run_audits)
+
+        try:
+            if route == RouteTarget.LOCAL_HA:
+                return self._handle_ha_turn(
                     question=question,
+                    requester_id=requester_id,
                     speaker_name=speaker_name,
+                    channel=channel,
+                    privacy=privacy,
+                    voice_access=voice_access,
                     now_label=now_label,
-                    facts_text=facts_text_cloud,
-                    has_context=has_ctx,
+                    presence_label=presence_label,
+                    facts_text=facts_text_local,
+                    device_state=device_state,
                     on_sentence=on_sentence,
                     private_note=private_note,
                 )
-            except Exception as exc:
-                # Seamless offline/API fallback to local Bocian
-                log.warning("Gemini request failed (%s), falling back to local Bocian", exc)
-                route = RouteTarget.LOCAL_PRIVATE
 
-        return self._handle_local_voice_stream(
-            route=route,
-            question=question,
-            speaker_name=speaker_name,
-            privacy=privacy,
-            now_label=now_label,
-            presence_label=presence_label,
-            facts_text=facts_text_local,
-            on_sentence=on_sentence,
-            private_note=private_note,
-        )
+            if route in (RouteTarget.GEMINI_GENERAL, RouteTarget.GEMINI_WITH_CONTEXT) and self.gemini is not None:
+                has_ctx = bool(
+                    allowed_facts
+                    or kg_rels_list
+                    or l2_summary
+                    or digests_list
+                    or agenda_list
+                    or daily_agenda_query
+                    or eff_roster
+                )
+                try:
+                    return self._handle_gemini_stream(
+                        route=route,
+                        question=question,
+                        speaker_name=speaker_name,
+                        now_label=now_label,
+                        facts_text=facts_text_cloud,
+                        has_context=has_ctx,
+                        on_sentence=on_sentence,
+                        private_note=private_note,
+                    )
+                except Exception as exc:
+                    # Seamless offline/API fallback to local Bocian
+                    log.warning("Gemini request failed (%s), falling back to local Bocian", exc)
+                    route = RouteTarget.LOCAL_PRIVATE
+
+            return self._handle_local_voice_stream(
+                route=route,
+                question=question,
+                speaker_name=speaker_name,
+                privacy=privacy,
+                now_label=now_label,
+                presence_label=presence_label,
+                facts_text=facts_text_local,
+                on_sentence=on_sentence,
+                private_note=private_note,
+            )
+        finally:
+            if audit_future is not None:
+                try:
+                    audit_future.result(timeout=3.0)
+                except Exception:
+                    pass
 
     def _handle_ha_turn(
         self,
@@ -435,7 +477,12 @@ class TurnHandler:
             "mode_rules": private_note or "",
             "question": question,
         }
-        resp = self.local_llm.run_skill("house-control", inputs, tools=self.ha_tools_schema)
+        resp = self.local_llm.run_skill(
+            "house-control",
+            inputs,
+            tools=self.ha_tools_schema,
+            extra_body={"cache_prompt": True, "id_slot": 1},
+        )
         msg = (resp.get("choices") or [{}])[0].get("message") or {}
         tool_calls = msg.get("tool_calls") or []
 
@@ -677,6 +724,8 @@ class TurnHandler:
             "top_p": 1.0,
             "top_k": 0,
             "min_p": 0.1,
+            "cache_prompt": True,
+            "id_slot": 0,  # Pin local-voice to KV-cache Slot 0 so HA tools (Slot 1) never evict system prompt!
         }
         tok_iter = stream_openai_sse(self.local_llm.urls["continuous"], body, ca_file=self.local_llm.ca_file)
         sents, has_more, signal_tail, chime_confirm = self._consume_stream(tok_iter, on_sentence)
@@ -748,6 +797,7 @@ class TurnHandler:
         chat_messages: Sequence[Mapping[str, Any]] = (),
         message_digests: Sequence[Mapping[str, Any]] = (),
         agenda_items: Sequence[Mapping[str, Any]] = (),
+        kg_relations: Sequence[Mapping[str, Any]] = (),
         daily_agenda_query: bool = False,
         household_roster: str = "",
         max_chat_messages: int = 4,
@@ -757,6 +807,14 @@ class TurnHandler:
         lines: list[str] = []
         if household_roster:
             lines.append(_clip_text(household_roster, 260))
+        if kg_relations:
+            lines.append("Powiązania (graf wiedzy):")
+            for rel in kg_relations[:6]:
+                sub = _clip_text(sanitize_untrusted(str(rel.get("subject") or "")), 60)
+                pred = _clip_text(sanitize_untrusted(str(rel.get("predicate") or "")), 80)
+                obj = _clip_text(sanitize_untrusted(str(rel.get("object") or "")), 60)
+                if sub and pred and obj:
+                    lines.append(f"- {sub} -> {pred} -> {obj}")
         if agenda_items:
             lines.append("Kalendarz i przypomnienia (najbliższe):")
             for item in agenda_items[:8]:

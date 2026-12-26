@@ -179,6 +179,7 @@ class LocalLLMClient:
         image_path: Path | None = None,
         image_data_url: str | None = None,
         tools: list[dict[str, Any]] | None = None,
+        extra_body: Mapping[str, Any] | None = None,
     ) -> tuple[str, dict[str, Any]]:
         """Build `(model_slot, payload)` for a skill from prompts/skills/."""
         skill = prompt_loader.load_skill(skill_name)
@@ -226,6 +227,9 @@ class LocalLLMClient:
         elif skill.grammar:
             body["grammar"] = skill.grammar
 
+        if extra_body:
+            body.update(extra_body)
+
         slot = "night" if (skill_name in GEMMA_SKILLS or meta.get("model") == "night") else "continuous"
         return slot, body
 
@@ -247,6 +251,7 @@ class LocalLLMClient:
         image_path: Path | None = None,
         image_data_url: str | None = None,
         tools: list[dict[str, Any]] | None = None,
+        extra_body: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Send a skill request to the appropriate local llama-server endpoint.
 
@@ -254,7 +259,12 @@ class LocalLLMClient:
         and automatically falls back to `night` (Gemma-4-12B) if unavailable.
         """
         slot, body = self.build_skill_request(
-            skill_name, inputs, image_path=image_path, image_data_url=image_data_url, tools=tools
+            skill_name,
+            inputs,
+            image_path=image_path,
+            image_data_url=image_data_url,
+            tools=tools,
+            extra_body=extra_body,
         )
         if skill_name == "weekly-dreaming" and self.weekly_url:
             try:
@@ -287,9 +297,10 @@ class LocalLLMClient:
             ha_body["max_tokens"] = 1
             ha_body["temperature"] = 0.0
             ha_body["cache_prompt"] = True
+            ha_body["id_slot"] = 1  # Dedicated KV-cache slot 1 for HA tools schema (never evicts local-voice slot 0!)
             resp = self._post_chat(self.urls["continuous"], ha_body, lock_key="continuous")
             tm = resp.get("timings") or {}
-            results["house_control"] = {"prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n")}
+            results["house_control"] = {"prompt_n": tm.get("prompt_n"), "cache_n": tm.get("cache_n"), "id_slot": 1}
 
         sys_voice = prompt_loader.load_text("system", "local-voice")[1]
         voice_body = {
@@ -300,8 +311,9 @@ class LocalLLMClient:
             "max_tokens": 1,
             "temperature": 0.0,
             "cache_prompt": True,
+            "id_slot": 0,  # Dedicated KV-cache slot 0 for local-voice system prompt
         }
         resp_v = self._post_chat(self.urls["continuous"], voice_body, lock_key="continuous")
         tm_v = resp_v.get("timings") or {}
-        results["local_voice"] = {"prompt_n": tm_v.get("prompt_n"), "cache_n": tm_v.get("cache_n")}
+        results["local_voice"] = {"prompt_n": tm_v.get("prompt_n"), "cache_n": tm_v.get("cache_n"), "id_slot": 0}
         return results

@@ -222,6 +222,18 @@ CREATE TABLE IF NOT EXISTS kg_relations (
     UNIQUE (subject_name, predicate, object_name)
 );
 
+CREATE TABLE IF NOT EXISTS kg_entity_links (
+    entity_id BIGINT NOT NULL REFERENCES kg_entities(entity_id) ON DELETE CASCADE,
+    target_type TEXT NOT NULL CHECK (target_type IN ('l3', 'l2')),
+    target_id TEXT NOT NULL,
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (entity_id, target_type, target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_kg_entity_links_target ON kg_entity_links (target_type, target_id);
+CREATE INDEX IF NOT EXISTS idx_kg_entity_links_scope ON kg_entity_links (scope, entity_id);
+
 -- ============================================================================
 -- 7. Dreaming Jobs & Adaptive Query Router Self-Training
 -- ============================================================================
@@ -297,6 +309,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_archive_dedup_hash ON messages_archive (
 CREATE INDEX IF NOT EXISTS idx_messages_archive_sender_person ON messages_archive (sender_person_id) WHERE sender_person_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_messages_archive_uncompressed
     ON messages_archive (platform, chat_id, sent_at) WHERE NOT compressed_to_l2;
+CREATE INDEX IF NOT EXISTS idx_messages_archive_l2_session
+    ON messages_archive (l2_session_id, sent_at DESC) WHERE l2_session_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS message_digests (
     digest_id BIGSERIAL PRIMARY KEY,

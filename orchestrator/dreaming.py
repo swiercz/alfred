@@ -555,6 +555,16 @@ class DreamingJob:
             except Exception:
                 person_reg_l3 = None
 
+        batch_l3_records: list[tuple[int, str, str]] = []  # (fact_id, scope, content_low)
+        batch_l2_records: list[tuple[str, str, str]] = [
+            (str(r.get("session_id") or ""), str(r.get("scope") or "HOUSEHOLD"), f"{r.get('topic') or ''} {r.get('summary') or ''}".lower())
+            for r in l2_rows
+            if r.get("session_id")
+        ]
+        batch_scopes = {sc for _sid, sc, _txt in batch_l2_records}
+        batch_priv_scopes = sorted(sc for sc in batch_scopes if sc.startswith("PRIVATE:"))
+        default_kg_scope = batch_priv_scopes[0] if (batch_priv_scopes and "HOUSEHOLD" not in batch_scopes) else "HOUSEHOLD"
+
         for nf in parsed.get("new_facts", []):
             raw_content = str(nf.get("content", ""))
             if person_reg_l3 is not None and raw_content:
@@ -570,6 +580,8 @@ class DreamingJob:
                 if n_links > 0:
                     stats["corroborated"] += 1
                     stats["l3_links_created"] += n_links
+                existing_scope = default_kg_scope
+                batch_l3_records.append((existing_by_key[key], existing_scope, raw_content.lower()))
                 continue
             scope, owner = _enforce_dreaming_scope(nf)
             # Fail-Safe Vault Propagation: if all source L2 threads belong to a personal vault, never leak to HOUSEHOLD!
@@ -590,6 +602,7 @@ class DreamingJob:
                 confirmed=False,
             )
             existing_by_key[key] = fid
+            batch_l3_records.append((fid, scope, raw_content.lower()))
             self._index_fact_embedding(fid, nf["content"])
             stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
             stats["new_facts"] += 1
@@ -599,14 +612,65 @@ class DreamingJob:
                 self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
             stats["updates"] += 1
 
+        _core_names = {"przemek", "marta", "romek"}
+
+        def _match_kg_scope_and_targets(labels: list[str]) -> tuple[str, list[int], list[str]]:
+            matched_scopes: set[str] = set()
+            l3_ids: list[int] = []
+            l2_ids: list[str] = []
+            lows = [str(x).strip().lower() for x in labels if str(x).strip()]
+            for fid, fscope, fl in batch_l3_records:
+                if any(lbl in fl for lbl in lows):
+                    l3_ids.append(fid)
+                    matched_scopes.add(fscope)
+            for sid, l2sc, l2l in batch_l2_records:
+                if any(lbl in l2l for lbl in lows):
+                    l2_ids.append(sid)
+                    matched_scopes.add(l2sc)
+            priv = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
+            if priv and "HOUSEHOLD" not in matched_scopes:
+                return priv[0], l3_ids, l2_ids
+            if not matched_scopes:
+                return default_kg_scope, l3_ids, l2_ids
+            return "HOUSEHOLD", l3_ids, l2_ids
+
         for ent in parsed.get("entities", []):
             ename = str(ent["name"])
             if person_reg_l3 is not None:
                 ename = person_reg_l3.replace_known_phones_in_text(ename)
-            self.pg.upsert_kg_entity(
-                kind=ent["kind"], name=ename, aliases=ent.get("aliases", [])
+            e_aliases = [
+                person_reg_l3.replace_known_phones_in_text(str(a)) if person_reg_l3 is not None else str(a)
+                for a in (ent.get("aliases") or [])
+            ]
+            e_scope, l3_ids, l2_ids = _match_kg_scope_and_targets([ename, *e_aliases])
+            if ename.strip().lower() in _core_names:
+                e_scope = "HOUSEHOLD"
+            eid = self.pg.upsert_kg_entity(
+                kind=ent["kind"], name=ename, aliases=e_aliases, scope=e_scope
             )
+            if eid and hasattr(self.pg, "link_kg_entity_targets") and (l3_ids or l2_ids):
+                self.pg.link_kg_entity_targets(int(eid), l3_ids=l3_ids, l2_session_ids=l2_ids, scope=e_scope)
             stats["entities"] += 1
+
+        def _match_relation_scope(subj: str, obj: str) -> str:
+            sl, ol = subj.strip().lower(), obj.strip().lower()
+            matched_scopes: set[str] = set()
+            for _fid, fscope, fl in batch_l3_records:
+                if sl and ol and sl in fl and ol in fl:
+                    matched_scopes.add(fscope)
+            for _sid, l2sc, l2l in batch_l2_records:
+                if sl and ol and sl in l2l and ol in l2l:
+                    matched_scopes.add(l2sc)
+            if not matched_scopes:
+                non_core = [x for x in (sl, ol) if x and x not in _core_names]
+                if non_core:
+                    sc, _, _ = _match_kg_scope_and_targets(non_core)
+                    return sc
+                return default_kg_scope
+            priv = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
+            if priv and "HOUSEHOLD" not in matched_scopes:
+                return priv[0]
+            return "HOUSEHOLD"
 
         for rel in parsed.get("relations", []):
             rsub = str(rel["subject"])
@@ -614,8 +678,9 @@ class DreamingJob:
             if person_reg_l3 is not None:
                 rsub = person_reg_l3.replace_known_phones_in_text(rsub)
                 robj = person_reg_l3.replace_known_phones_in_text(robj)
+            r_scope = _match_relation_scope(rsub, robj)
             self.pg.upsert_kg_relation(
-                subject=rsub, predicate=rel["predicate"], obj=robj
+                subject=rsub, predicate=rel["predicate"], obj=robj, scope=r_scope
             )
             stats["relations"] += 1
 
@@ -757,12 +822,17 @@ class DreamingJob:
                     if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
                         self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
                     stats["updates"] += 1
+                b_scopes = {sc for sc in sid_to_scope.values()}
+                b_priv = sorted(sc for sc in b_scopes if sc.startswith("PRIVATE:"))
+                b_def_kg_scope = b_priv[0] if (b_priv and "HOUSEHOLD" not in b_scopes) else "HOUSEHOLD"
                 for m in parsed.get("entity_merges", []):
-                    self.pg.upsert_kg_entity(kind=m["kind"], name=m["canonical"], aliases=[m["alias"]])
+                    cname = str(m["canonical"])
+                    m_scope = "HOUSEHOLD" if cname.strip().lower() in {"przemek", "marta", "romek"} else b_def_kg_scope
+                    self.pg.upsert_kg_entity(kind=m["kind"], name=cname, aliases=[m["alias"]], scope=m_scope)
                     stats["entity_merges"] += 1
                 for rel in parsed.get("relations", []):
                     self.pg.upsert_kg_relation(
-                        subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"]
+                        subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"], scope=b_def_kg_scope
                     )
                     stats["relations"] += 1
         except Exception as exc:

@@ -50,11 +50,13 @@ class MemoryPipeline:
         pg: PostgresStore | None = None,
         l1_cache: RedisL1Buffer | None = None,
         embedder: Embedder | None = None,
+        hot_cache: Any = None,
     ) -> None:
         self.llm = llm
         self.pg = pg
         self.l1_cache = l1_cache
         self.embedder: Embedder = embedder or HashingPolishEmbedder()
+        self.hot_cache = hot_cache
         self.sessions: dict[str, ZoneSession] = {}
         self._sessions_lock = threading.RLock()
 
@@ -74,6 +76,8 @@ class MemoryPipeline:
     def _scrub_recent_l1(self, zone: str, *, seconds: int = 60) -> None:
         if self.l1_cache is not None:
             self.l1_cache.forget_last(zone, seconds=seconds)
+        if self.hot_cache is not None and hasattr(self.hot_cache, "clear_active_l2"):
+            self.hot_cache.clear_active_l2(zone)
         if self.pg is not None:
             self.pg.delete_l1_recent(zone, seconds=seconds)
 
@@ -182,6 +186,14 @@ class MemoryPipeline:
         new_l2 = json.loads(upd_resp["choices"][0]["message"]["content"])
         with self._sessions_lock:
             sess.l2_state = new_l2
+            l2_summary_live = self._summarize_l2(sess.l2_state, sess.recent_lines)
+        if self.hot_cache is not None and hasattr(self.hot_cache, "set_active_l2"):
+            self.hot_cache.set_active_l2(
+                zone=zone,
+                session_id=session_id,
+                summary=l2_summary_live,
+                scope="HOUSEHOLD",
+            )
         if self.pg is not None:
             l2_emb = None
             emb_text = l2_embedding_text(zone, new_l2)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import contextlib
 import datetime as dt
 import hashlib
@@ -9,8 +10,9 @@ import json
 import logging
 import os
 import re
+import threading
 import time
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .egress import EgressRecord
 from .embeddings import format_pgvector
@@ -154,29 +156,181 @@ def l2_embedding_text(zone: str, state: Mapping[str, Any]) -> str:
     return ". ".join(parts)
 
 
-class PostgresStore:
-    """Thin psycopg2 repository for Etap 0 tables (persons, egress_log, actions_log, vault_access_log)."""
+_SQL_WRITE_PREFIX_RE = re.compile(r"^\s*(?:WITH\b[\s\S]*?\b)?(INSERT|UPDATE|DELETE|TRUNCATE)\b", re.IGNORECASE)
+_CACHE_TABLE_LAYERS: tuple[tuple[str, str], ...] = (
+    ("kg_entities", "kg"),
+    ("kg_relations", "kg"),
+    ("kg_entity_links", "kg"),
+    ("memory_l3", "l3"),
+    ("memory_l3_sources", "l3"),
+    ("memory_l2", "l2"),
+    ("proactive_reminders", "agenda"),
+    ("message_digests", "agenda"),
+    ("persons", "persons"),
+)
+_CORE_HOUSEHOLD_ENTITY_NAMES = frozenset({"przemek", "marta", "romek"})
 
-    def __init__(self, dsn: str | None = None) -> None:
+
+def _parse_pgvector_text(raw: Any) -> list[float] | None:
+    """Parse PostgreSQL pgvector text representation `[0.1,-0.2,...]` into float list."""
+    if raw is None:
+        return None
+    if isinstance(raw, (list, tuple)):
+        return [float(x) for x in raw]
+    s = str(raw).strip()
+    if len(s) < 3 or s[0] != "[" or s[-1] != "]":
+        return None
+    try:
+        return [float(x) for x in s[1:-1].split(",") if x]
+    except ValueError:
+        return None
+
+
+class _MutationTrackingCursor:
+    """Thin transparent cursor proxy that tracks mutated tables inside a transaction for post-commit cache invalidation."""
+
+    __slots__ = ("_cur", "_touched")
+
+    def __init__(self, cur: Any, touched: set[str]) -> None:
+        self._cur = cur
+        self._touched = touched
+
+    def _inspect_sql(self, query: Any) -> None:
+        if not isinstance(query, str):
+            return
+        if not _SQL_WRITE_PREFIX_RE.match(query):
+            return
+        low = query.lower()
+        for tbl, layer in _CACHE_TABLE_LAYERS:
+            if tbl in low:
+                self._touched.add(layer)
+
+    def execute(self, query: Any, vars: Any = None) -> Any:
+        self._inspect_sql(query)
+        if vars is None:
+            return self._cur.execute(query)
+        return self._cur.execute(query, vars)
+
+    def executemany(self, query: Any, vars_list: Any) -> Any:
+        self._inspect_sql(query)
+        return self._cur.executemany(query, vars_list)
+
+    def __iter__(self):
+        return iter(self._cur)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cur, name)
+
+
+class PostgresStore:
+    """Pooled psycopg2 repository for Alfred tables with automatic post-commit Redis cache invalidation."""
+
+    def __init__(
+        self,
+        dsn: str | None = None,
+        *,
+        pool_min: int = 1,
+        pool_max: int = 8,
+        cache_invalidator: Callable[[set[str]], None] | None = None,
+    ) -> None:
         self.dsn = dsn or default_pg_dsn()
+        self._pool_min = max(1, int(pool_min))
+        self._pool_max = max(self._pool_min, int(pool_max))
+        self._pool: Any = None
+        self._pool_lock = threading.Lock()
+        self._cache_invalidator = cache_invalidator
         self._bridge_ts_cache: dict[str, tuple[float, dict[str, dt.datetime]]] = {}
         self._bridge_ident_cache: dict[str, tuple[float, dict[str, dict[str, str]], dict[str, dict[str, str]]]] = {}
+        atexit.register(self.close)
+
+    def set_cache_invalidator(self, fn: Callable[[set[str]], None] | None) -> None:
+        """Attach a post-commit cache invalidation callback receiving mutated layer names (`kg`, `l3`, `l2`, `agenda`, `persons`)."""
+        self._cache_invalidator = fn
+
+    def _get_pool(self):
+        if self._pool is not None:
+            return self._pool
+        with self._pool_lock:
+            if self._pool is None:
+                from psycopg2 import pool as pg_pool  # noqa: PLC0415
+
+                self._pool = pg_pool.ThreadedConnectionPool(
+                    self._pool_min,
+                    self._pool_max,
+                    self.dsn,
+                    connect_timeout=5,
+                )
+        return self._pool
 
     def _connect(self):
         import psycopg2  # noqa: PLC0415
 
         return psycopg2.connect(self.dsn, connect_timeout=5)
 
+    def _acquire_conn(self):
+        # Preserve backwards-compatibility when tests monkeypatch `pg._connect` on an instance
+        if "_connect" in self.__dict__:
+            return None, self._connect()
+        pool = self._get_pool()
+        conn = pool.getconn()
+        # Drop dead/closed connections transparently and re-acquire once
+        if getattr(conn, "closed", 0):
+            try:
+                pool.putconn(conn, close=True)
+            except Exception:
+                pass
+            conn = pool.getconn()
+        return pool, conn
+
+    def close(self) -> None:
+        with self._pool_lock:
+            p = self._pool
+            self._pool = None
+        if p is not None:
+            try:
+                p.closeall()
+            except Exception:
+                pass
+
     @contextlib.contextmanager
     def _tx(self) -> Iterator[Any]:
-        """Open a PostgreSQL connection, commit/rollback transaction, and ALWAYS close the connection."""
-        conn = self._connect()
+        """Borrow a pooled PostgreSQL connection, run an atomic transaction, and notify cache invalidator on commit."""
+        pool, conn = self._acquire_conn()
+        broken = False
+        touched: set[str] = set()
         try:
             with conn:
-                with conn.cursor() as cur:
+                with conn.cursor() as raw_cur:
+                    cur = _MutationTrackingCursor(raw_cur, touched) if self._cache_invalidator is not None else raw_cur
                     yield cur
+        except Exception:
+            if getattr(conn, "closed", 0):
+                broken = True
+            else:
+                try:
+                    conn.rollback()
+                except Exception:
+                    broken = True
+            raise
         finally:
-            conn.close()
+            if pool is None:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            else:
+                try:
+                    pool.putconn(conn, close=broken)
+                except Exception:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+        if touched and self._cache_invalidator is not None:
+            try:
+                self._cache_invalidator(touched)
+            except Exception as exc:
+                log.debug("Post-commit cache invalidation skipped: %s", exc)
 
     def load_persons(self) -> PersonRegistry:
         """Load all person profiles & messaging identity mappings from PostgreSQL into a PersonRegistry."""
@@ -1650,7 +1804,29 @@ class PostgresStore:
             )
             return cur.rowcount > 0
 
-    def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> None:
+    def ensure_kg_links_schema(self) -> None:
+        """Idempotently ensure `kg_entity_links` and T4 archive indexes exist on live databases."""
+        with self._tx() as cur:
+            cur.execute(
+                """
+                CREATE TABLE IF NOT EXISTS kg_entity_links (
+                    entity_id BIGINT NOT NULL REFERENCES kg_entities(entity_id) ON DELETE CASCADE,
+                    target_type TEXT NOT NULL CHECK (target_type IN ('l3', 'l2')),
+                    target_id TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+                        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (entity_id, target_type, target_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_kg_entity_links_target ON kg_entity_links (target_type, target_id);
+                CREATE INDEX IF NOT EXISTS idx_kg_entity_links_scope ON kg_entity_links (scope, entity_id);
+                CREATE INDEX IF NOT EXISTS idx_messages_archive_l2_session
+                    ON messages_archive (l2_session_id, sent_at DESC) WHERE l2_session_id IS NOT NULL;
+                """
+            )
+
+    def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> int:
+        eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
         with self._tx() as cur:
             cur.execute(
                 """
@@ -1658,12 +1834,19 @@ class PostgresStore:
                 VALUES (%s, %s, %s, %s)
                 ON CONFLICT (kind, name) DO UPDATE SET
                     aliases = ARRAY(SELECT DISTINCT unnest(kg_entities.aliases || EXCLUDED.aliases)),
+                    scope = CASE
+                        WHEN kg_entities.scope = 'HOUSEHOLD' OR EXCLUDED.scope = 'HOUSEHOLD' THEN 'HOUSEHOLD'
+                        ELSE kg_entities.scope
+                    END,
                     updated_at = NOW()
+                RETURNING entity_id
                 """,
-                (kind, name, list(aliases or []), scope),
+                (kind, name, list(aliases or []), eff_scope),
             )
+            return int(cur.fetchone()[0])
 
     def upsert_kg_relation(self, *, subject: str, predicate: str, obj: str, scope: str = "HOUSEHOLD") -> None:
+        eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
         with self._tx() as cur:
             cur.execute(
                 """
@@ -1671,8 +1854,398 @@ class PostgresStore:
                 VALUES (%s, %s, %s, %s)
                 ON CONFLICT (subject_name, predicate, object_name) DO NOTHING
                 """,
-                (subject, predicate, obj, scope),
+                (subject, predicate, obj, eff_scope),
             )
+
+    def link_kg_entity_targets(
+        self,
+        entity_id: int,
+        *,
+        l3_ids: Sequence[int] = (),
+        l2_session_ids: Sequence[str] = (),
+        scope: str = "HOUSEHOLD",
+    ) -> int:
+        """Persist O(1) KG -> L3 / L2 navigation pointers into `kg_entity_links`."""
+        eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
+        targets: list[tuple[str, str]] = []
+        for fid in l3_ids or ():
+            if fid is not None:
+                targets.append(("l3", str(int(fid))))
+        for sid in l2_session_ids or ():
+            s = str(sid or "").strip()
+            if s:
+                targets.append(("l2", s))
+        if not targets:
+            return 0
+        inserted = 0
+        with self._tx() as cur:
+            for ttype, tid in dict.fromkeys(targets):
+                cur.execute(
+                    """
+                    INSERT INTO kg_entity_links (entity_id, target_type, target_id, scope)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (entity_id, target_type, target_id) DO UPDATE SET
+                        scope = CASE
+                            WHEN kg_entity_links.scope = 'HOUSEHOLD' OR EXCLUDED.scope = 'HOUSEHOLD' THEN 'HOUSEHOLD'
+                            ELSE EXCLUDED.scope
+                        END
+                    """,
+                    (int(entity_id), ttype, tid, eff_scope),
+                )
+                inserted += int(cur.rowcount)
+        return inserted
+
+    def rebuild_kg_links_and_scopes(self) -> dict[str, int]:
+        """Backfill `kg_entity_links` and repair KG entity/relation scopes from their true L3/L2 provenance.
+
+        Fail-Safe Private rule:
+        - If a non-core KG entity only appears in `PRIVATE:<owner>` L3/L2 rows (0 HOUSEHOLD hits),
+          its scope is tightened to `PRIVATE:<owner>`.
+        - If a KG relation only has supporting L3/L2 rows in `PRIVATE:<owner>` (0 HOUSEHOLD hits),
+          its scope is tightened to `PRIVATE:<owner>`.
+        """
+        self.ensure_kg_links_schema()
+        stats = {"links_created": 0, "entities_repaired": 0, "relations_repaired": 0}
+
+        def _entity_matches_text(name: str, aliases: Sequence[str], text_low: str) -> bool:
+            if not text_low:
+                return False
+            for raw_label in (name, *(aliases or ())):
+                lbl = str(raw_label or "").strip().lower()
+                if not lbl or len(lbl) < 2:
+                    continue
+                if re.search(rf"(?<![a-ząćęłńóśźż0-9]){re.escape(lbl)}(?![a-ząćęłńóśźż0-9])", text_low):
+                    return True
+                toks = _extract_search_tokens(lbl, min_len=4)
+                if not toks:
+                    continue
+                if len(toks) == 1:
+                    st = _polish_word_stem(toks[0])
+                    if re.search(rf"(?<![a-ząćęłńóśźż0-9]){re.escape(st)}", text_low):
+                        return True
+                else:
+                    hits = sum(
+                        1
+                        for t in toks[:3]
+                        if re.search(rf"(?<![a-ząćęłńóśźż0-9]){re.escape(_polish_word_stem(t))}", text_low)
+                    )
+                    if hits >= 2:
+                        return True
+            return False
+
+        with self._tx() as cur:
+            cur.execute("SELECT entity_id, kind, name, aliases, scope FROM kg_entities ORDER BY entity_id ASC")
+            entities = cur.fetchall()
+            cur.execute("SELECT relation_id, subject_name, predicate, object_name, scope FROM kg_relations ORDER BY relation_id ASC")
+            relations = cur.fetchall()
+            cur.execute("SELECT fact_id, scope, content FROM memory_l3")
+            l3_rows = [(int(r[0]), str(r[1]), str(r[2] or "").lower()) for r in cur.fetchall()]
+            cur.execute("SELECT session_id, scope, active_topic, rolling_summary FROM memory_l2")
+            l2_rows = [
+                (str(r[0]), str(r[1]), f"{r[2] or ''} {format_l2_rolling_summary(r[3])}".lower())
+                for r in cur.fetchall()
+            ]
+            cur.execute("SELECT fact_id, l2_session_id FROM memory_l3_sources")
+            l3_to_l2: dict[int, list[str]] = {}
+            for fid, sid in cur.fetchall():
+                l3_to_l2.setdefault(int(fid), []).append(str(sid))
+
+            ent_scopes_by_name: dict[str, set[str]] = {}
+            for eid, _kind, ename, aliases, cur_scope in entities:
+                matched_scopes: set[str] = set()
+                matched_l3: list[tuple[int, str]] = []
+                matched_l2: list[tuple[str, str]] = []
+                for fid, fscope, flow in l3_rows:
+                    if _entity_matches_text(ename, aliases or (), flow):
+                        matched_l3.append((fid, fscope))
+                        matched_scopes.add(fscope)
+                        for linked_sid in l3_to_l2.get(fid, ()):
+                            matched_l2.append((linked_sid, fscope))
+                for sid, l2scope, l2low in l2_rows:
+                    if _entity_matches_text(ename, aliases or (), l2low):
+                        matched_l2.append((sid, l2scope))
+                        matched_scopes.add(l2scope)
+
+                ent_scopes_by_name[str(ename).strip().lower()] = matched_scopes
+                for fid, fscope in matched_l3:
+                    cur.execute(
+                        """
+                        INSERT INTO kg_entity_links (entity_id, target_type, target_id, scope)
+                        VALUES (%s, 'l3', %s, %s)
+                        ON CONFLICT (entity_id, target_type, target_id) DO UPDATE SET scope = EXCLUDED.scope
+                        """,
+                        (int(eid), str(fid), fscope),
+                    )
+                    stats["links_created"] += int(cur.rowcount)
+                for sid, l2scope in dict.fromkeys(matched_l2):
+                    cur.execute(
+                        """
+                        INSERT INTO kg_entity_links (entity_id, target_type, target_id, scope)
+                        VALUES (%s, 'l2', %s, %s)
+                        ON CONFLICT (entity_id, target_type, target_id) DO UPDATE SET scope = EXCLUDED.scope
+                        """,
+                        (int(eid), sid, l2scope),
+                    )
+                    stats["links_created"] += int(cur.rowcount)
+
+                # Tighten scope of non-core entities whose sources are strictly PRIVATE:<owner>
+                priv_scopes = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
+                if (
+                    str(ename).strip().lower() not in _CORE_HOUSEHOLD_ENTITY_NAMES
+                    and priv_scopes
+                    and "HOUSEHOLD" not in matched_scopes
+                    and str(cur_scope) != priv_scopes[0]
+                ):
+                    cur.execute(
+                        "UPDATE kg_entities SET scope = %s, updated_at = NOW() WHERE entity_id = %s",
+                        (priv_scopes[0], int(eid)),
+                    )
+                    stats["entities_repaired"] += 1
+
+            # Repair relation scopes from supporting L3/L2 rows and endpoint entity scopes
+            for rid, rsub, rpred, robj, cur_scope in relations:
+                rel_scopes: set[str] = set()
+                for _fid, fscope, flow in l3_rows:
+                    if _entity_matches_text(rsub, (), flow) and _entity_matches_text(robj, (), flow):
+                        rel_scopes.add(fscope)
+                for _sid, l2scope, l2low in l2_rows:
+                    if _entity_matches_text(rsub, (), l2low) and _entity_matches_text(robj, (), l2low):
+                        rel_scopes.add(l2scope)
+                if not rel_scopes:
+                    # Fall back to intersection/union of endpoint entity scopes (ignoring core household names)
+                    for endp in (rsub, robj):
+                        el = str(endp).strip().lower()
+                        if el not in _CORE_HOUSEHOLD_ENTITY_NAMES:
+                            rel_scopes |= ent_scopes_by_name.get(el, set())
+                priv_rel = sorted(s for s in rel_scopes if s.startswith("PRIVATE:"))
+                if priv_rel and "HOUSEHOLD" not in rel_scopes and str(cur_scope) != priv_rel[0]:
+                    cur.execute("UPDATE kg_relations SET scope = %s WHERE relation_id = %s", (priv_rel[0], int(rid)))
+                    stats["relations_repaired"] += 1
+
+        return stats
+
+    def load_kg_cache_snapshot(self) -> dict[str, Any]:
+        """Load full KG (entities, relations, and KG -> L3/L2 provenance links) in one pooled transaction for Redis/RAM cache."""
+        with self._tx() as cur:
+            cur.execute("SELECT entity_id, kind, name, aliases, scope FROM kg_entities ORDER BY entity_id ASC")
+            entities = [
+                {
+                    "id": int(r[0]),
+                    "kind": str(r[1]),
+                    "name": str(r[2]),
+                    "aliases": list(r[3] or []),
+                    "scope": str(r[4] or "HOUSEHOLD"),
+                }
+                for r in cur.fetchall()
+            ]
+            cur.execute(
+                "SELECT relation_id, subject_name, predicate, object_name, scope, confirmed FROM kg_relations ORDER BY relation_id ASC"
+            )
+            relations = [
+                {
+                    "id": int(r[0]),
+                    "subject": str(r[1]),
+                    "predicate": str(r[2]),
+                    "object": str(r[3]),
+                    "scope": str(r[4] or "HOUSEHOLD"),
+                    "confirmed": bool(r[5]),
+                }
+                for r in cur.fetchall()
+            ]
+            links_by_entity: dict[str, dict[str, list[dict[str, Any]]]] = {}
+            try:
+                cur.execute("SELECT entity_id, target_type, target_id, scope FROM kg_entity_links")
+                for eid, ttype, tid, lscope in cur.fetchall():
+                    bucket = links_by_entity.setdefault(str(int(eid)), {"l3": [], "l2": []})
+                    if ttype == "l3":
+                        try:
+                            bucket["l3"].append({"id": int(tid), "scope": str(lscope or "HOUSEHOLD")})
+                        except ValueError:
+                            pass
+                    elif ttype == "l2":
+                        bucket["l2"].append({"id": str(tid), "scope": str(lscope or "HOUSEHOLD")})
+            except Exception as exc:
+                log.debug("kg_entity_links read skipped: %s", exc)
+        return {"entities": entities, "relations": relations, "links": links_by_entity}
+
+    def load_l3_cache_snapshot(self, *, max_facts: int = 5000) -> dict[str, Any]:
+        """Load active, non-stale `memory_l3` facts + 1024-dim embeddings + source dates for in-RAM vector search."""
+        lim = max(100, int(max_facts))
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT COUNT(*)
+                FROM memory_l3
+                WHERE NOT (flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])
+                """
+            )
+            total_active = int(cur.fetchone()[0] or 0)
+            cur.execute(
+                """
+                SELECT f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags,
+                       f.known_to, f.hidden_from, f.confirmed, f.embedding::text,
+                       COALESCE(
+                           (SELECT MAX(l2.updated_at)::date
+                            FROM memory_l3_sources s
+                            JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
+                            WHERE s.fact_id = f.fact_id),
+                           f.created_at::date
+                       ) AS source_date
+                FROM memory_l3 f
+                WHERE NOT (f.flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])
+                ORDER BY f.created_at DESC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            facts: list[dict[str, Any]] = []
+            for r in cur.fetchall():
+                src_dt = r[10]
+                facts.append(
+                    {
+                        "fact_id": int(r[0]),
+                        "scope": str(r[1]),
+                        "content": str(r[2]),
+                        "owner_id": str(r[3]),
+                        "category": str(r[4]),
+                        "flags": list(r[5] or []),
+                        "known_to": list(r[6] or []),
+                        "hidden_from": list(r[7] or []),
+                        "confirmed": bool(r[8]),
+                        "embedding": _parse_pgvector_text(r[9]),
+                        "source_date": src_dt.isoformat() if hasattr(src_dt, "isoformat") else (str(src_dt) if src_dt else None),
+                    }
+                )
+        return {
+            "total_active": total_active,
+            "complete": total_active <= lim,
+            "facts": facts,
+        }
+
+    def fetch_l2_by_session_ids(
+        self,
+        session_ids: Sequence[str],
+        *,
+        allowed_scopes: Sequence[str],
+        exclude_session_ids: Sequence[str] = (),
+        limit: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Fast PK lookup for KG/L3-guided T3 historical L2 escalation."""
+        sids = [str(s) for s in (session_ids or ()) if s and str(s) not in set(exclude_session_ids or ())]
+        scopes = [str(s) for s in (allowed_scopes or ()) if s]
+        if not sids or not scopes:
+            return []
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
+                FROM memory_l2
+                WHERE session_id = ANY(%s)
+                  AND scope = ANY(%s)
+                ORDER BY updated_at DESC
+                LIMIT %s
+                """,
+                (sids, scopes, max(1, min(int(limit), 10))),
+            )
+            return [
+                {
+                    "session_id": str(r[0]),
+                    "zone": str(r[1]),
+                    "topic": str(r[2] or ""),
+                    "summary": format_l2_rolling_summary(r[3]),
+                    "updated_at": r[4].isoformat() if r[4] else "",
+                    "scope": str(r[5] or "HOUSEHOLD"),
+                }
+                for r in cur.fetchall()
+            ]
+
+    def fetch_l2_ids_for_l3_facts(self, fact_ids: Sequence[int]) -> list[str]:
+        """Return `l2_session_id` provenance pointers linked to the given L3 fact IDs."""
+        fids = [int(x) for x in (fact_ids or ()) if x is not None]
+        if not fids:
+            return []
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT DISTINCT l2_session_id FROM memory_l3_sources WHERE fact_id = ANY(%s)",
+                (fids,),
+            )
+            return [str(r[0]) for r in cur.fetchall() if r[0]]
+
+    def fetch_messages_by_l2_sessions(
+        self,
+        session_ids: Sequence[str],
+        *,
+        allowed_scopes: Sequence[str],
+        limit: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Fast indexed T4 drill-down into `messages_archive` for specific L2 session IDs."""
+        sids = [str(s) for s in (session_ids or ()) if s]
+        scopes = [str(s) for s in (allowed_scopes or ()) if s]
+        if not sids or not scopes:
+            return []
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, kind, content, sent_at, scope
+                FROM messages_archive
+                WHERE l2_session_id = ANY(%s)
+                  AND scope = ANY(%s)
+                ORDER BY sent_at DESC
+                LIMIT %s
+                """,
+                (sids, scopes, max(1, min(int(limit), 10))),
+            )
+            return [
+                {
+                    "msg_id": int(r[0]),
+                    "platform": r[1],
+                    "chat_name": r[2],
+                    "is_group": bool(r[3]),
+                    "sender_name": r[4],
+                    "owner_user_id": r[5],
+                    "kind": r[6],
+                    "content": r[7],
+                    "sent_at": r[8].isoformat() if r[8] else None,
+                    "scope": str(r[9] or "HOUSEHOLD"),
+                }
+                for r in cur.fetchall()
+            ]
+
+    def fetch_l1_by_session_ids(
+        self,
+        session_ids: Sequence[str],
+        *,
+        allowed_scopes: Sequence[str],
+        limit: int = 6,
+    ) -> list[dict[str, Any]]:
+        """Fast indexed T4 drill-down into raw `memory_l1` utterances for specific L2 session IDs."""
+        sids = [str(s) for s in (session_ids or ()) if s]
+        scopes = [str(s) for s in (allowed_scopes or ()) if s]
+        if not sids or not scopes:
+            return []
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT utterance_id, zone, speaker, COALESCE(text_refined, text) AS eff_text, ts, scope
+                FROM memory_l1
+                WHERE session_id = ANY(%s)
+                  AND scope = ANY(%s)
+                ORDER BY ts DESC
+                LIMIT %s
+                """,
+                (sids, scopes, max(1, min(int(limit), 12))),
+            )
+            return [
+                {
+                    "utterance_id": int(r[0]),
+                    "zone": str(r[1]),
+                    "speaker": str(r[2] or "domownik"),
+                    "text": str(r[3] or ""),
+                    "ts": r[4].isoformat() if r[4] else "",
+                    "scope": str(r[5] or "HOUSEHOLD"),
+                }
+                for r in cur.fetchall()
+            ]
 
     def record_kb_job(self, *, kind: str, lookback_days: int, stats: Mapping[str, Any], status: str = "done") -> int:
         with self._tx() as cur:
@@ -5226,6 +5799,10 @@ class PostgresStore:
                         """,
                         (new_scope, eff_owner, new_flags, new_hidden, new_known, fid),
                     )
+                    cur.execute(
+                        "UPDATE kg_entity_links SET scope = %s WHERE target_type = 'l3' AND target_id = %s",
+                        (new_scope, str(fid)),
+                    )
                     if cascade and l2_ids:
                         l1_vg = "" if allow_vault_source else " AND scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
                         cur.execute(
@@ -5235,6 +5812,10 @@ class PostgresStore:
                             WHERE session_id = ANY(%s){l1_vg}
                             """,
                             (new_scope, new_flags, new_hidden, l2_ids),
+                        )
+                        cur.execute(
+                            "UPDATE kg_entity_links SET scope = %s WHERE target_type = 'l2' AND target_id = ANY(%s)",
+                            (new_scope, l2_ids),
                         )
                         cur.execute(
                             f"""
