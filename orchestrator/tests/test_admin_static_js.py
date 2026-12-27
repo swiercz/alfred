@@ -176,6 +176,7 @@ class TestAdminStaticJs(unittest.TestCase):
         scripts = re.findall(r'<script\s+src="/static/([^"]+)"', html)
         self.assertIn("app.js", scripts)
         self.assertIn("extensions.js", scripts)
+        self.assertIn("workspace.js", scripts)
         for name in scripts:
             self.assertTrue((STATIC_DIR / name).is_file(), f"Missing static script {name}")
 
@@ -332,7 +333,7 @@ class TestAdminStaticJs(unittest.TestCase):
         raw = (STATIC_DIR / "index.html").read_bytes()
         rendered = _render_versioned_index_html(raw, asset_version="abc123").decode("utf-8")
         self.assertIn('data-asset-version="abc123"', rendered)
-        for asset in ("style.css", "kg_graph.js", "app.js", "extensions.js"):
+        for asset in ("style.css", "kg_graph.js", "app.js", "extensions.js", "workspace.js"):
             self.assertIn(f'"/static/{asset}?v=abc123"', rendered)
 
 

@@ -24,6 +24,11 @@ def get_default_classifier() -> AdaptiveQueryClassifier:
     return _DEFAULT_CLASSIFIER
 
 
+def set_default_classifier(clf: AdaptiveQueryClassifier) -> None:
+    global _DEFAULT_CLASSIFIER
+    _DEFAULT_CLASSIFIER = clf
+
+
 def get_default_past_l2_detector() -> NeedsPastL2Detector:
     return _DEFAULT_PAST_L2_DETECTOR
 

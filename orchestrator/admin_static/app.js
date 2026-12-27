@@ -6,32 +6,54 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const TAB_TITLES = {
   home: "Pulpit Alfreda — Najważniejsze informacje",
-  chat: "Czat i Nasłuch — Pełny Flow Produkcyjny",
-  proactive: "Dzień i Proaktywność — Tryb Domu, Spotkania (+Dojazd) & Signal",
-  memory: "Pamięć i Dreaming — L1 / L2 / L3, Skrzynka Wiedzy & RAG",
-  kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
-  persons: "Katalog Osób — Telefony (WhatsApp / Signal) i Mapowanie Messenger",
-  biometrics: "Biometria Głosu — Wzorce, Próbki WAV i Przypisywanie Post Factum",
-  sentiment: "Analiza Sentymentu — Dom (L1), Czaty 1:1 Domowników & Grupy",
+  chat: "Czat i Nasłuch — Pełny Flow Produkcyjny & Inspektor Debug",
+  proactive: "Dzień i Proaktywność — Tryb Domu, Strefy Audio, Spotkania & Signal",
+  memory: "Wiedza i Pamięć — Skrzynka, Przeglądarka L1–L3, Graf KG, Dreaming & RAG",
+  persons: "Ludzie i Głos — Katalog Osób, Odkrywanie, Biometria WAV & Osoba#",
+  sentiment: "Analiza Sentymentu — Dom (L1), Czaty 1:1 Domowników, Grupy & Raporty",
   bridges: "Komunikatory — WhatsApp, Messenger, Signal, Zakresy & Backfill",
-  overview: "System i Telemetria — Modele, Zasoby, Strefy, Kontenery & Testy",
-  config: "Konfiguracja i Backup — Głos TTS, .env & Snapshoty",
-  audit: "Audyt i Logi — Logi Docker, Prywatność PII, Egress & HA",
-  cleanup: "Usuwanie Danych — Wybrane Kategorie, Zakres Dat, Reset i Loginy",
+  system: "System i Administracja — Telemetria, Modele/TTS/MCP, Kolejki, .env, Audyt & Usuwanie",
 };
 
 const SECTION_SUBTABS = {
-  overview: ["models", "zones", "containers", "smoke"],
-  memory: ["browser", "inbox", "dreaming", "rag"],
+  proactive: ["today", "zones", "places", "sim"],
+  memory: ["inbox", "browser", "kg", "dreaming", "rag"],
+  persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
+  sentiment: ["dashboard", "threads", "settings"],
   bridges: ["accounts", "scopes", "backfill", "signal"],
-  proactive: ["today", "places", "sim"],
-  config: ["tts", "env", "backup"],
-  audit: ["logs", "privacy", "actions"],
-  kg: ["entities", "relations", "analytics"],
-  biometrics: ["profiles", "clusters", "inbox", "l1", "matrix"],
-  cleanup: ["selective", "range", "chat", "wipe", "logins", "nuke"],
+  system: ["telemetry", "models", "jobs", "config", "audit", "cleanup"],
 };
 const activeSubtabs = {};
+
+function resolveTabAlias(rawTab, rawSub = null) {
+  const t = String(rawTab || "home").trim();
+  const s = rawSub ? String(rawSub).trim() : null;
+  if (t === "kg") return ["memory", "kg"];
+  if (t === "biometrics") {
+    const bioMap = {
+      profiles: "voiceprints",
+      voiceprints: "voiceprints",
+      clusters: "clusters",
+      inbox: "clusters",
+      l1: "clusters",
+      matrix: "quality",
+      quality: "quality",
+    };
+    return ["persons", bioMap[s] || "voiceprints"];
+  }
+  if (t === "overview") {
+    if (s === "zones") return ["proactive", "zones"];
+    if (s === "models") return ["system", "models"];
+    return ["system", "telemetry"];
+  }
+  if (t === "config") {
+    if (s === "tts") return ["system", "models"];
+    return ["system", "config"];
+  }
+  if (t === "audit") return ["system", "audit"];
+  if (t === "cleanup") return ["system", "cleanup"];
+  return [TAB_TITLES[t] ? t : "home", s];
+}
 
 const CHAT_HISTORY_KEY = "alfred_admin_chat_history_v1";
 const CHAT_PREFS_KEY = "alfred_admin_chat_prefs_v1";
@@ -64,6 +86,9 @@ const TRACKED_JOB_POST_PREFIXES = [
   "/api/persons/remap-messages",
   "/api/audio/biometrics/rebuild",
   "/api/docker/restart",
+  "/api/memory/inbox/hygiene/run",
+  "/api/system/schedule/trigger",
+  "/api/safety/undo",
 ];
 let waPollTimer = null;
 let fbPollTimer = null;
@@ -383,7 +408,6 @@ function _resolveDefaultSubtab(tab) {
     const saved = sessionStorage.getItem(`alfred_subtab_${tab}`);
     if (saved && list.includes(saved)) return saved;
   } catch {}
-  if (tab === "memory" && !debugModeEnabled) return "dreaming";
   return list[0];
 }
 
@@ -393,18 +417,6 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
   const resolved = list.includes(sub) ? sub : _resolveDefaultSubtab(tab);
   activeSubtabs[tab] = resolved;
   try { sessionStorage.setItem(`alfred_subtab_${tab}`, resolved); } catch {}
-  if (tab === "biometrics") {
-    switchBioSubtab(resolved, { syncHash });
-    return resolved;
-  }
-  if (tab === "cleanup") {
-    switchCleanupSubtab(resolved, { syncHash });
-    return resolved;
-  }
-  if (tab === "kg") {
-    switchKgSubtab(resolved, { syncHash });
-    return resolved;
-  }
   $$(`[data-subtab-group="${tab}"] .subtab-btn`).forEach((b) =>
     b.classList.toggle("active", b.dataset.subtab === resolved)
   );
@@ -412,16 +424,66 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
     p.classList.toggle("active", p.id === `subpanel-${tab}-${resolved}`)
   );
   if (syncHash && activeTab === tab) _syncUrlHash(tab, resolved);
-  if (tab === "audit" && resolved === "logs" && !dockerLogsRawCache) {
-    loadDockerLogs().catch(() => {});
-  }
-  if (tab === "bridges") {
+
+  // Lazy loaders per unified subtab
+  if (tab === "proactive" && resolved === "zones") {
+    window.AlfredExt?.loadAudioZones?.();
+  } else if (tab === "memory") {
+    if (resolved === "kg") {
+      loadKG().catch(() => {});
+      setTimeout(() => kgExplorer?.resize(), 80);
+    } else if (resolved === "inbox") {
+      window.AlfredExt?.loadKnowledgeInbox?.();
+      window.AlfredWorkspace?.loadHygieneRules?.();
+    }
+  } else if (tab === "persons") {
+    if (resolved === "discovery") {
+      window.AlfredExt?.loadPersonMatchSuggestions?.();
+    } else if (resolved === "voiceprints") {
+      loadBiometricsTab().catch(() => {});
+    } else if (resolved === "clusters") {
+      loadBiometricsTab()
+        .then(() => {
+          loadBiometricsInbox().catch(() => {});
+          loadBiometricsL1Attribution().catch(() => {});
+        })
+        .catch(() => {});
+    } else if (resolved === "quality") {
+      loadBiometricsTab()
+        .then(() => window.AlfredExt?.loadBiometricsMatrix?.())
+        .catch(() => {});
+    }
+  } else if (tab === "sentiment" && resolved === "settings") {
+    loadSentimentModelConfig().catch(() => {});
+  } else if (tab === "bridges") {
     if (resolved === "backfill" && !backfillCatalogAll.length) {
       loadBackfillChatsCatalog(false).catch(() => {});
     } else if (resolved === "signal" && !signalChatOverviewCache) {
       apiJson("/api/bridges/signal/chat-config").then(renderSignalChatPanel).catch(() => {});
     } else if (resolved === "scopes") {
       renderBridgeChatScopesTable();
+    }
+  } else if (tab === "system") {
+    if (resolved === "telemetry") {
+      loadOverview().catch(() => {});
+      window.AlfredExt?.loadSystemTelemetry?.();
+    } else if (resolved === "models") {
+      loadOverview().catch(() => {});
+      loadGlobalTtsConfig().catch(() => {});
+      window.AlfredWorkspace?.loadMcpPanel?.();
+      window.AlfredWorkspace?.loadRouterExamples?.();
+    } else if (resolved === "jobs") {
+      window.AlfredWorkspace?.loadSchedulePanel?.();
+    } else if (resolved === "config") {
+      loadConfig().catch(() => {});
+      window.AlfredExt?.loadBackupStatus?.();
+      window.AlfredWorkspace?.loadSafetySnapshots?.();
+    } else if (resolved === "audit") {
+      loadAudit().catch(() => {});
+      window.AlfredExt?.loadAuditSummary?.();
+      if (!dockerLogsRawCache) loadDockerLogs().catch(() => {});
+    } else if (resolved === "cleanup") {
+      loadCleanupTab().catch(() => {});
     }
   }
   return resolved;
@@ -430,8 +492,7 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
 function switchTab(tabSpec, explicitSub = null) {
   const raw = String(tabSpec || "home").replace(/^#/, "").trim();
   const [rawTab, hashSub] = raw.split("/");
-  const tab = TAB_TITLES[rawTab] ? rawTab : "home";
-  const reqSub = explicitSub || hashSub || null;
+  const [tab, reqSub] = resolveTabAlias(rawTab, explicitSub || hashSub || null);
   activeTab = tab;
   $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
@@ -765,7 +826,7 @@ function stopBridgePolling() {
 
 async function refreshActiveTab() {
   try {
-    if (activeTab !== "overview" && activeTab !== "chat" && activeTab !== "home") {
+    if (activeTab !== "system" && activeTab !== "chat" && activeTab !== "home") {
       pingHeaderStatus({ silent: true });
     }
     if (activeTab === "home") {
@@ -777,20 +838,54 @@ async function refreshActiveTab() {
           kpiWrap.innerHTML = `<div class="alert alert-err" style="grid-column:1 / -1">Nie udało się zainicjować modułu Pulpitu (<code>extensions.js</code>). Odśwież stronę (<code>Ctrl+Shift+R</code>) lub sprawdź konsolę przeglądarki.</div>`;
         }
       }
+    } else if (activeTab === "proactive") {
+      await loadProactiveTab(false);
+    } else if (activeTab === "memory") {
+      await loadMemory();
+      const mSub = activeSubtabs.memory || "inbox";
+      if (mSub === "kg") await loadKG();
+      if (mSub === "inbox") window.AlfredWorkspace?.loadHygieneRules?.();
+    } else if (activeTab === "persons") {
+      await loadPersonsTab();
+      const pSub = activeSubtabs.persons || "directory";
+      if (pSub === "voiceprints" || pSub === "clusters" || pSub === "quality") {
+        await loadBiometricsTab();
+        if (pSub === "clusters") {
+          await Promise.all([
+            loadBiometricsInbox({ silent: true }).catch(() => {}),
+            loadBiometricsL1Attribution().catch(() => {}),
+          ]);
+        } else if (pSub === "quality") {
+          window.AlfredExt?.loadBiometricsMatrix?.();
+        }
+      }
+    } else if (activeTab === "sentiment") {
+      await loadSentimentTab();
+    } else if (activeTab === "bridges") {
+      await loadBridgesTab();
+    } else if (activeTab === "system") {
+      const sSub = activeSubtabs.system || "telemetry";
+      if (sSub === "telemetry") {
+        await loadOverview();
+      } else if (sSub === "models") {
+        await Promise.all([loadOverview(), loadGlobalTtsConfig().catch(() => {})]);
+        window.AlfredWorkspace?.loadMcpPanel?.();
+        window.AlfredWorkspace?.loadRouterExamples?.();
+      } else if (sSub === "jobs") {
+        window.AlfredWorkspace?.loadSchedulePanel?.();
+      } else if (sSub === "config") {
+        await loadConfig();
+        window.AlfredWorkspace?.loadSafetySnapshots?.();
+      } else if (sSub === "audit") {
+        await loadAudit();
+      } else if (sSub === "cleanup") {
+        await loadCleanupTab();
+      }
+    } else {
+      await pingHeaderStatus();
     }
-    else if (activeTab === "overview") await loadOverview();
-    else if (activeTab === "proactive") await loadProactiveTab(false);
-    else if (activeTab === "memory") await loadMemory();
-    else if (activeTab === "kg") await loadKG();
-    else if (activeTab === "persons") await loadPersonsTab();
-    else if (activeTab === "biometrics") await loadBiometricsTab();
-    else if (activeTab === "sentiment") await loadSentimentTab();
-    else if (activeTab === "bridges") await loadBridgesTab();
-    else if (activeTab === "cleanup") await loadCleanupTab();
-    else if (activeTab === "config") await loadConfig();
-    else if (activeTab === "audit") await loadAudit();
-    else await pingHeaderStatus();
     window.AlfredExt?.onTabLoad?.(activeTab);
+    window.AlfredWorkspace?.onTabLoad?.(activeTab, activeSubtabs[activeTab] || null);
   } catch (err) {
     showToast(`Błąd ładowania: ${err.message}`, true);
   }
@@ -1338,7 +1433,8 @@ function appendUserBubble(text, ctxLabel) {
   wrap.querySelector(".msg-row.transcript-live")?.remove();
   const row = document.createElement("div");
   row.className = "msg-row user";
-  row.innerHTML = `<div class="msg-bubble">${esc(text)}</div><div class="msg-meta"><span class="pill pill-muted">${esc(ctxLabel)}</span></div>`;
+  row.dataset.userQuestion = text;
+  row.innerHTML = `<div class="msg-bubble">${esc(text)}</div><div class="msg-meta"><span class="pill pill-muted">${esc(ctxLabel)}</span><button type="button" class="btn-speak-msg" data-chat-replay-q="${esc(text)}" title="Uruchom to pytanie ponownie z obecnymi ustawieniami i porównaj wynik (Before/After Diff)">🔁 Replay</button></div>`;
   wrap.appendChild(row);
   wrap.scrollTop = wrap.scrollHeight;
 }
@@ -1552,9 +1648,18 @@ function renderAlfredDone(row, res) {
     pills.push(`<span class="pill pill-err">🛑 HARD BLOCK U19: ${esc(res.blocked_tools.join(", "))}</span>`);
   }
   if (!res.denied && res.text) {
-    pills.push(`<button type="button" class="btn-speak-msg" data-speak-text="${esc(res.text)}" title="Odsłuchaj przez lokalny Piper PL">🔊 Odsłuchaj</button>`);
+    pills.push(`<button type="button" class="btn-speak-msg" data-speak-text="${esc(res.text)}" title="Odsłuchaj przez lokalny TTS">🔊 Odsłuchaj</button>`);
     pills.push(`<button type="button" class="btn-speak-msg" data-copy-text="${esc(res.text)}" title="Kopiuj odpowiedź">📋 Kopiuj</button>`);
   }
+  if (res.debug_context) {
+    pills.push(`<button type="button" class="btn-speak-msg" data-chat-inspect-btn="1" title="Pokaż pełny debug w panelu bocznym Split-View">🔍 Inspektor</button>`);
+  }
+  const prevQForReplay = res.question || res.debug_context?.pii?.scrubbed_query || row.previousElementSibling?.dataset?.userQuestion || row.previousElementSibling?.querySelector?.(".msg-bubble")?.textContent || "";
+  if (prevQForReplay) {
+    pills.push(`<button type="button" class="btn-speak-msg" data-chat-replay-btn="1" title="Powtórz pytanie z aktualnym stanem pamięci/routera i porównaj różnice (Diff)">🔁 Replay &amp; Diff</button>`);
+  }
+  row._alfredRes = res;
+  row._alfredQuestion = prevQForReplay;
   meta.innerHTML = pills.join("");
 
   const extras = [];
@@ -1570,12 +1675,12 @@ function renderAlfredDone(row, res) {
   if (res.debug_context) {
     extras.push(renderDebugInspector(res.debug_context));
   }
-  const prevUserQ = res.question || res.debug_context?.pii?.scrubbed_query || row.previousElementSibling?.querySelector?.(".msg-bubble")?.textContent || "";
-  if (window.AlfredExt?.buildRouterFeedbackHtml && prevUserQ && res.route && !res.denied) {
-    extras.push(window.AlfredExt.buildRouterFeedbackHtml(prevUserQ, res.route));
+  if (window.AlfredExt?.buildRouterFeedbackHtml && prevQForReplay && res.route && !res.denied) {
+    extras.push(window.AlfredExt.buildRouterFeedbackHtml(prevQForReplay, res.route));
   }
   extra.innerHTML = extras.join("");
   $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+  window.AlfredWorkspace?.onChatReplyRendered?.(row, res, prevQForReplay);
 }
 
 async function sendChatMessage(question, opts = {}) {
@@ -3154,7 +3259,7 @@ async function runDeleteChatMessages(dryRun) {
     </div>`;
     $("#btn-del-chat-exec").disabled = true;
     showToast(`Usunięto ${res.total} rekordów czatów (${targetLbl})`);
-    if (activeTab === "cleanup") await loadCleanupTab();
+    if (activeTab === "system" && activeSubtabs.system === "cleanup") await loadCleanupTab();
     else await loadMemory();
   }
 }
@@ -3165,7 +3270,6 @@ function switchCleanupSubtab(sub, { syncHash = true } = {}) {
   try { sessionStorage.setItem("alfred_subtab_cleanup", cleanupActiveSubtab); } catch {}
   $$("#cleanup-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.cleanupSubtab === cleanupActiveSubtab));
   $$(".cleanup-panel").forEach((p) => p.classList.toggle("active", p.id === `cleanup-panel-${cleanupActiveSubtab}`));
-  if (syncHash && activeTab === "cleanup") _syncUrlHash("cleanup", cleanupActiveSubtab);
   if (cleanupActiveSubtab === "nuke") {
     runWipeAllDatabases(true).catch(() => {});
   }
@@ -4444,7 +4548,6 @@ function switchKgSubtab(tab, { syncHash = true } = {}) {
   try { sessionStorage.setItem("alfred_subtab_kg", kgActiveSubtab); } catch {}
   $$("#kg-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.kgSubtab === kgActiveSubtab));
   $$(".kg-subpanel").forEach((p) => p.classList.toggle("active", p.id === `kg-subpanel-${kgActiveSubtab}`));
-  if (syncHash && activeTab === "kg") _syncUrlHash("kg", kgActiveSubtab);
 }
 
 function renderKgAnalytics(entities, relations) {
@@ -4683,11 +4786,15 @@ function ensureKgExplorer() {
   const canvas = $("#kg-canvas");
   if (!canvas || typeof window.KnowledgeGraphExplorer !== "function") return null;
   kgExplorer = new window.KnowledgeGraphExplorer(canvas, {
-    onSelectNode: (n, nbs, rels) => renderKgInspectorNode(n, nbs, rels),
+    onSelectNode: (n, nbs, rels) => {
+      renderKgInspectorNode(n, nbs, rels);
+      window.AlfredWorkspace?.onKgNodeSelected?.(n);
+    },
     onSelectEdge: (e) => renderKgInspectorEdge(e),
     onClearSelection: () => {
       const hubs = kgExplorer ? [...kgExplorer.nodes].sort((a, b) => b.degree - a.degree).slice(0, 5).map((n) => n.name) : [];
       renderKgInspectorEmpty({ topHubs: hubs });
+      window.AlfredWorkspace?.onKgNodeSelected?.(null);
     },
     onPathChange: (info) => renderKgPathBanner(info),
     onStatsChange: (st) => {
@@ -4741,7 +4848,11 @@ async function loadKG() {
   const exp = ensureKgExplorer();
   if (exp) {
     exp.resize();
-    exp.setData(entities, relations);
+    if (window.AlfredWorkspace?.applyKgFilters) {
+      window.AlfredWorkspace.applyKgFilters(entities, relations);
+    } else {
+      exp.setData(entities, relations);
+    }
     requestAnimationFrame(() => { exp.resize(); exp.fitToView(false); });
     const hubs = [...exp.nodes].sort((a, b) => b.degree - a.degree).slice(0, 5).map((n) => n.name);
     if (!exp.selectedNode && !exp.selectedEdge) renderKgInspectorEmpty({ topHubs: hubs });
@@ -4923,9 +5034,8 @@ async function openUnknownClusterInBiometrics(clusterId) {
   closeMediaLightbox();
   closeLineageModal();
   closeQuickLinkModal();
-  switchTab("biometrics");
+  switchTab("persons", "clusters");
   await loadBiometricsTab();
-  switchBioSubtab("clusters");
   if (cid) {
     setTimeout(() => {
       const card = document.querySelector(`.bio-cluster-card[data-cluster-id="${CSS.escape(cid)}"]`);
@@ -5039,7 +5149,7 @@ async function openPersonInKg(personId) {
   if (!personsCache.length) await loadPersonsDirectorySilent();
   const prof = findPersonInCache(pid);
   const targetName = prof ? (prof.kg_entity_name || prof.display_name) : pid;
-  if (activeTab !== "kg") switchTab("kg");
+  if (activeTab !== "memory" || activeSubtabs.memory !== "kg") switchTab("memory", "kg");
   await loadKG();
   const exp = ensureKgExplorer();
   if (exp && !exp.flyToNode(targetName)) {
@@ -5156,13 +5266,14 @@ function renderPersonsTable() {
           ? `<button type="button" class="pill pill-ok pill-link" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Kliknij, aby dograć próbkę głosu lub usunąć wzór biometryczny">🧬 ${vpMeta.samples_count} prób.</button>`
           : `<button type="button" class="pill pill-muted pill-link" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Brak wzoru głosu — kliknij, aby nagrać próbki biometryczne">⚪ Nagraj głos</button>`;
         return `<tr data-person-row="${esc(p.person_id)}">
-          <td><strong>${esc(p.display_name)}</strong> <code class="muted-note">${esc(p.person_id)}</code>
+          <td><strong class="pill-link" data-open-person-360="${esc(p.person_id)}" title="Otwórz zunifikowaną Kartę 360° tej osoby">${esc(p.display_name)}</strong> <code class="muted-note">${esc(p.person_id)}</code>
               <div class="mt-4"><span class="pill ${isOwner ? "pill-ok" : "pill-muted"}">${esc(p.relation)}</span>${p.notes ? ` <span class="muted-note">• ${esc(p.notes)}</span>` : ""}</div></td>
           <td><div class="btn-row"><span class="pill ${vaCls}">${esc(p.voice_access)}</span>${vpPill}</div><div class="muted-note mt-4">${esc(p.address_form)} (${esc(p.grammatical_gender)})${p.notify_service ? ` • 🔔 ${esc(p.notify_service)}` : ""}</div></td>
           <td>${phones}${sigPart}${waPart}</td>
           <td>${fbIds || fbNames ? `${fbIds}${fbNames}` : '<span class="muted-note">niezmapowane</span>'}${aliases}</td>
           <td><div class="btn-row">${msgBtn}${kgBtn}</div>${msgBreakdown}</td>
           <td><div class="btn-row">
+            <button type="button" class="btn btn-primary btn-sm" data-open-person-360="${esc(p.person_id)}" title="Zunifikowana Karta 360° (Profil, Oś czasu, Sentyment, Biometria, KG)">🪪 360°</button>
             <button type="button" class="btn btn-secondary btn-sm" data-open-timeline-person="${esc(p.person_id)}" data-open-timeline-name="${esc(p.display_name)}" title="Chronologiczna oś czasu tej osoby (L1/L2/L3/Czaty/KG)">🕒 Oś czasu</button>
             <button type="button" class="btn btn-secondary btn-sm" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Nagraj / zarządzaj biometrią głosu tej osoby">🧬 Głos</button>
             <button type="button" class="btn btn-secondary btn-sm" data-person-edit="${esc(p.person_id)}" title="Edytuj profil osoby">✏️ Edytuj</button>
@@ -5221,7 +5332,7 @@ async function loadBiometricsStatus({ silent = false } = {}) {
     if (activeTab === "persons") {
       renderPersonsTable();
     }
-    if (activeTab === "biometrics") {
+    if (activeTab === "persons") {
       renderBiometricsHub();
     }
     return data;
@@ -5293,17 +5404,22 @@ function renderBiometricsCard() {
 }
 
 function switchBioSubtab(sub, { syncHash = true } = {}) {
+  const bioMap = {
+    profiles: "voiceprints",
+    voiceprints: "voiceprints",
+    clusters: "clusters",
+    inbox: "clusters",
+    l1: "clusters",
+    matrix: "quality",
+    quality: "quality",
+  };
+  const mapped = bioMap[sub] || "voiceprints";
   bioActiveSubtab = sub || "profiles";
-  activeSubtabs.biometrics = bioActiveSubtab;
-  try { sessionStorage.setItem("alfred_subtab_biometrics", bioActiveSubtab); } catch {}
-  $$("#bio-subtabs .subtab-btn").forEach((b) => b.classList.toggle("active", b.dataset.bioSubtab === bioActiveSubtab));
-  $$(".bio-panel").forEach((p) => p.classList.toggle("active", p.id === `bio-panel-${bioActiveSubtab}`));
-  if (syncHash && activeTab === "biometrics") _syncUrlHash("biometrics", bioActiveSubtab);
-  if (bioActiveSubtab === "inbox") loadBiometricsInbox().catch(() => {});
-  else if (bioActiveSubtab === "l1") loadBiometricsL1Attribution().catch(() => {});
-  else if (bioActiveSubtab === "clusters") renderBiometricsClusters();
-  else if (bioActiveSubtab === "matrix") window.AlfredExt?.loadBiometricsMatrix?.();
-  else renderBiometricsHub();
+  if (activeTab !== "persons") {
+    switchTab("persons", mapped);
+  } else {
+    switchSectionSubtab("persons", mapped, { syncHash });
+  }
 }
 
 function _personSelectOptionsHtml({ excludeId = "", placeholder = "" } = {}) {
@@ -5977,7 +6093,7 @@ async function uploadVoiceprintFile(file) {
     syncPersonSelectorsAcrossUI();
     renderBiometricsCard();
     renderPersonsTable();
-    if (activeTab === "biometrics") renderBiometricsHub();
+    if (activeTab === "persons") renderBiometricsHub();
     refreshVoiceprintModalStatus();
     const consTag = res.consistency_with_previous != null
       ? ` • zgodność z poprzednimi: <strong>${Math.round(res.consistency_with_previous * 100)}%</strong>`
@@ -6033,7 +6149,7 @@ async function toggleVoiceprintEnrollmentRecording() {
         syncPersonSelectorsAcrossUI();
         renderBiometricsCard();
         renderPersonsTable();
-        if (activeTab === "biometrics") renderBiometricsHub();
+        if (activeTab === "persons") renderBiometricsHub();
         refreshVoiceprintModalStatus();
         vpModalState.phraseIdx = (vpModalState.phraseIdx + 1) % VOICE_ENROLL_PHRASES.length;
         $("#vp-phrase-text").textContent = `„${VOICE_ENROLL_PHRASES[vpModalState.phraseIdx]}”`;
@@ -8162,33 +8278,34 @@ async function loadDockerLogs(svc) {
 function buildCommandPaletteItems(query) {
   const q = (query || "").trim().toLowerCase();
   const items = [
-    { icon: "🏠", title: "Pulpit (Strona główna)", sub: "Codzienne • Domyślny przegląd Alfreda", run: () => switchTab("home") },
-    { icon: "💬", title: "Czat i Nasłuch", sub: "Codzienne • Pełny flow, STT/TTS, Biometria Auto", run: () => switchTab("chat") },
-    { icon: "🔔", title: "Dzień i Proaktywność", sub: "Codzienne • Tryb Domu (HA+HPS), Spotkania, Signal", run: () => switchTab("proactive", "today") },
+    { icon: "🏠", title: "Pulpit (Strona główna)", sub: "Dom na co dzień • Przegląd Alfreda, Nastrój 7d i Skrzynka decyzji", run: () => switchTab("home") },
+    { icon: "💬", title: "Czat i Nasłuch (Split-View Debug + Replay)", sub: "Dom na co dzień • Pełny flow, STT/TTS, Biometria Auto", run: () => switchTab("chat") },
+    { icon: "🔔", title: "Dzień i Proaktywność — Dzisiaj i Spotkania", sub: "Dom na co dzień • Tryb Domu (HA+HPS), Dojazd, Signal", run: () => switchTab("proactive", "today") },
+    { icon: "🎙️", title: "Strefy domu i Audio (Dell Wyse)", sub: "Dzień i Proaktywność → Strefy domu", run: () => switchTab("proactive", "zones") },
     { icon: "📍", title: "Znane miejsca i kalendarze ICS", sub: "Dzień i Proaktywność → Miejsca i Kalendarze", run: () => switchTab("proactive", "places") },
-    { icon: "🧠", title: "Pamięć i Dreaming — Przeglądarka", sub: "Wiedza i osoby • L1 / L2 / L3 / Sejfy", run: () => switchTab("memory", "browser") },
-    { icon: "📬", title: "Skrzynka wiedzy (L3 / Konflikty / KG)", sub: "Pamięć i Dreaming → Skrzynka wiedzy", run: () => switchTab("memory", "inbox") },
-    { icon: "🌙", title: "Dreaming i Statystyki pamięci", sub: "Pamięć i Dreaming → Dreaming", run: () => switchTab("memory", "dreaming") },
-    { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Wiedza i osoby • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
-    { icon: "👥", title: "Katalog osób i kontaktów", sub: "Wiedza i osoby • Telefony WA/Signal, Messenger", run: () => switchTab("persons") },
-    { icon: "🧬", title: "Biometria głosu", sub: "Wiedza i osoby • Wzorce, WAV, Osoba#, post factum", run: () => switchTab("biometrics", "profiles") },
-    { icon: "💚", title: "Analiza sentymentu", sub: "Wiedza i osoby • Dom (L1), 1:1 domowników, grupy i raport opisowy", run: () => switchTab("sentiment") },
-    { icon: "📱", title: "Komunikatory — Konta i Parowanie", sub: "Integracje • WhatsApp, Messenger, Signal", run: () => switchTab("bridges", "accounts") },
-    { icon: "🔐", title: "Komunikatory — Zakresy (Sejf / Dom)", sub: "Integracje • PRIVATE:* vs HOUSEHOLD", run: () => switchTab("bridges", "scopes") },
-    { icon: "💬", title: "Komunikatory — Signal Bot (1:1 i Grupy)", sub: "Integracje • Ustawienia i grupy Signal", run: () => switchTab("bridges", "signal") },
-    { icon: "📊", title: "System i Telemetria — Modele i Zasoby", sub: "System • LLM, CPU/NUMA/RAM, Gemini Quota", run: () => switchTab("overview", "models") },
-    { icon: "🎙️", title: "System — Strefy audio i kolejki IPC", sub: "System • Dell Wyse, tryb prywatny Redis", run: () => switchTab("overview", "zones") },
-    { icon: "🐳", title: "System — Kontenery Docker (VM 107)", sub: "System • Status, logi i restart usług", run: () => switchTab("overview", "containers") },
-    { icon: "🔊", title: "Konfiguracja — Głos Alfreda (TTS)", sub: "System • Piper / Wilga / Supertonic-3 / Pokka", run: () => switchTab("config", "tts") },
-    { icon: "⚙️", title: "Konfiguracja — Ustawienia (.env)", sub: "System • Tokeny, klucze API, Home Assistant", run: () => switchTab("config", "env") },
-    { icon: "💾", title: "Konfiguracja — Backup i Snapshoty", sub: "System • Eksport JSON, pg_dump SQL", run: () => switchTab("config", "backup") },
-    { icon: "📜", title: "Audyt i Logi — Logi kontenerów", sub: "System • Kolorowane logi + auto-tail", run: () => switchTab("audit", "logs") },
-    { icon: "🛡️", title: "Audyt — Prywatność, PII i Egress", sub: "System • Lokalnie vs Chmura, Tester PII, Sejfy", run: () => switchTab("audit", "privacy") },
-    { icon: "🗑️", title: "Usuwanie danych", sub: "System • Wybrane kategorie, Zakres dat, Reset, Loginy", run: () => switchTab("cleanup", "selective") },
+    { icon: "📬", title: "Skrzynka wiedzy (L3 / Konflikty / KG / Higiena)", sub: "Wiedza i Pamięć → Skrzynka wiedzy", run: () => switchTab("memory", "inbox") },
+    { icon: "🧠", title: "Przeglądarka pamięci (L1 / L2 / L3 / Sejfy)", sub: "Wiedza i Pamięć → Przeglądarka", run: () => switchTab("memory", "browser") },
+    { icon: "🕸️", title: "Graf Wiedzy (KG — Timeline + Ego-Graph)", sub: "Wiedza i Pamięć → Graf Wiedzy", run: () => switchTab("memory", "kg") },
+    { icon: "🌙", title: "Dreaming i Statystyki pamięci", sub: "Wiedza i Pamięć → Dreaming", run: () => switchTab("memory", "dreaming") },
+    { icon: "👥", title: "Ludzie i Głos — Katalog osób (Karta 360°)", sub: "Wiedza i Ludzie • Telefony, Messenger, scalanie", run: () => switchTab("persons", "directory") },
+    { icon: "🧬", title: "Biometria — Wzorce głosów (WAV)", sub: "Ludzie i Głos → Wzorce głosów", run: () => switchTab("persons", "voiceprints") },
+    { icon: "🔎", title: "Biometria — Osoba#, Post factum i L1", sub: "Ludzie i Głos → Osoba# & Post factum", run: () => switchTab("persons", "clusters") },
+    { icon: "💚", title: "Analiza sentymentu (+ Eksport .md / PDF)", sub: "Wiedza i Ludzie • Dom (L1), 1:1 domowników, grupy", run: () => switchTab("sentiment", "dashboard") },
+    { icon: "📱", title: "Komunikatory — Konta i Parowanie", sub: "Źródła i Integracje • WhatsApp, Messenger, Signal", run: () => switchTab("bridges", "accounts") },
+    { icon: "🔐", title: "Komunikatory — Zakresy (Sejf / Dom)", sub: "Źródła i Integracje • PRIVATE:* vs HOUSEHOLD", run: () => switchTab("bridges", "scopes") },
+    { icon: "💬", title: "Komunikatory — Signal Bot (1:1 i Grupy)", sub: "Źródła i Integracje • Ustawienia i grupy Signal", run: () => switchTab("bridges", "signal") },
+    { icon: "📊", title: "System — Stan, Zasoby, Kontenery i Testy", sub: "System • CPU/NUMA/RAM, Docker, Golden Prompts", run: () => switchTab("system", "telemetry") },
+    { icon: "🔌", title: "Serwer MCP pamięci Alfreda (JSON-RPC 2.0)", sub: "System → Modele, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "🎧", title: "Porównywarka A/B syntezatorów TTS & Globalny Głos", sub: "System → Modele, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "🧭", title: "Edytor przykładów Routera E5", sub: "System → Modele, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "⏱️", title: "Kolejki, Harmonogram Cron i Priorytety P0/P1/P2", sub: "System → Kolejki i Harmonogram", run: () => switchTab("system", "jobs") },
+    { icon: "⚙️", title: "Konfiguracja .env, Backup i Safety Undo", sub: "System → Konfiguracja i Backup", run: () => switchTab("system", "config") },
+    { icon: "📜", title: "Audyt, Logi kontenerów i Prywatność PII", sub: "System → Audyt i Logi", run: () => switchTab("system", "audit") },
+    { icon: "🗑️", title: "Usuwanie danych / Reset", sub: "System → Usuwanie danych", run: () => switchTab("system", "cleanup") },
     { icon: "↻", title: "Odśwież bieżącą zakładkę", sub: "Akcja", run: () => refreshActiveTab() },
-    { icon: "⚡", title: "Uruchom Dreaming: L1 → L2", sub: "Pamięć • Gemma-4-12B", run: () => { switchTab("memory", "dreaming"); $("#btn-dream-l1-l2")?.click(); } },
+    { icon: "⚡", title: "Uruchom Dreaming: L1 → L2", sub: "Wiedza i Pamięć • Gemma-4-12B", run: () => { switchTab("memory", "dreaming"); $("#btn-dream-l1-l2")?.click(); } },
     { icon: "📥", title: "Przejdź do Backfillu czatów", sub: "Komunikatory • 0 duplikatów", run: () => { switchTab("bridges", "backfill"); setTimeout(() => $("#bf-days")?.focus(), 80); } },
-    { icon: "⛶", title: "Graf Wiedzy — Pełny ekran", sub: "Baza Wiedzy", run: () => { switchTab("kg"); setTimeout(() => $("#btn-kg-fullscreen")?.click(), 120); } },
+    { icon: "⛶", title: "Graf Wiedzy — Pełny ekran", sub: "Wiedza i Pamięć → Graf Wiedzy", run: () => { switchTab("memory", "kg"); setTimeout(() => $("#btn-kg-fullscreen")?.click(), 120); } },
     { icon: "◧", title: "Zwiń / rozwiń pasek boczny", sub: "Widok (Ctrl+B)", run: () => $("#btn-toggle-sidebar")?.click() },
     ...(window.AlfredExt?.extraPaletteItems?.() || []),
   ];
@@ -8889,6 +9006,7 @@ function renderSentimentModelConfigUI(cfg, models = null, preemption = null) {
   setVal("#sent-cfg-preempt-act", cfg.preempt_action || "yield_and_resume");
   if ($("#sent-cfg-preempt-crit")) $("#sent-cfg-preempt-crit").checked = cfg.preempt_on_critical !== false;
   if ($("#sent-cfg-preempt-drm")) $("#sent-cfg-preempt-drm").checked = cfg.preempt_on_dreaming !== false;
+  if ($("#sent-cfg-weekly-digest")) $("#sent-cfg-weekly-digest").checked = !!cfg.weekly_digest_enabled;
 
   const modelShort = { gemma: "Gemma", bocian: "Bocian", "qwen-flash": "Qwen", e5_lexicon: "E5+PL", none: "brak" };
   let chainTxt = "";
@@ -8940,6 +9058,7 @@ async function saveSentimentModelConfig() {
       preempt_action: $("#sent-cfg-preempt-act")?.value || "yield_and_resume",
       preempt_on_critical: !!$("#sent-cfg-preempt-crit")?.checked,
       preempt_on_dreaming: !!$("#sent-cfg-preempt-drm")?.checked,
+      weekly_digest_enabled: !!$("#sent-cfg-weekly-digest")?.checked,
     };
     const data = await apiJson("/api/sentiment/config", {
       method: "POST",
@@ -9613,6 +9732,7 @@ document.addEventListener("DOMContentLoaded", () => {
         homeListener.disarmWindow();
         return;
       }
+      if (!$("#person-360-backdrop")?.classList.contains("hidden")) { window.AlfredWorkspace?.closePerson360?.(); return; }
       if (!$("#cmd-palette")?.classList.contains("hidden")) { closeCommandPalette(); return; }
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
       if (!$("#media-lightbox-modal")?.classList.contains("hidden")) { closeMediaLightbox(); return; }
@@ -9628,13 +9748,13 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#chat-thread-modal")?.classList.contains("hidden")) { $("#chat-thread-modal").classList.add("hidden"); return; }
       if (!$("#sent-edit-modal")?.classList.contains("hidden")) { closeSentimentEditModal(); return; }
       if (activeTab === "chat" && document.activeElement === $("#chat-input")) { $("#chat-input").blur(); return; }
-      if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
+      if (activeTab === "memory" && activeSubtabs.memory === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
       return;
     }
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
     // Spacebar starts/stops voice note ("Mów") on the Chat tab when not typing or in a modal
     if (activeTab === "chat" && (e.code === "Space" || e.key === " ") && !e.ctrlKey && !e.metaKey && !e.altKey) {
-      const anyModalOpen = !!document.querySelector(".modal-backdrop:not(.hidden)");
+      const anyModalOpen = !!document.querySelector(".modal-backdrop:not(.hidden), .drawer-backdrop:not(.hidden)");
       const isTypingField = ["input", "textarea", "select"].includes(tag) || !!e.target?.isContentEditable;
       const isOtherInteractive = ["button", "a", "summary"].includes(tag) && e.target?.id !== "btn-chat-mic";
       if (!anyModalOpen && !isTypingField && !isOtherInteractive) {
@@ -9644,7 +9764,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
     }
     // Single-key KG canvas shortcuts when not typing in inputs
-    if (activeTab === "kg" && kgExplorer && !["input", "textarea", "select"].includes(tag) && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (activeTab === "memory" && activeSubtabs.memory === "kg" && kgExplorer && !["input", "textarea", "select"].includes(tag) && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (e.key === "+" || e.key === "=") { e.preventDefault(); kgExplorer.zoomByCenter(1.25); }
       else if (e.key === "-") { e.preventDefault(); kgExplorer.zoomByCenter(0.8); }
       else if (e.key === "0" || e.key.toLowerCase() === "f") { e.preventDefault(); kgExplorer.fitToView(true); }
@@ -9738,17 +9858,18 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#chat-global-tts-pill")?.addEventListener("click", () => {
-    switchTab("config", "tts");
+    switchTab("system", "models");
   });
   $("#chat-vault-live-pill")?.addEventListener("click", () => {
     if ($("#chat-speaker")?.value === "auto") {
-      switchTab("biometrics", "profiles");
+      switchTab("persons", "voiceprints");
     }
   });
-  $("#btn-persons-goto-biometrics")?.addEventListener("click", () => switchTab("biometrics"));
-  $("#btn-bio-goto-persons")?.addEventListener("click", () => switchTab("persons"));
+  $("#btn-persons-goto-biometrics")?.addEventListener("click", () => switchTab("persons", "voiceprints"));
+  $("#btn-bio-goto-persons")?.addEventListener("click", () => switchTab("persons", "directory"));
   $("#btn-bio-goto-cleanup")?.addEventListener("click", () => {
-    switchTab("cleanup", "selective");
+    switchTab("system", "cleanup");
+    switchCleanupSubtab("selective");
   });
   $$("#bio-subtabs .subtab-btn").forEach((b) =>
     b.addEventListener("click", () => switchBioSubtab(b.dataset.bioSubtab))
@@ -9828,7 +9949,7 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(err.message, true);
     }
   });
-  $("#tab-biometrics")?.addEventListener("click", async (e) => {
+  $("#tab-persons")?.addEventListener("click", async (e) => {
     const t = e.target.closest("button");
     if (!t) return;
     try {
@@ -10018,7 +10139,7 @@ document.addEventListener("DOMContentLoaded", () => {
       syncPersonSelectorsAcrossUI();
       renderBiometricsCard();
       renderPersonsTable();
-      if (activeTab === "biometrics") renderBiometricsHub();
+      if (activeTab === "persons") renderBiometricsHub();
       showToast(`🔄 Przeliczono wektory głosu (${r.total_persons} osób, ${r.total_samples} próbek WAV)`);
     } catch (err) {
       showToast(err.message, true);
@@ -10099,7 +10220,7 @@ document.addEventListener("DOMContentLoaded", () => {
       syncPersonSelectorsAcrossUI();
       renderBiometricsCard();
       renderPersonsTable();
-      if (activeTab === "biometrics") renderBiometricsHub();
+      if (activeTab === "persons") renderBiometricsHub();
       refreshVoiceprintModalStatus();
       $("#vp-feedback").innerHTML = '<div class="alert alert-info">🗑️ Usunięto wzór głosu.</div>';
       showToast(`Usunięto wzór głosu: ${vpModalState.displayName}`);
@@ -10148,7 +10269,7 @@ document.addEventListener("DOMContentLoaded", () => {
     openPersonModal(null);
   });
   $("#btn-chat-goto-persons")?.addEventListener("click", () => switchTab("persons"));
-  $("#btn-persons-goto-kg")?.addEventListener("click", () => switchTab("kg"));
+  $("#btn-persons-goto-kg")?.addEventListener("click", () => switchTab("memory", "kg"));
   $("#btn-persons-goto-bridges")?.addEventListener("click", () => switchTab("bridges"));
   $("#btn-bridges-goto-persons")?.addEventListener("click", () => switchTab("persons"));
   $("#btn-config-goto-persons")?.addEventListener("click", () => switchTab("persons"));
@@ -10350,7 +10471,7 @@ document.addEventListener("DOMContentLoaded", () => {
           syncPersonSelectorsAcrossUI();
           renderBiometricsCard();
           renderPersonsTable();
-          if (activeTab === "biometrics") renderBiometricsHub();
+          if (activeTab === "persons") renderBiometricsHub();
           refreshVoiceprintModalStatus();
           showToast("🗑️ Usunięto próbkę WAV i przeliczono wzór głosu");
         } catch (err) {
@@ -10849,9 +10970,9 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#edit-item-form")?.addEventListener("submit", (e) => saveEditItem(e).catch((err) => showToast(err.message, true)));
 
-  // Dedicated Cleanup Tab (Usuwanie danych) controls
-  $("#btn-memory-goto-cleanup")?.addEventListener("click", () => { switchTab("cleanup"); switchCleanupSubtab("selective"); });
-  $("#btn-bridges-goto-logins")?.addEventListener("click", () => { switchTab("cleanup"); switchCleanupSubtab("logins"); });
+  // Dedicated Cleanup Tab (System → Usuwanie danych) controls
+  $("#btn-memory-goto-cleanup")?.addEventListener("click", () => { switchTab("system", "cleanup"); switchCleanupSubtab("selective"); });
+  $("#btn-bridges-goto-logins")?.addEventListener("click", () => { switchTab("system", "cleanup"); switchCleanupSubtab("logins"); });
   $$("#cleanup-subtabs .subtab-btn").forEach((b) =>
     b.addEventListener("click", () => switchCleanupSubtab(b.dataset.cleanupSubtab))
   );
@@ -10931,7 +11052,7 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#del-chat-include-vaults")?.addEventListener("change", () => { $("#btn-del-chat-exec").disabled = true; });
 
   // Full Memory Wipe (preserving chat logins)
-  $("#btn-goto-bridge-logins").addEventListener("click", () => { switchTab("cleanup"); switchCleanupSubtab("logins"); });
+  $("#btn-goto-bridge-logins").addEventListener("click", () => { switchTab("system", "cleanup"); switchCleanupSubtab("logins"); });
   $("#btn-wipe-preview").addEventListener("click", () => runWipeAll(true).catch((e) => showToast(e.message, true)));
   $("#wipe-confirm-phrase").addEventListener("input", () => {
     $("#btn-wipe-exec").disabled = $("#wipe-confirm-phrase").value.trim().toUpperCase() !== "USUN";
@@ -11033,7 +11154,7 @@ document.addEventListener("DOMContentLoaded", () => {
       showToast(`Przekwalifikowano → ${res.target?.label || payload.scope} (L3:${c.l3}, L2:${c.l2}, L1:${c.l1}, czaty:${c.messages}, KG:${(c.kg_entities || 0) + (c.kg_relations || 0)})`);
       const wasLayer = reclState?.layer;
       closeReclassifyModal();
-      if (wasLayer === "kg_entity" || wasLayer === "kg_relation" || activeTab === "kg") {
+      if (wasLayer === "kg_entity" || wasLayer === "kg_relation" || (activeTab === "memory" && activeSubtabs.memory === "kg")) {
         await loadKG();
       }
       if (activeTab === "memory") {
@@ -11830,8 +11951,39 @@ document.addEventListener("DOMContentLoaded", () => {
     if ($("#log-autotail").checked) {
       loadDockerLogs().catch(() => {});
       logAutoTailTimer = setInterval(() => {
-        if (activeTab === "audit") loadDockerLogs().catch(() => {});
+        if (activeTab === "system" && activeSubtabs.system === "audit") loadDockerLogs().catch(() => {});
       }, 3000);
     }
   });
 });
+
+// Shared read-only bridge for workspace.js (zero global lexical collisions)
+window.AlfredBridge = {
+  renderDebugInspector,
+  ensureKgExplorer,
+  getKgCache: () => kgCache,
+  getSentimentLastOverview: () => sentimentLastOverview,
+  getPersonsCache: () => personsCache,
+  openPersonModalById: (pid) => {
+    const p = findPersonInCache(pid);
+    if (p) openPersonModal(p);
+  },
+  getChatRequestContext: (question) => {
+    const rawSpeaker = $("#chat-speaker")?.value || "przemek";
+    const speaker = rawSpeaker === "auto" ? (lastBiometricSpeaker || "przemek") : rawSpeaker;
+    return {
+      question,
+      speaker,
+      zone: $("#chat-zone")?.value || "biuro",
+      house_mode: $("#chat-house-mode")?.value || "SOLO_PRZEMEK",
+      channel: $("#chat-channel")?.value || "public",
+      chat_mode: $("#chat-mode")?.value || "auto",
+      children_present: !!$("#chat-children")?.checked,
+      remote_audience: !!$("#chat-remote")?.checked,
+      private_mode: !!$("#chat-private")?.checked,
+      save_to_memory: false,
+      voice_reply: false,
+      enable_fillers: false,
+    };
+  },
+};

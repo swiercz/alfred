@@ -25,6 +25,7 @@ import time
 import unicodedata
 import urllib.parse
 import urllib.request
+import uuid
 import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -1153,7 +1154,47 @@ class AdminExtensions:
                 }
 
             affected = 0
+            undo_snap_id: str | None = None
             if matched_ids:
+                # Capture automatic pre-destructive Safety Undo snapshot
+                try:
+                    cur.execute(
+                        """
+                        SELECT fact_id, scope, flags, known_to, hidden_from, owner_id, category, content, source,
+                               confidence, confirmed, created_at, expires_at, fact_date, fact_date_source, source_occurred_at
+                        FROM memory_l3 WHERE fact_id = ANY(%s)
+                        """,
+                        (matched_ids,),
+                    )
+                    full_rows = [
+                        {
+                            "fact_id": int(fr[0]),
+                            "scope": fr[1],
+                            "flags": list(fr[2] or []),
+                            "known_to": list(fr[3] or []),
+                            "hidden_from": list(fr[4] or []),
+                            "owner_id": fr[5],
+                            "category": fr[6],
+                            "content": fr[7],
+                            "source": fr[8],
+                            "confidence": float(fr[9] or 1.0),
+                            "confirmed": bool(fr[10]),
+                            "created_at": _iso_or_none(fr[11]),
+                            "expires_at": _iso_or_none(fr[12]),
+                            "fact_date": fr[13].isoformat() if fr[13] else None,
+                            "fact_date_source": fr[14] or "source",
+                            "source_occurred_at": _iso_or_none(fr[15]),
+                        }
+                        for fr in cur.fetchall()
+                    ]
+                    if full_rows:
+                        undo_snap_id = self.save_safety_snapshot(
+                            kind=f"l3_bulk_{act}",
+                            label=f"Masowe {'zatwierdzenie' if act == 'confirm' else 'odrzucenie'} {len(full_rows)} faktów L3",
+                            payload={"action": act, "facts": full_rows},
+                        ).get("snapshot_id")
+                except Exception as exc:
+                    log.debug("Safety snapshot before bulk L3 skipped: %s", exc)
                 if act == "confirm":
                     cur.execute(
                         """
@@ -1192,6 +1233,7 @@ class AdminExtensions:
             "affected_count": affected,
             "scope_breakdown": scope_bd,
             "filters": norm_filters,
+            "undo_snapshot_id": undo_snap_id,
         }
 
     def create_permanent_l3_fact(
@@ -3440,6 +3482,43 @@ class AdminExtensions:
             "bridges_down": len(down_bridges),
         }
 
+        # Quick 7-day sentiment mood snapshot for the redesigned Executive Home Dashboard
+        sentiment_7d: dict[str, Any] = {}
+        try:
+            if hasattr(self.ctx, "get_sentiment_overview"):
+                sov = self.ctx.get_sentiment_overview(category="all", days=7, view="threads", limit=5)
+                ss = sov.get("summary") or {}
+                ds = sov.get("descriptive_summary") or {}
+                sentiment_7d = {
+                    "mood_index": ss.get("mood_index_0_100"),
+                    "avg_score": ss.get("avg_score"),
+                    "trend_delta": ss.get("trend_delta"),
+                    "threads_total": int(ss.get("threads_total") or ss.get("total") or 0),
+                    "positive_pct": ss.get("positive_pct"),
+                    "negative_pct": ss.get("negative_pct"),
+                    "headline": ds.get("headline") or "",
+                    "atmosphere_label": ds.get("atmosphere_label") or "",
+                    "atmosphere_emoji": ds.get("atmosphere_emoji") or "💚",
+                }
+        except Exception:
+            pass
+
+        mcp_summary: dict[str, Any] = {}
+        try:
+            if hasattr(self.ctx, "mcp_server") and self.ctx.mcp_server is not None:
+                ms = self.ctx.mcp_server.status_summary()
+                mcp_summary = {
+                    "enabled": ms.get("enabled"),
+                    "read_only": ms.get("read_only"),
+                    "allow_vaults": ms.get("allow_vaults"),
+                    "tools_count": ms.get("tools_count"),
+                    "calls_total": ms.get("calls_total"),
+                }
+        except Exception:
+            pass
+
+        undo_cnt = len(self.list_safety_snapshots(limit=15))
+
         return {
             "timestamp": now.isoformat(),
             "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
@@ -3479,6 +3558,9 @@ class AdminExtensions:
                 "upcoming": (pro_ov.get("upcoming") or [])[:6],
                 "action_digests": (pro_ov.get("action_digests") or [])[:6],
             },
+            "sentiment_7d": sentiment_7d,
+            "mcp": mcp_summary,
+            "undo_snapshots_count": undo_cnt,
             "bridges_health": bridges_health,
             "zones": zones_map.get("zones") or [],
             "gateway_ok": bool(zones_map.get("gateway_ok")),
@@ -3487,3 +3569,650 @@ class AdminExtensions:
             "attention": attention,
             "recent_activity": recent_activity[:6],
         }
+
+    # ------------------------------------------------------------------
+    # 11. Person 360° Unified Drawer
+    # ------------------------------------------------------------------
+
+    def get_person_360(self, person_query: str, *, include_vaults: bool | None = None) -> dict[str, Any]:
+        """Aggregate complete 360° profile for one person: Profile, Timeline, Sentiment, Biometrics, KG."""
+        q = (person_query or "").strip()
+        if not q:
+            raise ValueError("Wymagany identyfikator lub nazwa osoby")
+        inc_v = bool(self.ctx.debug_mode) if include_vaults is None else bool(include_vaults)
+
+        persons_list = self.ctx.list_persons_overview().get("persons") or [] if hasattr(self.ctx, "list_persons_overview") else []
+        q_low = q.lower()
+        person = next((p for p in persons_list if str(p.get("person_id") or "").lower() == q_low), None)
+        if person is None:
+            person = next(
+                (
+                    p
+                    for p in persons_list
+                    if q_low == str(p.get("display_name") or "").lower()
+                    or q_low in str(p.get("display_name") or "").lower()
+                    or any(q_low == str(a).lower() for a in (p.get("aliases") or []))
+                ),
+                None,
+            )
+        if person is None:
+            return {"found": False, "query": q}
+
+        pid = str(person["person_id"])
+        disp = str(person.get("display_name") or pid)
+
+        # 1. Chronological timeline (L1/L2/L3/Chats)
+        timeline: list[dict[str, Any]] = []
+        try:
+            tl = self.get_timeline(person_id=pid, query=disp, limit=40)
+            timeline = list(tl.get("events") or tl.get("items") or [])
+        except Exception:
+            pass
+
+        # 2. Sentiment profile for this speaker
+        sentiment_info: dict[str, Any] = {"summary": {}, "recent_threads": []}
+        try:
+            if hasattr(self.ctx, "get_sentiment_overview"):
+                sov = self.ctx.get_sentiment_overview(category="all", days=90, speaker=pid, view="threads", limit=8)
+                sentiment_info = {
+                    "summary": sov.get("summary") or {},
+                    "descriptive": sov.get("descriptive_summary") or {},
+                    "recent_threads": (sov.get("threads") or [])[:8],
+                }
+        except Exception:
+            pass
+
+        # 3. Biometrics voiceprint samples
+        bio_info: dict[str, Any] = {"enrolled": False, "samples_count": 0, "samples": []}
+        try:
+            if hasattr(self.ctx, "biometrics_status"):
+                bst = self.ctx.biometrics_status()
+                prof = (bst.get("profiles_by_id") or {}).get(pid)
+                all_samples = [
+                    s for s in (bst.get("wav_samples") or []) if str(s.get("person_id") or "").lower() == pid.lower()
+                ]
+                bio_info = {
+                    "enrolled": bool(prof),
+                    "samples_count": int((prof or {}).get("samples_count") or len(all_samples)),
+                    "updated_at": (prof or {}).get("updated_at"),
+                    "samples": all_samples[:12],
+                }
+        except Exception:
+            pass
+
+        # 4. Knowledge Graph 1-hop neighborhood + linked L3 facts
+        kg_info: dict[str, Any] = {"entity": None, "relations": [], "linked_facts": []}
+        try:
+            g = None
+            if hasattr(self.ctx.pg, "admin_kg_list"):
+                g = self.ctx.pg.admin_kg_list(query="", kind="", limit=400, include_vaults=inc_v)
+            elif hasattr(self.ctx.pg, "admin_kg_graph"):
+                g = self.ctx.pg.admin_kg_graph(include_vaults=inc_v, limit=400)
+            if isinstance(g, dict):
+                nodes = g.get("entities") or g.get("nodes") or []
+                edges = g.get("relations") or g.get("edges") or []
+                ent = next(
+                    (
+                        n
+                        for n in nodes
+                        if str(n.get("entity_id") or "") == str(person.get("kg_entity_id") or "")
+                        or str(n.get("name") or "").lower() == disp.lower()
+                        or any(str(a).lower() == disp.lower() for a in (n.get("aliases") or []))
+                    ),
+                    None,
+                )
+                if ent is not None:
+                    ename = str(ent.get("name") or "")
+                    rels = [
+                        e
+                        for e in edges
+                        if str(e.get("subject_name") or e.get("source") or "") == ename
+                        or str(e.get("object_name") or e.get("target") or "") == ename
+                    ]
+                    lfacts = []
+                    if hasattr(self.ctx.pg, "admin_kg_node_context") and ename:
+                        nc = self.ctx.pg.admin_kg_node_context(name=ename, include_vaults=inc_v, limit=12) or {}
+                        lfacts = list(nc.get("l3_facts") or [])
+                    elif hasattr(self.ctx.pg, "admin_kg_entity_facts") and ent.get("entity_id"):
+                        lfacts = list(
+                            self.ctx.pg.admin_kg_entity_facts(int(ent["entity_id"]), include_vaults=inc_v, limit=12) or []
+                        )
+                    kg_info = {"entity": ent, "relations": rels[:30], "linked_facts": lfacts}
+        except Exception:
+            pass
+
+        return {
+            "found": True,
+            "person": person,
+            "timeline": timeline,
+            "sentiment": sentiment_info,
+            "biometrics": bio_info,
+            "kg": kg_info,
+        }
+
+    # ------------------------------------------------------------------
+    # 12. Unified Queue, Cron Schedule & Priority Leases Center
+    # ------------------------------------------------------------------
+
+    def get_schedule_overview(self) -> dict[str, Any]:
+        """Return live cron schedules (next run + last kb_jobs status), active jobs, and PriorityGuard leases."""
+        from .priority_guard import get_priority_guard  # noqa: PLC0415
+        from .sentiment import load_sentiment_model_config  # noqa: PLC0415
+
+        now = dt.datetime.now().astimezone()
+        # Next hourly_l3 (XX:05 except 03:xx)
+        next_h = now.replace(minute=5, second=0, microsecond=0)
+        if next_h <= now:
+            next_h += dt.timedelta(hours=1)
+        if next_h.hour == 3:
+            next_h = next_h.replace(hour=4, minute=5)
+        # Next nightly (03:00)
+        next_n = now.replace(hour=3, minute=0, second=0, microsecond=0)
+        if next_n <= now:
+            next_n += dt.timedelta(days=1)
+        # Next weekly (Sunday 03:30)
+        days_to_sun = (6 - now.weekday()) % 7
+        next_w = (now + dt.timedelta(days=days_to_sun)).replace(hour=3, minute=30, second=0, microsecond=0)
+        if next_w <= now:
+            next_w += dt.timedelta(days=7)
+        # Next weekly sentiment digest (Sunday 19:30)
+        next_sw = (now + dt.timedelta(days=days_to_sun)).replace(hour=19, minute=30, second=0, microsecond=0)
+        if next_sw <= now:
+            next_sw += dt.timedelta(days=7)
+
+        last_by_kind: dict[str, dict[str, Any]] = {}
+        if hasattr(self.ctx.pg, "_tx"):
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT ON (kind) kind, status, started_at, finished_at, stats
+                        FROM kb_jobs
+                        ORDER BY kind, started_at DESC
+                        """
+                    )
+                    for r in cur.fetchall():
+                        last_by_kind[str(r[0])] = {
+                            "status": r[1],
+                            "started_at": _iso_or_none(r[2]),
+                            "finished_at": _iso_or_none(r[3]),
+                            "stats": r[4] if isinstance(r[4], dict) else {},
+                        }
+            except Exception:
+                pass
+
+        r_client = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        scfg = load_sentiment_model_config(r_client)
+        pro_en = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+
+        schedules = [
+            {
+                "id": "hourly_l3",
+                "name": "Cogodzinna konsolidacja L1→L2→L3 + KG",
+                "cron": "XX:05 (co godzinę poza 03:xx)",
+                "priority": "P1 — Dreaming",
+                "model": "Gemma-4-12B (lokalny)",
+                "enabled": True,
+                "next_run": next_h.isoformat(),
+                "last_run": last_by_kind.get("hourly"),
+                "trigger_id": "l2_to_l3",
+            },
+            {
+                "id": "nightly",
+                "name": "Nocny Dreaming (Router + L1→L2→L3)",
+                "cron": "Codziennie 03:00",
+                "priority": "P1 — Dreaming",
+                "model": "Gemma-4-12B (lokalny)",
+                "enabled": True,
+                "next_run": next_n.isoformat(),
+                "last_run": last_by_kind.get("nightly"),
+                "trigger_id": "l1_to_l2",
+            },
+            {
+                "id": "weekly",
+                "name": "Tygodniowy głęboki Dreaming (90 dni)",
+                "cron": "Niedziela 03:30",
+                "priority": "P1 — Dreaming",
+                "model": "Qwen3.8-Flash / Gemma fallback",
+                "enabled": True,
+                "next_run": next_w.isoformat(),
+                "last_run": last_by_kind.get("weekly") or last_by_kind.get("weekly_deep"),
+                "trigger_id": "weekly",
+            },
+            {
+                "id": "sentiment_live",
+                "name": "Bieżąca analiza sentymentu (L1 + czaty)",
+                "cron": "Co 45 sekund (ustępuje P0/P1)",
+                "priority": "P2 — Tło (przerywalne)",
+                "model": f"{scfg.get('primary_model')} → {scfg.get('fallback_model')}",
+                "enabled": True,
+                "next_run": (now + dt.timedelta(seconds=45)).isoformat(),
+                "last_run": None,
+                "trigger_id": "sentiment_live",
+            },
+            {
+                "id": "proactive_monitor",
+                "name": "Monitor proaktywny (kalendarze + dojazdy + Signal)",
+                "cron": "Co 30 sekund",
+                "priority": "P0 — Powiadomienia",
+                "model": "Reguły + OSRM / lokalny TTS",
+                "enabled": pro_en,
+                "next_run": (now + dt.timedelta(seconds=30)).isoformat() if pro_en else None,
+                "last_run": None,
+                "trigger_id": "proactive_once",
+            },
+            {
+                "id": "sentiment_weekly_digest",
+                "name": "Tygodniowe podsumowanie atmosfery (Signal)",
+                "cron": "Niedziela 19:30",
+                "priority": "P2 — Raport",
+                "model": "E5 + Kontekst wątków (0 chmury)",
+                "enabled": bool(scfg.get("weekly_digest_enabled")),
+                "next_run": next_sw.isoformat() if scfg.get("weekly_digest_enabled") else None,
+                "last_run": None,
+                "trigger_id": None,
+            },
+        ]
+
+        return {
+            "now": now.isoformat(),
+            "priority": get_priority_guard().status().to_dict(),
+            "active_jobs": self.get_active_jobs(),
+            "schedules": schedules,
+        }
+
+    def trigger_scheduled_job(self, trigger_id: str) -> dict[str, Any]:
+        tid = (trigger_id or "").strip().lower()
+        if tid == "l1_to_l2":
+            return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("l1_to_l2", {"include_chats": True, "max_batches": 4})}
+        if tid == "l2_to_l3":
+            return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("l2_to_l3", {"days": 7, "only_pending": True})}
+        if tid == "weekly":
+            return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("weekly", {"days": 90, "engine": "gemma"})}
+        if tid == "sentiment_live":
+            res = self.ctx.sentiment.score_pending(limit=80, include_vaults=bool(self.ctx.debug_mode))
+            return {"ok": True, "trigger": tid, "result": res}
+        if tid == "proactive_once":
+            res = self.ctx.proactive_monitor.run_once(force_refresh_calendar=True)
+            return {"ok": True, "trigger": tid, "result": res}
+        raise ValueError(f"Nieznany identyfikator zadania harmonogramu: {trigger_id!r}")
+
+    # ------------------------------------------------------------------
+    # 13. Router Training Examples Manager (View & Delete Bad Corrections)
+    # ------------------------------------------------------------------
+
+    def list_router_examples(self, *, q: str = "", label: str = "", limit: int = 120) -> dict[str, Any]:
+        if not hasattr(self.ctx.pg, "_tx"):
+            return {"items": [], "total": 0, "by_label": {}}
+        lim = max(10, min(500, int(limit)))
+        clauses = ["TRUE"]
+        params: list[Any] = []
+        if q.strip():
+            clauses.append("(query_text ILIKE %s OR source ILIKE %s)")
+            like = f"%{q.strip()}%"
+            params.extend([like, like])
+        if label.strip():
+            clauses.append("label = %s")
+            params.append(label.strip())
+        with self.ctx.pg._tx() as cur:
+            cur.execute("SELECT label, COUNT(*) FROM router_training_examples GROUP BY label")
+            by_label = {str(r[0]): int(r[1]) for r in cur.fetchall()}
+            cur.execute(
+                f"""
+                SELECT id, query_text, label, source, ts
+                FROM router_training_examples
+                WHERE {' AND '.join(clauses)}
+                ORDER BY ts DESC, id DESC
+                LIMIT %s
+                """,
+                tuple(params) + (lim,),
+            )
+            items = [
+                {
+                    "id": int(r[0]),
+                    "query_text": str(r[1]),
+                    "label": str(r[2]),
+                    "source": str(r[3] or ""),
+                    "created_at": _iso_or_none(r[4]),
+                }
+                for r in cur.fetchall()
+            ]
+        return {"items": items, "total": sum(by_label.values()), "by_label": by_label}
+
+    def delete_router_example(self, example_id: int) -> dict[str, Any]:
+        eid = int(example_id)
+        if not hasattr(self.ctx.pg, "_tx"):
+            raise RuntimeError("Brak połączenia z bazą PostgreSQL")
+        with self.ctx.pg._tx() as cur:
+            cur.execute("DELETE FROM router_training_examples WHERE id = %s RETURNING query_text, label", (eid,))
+            row = cur.fetchone()
+        if not row:
+            raise ValueError(f"Nie znaleziono przykładu routera #{eid}")
+        # Rebuild in-memory classifier cleanly from defaults + remaining DB examples
+        reloaded = 0
+        try:
+            from .classifier import AdaptiveQueryClassifier  # noqa: PLC0415
+            from .router import RouteTarget, set_default_classifier  # noqa: PLC0415
+
+            fresh = AdaptiveQueryClassifier()
+            for qt, lbl, src in self.ctx.pg.load_router_examples():
+                try:
+                    fresh.learn(qt, RouteTarget(lbl), source=src or "db")
+                    reloaded += 1
+                except ValueError:
+                    continue
+            if getattr(self.ctx, "embedder", None) is not None:
+                fresh.attach_embedder(self.ctx.embedder)
+            self.ctx.classifier = fresh
+            set_default_classifier(fresh)
+        except Exception as exc:
+            log.warning("Could not live-reload router classifier after delete: %s", exc)
+        return {"ok": True, "deleted_id": eid, "query_text": str(row[0]), "label": str(row[1]), "reloaded_examples": reloaded}
+
+    # ------------------------------------------------------------------
+    # 14. Knowledge Inbox Automatic Hygiene Rules
+    # ------------------------------------------------------------------
+
+    _DEFAULT_HYGIENE_RULES: dict[str, Any] = {
+        "reject_stale_events_enabled": True,
+        "stale_events_days": 45,
+        "stale_events_max_conf": 0.78,
+        "reject_low_conf_enabled": True,
+        "reject_low_conf_below": 0.45,
+        "reject_system_noise_enabled": True,
+        "auto_confirm_high_conf_enabled": False,
+        "auto_confirm_min_conf": 0.96,
+    }
+
+    def _hygiene_rules_path(self) -> Path:
+        return self._safety_snapshots_dir() / "hygiene_rules.json"
+
+    def get_inbox_hygiene_rules(self) -> dict[str, Any]:
+        out = dict(self._DEFAULT_HYGIENE_RULES)
+        p = self._hygiene_rules_path()
+        if p.is_file():
+            try:
+                raw = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    out.update(raw)
+            except Exception:
+                pass
+        return out
+
+    def save_inbox_hygiene_rules(self, body: dict[str, Any]) -> dict[str, Any]:
+        cur = self.get_inbox_hygiene_rules()
+        for bkey in (
+            "reject_stale_events_enabled",
+            "reject_low_conf_enabled",
+            "reject_system_noise_enabled",
+            "auto_confirm_high_conf_enabled",
+        ):
+            if bkey in body:
+                cur[bkey] = bool(body[bkey])
+        if "stale_events_days" in body:
+            cur["stale_events_days"] = max(7, min(730, int(body["stale_events_days"])))
+        if "stale_events_max_conf" in body:
+            cur["stale_events_max_conf"] = round(max(0.1, min(1.0, float(body["stale_events_max_conf"]))), 2)
+        if "reject_low_conf_below" in body:
+            cur["reject_low_conf_below"] = round(max(0.1, min(0.9, float(body["reject_low_conf_below"]))), 2)
+        if "auto_confirm_min_conf" in body:
+            cur["auto_confirm_min_conf"] = round(max(0.8, min(1.0, float(body["auto_confirm_min_conf"]))), 2)
+        p = self._hygiene_rules_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(cur, ensure_ascii=False, indent=2), encoding="utf-8")
+        return {"ok": True, "rules": cur}
+
+    def run_inbox_hygiene(self, *, dry_run: bool = True) -> dict[str, Any]:
+        """Evaluate or apply configured automatic hygiene rules to unconfirmed L3 facts (with Safety Undo snapshot)."""
+        rules = self.get_inbox_hygiene_rules()
+        allow_v = bool(self.ctx.debug_mode)
+        scope_guard = "" if allow_v else "AND f.scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(f.flags))"
+        today = dt.date.today()
+        stale_cutoff = today - dt.timedelta(days=int(rules["stale_events_days"]))
+
+        noise_re = re.compile(
+            r"(?:zareagowa[łl]a?\s+na\s+twoj[aą]\s+wiadomo[śs][ćc]|reacted\s+to\s+your\s+message|^\s*https?://\S+\s*$|zmieni[łl]a?\s+(?:motyw|emoji|pseudonim))",
+            re.IGNORECASE,
+        )
+
+        to_delete: dict[int, dict[str, Any]] = {}
+        to_confirm: dict[int, dict[str, Any]] = {}
+        rule_counts = {"stale_events": 0, "low_confidence": 0, "system_noise": 0, "auto_confirm": 0}
+
+        with self.ctx.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT f.fact_id, f.scope, f.category, f.confidence, f.content,
+                       {self._EFF_FACT_DATE_SQL} AS eff_fact_date
+                FROM memory_l3 f
+                WHERE f.confirmed = FALSE {scope_guard}
+                ORDER BY eff_fact_date ASC
+                LIMIT 1000
+                """
+            )
+            for r in cur.fetchall():
+                fid = int(r[0])
+                sc = str(r[1])
+                cat = str(r[2] or "").lower()
+                conf = float(r[3] or 0.0)
+                txt = str(r[4] or "").strip()
+                fdate = r[5]
+
+                reason = None
+                if rules["reject_system_noise_enabled"] and (len(txt) < 10 or noise_re.search(txt)):
+                    reason = "system_noise"
+                    rule_counts["system_noise"] += 1
+                elif rules["reject_low_conf_enabled"] and conf < float(rules["reject_low_conf_below"]):
+                    reason = "low_confidence"
+                    rule_counts["low_confidence"] += 1
+                elif (
+                    rules["reject_stale_events_enabled"]
+                    and cat in ("event", "events", "task", "tasks")
+                    and fdate is not None
+                    and fdate <= stale_cutoff
+                    and conf <= float(rules["stale_events_max_conf"])
+                ):
+                    reason = "stale_events"
+                    rule_counts["stale_events"] += 1
+
+                if reason:
+                    to_delete[fid] = {
+                        "fact_id": fid,
+                        "scope": sc,
+                        "category": cat,
+                        "confidence": round(conf, 2),
+                        "fact_date": fdate.isoformat() if fdate else None,
+                        "content": txt[:140],
+                        "rule": reason,
+                    }
+                elif rules["auto_confirm_high_conf_enabled"] and conf >= float(rules["auto_confirm_min_conf"]) and len(txt) >= 12:
+                    rule_counts["auto_confirm"] += 1
+                    to_confirm[fid] = {
+                        "fact_id": fid,
+                        "scope": sc,
+                        "category": cat,
+                        "confidence": round(conf, 2),
+                        "fact_date": fdate.isoformat() if fdate else None,
+                        "content": txt[:140],
+                        "rule": "auto_confirm",
+                    }
+
+        if dry_run:
+            return {
+                "ok": True,
+                "dry_run": True,
+                "rules": rules,
+                "rule_counts": rule_counts,
+                "delete_count": len(to_delete),
+                "confirm_count": len(to_confirm),
+                "delete_samples": list(to_delete.values())[:8],
+                "confirm_samples": list(to_confirm.values())[:8],
+            }
+
+        del_res = (
+            self.bulk_inbox_facts_action(action="delete", dry_run=False, fact_ids=list(to_delete.keys()))
+            if to_delete
+            else {"affected_count": 0, "undo_snapshot_id": None}
+        )
+        conf_res = (
+            self.bulk_inbox_facts_action(action="confirm", dry_run=False, fact_ids=list(to_confirm.keys()))
+            if to_confirm
+            else {"affected_count": 0, "undo_snapshot_id": None}
+        )
+        return {
+            "ok": True,
+            "dry_run": False,
+            "rules": rules,
+            "rule_counts": rule_counts,
+            "deleted": int(del_res.get("affected_count") or 0),
+            "confirmed": int(conf_res.get("affected_count") or 0),
+            "undo_snapshot_ids": [x for x in (del_res.get("undo_snapshot_id"), conf_res.get("undo_snapshot_id")) if x],
+        }
+
+    # ------------------------------------------------------------------
+    # 15. Automatic Pre-Destructive Safety Snapshots & 1-Click Undo
+    # ------------------------------------------------------------------
+
+    def _safety_snapshots_dir(self) -> Path:
+        vp_dir = os.environ.get("ALFRED_VOICEPRINTS_DIR", "").strip()
+        if vp_dir and Path(vp_dir).parent.is_dir():
+            d = Path(vp_dir) / "_safety_snapshots"
+        elif Path("/data/voiceprints").is_dir():
+            d = Path("/data/voiceprints/_safety_snapshots")
+        else:
+            d = Path("/tmp/alfred_safety_snapshots")
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def save_safety_snapshot(self, *, kind: str, label: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sdir = self._safety_snapshots_dir()
+        sdir.mkdir(parents=True, exist_ok=True)
+        sid = f"snap_{dt.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        record = {
+            "snapshot_id": sid,
+            "kind": str(kind),
+            "label": str(label),
+            "created_at": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "undone": False,
+            "payload": payload,
+        }
+        fpath = sdir / f"{sid}.json"
+        fpath.write_text(json.dumps(record, ensure_ascii=False, default=str), encoding="utf-8")
+        # Keep newest 20 snapshots
+        snaps = sorted(sdir.glob("snap_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in snaps[20:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        return {"snapshot_id": sid, "kind": record["kind"], "label": record["label"], "created_at": record["created_at"]}
+
+    def list_safety_snapshots(self, *, limit: int = 15) -> list[dict[str, Any]]:
+        sdir = self._safety_snapshots_dir()
+        snaps = sorted(sdir.glob("snap_*.json"), key=lambda p: p.stat().st_mtime, reverse=True)[: max(1, min(30, int(limit)))]
+        out: list[dict[str, Any]] = []
+        for p in snaps:
+            try:
+                rec = json.loads(p.read_text(encoding="utf-8"))
+                pl = rec.get("payload") or {}
+                cnt = len(pl.get("facts") or []) if "facts" in pl else (1 if "source_person" in pl else 0)
+                out.append(
+                    {
+                        "snapshot_id": rec.get("snapshot_id") or p.stem,
+                        "kind": rec.get("kind"),
+                        "label": rec.get("label"),
+                        "created_at": rec.get("created_at"),
+                        "undone": bool(rec.get("undone")),
+                        "items_count": cnt,
+                    }
+                )
+            except Exception:
+                continue
+        return out
+
+    def undo_safety_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        """Restore a pre-destructive safety snapshot (deleted/confirmed L3 facts or merged person profiles)."""
+        sid = re.sub(r"[^a-zA-Z0-9_-]+", "", (snapshot_id or "").strip())
+        if not sid:
+            raise ValueError("Wymagane snapshot_id")
+        fpath = self._safety_snapshots_dir() / f"{sid}.json"
+        if not fpath.is_file():
+            raise ValueError(f"Nie znaleziono punktu przywracania: {sid}")
+        rec = json.loads(fpath.read_text(encoding="utf-8"))
+        kind = str(rec.get("kind") or "")
+        pl = rec.get("payload") or {}
+        restored = 0
+
+        if kind in ("l3_bulk_delete", "l3_wipe_backup"):
+            facts = pl.get("facts") or []
+            embedder = getattr(self.ctx, "embedder", None)
+            with self.ctx.pg._tx() as cur:
+                for f in facts:
+                    emb_str = None
+                    if embedder is not None:
+                        try:
+                            from .embeddings import format_pgvector  # noqa: PLC0415
+
+                            emb_str = format_pgvector(embedder.embed(str(f.get("content") or "")))
+                        except Exception:
+                            emb_str = None
+                    cur.execute(
+                        """
+                        INSERT INTO memory_l3 (
+                            scope, flags, known_to, hidden_from, owner_id, category, content, source,
+                            confidence, confirmed, embedding, fact_date, fact_date_source, source_occurred_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s, %s)
+                        """,
+                        (
+                            f.get("scope") or "HOUSEHOLD",
+                            list(f.get("flags") or []),
+                            list(f.get("known_to") or []),
+                            list(f.get("hidden_from") or []),
+                            f.get("owner_id") or "przemek",
+                            f.get("category") or "fact",
+                            f.get("content") or "",
+                            f.get("source") or "undo_restore",
+                            float(f.get("confidence") or 0.9),
+                            bool(f.get("confirmed", False)),
+                            emb_str,
+                            f.get("fact_date"),
+                            f.get("fact_date_source") or "source",
+                            f.get("source_occurred_at"),
+                        ),
+                    )
+                    restored += 1
+        elif kind == "l3_bulk_confirm":
+            facts = pl.get("facts") or []
+            with self.ctx.pg._tx() as cur:
+                for f in facts:
+                    cur.execute(
+                        "UPDATE memory_l3 SET confirmed = %s, confidence = %s WHERE fact_id = %s",
+                        (bool(f.get("confirmed", False)), float(f.get("confidence") or 0.8), int(f["fact_id"])),
+                    )
+                    restored += int(cur.rowcount)
+        elif kind == "person_merge":
+            src_p = pl.get("source_person")
+            dst_p = pl.get("target_person")
+            if isinstance(src_p, dict):
+                self.ctx.save_person_from_payload({**src_p, "sync_kg": False, "remap_messages": False, "reclassify_scopes": False})
+                restored += 1
+            if isinstance(dst_p, dict):
+                self.ctx.save_person_from_payload({**dst_p, "sync_kg": False, "remap_messages": False, "reclassify_scopes": False})
+                restored += 1
+            moved_msgs = pl.get("moved_msg_ids") or []
+            if moved_msgs and isinstance(src_p, dict) and hasattr(self.ctx.pg, "_tx"):
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(
+                        "UPDATE messages_archive SET sender_person_id = %s WHERE msg_id = ANY(%s)",
+                        (src_p["person_id"], [int(x) for x in moved_msgs]),
+                    )
+        else:
+            raise ValueError(f"Nieobsługiwany typ punktu przywracania: {kind}")
+
+        rec["undone"] = True
+        rec["undone_at"] = dt.datetime.now().astimezone().isoformat(timespec="seconds")
+        fpath.write_text(json.dumps(rec, ensure_ascii=False), encoding="utf-8")
+        self._sidebar_badges_cache = None
+        self._invalidate_caches("l3", "kg")
+        return {"ok": True, "snapshot_id": sid, "kind": kind, "label": rec.get("label"), "restored": restored}

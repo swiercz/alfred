@@ -239,38 +239,43 @@ class BulkL3FactsTests(unittest.TestCase):
         ]
 
     def test_filtered_bulk_approve_and_reject_by_effective_date_respects_vaults(self) -> None:
+        import tempfile
+        from pathlib import Path
+
         facts = self._sample_facts()
         ctx_norm = _FakeCtxForBulk(facts, debug_mode=False)
-        ext = AdminExtensions(ctx_norm)
+        with tempfile.TemporaryDirectory() as td:
+            ext = AdminExtensions(ctx_norm)
+            ext._safety_snapshots_dir = lambda: Path(td) / "_safety_snapshots"  # type: ignore[method-assign]
 
-        # Filter by effective date <= 2025-12-31 in normal mode: only fact #1 (fact #3 is PRIVATE:przemek!)
-        inb = ext.get_knowledge_inbox(fact_date_to="2025-12-31")
-        self.assertEqual(inb["unconfirmed_total_all"], 3)
-        self.assertEqual(inb["unconfirmed_total_matching"], 1)
-        self.assertEqual([f["fact_id"] for f in inb["unconfirmed_l3"]], [1])
+            # Filter by effective date <= 2025-12-31 in normal mode: only fact #1 (fact #3 is PRIVATE:przemek!)
+            inb = ext.get_knowledge_inbox(fact_date_to="2025-12-31")
+            self.assertEqual(inb["unconfirmed_total_all"], 3)
+            self.assertEqual(inb["unconfirmed_total_matching"], 1)
+            self.assertEqual([f["fact_id"] for f in inb["unconfirmed_l3"]], [1])
 
-        # Dry-run reject older than 2025-12-31
-        dry = ext.bulk_inbox_facts_action(action="delete", dry_run=True, filters={"fact_date_to": "2025-12-31"})
-        self.assertEqual(dry["matched_count"], 1)
-        self.assertEqual(dry["date_min"], "2025-09-10")
-        self.assertEqual(len(facts), 4)  # untouched!
+            # Dry-run reject older than 2025-12-31
+            dry = ext.bulk_inbox_facts_action(action="delete", dry_run=True, filters={"fact_date_to": "2025-12-31"})
+            self.assertEqual(dry["matched_count"], 1)
+            self.assertEqual(dry["date_min"], "2025-09-10")
+            self.assertEqual(len(facts), 4)  # untouched!
 
-        # Execute reject -> deletes ONLY #1, vault #3 remains untouched!
-        res_del = ext.bulk_inbox_facts_action(action="delete", dry_run=False, filters={"fact_date_to": "2025-12-31"})
-        self.assertEqual(res_del["affected_count"], 1)
-        self.assertEqual([f["fact_id"] for f in facts], [2, 3, 4])
+            # Execute reject -> deletes ONLY #1, vault #3 remains untouched!
+            res_del = ext.bulk_inbox_facts_action(action="delete", dry_run=False, filters={"fact_date_to": "2025-12-31"})
+            self.assertEqual(res_del["affected_count"], 1)
+            self.assertEqual([f["fact_id"] for f in facts], [2, 3, 4])
 
-        # Bulk confirm high-confidence (>= 0.85) recent facts (>= 2026-12-01)
-        res_ok = ext.bulk_inbox_facts_action(
-            action="confirm",
-            dry_run=False,
-            filters={"fact_date_from": "2026-12-01", "min_confidence": 0.85},
-        )
-        self.assertEqual(res_ok["affected_count"], 2)
-        by_id = {f["fact_id"]: f for f in facts}
-        self.assertTrue(by_id[2]["confirmed"])
-        self.assertTrue(by_id[4]["confirmed"])
-        self.assertFalse(by_id[3]["confirmed"])
+            # Bulk confirm high-confidence (>= 0.85) recent facts (>= 2026-12-01)
+            res_ok = ext.bulk_inbox_facts_action(
+                action="confirm",
+                dry_run=False,
+                filters={"fact_date_from": "2026-12-01", "min_confidence": 0.85},
+            )
+            self.assertEqual(res_ok["affected_count"], 2)
+            by_id = {f["fact_id"]: f for f in facts}
+            self.assertTrue(by_id[2]["confirmed"])
+            self.assertTrue(by_id[4]["confirmed"])
+            self.assertFalse(by_id[3]["confirmed"])
 
 
 class ManualPersonMergeTests(unittest.TestCase):

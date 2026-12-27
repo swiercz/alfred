@@ -20,12 +20,14 @@ import argparse
 import base64
 import datetime as dt
 import http.client
+import io
 import json
 import logging
 import mimetypes
 import os
 import queue
 import re
+import shutil
 import signal
 import socket
 import sys
@@ -35,9 +37,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_ack, make_chime_confirm, make_chime_error
 from audio.gateway import L1UtteranceCoalescer
@@ -88,6 +91,12 @@ from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
 from .job_tracker import BackgroundJobTracker
 from .llm_client import LocalLLMClient
+from .mcp_server import (
+    MCP_CONFIG_REDIS_KEY,
+    AlfredMemoryMCPServer,
+    generate_mcp_token,
+    normalize_mcp_config,
+)
 from .memory_cache import HotMemoryCache
 from .message_bridges import (
     BridgeHealthMonitor,
@@ -156,7 +165,7 @@ from .turn_handler import (
 log = logging.getLogger("alfred.admin")
 
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
-_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "app.js", "extensions.js")
+_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "app.js", "extensions.js", "workspace.js")
 
 
 def _static_asset_version() -> str:
@@ -1476,6 +1485,156 @@ class AlfredAdminContext:
         from orchestrator.admin_extensions import AdminExtensions  # noqa: PLC0415
 
         self.ext = AdminExtensions(self)
+        self.mcp_server = AlfredMemoryMCPServer(self, config_provider=self.get_effective_mcp_config)
+
+    def get_effective_mcp_config(self) -> dict[str, Any]:
+        """Return active Alfred Memory MCP config (Redis -> .env -> defaults), auto-seeding a Bearer token on first run."""
+        raw_env = self.env_mgr._read_raw_map() if hasattr(self, "env_mgr") else {}
+        env_seeded = {
+            "enabled": raw_env.get("ALFRED_MCP_ENABLED") if "ALFRED_MCP_ENABLED" in raw_env else os.environ.get("ALFRED_MCP_ENABLED"),
+            "read_only": raw_env.get("ALFRED_MCP_READ_ONLY") if "ALFRED_MCP_READ_ONLY" in raw_env else os.environ.get("ALFRED_MCP_READ_ONLY"),
+            "allow_vaults": raw_env.get("ALFRED_MCP_ALLOW_VAULTS") if "ALFRED_MCP_ALLOW_VAULTS" in raw_env else os.environ.get("ALFRED_MCP_ALLOW_VAULTS"),
+            "token": raw_env.get("ALFRED_MCP_TOKEN") or os.environ.get("ALFRED_MCP_TOKEN") or "",
+        }
+        r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
+        cfg = normalize_mcp_config(env_seeded)
+        if r_cli is not None:
+            try:
+                raw_r = r_cli.get(MCP_CONFIG_REDIS_KEY)
+                if raw_r:
+                    parsed = json.loads(raw_r.decode("utf-8") if isinstance(raw_r, bytes) else str(raw_r))
+                    if isinstance(parsed, dict):
+                        cfg = normalize_mcp_config(parsed)
+            except Exception:
+                pass
+        if not cfg["token"] and hasattr(self, "env_mgr"):
+            cfg["token"] = generate_mcp_token()
+            try:
+                self.env_mgr.update({"ALFRED_MCP_TOKEN": cfg["token"]})
+                os.environ["ALFRED_MCP_TOKEN"] = cfg["token"]
+            except Exception:
+                pass
+            if r_cli is not None:
+                try:
+                    r_cli.set(MCP_CONFIG_REDIS_KEY, json.dumps(cfg, ensure_ascii=False))
+                except Exception:
+                    pass
+        return cfg
+
+    def get_mcp_status_overview(self) -> dict[str, Any]:
+        cfg = self.get_effective_mcp_config()
+        ui_host = os.environ.get("UI_HOST", "172.23.0.7").strip() or "172.23.0.7"
+        endpoint_url = f"https://{ui_host}:8444/mcp"
+        summary = self.mcp_server.status_summary()
+        tok = cfg["token"]
+        snippets = {
+            "antigravity_or_cursor_json": json.dumps(
+                {
+                    "mcpServers": {
+                        "alfred-memory": {
+                            "url": endpoint_url,
+                            "headers": {"Authorization": f"Bearer {tok}"},
+                        }
+                    }
+                },
+                indent=2,
+            ),
+            "curl_test": (
+                f"curl -sk -X POST {endpoint_url} "
+                f'-H "Authorization: Bearer {tok}" -H "Content-Type: application/json" '
+                '-d \'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\''
+            ),
+            "stdio_cmd": "docker exec -i -e PYTHONDONTWRITEBYTECODE=1 alfred-admin-ui-1 python3 -m orchestrator.mcp_server --stdio",
+        }
+        return {
+            **summary,
+            "endpoint_url": endpoint_url,
+            "token": tok,
+            "token_masked": (f"{tok[:14]}…{tok[-4:]}" if len(tok) > 20 else ("***" if tok else "")),
+            "snippets": snippets,
+            "debug_mode": bool(self.debug_mode),
+        }
+
+    def save_mcp_config(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        cur = self.get_effective_mcp_config()
+        merged = {**cur}
+        for k in ("enabled", "read_only", "allow_vaults"):
+            if k in body and body[k] is not None:
+                merged[k] = bool(body[k])
+        if body.get("rotate_token"):
+            merged["token"] = generate_mcp_token()
+        elif isinstance(body.get("token"), str) and body["token"].strip():
+            merged["token"] = body["token"].strip()
+        cfg = normalize_mcp_config(merged)
+        updates = {
+            "ALFRED_MCP_ENABLED": "1" if cfg["enabled"] else "0",
+            "ALFRED_MCP_READ_ONLY": "1" if cfg["read_only"] else "0",
+            "ALFRED_MCP_ALLOW_VAULTS": "1" if cfg["allow_vaults"] else "0",
+            "ALFRED_MCP_TOKEN": cfg["token"],
+        }
+        for k, v in updates.items():
+            os.environ[k] = v
+        if hasattr(self, "env_mgr"):
+            try:
+                self.env_mgr.update(updates)
+            except Exception as exc:
+                log.warning("Could not persist MCP config to .env: %s", exc)
+        r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
+        if r_cli is not None:
+            try:
+                r_cli.set(MCP_CONFIG_REDIS_KEY, json.dumps(cfg, ensure_ascii=False))
+            except Exception:
+                pass
+        return {"ok": True, **self.get_mcp_status_overview()}
+
+    def compare_tts_ab(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Synthesize the same Polish phrase on two TTS engine/voice/speed presets side-by-side for A/B listening."""
+        text = str(body.get("text") or "Cześć, tutaj Alfred. Sprawdzam barwę i tempo mowy w naszym mieszkaniu.").strip()
+        if not text:
+            raise ValueError("Wpisz tekst testowy do porównania A/B")
+        text = text[:320]
+        models_dir = self._tts_models_dir()
+
+        def _synth_one(spec: Mapping[str, Any]) -> dict[str, Any]:
+            eng = normalize_tts_engine(str(spec.get("engine") or "wilga"))
+            voice = str(spec.get("voice") or "").strip()
+            spd = normalize_tts_speed(spec.get("speed") if spec.get("speed") is not None else DEFAULT_TTS_SPEED)
+            steps = max(2, min(20, int(spec.get("supertonic_steps") or 8)))
+            t0 = time.monotonic()
+            backend = create_tts_backend(
+                engine=eng,
+                voice=voice,
+                speed=spd,
+                supertonic_steps=steps,
+                models_dir=models_dir,
+                num_threads=4,
+                allow_fallback=False,
+            )
+            res = backend.synthesize(text)
+            lat_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(int(res.sample_rate))
+                wf.writeframes(res.pcm16)
+            dur_ms = round(len(res.pcm16) / (2.0 * max(1, int(res.sample_rate))) * 1000.0, 1)
+            return {
+                "engine": eng,
+                "voice": voice or getattr(backend, "model_name", eng),
+                "model_name": getattr(backend, "model_name", eng),
+                "speed": spd,
+                "sample_rate": int(res.sample_rate),
+                "latency_ms": lat_ms,
+                "duration_ms": dur_ms,
+                "audio_b64": base64.b64encode(wav_buf.getvalue()).decode("ascii"),
+            }
+
+        spec_a = body.get("a") if isinstance(body.get("a"), Mapping) else {}
+        spec_b = body.get("b") if isinstance(body.get("b"), Mapping) else {}
+        out_a = _synth_one(spec_a)
+        out_b = _synth_one(spec_b)
+        return {"ok": True, "text": text, "a": out_a, "b": out_b}
 
     def _job_tracker(self) -> BackgroundJobTracker:
         trk = getattr(self, "jobs", None)
@@ -1793,6 +1952,7 @@ class AlfredAdminContext:
             "preempt_on_critical": raw_env.get("ALFRED_SENTIMENT_PREEMPT_CRITICAL") if "ALFRED_SENTIMENT_PREEMPT_CRITICAL" in raw_env else os.environ.get("ALFRED_SENTIMENT_PREEMPT_CRITICAL"),
             "preempt_on_dreaming": raw_env.get("ALFRED_SENTIMENT_PREEMPT_DREAMING") if "ALFRED_SENTIMENT_PREEMPT_DREAMING" in raw_env else os.environ.get("ALFRED_SENTIMENT_PREEMPT_DREAMING"),
             "preempt_action": raw_env.get("ALFRED_SENTIMENT_PREEMPT_ACTION") or os.environ.get("ALFRED_SENTIMENT_PREEMPT_ACTION"),
+            "weekly_digest_enabled": raw_env.get("ALFRED_SENTIMENT_WEEKLY_DIGEST") if "ALFRED_SENTIMENT_WEEKLY_DIGEST" in raw_env else os.environ.get("ALFRED_SENTIMENT_WEEKLY_DIGEST"),
         }
         # Redis live config takes precedence if saved from UI
         r_client = getattr(self.privacy_store, "_r", None) if hasattr(self, "privacy_store") else None
@@ -1842,6 +2002,7 @@ class AlfredAdminContext:
             "ALFRED_SENTIMENT_PREEMPT_CRITICAL": "1" if cfg["preempt_on_critical"] else "0",
             "ALFRED_SENTIMENT_PREEMPT_DREAMING": "1" if cfg["preempt_on_dreaming"] else "0",
             "ALFRED_SENTIMENT_PREEMPT_ACTION": cfg["preempt_action"],
+            "ALFRED_SENTIMENT_WEEKLY_DIGEST": "1" if cfg.get("weekly_digest_enabled") else "0",
         }
         for k, v in updates.items():
             os.environ[k] = v
@@ -2789,6 +2950,30 @@ class AlfredAdminContext:
             tab="persons",
             severity="blue",
         ) as jh:
+            # Capture pre-merge Safety Undo snapshot so contact merges can be reverted in 1 click
+            undo_snap_id = None
+            if hasattr(self, "ext") and hasattr(self.ext, "save_safety_snapshot"):
+                try:
+                    reg_before = self.pg.load_persons()
+                    p_src_b = reg_before.get(src_id)
+                    p_dst_b = reg_before.get(dst_id)
+                    moved_msg_ids: list[int] = []
+                    if hasattr(self.pg, "_tx"):
+                        with self.pg._tx() as _c:
+                            _c.execute("SELECT msg_id FROM messages_archive WHERE sender_person_id = %s LIMIT 2000", (src_id,))
+                            moved_msg_ids = [int(r[0]) for r in _c.fetchall()]
+                    if p_src_b is not None and p_dst_b is not None:
+                        undo_snap_id = self.ext.save_safety_snapshot(
+                            kind="person_merge",
+                            label=f"Scalenie kontaktu „{p_src_b.display_name}” → „{p_dst_b.display_name}”",
+                            payload={
+                                "source_person": p_src_b.to_dict(),
+                                "target_person": p_dst_b.to_dict(),
+                                "moved_msg_ids": moved_msg_ids,
+                            },
+                        ).get("snapshot_id")
+                except Exception as exc:
+                    log.debug("Safety snapshot before person merge skipped: %s", exc)
             res = self.pg.merge_persons(
                 source_person_id=src_id,
                 target_person_id=dst_id,
@@ -2796,6 +2981,7 @@ class AlfredAdminContext:
                 merge_kg=bool(merge_kg),
                 allow_vaults=bool(self.debug_mode),
             )
+            res["undo_snapshot_id"] = undo_snap_id
 
             # Transfer & rebuild local voiceprints (WAVs + centroid)
             vp_moved = 0
@@ -8030,6 +8216,30 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             try:
                 if path == "/health":
                     self._send_json({"status": "ok", "vaults_accessible": bool(ctx.debug_mode), "debug_mode": ctx.debug_mode})
+                elif path == "/mcp":
+                    ok_auth, auth_msg = ctx.mcp_server.check_auth(dict(self.headers.items()))
+                    if not ok_auth:
+                        self._send_json({"error": auth_msg}, 401)
+                        return
+                    self._send_json(ctx.mcp_server.status_summary())
+                elif path == "/api/mcp/status":
+                    self._send_json(ctx.get_mcp_status_overview())
+                elif path == "/api/persons/360":
+                    self._send_json(ctx.ext.get_person_360((qs.get("person_id") or qs.get("person") or [""])[0]))
+                elif path == "/api/system/schedule":
+                    self._send_json(ctx.ext.get_schedule_overview())
+                elif path == "/api/router/examples":
+                    self._send_json(
+                        ctx.ext.list_router_examples(
+                            q=(qs.get("q") or [""])[0],
+                            label=(qs.get("label") or [""])[0],
+                            limit=int((qs.get("limit") or ["150"])[0]),
+                        )
+                    )
+                elif path == "/api/memory/inbox/hygiene":
+                    self._send_json({"rules": ctx.ext.get_inbox_hygiene_rules()})
+                elif path == "/api/safety/snapshots":
+                    self._send_json({"snapshots": ctx.ext.list_safety_snapshots(limit=int((qs.get("limit") or ["15"])[0]))})
                 elif path in ("/", "/index.html"):
                     self._serve_static("index.html")
                 elif path.startswith("/static/"):
@@ -8471,6 +8681,32 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
+                if path == "/mcp":
+                    # Always drain the request body first so HTTP/1.1 keep-alive via Caddy never desyncs on 401
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    raw_mcp = self.rfile.read(min(length, 2 * 1024 * 1024)) if length > 0 else b"{}"
+                    ok_auth, auth_msg = ctx.mcp_server.check_auth(dict(self.headers.items()))
+                    if not ok_auth:
+                        self._send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": auth_msg}}, 401)
+                        return
+                    try:
+                        mcp_body = json.loads(raw_mcp.decode("utf-8"))
+                    except json.JSONDecodeError:
+                        self._send_json({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}}, 400)
+                        return
+                    cli_lbl = str(self.headers.get("User-Agent") or self.client_address[0])
+                    if isinstance(mcp_body, list):
+                        resps = [r for it in mcp_body if (r := ctx.mcp_server.handle_jsonrpc(it, client=cli_lbl)) is not None]
+                        self._send_json(resps)
+                    else:
+                        resp = ctx.mcp_server.handle_jsonrpc(mcp_body, client=cli_lbl)
+                        if resp is None:
+                            self.send_response(202)
+                            self.end_headers()
+                        else:
+                            self._send_json(resp)
+                    return
+
                 if path == "/api/bridges/messenger/import-file":
                     qs = urllib.parse.parse_qs(parsed.query)
                     length = int(self.headers.get("Content-Length", "0") or 0)
@@ -9571,6 +9807,24 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.cancel_sentiment_backfill())
                 elif path == "/api/sentiment/config":
                     self._send_json(ctx.save_sentiment_config(body))
+                elif path == "/api/mcp/config":
+                    self._send_json(ctx.save_mcp_config(body))
+                elif path == "/api/mcp/test":
+                    tname = str(body.get("name") or "alfred_memory_stats").strip()
+                    targs = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+                    self._send_json(ctx.mcp_server.call_tool(tname, targs, client="admin-ui-tester"))
+                elif path == "/api/system/schedule/trigger":
+                    self._send_json(ctx.ext.trigger_scheduled_job(str(body.get("trigger_id") or "")))
+                elif path == "/api/audio/tts/compare":
+                    self._send_json(ctx.compare_tts_ab(body))
+                elif path == "/api/router/examples/delete":
+                    self._send_json(ctx.ext.delete_router_example(int(body.get("id") or 0)))
+                elif path == "/api/memory/inbox/hygiene":
+                    self._send_json(ctx.ext.save_inbox_hygiene_rules(body))
+                elif path == "/api/memory/inbox/hygiene/run":
+                    self._send_json(ctx.ext.run_inbox_hygiene(dry_run=bool(body.get("dry_run", True))))
+                elif path == "/api/safety/undo":
+                    self._send_json(ctx.ext.undo_safety_snapshot(str(body.get("snapshot_id") or "")))
                 elif path == "/api/sentiment/summary":
                     self._send_json(
                         ctx.generate_sentiment_narrative(

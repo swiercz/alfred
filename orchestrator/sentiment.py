@@ -104,6 +104,10 @@ def normalize_sentiment_model_config(raw: Mapping[str, Any] | None = None) -> di
     p_act = str(src.get("preempt_action") or os.environ.get("ALFRED_SENTIMENT_PREEMPT_ACTION") or "yield_and_resume").strip().lower()
     if p_act not in VALID_SENTIMENT_PREEMPT_ACTIONS:
         p_act = "yield_and_resume"
+    wk_dig = _parse_bool_env(
+        src.get("weekly_digest_enabled") if "weekly_digest_enabled" in src else os.environ.get("ALFRED_SENTIMENT_WEEKLY_DIGEST"),
+        default=False,
+    )
     return {
         "primary_model": primary,
         "fallback_model": fallback,
@@ -112,6 +116,7 @@ def normalize_sentiment_model_config(raw: Mapping[str, Any] | None = None) -> di
         "preempt_on_critical": p_crit,
         "preempt_on_dreaming": p_drm,
         "preempt_action": p_act,
+        "weekly_digest_enabled": wk_dig,
     }
 
 

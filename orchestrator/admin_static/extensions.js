@@ -32,8 +32,10 @@
     };
     if ("proactive" in badges) setBadge("#nav-badge-proactive", badges.proactive);
     if ("memory" in badges) setBadge("#nav-badge-memory", badges.memory);
-    if ("biometrics" in badges) setBadge("#nav-badge-biometrics", badges.biometrics);
-    if ("persons" in badges) setBadge("#nav-badge-persons", badges.persons);
+    if ("biometrics" in badges || "persons" in badges) {
+      const combined = Number(badges.biometrics || 0) + Number(badges.persons || 0);
+      setBadge("#nav-badge-biometrics", combined);
+    }
     if ("bridges_down" in badges) setBadge("#nav-badge-bridges", badges.bridges_down, { alertText: (n) => `!${n}` });
   };
 
@@ -85,13 +87,13 @@
 
       kpiWrap.innerHTML = [
         {
-          tab: "overview/models",
+          tab: "system/telemetry",
           title: "🤖 System i Modele LLM",
           val: `${hdr.containers_running ?? 0}/${hdr.containers_total ?? 0}`,
           meta: [`Bocian: <strong>${bLbl}</strong>`, `Gemma: <strong>${gLbl}</strong>`, `AudioGW: <strong>${d.gateway_ok ? "OK" : "OFF"}</strong>`],
         },
         {
-          tab: "memory",
+          tab: "memory/inbox",
           title: "🧠 Pamięć i Wiedza",
           val: `${mem.l3_total ?? 0} <span class="kpi-unit">L3</span> • ${mem.l2_total ?? 0} <span class="kpi-unit">L2</span>`,
           meta: [`L1: <strong>${mem.l1_total ?? 0}</strong>`, `KG: <strong>${mem.kg_entities ?? 0}/${mem.kg_relations ?? 0}</strong>`, inb.unconfirmed_l3 ? `Do zatw.: <strong>${inb.unconfirmed_l3}</strong>` : ""],
@@ -103,8 +105,8 @@
           meta: [`Mostki: <strong>${brUp}/${brTot} OK</strong>`, `Czeka L2: <strong>${inb.uncompressed_chats ?? 0}</strong>`, `Streszcz.: <strong>${mem.digests_total ?? 0}</strong>`],
         },
         {
-          tab: "biometrics/profiles",
-          title: "🧬 Biometria i Mówcy",
+          tab: "persons/voiceprints",
+          title: "👥 Ludzie i Biometria",
           val: `${bio.enrolled_count ?? 0} <span class="kpi-unit">wzorc.</span>`,
           meta: [`Próbki WAV: <strong>${bio.wav_samples ?? 0}</strong>`, `Osoba#: <strong>${bio.unknown_clusters ?? 0}</strong>`, `Post factum: <strong>${bio.unassigned_inbox_clips ?? 0}</strong>`],
         },
@@ -245,6 +247,51 @@
               })
               .join("")
           : '<div class="muted-note">Brak ostatniej aktywności do wyświetlenia.</div>';
+      }
+
+      // 7d Mood + Decision Triage Card (replaces static Launchpad)
+      const moodBody = $("#home-mood-card-body");
+      const s7 = d.sentiment_7d || {};
+      if (moodBody) {
+        const thTotal = Number(s7.threads_total ?? s7.threads_count ?? 0);
+        if (thTotal > 0) {
+          const avg = Number(s7.avg_score || 0);
+          const avgSign = avg >= 0 ? "+" : "";
+          const badgeCls = avg >= 0.15 ? "pill-ok" : (avg <= -0.15 ? "pill-err" : "pill-blue");
+          const moodEmoji = s7.atmosphere_emoji || (avg >= 0.15 ? "😊" : (avg <= -0.15 ? "😟" : "🙂"));
+          const posPct = Math.round(Number(s7.positive_pct || 0));
+          const negPct = Math.round(Number(s7.negative_pct || 0));
+          const neuPct = Math.max(0, 100 - posPct - negPct);
+          moodBody.innerHTML = `
+            <div class="dbg-pills">
+              <span class="pill ${badgeCls}">${esc(moodEmoji)} ${esc(s7.atmosphere_label || "Nastrój 7d")}: <strong>${avgSign}${avg.toFixed(2)}</strong>${s7.mood_index != null ? ` (${Math.round(Number(s7.mood_index))}/100)` : ""}</span>
+              <span class="pill pill-muted">🧵 ${thTotal} wątków</span>
+              <span class="pill pill-ok">👍 ${posPct}%</span>
+              <span class="pill pill-muted">😐 ${neuPct}%</span>
+              <span class="pill ${negPct >= 25 ? "pill-warn" : "pill-muted"}">👎 ${negPct}%</span>
+            </div>
+            <div class="meter-track mt-8" style="display:flex;overflow:hidden;height:8px">
+              <div style="width:${posPct}%;background:#22c55e"></div>
+              <div style="width:${neuPct}%;background:#64748b"></div>
+              <div style="width:${negPct}%;background:#ef4444"></div>
+            </div>
+            ${s7.headline ? `<div class="muted-note mt-8" style="line-height:1.45">${esc(s7.headline)}</div>` : ""}`;
+        } else {
+          moodBody.innerHTML = `<div class="muted-note">Brak ocenionych wątków z ostatnich 7 dni — uruchom backfill lub analizę w sekcji <button type="button" class="btn btn-secondary btn-xs" data-home-nav="sentiment/dashboard">💚 Analiza sentymentu</button>.</div>`;
+        }
+      }
+      const tri = $("#home-triage-strip");
+      if (tri) {
+        const mcpInfo = d.mcp || {};
+        const undoCnt = Number(d.undo_snapshots_count || 0);
+        const pills = [
+          `<button type="button" class="pill ${inb.unconfirmed_l3 ? "pill-warn" : "pill-ok"} pill-link" data-home-nav="memory/inbox">📬 Fakty L3 do przeglądu: <strong>${inb.unconfirmed_l3 ?? 0}</strong></button>`,
+          `<button type="button" class="pill ${(bio.unknown_clusters || 0) > 0 ? "pill-warn" : "pill-muted"} pill-link" data-home-nav="persons/clusters">🔎 Nieznani Osoba#: <strong>${bio.unknown_clusters ?? 0}</strong></button>`,
+          `<button type="button" class="pill ${mcpInfo.enabled ? "pill-ok" : "pill-muted"} pill-link" data-home-nav="system/models">🔌 MCP: <strong>${mcpInfo.enabled ? (mcpInfo.read_only ? "AKTYWNY (RO)" : "AKTYWNY") : "OFF"}</strong></button>`,
+          `<button type="button" class="pill ${undoCnt > 0 ? "pill-blue" : "pill-muted"} pill-link" data-home-nav="system/config">↩️ Punkty Undo: <strong>${undoCnt}</strong></button>`,
+          `<button type="button" class="pill pill-purple pill-link" data-home-nav="system/jobs">⏱️ Harmonogram Cron</button>`,
+        ];
+        tri.innerHTML = pills.join("");
       }
     } catch (err) {
       kpiWrap.innerHTML = `<div class="alert alert-err" style="grid-column:1 / -1">Błąd ładowania pulpitu: ${esc(err.message)}</div>`;
@@ -1322,17 +1369,17 @@
       { icon: "🧠", title: "Uruchom Dreaming: L2 → L3 + KG", sub: "Pamięć → Dreaming • Gemma-4-12B", run: () => { switchTab("memory", "dreaming"); $("#btn-dream-l2-l3")?.click(); } },
       { icon: "➕", title: "Zapamiętaj stały fakt L3", sub: "Pamięć → Skrzynka wiedzy • pgvector", run: () => { switchTab("memory", "inbox"); ext.openManualL3Modal(); } },
       { icon: "🔎", title: "Otwórz RAG Playground (test wyszukiwania)", sub: "Pamięć → RAG • 0 zapytań LLM", run: () => { switchTab("memory", "rag"); setTimeout(() => $("#rag-test-q")?.focus(), 80); } },
-      { icon: "🧪", title: "Uruchom testy dymne (Golden Prompts)", sub: "System → Testy dymne • 8 sprawdzeń, 0 Gemini", run: () => { switchTab("overview", "smoke"); setTimeout(() => runSmokeTestsUI(), 120); } },
+      { icon: "🧪", title: "Uruchom testy dymne (Golden Prompts)", sub: "System → Stan i Telemetria • 8 sprawdzeń, 0 Gemini", run: () => { switchTab("system", "telemetry"); setTimeout(() => runSmokeTestsUI(), 120); } },
       { icon: "☀️", title: "Wygeneruj Poranny briefing", sub: "Dzień i Proaktywność • Co dzisiaj mamy?", run: () => { switchTab("proactive", "today"); setTimeout(() => runMorningBriefing(false), 120); } },
       { icon: "🎬", title: "Tryb domu HA: Kino (fallback Signal)", sub: "Dzień i Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "movie" }) }).then(() => showToast("Ustawiono tryb domu: movie (Kino)")) },
       { icon: "☀️", title: "Tryb domu HA: Dzień (głos OK)", sub: "Dzień i Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "day" }) }).then(() => showToast("Ustawiono tryb domu: day (Dzień)")) },
       { icon: "🥂", title: "Obecność HPS: Goście na 3 h", sub: "Tymczasowe nadpisanie TTL", run: () => applyPresenceOverride({ mode: "GUESTS", duration_minutes: 180, reason: "Ctrl+K Goście" }) },
       { icon: "🔕", title: "Przełącz strefę prywatną: biuro", sub: "Redis • 0 nagrywania i chmury", run: () => apiJson("/api/privacy/zone", { method: "POST", body: JSON.stringify({ zone: "biuro", enabled: true }) }).then(() => showToast("Włączono tryb prywatny w strefie: biuro")) },
-      { icon: "📊", title: "Biometria: Macierz podobieństwa głosów", sub: "Biometria → Macierz • Outliery WAV", run: () => switchTab("biometrics", "matrix") },
-      { icon: "📟", title: "Logi kontenera: orchestrator", sub: "Audyt i Logi → Logi", run: () => { switchTab("audit", "logs"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("orchestrator"), 80); } },
-      { icon: "📟", title: "Logi kontenera: audio-gateway", sub: "Audyt i Logi → Logi", run: () => { switchTab("audit", "logs"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("audio-gateway"), 80); } },
-      { icon: "📟", title: "Logi kontenera: mautrix-meta (Messenger)", sub: "Audyt i Logi → Logi", run: () => { switchTab("audit", "logs"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("mautrix-meta"), 80); } },
-      { icon: "💾", title: "Pobierz snapshot konfiguracji JSON", sub: "Konfiguracja → Backup • Bez sekretów", run: () => { window.location.href = "/api/backup/export"; } },
+      { icon: "📊", title: "Biometria: Macierz podobieństwa głosów", sub: "Ludzie i Głos → Jakość i Macierz • Outliery WAV", run: () => switchTab("persons", "quality") },
+      { icon: "📟", title: "Logi kontenera: orchestrator", sub: "System → Audyt i Logi", run: () => { switchTab("system", "audit"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("orchestrator"), 80); } },
+      { icon: "📟", title: "Logi kontenera: audio-gateway", sub: "System → Audyt i Logi", run: () => { switchTab("system", "audit"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("audio-gateway"), 80); } },
+      { icon: "📟", title: "Logi kontenera: mautrix-meta (Messenger)", sub: "System → Audyt i Logi", run: () => { switchTab("system", "audit"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("mautrix-meta"), 80); } },
+      { icon: "💾", title: "Pobierz snapshot konfiguracji JSON", sub: "System → Konfiguracja i Backup • Bez sekretów", run: () => { window.location.href = "/api/backup/export"; } },
     ];
   };
 
@@ -1340,9 +1387,11 @@
   // Tab lifecycle hook called by app.js refreshActiveTab()
   // -------------------------------------------------------------------------
   ext.onTabLoad = function onTabLoad(tab) {
-    if (tab === "overview") {
-      ext.loadSystemTelemetry();
-      ext.loadAudioZones();
+    if (tab === "system") {
+      const sub = (typeof activeSubtabs === "object" && activeSubtabs.system) || "telemetry";
+      if (sub === "telemetry") ext.loadSystemTelemetry();
+      else if (sub === "config") ext.loadBackupStatus();
+      else if (sub === "audit") ext.loadAuditSummary();
     } else if (tab === "memory") {
       ext.loadKnowledgeInbox();
     } else if (tab === "persons") {
@@ -1350,10 +1399,7 @@
     } else if (tab === "proactive") {
       ext.loadPresenceStatus();
       ext.loadPlacesAndCalendars();
-    } else if (tab === "config") {
-      ext.loadBackupStatus();
-    } else if (tab === "audit") {
-      ext.loadAuditSummary();
+      ext.loadAudioZones();
     }
   };
 
@@ -1394,7 +1440,7 @@
     $("#btn-home-briefing-speak")?.addEventListener("click", () => runHomeBriefing(true));
     $("#btn-home-add-l3")?.addEventListener("click", () => ext.openManualL3Modal());
     $("#btn-home-smoke")?.addEventListener("click", () => {
-      switchTab("overview", "smoke");
+      switchTab("system", "telemetry");
       setTimeout(() => runSmokeTestsUI(), 140);
     });
 
