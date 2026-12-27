@@ -260,6 +260,81 @@ class TestAdminStaticJs(unittest.TestCase):
                         )
                     globals_seen[ident] = (name, ln)
 
+    def test_section_subtabs_match_dom_and_wired_in_core_app(self) -> None:
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        app_js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        ext_js = (STATIC_DIR / "extensions.js").read_text(encoding="utf-8")
+
+        # Core app.js must own [data-subtab-group] clicks (zero dependency on extensions.js)
+        self.assertIn('[data-subtab-group] .subtab-btn[data-subtab]', app_js)
+        self.assertNotIn('[data-subtab-group] .subtab-btn[data-subtab]', ext_js)
+
+        # Parse SECTION_SUBTABS from app.js
+        m_map = re.search(r"const SECTION_SUBTABS\s*=\s*\{(.*?)\};", app_js, re.S)
+        self.assertIsNotNone(m_map, "SECTION_SUBTABS missing from app.js")
+        js_subtabs: dict[str, list[str]] = {}
+        for gm in re.finditer(r"(\w+)\s*:\s*\[([^\]]+)\]", m_map.group(1)):
+            js_subtabs[gm.group(1)] = re.findall(r'"([^"]+)"', gm.group(2))
+
+        groups = re.findall(r'data-subtab-group="([^"]+)"', html)
+        self.assertGreaterEqual(len(groups), 6)
+        self.assertIn("bridges", groups)
+
+        from html.parser import HTMLParser
+
+        class _DirectSubpanelFinder(HTMLParser):
+            def __init__(self) -> None:
+                super().__init__()
+                self.stack: list[tuple[str, str]] = []
+                self.direct_subpanels: dict[str, list[str]] = {}
+
+            def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+                ad = dict(attrs)
+                el_id = ad.get("id") or ""
+                cls = set((ad.get("class") or "").split())
+                if self.stack and self.stack[-1][0] == "section" and self.stack[-1][1].startswith("tab-"):
+                    if "subpanel" in cls and el_id.startswith("subpanel-"):
+                        tab_name = self.stack[-1][1][len("tab-") :]
+                        self.direct_subpanels.setdefault(tab_name, []).append(el_id)
+                if tag not in {"input", "img", "br", "hr", "meta", "link"}:
+                    self.stack.append((tag, el_id))
+
+            def handle_endtag(self, tag: str) -> None:
+                for i in range(len(self.stack) - 1, -1, -1):
+                    if self.stack[i][0] == tag:
+                        del self.stack[i:]
+                        break
+
+        parser = _DirectSubpanelFinder()
+        parser.feed(html)
+
+        for grp in groups:
+            with self.subTest(group=grp):
+                self.assertIn(grp, js_subtabs, f"Missing SECTION_SUBTABS[{grp!r}] in app.js")
+                sec_m = re.search(rf'<section id="tab-{grp}"[^>]*>(.*?)</section>', html, re.S)
+                self.assertIsNotNone(sec_m, f"Missing <section id='tab-{grp}'>")
+                bar_m = re.search(rf'data-subtab-group="{grp}"[^>]*>(.*?)</div>', sec_m.group(1), re.S)
+                self.assertIsNotNone(bar_m)
+                btn_subs = re.findall(r'data-subtab="([^"]+)"', bar_m.group(1))
+                self.assertEqual(btn_subs, js_subtabs[grp])
+                expected_panels = [f"subpanel-{grp}-{s}" for s in btn_subs]
+                self.assertEqual(
+                    parser.direct_subpanels.get(grp, []),
+                    expected_panels,
+                    f"Subpanels for tab-{grp} must be direct children of <section id='tab-{grp}'>",
+                )
+
+    def test_index_html_cache_busting_injection(self) -> None:
+        from orchestrator.admin_server import _render_versioned_index_html, _static_asset_version
+
+        ver = _static_asset_version()
+        self.assertTrue(ver and ver != "0")
+        raw = (STATIC_DIR / "index.html").read_bytes()
+        rendered = _render_versioned_index_html(raw, asset_version="abc123").decode("utf-8")
+        self.assertIn('data-asset-version="abc123"', rendered)
+        for asset in ("style.css", "kg_graph.js", "app.js", "extensions.js"):
+            self.assertIn(f'"/static/{asset}?v=abc123"', rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

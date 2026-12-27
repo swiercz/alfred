@@ -1386,18 +1386,9 @@
       setTimeout(() => URL.revokeObjectURL(url), 1500);
     });
 
-    // Delegated click handlers across dynamically rendered extension cards & generic section subtabs
+    // Delegated click handlers across dynamically rendered extension cards
     document.addEventListener("click", async (e) => {
       const t = e.target;
-
-      const subBtn = t.closest?.("[data-subtab-group] .subtab-btn[data-subtab]");
-      if (subBtn) {
-        const grp = subBtn.closest("[data-subtab-group]")?.dataset?.subtabGroup;
-        if (grp && typeof switchSectionSubtab === "function") {
-          switchSectionSubtab(grp, subBtn.dataset.subtab);
-        }
-        return;
-      }
 
       const logChip = t.closest?.("[data-quick-log-svc]");
       if (logChip) {

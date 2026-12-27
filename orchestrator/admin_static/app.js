@@ -39,6 +39,7 @@ const CHAT_HISTORY_LIMIT = 100;
 
 let activeTab = "home";
 let debugModeEnabled = false;
+let loadedAssetVersion = document.documentElement?.dataset?.assetVersion || null;
 let waPollTimer = null;
 let fbPollTimer = null;
 let sigPollTimer = null;
@@ -346,6 +347,15 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
   if (syncHash && activeTab === tab) _syncUrlHash(tab, resolved);
   if (tab === "audit" && resolved === "logs" && !dockerLogsRawCache) {
     loadDockerLogs().catch(() => {});
+  }
+  if (tab === "bridges") {
+    if (resolved === "backfill" && !backfillCatalogAll.length) {
+      loadBackfillChatsCatalog(false).catch(() => {});
+    } else if (resolved === "signal" && !signalChatOverviewCache) {
+      apiJson("/api/bridges/signal/chat-config").then(renderSignalChatPanel).catch(() => {});
+    } else if (resolved === "scopes") {
+      renderBridgeChatScopesTable();
+    }
   }
   return resolved;
 }
@@ -752,6 +762,14 @@ function updateLiveStatusPill(data) {
   pill.className = "pill " + (bOk && gOk ? "pill-ok" : "pill-warn");
   if (data.active_jobs) window.AlfredExt?.renderJobsTray?.(data.active_jobs);
   if (data.sidebar_badges) window.AlfredExt?.renderSidebarBadges?.(data.sidebar_badges);
+  if (data.asset_version) {
+    if (!loadedAssetVersion) {
+      loadedAssetVersion = String(data.asset_version);
+    } else if (String(data.asset_version) !== loadedAssetVersion) {
+      const updBtn = $("#btn-ui-update-pill");
+      if (updBtn) updBtn.classList.remove("hidden");
+    }
+  }
 }
 
 async function pingHeaderStatus({ silent = false } = {}) {
@@ -8843,6 +8861,18 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#brand-home-link")?.addEventListener("click", () => switchTab("home"));
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   $("#btn-refresh").addEventListener("click", refreshActiveTab);
+  $("#btn-ui-update-pill")?.addEventListener("click", () => window.location.reload());
+
+  // Core delegated click handler for all section subtabs (bridges, overview, memory, proactive, config, audit)
+  document.addEventListener("click", (e) => {
+    const subBtn = e.target?.closest?.("[data-subtab-group] .subtab-btn[data-subtab]");
+    if (!subBtn) return;
+    const grp = subBtn.closest("[data-subtab-group]")?.dataset?.subtabGroup;
+    if (grp) {
+      e.preventDefault();
+      switchSectionSubtab(grp, subBtn.dataset.subtab);
+    }
+  });
 
   // Collapsible Sidebar (persisted) & Command Palette (Ctrl+K / Ctrl+B / Esc / KG shortcuts)
   const toggleSidebar = () => {

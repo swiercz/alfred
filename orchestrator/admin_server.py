@@ -144,6 +144,30 @@ from .turn_handler import (
 log = logging.getLogger("alfred.admin")
 
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
+_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "app.js", "extensions.js")
+
+
+def _static_asset_version() -> str:
+    """Short cache-busting version token derived from admin_static asset mtimes."""
+    max_ns = 0
+    for fname in ("index.html", *_VERSIONED_STATIC_ASSETS):
+        try:
+            st = (STATIC_DIR / fname).stat()
+            if st.st_mtime_ns > max_ns:
+                max_ns = st.st_mtime_ns
+        except OSError:
+            pass
+    return format(max_ns // 1_000_000, "x") if max_ns else "0"
+
+
+def _render_versioned_index_html(raw_html: bytes, asset_version: str | None = None) -> bytes:
+    """Inject asset version attribute + `?v=` query strings onto static JS/CSS references."""
+    ver = asset_version or _static_asset_version()
+    text = raw_html.decode("utf-8")
+    text = text.replace('<html lang="pl">', f'<html lang="pl" data-asset-version="{ver}">', 1)
+    for fname in _VERSIONED_STATIC_ASSETS:
+        text = text.replace(f'"/static/{fname}"', f'"/static/{fname}?v={ver}"')
+    return text.encode("utf-8")
 
 RESTARTABLE_SERVICES = frozenset(
     {
@@ -2163,15 +2187,17 @@ class AlfredAdminContext:
     def header_status(self) -> dict[str, Any]:
         """Ultra-fast topbar status payload (containers + parallel LLM health, cached 4s, ~20ms cold)."""
         now = time.monotonic()
+        asset_ver = _static_asset_version()
         cached = getattr(self, "_header_status_cache", None)
         if cached is not None and (now - float(cached[0])) < 4.0:
-            return cached[1]
+            return {**cached[1], "asset_version": asset_ver}
         containers = self.docker.list_alfred_containers()
         llms = self.probe_llms(containers=containers)
         up = sum(1 for c in containers if c.get("state") == "running")
         payload = {
             "timestamp": dt.datetime.now().astimezone().isoformat(),
             "debug_mode": self.debug_mode,
+            "asset_version": asset_ver,
             "containers_running": up,
             "containers_total": len(containers),
             "llms": llms,
@@ -7346,6 +7372,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 return
             ctype, _ = mimetypes.guess_type(str(target))
             data = target.read_bytes()
+            if clean == "index.html":
+                data = _render_versioned_index_html(data)
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
