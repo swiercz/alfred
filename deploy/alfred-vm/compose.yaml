@@ -462,12 +462,27 @@ services:
     restart: unless-stopped
 
 networks:
+  # All Alfred bridge subnets stay strictly inside 10.217.128.0/22 (disjoint from
+  # /etc/docker/daemon.json default-address-pools 10.217.0.0/17 & bip 10.217.255.1/24,
+  # and avoiding 172.20.0.0/20, 172.30.0.0/20, 192.168.0.0/16, 10.2.0.0/16, 10.255.0.0/16, 172.23.0.0/16).
   models:
     internal: true                    # no internet access and no ports exposed outside
-  data: {}                            # local DB, Redis, and orchestrator network
+    ipam:
+      config:
+        - subnet: 10.217.128.0/24
+  data:                               # local DB, Redis, and orchestrator network
+    ipam:
+      config:
+        - subnet: 10.217.129.0/24
   bridges:
     internal: true                    # isolated local Matrix + Mautrix bus (orchestrator has NO direct access -> Read-Only Caddy :8009)
-  front: {}
+    ipam:
+      config:
+        - subnet: 10.217.130.0/24
+  front:
+    ipam:
+      config:
+        - subnet: 10.217.131.0/24
 
 volumes:
   caddy_data: {}

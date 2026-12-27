@@ -25,8 +25,9 @@ EOF
 sysctl -p /etc/sysctl.d/90-alfred-writeback.conf
 
 echo "== 2. Docker configuration"
-# Docker networks in 10.217.0.0/16: the default 172.17-31.x could overlap with the
-# machines' network (172.23.0.0/16) or with the apartment's networks behind the VPN.
+# Docker networks in 10.217.0.0/16: avoids Docker's default 172.17-31.x / 192.168.x pools
+# and guarantees zero overlap with LAN/VPN/reserved CIDRs:
+#   172.20.0.0/20, 172.30.0.0/20, 192.168.0.0/16, 10.2.0.0/16, 10.255.0.0/16, 172.23.0.0/16.
 # Logs with a size limit; live-restore: containers keep running while Docker is
 # restarted or upgraded.
 install -d -m 0755 /etc/docker
