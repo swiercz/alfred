@@ -40,6 +40,30 @@ const CHAT_HISTORY_LIMIT = 100;
 let activeTab = "home";
 let debugModeEnabled = false;
 let loadedAssetVersion = document.documentElement?.dataset?.assetVersion || null;
+let jobsFastPollTimer = null;
+const TRACKED_JOB_POST_PREFIXES = [
+  "/api/sentiment/summary",
+  "/api/sentiment/backfill",
+  "/api/sentiment/thread/override",
+  "/api/sentiment/record/override",
+  "/api/dreaming/",
+  "/api/bridges/backfill",
+  "/api/bridges/compress",
+  "/api/bridges/whatsapp/import",
+  "/api/bridges/reclassify-scopes",
+  "/api/bridges/deduplicate",
+  "/api/bridges/repair-timestamps",
+  "/api/bridges/backfill-media-urls",
+  "/api/memory/backfill-embeddings",
+  "/api/memory/reclassify",
+  "/api/memory/wipe-all",
+  "/api/system/smoke-test",
+  "/api/system/wipe-all-databases",
+  "/api/proactive/briefing",
+  "/api/persons/remap-messages",
+  "/api/audio/biometrics/rebuild",
+  "/api/docker/restart",
+];
 let waPollTimer = null;
 let fbPollTimer = null;
 let sigPollTimer = null;
@@ -280,16 +304,57 @@ function showToast(msg, isErr = false) {
   showToast._t = setTimeout(() => el.classList.add("hidden"), 3500);
 }
 
-async function apiJson(url, opts = {}) {
-  const res = await fetch(url, {
-    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
-    ...opts,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `HTTP ${res.status}`);
+function _isTrackedJobRequest(url, opts) {
+  const m = String(opts?.method || "GET").toUpperCase();
+  if (m !== "POST") return false;
+  const u = String(url || "");
+  return TRACKED_JOB_POST_PREFIXES.some((p) => u.startsWith(p));
+}
+
+async function pollActiveJobsNow() {
+  try {
+    const res = await fetch("/api/jobs/active", { headers: { Accept: "application/json" } });
+    if (!res.ok) return;
+    const aj = await res.json();
+    window.AlfredExt?.renderJobsTray?.(aj);
+    syncJobsFastPolling(Number(aj?.count || 0));
+  } catch {}
+}
+
+function syncJobsFastPolling(activeCount) {
+  if (activeCount > 0) {
+    if (!jobsFastPollTimer) {
+      jobsFastPollTimer = setInterval(() => {
+        if (!document.hidden) pollActiveJobsNow();
+      }, 2200);
+    }
+  } else if (jobsFastPollTimer) {
+    clearInterval(jobsFastPollTimer);
+    jobsFastPollTimer = null;
   }
-  return data;
+}
+
+function boostJobsPolling() {
+  setTimeout(() => pollActiveJobsNow(), 150);
+  syncJobsFastPolling(1);
+}
+
+async function apiJson(url, opts = {}) {
+  const isTracked = _isTrackedJobRequest(url, opts);
+  if (isTracked) boostJobsPolling();
+  try {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+      ...opts,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `HTTP ${res.status}`);
+    }
+    return data;
+  } finally {
+    if (isTracked) setTimeout(() => pollActiveJobsNow(), 180);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -763,7 +828,10 @@ function updateLiveStatusPill(data) {
   pill.textContent = `● ${up}/${tot} kontenerów • Bocian ${bLbl} • Gemma ${gLbl}${qPart}${dbg}`;
   pill.title = [fmtTip("Bocian", bInfo), fmtTip("Gemma", gInfo), fmtTip("Qwen-Flash", qInfo)].join(" | ");
   pill.className = "pill " + (bOk && gOk ? "pill-ok" : "pill-warn");
-  if (data.active_jobs) window.AlfredExt?.renderJobsTray?.(data.active_jobs);
+  if (data.active_jobs) {
+    window.AlfredExt?.renderJobsTray?.(data.active_jobs);
+    syncJobsFastPolling(Number(data.active_jobs.count || 0));
+  }
   if (data.sidebar_badges) window.AlfredExt?.renderSidebarBadges?.(data.sidebar_badges);
   if (data.asset_version) {
     if (!loadedAssetVersion) {
@@ -9050,6 +9118,9 @@ document.addEventListener("DOMContentLoaded", () => {
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
   $("#btn-refresh").addEventListener("click", refreshActiveTab);
   $("#btn-ui-update-pill")?.addEventListener("click", () => window.location.reload());
+  $("#jobs-tray")?.addEventListener("toggle", (e) => {
+    if (e.target?.open) pollActiveJobsNow();
+  });
 
   // Core delegated click handler for all section subtabs (bridges, overview, memory, proactive, config, audit)
   document.addEventListener("click", (e) => {

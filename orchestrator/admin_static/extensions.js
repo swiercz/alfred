@@ -252,34 +252,71 @@
   };
 
   // -------------------------------------------------------------------------
-  // 1. Global Background Jobs Tray (Topbar)
+  // 1. Global Background Jobs Tray (Topbar — Active + Recent across all containers)
   // -------------------------------------------------------------------------
   ext.renderJobsTray = function renderJobsTray(activeJobs) {
     const pill = $("#jobs-tray-pill");
     const pop = $("#jobs-tray-pop");
     if (!pill || !pop) return;
     const items = activeJobs?.items || [];
+    const recent = activeJobs?.recent || [];
     const cnt = items.length;
+    const srcLabel = (src) => {
+      if (!src) return "";
+      const map = {
+        "admin-ui": "Panel",
+        orchestrator: "Harmonogram",
+        "audio-gateway": "AudioGW",
+        llm: "LLM",
+        hps: "HPS",
+      };
+      return `<span class="jobs-src-tag">${esc(map[src] || src)}</span>`;
+    };
+
     if (cnt > 0) {
       pill.textContent = `⚙️ ${cnt} w tle`;
-      pill.className = "pill pill-blue";
-      pop.innerHTML = items
-        .map((j) => {
-          const sevCls = j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
-          return `<button type="button" class="jobs-tray-item" data-job-jump-tab="${esc(j.tab || "overview")}" data-job-jump-subtab="${esc(j.subtab || "")}">
-            <div>
-              <strong>${esc(j.label)}</strong>
-              <div class="muted-note">${esc(j.detail || "")}</div>
-            </div>
-            <span class="pill ${sevCls}">Przejdź →</span>
-          </button>`;
-        })
-        .join("");
+      pill.className = "pill pill-blue jobs-pill-busy";
     } else {
       pill.textContent = "✓ 0 w tle";
       pill.className = "pill pill-muted";
-      pop.innerHTML = '<div class="muted-note">Brak aktywnych zadań w tle (Dreaming, Backfill, Pass 2 STT, LLM).</div>';
     }
+
+    const activeHtml = cnt > 0
+      ? `<div class="jobs-sec-hdr">⚙️ Aktywne teraz (${cnt})</div>` +
+        items
+          .map((j) => {
+            const sevCls = j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
+            return `<button type="button" class="jobs-tray-item is-running" data-job-jump-tab="${esc(j.tab || "overview")}" data-job-jump-subtab="${esc(j.subtab || "")}">
+              <div style="min-width:0;flex:1">
+                <div class="jobs-item-title"><strong>${esc(j.label)}</strong> ${srcLabel(j.source)}</div>
+                <div class="muted-note">${esc(j.detail || "")}</div>
+              </div>
+              <span class="pill ${sevCls}">Przejdź →</span>
+            </button>`;
+          })
+          .join("")
+      : '<div class="muted-note">Brak aktywnych zadań w tle (Dreaming, Backfill, Raport AI, Embeddingi, Pass 2 STT, LLM).</div>';
+
+    const recentHtml = recent.length
+      ? `<div class="jobs-sec-hdr mt-4">🕒 Ostatnio zakończone (${recent.length})</div>` +
+        recent
+          .map((r) => {
+            const isErr = r.status === "error";
+            const ico = isErr ? "❌" : "✅";
+            const elTxt = r.elapsed_s != null ? `${Number(r.elapsed_s).toFixed(1)} s` : "";
+            const detParts = [r.detail || "", elTxt].filter(Boolean).join(" • ");
+            return `<button type="button" class="jobs-tray-item is-recent ${isErr ? "is-err" : ""}" data-job-jump-tab="${esc(r.tab || "overview")}" data-job-jump-subtab="${esc(r.subtab || "")}">
+              <div style="min-width:0;flex:1">
+                <div class="jobs-item-title"><span>${ico} <strong>${esc(r.label)}</strong></span> ${srcLabel(r.source)}</div>
+                <div class="muted-note">${esc(detParts)}</div>
+              </div>
+              <span class="pill ${isErr ? "pill-err" : "pill-muted"}">${isErr ? "Błąd" : "Gotowe"}</span>
+            </button>`;
+          })
+          .join("")
+      : "";
+
+    pop.innerHTML = activeHtml + recentHtml;
   };
 
   // -------------------------------------------------------------------------

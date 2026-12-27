@@ -30,6 +30,7 @@ from .embeddings import create_default_embedder
 from .fast_retrieval import FastMemoryRetriever
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
+from .job_tracker import BackgroundJobTracker
 from .llm_client import LocalLLMClient
 from .memory_cache import HotMemoryCache
 from .memory_pipeline import MemoryPipeline
@@ -332,10 +333,20 @@ def run_daemon(
     )
 
     # Warm Bocian's KV cache for both HA tools + plain voice prefixes so the first turn is fast
+    job_tracker = BackgroundJobTracker(redis_client=tts_bus._r, source="orchestrator")
+
     def _warmup_bocian_cache() -> None:
         try:
-            stats = llm.warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA)
-            log.info("Bocian KV cache warmed up (house-control + local-voice): %s", stats)
+            with job_tracker.track(
+                kind="bocian_warmup",
+                label="Rozgrzewanie KV-cache Bociana",
+                detail="Prompt systemowy + narzędzia HA",
+                tab="overview",
+                subtab="models",
+                severity="blue",
+            ):
+                stats = llm.warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA)
+                log.info("Bocian KV cache warmed up (house-control + local-voice): %s", stats)
         except Exception as exc:
             log.debug("Bocian warmup skipped: %s", exc)
 
@@ -374,12 +385,21 @@ def run_daemon(
                     acked.append(eid)
                 for zone, utts in by_zone.items():
                     # persist_l1=False because standalone L1Archiver persists raw L1 to memory_l1
-                    pipeline.process_chunk(
-                        zone=zone,
-                        utterances=utts,
-                        privacy=hps.privacy_state_for(zone),
-                        persist_l1=False,
-                    )
+                    with job_tracker.track(
+                        kind="l1_compress",
+                        label=f"Kompresja rozmowy L1 → L2 ({zone})",
+                        detail=f"Przetwarzanie {len(utts)} wypowiedzi…",
+                        tab="memory",
+                        subtab="dreaming",
+                        severity="blue",
+                        record_recent=False,
+                    ):
+                        pipeline.process_chunk(
+                            zone=zone,
+                            utterances=utts,
+                            privacy=hps.privacy_state_for(zone),
+                            persist_l1=False,
+                        )
                 if acked:
                     l1_stream.ack(*acked)
             except Exception as exc:
@@ -400,21 +420,48 @@ def run_daemon(
                 try:
                     if job == "hourly_l3":
                         log.info("Running scheduled hourly L3 extraction on Gemma...")
-                        log.info("Hourly L3 done: %s", dreaming.run_hourly_l3(lookback_hours=1))
+                        with job_tracker.track(
+                            kind="sched_hourly_l3",
+                            label="Harmonogram: L2 → L3 + KG (Gemma)",
+                            detail="Cogodzinna konsolidacja wiedzy",
+                            tab="memory",
+                            subtab="dreaming",
+                            severity="warn",
+                        ) as jh:
+                            r_h = dreaming.run_hourly_l3(lookback_hours=1)
+                            jh.finish_detail = f"Zakończono cogodzinne L3"
+                            log.info("Hourly L3 done: %s", r_h)
                     elif job == "nightly":
                         log.info("Running scheduled nightly dreaming...")
-                        log.info("Nightly dreaming done: %s", dreaming.run_nightly())
+                        with job_tracker.track(
+                            kind="sched_nightly",
+                            label="Harmonogram: Nocny Dreaming (03:00)",
+                            detail="Gemma-4-12B • L1→L2→L3 + KG",
+                            tab="memory",
+                            subtab="dreaming",
+                            severity="warn",
+                        ):
+                            log.info("Nightly dreaming done: %s", dreaming.run_nightly())
                     elif job == "weekly":
                         swap_cmd = os.environ.get("ALFRED_WEEKLY_SWAP_CMD", "").strip()
-                        if swap_cmd:
-                            log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
-                            res = subprocess.run(swap_cmd, shell=True, check=False)
-                            if res.returncode != 0:
-                                log.warning("Weekly swap hook exited %d -> falling back to Gemma", res.returncode)
-                                log.info("Weekly fallback dreaming done: %s", dreaming.run_weekly_deep())
-                        else:
-                            log.info("Running scheduled weekly 90-day dreaming...")
-                            log.info("Weekly dreaming done: %s", dreaming.run_weekly_deep())
+                        with job_tracker.track(
+                            kind="sched_weekly",
+                            label="Harmonogram: Weekly Dreaming (90 dni)",
+                            detail="Głęboka konsolidacja 90 dni (Qwen / Gemma)",
+                            tab="memory",
+                            subtab="dreaming",
+                            severity="warn",
+                            ttl_s=3600,
+                        ):
+                            if swap_cmd:
+                                log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
+                                res = subprocess.run(swap_cmd, shell=True, check=False)
+                                if res.returncode != 0:
+                                    log.warning("Weekly swap hook exited %d -> falling back to Gemma", res.returncode)
+                                    log.info("Weekly fallback dreaming done: %s", dreaming.run_weekly_deep())
+                            else:
+                                log.info("Running scheduled weekly 90-day dreaming...")
+                                log.info("Weekly dreaming done: %s", dreaming.run_weekly_deep())
                 except Exception as exc:
                     log.error("Scheduled job %s failed: %s", job, exc)
             stop.wait(15.0)
@@ -474,17 +521,27 @@ def run_daemon(
         stop.wait(10.0)
         while not stop.is_set():
             try:
-                res = sentiment_engine.score_pending(limit=80, include_vaults=True)
-                if res.get("scored") or res.get("threads_scored"):
-                    log.info(
-                        "Live sentiment scored %d thread(s) / %d item(s) (L1=%d, chats=%d, ctx_adj=%d, analyzer=%s)",
-                        res.get("threads_scored", 0),
-                        res.get("scored", 0),
-                        res.get("l1_scored", 0),
-                        res.get("messages_scored", 0),
-                        res.get("context_adjusted", 0),
-                        res.get("analyzer"),
-                    )
+                with job_tracker.track(
+                    kind="sentiment_live",
+                    label="Bieżąca analiza sentymentu",
+                    detail="Sprawdzanie nowych wiadomości i L1…",
+                    tab="sentiment",
+                    severity="blue",
+                    record_recent=False,
+                ) as jh:
+                    res = sentiment_engine.score_pending(limit=80, include_vaults=True)
+                    if res.get("scored") or res.get("threads_scored"):
+                        jh.record_recent = True
+                        jh.finish_detail = f"Oceniono {res.get('threads_scored', 0)} wątków / {res.get('scored', 0)} wiad."
+                        log.info(
+                            "Live sentiment scored %d thread(s) / %d item(s) (L1=%d, chats=%d, ctx_adj=%d, analyzer=%s)",
+                            res.get("threads_scored", 0),
+                            res.get("scored", 0),
+                            res.get("l1_scored", 0),
+                            res.get("messages_scored", 0),
+                            res.get("context_adjusted", 0),
+                            res.get("analyzer"),
+                        )
             except Exception as exc:
                 log.debug("Live sentiment loop tick skipped: %s", exc)
             stop.wait(45.0)

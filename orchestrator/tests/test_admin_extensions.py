@@ -588,6 +588,149 @@ class TestAdminExtensions(unittest.TestCase):
             self.assertTrue(r_un["ok"])
             self.assertNotIn((30, 31), ignored_store)
 
+    def test_unified_background_jobs_tracker_cross_container_and_sentiment_ai_summary(self) -> None:
+        from orchestrator.admin_server import AlfredAdminContext
+        from orchestrator.job_tracker import BackgroundJobTracker
+        from orchestrator.sentiment import SentimentEngine
+
+        class _SharedFakeRedis:
+            def __init__(self) -> None:
+                self.kv: dict[str, str] = {}
+                self.lists: dict[str, list[str]] = {}
+
+            def setex(self, k: str, _ttl: int, v: str) -> None:
+                self.kv[k] = v
+
+            def delete(self, k: str) -> None:
+                self.kv.pop(k, None)
+
+            def keys(self, pattern: str) -> list[str]:
+                prefix = pattern.rstrip("*")
+                return [k for k in self.kv if k.startswith(prefix)]
+
+            def mget(self, keys: list[str]) -> list[str | None]:
+                return [self.kv.get(k) for k in keys]
+
+            def lpush(self, k: str, v: str) -> None:
+                self.lists.setdefault(k, []).insert(0, v)
+
+            def ltrim(self, k: str, start: int, end: int) -> None:
+                self.lists[k] = self.lists.get(k, [])[start : end + 1]
+
+            def expire(self, _k: str, _ttl: int) -> None:
+                pass
+
+            def lrange(self, k: str, start: int, end: int) -> list[str]:
+                return self.lists.get(k, [])[start : end + 1]
+
+        shared_r = _SharedFakeRedis()
+        admin_tracker = BackgroundJobTracker(redis_client=shared_r, source="admin-ui")
+        orch_tracker = BackgroundJobTracker(redis_client=shared_r, source="orchestrator")
+
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _FakeCtx(td, debug_mode=True)
+            ctx.jobs = admin_tracker
+            ctx._job_tracker = lambda: admin_tracker
+            ext = AdminExtensions(ctx)
+
+            # 1. Cross-container job started in orchestrator MUST appear live in admin-ui get_active_jobs()
+            with orch_tracker.track(
+                kind="sched_hourly_l3",
+                label="Harmonogram: L2 → L3 + KG (Gemma)",
+                detail="Cogodzinna konsolidacja",
+                tab="memory",
+                subtab="dreaming",
+                severity="warn",
+            ):
+                # 2. Simultaneous in-process job in admin-ui (e.g. sentiment AI report)
+                with admin_tracker.track(
+                    kind="sentiment_summary",
+                    label="Raport opisowy sentymentu (AI)",
+                    detail="Gemma-4-12B analizuje wątki…",
+                    tab="sentiment",
+                    severity="purple",
+                ) as jh:
+                    aj = ext.get_active_jobs()
+                    kinds = {j["kind"] for j in aj["items"]}
+                    self.assertIn("sched_hourly_l3", kinds)
+                    self.assertIn("sentiment_summary", kinds)
+                    self.assertGreaterEqual(aj["count"], 2)
+                    jh.finish_detail = "Przemek ↔ Marta • gemma-4-12b"
+
+            # After both finish, active count returns to 0 and BOTH appear in recent!
+            aj_after = ext.get_active_jobs()
+            self.assertEqual(aj_after["count"], 0)
+            recent_kinds = [r["kind"] for r in aj_after["recent"]]
+            self.assertIn("sentiment_summary", recent_kinds)
+            self.assertIn("sched_hourly_l3", recent_kinds)
+
+        # 3. Real AlfredAdminContext.generate_sentiment_narrative tracks active job while LLM runs
+        import threading
+
+        seen_during_llm: list[str] = []
+        actx = object.__new__(AlfredAdminContext)
+        actx.debug_mode = True
+        actx._sentiment_lock = threading.Lock()
+        actx._sentiment_state = {"running": False, "status": "idle"}
+        actx.jobs = BackgroundJobTracker(redis_client=None, source="admin-ui")
+        actx.pg = types.SimpleNamespace(
+            query_sentiment_overview=lambda **_kw: {
+                "filters": {
+                    "category": "residents_dm",
+                    "days": 30,
+                    "date_from": "",
+                    "date_to": "",
+                    "platform": "",
+                    "chat_id": "",
+                    "zone": "",
+                    "speaker": "",
+                    "arc": "",
+                    "override_filter": "",
+                },
+                "summary": {"total": 2, "threads_total": 1, "avg_score": 0.4, "positive_pct": 100, "neutral_pct": 0, "negative_pct": 0},
+                "by_category": [],
+                "by_speaker": [],
+                "by_chat": [],
+                "timeline": [],
+                "samples_for_report": {"positive_threads": [], "negative_threads": [], "resolved_threads": [], "recent_threads": []},
+                "filters_meta": {"chats": [], "speakers": []},
+            },
+            load_latest_sentiment_report=lambda _k: None,
+        )
+        actx.sentiment = SentimentEngine(pg=actx.pg, embedder=None)
+
+        class _SpyLLM:
+            def run_skill(self, _skill: str, _vars: dict[str, Any], **_kw: Any):
+                # Inspect active jobs WHILE the LLM is generating the summary!
+                for j in actx.jobs.list_active():
+                    seen_during_llm.append(j["kind"])
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": json.dumps(
+                                    {
+                                        "headline": "Ciepła komunikacja.",
+                                        "atmosphere_label": "Pogodny",
+                                        "summary_narrative": "Rozmowy są bardzo serdeczne.",
+                                        "highlights_positive": ["Wsparcie"],
+                                        "tension_sources": [],
+                                        "communication_dynamics": "Stabilna.",
+                                        "recommendations": [],
+                                    }
+                                )
+                            }
+                        }
+                    ]
+                }
+
+        actx.llm = _SpyLLM()
+        out = actx.generate_sentiment_narrative(category="residents_dm", days=30)
+        self.assertTrue(out["ok"])
+        self.assertIn("sentiment_summary", seen_during_llm)
+        self.assertEqual(actx.jobs.list_active(), [])
+        self.assertEqual(actx.jobs.list_recent()[0]["kind"], "sentiment_summary")
+
 
 if __name__ == "__main__":
     unittest.main()

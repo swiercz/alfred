@@ -86,6 +86,7 @@ from .embeddings import create_default_embedder
 from .fast_retrieval import FastMemoryRetriever
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
 from .hps_bridge import HpsPresenceBridge
+from .job_tracker import BackgroundJobTracker
 from .llm_client import LocalLLMClient
 from .memory_cache import HotMemoryCache
 from .message_bridges import (
@@ -1220,6 +1221,7 @@ class AlfredAdminContext:
         self._stt_refine_results: dict[str, dict[str, Any]] = {}
         self._stt_refine_order: list[str] = []
         self._stt_refine_worker_started = False
+        self._stt_refine_busy = False
         self._local_coalescer = L1UtteranceCoalescer()
         self._speaker_lock = threading.Lock()
         self._speaker_override = speaker_identifier
@@ -1282,6 +1284,7 @@ class AlfredAdminContext:
         self.redis_l1_port = int(redis_l1_port or os.environ.get("ALFRED_REDIS_L1_PORT", "6380"))
 
         self.privacy_store = RedisPrivacyStore(host=self.redis_host, port=self.redis_port)
+        self.jobs = BackgroundJobTracker(redis_client=getattr(self.privacy_store, "_r", None), source="admin-ui")
         self.tts_bus = RedisTtsBus(host=self.redis_host, port=self.redis_port)
         self.redis_l1 = RedisL1Buffer(host=self.redis_l1_host, port=self.redis_l1_port)
         self.l1_stream = RedisL1Stream(
@@ -1395,6 +1398,14 @@ class AlfredAdminContext:
         from orchestrator.admin_extensions import AdminExtensions  # noqa: PLC0415
 
         self.ext = AdminExtensions(self)
+
+    def _job_tracker(self) -> BackgroundJobTracker:
+        trk = getattr(self, "jobs", None)
+        if trk is None:
+            r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
+            trk = BackgroundJobTracker(redis_client=r_cli, source="admin-ui")
+            self.jobs = trk
+        return trk
 
     # ------------------------------------------------------------------
     # Sentiment Analysis (100% Local: Ongoing + Backfill + Summaries)
@@ -1630,7 +1641,15 @@ class AlfredAdminContext:
             include_vaults=bool(self.debug_mode),
         )
         if reset and res.get("reset"):
-            res["rescore"] = self._rescore_sentiment_thread(str(res.get("thread_key") or thread_key))
+            with self._job_tracker().track(
+                kind="sentiment_rescore",
+                label="Przeliczanie wątku sentymentu",
+                detail=str(res.get("thread_key") or thread_key),
+                tab="sentiment",
+                severity="blue",
+            ) as jh:
+                res["rescore"] = self._rescore_sentiment_thread(str(res.get("thread_key") or thread_key))
+                jh.finish_detail = f"Przeliczono wątek ({res['rescore'].get('rescored', 0)} wiad.)"
             res.pop("started_at", None)
         return res
 
@@ -1659,7 +1678,18 @@ class AlfredAdminContext:
         )
         if reset and res.get("reset"):
             tkey = str(res.get("thread_key") or "")
-            res["rescore"] = self._rescore_sentiment_thread(tkey) if tkey else {"rescored": 0}
+            if tkey:
+                with self._job_tracker().track(
+                    kind="sentiment_rescore",
+                    label="Przeliczanie wątku sentymentu",
+                    detail=tkey,
+                    tab="sentiment",
+                    severity="blue",
+                ) as jh:
+                    res["rescore"] = self._rescore_sentiment_thread(tkey)
+                    jh.finish_detail = f"Przeliczono wątek ({res['rescore'].get('rescored', 0)} wiad.)"
+            else:
+                res["rescore"] = {"rescored": 0}
             res.pop("occurred_at", None)
         return res
 
@@ -1817,31 +1847,51 @@ class AlfredAdminContext:
                         if th_n > 0
                         else f"Zakończono [{scope_label}]: oceniono {res.get('scored', 0)} wpisów"
                     )
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._sentiment_state.update(
                         {
                             "running": False,
                             "phase": phase_txt,
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
-                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "elapsed_s": el_s,
                             "result": res,
                             "error": None,
                         }
                     )
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="sentiment_backfill",
+                    label=f"Backfill sentymentu ({scope_label})",
+                    detail=phase_txt,
+                    tab="sentiment",
+                    status="done",
+                    elapsed_s=el_s,
+                )
             except Exception as exc:
                 log.exception("Sentiment backfill job %s failed", job_id)
                 with self._sentiment_lock:
                     mono = self._sentiment_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._sentiment_state.update(
                         {
                             "running": False,
                             "phase": f"Błąd: {exc}",
                             "status": "error",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
-                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "elapsed_s": el_s,
                             "error": str(exc),
                         }
                     )
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="sentiment_backfill",
+                    label=f"Backfill sentymentu ({scope_label})",
+                    detail=str(exc)[:160],
+                    tab="sentiment",
+                    status="error",
+                    elapsed_s=el_s,
+                )
 
         if sync:
             _runner()
@@ -1865,72 +1915,98 @@ class AlfredAdminContext:
         override_filter: str = "",
         q: str = "",
     ) -> dict[str, Any]:
-        ov = self.get_sentiment_overview(
-            category=category,
-            days=days,
-            date_from=date_from,
-            date_to=date_to,
-            platform=platform,
-            chat_id=chat_id,
-            zone=zone,
-            speaker=speaker,
-            label=label,
-            arc=arc,
-            override_filter=override_filter,
-            q=q,
-            view="threads",
-            limit=30,
-        )
-        chat_lbl = ""
+        scope_bits: list[str] = []
         if chat_id:
-            for c in (ov.get("filters_meta") or {}).get("chats") or []:
-                if c.get("chat_id") == chat_id:
-                    chat_lbl = str(c.get("chat_name") or chat_id)
-                    break
+            scope_bits.append("wybrany czat")
         elif zone:
-            chat_lbl = f"Dom: {zone}"
-        sp_lbl = ""
-        if speaker:
-            for s in (ov.get("filters_meta") or {}).get("speakers") or []:
-                if (s.get("speaker_id") or "").lower() == speaker.lower() or (s.get("key") or "").lower() == speaker.lower():
-                    sp_lbl = str(s.get("speaker_name") or speaker)
-                    break
+            scope_bits.append(f"Dom: {zone}")
+        elif category and category != "all":
+            scope_bits.append(category)
+        if date_from or date_to:
+            scope_bits.append(f"{date_from or '…'} → {date_to or 'dziś'}")
+        elif days and int(days) > 0:
+            scope_bits.append(f"ost. {int(days)} dni")
+        else:
+            scope_bits.append("cała historia")
 
-        report = generate_gemma_narrative_summary(
-            llm=self.llm,
-            category=ov["filters"]["category"],
-            days=ov["filters"]["days"],
-            overview=ov,
-            chat_filter_label=chat_lbl,
-            speaker_filter_label=sp_lbl,
-        )
-        fkey = self._sentiment_filter_key(
-            category=ov["filters"]["category"],
-            days=ov["filters"]["days"],
-            date_from=ov["filters"].get("date_from", ""),
-            date_to=ov["filters"].get("date_to", ""),
-            platform=ov["filters"]["platform"],
-            chat_id=ov["filters"]["chat_id"],
-            zone=ov["filters"]["zone"],
-            speaker=ov["filters"]["speaker"],
-            arc=ov["filters"].get("arc", ""),
-            override_filter=ov["filters"].get("override_filter", ""),
-            include_vaults=bool(self.debug_mode),
-        )
-        saved = report
-        if hasattr(self.pg, "save_sentiment_report") and int(report.get("sample_count") or 0) > 0:
-            saved = self.pg.save_sentiment_report(
-                filter_key=fkey,
-                category=ov["filters"]["category"],
-                platform=ov["filters"]["platform"] or None,
-                chat_id=ov["filters"]["chat_id"] or None,
-                speaker_id=ov["filters"]["speaker"] or None,
-                days=ov["filters"]["days"],
-                scope="PRIVATE:przemek" if self.debug_mode and ov["filters"]["category"] == "other_dm" else "HOUSEHOLD",
-                avg_score=float((ov.get("summary") or {}).get("avg_score") or 0.0),
-                report=report,
+        with self._job_tracker().track(
+            kind="sentiment_summary",
+            label="Raport opisowy sentymentu (AI)",
+            detail=f"Zbieranie danych ({' • '.join(scope_bits)})…",
+            tab="sentiment",
+            severity="purple",
+        ) as jh:
+            ov = self.get_sentiment_overview(
+                category=category,
+                days=days,
+                date_from=date_from,
+                date_to=date_to,
+                platform=platform,
+                chat_id=chat_id,
+                zone=zone,
+                speaker=speaker,
+                label=label,
+                arc=arc,
+                override_filter=override_filter,
+                q=q,
+                view="threads",
+                limit=30,
             )
-        return {"ok": True, "report": saved}
+            chat_lbl = ""
+            if chat_id:
+                for c in (ov.get("filters_meta") or {}).get("chats") or []:
+                    if c.get("chat_id") == chat_id:
+                        chat_lbl = str(c.get("chat_name") or chat_id)
+                        break
+            elif zone:
+                chat_lbl = f"Dom: {zone}"
+            sp_lbl = ""
+            if speaker:
+                for s in (ov.get("filters_meta") or {}).get("speakers") or []:
+                    if (s.get("speaker_id") or "").lower() == speaker.lower() or (s.get("key") or "").lower() == speaker.lower():
+                        sp_lbl = str(s.get("speaker_name") or speaker)
+                        break
+
+            scope_disp = chat_lbl or sp_lbl or (ov["filters"]["category"] if ov["filters"]["category"] != "all" else "wszystkie rozmowy")
+            n_threads = int((ov.get("summary") or {}).get("threads_total") or (ov.get("summary") or {}).get("total") or 0)
+            jh.update(f"Lokalny LLM analizuje: {scope_disp} ({n_threads} wątków)…")
+
+            report = generate_gemma_narrative_summary(
+                llm=self.llm,
+                category=ov["filters"]["category"],
+                days=ov["filters"]["days"],
+                overview=ov,
+                chat_filter_label=chat_lbl,
+                speaker_filter_label=sp_lbl,
+            )
+            fkey = self._sentiment_filter_key(
+                category=ov["filters"]["category"],
+                days=ov["filters"]["days"],
+                date_from=ov["filters"].get("date_from", ""),
+                date_to=ov["filters"].get("date_to", ""),
+                platform=ov["filters"]["platform"],
+                chat_id=ov["filters"]["chat_id"],
+                zone=ov["filters"]["zone"],
+                speaker=ov["filters"]["speaker"],
+                arc=ov["filters"].get("arc", ""),
+                override_filter=ov["filters"].get("override_filter", ""),
+                include_vaults=bool(self.debug_mode),
+            )
+            saved = report
+            if hasattr(self.pg, "save_sentiment_report") and int(report.get("sample_count") or 0) > 0:
+                saved = self.pg.save_sentiment_report(
+                    filter_key=fkey,
+                    category=ov["filters"]["category"],
+                    platform=ov["filters"]["platform"] or None,
+                    chat_id=ov["filters"]["chat_id"] or None,
+                    speaker_id=ov["filters"]["speaker"] or None,
+                    days=ov["filters"]["days"],
+                    scope="PRIVATE:przemek" if self.debug_mode and ov["filters"]["category"] == "other_dm" else "HOUSEHOLD",
+                    avg_score=float((ov.get("summary") or {}).get("avg_score") or 0.0),
+                    report=report,
+                )
+            jh.finish_detail = f"{scope_disp} • {saved.get('model_used') or 'lokalny LLM'}"
+            return {"ok": True, "report": saved}
 
     def _build_turn_handler(self) -> TurnHandler:
         ha = HomeAssistantClient(safety=self.safety, on_house_mode=self.privacy_store.set_house_mode)
@@ -2267,12 +2343,17 @@ class AlfredAdminContext:
         return res
 
     def header_status(self) -> dict[str, Any]:
-        """Ultra-fast topbar status payload (containers + parallel LLM health, cached 4s, ~20ms cold)."""
+        """Ultra-fast topbar status payload (containers + parallel LLM health cached 4s; active_jobs ALWAYS fresh)."""
         now = time.monotonic()
         asset_ver = _static_asset_version()
         cached = getattr(self, "_header_status_cache", None)
         if cached is not None and (now - float(cached[0])) < 4.0:
-            return {**cached[1], "asset_version": asset_ver}
+            fresh_jobs = (
+                self.ext.get_active_jobs(llms=cached[1].get("llms"))
+                if hasattr(self, "ext")
+                else {"count": 0, "items": [], "recent": []}
+            )
+            return {**cached[1], "asset_version": asset_ver, "active_jobs": fresh_jobs}
         containers = self.docker.list_alfred_containers()
         llms = self.probe_llms(containers=containers)
         up = sum(1 for c in containers if c.get("state") == "running")
@@ -2283,7 +2364,7 @@ class AlfredAdminContext:
             "containers_running": up,
             "containers_total": len(containers),
             "llms": llms,
-            "active_jobs": self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": []},
+            "active_jobs": self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": [], "recent": []},
             "sidebar_badges": (
                 self.ext.get_sidebar_badges(containers=containers) if hasattr(self, "ext") else {}
             ),
@@ -3680,31 +3761,53 @@ class AlfredAdminContext:
                 )
                 with self._backfill_lock:
                     mono = self._backfill_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._backfill_state.update(
                         {
                             "running": False,
                             "phase": "Zakończono pomyślnie",
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
-                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "elapsed_s": el_s,
                             "result": res,
                             "error": None,
                         }
                     )
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="backfill",
+                    label=f"Backfill czatów ({', '.join(plats) or 'all'})",
+                    detail=f"Nowe: {res.get('total_archived_new', 0)} • pokoje: {res.get('total_rooms', 0)}",
+                    tab="bridges",
+                    subtab="backfill",
+                    status="done",
+                    elapsed_s=el_s,
+                )
             except Exception as exc:
                 log.exception("Bridge backfill job %s failed", job_id)
                 with self._backfill_lock:
                     mono = self._backfill_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._backfill_state.update(
                         {
                             "running": False,
                             "phase": f"Błąd: {exc}",
                             "status": "error",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
-                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "elapsed_s": el_s,
                             "error": str(exc),
                         }
                     )
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="backfill",
+                    label=f"Backfill czatów ({', '.join(plats) or 'all'})",
+                    detail=str(exc)[:160],
+                    tab="bridges",
+                    subtab="backfill",
+                    status="error",
+                    elapsed_s=el_s,
+                )
 
         if sync:
             _runner()
@@ -3854,31 +3957,53 @@ class AlfredAdminContext:
 
                 with self._dreaming_lock:
                     mono = self._dreaming_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._dreaming_state.update(
                         {
                             "running": False,
                             "phase": "Zakończono pomyślnie",
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
-                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "elapsed_s": el_s,
                             "result": res,
                             "error": None,
                         }
                     )
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="dreaming",
+                    label=f"Dreaming: {act}",
+                    detail="Zakończono pomyślnie",
+                    tab="memory",
+                    subtab="dreaming",
+                    status="done",
+                    elapsed_s=el_s,
+                )
             except Exception as exc:
                 log.exception("Manual dreaming job %s (%s) failed", job_id, act)
                 with self._dreaming_lock:
                     mono = self._dreaming_state.get("started_mono")
+                    el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._dreaming_state.update(
                         {
                             "running": False,
                             "phase": f"Błąd: {exc}",
                             "status": "error",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
-                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "elapsed_s": el_s,
                             "error": str(exc),
                         }
                     )
+                self._job_tracker().record_completed(
+                    job_id=job_id,
+                    kind="dreaming",
+                    label=f"Dreaming: {act}",
+                    detail=str(exc)[:160],
+                    tab="memory",
+                    subtab="dreaming",
+                    status="error",
+                    elapsed_s=el_s,
+                )
 
         if sync:
             _runner()
@@ -4373,6 +4498,7 @@ class AlfredAdminContext:
                 self._stt_refine_q.task_done()
                 break
             job_id = str(task["job_id"])
+            self._stt_refine_busy = True
             try:
                 acc_backend = self.get_accurate_stt_backend()
                 if acc_backend is None:
@@ -4438,6 +4564,7 @@ class AlfredAdminContext:
                         rec["status"] = "error"
                         rec["error"] = str(exc)[:160]
             finally:
+                self._stt_refine_busy = False
                 self._stt_refine_q.task_done()
 
     def _enqueue_stt_refinement(
@@ -7476,6 +7603,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._serve_static(path[len("/static/") :])
                 elif path == "/api/status/header":
                     self._send_json(ctx.header_status())
+                elif path == "/api/jobs/active":
+                    cached = getattr(ctx, "_header_status_cache", None)
+                    llms_snap = cached[1].get("llms") if cached is not None else None
+                    self._send_json(ctx.ext.get_active_jobs(llms=llms_snap))
                 elif path == "/api/home":
                     self._send_json(ctx.ext.get_home_summary())
                 elif path == "/api/overview":
@@ -7832,7 +7963,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self.wfile.write(raw_b)
                     return
                 elif path == "/api/backup/pg-dump":
-                    sql_bytes, fname = ctx.ext.run_pg_dump_sql()
+                    with ctx._job_tracker().track(
+                        kind="pg_dump",
+                        label="Eksport kopii bazy (pg_dump)",
+                        detail="Zrzut PostgreSQL SQL…",
+                        tab="config",
+                        subtab="backup",
+                        severity="blue",
+                    ) as jh:
+                        sql_bytes, fname = ctx.ext.run_pg_dump_sql()
+                        jh.finish_detail = f"{fname} ({round(len(sql_bytes)/1024, 1)} KB)"
                     self.send_response(200)
                     self.send_header("Content-Type", "application/sql; charset=utf-8")
                     self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
@@ -8157,16 +8297,45 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     )
                     self._send_json(res)
                 elif path == "/api/bridges/reclassify-scopes":
-                    res = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
+                    with ctx._job_tracker().track(
+                        kind="reclassify_scopes",
+                        label="Przeklasyfikowanie zakresów czatów",
+                        detail="Analiza numerów Przemka i Marty…",
+                        tab="bridges",
+                        subtab="scopes",
+                        severity="blue",
+                    ) as jh:
+                        res = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
+                        jh.finish_detail = f"Czaty: {res.get('chats_total', 0)} (HOUSEHOLD: {res.get('household_chats', 0)})"
                     self._send_json(res)
                 elif path == "/api/bridges/deduplicate":
-                    res = ctx.pg.deduplicate_archived_messages(ctx._resident_phones())
+                    with ctx._job_tracker().track(
+                        kind="deduplicate",
+                        label="Deduplikacja czatów z parowań",
+                        detail="Łączenie duplikatów między kontami…",
+                        tab="bridges",
+                        subtab="scopes",
+                        severity="blue",
+                    ) as jh:
+                        res = ctx.pg.deduplicate_archived_messages(ctx._resident_phones())
+                        merged = int(res.get("duplicates_merged_remote_id") or 0) + int(res.get("duplicates_merged_content_hash") or 0)
+                        jh.finish_detail = f"Scalono duplikatów: {merged}"
                     self._send_json(res)
                 elif path == "/api/bridges/compress":
                     max_b = max(1, min(int(body.get("max_batches") or 8), 40))
                     plat = str(body.get("platform") or "").strip().lower() or None
                     run_l3 = bool(body.get("run_l3", True))
-                    self._send_json(ctx.compress_chat_archives(max_batches=max_b, platform=plat, run_l3=run_l3))
+                    with ctx._job_tracker().track(
+                        kind="bridges_compress",
+                        label="Kompresja czatów → L2/L3",
+                        detail=f"Gemma-4-12B • do {max_b} paczek{f' ({plat})' if plat else ''}…",
+                        tab="bridges",
+                        subtab="accounts",
+                        severity="warn",
+                    ) as jh:
+                        res_c = ctx.compress_chat_archives(max_batches=max_b, platform=plat, run_l3=run_l3)
+                        jh.finish_detail = f"Paczek: {max_b} • L3: {'tak' if run_l3 else 'nie'}"
+                    self._send_json(res_c)
                 elif path in ("/api/dreaming/l1-to-l2", "/api/dreaming/l2-to-l3", "/api/dreaming/weekly"):
                     act_map = {
                         "/api/dreaming/l1-to-l2": "l1_to_l2",
@@ -8199,14 +8368,23 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raw_bytes = text_raw.encode("utf-8")
                     else:
                         raise ValueError("Wybierz plik .txt lub .zip z eksportem WhatsApp")
-                    res = import_whatsapp_export(
-                        raw_bytes=raw_bytes,
-                        filename=str(body.get("filename") or "chat.txt"),
-                        chat_name=str(body.get("chat_name") or ""),
-                        owner_user_id=str(body.get("owner_user_id") or "przemek"),
-                        scope=str(body.get("scope") or "").strip() or None,
-                        store=ctx.pg,
-                    )
+                    with ctx._job_tracker().track(
+                        kind="wa_import",
+                        label="Import archiwum WhatsApp",
+                        detail=str(body.get("chat_name") or body.get("filename") or "plik eksportu"),
+                        tab="bridges",
+                        subtab="backfill",
+                        severity="blue",
+                    ) as jh:
+                        res = import_whatsapp_export(
+                            raw_bytes=raw_bytes,
+                            filename=str(body.get("filename") or "chat.txt"),
+                            chat_name=str(body.get("chat_name") or ""),
+                            owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                            scope=str(body.get("scope") or "").strip() or None,
+                            store=ctx.pg,
+                        )
+                        jh.finish_detail = f"Zaimportowano: {res.get('archived_new', 0)} (pominięto: {res.get('duplicates_skipped', 0)})"
                     self._send_json(res)
                 elif path == "/api/memory/wipe-all/preview":
                     self._send_json(
@@ -8219,13 +8397,20 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/memory/wipe-all":
                     if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "USUN":
                         raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'USUN'")
-                    self._send_json(
-                        ctx.wipe_all_memory(
+                    with ctx._job_tracker().track(
+                        kind="wipe_memory",
+                        label="Czyszczenie całej pamięci Alfreda",
+                        detail="Usuwanie L1/L2/L3/KG/czatów (zachowując loginy)…",
+                        tab="cleanup",
+                        subtab="wipe",
+                        severity="warn",
+                    ):
+                        res_w = ctx.wipe_all_memory(
                             dry_run=False,
                             include_vaults=bool(body.get("include_vaults", False)),
                             include_biometrics=bool(body.get("include_biometrics", False)),
                         )
-                    )
+                    self._send_json(res_w)
                 elif path == "/api/system/wipe-all-databases/preview":
                     self._send_json(
                         ctx.wipe_all_databases(
@@ -8244,8 +8429,15 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise ValueError(
                             "Wymagane potwierdzenie confirm=true oraz wpisanie dokładnej frazy 'USUN WSZYSTKO'"
                         )
-                    self._send_json(
-                        ctx.wipe_all_databases(
+                    with ctx._job_tracker().track(
+                        kind="wipe_all_dbs",
+                        label="Pełny reset wszystkich baz danych",
+                        detail="Czyszczenie PostgreSQL / Redis / mostków…",
+                        tab="cleanup",
+                        subtab="nuke",
+                        severity="warn",
+                    ):
+                        res_nuke = ctx.wipe_all_databases(
                             dry_run=False,
                             wipe_alfred_db=bool(body.get("wipe_alfred_db", True)),
                             reset_persons=bool(body.get("reset_persons", False)),
@@ -8254,7 +8446,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             wipe_signal=bool(body.get("wipe_signal", True)),
                             wipe_biometrics=bool(body.get("wipe_biometrics", True)),
                         )
-                    )
+                    self._send_json(res_nuke)
                 elif path == "/api/kg/entity/merge":
                     res = ctx.pg.admin_kg_merge_entities(
                         source_entity_id=int(body["source_entity_id"]),
@@ -8334,11 +8526,28 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise ValueError("Wymagane relation_id")
                     self._send_json({"deleted": ctx.pg.admin_kg_delete_relation(int(rid))})
                 elif path == "/api/bridges/repair-timestamps":
-                    res_rep = ctx.pg.repair_chat_message_timestamps()
-                    res_media = ctx.pg.backfill_archived_media_urls()
+                    with ctx._job_tracker().track(
+                        kind="repair_meta",
+                        label="Naprawa dat i mediów czatów",
+                        detail="Synchronizacja dat z mostków…",
+                        tab="bridges",
+                        subtab="backfill",
+                        severity="blue",
+                    ):
+                        res_rep = ctx.pg.repair_chat_message_timestamps()
+                        res_media = ctx.pg.backfill_archived_media_urls()
                     self._send_json({**res_rep, "media_backfill": res_media})
                 elif path == "/api/bridges/backfill-media-urls":
-                    self._send_json(ctx.pg.backfill_archived_media_urls())
+                    with ctx._job_tracker().track(
+                        kind="backfill_media",
+                        label="Uzupełnianie miniatur mediów",
+                        detail="Indeksowanie obrazów z mostków…",
+                        tab="bridges",
+                        subtab="backfill",
+                        severity="blue",
+                    ):
+                        res_m = ctx.pg.backfill_archived_media_urls()
+                    self._send_json(res_m)
                 elif path == "/api/bridges/logins/purge":
                     if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "WYLOGUJ":
                         raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'WYLOGUJ'")
@@ -8506,19 +8715,36 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         pass
                     self._send_json(unlinked)
                 elif path == "/api/persons/remap-messages":
-                    remap = ctx.pg.remap_archived_messages_to_persons(
-                        normalize_sender_names=bool(body.get("normalize_sender_names", True))
-                    )
-                    reclass = None
-                    if bool(body.get("reclassify_scopes", True)) and hasattr(ctx.pg, "reclassify_archived_chat_scopes"):
-                        try:
-                            reclass = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
-                        except Exception as exc:
-                            log.debug("Scope reclassify during remap failed: %s", exc)
+                    with ctx._job_tracker().track(
+                        kind="persons_remap",
+                        label="Przemapowanie wiadomości do osób",
+                        detail="Dopasowanie numerów i kontaktów…",
+                        tab="persons",
+                        severity="blue",
+                    ) as jh:
+                        remap = ctx.pg.remap_archived_messages_to_persons(
+                            normalize_sender_names=bool(body.get("normalize_sender_names", True))
+                        )
+                        reclass = None
+                        if bool(body.get("reclassify_scopes", True)) and hasattr(ctx.pg, "reclassify_archived_chat_scopes"):
+                            try:
+                                reclass = ctx.pg.reclassify_archived_chat_scopes(ctx._resident_phones())
+                            except Exception as exc:
+                                log.debug("Scope reclassify during remap failed: %s", exc)
+                        jh.finish_detail = f"Zmapowano: {remap.get('mapped', 0)} / {remap.get('checked', 0)}"
                     self._send_json({"remap": remap, "scopes": reclass})
                 elif path == "/api/docker/restart":
                     svc = str(body.get("service") or "").strip()
-                    self._send_json(ctx.docker.restart_service(svc))
+                    with ctx._job_tracker().track(
+                        kind="docker_restart",
+                        label=f"Restart kontenera: {svc}",
+                        detail="Restartowanie usługi Docker…",
+                        tab="overview",
+                        subtab="containers",
+                        severity="warn",
+                    ):
+                        res_r = ctx.docker.restart_service(svc)
+                    self._send_json(res_r)
                 elif path == "/api/bridges/matrix/action":
                     br = str(body.get("bridge") or "whatsapp")
                     act = str(body.get("action") or "list")
@@ -8700,7 +8926,17 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raise RuntimeError("Baza nie obsługuje zmiany mówcy L1")
                     self._send_json(ctx.pg.admin_reassign_l1_speaker(raw_ids, pid, allow_vaults=ctx.debug_mode))
                 elif path == "/api/audio/biometrics/rebuild":
-                    self._send_json(ctx.rebuild_speaker_voiceprints())
+                    with ctx._job_tracker().track(
+                        kind="bio_rebuild",
+                        label="Przeliczanie wzorców biometrii",
+                        detail="Odbudowa wektorów CAM++ z próbek WAV…",
+                        tab="biometrics",
+                        subtab="profiles",
+                        severity="purple",
+                    ) as jh:
+                        res_b = ctx.rebuild_speaker_voiceprints()
+                        jh.finish_detail = f"Osób: {res_b.get('total_persons', 0)} • WAV: {res_b.get('total_samples', 0)}"
+                    self._send_json(res_b)
                 elif path == "/api/audio/biometrics/verify":
                     b64 = str(body.get("audio_b64") or "")
                     if not b64:

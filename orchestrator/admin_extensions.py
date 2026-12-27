@@ -20,6 +20,7 @@ import logging
 import math
 import os
 import re
+import sys
 import time
 import unicodedata
 import urllib.parse
@@ -454,15 +455,51 @@ class AdminExtensions:
                 sj = dict(self.ctx._sentiment_state)
             if sj.get("running"):
                 elapsed = round(time.monotonic() - float(sj["started_mono"]), 1) if sj.get("started_mono") else float(sj.get("elapsed_s") or 0)
+                sc_lbl = str(sj.get("scope_label") or "").strip()
                 jobs.append(
                     {
                         "id": "sentiment-backfill",
                         "kind": "sentiment",
-                        "label": "Backfill analizy sentymentu",
+                        "label": f"Backfill sentymentu{f': {sc_lbl}' if sc_lbl else ''}",
                         "detail": f"{sj.get('phase') or 'analiza'} ({elapsed} s)",
                         "tab": "sentiment",
                         "subtab": None,
                         "severity": "blue",
+                        "source": "admin-ui",
+                    }
+                )
+        except Exception:
+            pass
+
+        # Unified tracked background jobs (admin-ui interactive tasks + cross-container orchestrator scheduler via Redis)
+        recent_jobs: list[dict[str, Any]] = []
+        seen_ids = {j["id"] for j in jobs}
+        tracker = getattr(self.ctx, "jobs", None)
+        if tracker is not None:
+            try:
+                for tj in tracker.list_active():
+                    if tj["id"] not in seen_ids:
+                        jobs.append(tj)
+                        seen_ids.add(tj["id"])
+                recent_jobs = tracker.list_recent(limit=6)
+            except Exception:
+                pass
+
+        # Local admin-ui Pass 2 STT worker queue
+        try:
+            local_q = self.ctx._stt_refine_q.qsize() if hasattr(self.ctx, "_stt_refine_q") else 0
+            local_busy = bool(getattr(self.ctx, "_stt_refine_busy", False))
+            if local_busy or local_q > 0:
+                cnt_loc = local_q + (1 if local_busy else 0)
+                jobs.append(
+                    {
+                        "id": "stt_pass2_local",
+                        "kind": "stt_pass2",
+                        "label": f"Pass 2 STT (panel): {cnt_loc} w toku",
+                        "detail": "Dokładna korekta transkrypcji w tle",
+                        "tab": "chat",
+                        "severity": "purple",
+                        "source": "admin-ui",
                     }
                 )
         except Exception:
@@ -481,6 +518,7 @@ class AdminExtensions:
                             "tab": "overview",
                             "subtab": "models",
                             "severity": "blue",
+                            "source": "llm",
                         }
                     )
 
@@ -496,6 +534,7 @@ class AdminExtensions:
                     "detail": "Dokładna transkrypcja w tle",
                     "tab": "chat",
                     "severity": "purple",
+                    "source": "audio-gateway",
                 }
             )
 
@@ -512,10 +551,11 @@ class AdminExtensions:
                     "tab": "proactive",
                     "subtab": "today",
                     "severity": "warn",
+                    "source": "hps",
                 }
             )
 
-        return {"count": len(jobs), "items": jobs}
+        return {"count": len(jobs), "items": jobs, "recent": recent_jobs}
 
     def get_sidebar_badges(self, *, containers: list[dict[str, Any]] | None = None) -> dict[str, int]:
         """Lightweight cached (10s) badge counters for the grouped sidebar navigation."""
@@ -967,51 +1007,79 @@ class AdminExtensions:
         l3_updated = 0
         t0 = time.monotonic()
 
-        with self.ctx.pg._tx() as cur:
-            cur.execute(
-                f"""
-                SELECT session_id, active_topic, rolling_summary
-                FROM memory_l2
-                WHERE embedding IS NULL {scope_clause}
-                ORDER BY updated_at DESC
-                LIMIT %s
-                """,
-                (lim,),
+        trk = getattr(self.ctx, "_job_tracker", None)
+        job_cm = (
+            trk().track(
+                kind="embeddings_backfill",
+                label="Generowanie wektorów pgvector (E5)",
+                detail=f"L2/L3 bez embeddingu (limit {lim})…",
+                tab="memory",
+                subtab="inbox",
+                severity="blue",
             )
-            l2_rows = cur.fetchall()
+            if callable(trk)
+            else None
+        )
+        jh = job_cm.__enter__() if job_cm is not None else None
+        try:
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    f"""
+                    SELECT session_id, active_topic, rolling_summary
+                    FROM memory_l2
+                    WHERE embedding IS NULL {scope_clause}
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                    """,
+                    (lim,),
+                )
+                l2_rows = cur.fetchall()
 
-            cur.execute(
-                f"""
-                SELECT fact_id, content
-                FROM memory_l3
-                WHERE embedding IS NULL {scope_clause}
-                ORDER BY created_at DESC
-                LIMIT %s
-                """,
-                (lim,),
-            )
-            l3_rows = cur.fetchall()
+                cur.execute(
+                    f"""
+                    SELECT fact_id, content
+                    FROM memory_l3
+                    WHERE embedding IS NULL {scope_clause}
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (lim,),
+                )
+                l3_rows = cur.fetchall()
 
-        for sid, topic, summary in l2_rows:
-            text = f"{topic or ''} {summary or ''}".strip()
-            if not text:
-                continue
-            vec = self.ctx.embedder.embed_passage(text[:2000])
-            if vec:
-                vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-                with self.ctx.pg._tx() as cur:
-                    cur.execute("UPDATE memory_l2 SET embedding = %s::vector WHERE session_id = %s", (vec_lit, sid))
-                l2_updated += 1
+            if jh is not None:
+                jh.update(f"Przeliczam L2: {len(l2_rows)}, L3: {len(l3_rows)}…")
 
-        for fid, content in l3_rows:
-            if not content:
-                continue
-            vec = self.ctx.embedder.embed_passage(str(content)[:1500])
-            if vec:
-                vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
-                with self.ctx.pg._tx() as cur:
-                    cur.execute("UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s", (vec_lit, fid))
-                l3_updated += 1
+            for sid, topic, summary in l2_rows:
+                text = f"{topic or ''} {summary or ''}".strip()
+                if not text:
+                    continue
+                vec = self.ctx.embedder.embed_passage(text[:2000])
+                if vec:
+                    vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+                    with self.ctx.pg._tx() as cur:
+                        cur.execute("UPDATE memory_l2 SET embedding = %s::vector WHERE session_id = %s", (vec_lit, sid))
+                    l2_updated += 1
+
+            for fid, content in l3_rows:
+                if not content:
+                    continue
+                vec = self.ctx.embedder.embed_passage(str(content)[:1500])
+                if vec:
+                    vec_lit = "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+                    with self.ctx.pg._tx() as cur:
+                        cur.execute("UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s", (vec_lit, fid))
+                    l3_updated += 1
+
+            if jh is not None:
+                jh.finish_detail = f"Zaktualizowano: L2={l2_updated}, L3={l3_updated}"
+        except Exception:
+            if job_cm is not None:
+                job_cm.__exit__(*sys.exc_info())
+            raise
+        else:
+            if job_cm is not None:
+                job_cm.__exit__(None, None, None)
 
         if l2_updated or l3_updated:
             self._invalidate_caches("l2", "l3")
@@ -1985,6 +2053,22 @@ class AdminExtensions:
     # ------------------------------------------------------------------
 
     def run_smoke_tests(self) -> dict[str, Any]:
+        trk = getattr(self.ctx, "_job_tracker", None)
+        if callable(trk):
+            with trk().track(
+                kind="smoke_tests",
+                label="Testy dymne (Golden Prompts)",
+                detail="8 sprawdzeń lokalnych (0 Gemini)…",
+                tab="overview",
+                subtab="smoke",
+                severity="blue",
+            ) as jh:
+                out = self._run_smoke_tests_impl()
+                jh.finish_detail = f"Wynik: {out.get('passed', 0)}/{out.get('total', 0)} OK ({out.get('elapsed_ms', 0)} ms)"
+                return out
+        return self._run_smoke_tests_impl()
+
+    def _run_smoke_tests_impl(self) -> dict[str, Any]:
         t_all = time.monotonic()
         checks: list[dict[str, Any]] = []
 
@@ -2243,6 +2327,22 @@ class AdminExtensions:
         }
 
     def generate_morning_briefing(self, *, speaker: str = "przemek", speak: bool = False) -> dict[str, Any]:
+        trk = getattr(self.ctx, "_job_tracker", None)
+        if callable(trk):
+            with trk().track(
+                kind="morning_briefing",
+                label="Generowanie porannego briefingu",
+                detail="Kalendarz + sprawy z czatów" + (" + synteza TTS" if speak else ""),
+                tab="proactive",
+                subtab="today",
+                severity="blue",
+            ) as jh:
+                out = self._generate_morning_briefing_impl(speaker=speaker, speak=speak)
+                jh.finish_detail = f"Spotkań: {out.get('upcoming_count', 0)}, spraw: {out.get('digests_count', 0)}"
+                return out
+        return self._generate_morning_briefing_impl(speaker=speaker, speak=speak)
+
+    def _generate_morning_briefing_impl(self, *, speaker: str = "przemek", speak: bool = False) -> dict[str, Any]:
         sp = (speaker or "przemek").strip().lower()
         ov = self.ctx.proactive_overview(force_refresh_calendar=False)
         now = dt.datetime.now().astimezone()
