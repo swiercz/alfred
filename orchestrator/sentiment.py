@@ -21,6 +21,7 @@ import math
 import os
 import re
 import threading
+import time
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,6 +32,7 @@ from .priority_guard import PreemptionStatus, PriorityGuard, SentimentPreemptedE
 log = logging.getLogger("alfred.sentiment")
 
 SENTIMENT_CONFIG_REDIS_KEY = "alfred:config:sentiment"
+SENTIMENT_LEARNED_VER_REDIS_KEY = "alfred:sentiment:learned_ver"
 
 SENTIMENT_MODEL_CATALOG: dict[str, dict[str, str]] = {
     "gemma": {
@@ -601,8 +603,10 @@ class PolishSentimentAnalyzer:
     def __init__(self, embedder: Any = None) -> None:
         self._embedder = None
         self._lock = threading.RLock()
+        self._base_valence_centroids: dict[str, list[float]] = {}
         self._valence_centroids: dict[str, list[float]] = {}
         self._emotion_centroids: dict[str, list[float]] = {}
+        self._learned_examples: list[dict[str, Any]] = []
         self._semantic_ready = False
         if embedder is not None:
             self.attach_embedder(embedder)
@@ -641,6 +645,7 @@ class PolishSentimentAnalyzer:
                         v_c[k] = data[f"v_{k}"].tolist()
                     for k in _EMOTION_PROTOTYPES:
                         e_c[k] = data[f"e_{k}"].tolist()
+                    self._base_valence_centroids = {k: list(v) for k, v in v_c.items()}
                     self._valence_centroids = v_c
                     self._emotion_centroids = e_c
                     self._semantic_ready = True
@@ -658,6 +663,7 @@ class PolishSentimentAnalyzer:
                     for k, exs in _EMOTION_PROTOTYPES.items():
                         vecs = [embedder.embed_passage(t) for t in exs]
                         e_c[k] = _mean_norm(vecs)
+                    self._base_valence_centroids = {k: list(v) for k, v in v_c.items()}
                     self._valence_centroids = v_c
                     self._emotion_centroids = e_c
                     self._semantic_ready = True
@@ -673,7 +679,208 @@ class PolishSentimentAnalyzer:
                     log.warning("Could not initialize E5 sentiment centroids (falling back to lexicon): %s", exc)
                     self._semantic_ready = False
                     return False
+            if self._learned_examples:
+                self._rebuild_learned_vectors_locked()
             return True
+
+    @staticmethod
+    def _token_set(text: str) -> frozenset[str]:
+        return frozenset(t for t in re.findall(r"[a-z0-9]{3,}", _fold_pl(text)) if len(t) >= 3)
+
+    def _rebuild_learned_vectors_locked(self) -> None:
+        """Re-embed stored learned examples and blend calibrated valence centroids."""
+        if not self._learned_examples:
+            if self._base_valence_centroids:
+                self._valence_centroids = {k: list(v) for k, v in self._base_valence_centroids.items()}
+            return
+        if self._semantic_ready and self._embedder is not None:
+            missing_idx = [i for i, ex in enumerate(self._learned_examples) if not ex.get("vec")]
+            if missing_idx:
+                texts = [str(self._learned_examples[i]["text_sample"])[:500] for i in missing_idx]
+                embs = self._embed_many(texts)
+                for pos, idx in enumerate(missing_idx):
+                    if embs[pos] is not None:
+                        self._learned_examples[idx]["vec"] = _norm_vec(embs[pos])  # type: ignore[arg-type]
+            if self._base_valence_centroids:
+                new_vc: dict[str, list[float]] = {}
+                for lbl in ("positive", "neutral", "negative"):
+                    base_v = self._base_valence_centroids.get(lbl)
+                    if not base_v:
+                        continue
+                    cls_vecs = [ex["vec"] for ex in self._learned_examples if ex["label"] == lbl and ex.get("vec")]
+                    if cls_vecs:
+                        learned_c = _mean_norm(cls_vecs)
+                        alpha = min(0.30, 0.05 * len(cls_vecs))
+                        blended = [
+                            (1.0 - alpha) * base_v[j] + alpha * learned_c[j]
+                            for j in range(min(len(base_v), len(learned_c)))
+                        ]
+                        new_vc[lbl] = _norm_vec(blended)
+                    else:
+                        new_vc[lbl] = list(base_v)
+                self._valence_centroids = new_vc
+
+    def load_learned_examples(self, examples: Sequence[Mapping[str, Any]]) -> int:
+        """Replace in-memory learned sentiment examples from DB and recalibrate E5 k-NN + centroids."""
+        cleaned: list[dict[str, Any]] = []
+        for ex in examples:
+            txt = re.sub(r"\s+", " ", str(ex.get("text_sample") or "")).strip()
+            lbl = str(ex.get("label") or "").strip().lower()
+            if len(txt) < 3 or lbl not in ("positive", "neutral", "negative"):
+                continue
+            sc = float(ex.get("score") if ex.get("score") is not None else (0.65 if lbl == "positive" else (-0.65 if lbl == "negative" else 0.0)))
+            cleaned.append(
+                {
+                    "example_id": ex.get("example_id"),
+                    "text_sample": txt[:1200],
+                    "label": lbl,
+                    "score": max(-1.0, min(1.0, sc)),
+                    "emotions": [str(e).strip() for e in (ex.get("emotions") or []) if str(e).strip()][:3],
+                    "source": str(ex.get("source") or "manual"),
+                    "tokens": self._token_set(txt),
+                    "vec": None,
+                }
+            )
+        with self._lock:
+            self._learned_examples = cleaned
+            self._rebuild_learned_vectors_locked()
+            return len(self._learned_examples)
+
+    def learn_example(
+        self,
+        *,
+        text_sample: str,
+        label: str,
+        score: float | None = None,
+        emotions: Sequence[str] | None = None,
+        example_id: int | None = None,
+        source: str = "manual",
+    ) -> int:
+        """Add or update one learned sentiment example live in memory."""
+        txt = re.sub(r"\s+", " ", (text_sample or "")).strip()
+        lbl = (label or "").strip().lower()
+        if len(txt) < 3 or lbl not in ("positive", "neutral", "negative"):
+            return len(self._learned_examples)
+        sc = float(score) if score is not None else (0.65 if lbl == "positive" else (-0.65 if lbl == "negative" else 0.0))
+        rec = {
+            "example_id": example_id,
+            "text_sample": txt[:1200],
+            "label": lbl,
+            "score": max(-1.0, min(1.0, sc)),
+            "emotions": [str(e).strip() for e in (emotions or []) if str(e).strip()][:3],
+            "source": source,
+            "tokens": self._token_set(txt),
+            "vec": None,
+        }
+        with self._lock:
+            if example_id is not None:
+                self._learned_examples = [e for e in self._learned_examples if e.get("example_id") != example_id]
+            self._learned_examples.insert(0, rec)
+            self._rebuild_learned_vectors_locked()
+            return len(self._learned_examples)
+
+    def learned_stats(self) -> dict[str, Any]:
+        with self._lock:
+            by_lbl = {"positive": 0, "neutral": 0, "negative": 0}
+            for ex in self._learned_examples:
+                lbl = ex.get("label")
+                if lbl in by_lbl:
+                    by_lbl[lbl] += 1
+            return {
+                "examples_count": len(self._learned_examples),
+                "by_label": by_lbl,
+                "semantic_active": self._semantic_ready,
+            }
+
+    def _match_learned_examples(
+        self,
+        clean_text: str,
+        vec_n: Sequence[float] | None,
+    ) -> tuple[float | None, float, list[str], list[dict[str, Any]]]:
+        """Find top-k matching user-taught examples (semantic E5 cosine or lexical Jaccard fallback)."""
+        with self._lock:
+            exs = list(self._learned_examples)
+        if not exs:
+            return None, 0.0, [], []
+
+        scored: list[tuple[float, dict[str, Any], str]] = []
+        q_fold = _fold_pl(clean_text)
+        q_toks = self._token_set(clean_text)
+        for ex in exs:
+            sim = 0.0
+            mode = "lexical"
+            if vec_n is not None and ex.get("vec"):
+                sim = _dot(vec_n, ex["vec"])
+                mode = "e5"
+            else:
+                ex_fold = _fold_pl(ex["text_sample"])
+                if q_fold and q_fold == ex_fold:
+                    sim = 1.0
+                elif q_toks and ex["tokens"]:
+                    inter = len(q_toks & ex["tokens"])
+                    union = len(q_toks | ex["tokens"])
+                    sim = inter / float(union) if union else 0.0
+            threshold = 0.83 if mode == "e5" else 0.55
+            if sim >= threshold:
+                scored.append((sim, ex, mode))
+
+        if not scored:
+            return None, 0.0, [], []
+
+        scored.sort(key=lambda x: x[0], reverse=True)
+        top_k = scored[:3]
+        w_sum = 0.0
+        sc_sum = 0.0
+        emo_votes: dict[str, float] = {}
+        matches_meta: list[dict[str, Any]] = []
+        for sim, ex, mode in top_k:
+            base_t = 0.80 if mode == "e5" else 0.50
+            w = max(0.01, (sim - base_t) ** 2)
+            w_sum += w
+            sc_sum += w * float(ex["score"])
+            for em in ex.get("emotions") or []:
+                emo_votes[em] = emo_votes.get(em, 0.0) + w
+            matches_meta.append(
+                {
+                    "example_id": ex.get("example_id"),
+                    "label": ex["label"],
+                    "score": round(float(ex["score"]), 3),
+                    "similarity": round(float(sim), 4),
+                    "mode": mode,
+                    "text_sample": str(ex["text_sample"])[:140],
+                }
+            )
+        learned_score = max(-1.0, min(1.0, sc_sum / w_sum))
+        best_sim, _best_ex, best_mode = top_k[0]
+        if best_mode == "e5":
+            blend_w = max(0.22, min(0.82, 0.22 + (best_sim - 0.83) * 5.5))
+        else:
+            blend_w = max(0.30, min(0.85, 0.30 + (best_sim - 0.55) * 1.25))
+        top_emos = [k for k, _ in sorted(emo_votes.items(), key=lambda kv: kv[1], reverse=True)[:2]]
+        return learned_score, blend_w, top_emos, matches_meta
+
+    def explain_text(self, text: str) -> dict[str, Any]:
+        """Score text and return detailed explanation including any matched learned examples."""
+        clean = re.sub(r"\s+", " ", (text or "")).strip()
+        vec_n = None
+        if self._semantic_ready and self._embedder is not None and len(clean) >= 6:
+            try:
+                vec_n = _norm_vec(self._embedder.embed_passage(clean[:500]))
+            except Exception:
+                vec_n = None
+        res = self.score_text(clean, embedding=vec_n)
+        l_sc, l_w, _l_emos, matches = self._match_learned_examples(clean, vec_n)
+        return {
+            "text": clean,
+            "score": res.score,
+            "label": res.label,
+            "confidence": res.confidence,
+            "emotions": list(res.emotions),
+            "analyzer": res.analyzer,
+            "learned_influence": round(l_w, 3) if l_sc is not None else 0.0,
+            "learned_target_score": round(l_sc, 3) if l_sc is not None else None,
+            "matched_examples": matches,
+        }
 
     def _lexical_score(self, text: str) -> tuple[float, float, dict[str, float]]:
         """Return `(lex_score -1..+1, lex_strength 0..1, emotion_weights)`."""
@@ -774,6 +981,7 @@ class PolishSentimentAnalyzer:
         sem_score = 0.0
         sem_conf = 0.0
         used_semantic = False
+        vec_n: list[float] | None = None
         if self._semantic_ready and self._embedder is not None and len(clean) >= 6:
             try:
                 vec = list(embedding) if embedding is not None else self._embedder.embed_passage(clean[:500])
@@ -833,6 +1041,15 @@ class PolishSentimentAnalyzer:
             final_score = lex_score
             conf = 0.55 + 0.35 * lex_strength if lex_strength > 0 else 0.60
             analyzer_name = "lexicon"
+
+        # Blend user-taught learned sentiment examples (k-NN semantic E5 or lexical match)
+        learned_score, learned_w, learned_emos, _l_matches = self._match_learned_examples(clean, vec_n)
+        if learned_score is not None and learned_w > 0.0:
+            final_score = (1.0 - learned_w) * final_score + learned_w * learned_score
+            conf = min(0.98, max(conf, 0.72 + 0.24 * learned_w))
+            for lem in learned_emos:
+                emo_w[lem] = emo_w.get(lem, 0.0) + 1.2 * learned_w
+            analyzer_name = f"{analyzer_name}+learned"
 
         final_score = round(max(-1.0, min(1.0, final_score)), 4)
         if final_score >= 0.18:
@@ -2050,6 +2267,47 @@ class SentimentEngine:
         self.priority_guard = priority_guard or get_priority_guard()
         self.redis_client = redis_client
         self._model_config_provider = model_config_provider
+        self._learned_ver_seen: str | None = None
+        self.reload_learned_examples(bump_redis=False)
+
+    def reload_learned_examples(self, *, bump_redis: bool = False) -> int:
+        """Load persisted `sentiment_training_examples` from Postgres into the live analyzer."""
+        loaded = 0
+        if hasattr(self.pg, "list_sentiment_training_examples"):
+            try:
+                data = self.pg.list_sentiment_training_examples(limit=300)
+                loaded = self.analyzer.load_learned_examples(data.get("items") or [])
+            except Exception as exc:
+                log.debug("Could not load sentiment_training_examples: %s", exc)
+        if bump_redis and self.redis_client is not None:
+            try:
+                ver = str(time.time_ns())
+                self.redis_client.set(SENTIMENT_LEARNED_VER_REDIS_KEY, ver)
+                self._learned_ver_seen = ver
+            except Exception:
+                pass
+        elif self.redis_client is not None:
+            try:
+                raw = self.redis_client.get(SENTIMENT_LEARNED_VER_REDIS_KEY)
+                if raw is not None:
+                    self._learned_ver_seen = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            except Exception:
+                pass
+        return loaded
+
+    def _maybe_sync_learned_from_redis(self) -> None:
+        if self.redis_client is None:
+            return
+        try:
+            raw = self.redis_client.get(SENTIMENT_LEARNED_VER_REDIS_KEY)
+            if raw is None:
+                return
+            ver = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            if ver and ver != self._learned_ver_seen:
+                self.reload_learned_examples(bump_redis=False)
+                self._learned_ver_seen = ver
+        except Exception:
+            pass
 
     def active_model_config(self) -> dict[str, Any]:
         if self._model_config_provider is not None:
@@ -2423,6 +2681,7 @@ class SentimentEngine:
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Incrementally score newly arrived L1 utterances & chat messages inside their live conversation threads."""
+        self._maybe_sync_learned_from_redis()
         cat_f = (category or "all").strip().lower()
         res_names = self._resident_names_map()
         cfg = self.active_model_config()
@@ -2642,6 +2901,7 @@ class SentimentEngine:
 
         Cooperatively yields/resumes or aborts immediately whenever a higher-priority critical path or Dreaming job starts.
         """
+        self._maybe_sync_learned_from_redis()
         eff_cfg = normalize_sentiment_model_config(model_config) if model_config is not None else self.active_model_config()
         cat_f = (category or "all").strip().lower()
         plat_f = (platform or "").strip().lower()

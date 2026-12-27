@@ -222,8 +222,13 @@ CONFIG_SCHEMA: list[dict[str, Any]] = [
     {"key": "ALFRED_AUDIO_SOURCES", "group": "audio", "label": "Opcjonalne źródła pull (kamery RTSP / legacy TCP: node=zone=url)", "secret": False, "editable": True},
     {"key": "ALFRED_GATEWAY_TOKEN", "group": "audio", "label": "Token Bearer dla Push AudioGateway (:8095, opcjonalny)", "secret": True, "editable": True},
     {"key": "ALFRED_STT_BACKEND", "group": "audio", "label": "Backend STT (hybrid/faster-whisper/sherpa-onnx)", "secret": False, "editable": True},
-    {"key": "ALFRED_STT_ACCURATE_MODEL", "group": "audio", "label": "Model 2. biegu dokładnego STT (canary-1b-v2 / large-v3-turbo / off)", "secret": False, "editable": True},
-    {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "Tryb polskiego STT (guarded / whisper-small / whisper-turbo)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_FAST_MODEL", "group": "audio", "label": "Model 1. biegu szybkiego STT (parakeet-guarded / parakeet-tdt-0.6b-v3 / canary-1b-v2 / small / large-v3-turbo)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_ACCURATE_MODEL", "group": "audio", "label": "Model 2. biegu dokładnego STT (canary-1b-v2 / large-v3-turbo / parakeet-tdt-0.6b-v3 / none)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_REFINE_MODE", "group": "audio", "label": "Polityka 2. biegu STT (always / selective)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_GUARD_MODE", "group": "audio", "label": "STT dla głosówek czatów i mikrofonu (guarded / canary / parakeet / whisper-small / whisper-turbo)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_FAST_THREADS", "group": "audio", "label": "Wątki CPU dla 1. biegu STT (1–8)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_ACCURATE_THREADS", "group": "audio", "label": "Wątki CPU dla 2. biegu STT (1–8)", "secret": False, "editable": True},
+    {"key": "ALFRED_STT_ACCURATE_BEAM", "group": "audio", "label": "Beam size dla Whisper w 2. biegu STT (1–5)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_THRESHOLD", "group": "audio", "label": "Biometria głosu: próg dopasowania cosinusowego (0.30–0.95)", "secret": False, "editable": True},
     {"key": "ALFRED_SPEAKER_MIN_MARGIN", "group": "audio", "label": "Biometria głosu: minimalna przewaga nad 2. osobą (0.00–0.30)", "secret": False, "editable": True},
     {"key": "ALFRED_CLUSTER_THRESHOLD", "group": "audio", "label": "Biometria ciągła: próg grupowania nieznanych mówców Osoba# (0.30–0.90)", "secret": False, "editable": True},
@@ -1880,6 +1885,13 @@ class AlfredAdminContext:
             include_vaults=bool(self.debug_mode),
         )
         if reset and res.get("reset"):
+            if hasattr(self.pg, "delete_sentiment_training_example"):
+                try:
+                    self.pg.delete_sentiment_training_example(source_ref=f"thread:{thread_key}")
+                except Exception:
+                    pass
+            if hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
+                self.sentiment.reload_learned_examples(bump_redis=True)
             with self._job_tracker().track(
                 kind="sentiment_rescore",
                 label="Przeliczanie wątku sentymentu",
@@ -1890,6 +1902,8 @@ class AlfredAdminContext:
                 res["rescore"] = self._rescore_sentiment_thread(str(res.get("thread_key") or thread_key))
                 jh.finish_detail = f"Przeliczono wątek ({res['rescore'].get('rescored', 0)} wiad.)"
             res.pop("started_at", None)
+        elif res.get("learned_example_saved") and hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
+            res["learned_examples_total"] = self.sentiment.reload_learned_examples(bump_redis=True)
         return res
 
     def override_sentiment_record(
@@ -1916,6 +1930,13 @@ class AlfredAdminContext:
             include_vaults=bool(self.debug_mode),
         )
         if reset and res.get("reset"):
+            if hasattr(self.pg, "delete_sentiment_training_example"):
+                try:
+                    self.pg.delete_sentiment_training_example(source_ref=f"record:{int(sentiment_id)}")
+                except Exception:
+                    pass
+            if hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
+                self.sentiment.reload_learned_examples(bump_redis=True)
             tkey = str(res.get("thread_key") or "")
             if tkey:
                 with self._job_tracker().track(
@@ -1930,7 +1951,58 @@ class AlfredAdminContext:
             else:
                 res["rescore"] = {"rescored": 0}
             res.pop("occurred_at", None)
+        elif res.get("learned_example_saved") and hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
+            res["learned_examples_total"] = self.sentiment.reload_learned_examples(bump_redis=True)
         return res
+
+    def get_sentiment_learning_overview(self, *, q: str = "", label: str = "", limit: int = 150) -> dict[str, Any]:
+        data = (
+            self.pg.list_sentiment_training_examples(q=q, label=label, limit=limit)
+            if hasattr(self.pg, "list_sentiment_training_examples")
+            else {"total": 0, "by_label": {"positive": 0, "neutral": 0, "negative": 0}, "items": []}
+        )
+        st = self.sentiment.analyzer.learned_stats() if hasattr(self, "sentiment") else {}
+        return {
+            **data,
+            "loaded_in_memory": int(st.get("examples_count") or 0),
+            "semantic_active": bool(st.get("semantic_active", False)),
+        }
+
+    def add_sentiment_learning_example(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        raw_emos = body.get("emotions")
+        emos = [str(x).strip() for x in raw_emos if str(x).strip()] if isinstance(raw_emos, list) else []
+        raw_sc = body.get("score")
+        sc_val = float(raw_sc) if raw_sc not in (None, "") else None
+        saved = self.pg.upsert_sentiment_training_example(
+            text_sample=str(body.get("text_sample") or body.get("text") or ""),
+            label=str(body.get("label") or ""),
+            score=sc_val,
+            emotions=emos,
+            category=str(body.get("category") or "all"),
+            source="manual",
+            note=str(body.get("note") or ""),
+        )
+        loaded = self.sentiment.reload_learned_examples(bump_redis=True) if hasattr(self, "sentiment") else 0
+        return {**saved, "loaded_in_memory": loaded}
+
+    def delete_sentiment_learning_example(self, example_id: int) -> dict[str, Any]:
+        res = self.pg.delete_sentiment_training_example(example_id=int(example_id))
+        loaded = self.sentiment.reload_learned_examples(bump_redis=True) if hasattr(self, "sentiment") else 0
+        return {**res, "loaded_in_memory": loaded}
+
+    def sync_sentiment_learning_overrides(self) -> dict[str, Any]:
+        res = self.pg.sync_sentiment_training_from_overrides(include_vaults=bool(self.debug_mode))
+        loaded = self.sentiment.reload_learned_examples(bump_redis=True) if hasattr(self, "sentiment") else 0
+        return {**res, "loaded_in_memory": loaded}
+
+    def test_sentiment_learning(self, text: str) -> dict[str, Any]:
+        t = (text or "").strip()
+        if not t:
+            raise ValueError("Wpisz przykładowe zdanie lub krótki dialog do sprawdzenia")
+        if hasattr(self, "sentiment"):
+            self.sentiment._maybe_sync_learned_from_redis()
+            return self.sentiment.analyzer.explain_text(t)
+        raise RuntimeError("Silnik sentymentu nie jest dostępny")
 
     def get_sentiment_thread_turns(self, thread_key: str) -> dict[str, Any]:
         """Return one conversation thread + all turns inside it with contextual vs standalone scores."""
@@ -4835,6 +4907,86 @@ class AlfredAdminContext:
             "speed": speed,
             "supertonic_steps": steps,
             "models_dir": str(self._tts_models_dir()),
+        }
+
+    def _stt_models_dir(self) -> str:
+        return os.environ.get("ALFRED_STT_MODELS_DIR", "/models/stt").strip() or "/models/stt"
+
+    def get_stt_config(self) -> dict[str, Any]:
+        """Return active global dual-pass STT configuration + catalog of installed local models in `/models/stt`."""
+        from audio.stt import discover_stt_models, normalize_stt_config  # noqa: PLC0415
+
+        env_map = self.env_mgr._read_raw_map() if hasattr(self, "env_mgr") else {}
+        raw: dict[str, Any] = {
+            "backend": env_map.get("ALFRED_STT_BACKEND") or os.environ.get("ALFRED_STT_BACKEND") or "hybrid",
+            "fast_model": env_map.get("ALFRED_STT_FAST_MODEL") or os.environ.get("ALFRED_STT_FAST_MODEL") or "small",
+            "accurate_model": env_map.get("ALFRED_STT_ACCURATE_MODEL") or os.environ.get("ALFRED_STT_ACCURATE_MODEL") or "canary-1b-v2",
+            "refine_mode": env_map.get("ALFRED_STT_REFINE_MODE") or os.environ.get("ALFRED_STT_REFINE_MODE") or "always",
+            "guard_mode": env_map.get("ALFRED_STT_GUARD_MODE") or os.environ.get("ALFRED_STT_GUARD_MODE") or "guarded",
+            "fast_threads": env_map.get("ALFRED_STT_FAST_THREADS") or os.environ.get("ALFRED_STT_FAST_THREADS") or 2,
+            "accurate_threads": env_map.get("ALFRED_STT_ACCURATE_THREADS") or os.environ.get("ALFRED_STT_ACCURATE_THREADS") or 4,
+            "accurate_beam": env_map.get("ALFRED_STT_ACCURATE_BEAM") or os.environ.get("ALFRED_STT_ACCURATE_BEAM") or 2,
+            "fast_cpus": env_map.get("ALFRED_STT_FAST_CPUS") or os.environ.get("ALFRED_STT_FAST_CPUS") or "",
+            "accurate_cpus": env_map.get("ALFRED_STT_ACCURATE_CPUS") or os.environ.get("ALFRED_STT_ACCURATE_CPUS") or "",
+        }
+        cfg = normalize_stt_config(raw)
+        models = discover_stt_models(self._stt_models_dir())
+        gw_health = None
+        if getattr(self, "audio_gateway_url", "") and hasattr(self, "_use_remote_audio_gateway") and self._use_remote_audio_gateway():
+            try:
+                gw_raw = self._audio_gateway_json("/health", timeout=2.5)
+                gw_health = {"ok": bool(gw_raw.get("status") == "ok" or gw_raw.get("ok")), **gw_raw}
+            except Exception as exc:
+                gw_health = {"ok": False, "error": str(exc)}
+        return {
+            **cfg,
+            "models_dir": self._stt_models_dir(),
+            "models": models,
+            "gateway": gw_health,
+        }
+
+    def set_global_stt_config(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Validate & save global dual-pass STT models to `.env`, refresh local STT cache, and optionally restart audio-gateway + orchestrator."""
+        from audio.stt import discover_stt_models, normalize_stt_config  # noqa: PLC0415
+
+        cfg = normalize_stt_config(body)
+        models = discover_stt_models(self._stt_models_dir())
+        by_id = {m["id"]: m for m in models}
+        p1_meta = by_id.get(cfg["pass1_model"])
+        p2_meta = by_id.get(cfg["pass2_model"])
+        if p1_meta and not p1_meta.get("installed") and cfg["pass1_model"] in ("parakeet-guarded", "parakeet-tdt-0.6b-v3", "canary-1b-v2"):
+            raise ValueError(f"Model Pass 1 ({cfg['pass1_model']}) nie jest pobrany w {self._stt_models_dir()}")
+        if p2_meta and not p2_meta.get("installed") and cfg["pass2_model"] in ("parakeet-tdt-0.6b-v3", "canary-1b-v2"):
+            raise ValueError(f"Model Pass 2 ({cfg['pass2_model']}) nie jest pobrany w {self._stt_models_dir()}")
+
+        updates = {
+            "ALFRED_STT_BACKEND": cfg["backend"],
+            "ALFRED_STT_FAST_MODEL": cfg["fast_model"],
+            "ALFRED_STT_ACCURATE_MODEL": cfg["accurate_model"],
+            "ALFRED_STT_REFINE_MODE": cfg["refine_mode"],
+            "ALFRED_STT_GUARD_MODE": cfg["guard_mode"],
+            "ALFRED_STT_FAST_THREADS": str(cfg["fast_threads"]),
+            "ALFRED_STT_ACCURATE_THREADS": str(cfg["accurate_threads"]),
+            "ALFRED_STT_ACCURATE_BEAM": str(cfg["accurate_beam"]),
+        }
+        for k, v in updates.items():
+            os.environ[k] = v
+        if hasattr(self, "env_mgr"):
+            self.env_mgr.update(updates)
+        # Drop lazy STT backend inside admin-ui so next local mic/voice-note immediately picks up the new model
+        self._stt_backend = None
+
+        restarted: dict[str, Any] = {}
+        if bool(body.get("restart_services", True)) and hasattr(self, "docker"):
+            for svc in ("audio-gateway", "orchestrator"):
+                try:
+                    restarted[svc] = self.docker.restart_service(svc)
+                except Exception as exc:
+                    restarted[svc] = {"ok": False, "error": str(exc)}
+        return {
+            "ok": True,
+            **self.get_stt_config(),
+            "restarted": restarted,
         }
 
     def get_tts_config(self) -> dict[str, Any]:
@@ -8621,6 +8773,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self.wfile.write(wav_bytes)
                 elif path == "/api/audio/tts/config":
                     self._send_json(ctx.get_tts_config())
+                elif path == "/api/audio/stt/config":
+                    self._send_json(ctx.get_stt_config())
                 elif path == "/api/dreaming/status":
                     self._send_json(ctx.get_dreaming_status())
                 elif path == "/api/bridges/backfill/status":
@@ -8727,6 +8881,14 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.get_sentiment_backfill_targets())
                 elif path == "/api/sentiment/config":
                     self._send_json(ctx.get_sentiment_config_overview())
+                elif path == "/api/sentiment/learning":
+                    self._send_json(
+                        ctx.get_sentiment_learning_overview(
+                            q=(qs.get("q") or [""])[0],
+                            label=(qs.get("label") or [""])[0],
+                            limit=int((qs.get("limit") or ["150"])[0]),
+                        )
+                    )
                 elif path == "/api/persons":
                     self._send_json(ctx.list_persons_overview())
                 elif path == "/api/persons/contacts":
@@ -9751,6 +9913,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             restart_orchestrator=bool(body.get("restart_orchestrator", True)),
                         )
                     )
+                elif path == "/api/audio/stt/config":
+                    self._send_json(ctx.set_global_stt_config(body))
+                elif path == "/api/sentiment/learning/add":
+                    self._send_json(ctx.add_sentiment_learning_example(body))
+                elif path == "/api/sentiment/learning/delete":
+                    self._send_json(ctx.delete_sentiment_learning_example(int(body.get("example_id") or 0)))
+                elif path == "/api/sentiment/learning/sync-overrides":
+                    self._send_json(ctx.sync_sentiment_learning_overrides())
+                elif path == "/api/sentiment/learning/test":
+                    self._send_json(ctx.test_sentiment_learning(str(body.get("text") or "")))
                 elif path == "/api/audio/tts":
                     steps_raw = body.get("supertonic_steps")
                     steps_val = int(steps_raw) if steps_raw not in (None, "") else None

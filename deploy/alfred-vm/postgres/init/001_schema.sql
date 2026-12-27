@@ -546,3 +546,17 @@ CREATE TABLE IF NOT EXISTS sentiment_reports (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_sentiment_reports_key ON sentiment_reports (filter_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS sentiment_training_examples (
+    example_id BIGSERIAL PRIMARY KEY,
+    text_sample TEXT NOT NULL,
+    label TEXT NOT NULL CHECK (label IN ('positive', 'neutral', 'negative')),
+    score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    emotions TEXT[] NOT NULL DEFAULT '{}',
+    category TEXT NOT NULL DEFAULT 'all',
+    source TEXT NOT NULL DEFAULT 'manual',
+    source_ref TEXT UNIQUE,
+    note TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_sentiment_train_label ON sentiment_training_examples (label, created_at DESC);

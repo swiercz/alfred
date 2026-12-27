@@ -1617,7 +1617,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="subtab-bar mt-12" data-subtab-group="sentiment">
             <button type="button" class="subtab-btn active" data-subtab="dashboard">📊 Podsumowanie i Trendy</button>
             <button type="button" class="subtab-btn" data-subtab="threads">🧵 Wątki i Korekta</button>
-            <button type="button" class="subtab-btn" data-subtab="settings">⚙️ Backfill i Model</button>
+            <button type="button" class="subtab-btn" data-subtab="settings">⚙️ Backfill, Model i Uczenie</button>
           </div>
         </div>
 
@@ -1900,6 +1900,69 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-sent-cfg-save" class="btn btn-primary btn-sm">💾 Zapisz konfigurację modelu</button>
             </div>
           </details>
+          </div>
+
+          <!-- Adaptive Sentiment Learning Card -->
+          <div class="card mt-12" id="sent-learning-card">
+            <div class="card-header">
+              <div>
+                <h2>🎓 Uczenie adaptacyjne analizy sentymentu (E5 + korekty domowników)</h2>
+                <div class="muted-note mt-4">Każda ręczna korekta sentymentu wątku lub wiadomości automatycznie uczy lokalny silnik <code>PolishSentimentAnalyzer</code> (podobieństwo semantyczne E5 k-NN + kalibracja centroidów, synchronizacja na żywo z <code>orchestrator</code> przez Redis). Tutaj nauczysz też własnych zwrotów, ironii czy domowych powiedzonek i sprawdzisz wynik na żywo.</div>
+              </div>
+              <div class="btn-row">
+                <span id="sent-learn-cnt" class="pill pill-muted">0 przykładów</span>
+                <button type="button" id="btn-sent-learn-sync" class="btn btn-secondary btn-sm" title="Zaimportuj dotychczas zapisane ręczne korekty wątków i wiadomości do zbioru uczącego">📚 Zaimportuj korekty</button>
+                <button type="button" id="btn-sent-learn-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+              </div>
+            </div>
+
+            <div class="grid-2 mt-12" style="gap:10px">
+              <div class="subcard">
+                <strong>➕ Naucz nowy przykład (fraza / krótki dialog)</strong>
+                <div class="mt-8">
+                  <textarea id="sent-learn-text" rows="2" placeholder="np. „No pięknie, znowu to samo z tym wyjazdem…” albo „Padam na twarz, ale było cudownie!”"></textarea>
+                </div>
+                <div class="filter-bar mt-8" style="gap:6px;flex-wrap:wrap">
+                  <select id="sent-learn-label" class="select-sm">
+                    <option value="positive">😊 Pozytywny</option>
+                    <option value="neutral">⚖️ Neutralny</option>
+                    <option value="negative">⚡ Napięty / negatywny</option>
+                  </select>
+                  <input type="number" id="sent-learn-score" step="0.05" min="-1" max="1" placeholder="Wynik (auto)" style="width:110px" title="Opcjonalna siła od -1.0 do +1.0 (puste = domyślna dla etykiety)" />
+                  <input type="text" id="sent-learn-note" placeholder="Notatka (np. domowa ironia)" style="flex:1;min-width:140px" />
+                  <button type="button" id="btn-sent-learn-add" class="btn btn-primary btn-sm">➕ Naucz</button>
+                </div>
+              </div>
+
+              <div class="subcard">
+                <strong>🧪 Piaskownica oceny na żywo (0 LLM • lokalne E5 + wyuczone)</strong>
+                <div class="filter-bar mt-8" style="gap:6px;flex-wrap:wrap">
+                  <input type="text" id="sent-learn-test-q" placeholder="Wpisz zdanie do sprawdzenia po nauczeniu…" style="flex:1;min-width:180px" />
+                  <button type="button" id="btn-sent-learn-test" class="btn btn-secondary btn-sm">🧪 Sprawdź</button>
+                </div>
+                <div id="sent-learn-test-out" class="mt-8 muted-note">Wpisz tekst i kliknij „Sprawdź”, aby zobaczyć ocenę, wkład wyuczonych przykładów oraz dopasowania E5.</div>
+              </div>
+            </div>
+
+            <div class="filter-bar mt-12" style="gap:6px">
+              <input type="search" id="sent-learn-q" placeholder="Filtruj zapisane przykłady uczące…" style="flex:1" />
+              <select id="sent-learn-filter-lbl" class="select-sm">
+                <option value="">Wszystkie etykiety</option>
+                <option value="positive">😊 Pozytywne</option>
+                <option value="neutral">⚖️ Neutralne</option>
+                <option value="negative">⚡ Napięte / negatywne</option>
+              </select>
+            </div>
+            <div class="table-wrap mt-8" style="max-height:320px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr><th>ID</th><th>Przykład / Notatka</th><th>Etykieta &amp; Wynik</th><th>Źródło</th><th>Data</th><th>Akcja</th></tr>
+                </thead>
+                <tbody id="sent-learn-tbody">
+                  <tr><td colspan="6" class="muted-note">Brak wyuczonych przykładów — skoryguj dowolny wątek lub dodaj przykład powyżej.</td></tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
@@ -2487,7 +2550,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <section id="tab-system" class="tab-panel">
         <div class="subtab-bar section-subtabs" data-subtab-group="system">
           <button type="button" class="subtab-btn active" data-subtab="telemetry">📈 Telemetria i Kontenery</button>
-          <button type="button" class="subtab-btn" data-subtab="models">🤖 Modele AI, TTS, Router i MCP</button>
+          <button type="button" class="subtab-btn" data-subtab="models">🤖 Modele AI, STT, TTS, Router i MCP</button>
           <button type="button" class="subtab-btn" data-subtab="jobs">⏱️ Kolejki i Harmonogram</button>
           <button type="button" class="subtab-btn" data-subtab="config">⚙️ Konfiguracja i Backup</button>
           <button type="button" class="subtab-btn" data-subtab="audit">📜 Audyt i Logi</button>
@@ -2603,6 +2666,80 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-tts-save-global" class="btn btn-primary btn-sm">💾 Zapisz jako globalny model TTS Alfreda</button>
             </div>
             <div id="tts-global-result" class="mt-8"></div>
+          </div>
+
+          <div class="card mt-12" id="stt-global-card">
+            <div class="card-header">
+              <div>
+                <h2>🎙️ Globalne modele rozpoznawania mowy (STT — Pass 1 i Pass 2)</h2>
+                <div class="muted-note mt-4">Konfiguracja modeli transkrypcji mowy dla całego Alfreda: mikrofonów w mieszkaniu (<code>audio-gateway</code>), głosówek w komunikatorach (<code>orchestrator</code>) oraz trybu nasłuchu w panelu admina. <strong>Pass 1</strong> działa na żywo (niska latencja), a <strong>Pass 2</strong> precyzyjnie poprawia transkrypcję w tle na wydzielonych rdzeniach CPU.</div>
+              </div>
+              <span id="stt-cfg-status-pill" class="pill pill-blue">Ładowanie modeli STT…</span>
+            </div>
+            <div class="grid-3 mt-12" id="stt-models-cards" style="gap:10px"></div>
+            <div class="controls-grid mt-12">
+              <label>
+                Model Pass 1 (szybki, na żywo — wake word i odpowiedź)
+                <select id="stt-cfg-pass1">
+                  <option value="parakeet-guarded">Parakeet TDT 0.6B v3 + strażnik PL (zalecany)</option>
+                  <option value="parakeet-tdt-0.6b-v3">NVIDIA Parakeet TDT 0.6B v3 (INT8, czysty)</option>
+                  <option value="canary-1b-v2">NVIDIA Canary-1B-v2 (INT8, PL/EN)</option>
+                  <option value="small">Faster-Whisper small (INT8, language=pl)</option>
+                  <option value="large-v3-turbo">Faster-Whisper large-v3-turbo (INT8, language=pl)</option>
+                  <option value="medium">Faster-Whisper medium (INT8, language=pl)</option>
+                </select>
+              </label>
+              <label>
+                Model Pass 2 (dokładna korekta w tle do pamięci L1/L2)
+                <select id="stt-cfg-pass2">
+                  <option value="canary-1b-v2">NVIDIA Canary-1B-v2 (INT8 — zalecany, WER 6,6%)</option>
+                  <option value="large-v3-turbo">Faster-Whisper large-v3-turbo (INT8, language=pl)</option>
+                  <option value="parakeet-tdt-0.6b-v3">NVIDIA Parakeet TDT 0.6B v3 (INT8)</option>
+                  <option value="small">Faster-Whisper small (INT8, language=pl)</option>
+                  <option value="medium">Faster-Whisper medium (INT8, language=pl)</option>
+                  <option value="none">🚫 Wyłączony (tylko 1-biegowe STT)</option>
+                </select>
+              </label>
+              <label>
+                Polityka uruchamiania Pass 2
+                <select id="stt-cfg-refine">
+                  <option value="always">✅ Zawsze (każda wypowiedź po Pass 1)</option>
+                  <option value="selective">🎯 Selektywnie (dłuższe, liczby/kwoty lub niska pewność)</option>
+                </select>
+              </label>
+              <label>
+                Tryb STT dla głosówek z czatów (WhatsApp / Messenger / Signal)
+                <select id="stt-cfg-guard">
+                  <option value="guarded">🛡️ Hybrydowy (Parakeet v3 + strażnik PL → Whisper-small)</option>
+                  <option value="canary">🧠 NVIDIA Canary-1B-v2 (INT8, PL/EN)</option>
+                  <option value="parakeet">⚡ NVIDIA Parakeet TDT 0.6B v3 (INT8)</option>
+                  <option value="whisper-small">🎙️ Faster-Whisper small (language=pl)</option>
+                  <option value="whisper-turbo">🔬 Faster-Whisper large-v3-turbo (language=pl)</option>
+                </select>
+              </label>
+              <label>
+                Wątki CPU — Pass 1 (1–8)
+                <input type="number" id="stt-cfg-fast-threads" min="1" max="8" value="2" />
+              </label>
+              <label>
+                Wątki CPU — Pass 2 (1–8)
+                <input type="number" id="stt-cfg-acc-threads" min="1" max="8" value="4" />
+              </label>
+              <label>
+                Beam size — Pass 2 (tylko Whisper, 1–5)
+                <input type="number" id="stt-cfg-beam" min="1" max="5" value="2" />
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <label class="chk">
+                <input type="checkbox" id="stt-cfg-restart" checked /> 🔄 Zrestartuj <code>audio-gateway</code> i <code>orchestrator</code> po zapisie (natychmiastowe przeładowanie modeli z zachowaniem przypięcia NUMA/CPU)
+              </label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-stt-cfg-refresh" class="btn btn-secondary btn-sm">↻ Odśwież stan modeli</button>
+              <button type="button" id="btn-stt-cfg-save" class="btn btn-primary btn-sm">💾 Zapisz konfigurację modeli STT</button>
+            </div>
+            <div id="stt-cfg-result" class="mt-8"></div>
           </div>
         
           <div class="card mt-12">

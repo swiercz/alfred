@@ -14,7 +14,8 @@ import os
 import re
 import time
 from dataclasses import dataclass
-from typing import Callable, Protocol, Sequence
+from pathlib import Path
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 SAMPLE_RATE = 16000
 
@@ -742,3 +743,264 @@ class DualPassTranscriber:
                 )
             return out
         return [self.transcribe_accurate(pcm, language=language) for pcm in pcm_list]
+
+
+# ---------------------------------------------------------------------------
+# Global STT Model Catalog, Local Disk Discovery & Config Normalization
+# ---------------------------------------------------------------------------
+
+STT_MODELS_CATALOG: tuple[dict[str, Any], ...] = (
+    {
+        "id": "parakeet-guarded",
+        "label": "Parakeet TDT 0.6B v3 + Strażnik PL (zalecany Pass 1)",
+        "engine": "hybrid",
+        "supports_pass1": True,
+        "supports_pass2": False,
+        "wer_pl": "~7,3% FLEURS + asekuracja PL",
+        "speed_hint": "~0,2–0,4 s / polecenie (CPU INT8)",
+        "notes": "Zero halucynacji na ciszy, PL + wstawki EN, automatyczny fallback na Whisper-small PL gdy wykryje obcy język.",
+    },
+    {
+        "id": "parakeet-tdt-0.6b-v3",
+        "label": "NVIDIA Parakeet TDT 0.6B v3 (INT8, sherpa-onnx)",
+        "engine": "sherpa-onnx",
+        "supports_pass1": True,
+        "supports_pass2": True,
+        "wer_pl": "~7,3% FLEURS",
+        "speed_hint": "~0,2–0,4 s (CPU INT8)",
+        "notes": "25 języków UE (PL + EN w jednym modelu), interpunkcja, zero zmyśleń na ciszy/TV.",
+    },
+    {
+        "id": "canary-1b-v2",
+        "label": "NVIDIA Canary-1B-v2 (INT8, sherpa-onnx — zalecany Pass 2)",
+        "engine": "sherpa-onnx",
+        "supports_pass1": True,
+        "supports_pass2": True,
+        "wer_pl": "~6,6% FLEURS",
+        "speed_hint": "~1,0–1,5 s (bez 30 s paddingu)",
+        "notes": "Najwyższa lokalna jakość dla polskiego + świetny code-switching PL/EN.",
+    },
+    {
+        "id": "small",
+        "label": "Faster-Whisper small (INT8, blokada language='pl')",
+        "engine": "faster-whisper",
+        "supports_pass1": True,
+        "supports_pass2": True,
+        "wer_pl": "~11–14% FLEURS",
+        "speed_hint": "~0,7–1,4 s (stałe okno 30 s)",
+        "notes": "Wymuszony język polski (CTranslate2 INT8), dobry jako zapasowy strażnik.",
+    },
+    {
+        "id": "large-v3-turbo",
+        "label": "Faster-Whisper large-v3-turbo (INT8, blokada language='pl')",
+        "engine": "faster-whisper",
+        "supports_pass1": True,
+        "supports_pass2": True,
+        "wer_pl": "~8,9% FLEURS",
+        "speed_hint": "~2,5–5,0 s (stałe okno 30 s)",
+        "notes": "Duży model Whisper z twardą blokadą języka polskiego.",
+    },
+    {
+        "id": "medium",
+        "label": "Faster-Whisper medium (INT8, language='pl' — do pobrania)",
+        "engine": "faster-whisper",
+        "supports_pass1": True,
+        "supports_pass2": True,
+        "wer_pl": "~10% FLEURS",
+        "speed_hint": "~2,0–3,5 s (stałe okno 30 s)",
+        "notes": "Pośredni model Whisper (pobierany automatycznie z HF przy pierwszym użyciu).",
+    },
+    {
+        "id": "none",
+        "label": "Wyłączony (tylko 1-biegowe STT — najniższe zużycie CPU)",
+        "engine": "none",
+        "supports_pass1": False,
+        "supports_pass2": True,
+        "wer_pl": "—",
+        "speed_hint": "0 ms",
+        "notes": "Wyłącza drugie przejście korekty w tle.",
+    },
+)
+
+VALID_STT_BACKENDS: tuple[str, ...] = ("hybrid", "sherpa-onnx", "faster-whisper")
+VALID_STT_PASS1_MODELS: tuple[str, ...] = (
+    "parakeet-guarded",
+    "parakeet-tdt-0.6b-v3",
+    "canary-1b-v2",
+    "small",
+    "large-v3-turbo",
+    "medium",
+)
+VALID_STT_PASS2_MODELS: tuple[str, ...] = (
+    "canary-1b-v2",
+    "large-v3-turbo",
+    "parakeet-tdt-0.6b-v3",
+    "small",
+    "medium",
+    "none",
+)
+VALID_STT_GUARD_MODES: tuple[str, ...] = ("guarded", "canary", "parakeet", "whisper-small", "whisper-turbo")
+VALID_STT_REFINE_MODES: tuple[str, ...] = ("always", "selective")
+
+
+def _dir_size_mb(path: Path) -> float:
+    if not path.is_dir():
+        return 0.0
+    total = 0
+    seen_inodes: set[tuple[int, int]] = set()
+    try:
+        for f in path.rglob("*"):
+            try:
+                if not f.is_file():
+                    continue
+                st = f.stat()  # follow symlinks (HuggingFace cache links into shared blobs/)
+                key = (st.st_dev, st.st_ino)
+                if key in seen_inodes:
+                    continue
+                seen_inodes.add(key)
+                total += st.st_size
+            except OSError:
+                continue
+    except OSError:
+        return 0.0
+    return round(total / (1024 * 1024), 1)
+
+
+def discover_stt_models(models_dir: str | Path = "/models/stt") -> list[dict[str, Any]]:
+    """Inspect local `/models/stt` and return full catalog of supported STT models with install status & size."""
+    root = Path(models_dir)
+    parakeet_dir = root / "parakeet-tdt-0.6b-v3"
+    parakeet_ok = parakeet_dir.is_dir() and all(
+        (parakeet_dir / f).is_file() for f in ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+    )
+    canary_dir = root / "canary-1b-v2"
+    canary_ok = canary_dir.is_dir() and all(
+        (canary_dir / f).is_file() for f in ("encoder.int8.onnx", "decoder.int8.onnx", "tokens.txt")
+    )
+
+    def _whisper_cache_dir(size_id: str) -> Path | None:
+        patterns = {
+            "small": ("models--Systran--faster-whisper-small", "small"),
+            "medium": ("models--Systran--faster-whisper-medium", "medium"),
+            "large-v3-turbo": (
+                "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo",
+                "models--Systran--faster-whisper-large-v3-turbo",
+                "large-v3-turbo",
+            ),
+        }.get(size_id, (size_id,))
+        for pat in patterns:
+            cand = root / pat
+            if cand.is_dir():
+                return cand
+        return None
+
+    small_dir = _whisper_cache_dir("small")
+    turbo_dir = _whisper_cache_dir("large-v3-turbo")
+    medium_dir = _whisper_cache_dir("medium")
+
+    out: list[dict[str, Any]] = []
+    for item in STT_MODELS_CATALOG:
+        mid = item["id"]
+        installed = False
+        size_mb = 0.0
+        if mid == "parakeet-guarded":
+            installed = parakeet_ok
+            size_mb = round(_dir_size_mb(parakeet_dir) + (_dir_size_mb(small_dir) if small_dir else 0.0), 1)
+        elif mid == "parakeet-tdt-0.6b-v3":
+            installed = parakeet_ok
+            size_mb = _dir_size_mb(parakeet_dir)
+        elif mid == "canary-1b-v2":
+            installed = canary_ok
+            size_mb = _dir_size_mb(canary_dir)
+        elif mid == "small":
+            installed = small_dir is not None
+            size_mb = _dir_size_mb(small_dir) if small_dir else 0.0
+        elif mid == "large-v3-turbo":
+            installed = turbo_dir is not None
+            size_mb = _dir_size_mb(turbo_dir) if turbo_dir else 0.0
+        elif mid == "medium":
+            installed = medium_dir is not None
+            size_mb = _dir_size_mb(medium_dir) if medium_dir else 0.0
+        elif mid == "none":
+            installed = True
+            size_mb = 0.0
+        out.append({**item, "installed": installed, "size_mb": size_mb})
+    return out
+
+
+def normalize_stt_config(raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Normalize Alfred's global dual-pass STT configuration with full backward compatibility."""
+    src = dict(raw or {})
+    backend = str(src.get("backend") or os.environ.get("ALFRED_STT_BACKEND") or "hybrid").strip().lower()
+    if backend not in VALID_STT_BACKENDS:
+        backend = "hybrid"
+
+    raw_fast = str(src.get("fast_model") or os.environ.get("ALFRED_STT_FAST_MODEL") or "small").strip()
+    raw_fast_low = raw_fast.lower()
+    # Explicit pass1_model overrides backend+fast_model cleanly when saved from the new STT UI
+    pass1_in = str(src.get("pass1_model") or "").strip().lower()
+    if pass1_in in VALID_STT_PASS1_MODELS:
+        pass1_model = pass1_in
+        if pass1_model == "parakeet-guarded":
+            backend = "hybrid"
+            fast_model = "small"
+        elif pass1_model in ("parakeet-tdt-0.6b-v3", "canary-1b-v2"):
+            backend = "sherpa-onnx"
+            fast_model = pass1_model
+        else:
+            backend = "faster-whisper"
+            fast_model = pass1_model
+    else:
+        if backend == "hybrid":
+            if raw_fast_low in ("parakeet-tdt-0.6b-v3", "canary-1b-v2", "parakeet-guarded"):
+                pass1_model = raw_fast_low
+                fast_model = raw_fast_low
+            else:
+                pass1_model = "parakeet-guarded"
+                fast_model = raw_fast or "small"
+        elif backend == "sherpa-onnx":
+            pass1_model = "canary-1b-v2" if raw_fast_low.startswith("canary") else "parakeet-tdt-0.6b-v3"
+            fast_model = pass1_model
+        else:
+            pass1_model = raw_fast_low if raw_fast_low in VALID_STT_PASS1_MODELS else "small"
+            fast_model = pass1_model
+
+    raw_acc = str(src.get("accurate_model") or src.get("pass2_model") or os.environ.get("ALFRED_STT_ACCURATE_MODEL") or "canary-1b-v2").strip().lower()
+    if raw_acc in ("off", "disabled", "0", ""):
+        raw_acc = "none"
+    if raw_acc.startswith("sherpa-onnx:"):
+        raw_acc = raw_acc.split(":", 1)[1].strip()
+    accurate_model = raw_acc if raw_acc in VALID_STT_PASS2_MODELS else "canary-1b-v2"
+
+    refine_mode = str(src.get("refine_mode") or os.environ.get("ALFRED_STT_REFINE_MODE") or "always").strip().lower()
+    if refine_mode not in VALID_STT_REFINE_MODES:
+        refine_mode = "always"
+
+    guard_mode = str(src.get("guard_mode") or os.environ.get("ALFRED_STT_GUARD_MODE") or "guarded").strip().lower()
+    if guard_mode not in VALID_STT_GUARD_MODES:
+        guard_mode = "guarded"
+
+    def _clamp_int(val: Any, default: int, lo: int, hi: int) -> int:
+        try:
+            return max(lo, min(hi, int(val)))
+        except (TypeError, ValueError):
+            return default
+
+    fast_threads = _clamp_int(src.get("fast_threads") if "fast_threads" in src else os.environ.get("ALFRED_STT_FAST_THREADS"), 2, 1, 8)
+    accurate_threads = _clamp_int(src.get("accurate_threads") if "accurate_threads" in src else os.environ.get("ALFRED_STT_ACCURATE_THREADS"), 4, 1, 8)
+    accurate_beam = _clamp_int(src.get("accurate_beam") if "accurate_beam" in src else os.environ.get("ALFRED_STT_ACCURATE_BEAM"), 2, 1, 5)
+
+    return {
+        "backend": backend,
+        "pass1_model": pass1_model,
+        "fast_model": fast_model,
+        "pass2_model": accurate_model,
+        "accurate_model": accurate_model,
+        "refine_mode": refine_mode,
+        "guard_mode": guard_mode,
+        "fast_threads": fast_threads,
+        "accurate_threads": accurate_threads,
+        "accurate_beam": accurate_beam,
+        "fast_cpus": str(src.get("fast_cpus") or os.environ.get("ALFRED_STT_FAST_CPUS") or "").strip(),
+        "accurate_cpus": str(src.get("accurate_cpus") or os.environ.get("ALFRED_STT_ACCURATE_CPUS") or "").strip(),
+    }

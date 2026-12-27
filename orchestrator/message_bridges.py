@@ -1740,6 +1740,34 @@ def build_local_voice_note_stt() -> STTBackend | None:
             log.warning("Could not load FasterWhisper (%s): %s", size_name, exc)
             return None
 
+    if mode == "canary":
+        canary_dir = os.path.join(models_dir, "canary-1b-v2")
+        if os.path.isdir(canary_dir):
+            try:
+                from audio.stt import SherpaOnnxBackend
+
+                log.info("Loading Canary-1B-v2 INT8 STT for voice notes from %s", canary_dir)
+                return SherpaOnnxBackend(
+                    model_name="canary-1b-v2",
+                    model_dir=canary_dir,
+                    model_type="nemo_canary",
+                    num_threads=4,
+                )
+            except Exception as exc:
+                log.warning("Could not load Canary STT (%s): %s", canary_dir, exc)
+    if mode == "parakeet" and os.path.isdir(parakeet_dir):
+        try:
+            from audio.stt import SherpaOnnxBackend
+
+            log.info("Loading Parakeet TDT INT8 STT for voice notes from %s", parakeet_dir)
+            return SherpaOnnxBackend(
+                model_name="parakeet-tdt-0.6b-v3",
+                model_dir=parakeet_dir,
+                model_type="transducer",
+                num_threads=4,
+            )
+        except Exception as exc:
+            log.warning("Could not load Parakeet STT: %s", exc)
     if mode == "whisper-turbo":
         wb = _build_whisper("large-v3-turbo", threads=4, beam=1)
         if wb is not None:

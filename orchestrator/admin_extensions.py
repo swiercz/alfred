@@ -3128,6 +3128,20 @@ class AdminExtensions:
             except Exception:
                 pass
 
+        sentiment_learning: list[dict[str, Any]] = []
+        if hasattr(self.ctx.pg, "list_sentiment_training_examples"):
+            try:
+                raw_sl = self.ctx.pg.list_sentiment_training_examples(limit=500).get("items") or []
+                sentiment_learning = [
+                    {
+                        k: x.get(k)
+                        for k in ("text_sample", "label", "score", "emotions", "category", "source", "source_ref", "note")
+                    }
+                    for x in raw_sl
+                ]
+            except Exception:
+                pass
+
         return {
             "schema": "alfred-config-snapshot-v1",
             "exported_at": dt.datetime.now().astimezone().isoformat(),
@@ -3135,6 +3149,7 @@ class AdminExtensions:
             "persons": clean_persons,
             "chat_scope_overrides": overrides,
             "ignored_chats": ignored_chats,
+            "sentiment_training_examples": sentiment_learning,
             "config": safe_config,
         }
 
@@ -3152,6 +3167,7 @@ class AdminExtensions:
 
         persons_in = snapshot.get("persons") if isinstance(snapshot.get("persons"), list) else []
         overrides_in = snapshot.get("chat_scope_overrides") if isinstance(snapshot.get("chat_scope_overrides"), list) else []
+        sent_learn_in = snapshot.get("sentiment_training_examples") if isinstance(snapshot.get("sentiment_training_examples"), list) else []
         cfg_in = snapshot.get("config") if isinstance(snapshot.get("config"), dict) else {}
 
         from orchestrator.admin_server import CONFIG_SCHEMA  # noqa: PLC0415
@@ -3165,6 +3181,7 @@ class AdminExtensions:
                 "dry_run": True,
                 "persons_count": len(persons_in) if import_persons else 0,
                 "overrides_count": len(overrides_in) if import_overrides else 0,
+                "sentiment_learning_count": len(sent_learn_in) if import_overrides else 0,
                 "config_keys": sorted(safe_cfg_updates.keys()) if import_config else [],
             }
 
@@ -3207,6 +3224,28 @@ class AdminExtensions:
                 except Exception:
                     continue
 
+        sent_learn_applied = 0
+        if import_overrides and sent_learn_in and hasattr(self.ctx.pg, "upsert_sentiment_training_example"):
+            for sl in sent_learn_in:
+                if not isinstance(sl, dict) or not sl.get("text_sample") or not sl.get("label"):
+                    continue
+                try:
+                    self.ctx.pg.upsert_sentiment_training_example(
+                        text_sample=str(sl.get("text_sample") or ""),
+                        label=str(sl.get("label") or ""),
+                        score=float(sl["score"]) if sl.get("score") is not None else None,
+                        emotions=list(sl.get("emotions") or []) if isinstance(sl.get("emotions"), list) else [],
+                        category=str(sl.get("category") or "all"),
+                        source=str(sl.get("source") or "backup_import"),
+                        source_ref=sl.get("source_ref"),
+                        note=str(sl.get("note") or ""),
+                    )
+                    sent_learn_applied += 1
+                except Exception:
+                    continue
+            if sent_learn_applied and hasattr(self.ctx, "sentiment") and hasattr(self.ctx.sentiment, "reload_learned_examples"):
+                self.ctx.sentiment.reload_learned_examples(bump_redis=True)
+
         cfg_applied: list[str] = []
         if import_config and safe_cfg_updates:
             self.ctx.env_mgr.update(safe_cfg_updates)
@@ -3220,6 +3259,7 @@ class AdminExtensions:
             "dry_run": False,
             "persons_applied": persons_applied,
             "overrides_applied": overrides_applied,
+            "sentiment_learning_applied": sent_learn_applied,
             "config_applied": cfg_applied,
         }
 

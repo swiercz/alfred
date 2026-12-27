@@ -47,9 +47,10 @@ function resolveTabAlias(rawTab, rawSub = null) {
     return ["system", "telemetry"];
   }
   if (t === "config") {
-    if (s === "tts") return ["system", "models"];
+    if (s === "tts" || s === "stt") return ["system", "models"];
     return ["system", "config"];
   }
+  if (t === "stt") return ["system", "models"];
   if (t === "audit") return ["system", "audit"];
   if (t === "cleanup") return ["system", "cleanup"];
   return [TAB_TITLES[t] ? t : "home", s];
@@ -457,6 +458,7 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
     }
   } else if (tab === "sentiment" && resolved === "settings") {
     loadSentimentModelConfig().catch(() => {});
+    window.AlfredWorkspace?.loadSentimentLearning?.();
   } else if (tab === "bridges") {
     if (resolved === "backfill" && !backfillCatalogAll.length) {
       loadBackfillChatsCatalog(false).catch(() => {});
@@ -472,6 +474,7 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
     } else if (resolved === "models") {
       loadOverview().catch(() => {});
       loadGlobalTtsConfig().catch(() => {});
+      window.AlfredWorkspace?.loadSttConfig?.();
       window.AlfredWorkspace?.loadMcpPanel?.();
       window.AlfredWorkspace?.loadRouterExamples?.();
     } else if (resolved === "jobs") {
@@ -863,6 +866,9 @@ async function refreshActiveTab() {
       }
     } else if (activeTab === "sentiment") {
       await loadSentimentTab();
+      if ((activeSubtabs.sentiment || "dashboard") === "settings") {
+        window.AlfredWorkspace?.loadSentimentLearning?.();
+      }
     } else if (activeTab === "bridges") {
       await loadBridgesTab();
     } else if (activeTab === "system") {
@@ -871,6 +877,7 @@ async function refreshActiveTab() {
         await loadOverview();
       } else if (sSub === "models") {
         await Promise.all([loadOverview(), loadGlobalTtsConfig().catch(() => {})]);
+        window.AlfredWorkspace?.loadSttConfig?.();
         window.AlfredWorkspace?.loadMcpPanel?.();
         window.AlfredWorkspace?.loadRouterExamples?.();
       } else if (sSub === "jobs") {
@@ -8488,13 +8495,15 @@ function buildCommandPaletteItems(query) {
     { icon: "🧬", title: "Biometria — Wzorce głosów (WAV)", sub: "Ludzie i Głos → Wzorce głosów", run: () => switchTab("persons", "voiceprints") },
     { icon: "🔎", title: "Biometria — Osoba#, Post factum i L1", sub: "Ludzie i Głos → Osoba# & Post factum", run: () => switchTab("persons", "clusters") },
     { icon: "💚", title: "Analiza sentymentu (+ Eksport .md / PDF)", sub: "Wiedza i Ludzie • Dom (L1), 1:1 domowników, grupy", run: () => switchTab("sentiment", "dashboard") },
+    { icon: "🎓", title: "Uczenie analizy sentymentu (przykłady + piaskownica)", sub: "Analiza sentymentu → Backfill, Model i Uczenie", run: () => switchTab("sentiment", "settings") },
     { icon: "📱", title: "Komunikatory — Konta i Parowanie", sub: "Źródła i Integracje • WhatsApp, Messenger, Signal", run: () => switchTab("bridges", "accounts") },
     { icon: "🔐", title: "Komunikatory — Zakresy (Sejf / Dom)", sub: "Źródła i Integracje • PRIVATE:* vs HOUSEHOLD", run: () => switchTab("bridges", "scopes") },
     { icon: "💬", title: "Komunikatory — Signal Bot (1:1 i Grupy)", sub: "Źródła i Integracje • Ustawienia i grupy Signal", run: () => switchTab("bridges", "signal") },
     { icon: "📊", title: "System — Stan, Zasoby, Kontenery i Testy", sub: "System • CPU/NUMA/RAM, Docker, Golden Prompts", run: () => switchTab("system", "telemetry") },
-    { icon: "🔌", title: "Serwer MCP pamięci Alfreda (JSON-RPC 2.0)", sub: "System → Modele, TTS, Router i MCP", run: () => switchTab("system", "models") },
-    { icon: "🎧", title: "Porównywarka A/B syntezatorów TTS & Globalny Głos", sub: "System → Modele, TTS, Router i MCP", run: () => switchTab("system", "models") },
-    { icon: "🧭", title: "Edytor przykładów Routera E5", sub: "System → Modele, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "🎙️", title: "Globalne modele STT (Pass 1 / Pass 2 / Głosówki)", sub: "System → Modele AI, STT, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "🔌", title: "Serwer MCP pamięci Alfreda (JSON-RPC 2.0)", sub: "System → Modele AI, STT, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "🎧", title: "Porównywarka A/B syntezatorów TTS & Globalny Głos", sub: "System → Modele AI, STT, TTS, Router i MCP", run: () => switchTab("system", "models") },
+    { icon: "🧭", title: "Edytor przykładów Routera E5", sub: "System → Modele AI, STT, TTS, Router i MCP", run: () => switchTab("system", "models") },
     { icon: "⏱️", title: "Kolejki, Harmonogram Cron i Priorytety P0/P1/P2", sub: "System → Kolejki i Harmonogram", run: () => switchTab("system", "jobs") },
     { icon: "⚙️", title: "Konfiguracja .env, Backup i Safety Undo", sub: "System → Konfiguracja i Backup", run: () => switchTab("system", "config") },
     { icon: "📜", title: "Audyt, Logi kontenerów i Prywatność PII", sub: "System → Audyt i Logi", run: () => switchTab("system", "audit") },
@@ -8967,17 +8976,19 @@ function openSentimentEditModal(target, dataObj) {
 async function applyQuickSentimentOverride(target, idOrKey, label) {
   const defaultScore = label === "positive" ? 0.55 : (label === "negative" ? -0.55 : 0.0);
   if (target === "thread") {
-    await apiJson("/api/sentiment/thread/override", {
+    const r = await apiJson("/api/sentiment/thread/override", {
       method: "POST",
       body: JSON.stringify({ thread_key: idOrKey, label, score: defaultScore }),
     });
-    showToast(`✍️ Zmieniono sentyment wątku → ${label === "positive" ? "Pozytywny" : (label === "negative" ? "Napięty" : "Neutralny")}`);
+    const learnedTag = r?.learned_example_saved ? " • 🎓 nauczono silnik" : "";
+    showToast(`✍️ Zmieniono sentyment wątku → ${label === "positive" ? "Pozytywny" : (label === "negative" ? "Napięty" : "Neutralny")}${learnedTag}`);
   } else {
     const r = await apiJson("/api/sentiment/record/override", {
       method: "POST",
       body: JSON.stringify({ sentiment_id: Number(idOrKey), label, score: defaultScore, recompute_parent_thread: true }),
     });
-    showToast(`✍️ Zmieniono sentyment wiadomości${r.parent_recomputed ? " (przeliczono wątek)" : ""}`);
+    const learnedTag = r?.learned_example_saved ? " • 🎓 nauczono silnik" : "";
+    showToast(`✍️ Zmieniono sentyment wiadomości${r.parent_recomputed ? " (przeliczono wątek)" : ""}${learnedTag}`);
   }
   await refreshSentimentAfterOverride(target === "thread" ? idOrKey : (sentimentRowCache.records.get(Number(idOrKey))?.thread_key || ""));
 }
@@ -8994,6 +9005,7 @@ async function refreshSentimentAfterOverride(affectedThreadKey = "") {
   await Promise.all([
     loadSentimentTab({ skipSearchReset: true }),
     runSentimentAsyncSearch({ append: false }),
+    window.AlfredWorkspace?.loadSentimentLearning?.(),
   ]);
 }
 
@@ -12044,7 +12056,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (saveBtn) saveBtn.disabled = true;
     try {
       if (ctx.target === "thread") {
-        await apiJson("/api/sentiment/thread/override", {
+        const r = await apiJson("/api/sentiment/thread/override", {
           method: "POST",
           body: JSON.stringify({
             thread_key: ctx.threadKey,
@@ -12056,7 +12068,7 @@ document.addEventListener("DOMContentLoaded", () => {
             propagate_to_turns: prop,
           }),
         });
-        showToast("✍️ Zapisano ręczną korektę sentymentu wątku");
+        showToast(`✍️ Zapisano ręczną korektę sentymentu wątku${r?.learned_example_saved ? " • 🎓 nauczono silnik" : ""}`);
       } else {
         const r = await apiJson("/api/sentiment/record/override", {
           method: "POST",
@@ -12069,7 +12081,7 @@ document.addEventListener("DOMContentLoaded", () => {
             recompute_parent_thread: prop,
           }),
         });
-        showToast(`✍️ Zapisano ręczną korektę wiadomości${r.parent_recomputed ? " (przeliczono wątek)" : ""}`);
+        showToast(`✍️ Zapisano ręczną korektę wiadomości${r.parent_recomputed ? " (przeliczono wątek)" : ""}${r?.learned_example_saved ? " • 🎓 nauczono silnik" : ""}`);
       }
       const affKey = ctx.threadKey;
       closeSentimentEditModal();

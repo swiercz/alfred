@@ -1002,8 +1002,266 @@
   ws.onTabLoad = function onTabLoad(tab, sub) {
     if (tab === "system" && sub === "models") {
       initTtsAbSelectors();
+      ws.loadSttConfig();
+    } else if (tab === "sentiment" && sub === "settings") {
+      ws.loadSentimentLearning();
     }
   };
+
+  // =========================================================================
+  // 11. GLOBAL STT MODELS CONFIGURATION (Pass 1 / Pass 2 / Voice Notes)
+  // =========================================================================
+
+  function renderSttConfig(data) {
+    if (!data) return;
+    const pill = $("#stt-cfg-status-pill");
+    if (pill) {
+      const p1 = data.pass1_model || data.fast_model || "parakeet-guarded";
+      const p2 = data.pass2_model || data.accurate_model || "canary-1b-v2";
+      const cpus = [data.fast_cpus ? `P1:${data.fast_cpus}` : "", data.accurate_cpus ? `P2:${data.accurate_cpus}` : ""]
+        .filter(Boolean)
+        .join(" / ");
+      const gwOk = data.gateway ? (data.gateway.ok ? " • Gateway OK" : " • Gateway OFF") : "";
+      pill.textContent = `Pass 1: ${p1} → Pass 2: ${p2}${cpus ? ` • CPU ${cpus}` : ""}${gwOk}`;
+      pill.className = "pill pill-ok";
+    }
+    if ($("#stt-cfg-pass1")) $("#stt-cfg-pass1").value = data.pass1_model || "parakeet-guarded";
+    if ($("#stt-cfg-pass2")) $("#stt-cfg-pass2").value = data.pass2_model || "canary-1b-v2";
+    if ($("#stt-cfg-refine")) $("#stt-cfg-refine").value = data.refine_mode || "always";
+    if ($("#stt-cfg-guard")) $("#stt-cfg-guard").value = data.guard_mode || "guarded";
+    if ($("#stt-cfg-fast-threads")) $("#stt-cfg-fast-threads").value = data.fast_threads ?? 2;
+    if ($("#stt-cfg-acc-threads")) $("#stt-cfg-acc-threads").value = data.accurate_threads ?? 4;
+    if ($("#stt-cfg-beam")) $("#stt-cfg-beam").value = data.accurate_beam ?? 2;
+
+    const cards = $("#stt-models-cards");
+    if (cards && Array.isArray(data.models)) {
+      const activeP1 = data.pass1_model;
+      const activeP2 = data.pass2_model;
+      const visibleModels = data.models.filter((m) => m.id !== "none");
+      cards.innerHTML = visibleModels
+        .map((m) => {
+          const isP1 = m.id === activeP1;
+          const isP2 = m.id === activeP2;
+          const border = (isP1 || isP2) ? "border-color:rgba(59,130,246,0.55)" : "";
+          const instPill = m.installed
+            ? `<span class="pill pill-ok">✅ Zainstalowany${m.size_mb > 0 ? ` (${m.size_mb} MB)` : ""}</span>`
+            : `<span class="pill pill-warn">☁️ Brak na dysku</span>`;
+          const activeBadges = [
+            isP1 ? '<span class="pill pill-blue">⚡ Pass 1</span>' : "",
+            isP2 ? '<span class="pill pill-purple">🎯 Pass 2</span>' : "",
+          ].filter(Boolean).join(" ");
+          return `<div class="subcard" style="${border}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;flex-wrap:wrap">
+              <strong style="font-size:12.5px">${esc(m.label || m.id)}</strong>
+              ${instPill}
+            </div>
+            <div class="dbg-pills mt-4">
+              ${activeBadges}
+              <span class="pill pill-muted">WER PL: ${esc(m.wer_pl || "—")}</span>
+              <span class="pill pill-muted">${esc(m.speed_hint || "")}</span>
+            </div>
+            <div class="muted-note mt-4" style="font-size:11.5px">${esc(m.notes || "")}</div>
+          </div>`;
+        })
+        .join("");
+    }
+  }
+
+  ws.loadSttConfig = async function loadSttConfig() {
+    if (!$("#stt-global-card")) return;
+    try {
+      const data = await apiJson("/api/audio/stt/config");
+      renderSttConfig(data);
+    } catch (err) {
+      if ($("#stt-cfg-status-pill")) {
+        $("#stt-cfg-status-pill").textContent = `Błąd: ${err.message}`;
+        $("#stt-cfg-status-pill").className = "pill pill-err";
+      }
+    }
+  };
+
+  async function saveSttConfig() {
+    const btn = $("#btn-stt-cfg-save");
+    const box = $("#stt-cfg-result");
+    const restart = !!$("#stt-cfg-restart")?.checked;
+    const p2 = $("#stt-cfg-pass2")?.value || "canary-1b-v2";
+    const payload = {
+      pass1_model: $("#stt-cfg-pass1")?.value || "parakeet-guarded",
+      pass2_model: p2,
+      accurate_model: p2,
+      refine_mode: $("#stt-cfg-refine")?.value || "always",
+      guard_mode: $("#stt-cfg-guard")?.value || "guarded",
+      fast_threads: Number($("#stt-cfg-fast-threads")?.value || 2),
+      accurate_threads: Number($("#stt-cfg-acc-threads")?.value || 4),
+      accurate_beam: Number($("#stt-cfg-beam")?.value || 2),
+      restart_services: restart,
+    };
+    if (btn) btn.disabled = true;
+    if (box) box.innerHTML = `<div class="muted-note">⏳ Zapisuję konfigurację STT${restart ? " i restartuję audio-gateway + orchestrator" : ""}…</div>`;
+    try {
+      const res = await apiJson("/api/audio/stt/config", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      renderSttConfig(res);
+      const rInfo = Object.entries(res.restarted || {})
+        .map(([k, v]) => `${k}: ${v?.ok === false ? `błąd (${v.error || "?"})` : "zrestartowano"}`)
+        .join(", ");
+      if (box) {
+        box.innerHTML = `<div class="alert alert-ok">✅ Zapisano modele STT: <strong>Pass 1 = ${esc(res.pass1_model)}</strong>, <strong>Pass 2 = ${esc(res.pass2_model)}</strong> (${esc(res.refine_mode)}), głosówki = <strong>${esc(res.guard_mode)}</strong>.${rInfo ? ` Usługi: ${esc(rInfo)}.` : ""}</div>`;
+      }
+      showToast("💾 Zapisano globalną konfigurację modeli STT");
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">Błąd zapisu STT: ${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // =========================================================================
+  // 12. SENTIMENT ADAPTIVE LEARNING (E5 k-NN + User Overrides + Sandbox)
+  // =========================================================================
+
+  function _sentLabelBadge(lbl, score) {
+    const sc = Number(score || 0);
+    const sign = sc >= 0 ? "+" : "";
+    if (lbl === "positive") return `<span class="pill pill-ok">😊 Pozytywny (${sign}${sc.toFixed(2)})</span>`;
+    if (lbl === "negative") return `<span class="pill pill-err">⚡ Napięty (${sign}${sc.toFixed(2)})</span>`;
+    return `<span class="pill pill-blue">⚖️ Neutralny (${sign}${sc.toFixed(2)})</span>`;
+  }
+
+  function renderSentimentLearning(data) {
+    const tbody = $("#sent-learn-tbody");
+    const cntPill = $("#sent-learn-cnt");
+    if (!tbody) return;
+    const items = data.items || [];
+    const byL = data.by_label || {};
+    if (cntPill) {
+      const e5Tag = data.semantic_active ? "E5 aktywne" : "leksykon";
+      cntPill.textContent = `${data.total ?? items.length} przykładów (+${byL.positive || 0} / =${byL.neutral || 0} / -${byL.negative || 0}) • ${e5Tag}`;
+      cntPill.className = `pill ${(data.total || items.length) > 0 ? "pill-ok" : "pill-muted"}`;
+    }
+    tbody.innerHTML = items.length
+      ? items
+          .map((ex) => {
+            const emos = (ex.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+            return `<tr>
+              <td><code>#${ex.example_id}</code></td>
+              <td style="max-width:380px">
+                <div style="font-size:12.5px;white-space:pre-wrap">${esc(ex.text_sample)}</div>
+                ${ex.note ? `<div class="muted-note mt-4">📝 ${esc(ex.note)}</div>` : ""}
+                ${emos ? `<div class="dbg-pills mt-4">${emos}</div>` : ""}
+              </td>
+              <td>${_sentLabelBadge(ex.label, ex.score)}</td>
+              <td class="muted-note">${esc(ex.source || "manual")}</td>
+              <td class="muted-note">${_fmtDateShort(ex.created_at)}</td>
+              <td><button type="button" class="btn btn-danger btn-xs" data-del-sent-learn="${ex.example_id}" title="Usuń przykład uczący i przeładuj silnik sentymentu">🗑️ Usuń</button></td>
+            </tr>`;
+          })
+          .join("")
+      : '<tr><td colspan="6" class="muted-note">Brak wyuczonych przykładów dla tego filtra. Popraw dowolny wątek/wiadomość albo dodaj własny przykład powyżej.</td></tr>';
+  }
+
+  ws.loadSentimentLearning = async function loadSentimentLearning() {
+    if (!$("#sent-learn-tbody")) return;
+    const q = ($("#sent-learn-q")?.value || "").trim();
+    const lbl = ($("#sent-learn-filter-lbl")?.value || "").trim();
+    try {
+      const data = await apiJson(`/api/sentiment/learning?q=${encodeURIComponent(q)}&label=${encodeURIComponent(lbl)}&limit=150`);
+      renderSentimentLearning(data);
+    } catch (err) {
+      $("#sent-learn-tbody").innerHTML = `<tr><td colspan="6" class="alert alert-err">${esc(err.message)}</td></tr>`;
+    }
+  };
+
+  async function addSentimentLearningExample() {
+    const text = ($("#sent-learn-text")?.value || "").trim();
+    const label = $("#sent-learn-label")?.value || "positive";
+    const rawScore = ($("#sent-learn-score")?.value || "").trim();
+    const note = ($("#sent-learn-note")?.value || "").trim();
+    if (text.length < 3) {
+      showToast("Wpisz co najmniej 3 znaki tekstu do nauczenia", true);
+      return;
+    }
+    const btn = $("#btn-sent-learn-add");
+    if (btn) btn.disabled = true;
+    try {
+      const payload = { text_sample: text, label, note };
+      if (rawScore !== "") payload.score = Number(rawScore);
+      const res = await apiJson("/api/sentiment/learning/add", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      if ($("#sent-learn-text")) $("#sent-learn-text").value = "";
+      if ($("#sent-learn-score")) $("#sent-learn-score").value = "";
+      if ($("#sent-learn-note")) $("#sent-learn-note").value = "";
+      showToast(`🎓 Nauczono przykład #${res.example_id} (w pamięci: ${res.loaded_in_memory ?? 0})`);
+      await ws.loadSentimentLearning();
+      if (($("#sent-learn-test-q")?.value || "").trim()) {
+        await testSentimentLearning();
+      }
+    } catch (err) {
+      showToast(`Błąd zapisu przykładu: ${err.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function syncSentimentLearningOverrides() {
+    const btn = $("#btn-sent-learn-sync");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiJson("/api/sentiment/learning/sync-overrides", {
+        method: "POST",
+        body: "{}",
+      });
+      showToast(`📚 Zaimportowano ${res.imported ?? 0} korekt (wątki: ${res.threads_imported ?? 0}, wiadomości: ${res.records_imported ?? 0}; w pamięci: ${res.loaded_in_memory ?? 0})`);
+      await ws.loadSentimentLearning();
+    } catch (err) {
+      showToast(`Błąd synchronizacji korekt: ${err.message}`, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function testSentimentLearning() {
+    const text = ($("#sent-learn-test-q")?.value || "").trim();
+    const out = $("#sent-learn-test-out");
+    if (!text) {
+      showToast("Wpisz zdanie do sprawdzenia", true);
+      return;
+    }
+    if (out) out.innerHTML = '<div class="muted-note">⏳ Oceniam lokalnie (E5 + wyuczone przykłady)…</div>';
+    try {
+      const r = await apiJson("/api/sentiment/learning/test", {
+        method: "POST",
+        body: JSON.stringify({ text }),
+      });
+      const isLearned = String(r.analyzer || "").includes("+learned");
+      const infPct = Math.round(Number(r.learned_influence || 0) * 100);
+      const emos = (r.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+      const matches = r.matched_examples || [];
+      const matchHtml = matches.length
+        ? `<div class="mt-8"><strong style="font-size:11.5px">🎯 Dopasowane wyuczone przykłady (${matches.length}):</strong><ul style="margin:4px 0 0 16px;font-size:11.5px">${matches
+            .map(
+              (m) => `<li><code>#${m.example_id ?? "?"}</code> ${_sentLabelBadge(m.label, m.score)} <span class="pill pill-purple">${Math.round(Number(m.similarity || 0) * 100)}% (${esc(m.mode || "e5")})</span> — „${esc(m.text_sample)}”</li>`
+            )
+            .join("")}</ul></div>`
+        : '<div class="muted-note mt-4" style="font-size:11.5px">Brak bliskich wyuczonych przykładów (ocena z bazowego modelu E5 + leksykonu).</div>';
+      if (out) {
+        out.innerHTML = `<div class="dbg-pills">
+          ${_sentLabelBadge(r.label, r.score)}
+          <span class="pill ${isLearned ? "pill-purple" : "pill-muted"}">${isLearned ? "🎓 " : ""}${esc(r.analyzer || "lexicon")}</span>
+          <span class="pill pill-muted">Pewność: ${Math.round(Number(r.confidence || 0) * 100)}%</span>
+          ${infPct > 0 ? `<span class="pill pill-ok">Wpływ uczenia: ${infPct}%</span>` : ""}
+          ${emos}
+        </div>${matchHtml}`;
+      }
+    } catch (err) {
+      if (out) out.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+    }
+  }
 
   // =========================================================================
   // EVENT WIRING
@@ -1073,6 +1331,18 @@
           .then((r) => {
             showToast(`🗑️ Usunięto przykład #${eid} (przeładowano ${r.reloaded_examples ?? 0} przykładów E5)`);
             return ws.loadRouterExamples();
+          })
+          .catch((err) => showToast(err.message, true));
+        return;
+      }
+      const delSentLearnBtn = e.target.closest("[data-del-sent-learn]");
+      if (delSentLearnBtn) {
+        const eid = Number(delSentLearnBtn.dataset.delSentLearn);
+        if (!confirm(`Usunąć przykład uczący sentymentu #${eid} i przeładować silnik?`)) return;
+        apiJson("/api/sentiment/learning/delete", { method: "POST", body: JSON.stringify({ example_id: eid }) })
+          .then((r) => {
+            showToast(`🗑️ Usunięto przykład #${eid} (pozostało w pamięci: ${r.loaded_in_memory ?? 0})`);
+            return ws.loadSentimentLearning();
           })
           .catch((err) => showToast(err.message, true));
         return;
@@ -1173,6 +1443,28 @@
     // Sentiment Export & Print
     $("#btn-sent-export-md")?.addEventListener("click", exportSentimentMarkdown);
     $("#btn-sent-print")?.addEventListener("click", () => window.print());
+
+    // Global STT Models Configuration
+    $("#btn-stt-cfg-refresh")?.addEventListener("click", () => ws.loadSttConfig());
+    $("#btn-stt-cfg-save")?.addEventListener("click", () => saveSttConfig());
+
+    // Sentiment Adaptive Learning
+    $("#btn-sent-learn-refresh")?.addEventListener("click", () => ws.loadSentimentLearning());
+    $("#btn-sent-learn-sync")?.addEventListener("click", () => syncSentimentLearningOverrides());
+    $("#btn-sent-learn-add")?.addEventListener("click", () => addSentimentLearningExample());
+    $("#btn-sent-learn-test")?.addEventListener("click", () => testSentimentLearning());
+    $("#sent-learn-test-q")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        testSentimentLearning();
+      }
+    });
+    let sentLearnTimer = null;
+    $("#sent-learn-q")?.addEventListener("input", () => {
+      if (sentLearnTimer) clearTimeout(sentLearnTimer);
+      sentLearnTimer = setTimeout(() => ws.loadSentimentLearning(), 220);
+    });
+    $("#sent-learn-filter-lbl")?.addEventListener("change", () => ws.loadSentimentLearning());
 
     // KG Timeline Date Filter & Ego-Graph Isolation
     $("#kg-date-from")?.addEventListener("change", _applyKgFiltersNow);

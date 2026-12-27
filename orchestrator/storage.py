@@ -2363,6 +2363,20 @@ class PostgresStore:
                 ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS manual_note TEXT NOT NULL DEFAULT '';
                 ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS manual_updated_at TIMESTAMPTZ;
                 CREATE INDEX IF NOT EXISTS idx_sentiment_occurred ON sentiment_records (occurred_at DESC);
+                CREATE TABLE IF NOT EXISTS sentiment_training_examples (
+                    example_id BIGSERIAL PRIMARY KEY,
+                    text_sample TEXT NOT NULL,
+                    label TEXT NOT NULL CHECK (label IN ('positive', 'neutral', 'negative')),
+                    score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    emotions TEXT[] NOT NULL DEFAULT '{}',
+                    category TEXT NOT NULL DEFAULT 'all',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    source_ref TEXT UNIQUE,
+                    note TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_sentiment_train_label
+                    ON sentiment_training_examples (label, created_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_cat_occ ON sentiment_records (category, occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_scope ON sentiment_records (scope, occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_thread_occ ON sentiment_records (thread_key, occurred_at ASC);
@@ -8462,6 +8476,7 @@ class PostgresStore:
             "sentiment_threads",
             "sentiment_records",
             "sentiment_reports",
+            "sentiment_training_examples",
             "router_training_queue",
             "router_training_examples",
             "kb_jobs",
@@ -12466,6 +12481,36 @@ class PostgresStore:
                 )
                 turns_updated = int(cur.rowcount or 0)
 
+            cur.execute(
+                "SELECT dialogue_preview, topic, category FROM sentiment_threads WHERE thread_key = %s",
+                (tkey,),
+            )
+            t_meta = cur.fetchone()
+            t_sample = ""
+            t_cat = "all"
+            if t_meta:
+                t_sample = str(t_meta[0] or t_meta[1] or "").strip()
+                t_cat = str(t_meta[2] or "all").strip()
+            if len(t_sample) >= 4:
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO sentiment_training_examples (
+                            text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                        ) VALUES (%s, %s, %s, %s, %s, 'thread_override', %s, %s, NOW())
+                        ON CONFLICT (source_ref) DO UPDATE SET
+                            text_sample = EXCLUDED.text_sample,
+                            label = EXCLUDED.label,
+                            score = EXCLUDED.score,
+                            emotions = EXCLUDED.emotions,
+                            note = EXCLUDED.note,
+                            created_at = NOW()
+                        """,
+                        (t_sample[:1200], eff_label, float(eff_score), clean_emos, t_cat, f"thread:{tkey}", note_clean[:240]),
+                    )
+                except Exception:
+                    pass
+
         return {
             "ok": True,
             "reset": False,
@@ -12477,6 +12522,7 @@ class PostgresStore:
             "manual_override": True,
             "manual_note": note_clean,
             "turns_updated": turns_updated,
+            "learned_example_saved": len(t_sample) >= 4,
         }
 
     def override_sentiment_record(
@@ -12664,6 +12710,33 @@ class PostgresStore:
                         parent_thread_score = new_th_sc
                         parent_thread_label = new_th_lbl
 
+            cur.execute(
+                "SELECT excerpt, category FROM sentiment_records WHERE sentiment_id = %s",
+                (sid,),
+            )
+            r_meta = cur.fetchone()
+            r_sample = str(r_meta[0] or "").strip() if r_meta else ""
+            r_cat = str(r_meta[1] or "all").strip() if r_meta else "all"
+            if len(r_sample) >= 4:
+                try:
+                    cur.execute(
+                        """
+                        INSERT INTO sentiment_training_examples (
+                            text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                        ) VALUES (%s, %s, %s, %s, %s, 'record_override', %s, %s, NOW())
+                        ON CONFLICT (source_ref) DO UPDATE SET
+                            text_sample = EXCLUDED.text_sample,
+                            label = EXCLUDED.label,
+                            score = EXCLUDED.score,
+                            emotions = EXCLUDED.emotions,
+                            note = EXCLUDED.note,
+                            created_at = NOW()
+                        """,
+                        (r_sample[:1200], eff_label, float(eff_score), clean_emos, r_cat, f"record:{sid}", note_clean[:240]),
+                    )
+                except Exception:
+                    pass
+
         return {
             "ok": True,
             "reset": False,
@@ -12677,7 +12750,214 @@ class PostgresStore:
             "parent_recomputed": parent_recomputed,
             "parent_thread_score": parent_thread_score,
             "parent_thread_label": parent_thread_label,
+            "learned_example_saved": len(r_sample) >= 4,
         }
+
+    # ------------------------------------------------------------------
+    # Sentiment Adaptive Learning Examples CRUD
+    # ------------------------------------------------------------------
+
+    def list_sentiment_training_examples(
+        self,
+        *,
+        q: str = "",
+        label: str = "",
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        lim = max(10, min(500, int(limit)))
+        clauses = ["TRUE"]
+        params: list[Any] = []
+        if q.strip():
+            like = f"%{q.strip()}%"
+            clauses.append("(text_sample ILIKE %s OR note ILIKE %s OR source ILIKE %s)")
+            params.extend([like, like, like])
+        lbl = label.strip().lower()
+        if lbl in ("positive", "neutral", "negative"):
+            clauses.append("label = %s")
+            params.append(lbl)
+        with self._tx() as cur:
+            cur.execute("SELECT label, COUNT(*) FROM sentiment_training_examples GROUP BY label")
+            by_label = {str(r[0]): int(r[1]) for r in cur.fetchall()}
+            cur.execute(
+                f"""
+                SELECT example_id, text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                FROM sentiment_training_examples
+                WHERE {' AND '.join(clauses)}
+                ORDER BY created_at DESC, example_id DESC
+                LIMIT %s
+                """,
+                tuple(params) + (lim,),
+            )
+            items = [
+                {
+                    "example_id": int(r[0]),
+                    "text_sample": str(r[1] or ""),
+                    "label": str(r[2] or "neutral"),
+                    "score": round(float(r[3] or 0.0), 3),
+                    "emotions": list(r[4] or []),
+                    "category": str(r[5] or "all"),
+                    "source": str(r[6] or "manual"),
+                    "source_ref": str(r[7]) if r[7] else None,
+                    "note": str(r[8] or ""),
+                    "created_at": r[9].isoformat() if r[9] else None,
+                }
+                for r in cur.fetchall()
+            ]
+        return {
+            "total": sum(by_label.values()),
+            "by_label": {
+                "positive": by_label.get("positive", 0),
+                "neutral": by_label.get("neutral", 0),
+                "negative": by_label.get("negative", 0),
+            },
+            "items": items,
+        }
+
+    def upsert_sentiment_training_example(
+        self,
+        *,
+        text_sample: str,
+        label: str,
+        score: float | None = None,
+        emotions: Sequence[str] | None = None,
+        category: str = "all",
+        source: str = "manual",
+        source_ref: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        txt = re.sub(r"\s+", " ", (text_sample or "")).strip()
+        if len(txt) < 3:
+            raise ValueError("Przykładowy tekst do nauki sentymentu musi mieć co najmniej 3 znaki")
+        lbl = (label or "").strip().lower()
+        if lbl not in ("positive", "neutral", "negative"):
+            raise ValueError("Etykieta musi być jedną z: positive, neutral, negative")
+        if score is None:
+            eff_score = 0.65 if lbl == "positive" else (-0.65 if lbl == "negative" else 0.0)
+        else:
+            eff_score = max(-1.0, min(1.0, float(score)))
+        clean_emos = [str(e).strip() for e in (emotions or []) if str(e).strip()][:3]
+        ref = (source_ref or "").strip() or None
+        with self._tx() as cur:
+            if ref:
+                cur.execute(
+                    """
+                    INSERT INTO sentiment_training_examples (
+                        text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                    ON CONFLICT (source_ref) DO UPDATE SET
+                        text_sample = EXCLUDED.text_sample,
+                        label = EXCLUDED.label,
+                        score = EXCLUDED.score,
+                        emotions = EXCLUDED.emotions,
+                        note = EXCLUDED.note,
+                        created_at = NOW()
+                    RETURNING example_id, created_at
+                    """,
+                    (txt[:1200], lbl, eff_score, clean_emos, (category or "all")[:32], (source or "manual")[:32], ref, (note or "")[:240]),
+                )
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO sentiment_training_examples (
+                        text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, NULL, %s, NOW())
+                    RETURNING example_id, created_at
+                    """,
+                    (txt[:1200], lbl, eff_score, clean_emos, (category or "all")[:32], (source or "manual")[:32], (note or "")[:240]),
+                )
+            row = cur.fetchone()
+        return {
+            "ok": True,
+            "example_id": int(row[0]),
+            "text_sample": txt[:1200],
+            "label": lbl,
+            "score": round(eff_score, 3),
+            "emotions": clean_emos,
+            "source": (source or "manual")[:32],
+            "source_ref": ref,
+            "note": (note or "")[:240],
+            "created_at": row[1].isoformat() if row and row[1] else None,
+        }
+
+    def delete_sentiment_training_example(
+        self,
+        *,
+        example_id: int | None = None,
+        source_ref: str | None = None,
+    ) -> dict[str, Any]:
+        with self._tx() as cur:
+            if example_id is not None:
+                cur.execute("DELETE FROM sentiment_training_examples WHERE example_id = %s", (int(example_id),))
+            elif source_ref:
+                cur.execute("DELETE FROM sentiment_training_examples WHERE source_ref = %s", (str(source_ref).strip(),))
+            else:
+                raise ValueError("Wymagane example_id lub source_ref")
+            removed = int(cur.rowcount)
+        return {"ok": True, "removed": removed}
+
+    def sync_sentiment_training_from_overrides(self, *, include_vaults: bool = True) -> dict[str, Any]:
+        """Import all existing manual_override=TRUE threads and records into `sentiment_training_examples`."""
+        scope_sql = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
+        synced_threads = 0
+        synced_records = 0
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT thread_key, COALESCE(NULLIF(dialogue_preview, ''), topic), label, score, emotions, category, manual_note
+                FROM sentiment_threads
+                WHERE manual_override = TRUE AND {scope_sql}
+                ORDER BY COALESCE(manual_updated_at, analyzed_at) DESC
+                LIMIT 300
+                """
+            )
+            for tkey, txt, lbl, sc, emos, cat, note in cur.fetchall():
+                s = re.sub(r"\s+", " ", str(txt or "")).strip()
+                if len(s) < 4:
+                    continue
+                cur.execute(
+                    """
+                    INSERT INTO sentiment_training_examples (
+                        text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, 'thread_override', %s, %s, NOW())
+                    ON CONFLICT (source_ref) DO UPDATE SET
+                        text_sample = EXCLUDED.text_sample,
+                        label = EXCLUDED.label,
+                        score = EXCLUDED.score,
+                        emotions = EXCLUDED.emotions,
+                        note = EXCLUDED.note
+                    """,
+                    (s[:1200], str(lbl), float(sc or 0.0), list(emos or []), str(cat or "all"), f"thread:{tkey}", str(note or "")[:240]),
+                )
+                synced_threads += 1
+            cur.execute(
+                f"""
+                SELECT sentiment_id, excerpt, label, score, emotions, category, manual_note
+                FROM sentiment_records
+                WHERE manual_override = TRUE AND {scope_sql}
+                ORDER BY COALESCE(manual_updated_at, analyzed_at) DESC
+                LIMIT 300
+                """
+            )
+            for sid, txt, lbl, sc, emos, cat, note in cur.fetchall():
+                s = re.sub(r"\s+", " ", str(txt or "")).strip()
+                if len(s) < 4:
+                    continue
+                cur.execute(
+                    """
+                    INSERT INTO sentiment_training_examples (
+                        text_sample, label, score, emotions, category, source, source_ref, note, created_at
+                    ) VALUES (%s, %s, %s, %s, %s, 'record_override', %s, %s, NOW())
+                    ON CONFLICT (source_ref) DO UPDATE SET
+                        text_sample = EXCLUDED.text_sample,
+                        label = EXCLUDED.label,
+                        score = EXCLUDED.score,
+                        emotions = EXCLUDED.emotions,
+                        note = EXCLUDED.note
+                    """,
+                    (s[:1200], str(lbl), float(sc or 0.0), list(emos or []), str(cat or "all"), f"record:{sid}", str(note or "")[:240]),
+                )
+                synced_records += 1
+        return {"ok": True, "synced_threads": synced_threads, "synced_records": synced_records, "total_synced": synced_threads + synced_records}
 
     def save_sentiment_report(
         self,

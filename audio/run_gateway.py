@@ -83,6 +83,21 @@ def _build_accurate_stt(
     if norm.startswith("sherpa-onnx:"):
         raw = raw.split(":", 1)[1].strip()
         norm = raw.lower()
+    if norm.startswith("parakeet"):
+        pk_dir = os.path.join(models_dir, raw)
+        if not os.path.isdir(pk_dir):
+            pk_dir = os.path.join(models_dir, "parakeet-tdt-0.6b-v3")
+        req_files = ("encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt")
+        if os.path.isdir(pk_dir) and all(os.path.isfile(os.path.join(pk_dir, f)) for f in req_files):
+            return _build_in_pinned_thread(
+                acc_cpus,
+                lambda: SherpaOnnxBackend(
+                    model_name=os.path.basename(pk_dir),
+                    model_dir=pk_dir,
+                    model_type="transducer",
+                    num_threads=acc_threads,
+                ),
+            )
     if norm.startswith("canary"):
         canary_dir = os.path.join(models_dir, raw)
         if not os.path.isdir(canary_dir):
@@ -183,15 +198,28 @@ def build_transcriber(args: argparse.Namespace) -> DualPassTranscriber:
         )
         return DualPassTranscriber(fast=fast, accurate=accurate, policy=policy)
     if args.backend == "sherpa-onnx":
-        fast = _build_in_pinned_thread(
-            fast_cpus,
-            lambda: SherpaOnnxBackend(
-                model_name="parakeet-tdt-0.6b-v3",
-                model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
-                model_type="transducer",
-                num_threads=fast_threads,
-            ),
-        )
+        fm_low = str(args.fast_model or "").strip().lower()
+        if fm_low.startswith("canary"):
+            canary_dir = os.path.join(args.models_dir, "canary-1b-v2")
+            fast = _build_in_pinned_thread(
+                fast_cpus,
+                lambda: SherpaOnnxBackend(
+                    model_name="canary-1b-v2",
+                    model_dir=canary_dir,
+                    model_type="nemo_canary",
+                    num_threads=fast_threads,
+                ),
+            )
+        else:
+            fast = _build_in_pinned_thread(
+                fast_cpus,
+                lambda: SherpaOnnxBackend(
+                    model_name="parakeet-tdt-0.6b-v3",
+                    model_dir=os.path.join(args.models_dir, "parakeet-tdt-0.6b-v3"),
+                    model_type="transducer",
+                    num_threads=fast_threads,
+                ),
+            )
         accurate = _build_accurate_stt(
             args.accurate_model or "canary-1b-v2",
             models_dir=args.models_dir,
@@ -209,7 +237,8 @@ def _load_env_file_overrides() -> None:
         return
     mutable = {
         "ALFRED_AUDIO_SOURCES", "ALFRED_STT_BACKEND", "ALFRED_STT_FAST_MODEL",
-        "ALFRED_STT_ACCURATE_MODEL", "ALFRED_STT_FAST_THREADS", "ALFRED_STT_ACCURATE_THREADS",
+        "ALFRED_STT_ACCURATE_MODEL", "ALFRED_STT_REFINE_MODE", "ALFRED_STT_GUARD_MODE",
+        "ALFRED_STT_FAST_THREADS", "ALFRED_STT_ACCURATE_THREADS",
         "ALFRED_STT_ACCURATE_BEAM", "ALFRED_STT_FAST_CPUS", "ALFRED_STT_ACCURATE_CPUS",
         "ALFRED_SPEAKER_THREADS", "ALFRED_SPEAKER_THRESHOLD", "ALFRED_SPEAKER_MIN_MARGIN",
         "ALFRED_CLUSTER_THRESHOLD", "ALFRED_GATEWAY_TOKEN",
@@ -247,7 +276,11 @@ def main() -> None:
     parser.add_argument("--speaker-threads", type=int, default=int(os.environ.get("ALFRED_SPEAKER_THREADS", "1")))
     parser.add_argument("--models-dir", default=os.environ.get("ALFRED_STT_MODELS_DIR", "/srv/models/stt"))
     parser.add_argument("--silero-onnx", default=os.environ.get("ALFRED_SILERO_ONNX", ""))
-    parser.add_argument("--refine-mode", choices=("always", "selective"), default="always")
+    parser.add_argument(
+        "--refine-mode",
+        choices=("always", "selective"),
+        default=os.environ.get("ALFRED_STT_REFINE_MODE", "always"),
+    )
     parser.add_argument("--min-refine-ms", type=int, default=800)
     parser.add_argument("--confidence-threshold", type=float, default=0.80)
     parser.add_argument("--redis-host", default=os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1"))
