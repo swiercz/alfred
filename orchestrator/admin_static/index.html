@@ -1920,7 +1920,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="grid-4" id="bridge-health-cards"></div>
           <div class="subtab-bar mt-12" data-subtab-group="bridges">
             <button type="button" class="subtab-btn active" data-subtab="accounts">📡 Konta i Parowanie</button>
-            <button type="button" class="subtab-btn" data-subtab="scopes">🔐 Zakresy (Sejf / Dom)</button>
+            <button type="button" class="subtab-btn" data-subtab="scopes">🔐 Zakresy i Ignorowane</button>
             <button type="button" class="subtab-btn" data-subtab="backfill">📥 Backfill i Import</button>
             <button type="button" class="subtab-btn" data-subtab="signal">💬 Signal Bot (1:1 i Grupy)</button>
           </div>
@@ -2052,6 +2052,11 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="PRIVATE:przemek">🔐 Tylko PRIVATE:przemek</option>
                 <option value="PRIVATE:marta">🔐 Tylko PRIVATE:marta</option>
               </select>
+              <select id="chat-scopes-type-filter" class="select-sm" title="Filtruj po typie czatu (grupowy vs 1:1)">
+                <option value="all">🌐 Grupowe i 1:1</option>
+                <option value="group">👥 Tylko grupowe</option>
+                <option value="dm">👤 Tylko 1:1</option>
+              </select>
               <span id="chat-scopes-summary" class="pill pill-muted">0 czatów</span>
             </div>
             <div id="chat-scopes-result" class="mt-8"></div>
@@ -2064,9 +2069,53 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                     <th>Wiadomości</th>
                     <th>Ostatnia</th>
                     <th>Zakres pamięci (1 klik)</th>
+                    <th>Ignorowanie</th>
                   </tr>
                 </thead>
                 <tbody id="chat-scopes-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>🚫 Ignorowane czaty (1:1 i grupowe — WhatsApp, Messenger, Signal)</h2>
+                <div class="muted-note mt-4">Alfred <strong>nigdy nie pobiera, nie archiwizuje, nie backfiluje ani nie kompresuje do L2/L3</strong> wiadomości z poniższych czatów. Możesz dodać dowolny czat (także niepobrany jeszcze z komunikatora) w zakładce <strong>Backfill i Import</strong> albo klikając <code>🚫 Ignoruj</code> powyżej.</div>
+              </div>
+              <div class="btn-row">
+                <span id="ignored-chats-cnt" class="pill pill-muted">0 ignorowanych</span>
+                <button type="button" id="btn-ignored-goto-catalog" class="btn btn-secondary btn-sm" title="Przejdź do pełnej listy czatów 1:1 i grupowych ze wszystkich komunikatorów, aby zignorować dowolny czat">➕ Ignoruj z katalogu czatów →</button>
+              </div>
+            </div>
+            <div class="filter-bar mt-8">
+              <select id="ignored-plat-filter" class="select-sm" title="Filtruj po komunikatorze">
+                <option value="">🌐 Wszystkie komunikatory</option>
+                <option value="whatsapp">💚 WhatsApp</option>
+                <option value="messenger">💙 Messenger</option>
+                <option value="signal">💬 Signal</option>
+              </select>
+              <select id="ignored-type-filter" class="select-sm" title="Filtruj po typie czatu">
+                <option value="all">🌐 Grupowe i 1:1</option>
+                <option value="group">👥 Tylko grupowe</option>
+                <option value="dm">👤 Tylko 1:1</option>
+              </select>
+              <input type="text" id="ignored-q-filter" placeholder="Szukaj ignorowanego czatu…" />
+            </div>
+            <div class="table-wrap mt-8" style="max-height:360px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Czat</th>
+                    <th>Komunikator / Typ</th>
+                    <th>Powód / Dodano</th>
+                    <th>Pozostało w bazie</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="ignored-chats-tbody">
+                  <tr><td colspan="5" class="muted-note">Brak ignorowanych czatów.</td></tr>
+                </tbody>
               </table>
             </div>
           </div>
@@ -2135,6 +2184,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </label>
               <label class="chk chk-memory" title="Wymusza przejście przez starsze strony historii nawet gdy nowsze wiadomości są już w bazie (0 duplikatów)">
                 <input type="checkbox" id="bf-sel-force" checked /> 🔁 Wymuś pełny skan (0 duplikatów)
+              </label>
+              <label class="chk" title="Ukryj z listy czaty dodane do listy ignorowanych">
+                <input type="checkbox" id="bf-sel-hide-ignored" /> 🙈 Ukryj ignorowane
               </label>
               <button type="button" id="btn-bf-sel-run-selected" class="btn btn-primary btn-sm" disabled>📥 Backfill zaznaczonych (0)</button>
             </div>
@@ -3748,6 +3800,43 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Ignore Chat (1:1 or Group) with Optional DB & Memory Purge -->
+  <div id="ignore-chat-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:560px">
+      <div class="card-header">
+        <div>
+          <h2 id="ign-modal-title">🚫 Ignoruj czat</h2>
+          <div id="ign-modal-sub" class="muted-note mt-4"></div>
+        </div>
+        <button type="button" id="btn-ign-modal-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <p class="muted-note mt-8">
+        Ignorowany czat zostanie dodany do trwałej listy wykluczeń (<code>ignored_chats</code>). Alfred <strong>nie będzie już archiwizować nowych wiadomości, backfilować historii ani importować tego czatu</strong>.
+      </p>
+      <div id="ign-modal-preview" class="mt-8">
+        <div class="muted-note">⏳ Sprawdzam istniejące wpisy tego czatu w bazie i pamięci…</div>
+      </div>
+      <div class="edit-field-row mt-12">
+        <label for="ign-modal-reason">Powód (opcjonalnie)</label>
+        <input type="text" id="ign-modal-reason" placeholder="np. spam reklamowy, grupa z pracy, powiadomienia bankowe…" />
+      </div>
+      <div class="controls-toggles mt-12" style="flex-direction:column;align-items:flex-start;gap:8px">
+        <label class="chk">
+          <input type="checkbox" id="ign-modal-del-db" />
+          <span>🗑️ <strong>Usuń istniejące dane czatu z bazy</strong> <span id="ign-modal-db-cnt" class="muted-note">(wiadomości, streszczenia i wpisy sentymentu)</span></span>
+        </label>
+        <label class="chk">
+          <input type="checkbox" id="ign-modal-del-mem" />
+          <span>🧠 <strong>Usuń także pamięć Alfreda utworzoną wyłącznie z tego czatu</strong> <span id="ign-modal-mem-cnt" class="muted-note">(wątki L2 i wyłączne fakty L3 — automatyczny punkt Undo)</span></span>
+        </label>
+      </div>
+      <div class="btn-row mt-12" style="justify-content:flex-end">
+        <button type="button" id="btn-ign-modal-cancel" class="btn btn-secondary btn-sm">Anuluj</button>
+        <button type="button" id="btn-ign-modal-confirm" class="btn btn-danger btn-sm">🚫 Ignoruj czat</button>
+      </div>
     </div>
   </div>
 

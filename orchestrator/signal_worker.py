@@ -555,6 +555,14 @@ class SignalChatWorker:
                 canonical_chat_id = f"dm:signal:{owner_id}:{_digits_tail9(peer) or peer}"
                 chat_label = f"Signal: {peer_p.display_name if peer_p else peer}"
 
+            if hasattr(self.pg, "is_chat_ignored") and self.pg.is_chat_ignored(
+                "signal",
+                chat_id=raw_chat_id,
+                canonical_chat_id=canonical_chat_id,
+                chat_name=gname if is_group else chat_label,
+            ):
+                return
+
             ov = None
             if hasattr(self.pg, "get_chat_scope_override"):
                 ov = self.pg.get_chat_scope_override("signal", canonical_chat_id) or self.pg.get_chat_scope_override("signal", raw_chat_id)
@@ -696,6 +704,14 @@ class SignalChatWorker:
         use_prefix = is_linked_resident_phone  # distinguish Alfred's replies when sharing Przemek's Signal account
 
         if is_group:
+            if hasattr(self.pg, "is_chat_ignored") and self.pg.is_chat_ignored(
+                "signal",
+                chat_id=api_gid,
+                canonical_chat_id=f"signal:group:{gid}",
+                remote_id=gid,
+                chat_name=(group_info.get("name") if group_info else "") or str(msg.get("group_name") or ""),
+            ):
+                return {"action": "ignored_chat", "group_id": api_gid}
             gmode = self._group_mode_for(cfg, gid, api_gid)
             if gmode == "off":
                 return {"action": "ignored_group_off", "group_id": api_gid}

@@ -3121,12 +3121,20 @@ class AdminExtensions:
             if k in env_map and env_map[k] != "":
                 safe_config[k] = env_map[k]
 
+        ignored_chats: list[dict[str, Any]] = []
+        if hasattr(self.ctx.pg, "list_ignored_chats"):
+            try:
+                ignored_chats = self.ctx.pg.list_ignored_chats()
+            except Exception:
+                pass
+
         return {
             "schema": "alfred-config-snapshot-v1",
             "exported_at": dt.datetime.now().astimezone().isoformat(),
             "secrets_included": False,
             "persons": clean_persons,
             "chat_scope_overrides": overrides,
+            "ignored_chats": ignored_chats,
             "config": safe_config,
         }
 
@@ -3179,6 +3187,25 @@ class AdminExtensions:
                 if plat in ("whatsapp", "messenger", "signal") and cid and sc in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
                     self.ctx.pg.set_chat_scope_override(platform=plat, chat_id=cid, scope=sc)
                     overrides_applied += 1
+
+        ignored_in = snapshot.get("ignored_chats") if isinstance(snapshot.get("ignored_chats"), list) else []
+        if import_overrides and hasattr(self.ctx.pg, "set_chat_ignored"):
+            for ig in ignored_in:
+                if not isinstance(ig, dict) or not ig.get("chat_id"):
+                    continue
+                try:
+                    self.ctx.pg.set_chat_ignored(
+                        platform=str(ig.get("platform") or ""),
+                        chat_id=str(ig.get("chat_id") or ""),
+                        canonical_chat_id=ig.get("canonical_chat_id"),
+                        room_id=ig.get("room_id"),
+                        chat_name=str(ig.get("chat_name") or ""),
+                        is_group=bool(ig.get("is_group", False)),
+                        owner_user_id=str(ig.get("owner_user_id") or ""),
+                        reason=str(ig.get("reason") or ""),
+                    )
+                except Exception:
+                    continue
 
         cfg_applied: list[str] = []
         if import_config and safe_cfg_updates:

@@ -2258,6 +2258,22 @@ class PostgresStore:
                     PRIMARY KEY (entity_a_id, entity_b_id),
                     CHECK (entity_a_id < entity_b_id)
                 );
+                CREATE TABLE IF NOT EXISTS ignored_chats (
+                    platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
+                    chat_id TEXT NOT NULL,
+                    canonical_chat_id TEXT,
+                    room_id TEXT,
+                    chat_name TEXT NOT NULL DEFAULT '',
+                    is_group BOOLEAN NOT NULL DEFAULT FALSE,
+                    owner_user_id TEXT NOT NULL DEFAULT '',
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (platform, chat_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_ignored_chats_canon
+                    ON ignored_chats (platform, canonical_chat_id) WHERE canonical_chat_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_ignored_chats_room
+                    ON ignored_chats (platform, room_id) WHERE room_id IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS idx_messages_archive_l2_session
                     ON messages_archive (l2_session_id, sent_at DESC) WHERE l2_session_id IS NOT NULL;
                 ALTER TABLE memory_l2 ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
@@ -3411,6 +3427,16 @@ class PostgresStore:
         eff_sent = sent_at or dt.datetime.now(dt.timezone.utc)
 
         with self._tx() as cur:
+            # 0. Hard ignore-list guard: ignored 1:1 and group chats are NEVER archived
+            if self._is_chat_ignored_cur(
+                cur,
+                platform=platform,
+                chat_id=chat_id,
+                canonical_chat_id=eff_canon,
+                chat_name=chat_name,
+            ):
+                return None
+
             # 1. Check existing row by external_event_id, remote_msg_id, or cross-pairing content fingerprint
             existing: tuple[Any, ...] | None = None
             cur.execute(
@@ -4607,6 +4633,509 @@ class PostgresStore:
                     )
         return stats
 
+    @staticmethod
+    def _normalize_ignored_chat_name(name: str | None) -> str:
+        s = str(name or "").strip()
+        if not s:
+            return ""
+        s = re.sub(r"^signal\s*:\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s*\((?:WA|FB|Signal)\)\s*$", "", s, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", s).strip().lower()
+
+    def _is_chat_ignored_cur(
+        self,
+        cur: Any,
+        *,
+        platform: str,
+        chat_id: str = "",
+        canonical_chat_id: str | None = None,
+        room_id: str | None = None,
+        remote_id: str | None = None,
+        chat_name: str = "",
+    ) -> bool:
+        plat = (platform or "").strip().lower()
+        if plat not in ("signal", "whatsapp", "messenger"):
+            return False
+        raw_cands = [chat_id, canonical_chat_id, room_id, remote_id]
+        cids: list[str] = []
+        for x in raw_cands:
+            sx = str(x or "").strip()
+            if sx and sx not in cids:
+                cids.append(sx)
+        if remote_id and str(remote_id).strip():
+            pref = f"{plat}:{str(remote_id).strip()}"
+            if pref not in cids:
+                cids.append(pref)
+            if plat == "signal":
+                sg = f"signal:group:{str(remote_id).strip()}"
+                if sg not in cids:
+                    cids.append(sg)
+        norm_name = self._normalize_ignored_chat_name(chat_name)
+        phone_tails: list[str] = []
+        if plat == "signal":
+            for x in cids:
+                digs = re.sub(r"\D+", "", x)
+                if len(digs) >= 9 and digs[-9:] not in phone_tails:
+                    phone_tails.append(digs[-9:])
+        try:
+            if cids:
+                cur.execute(
+                    """
+                    SELECT 1 FROM ignored_chats
+                    WHERE platform = %s
+                      AND (
+                        chat_id = ANY(%s)
+                        OR canonical_chat_id = ANY(%s)
+                        OR room_id = ANY(%s)
+                      )
+                    LIMIT 1
+                    """,
+                    (plat, cids, cids, cids),
+                )
+                if cur.fetchone() is not None:
+                    return True
+            if phone_tails:
+                like_pats = [f"%{t}" for t in phone_tails]
+                cur.execute(
+                    """
+                    SELECT 1 FROM ignored_chats
+                    WHERE platform = 'signal'
+                      AND is_group = FALSE
+                      AND (chat_id LIKE ANY(%s) OR COALESCE(canonical_chat_id, '') LIKE ANY(%s))
+                    LIMIT 1
+                    """,
+                    (like_pats, like_pats),
+                )
+                if cur.fetchone() is not None:
+                    return True
+            if norm_name and len(norm_name) >= 2:
+                cur.execute(
+                    """
+                    SELECT chat_name FROM ignored_chats
+                    WHERE platform = %s AND chat_name <> ''
+                    """,
+                    (plat,),
+                )
+                for (ign_nm,) in cur.fetchall():
+                    if self._normalize_ignored_chat_name(ign_nm) == norm_name:
+                        return True
+        except Exception:
+            return False
+        return False
+
+    def is_chat_ignored(
+        self,
+        platform: str,
+        *,
+        chat_id: str = "",
+        canonical_chat_id: str | None = None,
+        room_id: str | None = None,
+        remote_id: str | None = None,
+        chat_name: str = "",
+    ) -> bool:
+        """Check whether a 1:1 or group chat on WhatsApp, Messenger, or Signal is on the ignore list."""
+        with self._tx() as cur:
+            return self._is_chat_ignored_cur(
+                cur,
+                platform=platform,
+                chat_id=chat_id,
+                canonical_chat_id=canonical_chat_id,
+                room_id=room_id,
+                remote_id=remote_id,
+                chat_name=chat_name,
+            )
+
+    def list_ignored_chats(self, *, platform: str = "", chat_type: str = "all") -> list[dict[str, Any]]:
+        """List all ignored 1:1 and group chats with counts of any remaining archived messages."""
+        plat = (platform or "").strip().lower()
+        ct = (chat_type or "all").strip().lower()
+        clauses = ["TRUE"]
+        params: list[Any] = []
+        if plat in ("signal", "whatsapp", "messenger"):
+            clauses.append("ic.platform = %s")
+            params.append(plat)
+        if ct == "group":
+            clauses.append("ic.is_group = TRUE")
+        elif ct == "dm":
+            clauses.append("ic.is_group = FALSE")
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT ic.platform,
+                       ic.chat_id,
+                       ic.canonical_chat_id,
+                       ic.room_id,
+                       ic.chat_name,
+                       ic.is_group,
+                       ic.owner_user_id,
+                       ic.reason,
+                       ic.created_at,
+                       (
+                           SELECT COUNT(*) FROM messages_archive ma
+                           WHERE ma.platform = ic.platform
+                             AND (
+                               ma.chat_id = ic.chat_id
+                               OR COALESCE(ma.canonical_chat_id, ma.chat_id) = ic.chat_id
+                               OR (ic.canonical_chat_id IS NOT NULL AND COALESCE(ma.canonical_chat_id, ma.chat_id) = ic.canonical_chat_id)
+                               OR (ic.room_id IS NOT NULL AND ma.chat_id = ic.room_id)
+                             )
+                       ) AS remaining_msgs
+                FROM ignored_chats ic
+                WHERE {' AND '.join(clauses)}
+                ORDER BY ic.created_at DESC, ic.platform, ic.chat_name
+                """,
+                tuple(params),
+            )
+            return [
+                {
+                    "platform": str(r[0]),
+                    "chat_id": str(r[1]),
+                    "canonical_chat_id": str(r[2]) if r[2] else None,
+                    "room_id": str(r[3]) if r[3] else None,
+                    "chat_name": str(r[4] or r[1]),
+                    "is_group": bool(r[5]),
+                    "chat_type": "group" if r[5] else "dm",
+                    "owner_user_id": str(r[6] or ""),
+                    "reason": str(r[7] or ""),
+                    "created_at": r[8].isoformat() if r[8] else None,
+                    "remaining_messages": int(r[9] or 0),
+                }
+                for r in cur.fetchall()
+            ]
+
+    def set_chat_ignored(
+        self,
+        *,
+        platform: str,
+        chat_id: str,
+        canonical_chat_id: str | None = None,
+        room_id: str | None = None,
+        chat_name: str = "",
+        is_group: bool | None = None,
+        owner_user_id: str = "",
+        reason: str = "",
+    ) -> dict[str, Any]:
+        """Add or update a chat (1:1 or group) on the ignore list so it is never archived or backfilled."""
+        plat = (platform or "").strip().lower()
+        cid = (chat_id or "").strip()
+        if plat not in ("signal", "whatsapp", "messenger"):
+            raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal")
+        if not cid:
+            raise ValueError("Wymagany identyfikator czatu (chat_id)")
+        eff_canon = (canonical_chat_id or "").strip() or None
+        eff_room = (room_id or "").strip() or (cid if cid.startswith("!") else None)
+        eff_name = (chat_name or "").strip()
+        eff_group = is_group
+        eff_owner = (owner_user_id or "").strip().lower()
+        eff_reason = (reason or "").strip()[:240]
+
+        with self._tx() as cur:
+            # Auto-enrich missing metadata from messages_archive if available
+            cands = [x for x in dict.fromkeys((cid, eff_canon, eff_room)) if x]
+            cur.execute(
+                """
+                SELECT MAX(chat_name),
+                       BOOL_OR(is_group),
+                       MAX(owner_user_id),
+                       MAX(canonical_chat_id),
+                       MAX(CASE WHEN chat_id LIKE '!%%' THEN chat_id END)
+                FROM messages_archive
+                WHERE platform = %s
+                  AND (chat_id = ANY(%s) OR COALESCE(canonical_chat_id, chat_id) = ANY(%s))
+                """,
+                (plat, cands, cands),
+            )
+            row = cur.fetchone()
+            if row:
+                if not eff_name and row[0]:
+                    eff_name = str(row[0])
+                if eff_group is None and row[1] is not None:
+                    eff_group = bool(row[1])
+                if not eff_owner and row[2]:
+                    eff_owner = str(row[2])
+                if not eff_canon and row[3]:
+                    eff_canon = str(row[3])
+                if not eff_room and row[4]:
+                    eff_room = str(row[4])
+            if not eff_name:
+                eff_name = cid
+            if eff_group is None:
+                eff_group = False
+
+            cur.execute(
+                """
+                INSERT INTO ignored_chats (
+                    platform, chat_id, canonical_chat_id, room_id, chat_name, is_group, owner_user_id, reason, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                ON CONFLICT (platform, chat_id) DO UPDATE SET
+                    canonical_chat_id = COALESCE(EXCLUDED.canonical_chat_id, ignored_chats.canonical_chat_id),
+                    room_id = COALESCE(EXCLUDED.room_id, ignored_chats.room_id),
+                    chat_name = CASE WHEN EXCLUDED.chat_name <> '' THEN EXCLUDED.chat_name ELSE ignored_chats.chat_name END,
+                    is_group = EXCLUDED.is_group,
+                    owner_user_id = CASE WHEN EXCLUDED.owner_user_id <> '' THEN EXCLUDED.owner_user_id ELSE ignored_chats.owner_user_id END,
+                    reason = CASE WHEN EXCLUDED.reason <> '' THEN EXCLUDED.reason ELSE ignored_chats.reason END
+                RETURNING created_at
+                """,
+                (plat, cid, eff_canon, eff_room, eff_name, bool(eff_group), eff_owner, eff_reason),
+            )
+            created_row = cur.fetchone()
+        return {
+            "ok": True,
+            "platform": plat,
+            "chat_id": cid,
+            "canonical_chat_id": eff_canon,
+            "room_id": eff_room,
+            "chat_name": eff_name,
+            "is_group": bool(eff_group),
+            "owner_user_id": eff_owner,
+            "reason": eff_reason,
+            "created_at": created_row[0].isoformat() if created_row and created_row[0] else None,
+        }
+
+    def remove_chat_ignored(self, *, platform: str, chat_id: str) -> dict[str, Any]:
+        """Remove a chat from the ignore list so future messages and backfills work normally again."""
+        plat = (platform or "").strip().lower()
+        cid = (chat_id or "").strip()
+        if plat not in ("signal", "whatsapp", "messenger"):
+            raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal")
+        if not cid:
+            raise ValueError("Wymagany identyfikator czatu (chat_id)")
+        with self._tx() as cur:
+            cur.execute(
+                """
+                DELETE FROM ignored_chats
+                WHERE platform = %s AND (chat_id = %s OR canonical_chat_id = %s OR room_id = %s)
+                """,
+                (plat, cid, cid, cid),
+            )
+            removed = int(cur.rowcount)
+        return {"ok": True, "platform": plat, "chat_id": cid, "removed": removed}
+
+    def purge_chat_data(
+        self,
+        *,
+        platform: str,
+        chat_id: str,
+        canonical_chat_id: str | None = None,
+        room_id: str | None = None,
+        chat_name: str = "",
+        delete_db: bool = True,
+        delete_memory: bool = True,
+        include_vaults: bool = False,
+        dry_run: bool = True,
+    ) -> dict[str, Any]:
+        """Preview or delete all DB records (messages, digests, sentiment) and/or derived memory (L2, exclusive L3) for one chat."""
+        plat = (platform or "").strip().lower()
+        cid = (chat_id or "").strip()
+        if plat not in ("signal", "whatsapp", "messenger"):
+            raise ValueError("Platforma musi być jedną z: whatsapp, messenger, signal")
+        if not cid:
+            raise ValueError("Wymagany identyfikator czatu (chat_id)")
+
+        cands = [x for x in dict.fromkeys((cid, (canonical_chat_id or "").strip(), (room_id or "").strip())) if x]
+        scope_sql = "" if include_vaults else " AND scope NOT LIKE 'PRIVATE:%%'"
+
+        with self._tx() as cur:
+            # Expand candidate chat IDs via any already-stored ignored_chats record
+            cur.execute(
+                """
+                SELECT chat_id, canonical_chat_id, room_id, chat_name
+                FROM ignored_chats
+                WHERE platform = %s AND (chat_id = ANY(%s) OR canonical_chat_id = ANY(%s) OR room_id = ANY(%s))
+                """,
+                (plat, cands, cands, cands),
+            )
+            eff_name = (chat_name or "").strip()
+            for r in cur.fetchall():
+                for v in r[:3]:
+                    if v and str(v) not in cands:
+                        cands.append(str(v))
+                if not eff_name and r[3]:
+                    eff_name = str(r[3])
+
+            # Locate matching messages in messages_archive
+            cur.execute(
+                f"""
+                SELECT msg_id, chat_id, COALESCE(canonical_chat_id, chat_id), l2_session_id
+                FROM messages_archive
+                WHERE platform = %s
+                  AND (chat_id = ANY(%s) OR COALESCE(canonical_chat_id, chat_id) = ANY(%s))
+                  {scope_sql}
+                """,
+                (plat, cands, cands),
+            )
+            msg_rows = cur.fetchall()
+            msg_ids = [int(r[0]) for r in msg_rows]
+            all_cids = list(dict.fromkeys([*cands, *[str(r[1]) for r in msg_rows if r[1]], *[str(r[2]) for r in msg_rows if r[2]]]))
+            cand_l2_sids = sorted({str(r[3]) for r in msg_rows if r[3]})
+
+            # Digests matching this chat
+            cur.execute(
+                f"""
+                SELECT digest_id FROM message_digests
+                WHERE platform = %s
+                  AND (chat_id = ANY(%s) OR (%s <> '' AND chat_name = %s))
+                  {scope_sql}
+                """,
+                (plat, all_cids, eff_name, eff_name),
+            )
+            digest_ids = [int(r[0]) for r in cur.fetchall()]
+
+            # Sentiment records & threads belonging to this chat
+            sent_rec_ids: list[int] = []
+            if msg_ids:
+                cur.execute(
+                    f"""
+                    SELECT sentiment_id FROM sentiment_records
+                    WHERE source_kind = 'message' AND source_id = ANY(%s) {scope_sql}
+                    """,
+                    (msg_ids,),
+                )
+                sent_rec_ids = [int(r[0]) for r in cur.fetchall()]
+            cur.execute(
+                f"""
+                SELECT thread_id FROM sentiment_threads
+                WHERE source_kind = 'message'
+                  AND platform = %s
+                  AND (chat_id = ANY(%s) OR canonical_chat_id = ANY(%s))
+                  {scope_sql}
+                """,
+                (plat, all_cids, all_cids),
+            )
+            sent_thread_ids = [int(r[0]) for r in cur.fetchall()]
+
+            # Exclusive L2 sessions (sessions linked to these messages with NO L1 voice & NO messages from other chats)
+            excl_l2_sids: list[str] = []
+            excl_l3_rows: list[dict[str, Any]] = []
+            if cand_l2_sids:
+                cur.execute(
+                    f"""
+                    SELECT m.session_id
+                    FROM memory_l2 m
+                    WHERE m.session_id = ANY(%s)
+                      {'' if include_vaults else "AND m.scope NOT LIKE 'PRIVATE:%%'"}
+                      AND NOT EXISTS (
+                          SELECT 1 FROM memory_l1 l1 WHERE l1.session_id = m.session_id
+                      )
+                      AND NOT EXISTS (
+                          SELECT 1 FROM messages_archive ma2
+                          WHERE ma2.l2_session_id = m.session_id
+                            AND NOT (ma2.msg_id = ANY(%s))
+                      )
+                    """,
+                    (cand_l2_sids, msg_ids or [-1]),
+                )
+                excl_l2_sids = [str(r[0]) for r in cur.fetchall()]
+
+            # Exclusive L3 facts whose ALL memory_l3_sources come solely from excl_l2_sids
+            if excl_l2_sids:
+                cur.execute(
+                    f"""
+                    SELECT f.fact_id, f.scope, f.flags, f.known_to, f.hidden_from, f.owner_id,
+                           f.category, f.content, f.source, f.confidence, f.confirmed,
+                           f.fact_date, f.fact_date_source, f.source_occurred_at
+                    FROM memory_l3 f
+                    WHERE EXISTS (
+                        SELECT 1 FROM memory_l3_sources s1
+                        WHERE s1.fact_id = f.fact_id AND s1.l2_session_id = ANY(%s)
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM memory_l3_sources s2
+                        WHERE s2.fact_id = f.fact_id AND NOT (s2.l2_session_id = ANY(%s))
+                    )
+                    {'' if include_vaults else "AND f.scope NOT LIKE 'PRIVATE:%%'"}
+                    """,
+                    (excl_l2_sids, excl_l2_sids),
+                )
+                for r in cur.fetchall():
+                    excl_l3_rows.append(
+                        {
+                            "fact_id": int(r[0]),
+                            "scope": str(r[1]),
+                            "flags": list(r[2] or []),
+                            "known_to": list(r[3] or []),
+                            "hidden_from": list(r[4] or []),
+                            "owner_id": str(r[5] or "przemek"),
+                            "category": str(r[6] or "fact"),
+                            "content": str(r[7] or ""),
+                            "source": str(r[8] or "chat"),
+                            "confidence": float(r[9] or 0.8),
+                            "confirmed": bool(r[10]),
+                            "fact_date": r[11].isoformat() if r[11] else None,
+                            "fact_date_source": str(r[12] or "source"),
+                            "source_occurred_at": r[13].isoformat() if r[13] else None,
+                        }
+                    )
+
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "platform": plat,
+                    "chat_id": cid,
+                    "chat_name": eff_name or cid,
+                    "include_vaults": bool(include_vaults),
+                    "messages": len(msg_ids),
+                    "digests": len(digest_ids),
+                    "sentiment_records": len(sent_rec_ids),
+                    "sentiment_threads": len(sent_thread_ids),
+                    "l2_sessions": len(excl_l2_sids),
+                    "l3_facts": len(excl_l3_rows),
+                    "l3_samples": [f["content"][:120] for f in excl_l3_rows[:5]],
+                    "total_db": len(msg_ids) + len(digest_ids) + len(sent_rec_ids) + len(sent_thread_ids),
+                    "total_memory": len(excl_l2_sids) + len(excl_l3_rows),
+                }
+
+            del_msgs = 0
+            del_digests = 0
+            del_sent_rec = 0
+            del_sent_th = 0
+            del_l2 = 0
+            del_l3 = 0
+
+            if delete_db:
+                if sent_rec_ids:
+                    cur.execute("DELETE FROM sentiment_records WHERE sentiment_id = ANY(%s)", (sent_rec_ids,))
+                    del_sent_rec = int(cur.rowcount)
+                if sent_thread_ids:
+                    cur.execute("DELETE FROM sentiment_threads WHERE thread_id = ANY(%s)", (sent_thread_ids,))
+                    del_sent_th = int(cur.rowcount)
+                if msg_ids:
+                    cur.execute("DELETE FROM messages_archive WHERE msg_id = ANY(%s)", (msg_ids,))
+                    del_msgs = int(cur.rowcount)
+                if digest_ids:
+                    cur.execute("DELETE FROM message_digests WHERE digest_id = ANY(%s)", (digest_ids,))
+                    del_digests = int(cur.rowcount)
+
+            if delete_memory:
+                excl_l3_ids = [int(f["fact_id"]) for f in excl_l3_rows]
+                if excl_l3_ids:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (excl_l3_ids,))
+                    del_l3 = int(cur.rowcount)
+                if excl_l2_sids:
+                    cur.execute("UPDATE messages_archive SET l2_session_id = NULL, compressed_to_l2 = FALSE WHERE l2_session_id = ANY(%s)", (excl_l2_sids,))
+                    cur.execute("DELETE FROM memory_l2 WHERE session_id = ANY(%s)", (excl_l2_sids,))
+                    del_l2 = int(cur.rowcount)
+
+        return {
+            "ok": True,
+            "dry_run": False,
+            "platform": plat,
+            "chat_id": cid,
+            "chat_name": eff_name or cid,
+            "include_vaults": bool(include_vaults),
+            "delete_db": bool(delete_db),
+            "delete_memory": bool(delete_memory),
+            "messages": del_msgs,
+            "digests": del_digests,
+            "sentiment_records": del_sent_rec,
+            "sentiment_threads": del_sent_th,
+            "l2_sessions": del_l2,
+            "l3_facts": del_l3,
+            "deleted_l3_facts": excl_l3_rows if (delete_memory and del_l3 > 0) else [],
+            "total_deleted": del_msgs + del_digests + del_sent_rec + del_sent_th + del_l2 + del_l3,
+        }
+
     def get_chat_scope_override(self, platform: str, chat_id: str, canonical_chat_id: str | None = None) -> str | None:
         cids = [c for c in dict.fromkeys((canonical_chat_id, chat_id)) if c]
         if not cids:
@@ -4740,7 +5269,18 @@ class PostgresStore:
                            WHERE co.platform = g.platform
                              AND (co.chat_id = g.eff_chat_id OR co.chat_id = ANY(g.room_ids))
                        ) AS has_override,
-                       g.seen_owners
+                       g.seen_owners,
+                       EXISTS (
+                           SELECT 1 FROM ignored_chats ic
+                           WHERE ic.platform = g.platform
+                             AND (
+                               ic.chat_id = g.eff_chat_id
+                               OR ic.chat_id = ANY(g.room_ids)
+                               OR ic.canonical_chat_id = g.eff_chat_id
+                               OR ic.room_id = ANY(g.room_ids)
+                             )
+                       ) AS is_ignored,
+                       g.room_ids[1] AS sample_room_id
                 FROM grouped g
                 ORDER BY g.msg_count DESC, g.latest DESC
                 LIMIT 120
@@ -4759,6 +5299,8 @@ class PostgresStore:
                     "latest": r[8].isoformat() if r[8] else None,
                     "has_override": bool(r[9]),
                     "seen_by_owners": sorted(str(x) for x in (r[10] or []) if x),
+                    "ignored": bool(r[11]),
+                    "room_id": str(r[12]) if r[12] and str(r[12]).startswith("!") else None,
                 }
                 for r in cur.fetchall()
             ]
@@ -7914,6 +8456,7 @@ class PostgresStore:
             "messages_archive",
             "message_digests",
             "chat_scope_overrides",
+            "ignored_chats",
             "proactive_reminders",
             "notifications",
             "sentiment_threads",

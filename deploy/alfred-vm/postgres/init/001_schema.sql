@@ -360,6 +360,23 @@ CREATE TABLE IF NOT EXISTS chat_scope_overrides (
     PRIMARY KEY (platform, chat_id)
 );
 
+CREATE TABLE IF NOT EXISTS ignored_chats (
+    platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
+    chat_id TEXT NOT NULL,
+    canonical_chat_id TEXT,
+    room_id TEXT,
+    chat_name TEXT NOT NULL DEFAULT '',
+    is_group BOOLEAN NOT NULL DEFAULT FALSE,
+    owner_user_id TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (platform, chat_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ignored_chats_canon
+    ON ignored_chats (platform, canonical_chat_id) WHERE canonical_chat_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ignored_chats_room
+    ON ignored_chats (platform, room_id) WHERE room_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS bridge_health (
     bridge_name TEXT PRIMARY KEY,
     status TEXT NOT NULL,

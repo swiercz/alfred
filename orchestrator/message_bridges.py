@@ -686,6 +686,7 @@ class MatrixReadOnlyIngestor:
             "urgent_alerts": 0,
             "skipped_management": 0,
             "skipped_unbridged": 0,
+            "skipped_ignored": 0,
             "errors": 0,
         }
 
@@ -866,6 +867,16 @@ class MatrixReadOnlyIngestor:
         )
         if platform is None:
             self.stats["skipped_unbridged"] += 1
+            return None, None
+
+        # Skip ignored chats BEFORE media downloads or voice-note STT transcription (0 wasted CPU/IO)
+        if hasattr(self.store, "is_chat_ignored") and self.store.is_chat_ignored(
+            platform,
+            chat_id=room_id,
+            room_id=room_id,
+            chat_name=meta.name,
+        ):
+            self.stats["skipped_ignored"] += 1
             return None, None
 
         # Matrix `m.replace` (message edits + mautrix async media backfill):
@@ -1292,6 +1303,7 @@ class MatrixReadOnlyIngestor:
                     if not any(uid.lower().startswith(p) for p in _MANAGEMENT_BOT_PREFIXES)
                 }
                 room_is_group = len(human_members) > 2
+                ident_canon: str | None = None
                 if self._bridge_identity_lookup is not None:
                     try:
                         ident = self._bridge_identity_lookup(
@@ -1299,8 +1311,21 @@ class MatrixReadOnlyIngestor:
                         ) or {}
                         if ident.get("is_group") is not None:
                             room_is_group = bool(ident["is_group"])
+                        if ident.get("canonical_chat_id"):
+                            ident_canon = str(ident["canonical_chat_id"])
                     except Exception:
                         pass
+
+                # Skip ignored 1:1 and group chats immediately without fetching Synapse history pages
+                if hasattr(self.store, "is_chat_ignored") and self.store.is_chat_ignored(
+                    plat,
+                    chat_id=room_id,
+                    canonical_chat_id=ident_canon,
+                    room_id=room_id,
+                    chat_name=meta.name,
+                ):
+                    self.stats["skipped_ignored"] += 1
+                    continue
 
                 if ct_norm == "group" and not room_is_group:
                     continue
@@ -1447,10 +1472,18 @@ class MatrixReadOnlyIngestor:
         now: dt.datetime | None = None,
     ) -> None:
         assert self.llm is not None
+        first = batch[0][1]
+        if hasattr(self.store, "is_chat_ignored") and self.store.is_chat_ignored(
+            first.platform,
+            chat_id=first.chat_id,
+            canonical_chat_id=first.canonical_chat_id,
+            room_id=first.chat_id if str(first.chat_id).startswith("!") else None,
+            chat_name=first.chat_name,
+        ):
+            return
         ref_now = (now or dt.datetime.now(dt.timezone.utc)).astimezone()
         today_date = ref_now.date()
         today_str = format_polish_today(ref_now)
-        first = batch[0][1]
         platform_label = "WhatsApp" if first.platform == "whatsapp" else "Messenger"
         source = f"{platform_label}: {first.chat_name}"
         audience = "domowników (Przemka i Marty)" if first.is_group else owner.capitalize()
@@ -1879,8 +1912,16 @@ def import_whatsapp_export(
     total_parsed = 0
     total_saved = 0
     chats_imported: list[str] = []
+    skipped_ignored: list[str] = []
     for cname, txt in texts:
         msgs = parse_whatsapp_export_text(txt, chat_name=cname, owner_user_id=owner_user_id, is_group=is_group)
+        if hasattr(store, "is_chat_ignored") and store.is_chat_ignored(
+            "whatsapp",
+            chat_id=msgs[0].chat_id if msgs else "",
+            chat_name=cname,
+        ):
+            skipped_ignored.append(cname)
+            continue
         total_parsed += len(msgs)
         eff_group = msgs[0].is_group if msgs else bool(is_group)
         eff_scope = resolve_chat_scope(
@@ -1913,6 +1954,7 @@ def import_whatsapp_export(
 
     return {
         "chats": chats_imported,
+        "skipped_ignored_chats": skipped_ignored,
         "parsed": total_parsed,
         "saved_new": total_saved,
         "duplicates_skipped": max(0, total_parsed - total_saved),
@@ -2282,6 +2324,13 @@ def import_messenger_export(
             matched_canon = existing_by_name_group.get((_fold_match(cname), is_group))
 
         canon_cid = matched_canon or base_chat_id
+        if hasattr(store, "is_chat_ignored") and store.is_chat_ignored(
+            "messenger",
+            chat_id=base_chat_id,
+            canonical_chat_id=canon_cid,
+            chat_name=cname,
+        ):
+            continue
         if matched_canon:
             merged_existing_cnt += 1
 

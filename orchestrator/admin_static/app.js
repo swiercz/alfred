@@ -116,6 +116,8 @@ let kgCache = { entities: [], relations: [] };
 let kgExplorer = null;
 let kgActiveSubtab = "entities";
 let bridgeChatsCache = [];
+let bridgeIgnoredCache = [];
+let ignoreModalCtx = null;
 let backfillCatalogAll = [];
 let backfillCatalogFiltered = [];
 let backfillSelPlatform = "";
@@ -6501,9 +6503,12 @@ function renderBridgeChatScopesTable() {
   const scFilter = $("#chat-scopes-scope-filter")?.value || "";
   const platFilter = ($("#chat-scopes-platform-filter")?.value || "").trim().toLowerCase();
   const ownerFilter = ($("#chat-scopes-owner-filter")?.value || "").trim().toLowerCase();
+  const typeFilter = ($("#chat-scopes-type-filter")?.value || "all").trim().toLowerCase();
   const filtered = (bridgeChatsCache || []).filter((c) => {
     if (scFilter && c.scope !== scFilter) return false;
     if (platFilter && String(c.platform || "").trim().toLowerCase() !== platFilter) return false;
+    if (typeFilter === "group" && !c.is_group) return false;
+    if (typeFilter === "dm" && c.is_group) return false;
     if (ownerFilter) {
       const owners = (Array.isArray(c.seen_by_owners) && c.seen_by_owners.length ? c.seen_by_owners : [c.owner_user_id])
         .filter(Boolean)
@@ -6526,14 +6531,18 @@ function renderBridgeChatScopesTable() {
   tbody.innerHTML = filtered.map((c) => {
     const isVault = String(c.scope || "").startsWith("PRIVATE:");
     const overrideTag = c.has_override ? ' <span class="pill pill-blue" title="Ręcznie nadpisano w panelu">ręczny</span>' : "";
+    const ignTag = c.ignored ? ' <span class="pill pill-err" title="Ten czat jest na liście ignorowanych">🚫 Ignorowany</span>' : "";
     const chatPerson = !c.is_group ? findPersonInCache(c.chat_name) : null;
     const chatPersonBadge = chatPerson ? ` ${personLinkPillHtml(chatPerson)}` : "";
     const seenOwners = Array.isArray(c.seen_by_owners) && c.seen_by_owners.length ? c.seen_by_owners : [c.owner_user_id].filter(Boolean);
     const ownerInfoHtml = seenOwners.length >= 2
       ? `<span class="pill pill-ok" title="Wspólny czat zdeduplikowany z parowań: ${esc(seenOwners.join(", "))}">👥 ${seenOwners.map((o) => esc(o.charAt(0).toUpperCase() + o.slice(1))).join(" + ")}</span>`
       : `właściciel: ${personLinkPillHtml(seenOwners[0] || c.owner_user_id)}`;
-    return `<tr>
-      <td><strong>${esc(c.chat_name)}</strong>${chatPersonBadge}${overrideTag} <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(c.platform)}" data-chat-id="${esc(c.chat_id)}" data-chat-name="${esc(c.chat_name)}" title="Podgląd wątku czatu w dymkach">💬</button><div class="muted-note mt-4">${ownerInfoHtml}</div></td>
+    const ignBtn = c.ignored
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-unignore-plat="${esc(c.platform)}" data-unignore-id="${esc(c.chat_id)}" data-unignore-name="${esc(c.chat_name)}" title="Przestań ignorować ten czat">✅ Przywróć</button>`
+      : `<button type="button" class="btn btn-danger btn-xs" data-ignore-scope-plat="${esc(c.platform)}" data-ignore-scope-id="${esc(c.chat_id)}" title="Ignoruj ten czat (z opcją usunięcia z bazy i pamięci)">🚫 Ignoruj</button>`;
+    return `<tr${c.ignored ? ' style="opacity:0.72"' : ""}>
+      <td><strong>${esc(c.chat_name)}</strong>${chatPersonBadge}${overrideTag}${ignTag} <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(c.platform)}" data-chat-id="${esc(c.chat_id)}" data-chat-name="${esc(c.chat_name)}" title="Podgląd wątku czatu w dymkach">💬</button><div class="muted-note mt-4">${ownerInfoHtml}</div></td>
       <td><span class="pill pill-purple">${esc(c.platform)}</span> <span class="pill pill-muted">${c.is_group ? "Grupa" : "1:1"}</span></td>
       <td><strong>${c.messages_count}</strong> <span class="muted-note">(L2: ${c.compressed_count})</span></td>
       <td class="muted-note">${fmtTime(c.latest)}</td>
@@ -6544,8 +6553,185 @@ function renderBridgeChatScopesTable() {
           <option value="PRIVATE:marta" ${c.scope === "PRIVATE:marta" ? "selected" : ""}>🔐 PRIVATE:marta</option>
         </select>
       </td>
+      <td>${ignBtn}</td>
     </tr>`;
-  }).join("") || `<tr><td colspan="5" class="muted-note">${debugModeEnabled ? "Brak zarchiwizowanych czatów pasujących do filtra." : "Brak wspólnych czatów HOUSEHOLD (czaty sejfowe są ukryte w trybie normalnym — włącz tryb Debug, aby zarządzać wszystkimi)."}</td></tr>`;
+  }).join("") || `<tr><td colspan="6" class="muted-note">${debugModeEnabled ? "Brak zarchiwizowanych czatów pasujących do filtra." : "Brak wspólnych czatów HOUSEHOLD (czaty sejfowe są ukryte w trybie normalnym — włącz tryb Debug, aby zarządzać wszystkimi)."}</td></tr>`;
+}
+
+function renderIgnoredChatsTable() {
+  const tbody = $("#ignored-chats-tbody");
+  const cntPill = $("#ignored-chats-cnt");
+  if (!tbody) return;
+  const platF = ($("#ignored-plat-filter")?.value || "").trim().toLowerCase();
+  const typeF = ($("#ignored-type-filter")?.value || "all").trim().toLowerCase();
+  const qF = ($("#ignored-q-filter")?.value || "").trim().toLowerCase();
+  const all = bridgeIgnoredCache || [];
+  if (cntPill) {
+    cntPill.textContent = `${all.length} ignorowanych`;
+    cntPill.className = `pill ${all.length > 0 ? "pill-warn" : "pill-muted"}`;
+  }
+  const filtered = all.filter((c) => {
+    if (platF && String(c.platform || "").toLowerCase() !== platF) return false;
+    if (typeF === "group" && !c.is_group) return false;
+    if (typeF === "dm" && c.is_group) return false;
+    if (qF) {
+      const hay = [c.chat_name, c.chat_id, c.canonical_chat_id, c.reason].map((v) => String(v || "")).join(" ").toLowerCase();
+      if (!hay.includes(qF)) return false;
+    }
+    return true;
+  });
+  tbody.innerHTML = filtered.length
+    ? filtered.map((c) => `<tr>
+        <td>
+          <strong>${c.is_group ? "👥" : "👤"} ${esc(c.chat_name || c.chat_id)}</strong>
+          <div class="muted-note mt-4"><code>${esc(c.chat_id)}</code>${c.owner_user_id ? ` • konto: ${esc(c.owner_user_id)}` : ""}</div>
+        </td>
+        <td><span class="pill pill-purple">${esc(c.platform)}</span> <span class="pill pill-muted">${c.is_group ? "Grupowy" : "1:1"}</span></td>
+        <td>
+          ${c.reason ? `<div>${esc(c.reason)}</div>` : '<span class="muted-note">—</span>'}
+          <div class="muted-note mt-4">${fmtTime(c.created_at)}</div>
+        </td>
+        <td>
+          ${Number(c.remaining_messages || 0) > 0
+            ? `<span class="pill pill-warn">${c.remaining_messages} wiad. w bazie</span>`
+            : '<span class="pill pill-ok">0 (czysto)</span>'}
+        </td>
+        <td>
+          <div class="btn-row">
+            <button type="button" class="btn btn-secondary btn-xs" data-ign-purge-plat="${esc(c.platform)}" data-ign-purge-id="${esc(c.chat_id)}" title="Sprawdź i usuń pozostałe dane z bazy i pamięci">🧹 Wyczyść dane</button>
+            <button type="button" class="btn btn-primary btn-xs" data-unignore-plat="${esc(c.platform)}" data-unignore-id="${esc(c.chat_id)}" data-unignore-name="${esc(c.chat_name || c.chat_id)}" title="Usuń z listy ignorowanych — przyszłe wiadomości i backfill będą znowu działać">✅ Przywróć</button>
+          </div>
+        </td>
+      </tr>`).join("")
+    : `<tr><td colspan="5" class="muted-note">${all.length ? "Brak ignorowanych czatów pasujących do filtra." : "Brak ignorowanych czatów — wszystkie 1:1 i grupowe czaty są aktywne."}</td></tr>`;
+}
+
+function updateIgnoreModalBtnLabel() {
+  const btn = $("#btn-ign-modal-confirm");
+  if (!btn) return;
+  const delDb = !!$("#ign-modal-del-db")?.checked;
+  const delMem = !!$("#ign-modal-del-mem")?.checked;
+  if (ignoreModalCtx?.purgeOnly) {
+    btn.textContent = (delDb || delMem) ? "🧹 Usuń zaznaczone dane" : "Wybierz co usunąć";
+    btn.disabled = !(delDb || delMem);
+  } else {
+    btn.disabled = false;
+    btn.textContent = (delDb || delMem) ? "🚫 Ignoruj i usuń zaznaczone" : "🚫 Ignoruj czat (zachowaj istniejące)";
+  }
+}
+
+function closeIgnoreChatModal() {
+  $("#ignore-chat-modal")?.classList.add("hidden");
+  ignoreModalCtx = null;
+}
+
+async function openIgnoreChatModal(chatObj, { purgeOnly = false } = {}) {
+  const modal = $("#ignore-chat-modal");
+  if (!modal || !chatObj) return;
+  ignoreModalCtx = {
+    platform: String(chatObj.platform || "").toLowerCase(),
+    chat_id: String(chatObj.chat_id || ""),
+    canonical_chat_id: chatObj.canonical_chat_id || (chatObj.remote_id && chatObj.platform !== "signal" ? `${chatObj.platform}:${chatObj.remote_id}` : null),
+    room_id: chatObj.room_id || (String(chatObj.chat_id || "").startsWith("!") ? chatObj.chat_id : null),
+    chat_name: String(chatObj.chat_name || chatObj.chat_id || ""),
+    is_group: !!chatObj.is_group,
+    owner_user_id: String(chatObj.owner_user_id || chatObj.owner || ""),
+    purgeOnly: !!purgeOnly,
+  };
+  $("#ign-modal-title").textContent = purgeOnly
+    ? `🧹 Wyczyść dane: ${ignoreModalCtx.chat_name}`
+    : `🚫 Ignoruj czat: ${ignoreModalCtx.chat_name}`;
+  $("#ign-modal-sub").innerHTML = `<span class="pill pill-purple">${esc(ignoreModalCtx.platform)}</span> <span class="pill pill-muted">${ignoreModalCtx.is_group ? "👥 Grupowy" : "👤 1:1"}</span> <code>${esc(ignoreModalCtx.chat_id)}</code>`;
+  if ($("#ign-modal-reason")) {
+    $("#ign-modal-reason").value = chatObj.reason || "";
+    $("#ign-modal-reason").closest(".edit-field-row")?.classList.toggle("hidden", !!purgeOnly);
+  }
+  if ($("#ign-modal-del-db")) $("#ign-modal-del-db").checked = !!purgeOnly;
+  if ($("#ign-modal-del-mem")) $("#ign-modal-del-mem").checked = !!purgeOnly;
+  $("#ign-modal-preview").innerHTML = '<div class="muted-note">⏳ Sprawdzam wpisy w bazie i pamięci Alfreda…</div>';
+  updateIgnoreModalBtnLabel();
+  modal.classList.remove("hidden");
+
+  try {
+    const prev = await apiJson("/api/bridges/ignored-chats/preview", {
+      method: "POST",
+      body: JSON.stringify(ignoreModalCtx),
+    });
+    if (!ignoreModalCtx) return;
+    if ($("#ign-modal-db-cnt")) {
+      $("#ign-modal-db-cnt").textContent = `(${prev.messages ?? 0} wiad., ${prev.digests ?? 0} streszcz., ${(prev.sentiment_records ?? 0) + (prev.sentiment_threads ?? 0)} sentymentu)`;
+    }
+    if ($("#ign-modal-mem-cnt")) {
+      $("#ign-modal-mem-cnt").textContent = `(${prev.l2_sessions ?? 0} wątków L2, ${prev.l3_facts ?? 0} wyłącznych faktów L3)`;
+    }
+    const samplesHtml = (prev.l3_samples || []).length
+      ? `<div class="muted-note mt-4">Przykładowe fakty L3 powiązane wyłącznie z tym czatem:<ul style="margin:4px 0 0 18px;font-size:12px">${prev.l3_samples.map((s) => `<li>${esc(s)}</li>`).join("")}</ul></div>`
+      : "";
+    const hasAny = (prev.total_db || 0) + (prev.total_memory || 0) > 0;
+    $("#ign-modal-preview").innerHTML = hasAny
+      ? `<div class="alert alert-warn">
+          <strong>W bazie i pamięci znaleziono dane tego czatu:</strong>
+          <div class="dbg-pills mt-4">
+            <span class="pill pill-purple">💬 Wiadomości: ${prev.messages ?? 0}</span>
+            <span class="pill pill-blue">📝 Streszczenia: ${prev.digests ?? 0}</span>
+            <span class="pill pill-muted">💚 Sentyment: ${(prev.sentiment_records ?? 0) + (prev.sentiment_threads ?? 0)}</span>
+            <span class="pill pill-warn">🧵 Wątki L2: ${prev.l2_sessions ?? 0}</span>
+            <span class="pill pill-err">🧠 Wyłączne fakty L3: ${prev.l3_facts ?? 0}</span>
+          </div>
+          ${samplesHtml}
+        </div>`
+      : '<div class="alert alert-ok">✅ Ten czat nie ma obecnie żadnych zarchiwizowanych wiadomości ani pamięci L2/L3 w Alfredzie — zostanie jedynie zablokowany na przyszłość.</div>';
+  } catch (err) {
+    $("#ign-modal-preview").innerHTML = `<div class="alert alert-err">Nie udało się sprawdzić podglądu: ${esc(err.message)}</div>`;
+  }
+}
+
+async function submitIgnoreChatModal() {
+  if (!ignoreModalCtx) return;
+  const btn = $("#btn-ign-modal-confirm");
+  if (btn) btn.disabled = true;
+  try {
+    const deleteDb = !!$("#ign-modal-del-db")?.checked;
+    const deleteMem = !!$("#ign-modal-del-mem")?.checked;
+    const endpoint = ignoreModalCtx.purgeOnly ? "/api/bridges/ignored-chats/purge" : "/api/bridges/ignored-chats";
+    const payload = {
+      ...ignoreModalCtx,
+      reason: ($("#ign-modal-reason")?.value || "").trim(),
+      delete_db: deleteDb,
+      delete_memory: deleteMem,
+    };
+    const res = await apiJson(endpoint, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    const purged = ignoreModalCtx.purgeOnly ? res : res.purged;
+    const pMsg = purged
+      ? ` • usunięto: ${purged.messages ?? 0} wiad., ${purged.digests ?? 0} streszcz., ${purged.l2_sessions ?? 0} L2, ${purged.l3_facts ?? 0} L3`
+      : "";
+    const undoMsg = res.undo_snapshot_id ? " (zapisano punkt Undo)" : "";
+    showToast(`${ignoreModalCtx.purgeOnly ? "🧹 Wyczyszczono" : "🚫 Zignorowano"} „${ignoreModalCtx.chat_name}”${pMsg}${undoMsg}`);
+    closeIgnoreChatModal();
+    await loadBridgesTab();
+    if (backfillCatalogAll.length) await loadBackfillChatsCatalog(false);
+  } catch (err) {
+    showToast(`Błąd operacji: ${err.message}`, true);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function unignoreChatAction(plat, cid, name) {
+  try {
+    await apiJson("/api/bridges/ignored-chats/remove", {
+      method: "POST",
+      body: JSON.stringify({ platform: plat, chat_id: cid }),
+    });
+    showToast(`✅ Przestano ignorować „${name || cid}” (${plat})`);
+    await loadBridgesTab();
+    if (backfillCatalogAll.length) await loadBackfillChatsCatalog(false);
+  } catch (err) {
+    showToast(`Błąd przywracania czatu: ${err.message}`, true);
+  }
 }
 
 async function loadBridgesTab() {
@@ -6579,6 +6765,8 @@ async function loadBridgesTab() {
     }
   }
   bridgeChatsCache = data.chats || [];
+  bridgeIgnoredCache = data.ignored_chats || [];
+  renderIgnoredChatsTable();
   // Populate any extra paired owner names dynamically in #chat-scopes-owner-filter while preserving selection
   const ownerSel = $("#chat-scopes-owner-filter");
   if (ownerSel) {
@@ -7076,6 +7264,7 @@ function renderBackfillChatsTable() {
   const perVal = ($("#bf-sel-person")?.value || "").trim();
   const ownerVal = ($("#bf-sel-owner")?.value || "").trim().toLowerCase();
   const q = ($("#bf-sel-q")?.value || "").trim().toLowerCase();
+  const hideIgnored = !!$("#bf-sel-hide-ignored")?.checked;
 
   // Sync platform pill highlight
   $$("#bf-sel-platform-pills [data-bf-plat]").forEach((btn) => {
@@ -7084,6 +7273,7 @@ function renderBackfillChatsTable() {
   });
 
   backfillCatalogFiltered = (backfillCatalogAll || []).filter((c) => {
+    if (hideIgnored && c.ignored) return false;
     if (backfillSelPlatform && c.platform !== backfillSelPlatform) return false;
     if (typeVal === "group" && !c.is_group) return false;
     if (typeVal === "dm" && c.is_group) return false;
@@ -7163,11 +7353,17 @@ function renderBackfillChatsTable() {
     const threadBtn = (c.archived_msg_count ?? 0) > 0
       ? `<button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(c.platform)}" data-chat-id="${esc(c.chat_id)}" data-chat-name="${esc(c.chat_name)}" title="Podgląd zarchiwizowanego wątku">💬</button>`
       : "";
+    const ignBadge = c.ignored
+      ? ' <span class="pill pill-err" title="Ten czat jest ignorowany (wyłączony z synchronizacji i backfillu)">🚫 Ignorowany</span>'
+      : "";
+    const ignBtn = c.ignored
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-unignore-plat="${esc(c.platform)}" data-unignore-id="${esc(c.chat_id)}" data-unignore-name="${esc(c.chat_name)}" title="Przestań ignorować ten czat">✅ Przywróć</button>`
+      : `<button type="button" class="btn btn-danger btn-xs" data-bf-ignore-key="${esc(key)}" title="Ignoruj ten czat (z opcją usunięcia z bazy i pamięci)">🚫 Ignoruj</button>`;
 
-    return `<tr>
-      <td><input type="checkbox" class="bf-sel-chk" value="${esc(key)}" ${checked} /></td>
+    return `<tr${c.ignored ? ' style="opacity:0.7"' : ""}>
+      <td><input type="checkbox" class="bf-sel-chk" value="${esc(key)}" ${checked} ${c.ignored ? "disabled" : ""} /></td>
       <td>
-        <div>${titleHtml} ${scopeBadge}</div>
+        <div>${titleHtml} ${scopeBadge}${ignBadge}</div>
         ${subParts.length ? `<div class="muted-note mt-4">${subParts.join(" • ")}</div>` : ""}
       </td>
       <td>
@@ -7177,8 +7373,9 @@ function renderBackfillChatsTable() {
       <td>${histHtml}</td>
       <td>
         <div class="btn-row">
-          <button type="button" class="btn btn-primary btn-xs" data-bf-single-key="${esc(key)}" ${backfillJobRunning ? "disabled" : ""} title="Uruchom backfill tylko dla tego czatu (0 duplikatów)">📥 Backfill</button>
+          <button type="button" class="btn btn-primary btn-xs" data-bf-single-key="${esc(key)}" ${(backfillJobRunning || c.ignored) ? "disabled" : ""} title="${c.ignored ? "Czat ignorowany — przywróć go, aby zrobić backfill" : "Uruchom backfill tylko dla tego czatu (0 duplikatów)"}">📥 Backfill</button>
           ${threadBtn}
+          ${ignBtn}
         </div>
       </td>
     </tr>`;
@@ -9742,6 +9939,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#quick-link-person-modal")?.classList.contains("hidden")) { closeQuickLinkModal(); return; }
       if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
       if (!$("#lineage-modal")?.classList.contains("hidden")) { closeLineageModal(); return; }
+      if (!$("#ignore-chat-modal")?.classList.contains("hidden")) { closeIgnoreChatModal(); return; }
       if (!$("#reclassify-modal")?.classList.contains("hidden")) { closeReclassifyModal(); return; }
       if (!$("#manual-l3-modal")?.classList.contains("hidden")) { $("#manual-l3-modal").classList.add("hidden"); return; }
       if (!$("#timeline-modal")?.classList.contains("hidden")) { $("#timeline-modal").classList.add("hidden"); return; }
@@ -11364,14 +11562,16 @@ document.addEventListener("DOMContentLoaded", () => {
     renderBackfillChatsTable();
   });
   $("#bf-sel-q")?.addEventListener("input", () => renderBackfillChatsTable());
+  $("#bf-sel-hide-ignored")?.addEventListener("change", () => renderBackfillChatsTable());
   $("#bf-sel-chk-all")?.addEventListener("change", (e) => {
     const on = !!e.target.checked;
     for (const c of backfillCatalogFiltered) {
+      if (c.ignored) continue;
       const k = bfChatKey(c);
       if (on) backfillSelectedKeys.add(k);
       else backfillSelectedKeys.delete(k);
     }
-    $$(".bf-sel-chk").forEach((el) => { el.checked = on; });
+    $$(".bf-sel-chk:not(:disabled)").forEach((el) => { el.checked = on; });
     updateBackfillSelBatchBtn();
   });
   $("#bf-sel-tbody")?.addEventListener("change", (e) => {
@@ -11386,6 +11586,13 @@ document.addEventListener("DOMContentLoaded", () => {
     updateBackfillSelBatchBtn();
   });
   $("#bf-sel-tbody")?.addEventListener("click", (e) => {
+    const ignBtn = e.target.closest("[data-bf-ignore-key]");
+    if (ignBtn) {
+      const key = ignBtn.getAttribute("data-bf-ignore-key");
+      const target = (backfillCatalogAll || []).find((c) => bfChatKey(c) === key);
+      if (target) openIgnoreChatModal(target, { purgeOnly: false });
+      return;
+    }
     const btn = e.target.closest("[data-bf-single-key]");
     if (!btn) return;
     const key = btn.getAttribute("data-bf-single-key");
@@ -11471,6 +11678,43 @@ document.addEventListener("DOMContentLoaded", () => {
   if ($("#chat-scopes-scope-filter")) {
     $("#chat-scopes-scope-filter").addEventListener("change", renderBridgeChatScopesTable);
   }
+  if ($("#chat-scopes-type-filter")) {
+    $("#chat-scopes-type-filter").addEventListener("change", renderBridgeChatScopesTable);
+  }
+  $("#ignored-plat-filter")?.addEventListener("change", renderIgnoredChatsTable);
+  $("#ignored-type-filter")?.addEventListener("change", renderIgnoredChatsTable);
+  $("#ignored-q-filter")?.addEventListener("input", renderIgnoredChatsTable);
+  $("#btn-ignored-goto-catalog")?.addEventListener("click", () => switchSectionSubtab("bridges", "backfill"));
+  $("#btn-ign-modal-close")?.addEventListener("click", closeIgnoreChatModal);
+  $("#btn-ign-modal-cancel")?.addEventListener("click", closeIgnoreChatModal);
+  $("#ignore-chat-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#ignore-chat-modal")) closeIgnoreChatModal();
+  });
+  $("#ign-modal-del-db")?.addEventListener("change", updateIgnoreModalBtnLabel);
+  $("#ign-modal-del-mem")?.addEventListener("change", updateIgnoreModalBtnLabel);
+  $("#btn-ign-modal-confirm")?.addEventListener("click", () => submitIgnoreChatModal());
+  document.body.addEventListener("click", (e) => {
+    const ignScopeBtn = e.target.closest("[data-ignore-scope-id]");
+    if (ignScopeBtn) {
+      const plat = ignScopeBtn.dataset.ignoreScopePlat;
+      const cid = ignScopeBtn.dataset.ignoreScopeId;
+      const item = (bridgeChatsCache || []).find((x) => x.platform === plat && x.chat_id === cid) || { platform: plat, chat_id: cid, chat_name: cid };
+      openIgnoreChatModal(item, { purgeOnly: false });
+      return;
+    }
+    const purgeIgnBtn = e.target.closest("[data-ign-purge-id]");
+    if (purgeIgnBtn) {
+      const plat = purgeIgnBtn.dataset.ignPurgePlat;
+      const cid = purgeIgnBtn.dataset.ignPurgeId;
+      const item = (bridgeIgnoredCache || []).find((x) => x.platform === plat && x.chat_id === cid) || { platform: plat, chat_id: cid, chat_name: cid };
+      openIgnoreChatModal(item, { purgeOnly: true });
+      return;
+    }
+    const unignBtn = e.target.closest("[data-unignore-id]");
+    if (unignBtn) {
+      unignoreChatAction(unignBtn.dataset.unignorePlat, unignBtn.dataset.unignoreId, unignBtn.dataset.unignoreName);
+    }
+  });
   document.body.addEventListener("change", async (e) => {
     const sel = e.target;
     if (sel && sel.dataset && sel.dataset.chatScopeId) {

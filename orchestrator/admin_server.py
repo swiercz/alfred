@@ -3246,6 +3246,7 @@ class AlfredAdminContext:
 
         meta_plat = _build_matrix_platform("messenger", "mautrix-meta")
         meta_plat["e2ee_backfill_enabled"] = self.docker.read_messenger_e2ee_backfill()
+        ignored_list = self.pg.list_ignored_chats() if hasattr(self.pg, "list_ignored_chats") else []
         return {
             "debug_mode": self.debug_mode,
             "vaults_accessible": bool(self.debug_mode),
@@ -3253,6 +3254,7 @@ class AlfredAdminContext:
             "default_backfill_days": self._default_backfill_days(),
             "backfill_job": self._backfill_state_snapshot(),
             "chats": chats_list,
+            "ignored_chats": ignored_list,
             "health": health,
             "whatsapp": _build_matrix_platform("whatsapp", "mautrix-whatsapp"),
             "messenger": meta_plat,
@@ -3418,6 +3420,114 @@ class AlfredAdminContext:
             "mode": mode,
             "overview": self.signal_chat_overview(force_refresh_groups=True),
         }
+
+    def preview_ignore_chat(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self.pg.purge_chat_data(
+            platform=str(body.get("platform") or "").strip().lower(),
+            chat_id=str(body.get("chat_id") or "").strip(),
+            canonical_chat_id=(str(body.get("canonical_chat_id") or "").strip() or None),
+            room_id=(str(body.get("room_id") or "").strip() or None),
+            chat_name=str(body.get("chat_name") or "").strip(),
+            delete_db=True,
+            delete_memory=True,
+            include_vaults=bool(self.debug_mode),
+            dry_run=True,
+        )
+
+    def ignore_chat(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        plat = str(body.get("platform") or "").strip().lower()
+        cid = str(body.get("chat_id") or "").strip()
+        canon = str(body.get("canonical_chat_id") or "").strip() or None
+        room_id = str(body.get("room_id") or "").strip() or None
+        chat_name = str(body.get("chat_name") or "").strip()
+        is_group = body.get("is_group") if isinstance(body.get("is_group"), bool) else None
+        owner = str(body.get("owner_user_id") or body.get("owner") or "").strip().lower()
+        reason = str(body.get("reason") or "").strip()
+        delete_db = bool(body.get("delete_db", False))
+        delete_memory = bool(body.get("delete_memory", False))
+
+        ign = self.pg.set_chat_ignored(
+            platform=plat,
+            chat_id=cid,
+            canonical_chat_id=canon,
+            room_id=room_id,
+            chat_name=chat_name,
+            is_group=is_group,
+            owner_user_id=owner,
+            reason=reason,
+        )
+        purge_res: dict[str, Any] | None = None
+        undo_snapshot_id: str | None = None
+        if delete_db or delete_memory:
+            purge_res = self.pg.purge_chat_data(
+                platform=plat,
+                chat_id=cid,
+                canonical_chat_id=ign.get("canonical_chat_id") or canon,
+                room_id=ign.get("room_id") or room_id,
+                chat_name=ign.get("chat_name") or chat_name,
+                delete_db=delete_db,
+                delete_memory=delete_memory,
+                include_vaults=bool(self.debug_mode),
+                dry_run=False,
+            )
+            deleted_l3 = purge_res.pop("deleted_l3_facts", None) or []
+            if deleted_l3 and hasattr(self, "ext") and hasattr(self.ext, "save_safety_snapshot"):
+                snap = self.ext.save_safety_snapshot(
+                    kind="l3_bulk_delete",
+                    label=f"Ignorowanie czatu {ign.get('chat_name') or cid} ({len(deleted_l3)} faktów L3)",
+                    payload={"facts": deleted_l3},
+                )
+                undo_snapshot_id = snap.get("snapshot_id")
+            if getattr(self, "hot_cache", None) is not None:
+                try:
+                    self.hot_cache.invalidate("l2", "l3", "kg", "agenda")
+                except Exception:
+                    pass
+        return {
+            "ok": True,
+            "ignored": ign,
+            "purged": purge_res,
+            "undo_snapshot_id": undo_snapshot_id,
+        }
+
+    def unignore_chat(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        return self.pg.remove_chat_ignored(
+            platform=str(body.get("platform") or "").strip().lower(),
+            chat_id=str(body.get("chat_id") or "").strip(),
+        )
+
+    def purge_ignored_chat(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        plat = str(body.get("platform") or "").strip().lower()
+        cid = str(body.get("chat_id") or "").strip()
+        delete_db = bool(body.get("delete_db", True))
+        delete_memory = bool(body.get("delete_memory", True))
+        res = self.pg.purge_chat_data(
+            platform=plat,
+            chat_id=cid,
+            canonical_chat_id=(str(body.get("canonical_chat_id") or "").strip() or None),
+            room_id=(str(body.get("room_id") or "").strip() or None),
+            chat_name=str(body.get("chat_name") or "").strip(),
+            delete_db=delete_db,
+            delete_memory=delete_memory,
+            include_vaults=bool(self.debug_mode),
+            dry_run=False,
+        )
+        deleted_l3 = res.pop("deleted_l3_facts", None) or []
+        undo_snapshot_id: str | None = None
+        if deleted_l3 and hasattr(self, "ext") and hasattr(self.ext, "save_safety_snapshot"):
+            snap = self.ext.save_safety_snapshot(
+                kind="l3_bulk_delete",
+                label=f"Czyszczenie ignorowanego czatu {res.get('chat_name') or cid} ({len(deleted_l3)} L3)",
+                payload={"facts": deleted_l3},
+            )
+            undo_snapshot_id = snap.get("snapshot_id")
+        if getattr(self, "hot_cache", None) is not None:
+            try:
+                self.hot_cache.invalidate("l2", "l3", "kg", "agenda")
+            except Exception:
+                pass
+        res["undo_snapshot_id"] = undo_snapshot_id
+        return res
 
     def _default_backfill_days(self) -> int:
         raw = self.env_mgr._read_raw_map().get("ALFRED_BACKFILL_DAYS", os.environ.get("ALFRED_BACKFILL_DAYS", "90"))
@@ -3774,6 +3884,53 @@ class AlfredAdminContext:
                 }
             )
 
+        # Tag every target (WhatsApp, Messenger, Signal) with live `ignored` status
+        ignored_rows = self.pg.list_ignored_chats() if hasattr(self.pg, "list_ignored_chats") else []
+        ign_ids_by_plat: dict[str, set[str]] = {}
+        ign_names_by_plat: dict[str, set[str]] = {}
+        ign_sig_tails: set[str] = set()
+        _norm_nm = getattr(self.pg, "_normalize_ignored_chat_name", lambda s: str(s or "").strip().lower())
+        for ir in ignored_rows:
+            pl_k = str(ir.get("platform") or "").lower()
+            id_set = ign_ids_by_plat.setdefault(pl_k, set())
+            for f_k in ("chat_id", "canonical_chat_id", "room_id"):
+                val = str(ir.get(f_k) or "").strip()
+                if val:
+                    id_set.add(val)
+                    if pl_k == "signal" and not ir.get("is_group"):
+                        digs = re.sub(r"\D+", "", val)
+                        if len(digs) >= 9:
+                            ign_sig_tails.add(digs[-9:])
+            nm_n = _norm_nm(ir.get("chat_name") or "")
+            if nm_n and len(nm_n) >= 2:
+                ign_names_by_plat.setdefault(pl_k, set()).add(nm_n)
+
+        for t in all_targets:
+            pl_k = str(t.get("platform") or "").lower()
+            id_set = ign_ids_by_plat.get(pl_k) or set()
+            nm_set = ign_names_by_plat.get(pl_k) or set()
+            cand_vals = [
+                str(t.get(k) or "").strip()
+                for k in ("chat_id", "room_id", "remote_id", "canonical_chat_id", "peer_phone")
+            ]
+            if t.get("remote_id"):
+                cand_vals.append(f"{pl_k}:{t['remote_id']}")
+                if pl_k == "signal":
+                    cand_vals.append(f"signal:group:{t['remote_id']}")
+            is_ign = any(v and v in id_set for v in cand_vals)
+            if not is_ign and pl_k == "signal" and not t.get("is_group") and ign_sig_tails:
+                for v in cand_vals:
+                    digs = re.sub(r"\D+", "", v)
+                    if len(digs) >= 9 and digs[-9:] in ign_sig_tails:
+                        is_ign = True
+                        break
+            if not is_ign and nm_set:
+                for nm_k in ("chat_name", "raw_name"):
+                    if _norm_nm(t.get(nm_k) or "") in nm_set:
+                        is_ign = True
+                        break
+            t["ignored"] = is_ign
+
         # Build platform+owner-scoped dropdown options (Groups & 1:1 Persons) before narrowing by specific group/person/search
         scoped_for_opts = [
             t
@@ -4000,6 +4157,14 @@ class AlfredAdminContext:
                 ts_ms = int(ts_raw) if isinstance(ts_raw, (int, float)) else int(sent_at.timestamp() * 1000)
                 remote_msg_id = f"sig:{src_digits or src}:{ts_ms}"
                 eid = f"signal:{owner}:{src}:{ts_ms}"
+                if hasattr(self.pg, "is_chat_ignored") and self.pg.is_chat_ignored(
+                    "signal",
+                    chat_id=raw_chat_id,
+                    canonical_chat_id=canonical_chat_id,
+                    remote_id=group_id or None,
+                    chat_name=group_name if is_group else chat_label,
+                ):
+                    continue
                 ov = None
                 if override_fn:
                     ov = override_fn("signal", canonical_chat_id) or override_fn("signal", raw_chat_id)
@@ -8473,6 +8638,17 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     )
                 elif path == "/api/bridges/accounts":
                     self._send_json(ctx.bridges_accounts_summary())
+                elif path == "/api/bridges/ignored-chats":
+                    self._send_json(
+                        {
+                            "items": ctx.pg.list_ignored_chats(
+                                platform=(qs.get("platform") or [""])[0],
+                                chat_type=(qs.get("chat_type") or ["all"])[0],
+                            )
+                            if hasattr(ctx.pg, "list_ignored_chats")
+                            else []
+                        }
+                    )
                 elif path == "/api/bridges/signal/status":
                     self._send_json(ctx.bridges.signal_status())
                 elif path == "/api/bridges/signal/chat-config":
@@ -9007,6 +9183,14 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         scope=str(body.get("scope") or "").strip(),
                     )
                     self._send_json(res)
+                elif path == "/api/bridges/ignored-chats/preview":
+                    self._send_json(ctx.preview_ignore_chat(body))
+                elif path == "/api/bridges/ignored-chats":
+                    self._send_json(ctx.ignore_chat(body))
+                elif path == "/api/bridges/ignored-chats/remove":
+                    self._send_json(ctx.unignore_chat(body))
+                elif path == "/api/bridges/ignored-chats/purge":
+                    self._send_json(ctx.purge_ignored_chat(body))
                 elif path == "/api/bridges/reclassify-scopes":
                     with ctx._job_tracker().track(
                         kind="reclassify_scopes",
