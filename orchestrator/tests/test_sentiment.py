@@ -633,5 +633,167 @@ class SentimentManualOverrideAndSearchTests(unittest.TestCase):
         self.assertEqual(calls["override_record"][0], 77)
 
 
+class ScopedSentimentBackfillTests(unittest.TestCase):
+    def test_parse_sentiment_channel_targets_formats(self) -> None:
+        from orchestrator.storage import PostgresStore
+
+        has, vz, pairs, plain = PostgresStore._parse_sentiment_channel_targets(
+            chat_id="whatsapp::wa:1203630@g.us",
+            chat_ids=["voice::biuro", "messenger::dm:marta", "!plain_room"],
+            zone="salon",
+        )
+        self.assertTrue(has)
+        self.assertEqual(vz, ["salon", "biuro", "!plain_room"])
+        self.assertEqual(pairs, [("whatsapp", "wa:1203630@g.us"), ("messenger", "dm:marta")])
+        self.assertEqual(plain, ["!plain_room"])
+
+        has0, vz0, pairs0, plain0 = PostgresStore._parse_sentiment_channel_targets()
+        self.assertFalse(has0)
+        self.assertEqual((vz0, pairs0, plain0), ([], [], []))
+
+    def test_scoped_backfill_targets_forwarding_and_date_window_safety(self) -> None:
+        import threading
+        from orchestrator.admin_server import AlfredAdminContext
+
+        t0 = dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.timezone.utc)
+        recorded_calls: dict[str, Any] = {}
+
+        class _FakeScopedPG:
+            def list_sentiment_backfill_targets(self, *, include_vaults: bool = True, limit: int = 250):
+                return [
+                    {
+                        "source_kind": "message",
+                        "platform": "whatsapp",
+                        "chat_id": "!grp1",
+                        "channel_key": "wa:grp1",
+                        "canonical_chat_id": "wa:grp1",
+                        "chat_name": "Maple Bear - PreK",
+                        "is_group": True,
+                        "owner_user_id": "przemek",
+                        "sample_sender_ids": ["marta", "paulina"],
+                        "total_count": 20,
+                        "scored_count": 20,
+                        "pending_count": 0,
+                        "latest_at": "2026-12-27T10:00:00+00:00",
+                    },
+                    {
+                        "source_kind": "message",
+                        "platform": "messenger",
+                        "chat_id": "!dm_marta",
+                        "channel_key": "dm:marta",
+                        "canonical_chat_id": "dm:marta",
+                        "chat_name": "Marta",
+                        "is_group": False,
+                        "owner_user_id": "przemek",
+                        "sample_sender_ids": ["marta", "przemek"],
+                        "total_count": 15,
+                        "scored_count": 10,
+                        "pending_count": 5,
+                        "latest_at": "2026-12-26T10:00:00+00:00",
+                    },
+                    {
+                        "source_kind": "l1",
+                        "platform": "voice",
+                        "chat_id": "biuro",
+                        "channel_key": "biuro",
+                        "canonical_chat_id": "voice:biuro",
+                        "chat_name": "Dom: biuro",
+                        "is_group": False,
+                        "owner_user_id": "przemek",
+                        "sample_sender_ids": ["przemek"],
+                        "total_count": 4,
+                        "scored_count": 4,
+                        "pending_count": 0,
+                        "latest_at": "2026-12-27T11:00:00+00:00",
+                    },
+                ]
+
+            def fetch_pending_sentiment_channels(self, **kw: Any):
+                recorded_calls["channels_kw"] = dict(kw)
+                return [
+                    {
+                        "source_kind": "message",
+                        "platform": "whatsapp",
+                        "channel_key": "wa:grp1",
+                        "chat_name": "Maple Bear - PreK",
+                        "is_group": True,
+                        "min_ts": t0,
+                        "max_ts": t0,
+                        "pending_cnt": 1,
+                    }
+                ]
+
+            def fetch_sentiment_channel_items(self, **kw: Any):
+                recorded_calls["items_kw"] = dict(kw)
+                return [
+                    {
+                        "source_kind": "message",
+                        "source_id": 901,
+                        "platform": "whatsapp",
+                        "chat_id": "!grp1",
+                        "canonical_chat_id": "wa:grp1",
+                        "chat_name": "Maple Bear - PreK",
+                        "is_group": True,
+                        "owner_user_id": "przemek",
+                        "speaker_id": "marta",
+                        "speaker_name": "Marta",
+                        "text": "Świetna organizacja przedstawienia, dziękujemy bardzo!",
+                        "scope": "HOUSEHOLD",
+                        "occurred_at": t0,
+                        "l2_session_id": None,
+                        "l2_topic": "",
+                        "l2_summary": "",
+                        "existing_thread_key": None,
+                    }
+                ]
+
+            def upsert_sentiment_threads(self, threads, *, replace_channel=None):
+                recorded_calls["replace_channel"] = replace_channel
+                return len(threads)
+
+            def upsert_sentiment_records(self, records):
+                return len(records)
+
+        ctx = object.__new__(AlfredAdminContext)
+        ctx.pg = _FakeScopedPG()
+        ctx.debug_mode = True
+        ctx.sentiment = SentimentEngine(pg=ctx.pg, embedder=None)
+        ctx._sentiment_lock = threading.Lock()
+        ctx._sentiment_state = {"running": False, "status": "idle"}
+
+        # 1. Target catalog: pending channels float first & residents_dm gets normalized label
+        tgts = ctx.get_sentiment_backfill_targets()["targets"]
+        self.assertEqual(len(tgts), 3)
+        self.assertEqual(tgts[0]["target_key"], "messenger::dm:marta")
+        self.assertEqual(tgts[0]["category"], "residents_dm")
+        self.assertEqual(tgts[0]["chat_name"], "Przemek ↔ Marta")
+        self.assertEqual(tgts[0]["pending_count"], 5)
+
+        # 2. Scoped backfill with specific chat + explicit date window MUST NOT replace whole channel
+        st = ctx.start_sentiment_backfill(
+            platform="whatsapp",
+            chat_id="whatsapp::wa:grp1",
+            date_from="2026-12-01",
+            date_to="2026-12-27",
+            speaker="marta",
+            force_recompute=True,
+            sync=True,
+        )
+        job = st["job"]
+        self.assertEqual(job["status"], "done")
+        self.assertIn("Maple Bear - PreK", job["scope_label"])
+        self.assertIn("2026-12-01", job["scope_label"])
+        self.assertEqual(recorded_calls["channels_kw"]["chat_id"], "whatsapp::wa:grp1")
+        self.assertEqual(recorded_calls["channels_kw"]["date_from"], "2026-12-01")
+        self.assertEqual(recorded_calls["channels_kw"]["speaker"], "marta")
+        self.assertEqual(recorded_calls["items_kw"]["date_from"], "2026-12-01")
+        self.assertIsNone(recorded_calls["replace_channel"])
+
+        # 3. Contradictory category + platform returns 0 safely without hitting DB
+        empty = ctx.sentiment.run_backfill(category="home_voice", platform="whatsapp", force_recompute=True)
+        self.assertEqual(empty["scored"], 0)
+        self.assertEqual(empty["channels_total"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -50,6 +50,7 @@ let sentimentPollTimer = null;
 let sentimentActiveCat = "all";
 let sentimentActiveView = "threads";
 let sentimentLastOverview = null;
+let sentimentBackfillTargetsCache = [];
 let sentimentSearchAbort = null;
 let sentimentOverviewAbort = null;
 let sentimentSearchState = { offset: 0, limit: 40, totalMatched: 0, hasMore: false, rows: [] };
@@ -424,6 +425,8 @@ function setDebugModeUI(enabled) {
   if (delChatVaultsWrap) delChatVaultsWrap.classList.toggle("hidden", !debugModeEnabled);
   const sentOtherDmBtn = $("#sent-cat-other-dm");
   if (sentOtherDmBtn) sentOtherDmBtn.classList.toggle("hidden", !debugModeEnabled);
+  const sentBfOtherDmOpt = $("#sent-bf-cat-other-dm");
+  if (sentBfOtherDmOpt) sentBfOtherDmOpt.classList.toggle("hidden", !debugModeEnabled);
 }
 
 function updateChatContextSummary() {
@@ -8497,19 +8500,189 @@ function renderSentimentBackfillState(data) {
   if (btn) btn.disabled = running;
   const box = $("#sent-bf-status");
   if (!box) return;
+  const scopeTag = job.scope_label || job.result?.scope_label || "";
+  const scopeBadge = scopeTag ? ` <span class="pill pill-blue">${esc(scopeTag)}</span>` : "";
   if (running) {
-    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Analizuję wątki rozmów i wypowiedzi…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
+    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Analizuję wątki rozmów i wypowiedzi…")}</strong>${scopeBadge} (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
   } else if (job.status === "done" && job.result) {
     const r = job.result;
     const thPart = r.threads_scored ? `<strong>${r.threads_scored}</strong> wątków rozmów (` : "";
     const adjPart = r.context_adjusted ? `, skorygowano kontekstem: <strong>${r.context_adjusted}</strong>` : "";
     const endParen = r.threads_scored ? ")" : "";
-    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono analizę wątków (${esc(job.elapsed_s ?? 0)} s): oceniono ${thPart}<strong>${r.scored ?? 0}</strong> wpisów — dom L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong>${adjPart}${endParen} • silnik: <code>${esc(r.analyzer || "e5+lexicon+thread")}</code>.</div>`;
+    const zeroHint = Number(r.scored ?? 0) === 0 && !r.force_recompute
+      ? ' <span class="muted-note">— wszystkie wpisy w tym zakresie są już ocenione (zaznacz 🔁 Przelicz ponownie, aby przeliczyć od nowa).</span>'
+      : "";
+    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono analizę wątków (${esc(job.elapsed_s ?? 0)} s)${scopeBadge}: oceniono ${thPart}<strong>${r.scored ?? 0}</strong> wpisów — dom L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong>${adjPart}${endParen} • silnik: <code>${esc(r.analyzer || "e5+lexicon+thread")}</code>.${zeroHint}</div>`;
   } else if (job.status === "error") {
     box.innerHTML = `<div class="alert alert-err">❌ Błąd backfillu sentymentu: ${esc(job.error || job.phase)}</div>`;
   } else {
     box.innerHTML = "";
   }
+}
+
+function getSentimentBackfillPayload() {
+  const category = $("#sent-bf-category")?.value || "all";
+  const platform = $("#sent-bf-platform")?.value || "";
+  const chatTarget = $("#sent-bf-chat")?.value || "";
+  const speaker = $("#sent-bf-speaker")?.value || "";
+  const dateFrom = ($("#sent-bf-date-from")?.value || "").trim();
+  const dateTo = ($("#sent-bf-date-to")?.value || "").trim();
+  const days = (dateFrom || dateTo) ? 0 : Number($("#sent-bf-days")?.value ?? 0);
+  const forceRecompute = !!$("#sent-bf-force")?.checked;
+  return {
+    category,
+    platform,
+    chat_id: chatTarget,
+    speaker,
+    days,
+    date_from: dateFrom,
+    date_to: dateTo,
+    force_recompute: forceRecompute,
+  };
+}
+
+function populateSentimentBackfillTargetDropdown() {
+  const chatSel = $("#sent-bf-chat");
+  if (!chatSel) return;
+  const prev = chatSel.value || "";
+  const catF = $("#sent-bf-category")?.value || "all";
+  const platF = $("#sent-bf-platform")?.value || "";
+  const filtered = (sentimentBackfillTargetsCache || []).filter((t) => {
+    if (catF !== "all" && t.category !== catF) return false;
+    if (platF && t.platform !== platF) return false;
+    return true;
+  });
+  const totalPending = filtered.reduce((acc, t) => acc + Number(t.pending_count || 0), 0);
+  const headLbl = `💬 Wszystkie pasujące czaty / strefy (${filtered.length}${totalPending > 0 ? `, ⏳ ${totalPending} czeka` : ""})`;
+  const opts = [`<option value="">${esc(headLbl)}</option>`];
+  for (const t of filtered) {
+    const icon = t.platform === "voice" ? "🏠" : (t.is_group ? "👥" : "👤");
+    const statusTxt = t.pending_count > 0 ? `⏳ ${t.pending_count} czeka / ${t.total_count}` : `${t.total_count} wiad.`;
+    opts.push(
+      `<option value="${esc(t.target_key)}">${icon} ${esc(t.chat_name)} (${esc(t.platform)} • ${esc(statusTxt)})</option>`
+    );
+  }
+  chatSel.innerHTML = opts.join("");
+  if (Array.from(chatSel.options).some((o) => o.value === prev)) {
+    chatSel.value = prev;
+  } else {
+    chatSel.value = "";
+  }
+  updateSentimentBackfillScopePreview();
+}
+
+function updateSentimentBackfillScopePreview() {
+  const pill = $("#sent-bf-scope-pill");
+  const btn = $("#btn-sent-backfill");
+  const resetBtn = $("#btn-sent-bf-reset");
+  const p = getSentimentBackfillPayload();
+
+  const matching = (sentimentBackfillTargetsCache || []).filter((t) => {
+    if (p.chat_id) return t.target_key === p.chat_id || t.chat_id === p.chat_id || t.channel_key === p.chat_id;
+    if (p.category !== "all" && t.category !== p.category) return false;
+    if (p.platform && t.platform !== p.platform) return false;
+    return true;
+  });
+  const sumTot = matching.reduce((a, t) => a + Number(t.total_count || 0), 0);
+  const sumPend = matching.reduce((a, t) => a + Number(t.pending_count || 0), 0);
+
+  const parts = [];
+  let btnSuffix = "";
+  if (p.chat_id) {
+    const hit = matching[0];
+    const lbl = hit ? `${hit.chat_name} (${hit.platform})` : p.chat_id;
+    parts.push(`Czat: ${lbl}`);
+    btnSuffix = hit ? hit.chat_name : "wybrany czat";
+  } else {
+    const catLbls = {
+      residents_dm: "1:1 domowników",
+      home_voice: "Dom (L1)",
+      group_chats: "Czaty grupowe",
+      other_dm: "Pozostałe 1:1",
+    };
+    if (p.category !== "all") {
+      parts.push(catLbls[p.category] || p.category);
+      btnSuffix = catLbls[p.category] || p.category;
+    }
+    if (p.platform) {
+      parts.push(`Kanał: ${p.platform}`);
+      if (!btnSuffix) btnSuffix = p.platform;
+    }
+    if (!parts.length) parts.push(`Wszystkie kanały (${matching.length})`);
+  }
+  if (p.speaker) {
+    const spOpt = $(`#sent-bf-speaker option[value="${CSS.escape(p.speaker)}"]`);
+    parts.push(`Osoba: ${spOpt ? spOpt.textContent.replace(/\s*\(\d+\)$/, "") : p.speaker}`);
+  }
+  if (p.date_from || p.date_to) {
+    parts.push(`${p.date_from || "…"} → ${p.date_to || "dziś"}`);
+  } else if (p.days > 0) {
+    parts.push(`ost. ${p.days} dni`);
+  } else {
+    parts.push("cała historia");
+  }
+
+  const isScoped = Boolean(p.category !== "all" || p.platform || p.chat_id || p.speaker || p.date_from || p.date_to || p.days > 0);
+  if (resetBtn) resetBtn.classList.toggle("hidden", !isScoped);
+
+  if (pill) {
+    const cntStr = matching.length
+      ? (sumPend > 0 ? ` • ⏳ ${sumPend} czeka / ${sumTot}` : ` • ${sumTot} wiad. (0 czeka${p.force_recompute ? " — przeliczę ponownie" : ""})`)
+      : " • 0 kanałów";
+    pill.textContent = `Zakres: ${parts.join(" • ")}${cntStr}`;
+    pill.className = `pill ${sumPend > 0 ? "pill-warn" : (isScoped ? "pill-blue" : "pill-muted")}`;
+  }
+  if (btn && !btn.disabled) {
+    const shortSuf = btnSuffix ? (btnSuffix.length > 26 ? `${btnSuffix.slice(0, 25)}…` : btnSuffix) : "";
+    btn.textContent = shortSuf
+      ? `📥 Backfill: ${shortSuf}`
+      : (isScoped ? "📥 Uruchom Backfill (wybrany zakres)" : "📥 Uruchom Backfill (całość)");
+  }
+}
+
+function copyActiveFiltersToSentimentBackfill() {
+  const params = getSentimentQueryParams();
+  if ($("#sent-bf-category")) $("#sent-bf-category").value = params.category || "all";
+  if ($("#sent-bf-platform")) $("#sent-bf-platform").value = params.platform || "";
+  populateSentimentBackfillTargetDropdown();
+  if ($("#sent-bf-chat") && params.chat_id) {
+    const hit = (sentimentBackfillTargetsCache || []).find(
+      (t) =>
+        (t.chat_id === params.chat_id || t.channel_key === params.chat_id || t.target_key === params.chat_id) &&
+        (!params.platform || t.platform === params.platform)
+    );
+    if (hit && Array.from($("#sent-bf-chat").options).some((o) => o.value === hit.target_key)) {
+      $("#sent-bf-chat").value = hit.target_key;
+    }
+  }
+  if ($("#sent-bf-speaker") && Array.from($("#sent-bf-speaker").options).some((o) => o.value === (params.speaker || ""))) {
+    $("#sent-bf-speaker").value = params.speaker || "";
+  }
+  if (params.date_from || params.date_to) {
+    if ($("#sent-bf-date-from")) $("#sent-bf-date-from").value = params.date_from || "";
+    if ($("#sent-bf-date-to")) $("#sent-bf-date-to").value = params.date_to || "";
+  } else {
+    if ($("#sent-bf-date-from")) $("#sent-bf-date-from").value = "";
+    if ($("#sent-bf-date-to")) $("#sent-bf-date-to").value = "";
+    const dStr = String(params.days ?? 0);
+    if ($("#sent-bf-days") && Array.from($("#sent-bf-days").options).some((o) => o.value === dStr)) {
+      $("#sent-bf-days").value = dStr;
+    }
+  }
+  updateSentimentBackfillScopePreview();
+  showToast("🎯 Skopiowano aktywne filtry do zakresu backfillu");
+}
+
+function resetSentimentBackfillScope() {
+  if ($("#sent-bf-category")) $("#sent-bf-category").value = "all";
+  if ($("#sent-bf-platform")) $("#sent-bf-platform").value = "";
+  if ($("#sent-bf-speaker")) $("#sent-bf-speaker").value = "";
+  if ($("#sent-bf-days")) $("#sent-bf-days").value = "0";
+  if ($("#sent-bf-date-from")) $("#sent-bf-date-from").value = "";
+  if ($("#sent-bf-date-to")) $("#sent-bf-date-to").value = "";
+  populateSentimentBackfillTargetDropdown();
+  if ($("#sent-bf-chat")) $("#sent-bf-chat").value = "";
+  updateSentimentBackfillScopePreview();
 }
 
 async function loadSentimentBackfillStatus() {
@@ -8536,22 +8709,18 @@ async function loadSentimentBackfillStatus() {
   }
 }
 
-async function runSentimentBackfill() {
-  const days = Number($("#sent-bf-days")?.value ?? 0);
-  const forceRecompute = !!$("#sent-bf-force")?.checked;
+async function runSentimentBackfill(overridePayload = null) {
+  const payload = overridePayload ? { ...overridePayload } : getSentimentBackfillPayload();
   const data = await apiJson("/api/sentiment/backfill", {
     method: "POST",
-    body: JSON.stringify({
-      days,
-      category: "all",
-      force_recompute: forceRecompute,
-    }),
+    body: JSON.stringify(payload),
   });
   renderSentimentBackfillState(data);
   if (data.job?.running && !sentimentPollTimer) {
     sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
   }
-  showToast("Uruchomiono lokalny backfill analizy sentymentu");
+  const scLbl = data.job?.scope_label ? ` (${data.job.scope_label})` : "";
+  showToast(`Uruchomiono lokalny backfill sentymentu${scLbl}`);
 }
 
 async function runSentimentAiSummary() {
@@ -8672,6 +8841,24 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
     if (Array.from(spSel.options).some((o) => o.value === prevS)) spSel.value = prevS;
   }
 
+  // Populate scoped Backfill target dropdowns (all source channels: scored + unscored)
+  if (Array.isArray(meta.backfill_targets)) {
+    sentimentBackfillTargetsCache = meta.backfill_targets;
+  }
+  const bfSpSel = $("#sent-bf-speaker");
+  if (bfSpSel) {
+    const prevBs = bfSpSel.value || "";
+    const sps = meta.speakers || [];
+    const opts = [`<option value="">👤 Wszystkie osoby…</option>`];
+    for (const s of sps) {
+      const val = s.speaker_id || s.key;
+      opts.push(`<option value="${esc(val)}">${esc(s.speaker_name)} (${s.count})</option>`);
+    }
+    bfSpSel.innerHTML = opts.join("");
+    if (Array.from(bfSpSel.options).some((o) => o.value === prevBs)) bfSpSel.value = prevBs;
+  }
+  populateSentimentBackfillTargetDropdown();
+
   // Descriptive narrative card
   const aiRep = data.latest_ai_report;
   const instRep = data.descriptive_summary;
@@ -8774,11 +8961,12 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
       const thrBtn = ch.platform !== "voice"
         ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(ch.platform)}" data-chat-id="${esc(ch.chat_id)}" data-chat-name="${esc(ch.chat_name)}" title="Otwórz pełny wątek czatu">💬</button>`
         : "";
+      const bfChatBtn = ` <button type="button" class="btn btn-secondary btn-xs" data-sent-bf-chat="${esc(ch.chat_id)}" data-sent-bf-plat="${esc(ch.platform)}" data-sent-bf-name="${esc(ch.chat_name)}" title="Przelicz backfill sentymentu dla tego czatu / strefy (zachowuje korekty ręczne)">🔁</button>`;
       const cntTxt = ch.threads_cnt != null && ch.messages_cnt != null
         ? `<strong>${ch.threads_cnt}</strong> w. / ${ch.messages_cnt} wiad. (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})`
         : `<strong>${ch.total}</strong> (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})`;
       return `<tr class="sent-row-clickable" data-sent-pick-chat="${esc(ch.chat_id)}" title="Kliknij, aby filtrować analizę dla tego czatu / strefy">
-        <td><strong>${esc(ch.chat_name)}</strong>${thrBtn}<div class="mt-4">${sentCatBadgeHtml(ch.category)} <span class="pill pill-muted">${esc(ch.platform)}</span></div></td>
+        <td><strong>${esc(ch.chat_name)}</strong>${thrBtn}${bfChatBtn}<div class="mt-4">${sentCatBadgeHtml(ch.category)} <span class="pill pill-muted">${esc(ch.platform)}</span></div></td>
         <td>${sentMeterHtml(ch.avg_score)}</td>
         <td class="muted-note">${cntTxt}</td>
       </tr>`;
@@ -11066,6 +11254,18 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("#btn-sent-refresh")?.addEventListener("click", () => triggerSentimentFilterUpdate());
   $("#btn-sent-backfill")?.addEventListener("click", () => runSentimentBackfill().catch((err) => showToast(err.message, true)));
+  $("#btn-sent-bf-from-filters")?.addEventListener("click", () => copyActiveFiltersToSentimentBackfill());
+  $("#btn-sent-bf-reset")?.addEventListener("click", () => resetSentimentBackfillScope());
+  $("#sent-bf-category")?.addEventListener("change", () => populateSentimentBackfillTargetDropdown());
+  $("#sent-bf-platform")?.addEventListener("change", () => populateSentimentBackfillTargetDropdown());
+  $("#sent-bf-days")?.addEventListener("change", () => {
+    if ($("#sent-bf-date-from")) $("#sent-bf-date-from").value = "";
+    if ($("#sent-bf-date-to")) $("#sent-bf-date-to").value = "";
+    updateSentimentBackfillScopePreview();
+  });
+  ["#sent-bf-chat", "#sent-bf-speaker", "#sent-bf-date-from", "#sent-bf-date-to", "#sent-bf-force"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => updateSentimentBackfillScopePreview());
+  });
   $("#btn-sent-ai-summary")?.addEventListener("click", () => runSentimentAiSummary().catch((err) => showToast(err.message, true)));
 
   $("#sent-speakers-tbody")?.addEventListener("click", (e) => {
@@ -11079,6 +11279,35 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#sent-chats-tbody")?.addEventListener("click", (e) => {
+    const bfBtn = e.target.closest("[data-sent-bf-chat]");
+    if (bfBtn) {
+      e.stopPropagation();
+      const cid = bfBtn.getAttribute("data-sent-bf-chat") || "";
+      const plat = bfBtn.getAttribute("data-sent-bf-plat") || "";
+      const hit = (sentimentBackfillTargetsCache || []).find(
+        (t) => (t.chat_id === cid || t.channel_key === cid) && (!plat || t.platform === plat)
+      );
+      const targetVal = hit ? hit.target_key : (plat ? `${plat}::${cid}` : cid);
+      const needsForce = hit ? Number(hit.pending_count || 0) === 0 : true;
+      if ($("#sent-bf-category")) $("#sent-bf-category").value = "all";
+      if ($("#sent-bf-platform")) $("#sent-bf-platform").value = plat;
+      populateSentimentBackfillTargetDropdown();
+      if ($("#sent-bf-chat") && Array.from($("#sent-bf-chat").options).some((o) => o.value === targetVal)) {
+        $("#sent-bf-chat").value = targetVal;
+      }
+      if ($("#sent-bf-force")) $("#sent-bf-force").checked = needsForce;
+      updateSentimentBackfillScopePreview();
+      runSentimentBackfill({
+        category: "all",
+        platform: plat,
+        chat_id: targetVal,
+        days: Number($("#sent-bf-days")?.value ?? 0),
+        date_from: ($("#sent-bf-date-from")?.value || "").trim(),
+        date_to: ($("#sent-bf-date-to")?.value || "").trim(),
+        force_recompute: needsForce,
+      }).catch((err) => showToast(err.message, true));
+      return;
+    }
     const tr = e.target.closest("[data-sent-pick-chat]");
     if (!tr || e.target.closest("[data-open-chat-thread]")) return;
     const cid = tr.getAttribute("data-sent-pick-chat") || "";

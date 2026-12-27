@@ -9178,75 +9178,307 @@ class PostgresStore:
     # Sentiment Analysis Storage & Aggregation (100% Local)
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def _parse_sentiment_channel_targets(
+        chat_id: str = "",
+        chat_ids: Sequence[str] | None = None,
+        zone: str = "",
+    ) -> tuple[bool, list[str], list[tuple[str, str]], list[str]]:
+        """Parse chat/zone target selectors into `(has_targets, voice_zones, plat_pairs, plain_msg_keys)`.
+
+        Accepts raw chat IDs (`!room`, `wa:...`), voice zone names (`biuro`, `voice:biuro`),
+        or disambiguated `platform::channel_key` tokens (e.g. `whatsapp::wa:123`, `voice::biuro`).
+        """
+        raw_tokens: list[str] = []
+        if chat_id and str(chat_id).strip():
+            raw_tokens.append(str(chat_id).strip())
+        if chat_ids:
+            for tok in chat_ids:
+                s = str(tok or "").strip()
+                if s:
+                    raw_tokens.append(s)
+
+        voice_zones: list[str] = []
+        plat_pairs: list[tuple[str, str]] = []
+        plain_msg_keys: list[str] = []
+
+        z_clean = (zone or "").strip()
+        if z_clean:
+            voice_zones.append(z_clean[6:] if z_clean.startswith("voice:") else z_clean)
+
+        for tok in raw_tokens:
+            if "::" in tok:
+                p_part, k_part = tok.split("::", 1)
+                p_low = p_part.strip().lower()
+                k_val = k_part.strip()
+                if not k_val:
+                    continue
+                if p_low in ("voice", "l1"):
+                    voice_zones.append(k_val[6:] if k_val.startswith("voice:") else k_val)
+                else:
+                    plat_pairs.append((p_low, k_val))
+            elif tok.startswith("voice:"):
+                z_val = tok[6:].strip()
+                if z_val:
+                    voice_zones.append(z_val)
+            else:
+                # Could refer to either a voice zone (e.g. "biuro") or a chat_id / canonical_chat_id
+                voice_zones.append(tok)
+                plain_msg_keys.append(tok)
+
+        has_targets = bool(z_clean or raw_tokens)
+        return (
+            has_targets,
+            list(dict.fromkeys(voice_zones)),
+            list(dict.fromkeys(plat_pairs)),
+            list(dict.fromkeys(plain_msg_keys)),
+        )
+
+    def list_sentiment_backfill_targets(
+        self,
+        *,
+        include_vaults: bool = True,
+        limit: int = 250,
+    ) -> list[dict[str, Any]]:
+        """List ALL available voice zones & chat channels (scored + unscored) with coverage counters."""
+        lim = max(1, min(int(limit), 500))
+        out: list[dict[str, Any]] = []
+        with self._tx() as cur:
+            # 1. Home voice zones (`memory_l1`)
+            l1_where = ["COALESCE(NULLIF(BTRIM(u.text_refined), ''), BTRIM(u.text)) <> ''"]
+            if not include_vaults:
+                l1_where.append("u.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(u.flags))")
+            cur.execute(
+                f"""
+                SELECT COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon') AS ch_key,
+                       COUNT(*) AS total_cnt,
+                       COUNT(sr.sentiment_id) FILTER (WHERE sr.thread_key IS NOT NULL) AS scored_cnt,
+                       MAX(u.ts) AS latest_at,
+                       ARRAY_REMOVE(ARRAY_AGG(DISTINCT NULLIF(BTRIM(u.speaker), '')), NULL) AS speakers
+                FROM memory_l1 u
+                LEFT JOIN sentiment_records sr
+                  ON sr.source_kind = 'l1' AND sr.source_id = u.utterance_id
+                WHERE {' AND '.join(l1_where)}
+                GROUP BY COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon')
+                ORDER BY MAX(u.ts) DESC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            for r in cur.fetchall():
+                z_key = str(r[0] or "salon")
+                tot = int(r[1] or 0)
+                sc = int(r[2] or 0)
+                out.append(
+                    {
+                        "source_kind": "l1",
+                        "platform": "voice",
+                        "chat_id": z_key,
+                        "channel_key": z_key,
+                        "canonical_chat_id": f"voice:{z_key}",
+                        "chat_name": f"Dom: {z_key}",
+                        "is_group": False,
+                        "owner_user_id": "przemek",
+                        "sample_sender_ids": [str(x) for x in (r[4] or []) if x],
+                        "total_count": tot,
+                        "scored_count": sc,
+                        "pending_count": max(0, tot - sc),
+                        "latest_at": r[3].isoformat() if r[3] else None,
+                    }
+                )
+
+            # 2. Archived chat channels (`messages_archive`)
+            if len(out) < lim:
+                ma_where = ["BTRIM(ma.content) <> ''"]
+                if not include_vaults:
+                    ma_where.append("ma.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(ma.flags))")
+                cur.execute(
+                    f"""
+                    SELECT ma.platform,
+                           COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id) AS ch_key,
+                           MAX(ma.chat_id) AS rep_chat_id,
+                           COALESCE(NULLIF(MAX(BTRIM(ma.chat_name)), ''), MAX(ma.chat_id)) AS chat_name,
+                           BOOL_OR(ma.is_group) AS is_group,
+                           MAX(ma.owner_user_id) AS owner_user_id,
+                           COUNT(*) AS total_cnt,
+                           COUNT(sr.sentiment_id) FILTER (WHERE sr.thread_key IS NOT NULL) AS scored_cnt,
+                           MAX(ma.sent_at) AS latest_at,
+                           ARRAY_REMOVE(ARRAY_AGG(DISTINCT NULLIF(BTRIM(ma.sender_person_id), '')), NULL) AS sender_ids
+                    FROM messages_archive ma
+                    LEFT JOIN sentiment_records sr
+                      ON sr.source_kind = 'message' AND sr.source_id = ma.msg_id
+                    WHERE {' AND '.join(ma_where)}
+                    GROUP BY ma.platform, COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id)
+                    ORDER BY MAX(ma.sent_at) DESC
+                    LIMIT %s
+                    """,
+                    (lim - len(out),),
+                )
+                for r in cur.fetchall():
+                    plat = str(r[0] or "whatsapp")
+                    ch_key = str(r[1] or "")
+                    rep_cid = str(r[2] or ch_key)
+                    cname = str(r[3] or rep_cid)
+                    tot = int(r[6] or 0)
+                    sc = int(r[7] or 0)
+                    out.append(
+                        {
+                            "source_kind": "message",
+                            "platform": plat,
+                            "chat_id": rep_cid,
+                            "channel_key": ch_key,
+                            "canonical_chat_id": ch_key,
+                            "chat_name": cname,
+                            "is_group": bool(r[4]),
+                            "owner_user_id": str(r[5] or "przemek"),
+                            "sample_sender_ids": [str(x) for x in (r[9] or []) if x],
+                            "total_count": tot,
+                            "scored_count": sc,
+                            "pending_count": max(0, tot - sc),
+                            "latest_at": r[8].isoformat() if r[8] else None,
+                        }
+                    )
+        return out
+
     def fetch_pending_sentiment_channels(
         self,
         *,
         days: int | None = None,
+        date_from: str = "",
+        date_to: str = "",
+        platform: str = "",
+        chat_id: str = "",
+        chat_ids: Sequence[str] | None = None,
+        zone: str = "",
+        speaker: str = "",
+        source_kind: str = "",
+        only_groups: bool = False,
         force_recompute: bool = False,
         include_vaults: bool = True,
         limit: int = 200,
     ) -> list[dict[str, Any]]:
         """Discover distinct voice zones and chat channels that need thread-level sentiment scoring.
 
-        When `force_recompute=False`, includes channels that have any unscored L1/chat rows OR legacy
-        rows with `thread_key IS NULL` so existing data upgrades seamlessly to thread-aware scoring.
+        Supports granular scoping by date range (`days` or `date_from`/`date_to`), `platform`,
+        specific `chat_id`/`chat_ids`/`zone`, `speaker` (full channel context preserved),
+        `source_kind`, and `only_groups`.
         """
         lim = max(1, min(int(limit), 500))
-        cutoff: dt.datetime | None = (
-            dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(days))
-            if (days is not None and int(days) > 0)
-            else None
+        d_eff = int(days) if (days is not None and int(days) > 0) else 0
+        start_dt, end_dt, _ = self._parse_sentiment_time_bounds(days=d_eff, date_from=date_from, date_to=date_to)
+        plat_f = (platform or "").strip().lower()
+        sk_f = (source_kind or "").strip().lower()
+        sp_f = (speaker or "").strip().lower()
+        has_targets, voice_zones, plat_pairs, plain_msg_keys = self._parse_sentiment_channel_targets(
+            chat_id=chat_id,
+            chat_ids=chat_ids,
+            zone=zone,
         )
+
+        include_l1 = (
+            sk_f in ("", "l1")
+            and plat_f in ("", "voice")
+            and not only_groups
+            and (not has_targets or bool(voice_zones))
+        )
+        include_msg = (
+            sk_f in ("", "message")
+            and plat_f != "voice"
+            and (not has_targets or bool(plat_pairs or plain_msg_keys))
+        )
+
         channels: list[dict[str, Any]] = []
         with self._tx() as cur:
             # 1. Home voice zones (`memory_l1`)
-            l1_where = ["COALESCE(NULLIF(BTRIM(u.text_refined), ''), BTRIM(u.text)) <> ''"]
-            l1_params: list[Any] = []
-            if not include_vaults:
-                l1_where.append("u.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(u.flags))")
-            if cutoff is not None:
-                l1_where.append("u.ts >= %s")
-                l1_params.append(cutoff)
-            if not force_recompute:
-                l1_where.append(
-                    "NOT EXISTS (SELECT 1 FROM sentiment_records sr "
-                    "WHERE sr.source_kind = 'l1' AND sr.source_id = u.utterance_id AND sr.thread_key IS NOT NULL)"
+            if include_l1:
+                l1_where = ["COALESCE(NULLIF(BTRIM(u.text_refined), ''), BTRIM(u.text)) <> ''"]
+                l1_params: list[Any] = []
+                if not include_vaults:
+                    l1_where.append("u.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(u.flags))")
+                if start_dt is not None:
+                    l1_where.append("u.ts >= %s")
+                    l1_params.append(start_dt)
+                if end_dt is not None:
+                    l1_where.append("u.ts <= %s")
+                    l1_params.append(end_dt)
+                if voice_zones:
+                    l1_where.append("COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon') = ANY(%s)")
+                    l1_params.append(voice_zones)
+                if sp_f:
+                    l1_where.append("(LOWER(u.speaker) = %s OR LOWER(COALESCE(p.display_name, '')) = %s)")
+                    l1_params.extend([sp_f, sp_f])
+                if not force_recompute:
+                    l1_where.append(
+                        "NOT EXISTS (SELECT 1 FROM sentiment_records sr "
+                        "WHERE sr.source_kind = 'l1' AND sr.source_id = u.utterance_id AND sr.thread_key IS NOT NULL)"
+                    )
+                cur.execute(
+                    f"""
+                    SELECT COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon') AS ch_key,
+                           MIN(u.ts) AS min_ts,
+                           MAX(u.ts) AS max_ts,
+                           COUNT(*) AS pending_cnt
+                    FROM memory_l1 u
+                    LEFT JOIN persons p ON LOWER(p.person_id) = LOWER(u.speaker)
+                    WHERE {' AND '.join(l1_where)}
+                    GROUP BY COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon')
+                    ORDER BY MAX(u.ts) DESC
+                    LIMIT %s
+                    """,
+                    tuple(l1_params + [lim]),
                 )
-            cur.execute(
-                f"""
-                SELECT COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon') AS ch_key,
-                       MIN(u.ts) AS min_ts,
-                       MAX(u.ts) AS max_ts,
-                       COUNT(*) AS pending_cnt
-                FROM memory_l1 u
-                WHERE {' AND '.join(l1_where)}
-                GROUP BY COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon')
-                ORDER BY MAX(u.ts) DESC
-                LIMIT %s
-                """,
-                tuple(l1_params + [lim]),
-            )
-            for r in cur.fetchall():
-                channels.append(
-                    {
-                        "source_kind": "l1",
-                        "platform": "voice",
-                        "channel_key": str(r[0] or "salon"),
-                        "min_ts": r[1],
-                        "max_ts": r[2],
-                        "pending_cnt": int(r[3] or 0),
-                    }
-                )
+                for r in cur.fetchall():
+                    zk = str(r[0] or "salon")
+                    channels.append(
+                        {
+                            "source_kind": "l1",
+                            "platform": "voice",
+                            "channel_key": zk,
+                            "chat_name": f"Dom: {zk}",
+                            "is_group": False,
+                            "min_ts": r[1],
+                            "max_ts": r[2],
+                            "pending_cnt": int(r[3] or 0),
+                        }
+                    )
 
             # 2. Chat channels (`messages_archive`)
-            if len(channels) < lim:
+            if include_msg and len(channels) < lim:
                 ma_where = ["BTRIM(ma.content) <> ''"]
                 ma_params: list[Any] = []
                 if not include_vaults:
                     ma_where.append("ma.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(ma.flags))")
-                if cutoff is not None:
+                if plat_f:
+                    ma_where.append("ma.platform = %s")
+                    ma_params.append(plat_f)
+                if only_groups:
+                    ma_where.append("ma.is_group = TRUE")
+                if start_dt is not None:
                     ma_where.append("ma.sent_at >= %s")
-                    ma_params.append(cutoff)
+                    ma_params.append(start_dt)
+                if end_dt is not None:
+                    ma_where.append("ma.sent_at <= %s")
+                    ma_params.append(end_dt)
+                if plat_pairs or plain_msg_keys:
+                    or_parts: list[str] = []
+                    for pp, pk in plat_pairs:
+                        or_parts.append(
+                            "(ma.platform = %s AND (COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id) = %s OR ma.chat_id = %s))"
+                        )
+                        ma_params.extend([pp, pk, pk])
+                    if plain_msg_keys:
+                        or_parts.append(
+                            "(COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id) = ANY(%s) OR ma.chat_id = ANY(%s))"
+                        )
+                        ma_params.extend([plain_msg_keys, plain_msg_keys])
+                    ma_where.append(f"({' OR '.join(or_parts)})")
+                if sp_f:
+                    ma_where.append(
+                        "(LOWER(COALESCE(ma.sender_person_id, '')) = %s "
+                        "OR LOWER(COALESCE(p.display_name, '')) = %s "
+                        "OR LOWER(COALESCE(ma.sender_name, '')) = %s)"
+                    )
+                    ma_params.extend([sp_f, sp_f, sp_f])
                 if not force_recompute:
                     ma_where.append(
                         "NOT EXISTS (SELECT 1 FROM sentiment_records sr "
@@ -9258,8 +9490,11 @@ class PostgresStore:
                            COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id) AS ch_key,
                            MIN(ma.sent_at) AS min_ts,
                            MAX(ma.sent_at) AS max_ts,
-                           COUNT(*) AS pending_cnt
+                           COUNT(*) AS pending_cnt,
+                           COALESCE(NULLIF(MAX(BTRIM(ma.chat_name)), ''), MAX(ma.chat_id)) AS chat_name,
+                           BOOL_OR(ma.is_group) AS is_group
                     FROM messages_archive ma
+                    LEFT JOIN persons p ON LOWER(p.person_id) = LOWER(ma.sender_person_id)
                     WHERE {' AND '.join(ma_where)}
                     GROUP BY ma.platform, COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id)
                     ORDER BY MAX(ma.sent_at) DESC
@@ -9273,6 +9508,8 @@ class PostgresStore:
                             "source_kind": "message",
                             "platform": str(r[0] or "whatsapp"),
                             "channel_key": str(r[1] or ""),
+                            "chat_name": str(r[5] or r[1] or ""),
+                            "is_group": bool(r[6]),
                             "min_ts": r[2],
                             "max_ts": r[3],
                             "pending_cnt": int(r[4] or 0),
@@ -9287,15 +9524,20 @@ class PostgresStore:
         platform: str,
         channel_key: str,
         since: dt.datetime | None = None,
+        until: dt.datetime | None = None,
         days: int | None = None,
+        date_from: str = "",
+        date_to: str = "",
         include_vaults: bool = True,
         limit: int = 4000,
     ) -> list[dict[str, Any]]:
         """Fetch chronologically ordered utterances/messages for ONE conversation channel with L2 topic/summary context."""
         lim = max(1, min(int(limit), 10000))
         cutoff: dt.datetime | None = since
-        if cutoff is None and days is not None and int(days) > 0:
-            cutoff = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(days))
+        end_dt: dt.datetime | None = until
+        if cutoff is None and end_dt is None:
+            d_eff = int(days) if (days is not None and int(days) > 0) else 0
+            cutoff, end_dt, _ = self._parse_sentiment_time_bounds(days=d_eff, date_from=date_from, date_to=date_to)
 
         out: list[dict[str, Any]] = []
         with self._tx() as cur:
@@ -9310,6 +9552,9 @@ class PostgresStore:
                 if cutoff is not None:
                     where.append("u.ts >= %s")
                     params.append(cutoff)
+                if end_dt is not None:
+                    where.append("u.ts <= %s")
+                    params.append(end_dt)
                 params.append(lim)
                 cur.execute(
                     f"""
@@ -9368,6 +9613,9 @@ class PostgresStore:
                 if cutoff is not None:
                     where.append("ma.sent_at >= %s")
                     params.append(cutoff)
+                if end_dt is not None:
+                    where.append("ma.sent_at <= %s")
+                    params.append(end_dt)
                 params.append(lim)
                 cur.execute(
                     f"""

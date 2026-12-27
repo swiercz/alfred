@@ -37,7 +37,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_ack, make_chime_confirm, make_chime_error
 from audio.gateway import L1UtteranceCoalescer
@@ -1533,6 +1533,12 @@ class AlfredAdminContext:
         ov["latest_ai_report"] = ai_rep
         ov["backfill_job"] = self._sentiment_job_snapshot()
         ov["analyzer_mode"] = "e5+lexicon+thread" if self.sentiment.analyzer.semantic_active else "lexicon+thread"
+        try:
+            ov.setdefault("filters_meta", {})["backfill_targets"] = self.sentiment.list_backfill_targets(
+                include_vaults=include_vaults
+            )
+        except Exception:
+            ov.setdefault("filters_meta", {})["backfill_targets"] = []
         return ov
 
     def search_sentiment(
@@ -1666,11 +1672,24 @@ class AlfredAdminContext:
             raise ValueError("Nie znaleziono wątku rozmowy (lub brak dostępu w trybie bez Debug).")
         return data
 
+    def get_sentiment_backfill_targets(self) -> dict[str, Any]:
+        return {
+            "debug_mode": bool(self.debug_mode),
+            "targets": self.sentiment.list_backfill_targets(include_vaults=bool(self.debug_mode)),
+        }
+
     def start_sentiment_backfill(
         self,
         *,
         days: int | None = None,
+        date_from: str = "",
+        date_to: str = "",
         category: str = "all",
+        platform: str = "",
+        chat_id: str = "",
+        chat_ids: Sequence[str] | None = None,
+        zone: str = "",
+        speaker: str = "",
         force_recompute: bool = False,
         sync: bool = False,
     ) -> dict[str, Any]:
@@ -1678,7 +1697,53 @@ class AlfredAdminContext:
         cat = (category or "all").strip().lower()
         if cat not in ("all", "residents_dm", "home_voice", "group_chats", "other_dm"):
             cat = "all"
+        plat_f = (platform or "").strip().lower()
+        if plat_f not in ("", "voice", "whatsapp", "messenger", "signal"):
+            plat_f = ""
+        cid_f = (chat_id or "").strip()
+        cids_list = [str(x).strip() for x in (chat_ids or []) if str(x or "").strip()]
+        zone_f = (zone or "").strip()
+        sp_f = (speaker or "").strip()
+        df_s = (date_from or "").strip()
+        dt_s = (date_to or "").strip()
         include_vaults = bool(self.debug_mode)
+
+        # Build human-readable scope summary for progress / result banners & background jobs tray
+        cat_labels = {
+            "residents_dm": "1:1 domowników",
+            "home_voice": "Wypowiedzi w domu (L1)",
+            "group_chats": "Czaty grupowe",
+            "other_dm": "Pozostałe 1:1",
+        }
+        scope_parts: list[str] = []
+        if cids_list:
+            scope_parts.append(f"{len(cids_list)} wybr. czat(y)")
+        elif cid_f:
+            # Resolve friendly chat name if available
+            ch_lbl = cid_f.split("::", 1)[1] if "::" in cid_f else cid_f
+            try:
+                for tgt in self.sentiment.list_backfill_targets(include_vaults=include_vaults):
+                    if cid_f in (tgt.get("target_key"), tgt.get("chat_id"), tgt.get("channel_key")):
+                        ch_lbl = f"{tgt.get('chat_name')} ({tgt.get('platform')})"
+                        break
+            except Exception:
+                pass
+            scope_parts.append(f"Czat: {ch_lbl}")
+        elif zone_f:
+            scope_parts.append(f"Strefa: Dom {zone_f}")
+        if cat != "all":
+            scope_parts.append(cat_labels.get(cat, cat))
+        if plat_f and not cid_f and not cids_list:
+            scope_parts.append(f"Kanał: {plat_f}")
+        if sp_f:
+            scope_parts.append(f"Osoba: {sp_f}")
+        if df_s or dt_s:
+            scope_parts.append(f"{df_s or '…'} → {dt_s or 'dziś'}")
+        elif eff_days > 0:
+            scope_parts.append(f"ost. {eff_days} dni")
+        else:
+            scope_parts.append("cała historia")
+        scope_label = " • ".join(scope_parts) if scope_parts else "wszystkie kanały"
 
         with self._sentiment_lock:
             if self._sentiment_state.get("running"):
@@ -1687,10 +1752,18 @@ class AlfredAdminContext:
             self._sentiment_state = {
                 "running": True,
                 "job_id": job_id,
-                "phase": "Uruchamianie analizy sentymentu (100% lokalnie)…",
+                "phase": f"Uruchamianie analizy sentymentu [{scope_label}]…",
                 "status": "running",
                 "category": cat,
+                "platform": plat_f,
+                "chat_id": cid_f,
+                "chat_ids": cids_list,
+                "zone": zone_f,
+                "speaker": sp_f,
                 "days": eff_days,
+                "date_from": df_s,
+                "date_to": dt_s,
+                "scope_label": scope_label,
                 "force_recompute": bool(force_recompute),
                 "progress": {},
                 "started_at": dt.datetime.now().astimezone().isoformat(),
@@ -1705,8 +1778,9 @@ class AlfredAdminContext:
             with self._sentiment_lock:
                 self._sentiment_state["progress"] = dict(prog)
                 if prog.get("channels_total"):
+                    cur_ch = f" ({prog['current_channel']})" if prog.get("current_channel") else ""
                     self._sentiment_state["phase"] = (
-                        f"Analizuję kanał {prog.get('channels_done', 0)}/{prog.get('channels_total', 0)}: "
+                        f"Analizuję kanał {prog.get('channels_done', 0)}/{prog.get('channels_total', 0)}{cur_ch}: "
                         f"oceniono {prog.get('threads_scored', 0)} wątków ({prog.get('scored', 0)} wiad., "
                         f"skorygowano kontekstem: {prog.get('context_adjusted', 0)})…"
                     )
@@ -1719,21 +1793,29 @@ class AlfredAdminContext:
         def _runner() -> None:
             try:
                 res = self.sentiment.run_backfill(
-                    days=eff_days if eff_days > 0 else None,
+                    days=eff_days if (eff_days > 0 and not df_s and not dt_s) else None,
+                    date_from=df_s,
+                    date_to=dt_s,
                     category=cat,
+                    platform=plat_f,
+                    chat_id=cid_f,
+                    chat_ids=cids_list or None,
+                    zone=zone_f,
+                    speaker=sp_f,
                     force_recompute=bool(force_recompute),
                     include_vaults=include_vaults,
                     batch_size=80,
                     progress_cb=_on_prog,
                 )
+                res["scope_label"] = scope_label
                 with self._sentiment_lock:
                     mono = self._sentiment_state.get("started_mono")
                     th_n = int(res.get("threads_scored") or 0)
                     phase_txt = (
-                        f"Zakończono: oceniono {th_n} wątków ({res.get('scored', 0)} wiad., "
+                        f"Zakończono [{scope_label}]: oceniono {th_n} wątków ({res.get('scored', 0)} wiad., "
                         f"skorygowano kontekstem: {res.get('context_adjusted', 0)})"
                         if th_n > 0
-                        else f"Zakończono: oceniono {res.get('scored', 0)} wpisów"
+                        else f"Zakończono [{scope_label}]: oceniono {res.get('scored', 0)} wpisów"
                     )
                     self._sentiment_state.update(
                         {
@@ -7691,6 +7773,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.get_sentiment_thread_turns(tkey))
                 elif path == "/api/sentiment/backfill/status":
                     self._send_json(ctx.get_sentiment_backfill_status())
+                elif path == "/api/sentiment/backfill/targets":
+                    self._send_json(ctx.get_sentiment_backfill_targets())
                 elif path == "/api/persons":
                     self._send_json(ctx.list_persons_overview())
                 elif path == "/api/persons/contacts":
@@ -8697,10 +8781,19 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/sentiment/backfill":
                     raw_days = body.get("days")
                     d_val = int(raw_days) if raw_days is not None and str(raw_days).strip() != "" else None
+                    raw_cids = body.get("chat_ids")
+                    cids_val = [str(x) for x in raw_cids] if isinstance(raw_cids, list) else None
                     try:
                         st = ctx.start_sentiment_backfill(
                             days=d_val,
+                            date_from=str(body.get("date_from") or ""),
+                            date_to=str(body.get("date_to") or ""),
                             category=str(body.get("category") or "all"),
+                            platform=str(body.get("platform") or ""),
+                            chat_id=str(body.get("chat_id") or ""),
+                            chat_ids=cids_val,
+                            zone=str(body.get("zone") or ""),
+                            speaker=str(body.get("speaker") or ""),
                             force_recompute=bool(body.get("force_recompute", False)),
                             sync=bool(body.get("sync", False)),
                         )

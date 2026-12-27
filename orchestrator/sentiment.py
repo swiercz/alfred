@@ -2071,24 +2071,158 @@ class SentimentEngine:
             "analyzer": "e5+lexicon" if self.analyzer.semantic_active else "lexicon",
         }
 
+    def list_backfill_targets(self, *, include_vaults: bool = True, limit: int = 250) -> list[dict[str, Any]]:
+        """Return all voice zones and chat channels (scored + unscored) enriched with sentiment category."""
+        if not hasattr(self.pg, "list_sentiment_backfill_targets"):
+            return []
+        raw = self.pg.list_sentiment_backfill_targets(include_vaults=include_vaults, limit=limit)
+        res_names = self._resident_names_map()
+        out: list[dict[str, Any]] = []
+        for item in raw:
+            sk = str(item.get("source_kind") or "message")
+            plat = str(item.get("platform") or ("voice" if sk == "l1" else "whatsapp"))
+            ch_key = str(item.get("channel_key") or item.get("chat_id") or "")
+            is_grp = bool(item.get("is_group", False))
+            senders = list(item.get("sample_sender_ids") or [])
+            if sk == "l1":
+                cat = "home_voice"
+            elif is_grp:
+                cat = "group_chats"
+            else:
+                cats = {
+                    classify_sentiment_category(
+                        source_kind=sk,
+                        is_group=False,
+                        canonical_chat_id=item.get("canonical_chat_id"),
+                        chat_id=item.get("chat_id"),
+                        chat_name=item.get("chat_name"),
+                        owner_user_id=item.get("owner_user_id"),
+                        sender_person_id=sid,
+                        resident_names=res_names,
+                    )
+                    for sid in (senders or [None])
+                }
+                cat = "residents_dm" if "residents_dm" in cats else "other_dm"
+            cname = str(item.get("chat_name") or item.get("chat_id") or ch_key)
+            if cat == "residents_dm":
+                cname = "Przemek ↔ Marta"
+            out.append(
+                {
+                    "target_key": f"{plat}::{ch_key}",
+                    "source_kind": sk,
+                    "category": cat,
+                    "platform": plat,
+                    "chat_id": str(item.get("chat_id") or ch_key),
+                    "channel_key": ch_key,
+                    "chat_name": cname,
+                    "is_group": is_grp,
+                    "total_count": int(item.get("total_count") or 0),
+                    "scored_count": int(item.get("scored_count") or 0),
+                    "pending_count": int(item.get("pending_count") or 0),
+                    "latest_at": item.get("latest_at"),
+                }
+            )
+        # Float channels with pending unscored messages first, then most recently active
+        out.sort(key=lambda x: (1 if x["pending_count"] > 0 else 0, x.get("latest_at") or ""), reverse=True)
+        return out
+
     def run_backfill(
         self,
         *,
         days: int | None = None,
+        date_from: str = "",
+        date_to: str = "",
         category: str = "all",
+        platform: str = "",
+        chat_id: str = "",
+        chat_ids: Sequence[str] | None = None,
+        zone: str = "",
+        speaker: str = "",
         force_recompute: bool = False,
         include_vaults: bool = True,
         batch_size: int = 80,
         max_items: int = 10000,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Full idempotent thread-first backfill across all channels (zero conversation splits across batch cuts)."""
+        """Idempotent thread-first backfill across all channels or a chosen scope (chat, platform, category, person, dates)."""
         cat_f = (category or "all").strip().lower()
+        plat_f = (platform or "").strip().lower()
+        cid_f = (chat_id or "").strip()
+        cids_list = [str(x).strip() for x in (chat_ids or []) if str(x or "").strip()]
+        zone_f = (zone or "").strip()
+        sp_f = (speaker or "").strip()
+        df_s = (date_from or "").strip()
+        dt_s = (date_to or "").strip()
         res_names = self._resident_names_map()
+
+        if plat_f == "voice" or cat_f == "home_voice" or (zone_f and not cid_f and not cids_list):
+            source_kind_hint = "l1"
+        elif plat_f in ("whatsapp", "messenger", "signal") or cat_f in ("residents_dm", "group_chats", "other_dm"):
+            source_kind_hint = "message"
+        else:
+            source_kind_hint = ""
+        # Contradictory explicit filters (e.g. home_voice + whatsapp) yield empty scope safely
+        if cat_f == "home_voice" and plat_f and plat_f != "voice":
+            return {
+                "channels_done": 0,
+                "channels_total": 0,
+                "scanned": 0,
+                "threads_scored": 0,
+                "scored": 0,
+                "l1_scored": 0,
+                "messages_scored": 0,
+                "context_adjusted": 0,
+                "batches": 0,
+                "days": days or 0,
+                "date_from": df_s,
+                "date_to": dt_s,
+                "category": cat_f,
+                "platform": plat_f,
+                "chat_id": cid_f,
+                "chat_ids": cids_list,
+                "zone": zone_f,
+                "speaker": sp_f,
+                "force_recompute": bool(force_recompute),
+                "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
+            }
+        if cat_f in ("residents_dm", "group_chats", "other_dm") and plat_f == "voice":
+            return {
+                "channels_done": 0,
+                "channels_total": 0,
+                "scanned": 0,
+                "threads_scored": 0,
+                "scored": 0,
+                "l1_scored": 0,
+                "messages_scored": 0,
+                "context_adjusted": 0,
+                "batches": 0,
+                "days": days or 0,
+                "date_from": df_s,
+                "date_to": dt_s,
+                "category": cat_f,
+                "platform": plat_f,
+                "chat_id": cid_f,
+                "chat_ids": cids_list,
+                "zone": zone_f,
+                "speaker": sp_f,
+                "force_recompute": bool(force_recompute),
+                "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
+            }
+
+        has_time_filter = bool((days is not None and int(days) > 0) or df_s or dt_s)
 
         if self._supports_thread_storage():
             channels = self.pg.fetch_pending_sentiment_channels(
                 days=days,
+                date_from=df_s,
+                date_to=dt_s,
+                platform=plat_f,
+                chat_id=cid_f,
+                chat_ids=cids_list or None,
+                zone=zone_f,
+                speaker=sp_f,
+                source_kind=source_kind_hint,
+                only_groups=(cat_f == "group_chats"),
                 force_recompute=force_recompute,
                 include_vaults=include_vaults,
                 limit=500,
@@ -2105,24 +2239,29 @@ class SentimentEngine:
             for ch in channels:
                 if total_scanned >= cap:
                     break
+                ch_label = str(ch.get("chat_name") or ch.get("channel_key") or "")
                 items = self.pg.fetch_sentiment_channel_items(
                     source_kind=ch["source_kind"],
                     platform=ch["platform"],
                     channel_key=ch["channel_key"],
                     since=None,
+                    until=None,
                     days=days,
+                    date_from=df_s,
+                    date_to=dt_s,
                     include_vaults=include_vaults,
                     limit=min(4000, cap - total_scanned),
                 )
                 total_scanned += len(items)
                 ch_done += 1
                 if items:
-                    def _on_sub(done_th: int, tot_th: int) -> None:
+                    def _on_sub(done_th: int, tot_th: int, _lbl: str = ch_label) -> None:
                         if progress_cb is not None and tot_th > 16:
                             progress_cb(
                                 {
                                     "channels_done": ch_done,
                                     "channels_total": len(channels),
+                                    "current_channel": _lbl,
                                     "scanned": total_scanned,
                                     "threads_scored": total_threads + done_th,
                                     "scored": total_scored,
@@ -2141,10 +2280,10 @@ class SentimentEngine:
                         on_chunk=_on_sub,
                     )
                     if th_rows:
-                        # Cleanly replace obsolete splits when recomputing full channel history
+                        # Cleanly replace obsolete splits ONLY when recomputing full channel history (never wipe outside-window threads!)
                         rep_ch = (
                             (ch["source_kind"], ch["platform"], ch["channel_key"])
-                            if (days is None or int(days) <= 0)
+                            if not has_time_filter
                             else None
                         )
                         total_threads += self.pg.upsert_sentiment_threads(th_rows, replace_channel=rep_ch)
@@ -2160,6 +2299,7 @@ class SentimentEngine:
                             {
                                 "channels_done": ch_done,
                                 "channels_total": len(channels),
+                                "current_channel": ch_label,
                                 "scanned": total_scanned,
                                 "threads_scored": total_threads,
                                 "scored": total_scored,
@@ -2183,7 +2323,14 @@ class SentimentEngine:
                 "context_adjusted": adj_total,
                 "batches": ch_done,
                 "days": days or 0,
+                "date_from": df_s,
+                "date_to": dt_s,
                 "category": cat_f,
+                "platform": plat_f,
+                "chat_id": cid_f,
+                "chat_ids": cids_list,
+                "zone": zone_f,
+                "speaker": sp_f,
                 "force_recompute": bool(force_recompute),
                 "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
             }

@@ -2624,19 +2624,61 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
           <div id="sent-active-filters" class="dbg-pills mt-4 hidden"></div>
 
-          <!-- Backfill Bar -->
+          <!-- Scoped Backfill Bar (Whole History OR Selected Chat / Channel / Category / Person / Dates) -->
           <div class="sent-backfill-bar mt-8">
-            <div class="btn-row" style="align-items:center;flex-wrap:wrap;gap:10px">
-              <strong style="font-size:12px;color:var(--text-muted)">📥 Backfill analizy:</strong>
+            <div class="sent-bf-head">
+              <div class="btn-row" style="align-items:center;gap:8px;flex-wrap:wrap">
+                <strong style="font-size:12.5px;color:var(--text)">📥 Backfill analizy sentymentu (wybrany zakres lub całość)</strong>
+                <span id="sent-bf-scope-pill" class="pill pill-muted">Zakres: wszystkie kanały • cała historia</span>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" id="btn-sent-bf-from-filters" class="btn btn-secondary btn-xs" title="Skopiuj aktywne filtry powyżej (kategorię, czat, kanał, osobę, daty) do zakresu backfillu">🎯 Użyj filtrów powyżej</button>
+                <button type="button" id="btn-sent-bf-reset" class="btn btn-secondary btn-xs hidden" title="Wyczyść zawężenie i wróć do pełnego zakresu">↺ Całość</button>
+              </div>
+            </div>
+
+            <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
+              <select id="sent-bf-category" class="select-sm" title="Kategoria rozmów do przeliczenia">
+                <option value="all">🌐 Wszystkie kategorie</option>
+                <option value="residents_dm">💑 Czaty 1:1 domowników (Przemek ↔ Marta)</option>
+                <option value="home_voice">🏠 Wypowiedzi w domu (L1)</option>
+                <option value="group_chats">👥 Czaty grupowe</option>
+                <option value="other_dm" id="sent-bf-cat-other-dm" class="hidden">👤 Pozostałe czaty 1:1</option>
+              </select>
+              <select id="sent-bf-platform" class="select-sm" title="Kanał komunikacji do przeliczenia">
+                <option value="">📡 Wszystkie kanały</option>
+                <option value="voice">🏠 Mikrofony w domu (L1)</option>
+                <option value="whatsapp">💚 WhatsApp</option>
+                <option value="messenger">💙 Messenger</option>
+                <option value="signal">💬 Signal</option>
+              </select>
+              <select id="sent-bf-chat" class="select-sm" style="max-width:300px;min-width:190px" title="Wybierz konkretny czat lub strefę domu (zawiera również jeszcze nieocenione czaty)">
+                <option value="">💬 Wszystkie czaty / strefy…</option>
+              </select>
+              <select id="sent-bf-speaker" class="select-sm" style="max-width:210px" title="Zawęź do kanałów, w których uczestniczyła wskazana osoba (z zachowaniem pełnego kontekstu wątków)">
+                <option value="">👤 Wszystkie osoby…</option>
+              </select>
               <select id="sent-bf-days" class="select-sm" title="Zakres historii do przeliczenia">
                 <option value="0" selected>Cała dostępna historia</option>
                 <option value="365">Ostatni rok (365 dni)</option>
                 <option value="90">Ostatnie 90 dni</option>
                 <option value="30">Ostatnie 30 dni</option>
                 <option value="7">Ostatnie 7 dni</option>
+                <option value="1">Ostatnie 24 h</option>
               </select>
-              <label class="chk" title="Ponownie przeliczy także wcześniej ocenione wypowiedzi i wiadomości (np. po aktualizacji Katalogu osób)">
-                <input type="checkbox" id="sent-bf-force" /> 🔁 Przelicz ponownie już ocenione
+              <label class="sent-date-lbl" title="Opcjonalna data początkowa dla backfillu (nadpisuje preset dni)">
+                <span>Od:</span>
+                <input type="date" id="sent-bf-date-from" class="select-sm" />
+              </label>
+              <label class="sent-date-lbl" title="Opcjonalna data końcowa dla backfillu (włącznie)">
+                <span>Do:</span>
+                <input type="date" id="sent-bf-date-to" class="select-sm" />
+              </label>
+            </div>
+
+            <div class="btn-row mt-8" style="align-items:center;flex-wrap:wrap;gap:10px">
+              <label class="chk" title="Ponownie przeliczy także wcześniej ocenione wypowiedzi i wiadomości w wybranym zakresie (ręczne korekty ✍️ są zawsze zachowywane)">
+                <input type="checkbox" id="sent-bf-force" /> 🔁 Przelicz ponownie już ocenione <span class="muted-note">(chroni korekty ✍️)</span>
               </label>
               <button type="button" id="btn-sent-backfill" class="btn btn-primary btn-sm">📥 Uruchom Backfill sentymentu</button>
               <button type="button" id="btn-sent-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
