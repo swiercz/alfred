@@ -133,12 +133,16 @@ class _FakeCtx:
         )
         self.saved_router_examples: list[tuple[str, str, str]] = []
         self.saved_l3: list[dict] = []
+        self.saved_l3_embeddings: dict[int, list[float]] = {}
+        self.deleted_items: list[tuple[str, list, bool]] = []
         self.saved_overrides: list[tuple[str, str, str]] = []
         self.saved_persons: list[dict] = []
 
         self.pg = types.SimpleNamespace(
             save_router_example=lambda q, lbl, source="gemma": self.saved_router_examples.append((q, lbl, source)),
             save_l3_fact_candidate=self._save_l3,
+            set_l3_embedding=lambda fact_id, embedding: self.saved_l3_embeddings.__setitem__(int(fact_id), list(embedding)),
+            admin_delete_memory_items=self._delete_memory_items,
             list_persons_with_stats=lambda: [
                 {
                     "person_id": "przemek",
@@ -181,7 +185,7 @@ class _FakeCtx:
                     "messages_count": 5,
                 },
             ],
-            set_chat_scope_override=lambda p, c, s: self.saved_overrides.append((p, c, s)),
+            set_chat_scope_override=lambda *, platform, chat_id, scope: self.saved_overrides.append((platform, chat_id, scope)),
         )
         self.hot_cache = types.SimpleNamespace(invalidated=[], invalidate=lambda n: None)
         self._speaker = SpeakerIdentifier(
@@ -193,9 +197,40 @@ class _FakeCtx:
             enable_unknown_clustering=False,
         )
 
-    def _save_l3(self, **kwargs):
-        self.saved_l3.append(kwargs)
+    def _save_l3(
+        self,
+        *,
+        scope: str,
+        owner_id: str,
+        category: str,
+        content: str,
+        source: str,
+        flags=None,
+        known_to=None,
+        hidden_from=None,
+        confidence=None,
+        confirmed: bool = False,
+    ):
+        self.saved_l3.append(
+            {
+                "scope": scope,
+                "owner_id": owner_id,
+                "category": category,
+                "content": content,
+                "source": source,
+                "flags": flags,
+                "known_to": known_to,
+                "hidden_from": hidden_from,
+                "confidence": confidence,
+                "confirmed": confirmed,
+            }
+        )
         return len(self.saved_l3)
+
+    def _delete_memory_items(self, *, layer: str, item_ids, allow_vaults: bool = False):
+        ids = list(item_ids)
+        self.deleted_items.append((layer, ids, allow_vaults))
+        return {"deleted": len(ids), "layer": layer}
 
     def _person_display_name(self, pid: str) -> str:
         return pid.capitalize()
@@ -290,8 +325,15 @@ class TestAdminExtensions(unittest.TestCase):
             self.assertTrue(res["has_embedding"])
             self.assertEqual(res["flags"], ["RELATIVES"])
             self.assertEqual(len(ctx.saved_l3), 1)
+            self.assertIn(1, ctx.saved_l3_embeddings)
+            self.assertEqual(len(ctx.saved_l3_embeddings[1]), 1024)
+
+            # Inbox reject/delete uses admin_delete_memory_items with strict keyword-only signature
+            del_res = ext.handle_inbox_fact_action(1, "delete")
+            self.assertTrue(del_res["ok"])
+            self.assertEqual(del_res["deleted"], 1)
+            self.assertEqual(ctx.deleted_items, [("l3", [1], False)])
             self.assertTrue(ctx.saved_l3[0]["confirmed"])
-            self.assertEqual(len(ctx.saved_l3[0]["embedding"]), 1024)
 
     def test_pii_scrubber_tester_and_latency_telemetry(self) -> None:
         with tempfile.TemporaryDirectory() as td:

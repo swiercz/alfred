@@ -545,7 +545,14 @@ class AdminExtensions:
             raise ValueError("Dozwolone akcje: confirm | delete")
         allow_vaults = bool(self.ctx.debug_mode)
         if act == "delete":
-            res = self.ctx.pg.admin_delete_memory_item("l3", fid, allow_vaults=allow_vaults)
+            res = self.ctx.pg.admin_delete_memory_items(
+                layer="l3",
+                item_ids=[fid],
+                allow_vaults=allow_vaults,
+            )
+            if int(res.get("deleted", 0)) == 0:
+                raise ValueError(f"Nie znaleziono faktu L3 #{fid} (lub brak uprawnień w trybie normalnym)")
+            self._sidebar_badges_cache = None
             self._invalidate_caches("l3", "kg")
             return {"ok": True, "action": "delete", "fact_id": fid, **res}
 
@@ -558,6 +565,7 @@ class AdminExtensions:
             row = cur.fetchone()
         if row is None:
             raise ValueError(f"Nie znaleziono faktu L3 #{fid} (lub brak uprawnień w trybie normalnym)")
+        self._sidebar_badges_cache = None
         self._invalidate_caches("l3")
         return {"ok": True, "action": "confirm", "fact_id": fid}
 
@@ -607,8 +615,14 @@ class AdminExtensions:
             known_to=clean_known,
             confidence=1.0,
             confirmed=True,
-            embedding=emb,
         )
+        if emb is not None and hasattr(self.ctx.pg, "set_l3_embedding"):
+            try:
+                self.ctx.pg.set_l3_embedding(int(fact_id), emb)
+            except Exception as exc:
+                log.warning("Manual L3 set_l3_embedding failed for #%s: %s", fact_id, exc)
+                emb = None
+        self._sidebar_badges_cache = None
         self._invalidate_caches("l3", "kg")
         return {
             "ok": True,
@@ -2378,7 +2392,7 @@ class AdminExtensions:
                 cid = str(ov.get("chat_id") or "").strip()
                 sc = str(ov.get("scope") or "").strip()
                 if plat in ("whatsapp", "messenger", "signal") and cid and sc in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
-                    self.ctx.pg.set_chat_scope_override(plat, cid, sc)
+                    self.ctx.pg.set_chat_scope_override(platform=plat, chat_id=cid, scope=sc)
                     overrides_applied += 1
 
         cfg_applied: list[str] = []
