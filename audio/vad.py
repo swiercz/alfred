@@ -173,6 +173,7 @@ class SpeechSegmenter:
         self._pre_roll: deque[tuple[bytes, int]] = deque(maxlen=self.pre_roll_frames)
         self._active: list[bytes] = []
         self._start_ts_ms: int = 0
+        self._last_speech_ts_ms: int = 0
         self._speech_frames: int = 0
         self._silence_frames: int = 0
         self._local_wake: bool = False
@@ -191,7 +192,7 @@ class SpeechSegmenter:
 
         if speech:
             if not self._active:
-                self._start_ts_ms = self._pre_roll[0][1] if self._pre_roll else ts_ms
+                self._start_ts_ms = ts_ms
                 self._active = [p for p, _ in self._pre_roll]
                 self._pre_roll.clear()
                 self._speech_frames = 0
@@ -199,6 +200,7 @@ class SpeechSegmenter:
                 self._local_wake = False
             self._active.append(pcm)
             self._speech_frames += 1
+            self._last_speech_ts_ms = ts_ms + self.frame_ms
             self._silence_frames = 0
             if local_wake:
                 self._local_wake = True
@@ -208,7 +210,7 @@ class SpeechSegmenter:
             self._silence_frames += 1
 
         if len(self._active) >= self.max_frames or self._silence_frames >= self.post_roll_frames:
-            return self.flush(end_ts_ms=ts_ms)
+            return self.flush(end_ts_ms=self._last_speech_ts_ms or ts_ms)
         return None
 
     def flush(self, *, end_ts_ms: int) -> UtteranceSegment | None:
@@ -217,10 +219,12 @@ class SpeechSegmenter:
         frames = self._active
         speech_frames = self._speech_frames
         start_ts = self._start_ts_ms
+        eff_end_ts = self._last_speech_ts_ms or end_ts_ms
         local_wake = self._local_wake
 
         self._active = []
         self._speech_frames = 0
+        self._last_speech_ts_ms = 0
         self._silence_frames = 0
         self._local_wake = False
 
@@ -234,7 +238,7 @@ class SpeechSegmenter:
             zone=self.zone,
             pcm=pcm,
             start_ts_ms=start_ts,
-            end_ts_ms=end_ts_ms,
+            end_ts_ms=eff_end_ts,
             rms=rms,
             snr_db=snr_db,
             local_wake=local_wake,

@@ -354,7 +354,16 @@ def run_daemon(
                         item: dict[str, str] = {"speaker": speaker, "text": text}
                         if uid:
                             item["external_utterance_id"] = uid
-                        by_zone.setdefault(zone, []).append(item)
+                        z_list = by_zone.setdefault(zone, [])
+                        # If multiple continuation events for the same utterance_id arrived in one batch, keep latest full text
+                        replaced_idx = next(
+                            (i for i, existing in enumerate(z_list) if uid and existing.get("external_utterance_id") == uid),
+                            None,
+                        )
+                        if replaced_idx is not None:
+                            z_list[replaced_idx] = item
+                        else:
+                            z_list.append(item)
                     acked.append(eid)
                 for zone, utts in by_zone.items():
                     # persist_l1=False because standalone L1Archiver persists raw L1 to memory_l1

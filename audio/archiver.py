@@ -38,6 +38,7 @@ class L1Archiver:
         self.consumer = consumer
         self.stats = {
             "drafts_archived": 0,
+            "continuations_merged": 0,
             "refinements_applied": 0,
             "errors": 0,
         }
@@ -103,6 +104,20 @@ class L1Archiver:
                     confidence=confidence,
                 )
             self.stats["refinements_applied"] += 1
+        elif event == "utterance_append" and uid:
+            self.pg.save_l1_utterance(
+                zone=zone,
+                speaker=speaker,
+                text=text,
+                external_utterance_id=str(uid),
+                stt_model_fast=str(stt_model) if stt_model else None,
+                confidence=confidence,
+                priority=priority,
+                node_id=node_id,
+                audio_duration_ms=duration_ms,
+                replace_on_conflict=True,
+            )
+            self.stats["continuations_merged"] += 1
         else:
             self.pg.save_l1_utterance(
                 zone=zone,

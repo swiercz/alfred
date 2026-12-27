@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any
 
 from audio.chimes import DEFAULT_FILLER_PHRASES, make_chime_ack, make_chime_confirm, make_chime_error
+from audio.gateway import L1UtteranceCoalescer
 from audio.speaker_id import (
     DEFAULT_CLUSTER_THRESHOLD,
     DEFAULT_SPEAKER_MIN_MARGIN,
@@ -1191,6 +1192,7 @@ class AlfredAdminContext:
         self._stt_refine_results: dict[str, dict[str, Any]] = {}
         self._stt_refine_order: list[str] = []
         self._stt_refine_worker_started = False
+        self._local_coalescer = L1UtteranceCoalescer()
         self._speaker_lock = threading.Lock()
         self._speaker_override = speaker_identifier
         self._speaker_id: SpeakerIdentifier | None = speaker_identifier
@@ -3211,7 +3213,8 @@ class AlfredAdminContext:
 
     def _apply_refinement_to_l1(self, rec: dict[str, Any]) -> None:
         ext_uid = str(rec.get("external_utterance_id") or "").strip()
-        text_ref = str(rec.get("text_refined") or "").strip()
+        latest_full, _ = self._local_coalescer.get_full_texts(ext_uid, fallback_text="")
+        text_ref = str(latest_full or rec.get("full_text_refined") or rec.get("text_refined") or "").strip()
         model_ref = str(rec.get("model") or "accurate").strip()
         if not ext_uid or not text_ref or rec.get("l1_applied"):
             return
@@ -3262,10 +3265,22 @@ class AlfredAdminContext:
                 refined = self._house_dict.normalize(getattr(res, "text", "") or "")
                 is_hall = bool(getattr(res, "is_hallucination", False)) or is_hallucination(refined)
                 fast_text = str(task.get("fast_text") or "")
-                eff_text = fast_text if (is_hall or not refined) else refined
+                is_valid = (not is_hall) and bool(refined)
+                eff_text = refined if is_valid else fast_text
                 model_used = str(getattr(res, "model", None) or getattr(acc_backend, "model_name", "accurate"))
                 conf = round(float(getattr(res, "confidence", 0.9)), 3)
                 changed = eff_text.strip() != fast_text.strip()
+                t_uid = str(task.get("utterance_id") or "").strip()
+                t_cidx = int(task.get("chunk_index", 0))
+                if t_uid and is_valid:
+                    full_refined, full_fast, full_changed = self._local_coalescer.apply_chunk_refinement(
+                        t_uid, t_cidx, eff_text
+                    )
+                    changed = changed or full_changed
+                elif t_uid:
+                    full_refined, full_fast = self._local_coalescer.get_full_texts(t_uid, fallback_text=eff_text)
+                else:
+                    full_refined, full_fast = eff_text, fast_text
                 clip_id: str | None = None
                 with self._stt_refine_lock:
                     rec = self._stt_refine_results.get(job_id)
@@ -3274,7 +3289,9 @@ class AlfredAdminContext:
                             {
                                 "status": "done",
                                 "text_refined": eff_text,
+                                "full_text_refined": full_refined,
                                 "fast_text": fast_text,
+                                "full_fast_text": full_fast,
                                 "changed": changed,
                                 "model": model_used,
                                 "confidence": conf,
@@ -3311,6 +3328,10 @@ class AlfredAdminContext:
         zone: str = "biuro",
         speaker: str = "unknown",
         inbox_clip_id: str | None = None,
+        utterance_id: str | None = None,
+        chunk_index: int = 0,
+        full_fast_text: str | None = None,
+        merged: bool = False,
     ) -> tuple[str | None, str | None]:
         """Enqueue a non-blocking 2nd-pass accurate STT job; returns (job_id, accurate_model_label)."""
         if not self._has_accurate_stt_available():
@@ -3333,8 +3354,13 @@ class AlfredAdminContext:
         rec = {
             "job_id": job_id,
             "status": "pending",
+            "utterance_id": utterance_id,
+            "chunk_index": int(chunk_index),
+            "merged": bool(merged),
             "fast_text": fast_text,
+            "full_fast_text": full_fast_text or fast_text,
             "text_refined": None,
+            "full_text_refined": None,
             "changed": False,
             "model": acc_label,
             "confidence": None,
@@ -3353,7 +3379,15 @@ class AlfredAdminContext:
                 old_id = self._stt_refine_order.pop(0)
                 self._stt_refine_results.pop(old_id, None)
         try:
-            self._stt_refine_q.put_nowait({"job_id": job_id, "pcm16": pcm16, "fast_text": fast_text})
+            self._stt_refine_q.put_nowait(
+                {
+                    "job_id": job_id,
+                    "pcm16": pcm16,
+                    "fast_text": fast_text,
+                    "utterance_id": utterance_id,
+                    "chunk_index": int(chunk_index),
+                }
+            )
         except queue.Full:
             with self._stt_refine_lock:
                 self._stt_refine_results.pop(job_id, None)
@@ -3477,8 +3511,13 @@ class AlfredAdminContext:
                     out[jid] = {
                         "job_id": rec["job_id"],
                         "status": rec["status"],
+                        "utterance_id": rec.get("utterance_id"),
+                        "chunk_index": int(rec.get("chunk_index", 0)),
+                        "merged": bool(rec.get("merged", False)),
                         "fast_text": rec["fast_text"],
+                        "full_fast_text": rec.get("full_fast_text") or rec["fast_text"],
                         "text_refined": rec["text_refined"],
+                        "full_text_refined": rec.get("full_text_refined") or rec["text_refined"],
                         "changed": bool(rec.get("changed", False)),
                         "model": rec["model"],
                         "confidence": rec["confidence"],
@@ -4737,6 +4776,11 @@ class AlfredAdminContext:
         *,
         capture_source: str = "mic_chat",
         capture_zone: str = "biuro",
+        speaker_override: str | None = None,
+        start_ts_ms: int | None = None,
+        end_ts_ms: int | None = None,
+        coalesce: bool = False,
+        force_new_utterance: bool = False,
     ) -> dict[str, Any]:
         if not raw_bytes:
             raise ValueError("Nagranie audio jest puste")
@@ -4749,6 +4793,10 @@ class AlfredAdminContext:
         if len(pcm16) < 640:  # < 20 ms of 16 kHz mono PCM16
             return {
                 "text": "",
+                "chunk_text": "",
+                "merged": False,
+                "chunk_index": 0,
+                "chunks_count": 0,
                 "confidence": 0.0,
                 "model": "none",
                 "language": "pl",
@@ -4761,33 +4809,43 @@ class AlfredAdminContext:
             }
         # Unified pipeline: delegate to AudioGateway (:8095) — EXACT SAME path as Dell Wyse!
         if self._use_remote_audio_gateway():
+            gw_payload: dict[str, Any] = {
+                "audio_b64": base64.b64encode(pcm16).decode("ascii"),
+                "format": "pcm16",
+                "zone": capture_zone,
+                "node_id": f"admin-{capture_source}",
+                "source_type": "admin",
+                "publish_l1": False,
+                "publish_wake": False,
+                "respect_privacy": False,
+                "enqueue_refine": True,
+                "use_dedup": False,
+                "coalesce": bool(coalesce),
+                "force_new_utterance": bool(force_new_utterance),
+            }
+            if speaker_override is not None:
+                gw_payload["speaker_override"] = speaker_override
+            if start_ts_ms is not None:
+                gw_payload["start_ts_ms"] = int(start_ts_ms)
+            if end_ts_ms is not None:
+                gw_payload["end_ts_ms"] = int(end_ts_ms)
             gw_res = self._audio_gateway_json(
                 "/v1/ingest",
                 method="POST",
-                body={
-                    "audio_b64": base64.b64encode(pcm16).decode("ascii"),
-                    "format": "pcm16",
-                    "zone": capture_zone,
-                    "node_id": f"admin-{capture_source}",
-                    "source_type": "admin",
-                    "publish_l1": False,
-                    "publish_wake": False,
-                    "respect_privacy": False,
-                    "enqueue_refine": True,
-                    "use_dedup": False,
-                },
+                body=gw_payload,
                 timeout=30.0,
             )
             t_gw = time.monotonic()
             text = str(gw_res.get("text") or "").strip()
+            chunk_text = str(gw_res.get("chunk_text") or text).strip()
             bio = self._enrich_biometrics_names(gw_res.get("biometrics") or {})
             inbox_clip_id: str | None = None
-            if text or (bio.get("available") and not bio.get("confident")):
+            if chunk_text or (bio.get("available") and not bio.get("confident")):
                 try:
                     clip = self._capture_biometrics_inbox_clip(
                         pcm16,
                         source=capture_source,
-                        text=text,
+                        text=chunk_text,
                         zone=capture_zone,
                         bio=bio,
                     )
@@ -4805,6 +4863,14 @@ class AlfredAdminContext:
                         self._remote_refine_clips.pop(old_jid, None)
             return {
                 "text": text,
+                "chunk_text": chunk_text,
+                "text_fast": str(gw_res.get("text_fast") or text),
+                "merged": bool(gw_res.get("merged", False)),
+                "chunk_index": int(gw_res.get("chunk_index") or 0),
+                "chunks_count": int(gw_res.get("chunks_count") or 1),
+                "total_audio_ms": int(gw_res.get("total_audio_ms") or gw_res.get("audio_ms") or (len(pcm16) / 32)),
+                "merge_gap_ms": gw_res.get("merge_gap_ms"),
+                "merge_reset_reason": gw_res.get("merge_reset_reason"),
                 "confidence": round(float(gw_res.get("confidence") or 0.0), 3),
                 "model": str(gw_res.get("model") or "audio-gateway"),
                 "language": str(gw_res.get("language") or "pl"),
@@ -4884,6 +4950,39 @@ class AlfredAdminContext:
         res_model = getattr(res, "model", None) or getattr(stt, "model_name", "polish-guarded-stt")
         conf_val = round(float(getattr(res, "confidence", 1.0)), 3)
         audio_ms = int(len(pcm16) / 32)  # 16000 Hz * 2 B = 32 B/ms
+        now_ms = int(time.time() * 1000)
+        eff_end_ms = int(end_ts_ms) if end_ts_ms is not None else now_ms
+        eff_start_ms = int(start_ts_ms) if start_ts_ms is not None else max(0, eff_end_ms - audio_ms)
+        ov_sp = (speaker_override or "").strip().lower()
+        eff_sp = ov_sp if (ov_sp and ov_sp != "auto") else (str(bio.get("detected_speaker") or "unknown").strip().lower() or "unknown")
+        local_parsed = parse_wake_utterance(text) if text else None
+        if text:
+            coal = self._local_coalescer.ingest_chunk(
+                zone=capture_zone,
+                source_type="admin",
+                speaker=eff_sp,
+                fast_text=text,
+                start_ts_ms=eff_start_ms,
+                end_ts_ms=eff_end_ms,
+                duration_ms=audio_ms,
+                is_wake=bool(local_parsed and local_parsed.is_wake),
+                is_stop=bool(local_parsed and local_parsed.is_stop),
+                coalesce=bool(coalesce),
+                force_new=bool(force_new_utterance),
+            )
+        else:
+            coal = {
+                "utterance_id": None,
+                "merged": False,
+                "chunk_index": 0,
+                "chunks_count": 0,
+                "chunk_text": "",
+                "full_text": "",
+                "full_fast_text": "",
+                "total_duration_ms": audio_ms,
+                "gap_ms": None,
+                "reset_reason": None,
+            }
         refine_job_id, refine_model = (
             self._enqueue_stt_refinement(
                 pcm16=pcm16,
@@ -4892,14 +4991,27 @@ class AlfredAdminContext:
                 fast_model=str(res_model),
                 duration_ms=audio_ms,
                 zone=capture_zone,
-                speaker=str(bio.get("detected_speaker") or "unknown"),
+                speaker=eff_sp,
                 inbox_clip_id=inbox_clip_id,
+                utterance_id=coal["utterance_id"],
+                chunk_index=int(coal["chunk_index"]),
+                full_fast_text=str(coal["full_fast_text"]),
+                merged=bool(coal["merged"]),
             )
             if text
             else (None, None)
         )
         return {
-            "text": text,
+            "text": str(coal["full_text"]),
+            "chunk_text": text,
+            "text_fast": str(coal["full_fast_text"]),
+            "utterance_id": coal["utterance_id"],
+            "merged": bool(coal["merged"]),
+            "chunk_index": int(coal["chunk_index"]),
+            "chunks_count": int(coal["chunks_count"]),
+            "total_audio_ms": int(coal["total_duration_ms"]),
+            "merge_gap_ms": coal["gap_ms"],
+            "merge_reset_reason": coal["reset_reason"],
             "confidence": conf_val,
             "model": str(res_model),
             "language": str(getattr(res, "language", "pl") or "pl"),
@@ -4927,19 +5039,34 @@ class AlfredAdminContext:
         save_to_memory: bool = False,
         armed: bool = False,
         barge_in_only: bool = False,
+        start_ts_ms: int | None = None,
+        end_ts_ms: int | None = None,
+        force_new_utterance: bool = False,
     ) -> dict[str, Any]:
         """Process one browser-VAD speech segment identically to home `AudioGateway` + `VoiceWorker` wake rules.
 
         Flow:
         1. Local Polish-guarded STT + local voice biometrics (CAM++_LM) IN PARALLEL
-        2. When `speaker='auto'`, attributes the utterance to the biometrically detected person (or 'unknown')
+        2. Unified single-speaker L1 utterance coalescing (< 4 s gap, same speaker, no wake word)
         3. Wake-word & voice-stop detection (`Alfred`, `Hej Alfred`, `Alfred?`, `Alfred, stop`)
         4. Resident-Only Wake authorization (`PersonRegistry` — child/guest/unknown ignored with 0 chime & 0 reply)
         5. Ambient speech without wake word: never speaks aloud; if `save_to_memory=True` and recording is
-           allowed (respecting DESIGN.md 1.2 private_mode & remote_audience), archives to L1 under the resolved speaker.
+           allowed (respecting DESIGN.md 1.2 private_mode & remote_audience), archives/updates L1 in place.
         """
-        stt = self.transcribe_audio_bytes(raw_bytes, capture_source="continuous", capture_zone=zone)
+        zone_priv_pre = bool(private_mode) or self.privacy_store.is_private(zone)
+        allow_coalesce = not (zone_priv_pre or remote_audience or barge_in_only or armed)
+        stt = self.transcribe_audio_bytes(
+            raw_bytes,
+            capture_source="continuous",
+            capture_zone=zone,
+            speaker_override=speaker,
+            start_ts_ms=start_ts_ms,
+            end_ts_ms=end_ts_ms,
+            coalesce=allow_coalesce,
+            force_new_utterance=bool(armed or force_new_utterance),
+        )
         text = str(stt.get("text") or "").strip()
+        chunk_text = str(stt.get("chunk_text") or text).strip()
         bio = stt.get("biometrics") or {}
         req_sp = (speaker or "przemek").strip().lower()
         auto_mode = req_sp == "auto"
@@ -5019,12 +5146,12 @@ class AlfredAdminContext:
             "ack_wav_b64": None,
         }
 
-        if not text:
+        if not chunk_text:
             base_out["action"] = "ignore"
             base_out["reason"] = "silence_or_hallucination"
             return base_out
 
-        parsed = parse_wake_utterance(text)
+        parsed = parse_wake_utterance(chunk_text)
         base_out["is_wake"] = parsed.is_wake
         base_out["wake_only"] = parsed.wake_only
         base_out["is_stop"] = parsed.is_stop
@@ -5080,10 +5207,13 @@ class AlfredAdminContext:
                 zone=zone,
                 speaker=requester_id,
                 text=text,
+                text_fast=str(stt.get("text_fast") or text),
                 stt_model=str(stt.get("model") or "audio-gateway"),
                 confidence=float(stt.get("confidence") or 1.0),
                 node_id="admin-continuous",
                 external_utterance_id=stt.get("utterance_id"),
+                is_continuation=bool(stt.get("merged", False)),
+                audio_duration_ms=int(stt.get("total_audio_ms") or stt.get("audio_ms") or 0) or None,
             )
             if mem_res.get("utterance_id") is not None:
                 self._link_inbox_clip_l1(stt.get("inbox_clip_id"), mem_res.get("utterance_id"))
@@ -5542,10 +5672,13 @@ print(json.dumps(tokens))
         zone: str,
         speaker: str,
         text: str,
+        text_fast: str | None = None,
         stt_model: str = "web-chat",
         confidence: float = 1.0,
         node_id: str = "admin-web-chat",
         external_utterance_id: str | None = None,
+        is_continuation: bool = False,
+        audio_duration_ms: int | None = None,
     ) -> dict[str, Any]:
         """Persist a Web Chat user utterance into permanent L1 (PG) and feed stream:l1_transcripts (L2/L3)."""
         uid = (external_utterance_id or "").strip() or f"webchat:{uuid.uuid4().hex[:12]}"
@@ -5553,15 +5686,24 @@ print(json.dumps(tokens))
         l1_id: int | None = None
         stream_ok = False
         try:
-            l1_id = self.pg.save_l1_utterance(
-                zone=zone,
-                speaker=speaker,
-                text=text,
-                external_utterance_id=uid,
-                stt_model_fast=stt_model,
-                confidence=confidence,
-                node_id=node_id,
-            )
+            save_kw: dict[str, Any] = {
+                "zone": zone,
+                "speaker": speaker,
+                "text": text,
+                "external_utterance_id": uid,
+                "stt_model_fast": stt_model,
+                "confidence": confidence,
+                "node_id": node_id,
+                "audio_duration_ms": audio_duration_ms,
+                "text_fast": text_fast if text_fast is not None else text,
+                "replace_on_conflict": bool(is_continuation),
+            }
+            try:
+                l1_id = self.pg.save_l1_utterance(**save_kw)
+            except TypeError:
+                save_kw.pop("text_fast", None)
+                save_kw.pop("replace_on_conflict", None)
+                l1_id = self.pg.save_l1_utterance(**save_kw)
         except Exception as exc:
             log.warning("Admin chat L1 PG save failed: %s", exc)
 
@@ -5572,16 +5714,17 @@ print(json.dumps(tokens))
                 text=text,
                 ts=now_ts,
                 utterance_id=uid,
-                event="utterance_draft",
+                event="utterance_append" if is_continuation else "utterance_draft",
                 stt_model=stt_model,
                 confidence=confidence,
                 node_id=node_id,
+                duration_ms=audio_duration_ms,
             )
             stream_ok = True
         except Exception as exc:
             log.warning("Admin chat stream:l1_transcripts publish failed (%s); falling back to redis-l1", exc)
             try:
-                self.redis_l1.append_utterance(zone, speaker, text, ts=now_ts)
+                self.redis_l1.append_utterance(zone, speaker, text, ts=now_ts, external_utterance_id=uid)
             except Exception:
                 pass
 
@@ -5589,10 +5732,11 @@ print(json.dumps(tokens))
         return {
             "requested": True,
             "saved": saved,
+            "merged": bool(is_continuation),
             "utterance_id": l1_id,
             "external_utterance_id": uid,
             "stream_published": stream_ok,
-            "reason": "saved_to_l1_pipeline" if saved else "storage_error",
+            "reason": ("updated_l1_continuation" if is_continuation else "saved_to_l1_pipeline") if saved else "storage_error",
         }
 
     def run_full_flow_chat(
@@ -7263,6 +7407,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             save_to_memory=bool(body.get("save_to_memory", False)),
                             armed=bool(body.get("armed", False)),
                             barge_in_only=bool(body.get("barge_in_only", False)),
+                            start_ts_ms=int(body["start_ts_ms"]) if body.get("start_ts_ms") is not None else None,
+                            end_ts_ms=int(body["end_ts_ms"]) if body.get("end_ts_ms") is not None else None,
+                            force_new_utterance=bool(body.get("force_new_utterance", False)),
                         )
                     )
                 elif path == "/api/audio/biometrics/enroll":

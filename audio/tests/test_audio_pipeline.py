@@ -879,6 +879,189 @@ class TestUnknownSpeakerClusteringAndPassiveBiometrics(unittest.TestCase):
             self.assertAlmostEqual(sid.min_margin, 0.09, places=3)
             self.assertAlmostEqual(sid.cluster_threshold, 0.52, places=3)
 
+    def test_l1_coalescing_rules_and_archiver_update_in_place(self) -> None:
+        """Verify 4s single-speaker L1 coalescing + splits on >=4s gap, speaker change, and wake word."""
+        seq = iter(
+            [
+                ("Dziś po pracy jadę do sklepu", 0.90),
+                ("bo trzeba kupić mleko i chleb.", 0.91),
+                ("A potem jeszcze odbiorę paczkę.", 0.92),
+                ("Pamiętaj o zebraniu w piątek.", 0.90),
+                ("Jasne, zapisałam w kalendarzu.", 0.93),
+                ("Alfred, włącz światło w biurze.", 0.94),
+                ("Dobra, zabieram się do obiadu.", 0.89),
+            ]
+        )
+        cur_speaker = {"id": "przemek"}
+        l1_stream = _InMemoryStream()
+        wake_stream = _InMemoryStream()
+        gw = AudioGateway(
+            sources=[],
+            transcriber=DualPassTranscriber(
+                fast=MockSTTBackend("parakeet", lambda _p: next(seq)),
+                accurate=None,
+                policy=DualPassPolicy(mode="never"),
+            ),
+            l1_stream=l1_stream,
+            wake_stream=wake_stream,
+            speaker_resolver=lambda _seg: cur_speaker["id"],
+            l1_merge_gap_ms=4000,
+        )
+        pcm = _tone_pcm(1000)
+
+        # 1. Initial utterance by Przemek [10_000..11_000]
+        r1 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=10_000, end_ts_ms=11_000)
+        self.assertFalse(r1["merged"])
+        self.assertEqual(r1["chunks_count"], 1)
+        self.assertEqual(r1["text"], "Dziś po pracy jadę do sklepu")
+        uid1 = r1["utterance_id"]
+
+        # 2. Same speaker after 1.5 s pause [12_500..13_500] -> MERGED into uid1!
+        r2 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=12_500, end_ts_ms=13_500)
+        self.assertTrue(r2["merged"])
+        self.assertEqual(r2["utterance_id"], uid1)
+        self.assertEqual(r2["chunks_count"], 2)
+        self.assertEqual(r2["merge_gap_ms"], 1500)
+        self.assertEqual(r2["text"], "Dziś po pracy jadę do sklepu bo trzeba kupić mleko i chleb.")
+
+        # 3. Same speaker after 3.9 s pause (< 4000 ms) [17_400..18_400] -> STILL MERGED into uid1!
+        r3 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=17_400, end_ts_ms=18_400)
+        self.assertTrue(r3["merged"])
+        self.assertEqual(r3["utterance_id"], uid1)
+        self.assertEqual(r3["chunks_count"], 3)
+        self.assertIn("A potem jeszcze odbiorę paczkę.", r3["text"])
+
+        # 4. Same speaker after EXACT 4.0 s pause [22_400..23_400] -> NEW L1 entry!
+        r4 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=22_400, end_ts_ms=23_400)
+        self.assertFalse(r4["merged"])
+        self.assertNotEqual(r4["utterance_id"], uid1)
+        self.assertEqual(r4["merge_reset_reason"], "gap_timeout")
+        self.assertEqual(r4["text"], "Pamiętaj o zebraniu w piątek.")
+        uid2 = r4["utterance_id"]
+
+        # 5. Different speaker (Marta) after only 0.5 s pause [23_900..24_900] -> NEW L1 entry!
+        cur_speaker["id"] = "marta"
+        r5 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=23_900, end_ts_ms=24_900)
+        self.assertFalse(r5["merged"])
+        self.assertNotEqual(r5["utterance_id"], uid2)
+        self.assertEqual(r5["merge_reset_reason"], "speaker_changed")
+        uid3 = r5["utterance_id"]
+
+        # 6. Same speaker (Marta) after 0.6 s says wake word "Alfred, ..." -> NEW L1 entry & isolated!
+        r6 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=25_500, end_ts_ms=26_500)
+        self.assertFalse(r6["merged"])
+        self.assertTrue(r6["is_wake"])
+        self.assertNotEqual(r6["utterance_id"], uid3)
+        self.assertEqual(r6["merge_reset_reason"], "wake_word")
+        self.assertEqual(r6["text"], "Alfred, włącz światło w biurze.")
+        self.assertEqual(len(wake_stream.events), 1)
+        uid_wake = r6["utterance_id"]
+
+        # 7. Same speaker (Marta) 0.8 s after wake command speaks ambiently -> NEW L1 entry (never merges into wake!)
+        r7 = gw.ingest_utterance(pcm, zone="biuro", source_type="edge", start_ts_ms=27_300, end_ts_ms=28_300)
+        self.assertFalse(r7["merged"])
+        self.assertNotEqual(r7["utterance_id"], uid_wake)
+        self.assertEqual(r7["text"], "Dobra, zabieram się do obiadu.")
+
+        # Verify L1 stream events: draft + 2 appends + 4 fresh drafts = 7 events
+        events = [fields["event"] for _eid, fields in l1_stream.events]
+        self.assertEqual(
+            events,
+            [
+                "utterance_draft",
+                "utterance_append",
+                "utterance_append",
+                "utterance_draft",
+                "utterance_draft",
+                "utterance_draft",
+                "utterance_draft",
+            ],
+        )
+
+        # Feed stream into L1Archiver and prove only 5 distinct L1 rows exist (first 3 chunks updated 1 row in place!)
+        class _UpsertPG:
+            def __init__(self) -> None:
+                self.rows: dict[str, dict[str, object]] = {}
+
+            def save_l1_utterance(self, **kw: object) -> int:
+                ext = str(kw.get("external_utterance_id") or "")
+                replace = bool(kw.get("replace_on_conflict", False))
+                if ext in self.rows:
+                    if replace:
+                        self.rows[ext]["text"] = kw["text"]
+                        self.rows[ext]["audio_duration_ms"] = kw.get("audio_duration_ms")
+                    return int(self.rows[ext]["id"])  # type: ignore[arg-type]
+                rid = len(self.rows) + 1
+                self.rows[ext] = {"id": rid, **kw}
+                return rid
+
+            def apply_l1_refinement(self, **_kw: object) -> bool:
+                return True
+
+        fake_pg = _UpsertPG()
+        archiver = L1Archiver(stream=l1_stream, pg=fake_pg)  # type: ignore[arg-type]
+        archiver.process_batch(count=20, block_ms=10)
+        self.assertEqual(len(fake_pg.rows), 5)
+        self.assertEqual(archiver.stats["drafts_archived"], 5)
+        self.assertEqual(archiver.stats["continuations_merged"], 2)
+        self.assertEqual(
+            fake_pg.rows[uid1]["text"],
+            "Dziś po pracy jadę do sklepu bo trzeba kupić mleko i chleb. A potem jeszcze odbiorę paczkę.",
+        )
+        self.assertEqual(fake_pg.rows[uid1]["audio_duration_ms"], 3000)
+
+    def test_l1_coalescing_pass2_refinement_stitches_chunks_and_hallucination_fallback(self) -> None:
+        """Pass 2 accurate STT on a merged utterance MUST publish full stitched text & survive hallucination fallback."""
+        fast_seq = iter([("Pierwsza czesc", 0.88), ("druga czesc", 0.89), ("trzecia czesc", 0.90)])
+        acc_seq = iter(
+            [
+                ("Pierwsza część poprawiona.", 0.96),
+                ("Druga część poprawiona.", 0.97),
+                ("Napisy stworzone przez społeczność Amara.org", 0.40),  # Hallucination -> fallback to fast_text!
+            ]
+        )
+        l1_stream = _InMemoryStream()
+        gw = AudioGateway(
+            sources=[],
+            transcriber=DualPassTranscriber(
+                fast=MockSTTBackend("parakeet", lambda _p: next(fast_seq)),
+                accurate=MockSTTBackend("canary-1b-v2", lambda _p: next(acc_seq)),
+                policy=DualPassPolicy(mode="always", min_refine_ms=100),
+            ),
+            l1_stream=l1_stream,
+            speaker_resolver=lambda _seg: "przemek",
+            l1_merge_gap_ms=4000,
+        )
+        gw.start()
+        pcm = _tone_pcm(1000)
+        try:
+            r1 = gw.ingest_utterance(pcm, zone="salon", source_type="edge", start_ts_ms=1_000, end_ts_ms=2_000)
+            r2 = gw.ingest_utterance(pcm, zone="salon", source_type="edge", start_ts_ms=3_000, end_ts_ms=4_000)
+            r3 = gw.ingest_utterance(pcm, zone="salon", source_type="edge", start_ts_ms=5_000, end_ts_ms=6_000)
+            self.assertEqual(r1["utterance_id"], r2["utterance_id"])
+            self.assertEqual(r2["utterance_id"], r3["utterance_id"])
+        finally:
+            gw.stop(drain_refine=True)
+
+        jobs = gw.get_refinements([r1["refine_job_id"], r2["refine_job_id"], r3["refine_job_id"]])
+        # Per-chunk text_refined preserved for backwards compatibility
+        self.assertEqual(jobs[r1["refine_job_id"]]["text_refined"], "Pierwsza część poprawiona.")
+        self.assertEqual(jobs[r2["refine_job_id"]]["text_refined"], "Druga część poprawiona.")
+        # Chunk 3 hallucinated -> fell back to chunk 3 fast text, while full_text_refined STILL preserves chunks 1+2+3!
+        self.assertEqual(jobs[r3["refine_job_id"]]["text_refined"], "trzecia czesc")
+        self.assertEqual(
+            jobs[r3["refine_job_id"]]["full_text_refined"],
+            "Pierwsza część poprawiona. Druga część poprawiona. trzecia czesc",
+        )
+        refined_events = [fields for _eid, fields in l1_stream.events if fields.get("event") == "utterance_refined"]
+        # Hallucinated chunk 3 must NOT publish a spurious utterance_refined event (only chunks 1 & 2 refine L1)
+        self.assertEqual(len(refined_events), 2)
+        # Regardless of thread timing (append before/after refine), the final L1 stream state has full stitched text!
+        self.assertEqual(
+            l1_stream.events[-1][1]["text"],
+            "Pierwsza część poprawiona. Druga część poprawiona. trzecia czesc",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

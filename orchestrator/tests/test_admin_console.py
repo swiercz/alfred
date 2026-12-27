@@ -63,9 +63,33 @@ class _FakeRedis:
         all_keys = set(self.kv) | set(self.zsets)
         return sorted(k for k in all_keys if k.startswith(pfx))
 
-    def zrevrange(self, k: str, start: int, end: int) -> list[str]:
+    def pipeline(self) -> "_FakeRedis":
+        return self
+
+    def execute(self) -> list[Any]:
+        return []
+
+    def expire(self, _k: str, _ttl: int) -> bool:
+        return True
+
+    def zadd(self, k: str, mapping: dict[str, float]) -> int:
+        arr = self.zsets.setdefault(k, [])
+        for val, sc in mapping.items():
+            arr.append((float(sc), str(val)))
+        return len(mapping)
+
+    def zrem(self, k: str, *members: str) -> int:
+        arr = self.zsets.get(k, [])
+        rm = set(members)
+        before = len(arr)
+        self.zsets[k] = [(sc, v) for sc, v in arr if v not in rm]
+        return before - len(self.zsets[k])
+
+    def zrevrange(self, k: str, start: int, end: int, withscores: bool = False) -> list[Any]:
         items = sorted(self.zsets.get(k, []), key=lambda x: x[0], reverse=True)
         slice_end = None if end < 0 else end + 1
+        if withscores:
+            return [(val, sc) for sc, val in items[start:slice_end]]
         return [val for _score, val in items[start:slice_end]]
 
     def zremrangebyscore(self, k: str, min_s: float, _max_s: Any) -> int:
@@ -233,8 +257,25 @@ class _FakePG:
         return 2
 
     def save_l1_utterance(self, **kwargs: Any) -> int:
-        self.saved_l1.append(kwargs)
+        ext_uid = kwargs.get("external_utterance_id")
+        replace = bool(kwargs.get("replace_on_conflict", False))
+        if ext_uid:
+            for idx, existing in enumerate(self.saved_l1, start=1):
+                if existing.get("external_utterance_id") == ext_uid:
+                    if replace:
+                        existing.update(kwargs)
+                    return idx
+        self.saved_l1.append(dict(kwargs))
         return len(self.saved_l1)
+
+    def apply_l1_refinement(self, **kwargs: Any) -> bool:
+        ext_uid = kwargs.get("external_utterance_id")
+        for existing in self.saved_l1:
+            if ext_uid and existing.get("external_utterance_id") == ext_uid:
+                existing["text"] = kwargs.get("text_refined", existing.get("text"))
+                existing["stt_model_refined"] = kwargs.get("stt_model_refined")
+                return True
+        return False
 
     def log_egress(self, _rec: Any) -> None:
         pass
@@ -1866,6 +1907,141 @@ class TestAdminConsoleUnit(unittest.TestCase):
             self.assertEqual(r5["messages_used"], 1)
             self.assertEqual(len(fake_gem.received_prompts), gem_before)  # ZERO cloud egress!
             self.assertEqual(len(fake_pg.archive_calls), 1)
+
+    def test_continuous_listening_coalesces_single_speaker_under_4s_and_splits_on_gap_speaker_wake(self) -> None:
+        """Admin continuous listening must match home 4s L1 coalescing, updating ONE L1 row & Redis L1 entry in place."""
+        import struct
+        import wave
+        import io as _io
+
+        def _wav_1s() -> bytes:
+            buf = _io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(struct.pack("<" + "h" * 16000, *([1200] * 16000)))
+            return buf.getvalue()
+
+        wav_bytes = _wav_1s()
+        stt_lines = iter(
+            [
+                ("Kupimy dziś wieczorem pizzę", 0.91),
+                ("albo zrobimy makaron z pesto.", 0.92),
+                ("Jutro rano trzeba zatankować.", 0.90),
+                ("Dobrze, pamiętam o paliwie.", 0.93),
+                ("Alfred, wyłącz światło.", 0.95),
+                ("Zaraz idę spać.", 0.90),
+                ("Włącz lampkę w biurze.", 0.91),
+                ("Ale dziś pada deszcz.", 0.89),
+            ]
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            env_p = Path(td) / ".env"
+            env_p.write_text(
+                f"GEMINI_API_KEY=test_key_1234567890\nALFRED_VOICEPRINTS_FILE={Path(td) / 'voiceprints' / 'profiles.json'}\n",
+                encoding="utf-8",
+            )
+            fake_pg = _FakePG()
+            fake_r = _FakeRedis()
+            ctx = AlfredAdminContext(
+                pg=fake_pg,  # type: ignore[arg-type]
+                env_path=env_p,
+                docker=DockerUnixClient("/nonexistent/docker.sock"),
+                gemini=_FakeGemini(),  # type: ignore[arg-type]
+                bridges=_FakeBridges(),  # type: ignore[arg-type]
+                tts_backend=MockTTSBackend(),
+                stt_backend=MockSTTBackend("mock-parakeet", lambda _p: next(stt_lines)),
+                speaker_identifier=SpeakerIdentifier(
+                    extractor=lambda _p: [1.0, 0.0],
+                    model_name="mock-isolated",
+                    profiles_path=Path(td) / "voiceprints" / "profiles.json",
+                ),
+                enable_embedder=False,
+                debug_mode=True,
+            )
+            ctx.privacy_store._r = fake_r
+            ctx.redis_l1._r = fake_r
+            ctx.l1_stream._r = fake_r
+
+            # 1. Chunk 1 by Przemek [100_000..101_000]
+            c1 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="przemek", zone="biuro", save_to_memory=True, start_ts_ms=100_000, end_ts_ms=101_000
+            )
+            self.assertFalse(c1["merged"])
+            self.assertEqual(c1["action"], "ambient_recorded")
+            self.assertEqual(len(fake_pg.saved_l1), 1)
+            uid1 = c1["utterance_id"]
+
+            # 2. Chunk 2 by Przemek after 2.0 s gap (< 4 s) -> MERGED in place into SAME L1 row!
+            c2 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="przemek", zone="biuro", save_to_memory=True, start_ts_ms=103_000, end_ts_ms=104_000
+            )
+            self.assertTrue(c2["merged"])
+            self.assertEqual(c2["utterance_id"], uid1)
+            self.assertEqual(c2["chunks_count"], 2)
+            self.assertEqual(c2["text"], "Kupimy dziś wieczorem pizzę albo zrobimy makaron z pesto.")
+            self.assertEqual(len(fake_pg.saved_l1), 1)
+            self.assertEqual(fake_pg.saved_l1[0]["text"], "Kupimy dziś wieczorem pizzę albo zrobimy makaron z pesto.")
+            # L1 stream must have emitted utterance_draft followed by utterance_append with the SAME utterance_id
+            uid1_events = [f for _sk, f in fake_r.stream_entries if f.get("utterance_id") == uid1]
+            self.assertEqual([e.get("event") for e in uid1_events], ["utterance_draft", "utterance_append"])
+            self.assertEqual(uid1_events[-1]["text"], "Kupimy dziś wieczorem pizzę albo zrobimy makaron z pesto.")
+            # Also verify RedisL1Buffer replaces matching uid in place (0 duplicates in Redis L1 RAM)
+            ctx.redis_l1.append_utterance("biuro", "przemek", "Kupimy dziś wieczorem pizzę", external_utterance_id=uid1)
+            ctx.redis_l1.append_utterance("biuro", "przemek", "Kupimy dziś wieczorem pizzę albo zrobimy makaron z pesto.", external_utterance_id=uid1)
+            l1_uid1 = [json.loads(v) for _sc, v in fake_r.zsets.get("l1:biuro", []) if json.loads(v).get("uid") == uid1]
+            self.assertEqual(len(l1_uid1), 1)
+            self.assertEqual(l1_uid1[0]["text"], "Kupimy dziś wieczorem pizzę albo zrobimy makaron z pesto.")
+
+            # 3. Chunk 3 by Przemek after 4.5 s gap (>= 4 s) -> NEW L1 row!
+            c3 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="przemek", zone="biuro", save_to_memory=True, start_ts_ms=108_500, end_ts_ms=109_500
+            )
+            self.assertFalse(c3["merged"])
+            self.assertNotEqual(c3["utterance_id"], uid1)
+            self.assertEqual(c3["merge_reset_reason"], "gap_timeout")
+            self.assertEqual(len(fake_pg.saved_l1), 2)
+
+            # 4. Chunk 4 by Marta after 1.0 s gap -> speaker changed -> NEW L1 row!
+            c4 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="marta", zone="biuro", save_to_memory=True, start_ts_ms=110_500, end_ts_ms=111_500
+            )
+            self.assertFalse(c4["merged"])
+            self.assertEqual(c4["merge_reset_reason"], "speaker_changed")
+            self.assertEqual(len(fake_pg.saved_l1), 3)
+
+            # 5. Chunk 5 by Marta after 0.5 s says wake word -> NEW command, not merged!
+            c5 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="marta", zone="biuro", save_to_memory=True, start_ts_ms=112_000, end_ts_ms=113_000
+            )
+            self.assertFalse(c5["merged"])
+            self.assertEqual(c5["action"], "command")
+            self.assertEqual(c5["command"], "wyłącz światło.")
+            self.assertEqual(c5["merge_reset_reason"], "wake_word")
+
+            # 6. Chunk 6 by Marta 1.0 s after wake command -> NEW ambient L1 row (never merges into wake!)
+            c6 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="marta", zone="biuro", save_to_memory=True, start_ts_ms=114_000, end_ts_ms=115_000
+            )
+            self.assertFalse(c6["merged"])
+            self.assertEqual(c6["action"], "ambient_recorded")
+            self.assertEqual(len(fake_pg.saved_l1), 4)
+
+            # 7. Armed follow-up command (armed=True) + ambient speech 1.0 s later -> NEITHER merges!
+            c7 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="marta", zone="biuro", save_to_memory=True, armed=True, start_ts_ms=116_000, end_ts_ms=117_000
+            )
+            self.assertFalse(c7["merged"])
+            self.assertEqual(c7["action"], "command")
+            c8 = ctx.process_continuous_audio_bytes(
+                wav_bytes, speaker="marta", zone="biuro", save_to_memory=True, armed=False, start_ts_ms=118_000, end_ts_ms=119_000
+            )
+            self.assertFalse(c8["merged"])
+            self.assertEqual(c8["action"], "ambient_recorded")
+            self.assertEqual(c8["text"], "Ale dziś pada deszcz.")
+            self.assertEqual(len(fake_pg.saved_l1), 5)
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL vault-isolation & purge E2E")

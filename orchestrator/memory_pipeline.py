@@ -38,6 +38,7 @@ class ZoneSession:
     zone: str
     l2_state: dict[str, Any]
     recent_lines: list[str] = field(default_factory=list)
+    recent_uids: list[str | None] = field(default_factory=list)
 
 
 class MemoryPipeline:
@@ -90,27 +91,49 @@ class MemoryPipeline:
         privacy: PrivacyState,
         ts: float | None = None,
         persist_l1: bool = True,
+        external_utterance_id: str | None = None,
     ) -> int | None:
-        """Persist a single L1 utterance or scrub recent L1 if recording is disallowed."""
+        """Persist a single L1 utterance (or update in place on continuation) or scrub if recording is disallowed."""
         if not privacy.allow_recording:
             # REMOTE_AUDIENCE or PRIVATE_MODE: drop utterance and scrub last 60s from cache + Postgres
             self._scrub_recent_l1(zone, seconds=60)
             return None
 
+        uid = (external_utterance_id or "").strip() or None
+        formatted_line = f"[{speaker}] {text}"
         with self._sessions_lock:
             sess = self._ensure_session(zone, [speaker])
             if speaker not in sess.l2_state["participants"]:
                 sess.l2_state["participants"].append(speaker)
-            sess.recent_lines.append(f"[{speaker}] {text}")
-            if len(sess.recent_lines) > MAX_SESSION_RECENT_LINES:
-                del sess.recent_lines[: len(sess.recent_lines) - MAX_SESSION_RECENT_LINES]
+            replaced = False
+            if uid and len(sess.recent_uids) == len(sess.recent_lines):
+                for idx in range(len(sess.recent_uids) - 1, -1, -1):
+                    if sess.recent_uids[idx] == uid:
+                        sess.recent_lines[idx] = formatted_line
+                        replaced = True
+                        break
+            if not replaced:
+                sess.recent_lines.append(formatted_line)
+                sess.recent_uids.append(uid)
+                if len(sess.recent_lines) > MAX_SESSION_RECENT_LINES:
+                    trim = len(sess.recent_lines) - MAX_SESSION_RECENT_LINES
+                    del sess.recent_lines[:trim]
+                    del sess.recent_uids[:trim]
             session_id = sess.session_id
 
         if self.l1_cache is not None:
-            self.l1_cache.append_utterance(zone, speaker, text, ts=ts)
+            try:
+                self.l1_cache.append_utterance(zone, speaker, text, ts=ts, external_utterance_id=uid)
+            except TypeError:
+                self.l1_cache.append_utterance(zone, speaker, text, ts=ts)
         if persist_l1 and self.pg is not None:
             return self.pg.save_l1_utterance(
-                zone=zone, speaker=speaker, text=text, session_id=session_id
+                zone=zone,
+                speaker=speaker,
+                text=text,
+                session_id=session_id,
+                external_utterance_id=uid,
+                replace_on_conflict=bool(uid and replaced),
             )
         return None
 
@@ -168,6 +191,7 @@ class MemoryPipeline:
                 text=u["text"],
                 privacy=privacy,
                 persist_l1=persist_l1,
+                external_utterance_id=u.get("external_utterance_id") or u.get("utterance_id"),
             )
 
         with self._sessions_lock:

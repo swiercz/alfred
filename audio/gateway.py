@@ -27,6 +27,7 @@ import hmac
 import io
 import json
 import logging
+import os
 import queue
 import socket
 import subprocess
@@ -68,6 +69,217 @@ REFINE_REDIS_PREFIX = "alfred:stt:refine:"
 REFINE_REDIS_TTL_S = 600
 BIOMETRICS_CONFIG_REDIS_KEY = "alfred:biometrics:config"
 SHARED_ACOUSTIC_ZONES = frozenset({"salon", "kuchnia", "przedpokoj"})
+DEFAULT_L1_MERGE_GAP_MS = 4000
+MAX_MERGED_CHUNKS = 60
+MAX_MERGED_DURATION_MS = 300_000
+
+
+def _join_utterance_chunks(chunks: list[dict[str, Any]], *, fast_only: bool = False) -> str:
+    parts: list[str] = []
+    for ch in chunks:
+        raw = ch.get("fast_text") if fast_only else (ch.get("refined_text") or ch.get("fast_text"))
+        txt = str(raw or "").strip()
+        if txt:
+            parts.append(txt)
+    return " ".join(parts)
+
+
+@dataclass
+class _ActiveL1Turn:
+    utterance_id: str
+    zone: str
+    source_bucket: str
+    speaker: str
+    started_ts_ms: int
+    last_end_ts_ms: int
+    total_duration_ms: int
+    chunks: list[dict[str, Any]]
+    is_wake: bool = False
+    is_stop: bool = False
+
+
+class L1UtteranceCoalescer:
+    """Groups consecutive speech chunks from the SAME speaker into ONE live-updating L1 utterance.
+
+    A new L1 entry begins ONLY when:
+    - silence gap between previous speech end and new speech start >= `merge_gap_ms` (default 4000 ms), OR
+    - a different speaker starts talking (`speaker != active.speaker`), OR
+    - the wake word ("Alfred") or stop command is spoken (or previous entry was wake/stop), OR
+    - `coalesce=False` / `force_new=True` (e.g. one-shot push-to-talk or armed follow-up command).
+
+    Shared 1:1 between physical home Wyse microphones and Admin UI continuous listening.
+    """
+
+    def __init__(self, *, merge_gap_ms: int | None = None, max_tracked_turns: int = 300) -> None:
+        if merge_gap_ms is None:
+            try:
+                merge_gap_ms = int(os.environ.get("ALFRED_L1_MERGE_GAP_MS", str(DEFAULT_L1_MERGE_GAP_MS)))
+            except ValueError:
+                merge_gap_ms = DEFAULT_L1_MERGE_GAP_MS
+        self.merge_gap_ms = max(0, int(merge_gap_ms))
+        self.max_tracked_turns = max(32, int(max_tracked_turns))
+        self._lock = threading.Lock()
+        self._active: dict[tuple[str, str], _ActiveL1Turn] = {}
+        self._turns_by_uid: dict[str, _ActiveL1Turn] = {}
+        self._turn_order: list[str] = []
+
+    @staticmethod
+    def _bucket(source_type: str) -> str:
+        return "admin" if (source_type or "").strip().lower() == "admin" else "home"
+
+    def reset_zone(self, zone: str, source_type: str | None = None) -> None:
+        z = (zone or "biuro").strip()
+        with self._lock:
+            if source_type is None:
+                for k in [k for k in self._active if k[0] == z]:
+                    self._active.pop(k, None)
+            else:
+                self._active.pop((z, self._bucket(source_type)), None)
+
+    def ingest_chunk(
+        self,
+        *,
+        zone: str,
+        source_type: str,
+        speaker: str,
+        fast_text: str,
+        start_ts_ms: int,
+        end_ts_ms: int,
+        duration_ms: int,
+        is_wake: bool = False,
+        is_stop: bool = False,
+        coalesce: bool = True,
+        force_new: bool = False,
+        external_utterance_id: str | None = None,
+    ) -> dict[str, Any]:
+        z = (zone or "biuro").strip()
+        bucket = self._bucket(source_type)
+        key = (z, bucket)
+        sp = (speaker or "unknown").strip().lower() or "unknown"
+        txt = (fast_text or "").strip()
+        dur = max(0, int(duration_ms))
+        ext_uid = (external_utterance_id or "").strip()
+
+        with self._lock:
+            prev = self._active.get(key)
+            gap_ms: int | None = None
+            if prev is not None:
+                gap_ms = max(0, int(start_ts_ms) - int(prev.last_end_ts_ms))
+
+            reset_reason: str | None = None
+            if not coalesce or force_new or ext_uid:
+                reset_reason = "forced_new"
+            elif is_wake or is_stop:
+                reset_reason = "wake_word"
+            elif prev is None:
+                reset_reason = "first"
+            elif prev.is_wake or prev.is_stop:
+                reset_reason = "after_wake"
+            elif prev.speaker != sp:
+                reset_reason = "speaker_changed"
+            elif gap_ms is not None and gap_ms >= self.merge_gap_ms:
+                reset_reason = "gap_timeout"
+            elif len(prev.chunks) >= MAX_MERGED_CHUNKS or (prev.total_duration_ms + dur) > MAX_MERGED_DURATION_MS:
+                reset_reason = "max_turn_length"
+
+            if reset_reason is None and prev is not None:
+                chunk_idx = len(prev.chunks)
+                prev.chunks.append({"fast_text": txt, "refined_text": None, "duration_ms": dur})
+                prev.last_end_ts_ms = max(prev.last_end_ts_ms, int(end_ts_ms))
+                prev.total_duration_ms += dur
+                full_text = _join_utterance_chunks(prev.chunks, fast_only=False)
+                full_fast = _join_utterance_chunks(prev.chunks, fast_only=True)
+                return {
+                    "utterance_id": prev.utterance_id,
+                    "merged": True,
+                    "chunk_index": chunk_idx,
+                    "chunks_count": len(prev.chunks),
+                    "chunk_text": txt,
+                    "full_text": full_text,
+                    "full_fast_text": full_fast,
+                    "total_duration_ms": prev.total_duration_ms,
+                    "started_ts_ms": prev.started_ts_ms,
+                    "gap_ms": gap_ms,
+                    "reset_reason": None,
+                }
+
+            uid = ext_uid or uuid.uuid4().hex
+            turn = _ActiveL1Turn(
+                utterance_id=uid,
+                zone=z,
+                source_bucket=bucket,
+                speaker=sp,
+                started_ts_ms=int(start_ts_ms),
+                last_end_ts_ms=int(end_ts_ms),
+                total_duration_ms=dur,
+                chunks=[{"fast_text": txt, "refined_text": None, "duration_ms": dur}],
+                is_wake=bool(is_wake),
+                is_stop=bool(is_stop),
+            )
+            if coalesce:
+                if is_wake or is_stop:
+                    # Wake/stop command is its own isolated turn — never merge next ambient speech into it
+                    self._active.pop(key, None)
+                else:
+                    self._active[key] = turn
+            else:
+                self._active.pop(key, None)
+
+            self._turns_by_uid[uid] = turn
+            self._turn_order.append(uid)
+            while len(self._turn_order) > self.max_tracked_turns:
+                old_uid = self._turn_order.pop(0)
+                if old_uid != uid:
+                    self._turns_by_uid.pop(old_uid, None)
+
+            return {
+                "utterance_id": uid,
+                "merged": False,
+                "chunk_index": 0,
+                "chunks_count": 1,
+                "chunk_text": txt,
+                "full_text": txt,
+                "full_fast_text": txt,
+                "total_duration_ms": dur,
+                "started_ts_ms": turn.started_ts_ms,
+                "gap_ms": gap_ms,
+                "reset_reason": reset_reason,
+            }
+
+    def apply_chunk_refinement(
+        self,
+        utterance_id: str,
+        chunk_index: int,
+        refined_text: str,
+    ) -> tuple[str, str, bool]:
+        """Update chunk #`chunk_index` with Pass-2 accurate text and return `(full_text, full_fast_text, changed)`."""
+        uid = (utterance_id or "").strip()
+        ref = (refined_text or "").strip()
+        if not uid or not ref:
+            return ref, ref, False
+        with self._lock:
+            turn = self._turns_by_uid.get(uid)
+            if turn is None or chunk_index < 0 or chunk_index >= len(turn.chunks):
+                return ref, ref, False
+            prev_full = _join_utterance_chunks(turn.chunks, fast_only=False)
+            turn.chunks[chunk_index]["refined_text"] = ref
+            new_full = _join_utterance_chunks(turn.chunks, fast_only=False)
+            full_fast = _join_utterance_chunks(turn.chunks, fast_only=True)
+            return new_full, full_fast, (new_full.strip() != prev_full.strip())
+
+    def get_full_texts(self, utterance_id: str, *, fallback_text: str = "") -> tuple[str, str]:
+        """Return latest stitched `(full_text, full_fast_text)` for `utterance_id` without mutating chunks."""
+        uid = (utterance_id or "").strip()
+        if not uid:
+            return fallback_text, fallback_text
+        with self._lock:
+            turn = self._turns_by_uid.get(uid)
+            if turn is None or not turn.chunks:
+                return fallback_text, fallback_text
+            return (
+                _join_utterance_chunks(turn.chunks, fast_only=False),
+                _join_utterance_chunks(turn.chunks, fast_only=True),
+            )
 
 
 def decode_audio_to_pcm16(audio_bytes: bytes, *, fmt: str = "auto", timeout_s: float = 20.0) -> bytes:
@@ -166,6 +378,7 @@ class _RefineTask:
     fast_text: str
     publish_l1: bool = True
     cluster_sample_id: str | None = None
+    chunk_index: int = 0
 
 
 class AudioGateway:
@@ -192,6 +405,7 @@ class AudioGateway:
         reconnect_initial_s: float = 0.5,
         reconnect_max_s: float = 10.0,
         refine_queue_size: int = 128,
+        l1_merge_gap_ms: int | None = None,
     ) -> None:
         self.sources = list(sources)
         self.transcriber = transcriber
@@ -240,6 +454,7 @@ class AudioGateway:
             self._seen_zone_nodes.setdefault(s.zone, set()).add(s.node_id)
 
         self._bio_cfg_last_sync: float = 0.0
+        self.coalescer = L1UtteranceCoalescer(merge_gap_ms=l1_merge_gap_ms)
         self._stats_lock = threading.Lock()
         self.stats = {
             "ingested_total": 0,
@@ -247,6 +462,7 @@ class AudioGateway:
             "ingested_admin": 0,
             "ingested_pull": 0,
             "drafts_published": 0,
+            "continuations_merged": 0,
             "refined_published": 0,
             "refined_batches": 0,
             "refined_packed_items": 0,
@@ -668,6 +884,8 @@ class AudioGateway:
         enqueue_refine: bool = True,
         external_utterance_id: str | None = None,
         use_dedup: bool = False,
+        coalesce: bool = True,
+        force_new_utterance: bool = False,
     ) -> dict[str, Any]:
         """Accept a post-VAD utterance pushed over HTTP from either Wyse (`edge`) or Admin UI (`admin`)."""
         z = (zone or "biuro").strip()
@@ -724,6 +942,8 @@ class AudioGateway:
                     private_mode_override=private_mode_override,
                     enqueue_refine=enqueue_refine,
                     external_utterance_id=external_utterance_id,
+                    coalesce=coalesce,
+                    force_new_utterance=force_new_utterance,
                 )
             return last_res or {"ok": True, "accepted": True, "queued_for_dedup": False}
 
@@ -745,6 +965,8 @@ class AudioGateway:
             private_mode_override=private_mode_override,
             enqueue_refine=enqueue_refine,
             external_utterance_id=external_utterance_id,
+            coalesce=coalesce,
+            force_new_utterance=force_new_utterance,
         )
 
     def ingest_utterance(
@@ -767,6 +989,8 @@ class AudioGateway:
         private_mode_override: bool | None = None,
         enqueue_refine: bool = True,
         external_utterance_id: str | None = None,
+        coalesce: bool = True,
+        force_new_utterance: bool = False,
     ) -> dict[str, Any]:
         """THE SINGLE unified audio processing path for ALL sources (Wyse edge, Admin UI browser, TCP/RTSP pull)."""
         now_ms = int(time.time() * 1000)
@@ -797,6 +1021,7 @@ class AudioGateway:
         is_private = bool(private_mode_override) if private_mode_override is not None else bool(self.privacy_check(zone))
         if respect_privacy and is_private and not local_wake:
             self._inc("dropped_private")
+            self.coalescer.reset_zone(zone, source_type)
             return {
                 "ok": True,
                 "dropped": True,
@@ -922,6 +1147,7 @@ class AudioGateway:
         parsed = parse_wake_utterance(fast_res.text, local_wake=bool(local_wake))
         if respect_privacy and is_private and not parsed.is_wake:
             self._inc("dropped_private")
+            self.coalescer.reset_zone(zone, source_type)
             return {
                 "ok": True,
                 "dropped": True,
@@ -970,7 +1196,29 @@ class AudioGateway:
         else:
             speaker = str(bio.get("detected_speaker") or "unknown").strip().lower() or "unknown"
 
-        uid = (external_utterance_id or "").strip() or uuid.uuid4().hex
+        coal = self.coalescer.ingest_chunk(
+            zone=zone,
+            source_type=source_type,
+            speaker=speaker,
+            fast_text=fast_res.text,
+            start_ts_ms=eff_start,
+            end_ts_ms=eff_end,
+            duration_ms=audio_ms,
+            is_wake=parsed.is_wake,
+            is_stop=parsed.is_stop,
+            coalesce=coalesce,
+            force_new=force_new_utterance,
+            external_utterance_id=external_utterance_id,
+        )
+        uid = str(coal["utterance_id"])
+        merged = bool(coal["merged"])
+        chunk_index = int(coal["chunk_index"])
+        full_text = str(coal["full_text"])
+        full_fast_text = str(coal["full_fast_text"])
+        total_audio_ms = int(coal["total_duration_ms"])
+        if merged:
+            self._inc("continuations_merged")
+
         priority = "wake" if parsed.is_wake else "normal"
         ts_sec = seg.end_ts_ms / 1000.0
         l1_published = False
@@ -980,15 +1228,15 @@ class AudioGateway:
             self.l1_stream.publish(
                 zone=zone,
                 speaker=speaker,
-                text=fast_res.text,
+                text=full_text,
                 ts=ts_sec,
                 utterance_id=uid,
-                event="utterance_draft",
+                event="utterance_append" if merged else "utterance_draft",
                 stt_model=fast_res.model,
                 confidence=fast_res.confidence,
                 priority=priority,
                 node_id=node_id,
-                duration_ms=audio_ms,
+                duration_ms=total_audio_ms,
             )
             self._inc("drafts_published")
             l1_published = True
@@ -1028,8 +1276,13 @@ class AudioGateway:
             rec: dict[str, Any] = {
                 "job_id": cand_id,
                 "status": "pending",
+                "utterance_id": uid,
+                "chunk_index": chunk_index,
+                "merged": merged,
                 "fast_text": fast_res.text,
+                "full_fast_text": full_fast_text,
                 "text_refined": None,
+                "full_text_refined": None,
                 "changed": False,
                 "model": acc_model_label,
                 "confidence": None,
@@ -1054,6 +1307,7 @@ class AudioGateway:
                         fast_text=fast_res.text,
                         publish_l1=l1_published,
                         cluster_sample_id=bio.get("cluster_sample_id"),
+                        chunk_index=chunk_index,
                     )
                 )
                 refine_job_id = cand_id
@@ -1071,7 +1325,15 @@ class AudioGateway:
             "node_id": node_id,
             "zone": zone,
             "utterance_id": uid,
-            "text": fast_res.text,
+            "merged": merged,
+            "chunk_index": chunk_index,
+            "chunks_count": int(coal["chunks_count"]),
+            "chunk_text": fast_res.text,
+            "text": full_text,
+            "text_fast": full_fast_text,
+            "total_audio_ms": total_audio_ms,
+            "merge_gap_ms": coal["gap_ms"],
+            "merge_reset_reason": coal["reset_reason"],
             "confidence": round(float(fast_res.confidence), 3),
             "model": fast_res.model,
             "language": "pl",
@@ -1143,7 +1405,8 @@ class AudioGateway:
 
     def _publish_refinement_l1(self, rec: dict[str, Any]) -> bool:
         ext_uid = str(rec.get("external_utterance_id") or "").strip()
-        text_ref = str(rec.get("text_refined") or "").strip()
+        latest_full, _ = self.coalescer.get_full_texts(ext_uid, fallback_text="")
+        text_ref = str(latest_full or rec.get("full_text_refined") or rec.get("text_refined") or "").strip()
         if not ext_uid or not text_ref or rec.get("l1_applied"):
             return False
         self.l1_stream.publish_refined(
@@ -1210,8 +1473,13 @@ class AudioGateway:
                     out[jid] = {
                         "job_id": rec["job_id"],
                         "status": rec["status"],
+                        "utterance_id": rec.get("utterance_id"),
+                        "chunk_index": int(rec.get("chunk_index", 0)),
+                        "merged": bool(rec.get("merged", False)),
                         "fast_text": rec["fast_text"],
+                        "full_fast_text": rec.get("full_fast_text") or rec["fast_text"],
                         "text_refined": rec["text_refined"],
+                        "full_text_refined": rec.get("full_text_refined") or rec["text_refined"],
                         "changed": bool(rec.get("changed", False)),
                         "model": rec["model"],
                         "confidence": rec["confidence"],
@@ -1230,8 +1498,13 @@ class AudioGateway:
                             out[jid] = {
                                 "job_id": rec.get("job_id", jid),
                                 "status": rec.get("status", "unknown"),
+                                "utterance_id": rec.get("utterance_id"),
+                                "chunk_index": int(rec.get("chunk_index", 0)),
+                                "merged": bool(rec.get("merged", False)),
                                 "fast_text": rec.get("fast_text", ""),
+                                "full_fast_text": rec.get("full_fast_text") or rec.get("fast_text", ""),
                                 "text_refined": rec.get("text_refined"),
+                                "full_text_refined": rec.get("full_text_refined") or rec.get("text_refined"),
                                 "changed": bool(rec.get("changed", False)),
                                 "model": rec.get("model"),
                                 "confidence": rec.get("confidence"),
@@ -1310,6 +1583,18 @@ class AudioGateway:
                     is_valid = (not acc.is_hallucination) and bool(acc.text.strip())
                     eff_text = acc.text if is_valid else task.fast_text
                     changed = eff_text.strip() != task.fast_text.strip()
+                    if is_valid:
+                        full_refined, full_fast, full_changed = self.coalescer.apply_chunk_refinement(
+                            task.utterance_id,
+                            task.chunk_index,
+                            eff_text,
+                        )
+                        changed = changed or full_changed
+                    else:
+                        full_refined, full_fast = self.coalescer.get_full_texts(
+                            task.utterance_id,
+                            fallback_text=eff_text,
+                        )
                     should_publish = False
                     rec_ref: dict[str, Any] | None = None
                     with self._refine_state_lock:
@@ -1319,7 +1604,9 @@ class AudioGateway:
                                 {
                                     "status": "done",
                                     "text_refined": eff_text,
+                                    "full_text_refined": full_refined,
                                     "fast_text": task.fast_text,
+                                    "full_fast_text": full_fast,
                                     "changed": changed,
                                     "model": acc.model,
                                     "confidence": round(float(acc.confidence), 3),
@@ -1389,6 +1676,7 @@ class AudioGateway:
             ),
             "biometrics_cluster_threshold": round(float(sid.cluster_threshold), 3) if sid is not None else DEFAULT_CLUSTER_THRESHOLD,
             "pull_sources_count": len(self.sources),
+            "l1_merge_gap_ms": self.coalescer.merge_gap_ms,
             "fast_cpus": self.fast_cpus or None,
             "accurate_cpus": self.accurate_cpus or None,
             "connected_tts_nodes": self.connected_tts_nodes(),
@@ -1552,6 +1840,8 @@ class AudioGatewayHTTPServer:
                             enqueue_refine = bool(data.get("enqueue_refine", True))
                             ext_uid = data.get("external_utterance_id")
                             use_dedup = bool(data.get("use_dedup", source_type == "edge"))
+                            coalesce = bool(data.get("coalesce", True))
+                            force_new_utterance = bool(data.get("force_new_utterance", False))
                             start_ts_ms = data.get("start_ts_ms")
                             end_ts_ms = data.get("end_ts_ms")
                             rms = data.get("rms")
@@ -1572,6 +1862,8 @@ class AudioGatewayHTTPServer:
                             enqueue_refine = True
                             ext_uid = None
                             use_dedup = source_type == "edge"
+                            coalesce = (self.headers.get("X-Alfred-Coalesce") or "1") != "0"
+                            force_new_utterance = (self.headers.get("X-Alfred-Force-New") or "0") == "1"
                             start_ts_ms = end_ts_ms = rms = snr_db = duration_ms = None
 
                         t_dec0 = time.monotonic()
@@ -1597,6 +1889,8 @@ class AudioGatewayHTTPServer:
                             enqueue_refine=enqueue_refine,
                             external_utterance_id=str(ext_uid) if ext_uid else None,
                             use_dedup=use_dedup,
+                            coalesce=coalesce,
+                            force_new_utterance=force_new_utterance,
                         )
                         res["decode_ms"] = decode_ms
                         status_code = 202 if res.get("queued_for_dedup") else 200

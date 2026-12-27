@@ -839,14 +839,89 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   if (!wrap) return null;
   const empty = wrap.querySelector(".chat-empty");
   if (empty) empty.remove();
-  // Remove transient live listening indicator before appending finalized line
+  // Remove transient live listening indicator before appending/updating line
   wrap.querySelector(".msg-row.transcript-live")?.remove();
 
+  const uid = entry.utterance_id ? String(entry.utterance_id) : "";
   const spId = String(entry.speaker || "unknown").trim().toLowerCase();
   const isCluster = isUnknownClusterId(spId);
   const spName = isCluster ? formatClusterLabel(spId) : (entry.speaker_name || spId || "Nieznany głos");
   const color = speakerAccentColor(spId);
   const timeStr = entry.time || (entry.ts ? new Date(entry.ts).toLocaleTimeString("pl-PL", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "");
+  const shortAccModel = String(entry.refine_model || "canary-1b-v2").replace(/^(?:faster-whisper|sherpa-onnx):/i, "");
+
+  // Continuation of an open single-speaker utterance (< 4 s gap, same speaker, no wake word) -> update existing row IN PLACE!
+  if (entry.merged && uid) {
+    const existingRow = wrap.querySelector(`.msg-row.transcript[data-tr-uid="${CSS.escape(uid)}"]`);
+    if (existingRow) {
+      const textEl = existingRow.querySelector(".tr-text");
+      if (textEl) textEl.textContent = entry.text || "";
+      const startT = existingRow.dataset.trStartTime || existingRow.querySelector(".tr-time")?.textContent || timeStr;
+      const timeEl = existingRow.querySelector(".tr-time");
+      if (timeEl && timeStr && timeStr !== startT) {
+        const endSec = timeStr.slice(-5);
+        timeEl.textContent = `${startT}–${endSec}`;
+      }
+      if (entry.l1_utterance_id != null) {
+        existingRow.dataset.trL1Id = String(entry.l1_utterance_id);
+        const l1El = existingRow.querySelector(".tr-l1-pill");
+        if (l1El) l1El.textContent = `L1 #${entry.l1_utterance_id}`;
+      }
+      if (entry.chunks_count != null && entry.chunks_count > 1) {
+        let chEl = existingRow.querySelector(".tr-chunks-pill");
+        if (!chEl) {
+          chEl = document.createElement("span");
+          chEl.className = "pill pill-muted tr-chunks-pill";
+          const metaRight = existingRow.querySelector(".tr-meta-right");
+          if (metaRight) metaRight.prepend(chEl);
+        }
+        chEl.textContent = `${entry.chunks_count} cz.`;
+        chEl.title = "Ciągła wypowiedź jednej osoby scalona w jeden wpis L1 (przerwy < 4 s)";
+      }
+      if (entry.refine_pending && entry.refine_job_id) {
+        existingRow.dataset.trLatestRefine = String(entry.refine_job_id);
+        let badgeEl = existingRow.querySelector(".tr-refine-pill");
+        if (!badgeEl) {
+          badgeEl = document.createElement("span");
+          const metaRight = existingRow.querySelector(".tr-meta-right");
+          if (metaRight) metaRight.prepend(badgeEl);
+        }
+        badgeEl.className = "pill pill-muted tr-refine-pill is-pending";
+        badgeEl.dataset.trRefineBadge = String(entry.refine_job_id);
+        badgeEl.textContent = `⏳ ${shortAccModel}…`;
+        badgeEl.title = `Trwa 2. bieg dokładnej transkrypcji dla kolejnej części (${entry.refine_model || "sherpa-onnx:canary-1b-v2"})`;
+        trackSttRefinement(entry.refine_job_id, {
+          rowEl: existingRow,
+          ts: Number(existingRow.dataset.trTs || entry.ts || Date.now()),
+          uid,
+          kind: "transcript",
+        });
+      }
+      existingRow.classList.remove("is-refined-flash");
+      void existingRow.offsetWidth;
+      existingRow.classList.add("is-refined-flash");
+      wrap.scrollTop = wrap.scrollHeight;
+
+      if (persist) {
+        const hist = loadChatHistory();
+        const hit = [...hist].reverse().find((h) => h.role === "transcript" && h.utterance_id === uid);
+        if (hit) {
+          hit.text = entry.text || "";
+          hit.text_fast = entry.text_fast || hit.text_fast || entry.text || "";
+          hit.chunks_count = entry.chunks_count || (hit.chunks_count || 1) + 1;
+          if (entry.l1_utterance_id != null) hit.l1_utterance_id = entry.l1_utterance_id;
+          if (entry.stt_ms != null) hit.stt_ms = entry.stt_ms;
+          if (timeStr && hit.time) {
+            const baseStart = String(hit.time).split("–")[0];
+            if (timeStr !== baseStart) hit.time = `${baseStart}–${timeStr.slice(-5)}`;
+          }
+          saveChatHistory(hist);
+        }
+      }
+      return existingRow;
+    }
+  }
+
   const bioPct = entry.bio_score != null ? Math.round(Number(entry.bio_score) * 100) : null;
   const clSamples = entry.cluster_samples != null ? Number(entry.cluster_samples) : null;
   let bioTag = "";
@@ -872,9 +947,12 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   row.className = `msg-row transcript${extraCls}`;
   row.style.setProperty("--tr-accent", color);
   if (entry.ts) row.dataset.trTs = String(entry.ts);
+  if (uid) row.dataset.trUid = uid;
+  row.dataset.trStartTime = timeStr.split("–")[0] || timeStr;
   if (entry.inbox_clip_id) row.dataset.trClipId = String(entry.inbox_clip_id);
   if (entry.l1_utterance_id != null) row.dataset.trL1Id = String(entry.l1_utterance_id);
   if (isCluster) row.dataset.trClusterId = spId;
+  if (entry.refine_pending && entry.refine_job_id) row.dataset.trLatestRefine = String(entry.refine_job_id);
 
   let assignHtml = "";
   if (isCluster) {
@@ -885,10 +963,12 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
     assignHtml = `<select class="tr-assign-sel" data-tr-assign="1" title="Przypisz tę wypowiedź post factum do właściwej osoby (doda próbkę głosu i poprawi mówcę w L1)">${opts}</select>`;
   }
 
-  const l1Tag = entry.l1_utterance_id != null ? ` <span class="pill pill-blue">L1 #${entry.l1_utterance_id}</span>` : "";
+  const l1Tag = entry.l1_utterance_id != null ? ` <span class="pill pill-blue tr-l1-pill">L1 #${entry.l1_utterance_id}</span>` : "";
+  const chunksTag = entry.chunks_count != null && entry.chunks_count > 1
+    ? `<span class="pill pill-muted tr-chunks-pill" title="Ciągła wypowiedź jednej osoby scalona w jeden wpis L1 (przerwy < 4 s)">${entry.chunks_count} cz.</span>`
+    : "";
   const sttTag = entry.stt_ms != null ? `<span class="muted-note" style="font-size:11px">${esc(entry.stt_ms)} ms</span>` : "";
   const zoneTag = entry.zone ? `<span class="muted-note" style="font-size:11px">@ ${esc(entry.zone)}</span>` : "";
-  const shortAccModel = String(entry.refine_model || "canary-1b-v2").replace(/^(?:faster-whisper|sherpa-onnx):/i, "");
   let refineBadgeHtml = "";
   if (entry.refine_pending && entry.refine_job_id) {
     refineBadgeHtml = `<span class="pill pill-muted tr-refine-pill is-pending" data-tr-refine-badge="${esc(entry.refine_job_id)}" title="Trwa 2. bieg dokładnej transkrypcji w tle (${esc(entry.refine_model || "sherpa-onnx:canary-1b-v2")})">⏳ ${esc(shortAccModel)}…</span>`;
@@ -911,6 +991,7 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
       <span class="tr-speaker"><span class="tr-speaker-dot"></span>${spNameEl} ${bioTag}</span>
       <span class="tr-text">${esc(entry.text || "")}</span>
       <span class="tr-meta-right">
+        ${chunksTag}
         ${refineBadgeHtml}
         <span class="pill ${esc(entry.pill_class || "pill-muted")}">${esc(entry.badge || "👂 Tło")}</span>${l1Tag}
         ${zoneTag}
@@ -923,7 +1004,7 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
   wrap.scrollTop = wrap.scrollHeight;
 
   if (entry.refine_pending && entry.refine_job_id) {
-    trackSttRefinement(entry.refine_job_id, { rowEl: row, ts: entry.ts || Date.now(), kind: "transcript" });
+    trackSttRefinement(entry.refine_job_id, { rowEl: row, ts: entry.ts || Date.now(), uid, kind: "transcript" });
   }
 
   if (persist) {
@@ -932,6 +1013,8 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
       role: "transcript",
       ts: entry.ts || Date.now(),
       time: timeStr,
+      utterance_id: uid || null,
+      chunks_count: entry.chunks_count || 1,
       speaker: spId,
       speaker_name: spName,
       speaker_mode: entry.speaker_mode || "auto",
@@ -1032,36 +1115,42 @@ async function pollPendingSttRefines() {
     const badgeEl = row?.querySelector(`[data-tr-refine-badge="${CSS.escape(jid)}"]`) || row?.querySelector(".tr-refine-pill");
     const shortModel = String(job.model || "canary-1b-v2").replace(/^(?:faster-whisper|sherpa-onnx):/i, "");
 
-    if (job.status === "done" && job.text_refined) {
+    const finalRefinedText = job.full_text_refined || job.text_refined;
+    const finalFastText = job.full_fast_text || job.fast_text;
+    const isLatestForRow = !row || !row.dataset.trLatestRefine || row.dataset.trLatestRefine === jid;
+
+    if (job.status === "done" && finalRefinedText) {
       if (row) {
         const textEl = row.querySelector(".tr-text");
-        if (textEl && job.changed) {
-          textEl.textContent = job.text_refined;
+        if (textEl && (job.changed || textEl.textContent !== finalRefinedText)) {
+          textEl.textContent = finalRefinedText;
           row.classList.remove("is-refined-flash");
           void row.offsetWidth;
           row.classList.add("is-refined-flash");
         }
-        if (badgeEl) {
+        if (badgeEl && isLatestForRow) {
           badgeEl.classList.remove("is-pending", "pill-muted", "pill-ok");
           badgeEl.classList.add(job.changed ? "pill-ok" : "pill-muted");
           badgeEl.textContent = job.changed ? `✨ ${shortModel}` : `✓ ${shortModel}`;
           badgeEl.title = job.changed
-            ? `Draft: „${job.fast_text}” → Poprawiono w 2. biegu przez ${job.model} (${job.latency_ms} ms)`
+            ? `Draft: „${finalFastText}” → Poprawiono w 2. biegu przez ${job.model} (${job.latency_ms} ms)`
             : `Potwierdzono w 2. biegu przez ${job.model} (${job.latency_ms} ms)`;
         }
       }
-      if (meta.ts) {
-        const hit = hist.find((h) => h.role === "transcript" && h.ts === meta.ts);
+      if (meta.uid || meta.ts) {
+        const hit = [...hist].reverse().find(
+          (h) => h.role === "transcript" && ((meta.uid && h.utterance_id === meta.uid) || (meta.ts && h.ts === meta.ts))
+        );
         if (hit) {
-          hit.text_fast = job.fast_text || hit.text;
-          hit.text = job.text_refined;
+          hit.text_fast = finalFastText || hit.text;
+          hit.text = finalRefinedText;
           hit.refined = true;
           hit.refine_model = job.model;
           hit.refine_latency_ms = job.latency_ms;
           histDirty = true;
         }
       }
-    } else if (badgeEl) {
+    } else if (badgeEl && isLatestForRow) {
       badgeEl.remove();
     }
   }
@@ -1744,6 +1833,9 @@ const homeListener = {
   onsetStreak: 0,
   speechFrames: 0,
   silenceFrames: 0,
+  speechStartTsMs: 0,
+  speechEndTsMs: 0,
+  forceNewNext: true,
   maxFrames: 500,       // 15 s max utterance
   minSpeechFrames: 9,   // 270 ms min speech
 
@@ -1808,6 +1900,8 @@ const homeListener = {
     this.onsetStreak = 0;
     this.speechFrames = 0;
     this.silenceFrames = 0;
+    this.speechStartTsMs = 0;
+    this.speechEndTsMs = 0;
   },
 
   setState(newState, customLabel = null) {
@@ -2068,6 +2162,7 @@ const homeListener = {
     }
 
     this.active = true;
+    this.forceNewNext = true;
     $("#continuous-hud")?.classList.remove("hidden");
     this.setState("idle");
     showToast("🏠 Tryb ciągłego nasłuchu włączony — powiedz „Alfred, …”");
@@ -2193,6 +2288,8 @@ const homeListener = {
         this.activeFrames = this.preRoll.slice();
         this.preRoll = [];
         this.speechFrames = this.onsetStreak;
+        this.speechStartTsMs = now - (this.onsetStreak * 30);
+        this.speechEndTsMs = now;
         this.silenceFrames = 0;
         if (!bargeInMode) {
           this.setState("speech");
@@ -2201,6 +2298,7 @@ const homeListener = {
       } else {
         this.activeFrames.push(frame);
         this.speechFrames++;
+        this.speechEndTsMs = now;
         this.silenceFrames = 0;
       }
     } else if (this.activeFrames) {
@@ -2217,6 +2315,10 @@ const homeListener = {
 
     const framesOut = this.activeFrames;
     const spFrames = this.speechFrames;
+    const segStartMs = this.speechStartTsMs || (now - framesOut.length * 30);
+    const segEndMs = this.speechEndTsMs || now;
+    const forceNew = !!this.forceNewNext;
+    this.forceNewNext = false;
     this._resetCapture();
     if (spFrames < this.minSpeechFrames) {
       this._clearLivePending();
@@ -2229,6 +2331,9 @@ const homeListener = {
       wavB64,
       armed: this.isArmed(),
       bargeInOnly: bargeInMode,
+      startTsMs: segStartMs,
+      endTsMs: segEndMs,
+      forceNew,
     });
   },
 
@@ -2260,6 +2365,9 @@ const homeListener = {
             save_to_memory: $("#chat-save-memory").checked,
             armed: seg.armed || this.isArmed(),
             barge_in_only: seg.bargeInOnly,
+            start_ts_ms: seg.startTsMs,
+            end_ts_ms: seg.endTsMs,
+            force_new_utterance: !!seg.forceNew,
           }),
         });
         if (!this.active) break;
@@ -2313,6 +2421,10 @@ const homeListener = {
           cluster_new: !!(bio && bio.cluster_new),
           cluster_samples: bio && bio.cluster_samples != null ? Number(bio.cluster_samples) : null,
           text: extraText || res.text || "",
+          text_fast: res.text_fast || res.text || "",
+          utterance_id: res.utterance_id || null,
+          merged: !!res.merged,
+          chunks_count: res.chunks_count != null ? Number(res.chunks_count) : 1,
           action: act,
           badge,
           pill_class: pillClass,

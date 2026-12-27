@@ -1158,9 +1158,51 @@ class PostgresStore:
         priority: str = "normal",
         node_id: str | None = None,
         audio_duration_ms: int | None = None,
+        text_fast: str | None = None,
+        replace_on_conflict: bool = False,
     ) -> int:
+        eff_fast = text_fast if text_fast is not None else text
         with self._tx() as cur:
             if external_utterance_id:
+                if replace_on_conflict:
+                    cur.execute(
+                        """
+                        INSERT INTO memory_l1 (
+                            zone, speaker, text, text_fast, session_id, external_utterance_id,
+                            stt_model_fast, confidence, priority, node_id, audio_duration_ms
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (external_utterance_id) WHERE external_utterance_id IS NOT NULL
+                        DO UPDATE SET
+                            text = EXCLUDED.text,
+                            text_fast = EXCLUDED.text_fast,
+                            audio_duration_ms = COALESCE(EXCLUDED.audio_duration_ms, memory_l1.audio_duration_ms),
+                            confidence = COALESCE(EXCLUDED.confidence, memory_l1.confidence)
+                        RETURNING utterance_id, session_id
+                        """,
+                        (
+                            zone,
+                            speaker,
+                            text,
+                            eff_fast,
+                            session_id,
+                            external_utterance_id,
+                            stt_model_fast,
+                            confidence,
+                            priority,
+                            node_id,
+                            audio_duration_ms,
+                        ),
+                    )
+                    row = cur.fetchone()
+                    utt_id = int(row[0])
+                    linked_sid = row[1]
+                    if linked_sid:
+                        cur.execute(
+                            "UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = %s",
+                            (linked_sid,),
+                        )
+                    return utt_id
                 cur.execute(
                     """
                     INSERT INTO memory_l1 (
@@ -1178,7 +1220,7 @@ class PostgresStore:
                         zone,
                         speaker,
                         text,
-                        text,
+                        eff_fast,
                         session_id,
                         external_utterance_id,
                         stt_model_fast,
@@ -8420,11 +8462,38 @@ class RedisL1Buffer:
     def ping(self) -> bool:
         return bool(self._r.ping())
 
-    def append_utterance(self, zone: str, speaker: str, text: str, *, ts: float | None = None) -> None:
+    def append_utterance(
+        self,
+        zone: str,
+        speaker: str,
+        text: str,
+        *,
+        ts: float | None = None,
+        external_utterance_id: str | None = None,
+    ) -> None:
         now = time.time() if ts is None else ts
         key = f"l1:{zone}"
-        payload = json.dumps({"ts": now, "speaker": speaker, "text": text}, ensure_ascii=False)
+        uid = (external_utterance_id or "").strip() or None
+        obj: dict[str, Any] = {"ts": now, "speaker": speaker, "text": text}
+        if uid:
+            obj["uid"] = uid
         pipe = self._r.pipeline()
+        if uid:
+            try:
+                recent = self._r.zrevrange(key, 0, 29, withscores=True)
+                for raw_member, old_score in recent:
+                    try:
+                        parsed = json.loads(raw_member)
+                    except Exception:
+                        continue
+                    if isinstance(parsed, dict) and parsed.get("uid") == uid:
+                        obj["ts"] = float(parsed.get("ts") or old_score or now)
+                        pipe.zrem(key, raw_member)
+                        now = float(old_score)
+                        break
+            except Exception:
+                pass
+        payload = json.dumps(obj, ensure_ascii=False)
         pipe.zadd(key, {payload: now})
         pipe.expire(key, self.ttl_seconds)
         pipe.execute()
