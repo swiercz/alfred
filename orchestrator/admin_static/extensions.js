@@ -521,6 +521,7 @@
       const unconf = data.unconfirmed_l3 || [];
       const confs = data.potential_conflicts || [];
       const dups = data.duplicate_entities || [];
+      const ignoredDups = data.ignored_duplicate_entities || [];
 
       if ($("#inbox-unconf-cnt")) $("#inbox-unconf-cnt").textContent = String(unconf.length);
       if ($("#inbox-conflicts-cnt")) $("#inbox-conflicts-cnt").textContent = String(confs.length);
@@ -574,7 +575,7 @@
             .join("")
         : '<div class="muted-note">✅ Brak wykrytych sprzeczności w faktach L3.</div>';
 
-      dList.innerHTML = dups.length
+      const activeDupsHtml = dups.length
         ? dups
             .map(
               (d) => `<div class="inbox-item">
@@ -583,11 +584,33 @@
                 <div class="btn-row">
                   <button type="button" class="btn btn-primary btn-xs" data-inbox-merge-src="${d.entity_b.entity_id}" data-inbox-merge-dst="${d.entity_a.entity_id}">🔀 Scal w „${esc(d.entity_a.name)}”</button>
                   <button type="button" class="btn btn-secondary btn-xs" data-inbox-merge-src="${d.entity_a.entity_id}" data-inbox-merge-dst="${d.entity_b.entity_id}">🔀 Scal w „${esc(d.entity_b.name)}”</button>
+                  <button type="button" class="btn btn-ghost btn-xs" data-inbox-ignore-a="${d.entity_a.entity_id}" data-inbox-ignore-b="${d.entity_b.entity_id}" data-inbox-ignore-reason="${esc(d.reason || "")}" title="Oznacz te encje jako różne — nie sugeruj więcej ich scalania">🙈 Ignoruj</button>
                 </div>
               </div>`
             )
             .join("")
         : '<div class="muted-note">✅ Brak potencjalnych duplikatów encji KG.</div>';
+
+      const ignoredDupsHtml = ignoredDups.length
+        ? `<details class="mt-8">
+            <summary class="muted-note" style="cursor:pointer;font-size:12px">🙈 Ignorowane pary (${ignoredDups.length})</summary>
+            <div class="kv-list mt-4">
+              ${ignoredDups
+                .map(
+                  (ig) => `<div class="inbox-item" style="opacity:0.85">
+                    <div class="dbg-pills"><span class="pill pill-muted">${esc(ig.kind || "kg")}</span> ${ig.reason ? `<span class="muted-note">${esc(ig.reason)}</span>` : ""}</div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                      <span><strong>${esc(ig.name_a)}</strong> ↔ <strong>${esc(ig.name_b)}</strong></span>
+                      <button type="button" class="btn btn-ghost btn-xs" data-inbox-unignore-a="${ig.entity_a_id}" data-inbox-unignore-b="${ig.entity_b_id}" title="Przywróć parę do sprawdzania duplikatów">↩️ Przywróć</button>
+                    </div>
+                  </div>`
+                )
+                .join("")}
+            </div>
+          </details>`
+        : "";
+
+      dList.innerHTML = activeDupsHtml + ignoredDupsHtml;
     } catch (err) {
       uList.innerHTML = `<div class="muted-note">Błąd skrzynki: ${esc(err.message)}</div>`;
     }
@@ -1514,6 +1537,43 @@
             }),
           });
           showToast("Scalono duplikaty encji w Grafie Wiedzy");
+          await ext.loadKnowledgeInbox();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const ignBtn = t.closest?.("[data-inbox-ignore-a]");
+      if (ignBtn) {
+        try {
+          await apiJson("/api/kg/duplicates/ignore", {
+            method: "POST",
+            body: JSON.stringify({
+              entity_a_id: Number(ignBtn.dataset.inboxIgnoreA),
+              entity_b_id: Number(ignBtn.dataset.inboxIgnoreB),
+              reason: String(ignBtn.dataset.inboxIgnoreReason || ""),
+            }),
+          });
+          showToast("🙈 Zignorowano parę — nie będzie już sugerowana jako duplikat");
+          await ext.loadKnowledgeInbox();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+        return;
+      }
+
+      const unignBtn = t.closest?.("[data-inbox-unignore-a]");
+      if (unignBtn) {
+        try {
+          await apiJson("/api/kg/duplicates/unignore", {
+            method: "POST",
+            body: JSON.stringify({
+              entity_a_id: Number(unignBtn.dataset.inboxUnignoreA),
+              entity_b_id: Number(unignBtn.dataset.inboxUnignoreB),
+            }),
+          });
+          showToast("↩️ Przywrócono parę do sprawdzania duplikatów");
           await ext.loadKnowledgeInbox();
         } catch (err) {
           showToast(err.message, true);

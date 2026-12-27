@@ -117,6 +117,224 @@ def _read_wav_pcm16(path: Path) -> bytes:
         return wf.readframes(wf.getnframes())
 
 
+_BRIDGE_TAG_RE = re.compile(r"\s*\((?:wa|fb|messenger|signal|whatsapp)\)\s*$", re.IGNORECASE)
+_PERSON_HONORIFICS = frozenset(
+    {
+        "pan",
+        "pani",
+        "dr",
+        "prof",
+        "mgr",
+        "inz",
+        "ms",
+        "mr",
+        "mrs",
+        "miss",
+        "ciocia",
+        "wujek",
+        "babcia",
+        "dziadek",
+        "ks",
+        "ksiadz",
+    }
+)
+_DEFAULT_HOUSEHOLD_NEIGHBORS = frozenset({"przemek", "przemyslaw", "marta", "romek", "roman"})
+
+
+def _strip_bridge_tag(text: str) -> str:
+    return _BRIDGE_TAG_RE.sub("", (text or "").strip()).strip()
+
+
+def _normalize_person_tokens(name: str) -> list[str]:
+    clean = _fold(_strip_bridge_tag(name))
+    toks = [t for t in re.findall(r"[a-z0-9]+", clean) if t]
+    while len(toks) > 1 and toks[0] in _PERSON_HONORIFICS:
+        toks = toks[1:]
+    return toks
+
+
+def _is_strong_identifier_alias(folded_alias: str) -> bool:
+    """Return True if alias is a phone/email/handle or multi-word identifier (not just a bare first name)."""
+    if not folded_alias:
+        return False
+    if "@" in folded_alias or len(_digits(folded_alias)) >= 6:
+        return True
+    toks = re.findall(r"[a-z0-9]+", folded_alias)
+    return len(toks) >= 2
+
+
+def _meaningful_person_aliases(name_tokens: list[str], aliases: list[str]) -> set[str]:
+    """Return normalized person aliases excluding bare repetitions of the person's own first name."""
+    first_tok = name_tokens[0] if name_tokens else ""
+    out: set[str] = set()
+    for raw in aliases or ():
+        f = _fold(_strip_bridge_tag(str(raw or "")))
+        if not f:
+            continue
+        atoks = [t for t in re.findall(r"[a-z0-9]+", f) if t]
+        while len(atoks) > 1 and atoks[0] in _PERSON_HONORIFICS:
+            atoks = atoks[1:]
+        if not atoks:
+            continue
+        # Drop bare first-name alias on a multi-word person (e.g. 'Aleksandra' on 'Aleksandra Stańczyk')
+        if len(name_tokens) >= 2 and len(atoks) == 1 and atoks[0] == first_tok:
+            continue
+        out.add(" ".join(atoks))
+    return out
+
+
+def classify_kg_duplicate_pair(
+    ea: tuple[Any, ...],
+    eb: tuple[Any, ...],
+    *,
+    rel_neighbors: dict[str, set[str]] | None = None,
+    household_names: set[str] | None = None,
+) -> tuple[str, float] | None:
+    """Decide whether two KG entities of the same `kind` should be suggested as duplicates.
+
+    For `kind == 'person'`, matching ONLY on a shared first name is NEVER sufficient:
+    - `'Aleksandra'` vs `'Aleksandra Stańczyk'` (even with alias `'Aleksandra'`) -> NOT suggested unless backed by
+      a strong non-name alias (phone/email/full name) or shared specific KG relations.
+    - `'Anna Kowalska'` vs `'Anna Nowak'` / `'Anna K.'` vs `'Anna P.'` -> NOT suggested (conflicting surnames).
+    - `'Tomek'` vs `'Romek'` / `'Anna'` vs `'Hanna'` -> NOT suggested by fuzzy string ratio alone.
+    - Genuine duplicates (`'Bogdan Misiek'` vs `'Bogdan Misiek (WA)'`, `'Bartek Nitecki'` vs `'Bartosz Nitecki'`,
+      identical full name, shared phone/email alias) -> suggested with clear Polish reason.
+    """
+    kind = str(ea[1] or "").strip().lower()
+    if kind != str(eb[1] or "").strip().lower():
+        return None
+    raw_a = str(ea[2] or "").strip()
+    raw_b = str(eb[2] or "").strip()
+    na = _fold(_strip_bridge_tag(raw_a))
+    nb = _fold(_strip_bridge_tag(raw_b))
+    if not na or not nb:
+        return None
+
+    ratio = difflib.SequenceMatcher(None, na, nb).ratio()
+
+    if kind != "person":
+        aa = {_fold(_strip_bridge_tag(str(x))) for x in (ea[3] or []) if x}
+        ab = {_fold(_strip_bridge_tag(str(x))) for x in (eb[3] or []) if x}
+        aa.discard("")
+        ab.discard("")
+        if na == nb:
+            return ("identyczna nazwa", 1.0)
+        if na in ab or nb in aa or (aa & ab):
+            return ("wspólny alias", round(max(ratio, 0.85), 2))
+        if len(na) >= 4 and len(nb) >= 4 and (na in nb or nb in na):
+            return ("część nazwy", round(ratio, 2))
+        if ratio >= 0.82:
+            return (f"podobna pisownia ({int(ratio * 100)}%)", round(ratio, 2))
+        return None
+
+    # --- Strict person-entity rules (shared first name alone is NEVER enough) ---
+    toks_a = _normalize_person_tokens(raw_a)
+    toks_b = _normalize_person_tokens(raw_b)
+    if not toks_a or not toks_b:
+        return None
+    clean_a = " ".join(toks_a)
+    clean_b = " ".join(toks_b)
+    aa_mean = _meaningful_person_aliases(toks_a, list(ea[3] or []))
+    ab_mean = _meaningful_person_aliases(toks_b, list(eb[3] or []))
+
+    # 1. Exact same normalized name (e.g. 'Bogdan Misiek' vs 'Bogdan Misiek (WA)', or case/diacritic duplicate)
+    if clean_a == clean_b:
+        lbl = "identyczne imię i nazwisko" if len(toks_a) >= 2 else "identyczna nazwa"
+        return (lbl, 1.0)
+
+    # 2. Strong non-first-name alias match (phone/email/multi-word alias)
+    strong_a = {x for x in aa_mean if _is_strong_identifier_alias(x)}
+    strong_b = {x for x in ab_mean if _is_strong_identifier_alias(x)}
+    if (strong_a & strong_b) or (len(toks_a) >= 2 and clean_a in strong_b) or (len(toks_b) >= 2 and clean_b in strong_a):
+        return ("wspólny identyfikator / alias", round(max(ratio, 0.90), 2))
+
+    first_a, last_a = toks_a[0], " ".join(toks_a[1:])
+    first_b, last_b = toks_b[0], " ".join(toks_b[1:])
+
+    # 3. Both entities have first name + surname
+    if last_a and last_b:
+        last_ratio = difflib.SequenceMatcher(None, last_a, last_b).ratio()
+        first_ratio = difflib.SequenceMatcher(None, first_a, first_b).ratio()
+        if last_a == last_b and len(last_a) >= 3:
+            # Same surname: require matching/related first name (avoid merging spouses like 'Przemek X' vs 'Marta X'!)
+            prefix_related = (
+                len(first_a) >= 3
+                and len(first_b) >= 3
+                and (first_a.startswith(first_b[:3]) or first_b.startswith(first_a[:3]))
+            )
+            if first_a == first_b:
+                return ("identyczne imię i nazwisko", 1.0)
+            if first_a in ab_mean or first_b in aa_mean or (prefix_related and first_ratio >= 0.55) or first_ratio >= 0.72:
+                return ("to samo nazwisko i pokrewne imię", round(max(ratio, 0.85), 2))
+            return None
+        # Minor typo in full name + surname (never merge distinct surnames like Kowalska vs Nowak or K. vs P.)
+        if len(last_a) >= 5 and len(last_b) >= 5 and last_ratio >= 0.86 and (first_a == first_b or first_ratio >= 0.85):
+            return (f"podobna pisownia imienia i nazwiska ({int(ratio * 100)}%)", round(ratio, 2))
+        return None
+
+    # 4. Both entities are single-token names (e.g. 'Przemysław' with alias 'Przemek' vs 'Przemek')
+    #    NEVER match unrelated single names by fuzzy SequenceMatcher ('Tomek' vs 'Romek', 'Anna' vs 'Hanna')!
+    if not last_a and not last_b:
+        if clean_a in ab_mean or clean_b in aa_mean or (aa_mean & ab_mean):
+            return ("wspólny alias", round(max(ratio, 0.85), 2))
+        return None
+
+    # 5. One entity is bare first name (e.g. 'Aleksandra'), the other is full name ('Aleksandra Stańczyk'):
+    #    Shared first name alone is NEVER enough! Only suggest if ALSO supported by specific shared KG relations.
+    if first_a == first_b and rel_neighbors:
+        hh = household_names if household_names is not None else set(_DEFAULT_HOUSEHOLD_NEIGHBORS)
+        nb_a = rel_neighbors.get(_fold(raw_a), set()) - hh - {na, nb, first_a}
+        nb_b = rel_neighbors.get(_fold(raw_b), set()) - hh - {na, nb, first_b}
+        shared = sorted(nb_a & nb_b)
+        if shared:
+            ctx_preview = ", ".join(shared[:2])
+            return (f"wspólne imię i relacje KG ({ctx_preview})", round(max(ratio, 0.80), 2))
+
+    return None
+
+
+def find_kg_duplicate_entities(
+    ents: list[tuple[Any, ...]],
+    *,
+    ignored_pairs: set[tuple[int, int]] | None = None,
+    rel_neighbors: dict[str, set[str]] | None = None,
+    household_names: set[str] | None = None,
+    limit: int = 30,
+) -> list[dict[str, Any]]:
+    """Return deduplicated KG entity merge candidates excluding ignored pairs and bare first-name coincidences."""
+    ignored = ignored_pairs or set()
+    out: list[dict[str, Any]] = []
+    for i in range(len(ents)):
+        ea = ents[i]
+        id_a = int(ea[0])
+        for j in range(i + 1, len(ents)):
+            eb = ents[j]
+            id_b = int(eb[0])
+            pair = (id_a, id_b) if id_a < id_b else (id_b, id_a)
+            if pair in ignored:
+                continue
+            hit = classify_kg_duplicate_pair(
+                ea,
+                eb,
+                rel_neighbors=rel_neighbors,
+                household_names=household_names,
+            )
+            if hit is not None:
+                reason, score = hit
+                out.append(
+                    {
+                        "reason": reason,
+                        "kind": str(ea[1]),
+                        "score": round(float(score), 2),
+                        "entity_a": {"entity_id": id_a, "name": ea[2], "aliases": list(ea[3] or []), "scope": ea[4]},
+                        "entity_b": {"entity_id": id_b, "name": eb[2], "aliases": list(eb[3] or []), "scope": eb[4]},
+                    }
+                )
+            if len(out) >= limit:
+                return out
+    return out
+
+
 class AdminExtensions:
     """Power-user backend operations attached to `AlfredAdminContext` as `ctx.ext`."""
 
@@ -360,11 +578,25 @@ class AdminExtensions:
                 "unconfirmed_l3": [],
                 "potential_conflicts": [],
                 "duplicate_entities": [],
+                "ignored_duplicate_entities": [],
                 "embeddings": emb_stats,
             }
 
         scope_clause = "" if include_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
         ent_scope_clause = "" if include_vaults else "WHERE scope = 'HOUSEHOLD'"
+
+        # Load persisted ignored duplicate pairs outside the main transaction (avoids nested connections)
+        ignored_pairs: set[tuple[int, int]] = set()
+        ignored_dups: list[dict[str, Any]] = []
+        if hasattr(self.ctx.pg, "admin_list_ignored_kg_duplicates"):
+            try:
+                ignored_dups = list(self.ctx.pg.admin_list_ignored_kg_duplicates(include_vaults=include_vaults) or [])
+                for row_ig in ignored_dups:
+                    a_id = int(row_ig["entity_a_id"])
+                    b_id = int(row_ig["entity_b_id"])
+                    ignored_pairs.add((min(a_id, b_id), max(a_id, b_id)))
+            except Exception as exc:
+                log.debug("Could not load kg_duplicate_ignores: %s", exc)
 
         with self.ctx.pg._tx() as cur:
             # 1. Unconfirmed L3 candidates
@@ -482,7 +714,27 @@ class AdminExtensions:
                 if len(conflicts) >= 25:
                     break
 
-            # 4. Potential duplicate KG entities (same kind, high fuzzy similarity or alias overlap)
+            # 4. Potential duplicate KG entities (strict person rules + persistent ignore list)
+            # Build per-entity KG relation neighbor sets (for verifying shared non-household context on persons)
+            rel_neighbors: dict[str, set[str]] = {}
+            try:
+                cur.execute(
+                    f"""
+                    SELECT subject_name, object_name
+                    FROM kg_relations
+                    {ent_scope_clause}
+                    LIMIT 1000
+                    """
+                )
+                for subj_raw, obj_raw in cur.fetchall():
+                    sf = _fold(str(subj_raw or ""))
+                    of = _fold(str(obj_raw or ""))
+                    if sf and of and sf != of:
+                        rel_neighbors.setdefault(sf, set()).add(of)
+                        rel_neighbors.setdefault(of, set()).add(sf)
+            except Exception as exc:
+                log.debug("Could not load kg_relations for duplicate context: %s", exc)
+
             cur.execute(
                 f"""
                 SELECT entity_id, kind, name, aliases, scope
@@ -493,50 +745,54 @@ class AdminExtensions:
                 """
             )
             ents = cur.fetchall()
-            for i in range(len(ents)):
-                ea = ents[i]
-                na = _fold(ea[2])
-                aa = {_fold(x) for x in (ea[3] or []) if x}
-                for j in range(i + 1, len(ents)):
-                    eb = ents[j]
-                    if ea[1] != eb[1]:
-                        continue
-                    nb = _fold(eb[2])
-                    ab = {_fold(x) for x in (eb[3] or []) if x}
-                    if not na or not nb:
-                        continue
-                    ratio = difflib.SequenceMatcher(None, na, nb).ratio()
-                    reason = None
-                    if na == nb:
-                        reason = "identyczna nazwa"
-                    elif na in ab or nb in aa or (aa & ab):
-                        reason = "wspólny alias"
-                    elif len(na) >= 4 and len(nb) >= 4 and (na in nb or nb in na):
-                        reason = "część nazwy"
-                    elif ratio >= 0.80:
-                        reason = f"podobna pisownia ({int(ratio * 100)}%)"
-                    if reason:
-                        dup_entities.append(
-                            {
-                                "reason": reason,
-                                "kind": ea[1],
-                                "score": round(ratio, 2),
-                                "entity_a": {"entity_id": int(ea[0]), "name": ea[2], "aliases": list(ea[3] or []), "scope": ea[4]},
-                                "entity_b": {"entity_id": int(eb[0]), "name": eb[2], "aliases": list(eb[3] or []), "scope": eb[4]},
-                            }
-                        )
-                    if len(dup_entities) >= 30:
-                        break
-                if len(dup_entities) >= 30:
-                    break
+            dup_entities = find_kg_duplicate_entities(
+                ents,
+                ignored_pairs=ignored_pairs,
+                rel_neighbors=rel_neighbors,
+                limit=30,
+            )
 
         return {
             "debug_mode": include_vaults,
             "unconfirmed_l3": unconfirmed,
             "potential_conflicts": conflicts,
             "duplicate_entities": dup_entities,
+            "ignored_duplicate_entities": ignored_dups,
             "embeddings": emb_stats,
         }
+
+    def ignore_kg_duplicate(
+        self,
+        *,
+        entity_a_id: int,
+        entity_b_id: int,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        if not hasattr(self.ctx.pg, "admin_ignore_kg_duplicate"):
+            raise RuntimeError("Baza danych nie obsługuje ignorowania duplikatów KG")
+        res = self.ctx.pg.admin_ignore_kg_duplicate(
+            entity_a_id=int(entity_a_id),
+            entity_b_id=int(entity_b_id),
+            reason=str(reason or ""),
+            allow_vaults=bool(self.ctx.debug_mode),
+        )
+        self._sidebar_badges_cache = None
+        return res
+
+    def unignore_kg_duplicate(
+        self,
+        *,
+        entity_a_id: int,
+        entity_b_id: int,
+    ) -> dict[str, Any]:
+        if not hasattr(self.ctx.pg, "admin_unignore_kg_duplicate"):
+            raise RuntimeError("Baza danych nie obsługuje przywracania duplikatów KG")
+        res = self.ctx.pg.admin_unignore_kg_duplicate(
+            entity_a_id=int(entity_a_id),
+            entity_b_id=int(entity_b_id),
+        )
+        self._sidebar_badges_cache = None
+        return res
 
     def handle_inbox_fact_action(self, fact_id: int, action: str) -> dict[str, Any]:
         fid = int(fact_id)

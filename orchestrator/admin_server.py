@@ -7088,6 +7088,21 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         allow_vaults=ctx.debug_mode,
                     )
                     self._send_json(res)
+                elif path == "/api/kg/duplicates/ignore":
+                    self._send_json(
+                        ctx.ext.ignore_kg_duplicate(
+                            entity_a_id=int(body.get("entity_a_id") or 0),
+                            entity_b_id=int(body.get("entity_b_id") or 0),
+                            reason=str(body.get("reason") or ""),
+                        )
+                    )
+                elif path == "/api/kg/duplicates/unignore":
+                    self._send_json(
+                        ctx.ext.unignore_kg_duplicate(
+                            entity_a_id=int(body.get("entity_a_id") or 0),
+                            entity_b_id=int(body.get("entity_b_id") or 0),
+                        )
+                    )
                 elif path == "/api/kg/entity/save":
                     eid = body.get("entity_id")
                     aliases_raw = body.get("aliases")

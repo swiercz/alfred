@@ -234,6 +234,15 @@ CREATE TABLE IF NOT EXISTS kg_entity_links (
 CREATE INDEX IF NOT EXISTS idx_kg_entity_links_target ON kg_entity_links (target_type, target_id);
 CREATE INDEX IF NOT EXISTS idx_kg_entity_links_scope ON kg_entity_links (scope, entity_id);
 
+CREATE TABLE IF NOT EXISTS kg_duplicate_ignores (
+    entity_a_id BIGINT NOT NULL REFERENCES kg_entities(entity_id) ON DELETE CASCADE,
+    entity_b_id BIGINT NOT NULL REFERENCES kg_entities(entity_id) ON DELETE CASCADE,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (entity_a_id, entity_b_id),
+    CHECK (entity_a_id < entity_b_id)
+);
+
 -- ============================================================================
 -- 7. Dreaming Jobs & Adaptive Query Router Self-Training
 -- ============================================================================

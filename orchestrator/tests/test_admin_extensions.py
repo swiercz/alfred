@@ -21,6 +21,8 @@ from orchestrator.admin_extensions import (
     IGNORED_L2_SENTINEL,
     LATENCY_TELEMETRY_KEY,
     AdminExtensions,
+    classify_kg_duplicate_pair,
+    find_kg_duplicate_entities,
 )
 from orchestrator.admin_server import EnvConfigManager
 from orchestrator.apartment import build_default_safety_policy
@@ -468,6 +470,123 @@ class TestAdminExtensions(unittest.TestCase):
                 ]
             )
             self.assertEqual(badges["bridges_down"], 2)
+
+    def test_kg_duplicate_detection_rejects_first_name_only_and_supports_ignore_unignore(self) -> None:
+        """Shared first name alone MUST NOT suggest merging person entities, while genuine duplicates & Ignore work."""
+        # 1. Bare first name vs full name (EVEN when full name has first name in aliases!) -> NOT suggested!
+        e_ola_bare = (113, "person", "Aleksandra", [], "HOUSEHOLD")
+        e_ola_full = (116, "person", "Aleksandra Stańczyk", ["Aleksandra"], "HOUSEHOLD")
+        self.assertIsNone(classify_kg_duplicate_pair(e_ola_bare, e_ola_full))
+
+        # 2. Same first name, different surnames or initials -> NOT suggested!
+        self.assertIsNone(
+            classify_kg_duplicate_pair(
+                (1, "person", "Anna Kowalska", ["Anna"], "HOUSEHOLD"),
+                (2, "person", "Anna Nowak", ["Anna"], "HOUSEHOLD"),
+            )
+        )
+        self.assertIsNone(
+            classify_kg_duplicate_pair(
+                (3, "person", "Anna K.", [], "HOUSEHOLD"),
+                (4, "person", "Anna P.", [], "HOUSEHOLD"),
+            )
+        )
+
+        # 3. Distinct single first names with high SequenceMatcher ratio -> NOT suggested!
+        self.assertIsNone(classify_kg_duplicate_pair((5, "person", "Tomek", [], "HOUSEHOLD"), (6, "person", "Romek", [], "HOUSEHOLD")))
+        self.assertIsNone(classify_kg_duplicate_pair((7, "person", "Anna", [], "HOUSEHOLD"), (8, "person", "Hanna", [], "HOUSEHOLD")))
+        self.assertIsNone(classify_kg_duplicate_pair((9, "person", "Kasia", [], "HOUSEHOLD"), (10, "person", "Basia", [], "HOUSEHOLD")))
+        self.assertIsNone(classify_kg_duplicate_pair((11, "person", "Bartek", [], "HOUSEHOLD"), (12, "person", "Bartosz Nitecki", [], "HOUSEHOLD")))
+
+        # 4. Same surname but unrelated first names (spouses) -> NOT suggested!
+        self.assertIsNone(
+            classify_kg_duplicate_pair(
+                (13, "person", "Przemek Świercz", [], "HOUSEHOLD"),
+                (14, "person", "Marta Świercz", [], "HOUSEHOLD"),
+            )
+        )
+
+        # 5. Genuine person duplicates -> MUST be suggested!
+        # 5a. Bridge tag copy ('Bogdan Misiek' vs 'Bogdan Misiek (WA)')
+        hit_wa = classify_kg_duplicate_pair(
+            (20, "person", "Bogdan Misiek", [], "PRIVATE:przemek"),
+            (21, "person", "Bogdan Misiek (WA)", [], "PRIVATE:przemek"),
+        )
+        self.assertIsNotNone(hit_wa)
+        # 5b. Same surname + related first name ('Bartek Nitecki' vs 'Bartosz Nitecki')
+        hit_dim = classify_kg_duplicate_pair(
+            (22, "person", "Bartek Nitecki", [], "PRIVATE:przemek"),
+            (23, "person", "Bartosz Nitecki", [], "PRIVATE:przemek"),
+        )
+        self.assertIsNotNone(hit_dim)
+        # 5c. Shared strong identifier alias (phone/email)
+        hit_phone = classify_kg_duplicate_pair(
+            (24, "person", "Aleksandra", ["+48500111222"], "HOUSEHOLD"),
+            (25, "person", "Aleksandra Stańczyk", ["+48500111222"], "HOUSEHOLD"),
+        )
+        self.assertIsNotNone(hit_phone)
+        # 5d. Same first name + shared specific non-household KG relation neighbor ('maple bear')
+        hit_rel = classify_kg_duplicate_pair(
+            e_ola_bare,
+            e_ola_full,
+            rel_neighbors={
+                "aleksandra": {"maple bear", "romek"},
+                "aleksandra stanczyk": {"maple bear", "przemek"},
+            },
+        )
+        self.assertIsNotNone(hit_rel)
+        self.assertIn("maple bear", hit_rel[0])
+
+        # 5e. Household-only shared relation neighbor ('romek'/'przemek') is NOT enough by itself!
+        self.assertIsNone(
+            classify_kg_duplicate_pair(
+                e_ola_bare,
+                e_ola_full,
+                rel_neighbors={
+                    "aleksandra": {"romek", "przemek"},
+                    "aleksandra stanczyk": {"romek", "przemek"},
+                },
+            )
+        )
+
+        # 6. Non-person entities ('organization') still match partial names cleanly
+        org_a = (30, "organization", "Maple Bear", [], "HOUSEHOLD")
+        org_b = (31, "organization", "Przedszkole Maple Bear", [], "HOUSEHOLD")
+        self.assertIsNotNone(classify_kg_duplicate_pair(org_a, org_b))
+
+        # 7. Ignored pairs are suppressed by find_kg_duplicate_entities & restored when removed
+        ents = [e_ola_bare, e_ola_full, org_a, org_b]
+        found_before = find_kg_duplicate_entities(ents, ignored_pairs=set())
+        self.assertEqual(len(found_before), 1)
+        self.assertEqual(found_before[0]["entity_a"]["entity_id"], 30)
+
+        found_after = find_kg_duplicate_entities(ents, ignored_pairs={(30, 31)})
+        self.assertEqual(found_after, [])
+
+        # 8. AdminExtensions ignore / unignore delegation
+        with tempfile.TemporaryDirectory() as td:
+            ctx = _FakeCtx(td, debug_mode=True)
+            ignored_store: set[tuple[int, int]] = set()
+
+            def _ign(*, entity_a_id: int, entity_b_id: int, reason: str = "", allow_vaults: bool = False):
+                lo, hi = sorted((int(entity_a_id), int(entity_b_id)))
+                ignored_store.add((lo, hi))
+                return {"ok": True, "entity_a_id": lo, "entity_b_id": hi}
+
+            def _unign(*, entity_a_id: int, entity_b_id: int):
+                lo, hi = sorted((int(entity_a_id), int(entity_b_id)))
+                ignored_store.discard((lo, hi))
+                return {"ok": True, "removed": 1, "entity_a_id": lo, "entity_b_id": hi}
+
+            ctx.pg.admin_ignore_kg_duplicate = _ign
+            ctx.pg.admin_unignore_kg_duplicate = _unign
+            ext = AdminExtensions(ctx)
+            r_ig = ext.ignore_kg_duplicate(entity_a_id=31, entity_b_id=30, reason="część nazwy")
+            self.assertTrue(r_ig["ok"])
+            self.assertIn((30, 31), ignored_store)
+            r_un = ext.unignore_kg_duplicate(entity_a_id=30, entity_b_id=31)
+            self.assertTrue(r_un["ok"])
+            self.assertNotIn((30, 31), ignored_store)
 
 
 if __name__ == "__main__":

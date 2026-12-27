@@ -161,6 +161,7 @@ _CACHE_TABLE_LAYERS: tuple[tuple[str, str], ...] = (
     ("kg_entities", "kg"),
     ("kg_relations", "kg"),
     ("kg_entity_links", "kg"),
+    ("kg_duplicate_ignores", "kg"),
     ("memory_l3", "l3"),
     ("memory_l3_sources", "l3"),
     ("memory_l2", "l2"),
@@ -1862,6 +1863,14 @@ class PostgresStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_kg_entity_links_target ON kg_entity_links (target_type, target_id);
                 CREATE INDEX IF NOT EXISTS idx_kg_entity_links_scope ON kg_entity_links (scope, entity_id);
+                CREATE TABLE IF NOT EXISTS kg_duplicate_ignores (
+                    entity_a_id BIGINT NOT NULL REFERENCES kg_entities(entity_id) ON DELETE CASCADE,
+                    entity_b_id BIGINT NOT NULL REFERENCES kg_entities(entity_id) ON DELETE CASCADE,
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    PRIMARY KEY (entity_a_id, entity_b_id),
+                    CHECK (entity_a_id < entity_b_id)
+                );
                 CREATE INDEX IF NOT EXISTS idx_messages_archive_l2_session
                     ON messages_archive (l2_session_id, sent_at DESC) WHERE l2_session_id IS NOT NULL;
                 """
@@ -6326,6 +6335,106 @@ class PostgresStore:
             "relations_updated": rels_updated,
             "duplicates_removed": dups_removed + loops_removed,
         }
+
+    def admin_ignore_kg_duplicate(
+        self,
+        *,
+        entity_a_id: int,
+        entity_b_id: int,
+        reason: str = "",
+        allow_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Persist a dismissed KG duplicate suggestion so it is never suggested again."""
+        a = int(entity_a_id)
+        b = int(entity_b_id)
+        if a <= 0 or b <= 0 or a == b:
+            raise ValueError("Podaj dwa różne identyfikatory encji KG")
+        lo, hi = (a, b) if a < b else (b, a)
+        self.ensure_kg_links_schema()
+        with self._tx() as cur:
+            cur.execute(
+                "SELECT entity_id, name, scope FROM kg_entities WHERE entity_id IN (%s, %s)",
+                (lo, hi),
+            )
+            rows = {int(r[0]): r for r in cur.fetchall()}
+            if lo not in rows or hi not in rows:
+                raise ValueError("Nie znaleziono jednej z encji KG")
+            scope_a = str(rows[lo][2] or "HOUSEHOLD")
+            scope_b = str(rows[hi][2] or "HOUSEHOLD")
+            if not allow_vaults and (scope_a.startswith("PRIVATE:") or scope_b.startswith("PRIVATE:")):
+                raise PermissionError("Ignorowanie par encji z prywatnego sejfu PRIVATE:* wymaga trybu Debug.")
+            cur.execute(
+                """
+                INSERT INTO kg_duplicate_ignores (entity_a_id, entity_b_id, reason)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (entity_a_id, entity_b_id) DO UPDATE SET
+                    reason = EXCLUDED.reason,
+                    created_at = NOW()
+                """,
+                (lo, hi, str(reason or "")[:160]),
+            )
+        return {
+            "ok": True,
+            "entity_a_id": lo,
+            "entity_b_id": hi,
+            "name_a": str(rows[lo][1]),
+            "name_b": str(rows[hi][1]),
+        }
+
+    def admin_unignore_kg_duplicate(
+        self,
+        *,
+        entity_a_id: int,
+        entity_b_id: int,
+    ) -> dict[str, Any]:
+        """Remove a pair from `kg_duplicate_ignores` so it can be re-evaluated."""
+        a = int(entity_a_id)
+        b = int(entity_b_id)
+        if a <= 0 or b <= 0 or a == b:
+            raise ValueError("Podaj dwa różne identyfikatory encji KG")
+        lo, hi = (a, b) if a < b else (b, a)
+        self.ensure_kg_links_schema()
+        with self._tx() as cur:
+            cur.execute(
+                "DELETE FROM kg_duplicate_ignores WHERE entity_a_id = %s AND entity_b_id = %s",
+                (lo, hi),
+            )
+            removed = int(cur.rowcount)
+        return {"ok": True, "removed": removed, "entity_a_id": lo, "entity_b_id": hi}
+
+    def admin_list_ignored_kg_duplicates(self, *, include_vaults: bool = False) -> list[dict[str, Any]]:
+        """List persisted ignored KG duplicate pairs (vault-filtered unless `include_vaults=True`)."""
+        self.ensure_kg_links_schema()
+        scope_cond = "" if include_vaults else "WHERE ea.scope NOT LIKE 'PRIVATE:%%' AND eb.scope NOT LIKE 'PRIVATE:%%'"
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT i.entity_a_id, i.entity_b_id, i.reason, i.created_at,
+                       ea.kind, ea.name, ea.scope, eb.name, eb.scope
+                FROM kg_duplicate_ignores i
+                JOIN kg_entities ea ON ea.entity_id = i.entity_a_id
+                JOIN kg_entities eb ON eb.entity_id = i.entity_b_id
+                {scope_cond}
+                ORDER BY i.created_at DESC
+                LIMIT 100
+                """
+            )
+            out: list[dict[str, Any]] = []
+            for r in cur.fetchall():
+                out.append(
+                    {
+                        "entity_a_id": int(r[0]),
+                        "entity_b_id": int(r[1]),
+                        "reason": str(r[2] or ""),
+                        "created_at": r[3].isoformat() if r[3] else None,
+                        "kind": str(r[4] or ""),
+                        "name_a": str(r[5] or ""),
+                        "scope_a": str(r[6] or "HOUSEHOLD"),
+                        "name_b": str(r[7] or ""),
+                        "scope_b": str(r[8] or "HOUSEHOLD"),
+                    }
+                )
+            return out
 
     def admin_kg_create_entity(
         self,
