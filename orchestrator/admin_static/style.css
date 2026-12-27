@@ -2622,3 +2622,59 @@ tr.row-highlight {
   color: #7dd3fc;
   border: 1px solid rgba(56, 189, 248, 0.35);
 }
+.sent-manual-badge {
+  display: inline-block;
+  font-size: 10.8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  font-weight: 600;
+}
+.sent-date-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.sent-date-lbl input[type="date"] {
+  min-width: 132px;
+}
+.sent-search-input-wrap input[type="search"] {
+  width: 100%;
+}
+.sent-quick-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.sent-qbtn {
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.55);
+  color: #e2e8f0;
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 11.5px;
+  cursor: pointer;
+  line-height: 1.4;
+  transition: border-color 0.12s, background 0.12s;
+}
+.sent-qbtn:hover {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.16);
+}
+.sent-qbtn.is-active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.25);
+  font-weight: 700;
+}
+mark.sent-hl {
+  background: rgba(250, 204, 21, 0.30);
+  color: #fef08a;
+  padding: 0 2px;
+  border-radius: 3px;
+}

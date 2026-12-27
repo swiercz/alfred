@@ -49,6 +49,11 @@ let sentimentPollTimer = null;
 let sentimentActiveCat = "all";
 let sentimentActiveView = "threads";
 let sentimentLastOverview = null;
+let sentimentSearchAbort = null;
+let sentimentOverviewAbort = null;
+let sentimentSearchState = { offset: 0, limit: 40, totalMatched: 0, hasMore: false, rows: [] };
+let sentimentEditCtx = null; // { target: 'thread'|'record', threadKey, sentimentId, label, score, arc, emotions, manualOverride, manualNote }
+const sentimentRowCache = { threads: new Map(), records: new Map() };
 let logAutoTailTimer = null;
 let dockerLogsRawCache = "";
 let browseSelectedIds = new Set();
@@ -7948,16 +7953,411 @@ function sentArcBadgeHtml(arc, openSc, closeSc, turnCount) {
 }
 
 function getSentimentQueryParams() {
+  const dateFrom = ($("#sent-date-from")?.value || "").trim();
+  const dateTo = ($("#sent-date-to")?.value || "").trim();
   return {
     category: sentimentActiveCat || "all",
     view: sentimentActiveView || "threads",
     days: Number($("#sent-days")?.value ?? 90),
+    date_from: dateFrom,
+    date_to: dateTo,
     platform: ($("#sent-platform")?.value || "").trim(),
     chat_id: ($("#sent-chat")?.value || "").trim(),
     speaker: ($("#sent-speaker")?.value || "").trim(),
     label: ($("#sent-label")?.value || "").trim(),
+    arc: ($("#sent-arc")?.value || "").trim(),
+    override_filter: ($("#sent-override-filter")?.value || "").trim(),
+    sort: ($("#sent-sort")?.value || "date_desc").trim(),
     q: ($("#sent-q")?.value || "").trim(),
   };
+}
+
+function sentQueryString(params, extra = {}) {
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries({ ...params, ...extra })) {
+    if (v !== "" && v !== null && v !== undefined) qs.set(k, String(v));
+  }
+  return qs.toString();
+}
+
+function highlightSearchTextHtml(text, query) {
+  const baseHtml = renderTextWithKnownPersonsHtml(text || "");
+  const q = (query || "").trim();
+  if (!q || q.length < 2) return baseHtml;
+  const escapedQ = q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const re = new RegExp(`(${escapedQ})`, "gi");
+  // Highlight only text outside HTML tags
+  return baseHtml.replace(/(<[^>]+>)|([^<]+)/g, (m, tag, txt) => (tag ? tag : txt.replace(re, '<mark class="sent-hl">$1</mark>')));
+}
+
+function updateSentimentActiveFilterChips(params) {
+  const wrap = $("#sent-active-filters");
+  const resetBtn = $("#btn-sent-reset-filters");
+  const chips = [];
+  if (params.category && params.category !== "all") chips.push(`Kategoria: ${params.category}`);
+  if (params.date_from || params.date_to) chips.push(`Daty: ${params.date_from || "…"} → ${params.date_to || "…"}`);
+  if (params.platform) chips.push(`Kanał: ${params.platform}`);
+  if (params.chat_id) {
+    const opt = $(`#sent-chat option[value="${CSS.escape(params.chat_id)}"]`);
+    chips.push(`Czat: ${opt ? opt.textContent : params.chat_id}`);
+  }
+  if (params.speaker) {
+    const opt = $(`#sent-speaker option[value="${CSS.escape(params.speaker)}"]`);
+    chips.push(`Osoba: ${opt ? opt.textContent : params.speaker}`);
+  }
+  if (params.label) chips.push(`Sentyment: ${params.label}`);
+  if (params.arc) chips.push(`Przebieg: ${params.arc}`);
+  if (params.override_filter) chips.push(`Ocena: ${params.override_filter}`);
+  if (params.q) chips.push(`Fraza: „${params.q}”`);
+  if (params.sort && params.sort !== "date_desc") chips.push(`Sort: ${params.sort}`);
+
+  if (resetBtn) resetBtn.classList.toggle("hidden", chips.length === 0);
+  if (wrap) {
+    if (chips.length) {
+      wrap.innerHTML = `<span class="muted-note" style="font-size:11.5px">Aktywne filtry:</span> ` + chips.map((c) => `<span class="pill pill-blue">${esc(c)}</span>`).join(" ");
+      wrap.classList.remove("hidden");
+    } else {
+      wrap.innerHTML = "";
+      wrap.classList.add("hidden");
+    }
+  }
+}
+
+function buildSentimentThreadRowHtml(th, query) {
+  sentimentRowCache.threads.set(th.thread_key, th);
+  const parts = (th.participants || []).slice(0, 3).map((p) =>
+    p.speaker_id
+      ? personLinkPillHtml(p.speaker_id, { label: p.speaker_name })
+      : `<span class="pill pill-muted">${esc(p.speaker_name)}</span>`
+  ).join(" ");
+  const extraP = (th.participants || []).length > 3
+    ? ` <span class="muted-note">+${th.participants.length - 3}</span>`
+    : "";
+  const emosHtml = (th.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+  const thrBtn = th.source_kind === "message"
+    ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(th.platform)}" data-chat-id="${esc(th.chat_id)}" data-chat-name="${esc(th.chat_name)}" title="Otwórz cały czat">💬</button>`
+    : "";
+  const l2Badge = th.l2_session_id ? ' <span class="pill pill-purple" title="Powiązany z wątkiem pamięci L2">L2</span>' : "";
+  const manualBadge = th.manual_override
+    ? `<div class="mt-4"><span class="sent-manual-badge" title="${esc(th.manual_note || "Sentyment skorygowany ręcznie — chroniony przed nadpisaniem przez backfill")}">✍️ Ręcznie${th.manual_note ? `: ${esc(th.manual_note.slice(0, 38))}` : ""}</span></div>`
+    : "";
+  const expLabel = `▸ Rozwiń wiadomości (${th.message_count})`;
+  const qbar = `<div class="sent-quick-edit" title="Szybka ręczna zmiana sentymentu wątku (1 klik) lub pełna edycja">
+    <button type="button" class="sent-qbtn ${th.label === "positive" ? "is-active" : ""}" data-sent-quick-thread="${esc(th.thread_key)}" data-lbl="positive" title="Oznacz wątek jako pozytywny">😊</button>
+    <button type="button" class="sent-qbtn ${th.label === "neutral" ? "is-active" : ""}" data-sent-quick-thread="${esc(th.thread_key)}" data-lbl="neutral" title="Oznacz wątek jako neutralny">⚖️</button>
+    <button type="button" class="sent-qbtn ${th.label === "negative" ? "is-active" : ""}" data-sent-quick-thread="${esc(th.thread_key)}" data-lbl="negative" title="Oznacz wątek jako napięty">⚡</button>
+    <button type="button" class="sent-qbtn" data-sent-edit-thread="${esc(th.thread_key)}" title="Otwórz pełny edytor sentymentu (wynik, emocje, przebieg, notatka)">✏️ Edytuj</button>
+  </div>`;
+  return `<tr>
+    <td class="col-time">
+      <div>${fmtTime(th.ended_at)}</div>
+      <div class="dbg-pills mt-4"><span class="pill pill-blue">${th.message_count} wiad.</span>${l2Badge}</div>
+    </td>
+    <td>${sentCatBadgeHtml(th.category)}<div class="muted-note mt-4"><strong>${esc(th.chat_name || th.platform)}</strong>${thrBtn}</div></td>
+    <td><div class="dbg-pills">${parts}${extraP}</div></td>
+    <td>
+      ${sentLabelBadgeHtml(th.label, th.score)}
+      ${manualBadge}
+      <div class="dbg-pills mt-4">${sentArcBadgeHtml(th.arc, th.opening_score, th.closing_score, th.turn_count)}</div>
+      <div class="dbg-pills mt-4">${emosHtml}</div>
+      ${qbar}
+    </td>
+    <td>
+      <div class="sent-thread-topic">${highlightSearchTextHtml(th.topic || "Wątek rozmowy", query)}</div>
+      <div class="sent-thread-dialogue">${highlightSearchTextHtml(th.dialogue_preview || "", query)}</div>
+      <div class="sent-thread-note">${esc(th.context_note || "")}</div>
+      <div class="mt-4">
+        <button type="button" class="btn btn-secondary btn-xs" data-sent-expand-thread="${esc(th.thread_key)}" data-closed-label="${esc(expLabel)}">${esc(expLabel)}</button>
+      </div>
+      <div class="sent-turns-box hidden" data-sent-turns-box="${esc(th.thread_key)}"></div>
+    </td>
+  </tr>`;
+}
+
+function buildSentimentItemRowHtml(it, query) {
+  sentimentRowCache.records.set(Number(it.sentiment_id), it);
+  const spHtml = it.speaker_id
+    ? personLinkPillHtml(it.speaker_id, { label: it.speaker_name })
+    : `<strong>${esc(it.speaker_name)}</strong>`;
+  const emosHtml = (it.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+  const thrBtn = it.source_kind === "message"
+    ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(it.platform)}" data-chat-id="${esc(it.chat_id)}" data-chat-name="${esc(it.chat_name)}" title="Podgląd czatu">💬</button>`
+    : "";
+  const rawStr = it.raw_score != null ? `${Number(it.raw_score) >= 0 ? "+" : ""}${Number(it.raw_score).toFixed(2)}` : null;
+  const adjBadge = !it.manual_override && it.context_adjusted && rawStr !== null
+    ? `<div class="mt-4"><span class="sent-ctx-badge" title="Bez kontekstu rozmowy ta pojedyncza wiadomość miała wynik ${rawStr}">🎯 skorygowano kontekstem (solo: ${rawStr})</span></div>`
+    : "";
+  const manualBadge = it.manual_override
+    ? `<div class="mt-4"><span class="sent-manual-badge" title="${esc(it.manual_note || "Korekta ręczna użytkownika")}">✍️ Ręcznie${it.manual_note ? `: ${esc(it.manual_note.slice(0, 34))}` : ""}</span></div>`
+    : "";
+  const qbar = `<div class="sent-quick-edit" title="Szybka ręczna korekta tej wiadomości (automatycznie przeliczy wątek)">
+    <button type="button" class="sent-qbtn ${it.label === "positive" ? "is-active" : ""}" data-sent-quick-record="${it.sentiment_id}" data-lbl="positive">😊</button>
+    <button type="button" class="sent-qbtn ${it.label === "neutral" ? "is-active" : ""}" data-sent-quick-record="${it.sentiment_id}" data-lbl="neutral">⚖️</button>
+    <button type="button" class="sent-qbtn ${it.label === "negative" ? "is-active" : ""}" data-sent-quick-record="${it.sentiment_id}" data-lbl="negative">⚡</button>
+    <button type="button" class="sent-qbtn" data-sent-edit-record="${it.sentiment_id}">✏️ Edytuj</button>
+  </div>`;
+  return `<tr>
+    <td class="col-time">${fmtTime(it.occurred_at)}</td>
+    <td>${sentCatBadgeHtml(it.category)}<div class="muted-note mt-4"><strong>${esc(it.chat_name || it.platform)}</strong>${thrBtn}</div></td>
+    <td>${spHtml}</td>
+    <td>${sentLabelBadgeHtml(it.label, it.score)}${manualBadge}${adjBadge}<div class="dbg-pills mt-4">${emosHtml}</div>${qbar}</td>
+    <td>${highlightSearchTextHtml(it.excerpt, query)}</td>
+  </tr>`;
+}
+
+function renderSentimentSearchResults({ view, rows, totalMatched, hasMore, append = false, query = "", elapsedMs = null }) {
+  const dTitle = $("#sent-drilldown-title");
+  const dSub = $("#sent-drilldown-sub");
+  const theadRow = $("#sent-items-thead-row");
+  const itTbody = $("#sent-items-tbody");
+  const pill = $("#sent-items-pill");
+  const statusEl = $("#sent-search-status");
+  const moreWrap = $("#sent-load-more-wrap");
+  const moreBtn = $("#btn-sent-load-more");
+
+  if (!append) {
+    sentimentSearchState.rows = rows.slice();
+  } else {
+    sentimentSearchState.rows = sentimentSearchState.rows.concat(rows);
+  }
+  sentimentSearchState.totalMatched = totalMatched;
+  sentimentSearchState.hasMore = !!hasMore;
+  sentimentSearchState.offset = sentimentSearchState.rows.length;
+
+  const shown = sentimentSearchState.rows.length;
+  const isThreads = view === "threads";
+
+  if (dTitle) {
+    dTitle.textContent = isThreads
+      ? "🧵 Ocenione wątki rozmów (analiza kontekstowa i edycja)"
+      : "💬 Ocenione wypowiedzi i wiadomości (kontekst vs solo i edycja)";
+  }
+  if (dSub) {
+    dSub.innerHTML = isThreads
+      ? "Każdy wątek oceniany jest jako spójny dialog. Kliknij <strong>😊 / ⚖️ / ⚡</strong> albo <strong>✏️ Edytuj</strong>, aby ręcznie skorygować sentyment (korekty są chronione przed backfill-em)."
+      : "Pojedyncze wypowiedzi/wiadomości z porównaniem oceny kontekstowej vs solo. Możesz ręcznie poprawić ocenę 1 klikiem lub w edytorze.";
+  }
+  if (theadRow) {
+    theadRow.innerHTML = isThreads
+      ? "<th>Czas / Skala</th><th>Źródło / Kategoria</th><th>Uczestnicy</th><th>Sentyment &amp; Ręczna korekta</th><th>Kontekst rozmowy i przebieg dialogu</th>"
+      : "<th>Data</th><th>Źródło / Kategoria</th><th>Osoba</th><th>Sentyment &amp; Ręczna korekta</th><th>Fragment wypowiedzi / wiadomości</th>";
+  }
+  if (pill) {
+    pill.textContent = `${shown} z ${totalMatched} ${isThreads ? "wątków" : "wiad."}`;
+  }
+  if (statusEl && elapsedMs !== null) {
+    statusEl.textContent = `⚡ ${elapsedMs} ms • ${totalMatched} ${isThreads ? "wątków" : "wiad."}`;
+    statusEl.className = "pill pill-ok";
+  }
+  if (itTbody) {
+    const html = isThreads
+      ? rows.map((th) => buildSentimentThreadRowHtml(th, query)).join("")
+      : rows.map((it) => buildSentimentItemRowHtml(it, query)).join("");
+    if (append) {
+      itTbody.insertAdjacentHTML("beforeend", html);
+    } else {
+      itTbody.innerHTML = html || '<tr><td colspan="5" class="muted-note">Brak wyników dla aktywnych filtrów. Zmień kryteria wyszukiwania lub kliknij „✖ Wyczyść filtry”.</td></tr>';
+    }
+  }
+  if (moreWrap && moreBtn) {
+    const rem = Math.max(0, totalMatched - shown);
+    moreWrap.classList.toggle("hidden", !hasMore || rem <= 0);
+    moreBtn.disabled = false;
+    moreBtn.textContent = `⬇️ Załaduj kolejne wyniki (pozostało: ${rem})`;
+  }
+}
+
+async function runSentimentAsyncSearch({ append = false } = {}) {
+  if (sentimentSearchAbort) {
+    try { sentimentSearchAbort.abort(); } catch {}
+  }
+  sentimentSearchAbort = new AbortController();
+  const params = getSentimentQueryParams();
+  updateSentimentActiveFilterChips(params);
+  const offset = append ? sentimentSearchState.offset : 0;
+  const limit = sentimentSearchState.limit || 40;
+  const statusEl = $("#sent-search-status");
+  if (statusEl) {
+    statusEl.textContent = "⏳ Szukam…";
+    statusEl.className = "pill pill-blue";
+  }
+  const moreBtn = $("#btn-sent-load-more");
+  if (append && moreBtn) {
+    moreBtn.disabled = true;
+    moreBtn.textContent = "⏳ Ładuję kolejne wyniki…";
+  }
+  try {
+    const data = await apiJson(
+      `/api/sentiment/search?${sentQueryString(params, { limit, offset })}`,
+      { signal: sentimentSearchAbort.signal }
+    );
+    const view = data.view || params.view || "threads";
+    const rows = view === "threads" ? (data.threads || []) : (data.items || []);
+    renderSentimentSearchResults({
+      view,
+      rows,
+      totalMatched: Number(data.total_matched || 0),
+      hasMore: !!data.has_more,
+      append,
+      query: params.q,
+      elapsedMs: data.elapsed_ms ?? 0,
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    if (statusEl) {
+      statusEl.textContent = "❌ Błąd wyszukiwania";
+      statusEl.className = "pill pill-err";
+    }
+    showToast(`Błąd wyszukiwania sentymentu: ${err.message}`, true);
+  }
+}
+
+function closeSentimentEditModal() {
+  $("#sent-edit-modal")?.classList.add("hidden");
+  sentimentEditCtx = null;
+}
+
+function syncSentimentEditModalVisuals() {
+  if (!sentimentEditCtx) return;
+  $$("#sent-edit-label-btns [data-sent-edit-lbl]").forEach((b) => {
+    b.classList.toggle("btn-primary", b.getAttribute("data-sent-edit-lbl") === sentimentEditCtx.label);
+  });
+  const scEl = $("#sent-edit-score");
+  const scVal = $("#sent-edit-score-val");
+  if (scEl) scEl.value = String(Number(sentimentEditCtx.score || 0).toFixed(2));
+  if (scVal) {
+    const v = Number(sentimentEditCtx.score || 0);
+    scVal.textContent = `${v >= 0 ? "+" : ""}${v.toFixed(2)}`;
+    scVal.style.color = sentScoreColor(v);
+  }
+  const emoSet = new Set(sentimentEditCtx.emotions || []);
+  $$("#sent-edit-emotions [data-sent-emo]").forEach((b) => {
+    b.classList.toggle("btn-primary", emoSet.has(b.getAttribute("data-sent-emo")));
+  });
+}
+
+function openSentimentEditModal(target, dataObj) {
+  if (!dataObj) return;
+  const isThread = target === "thread";
+  sentimentEditCtx = {
+    target,
+    threadKey: dataObj.thread_key || "",
+    sentimentId: dataObj.sentiment_id || null,
+    label: dataObj.label || "neutral",
+    score: Number(dataObj.score || 0),
+    arc: dataObj.arc || "steady_neutral",
+    emotions: Array.isArray(dataObj.emotions) ? dataObj.emotions.slice(0, 3) : [],
+    manualOverride: !!dataObj.manual_override,
+    manualNote: dataObj.manual_note || "",
+  };
+  if ($("#sent-edit-title")) {
+    $("#sent-edit-title").textContent = isThread ? "✏️ Ręczna korekta sentymentu wątku" : "✏️ Ręczna korekta sentymentu wiadomości";
+  }
+  if ($("#sent-edit-subtitle")) {
+    $("#sent-edit-subtitle").textContent = isThread
+      ? `${dataObj.chat_name || dataObj.platform || ""} • ${dataObj.message_count || 1} wiad. • ${fmtTime(dataObj.ended_at)}`
+      : `${dataObj.speaker_name || "?"} w ${dataObj.chat_name || dataObj.platform || ""} • ${fmtTime(dataObj.occurred_at)}`;
+  }
+  if ($("#sent-edit-preview")) {
+    const txt = isThread ? `${dataObj.topic ? `${dataObj.topic} — ` : ""}${dataObj.dialogue_preview || ""}` : (dataObj.excerpt || "");
+    $("#sent-edit-preview").textContent = txt || "(brak treści)";
+  }
+  if ($("#sent-edit-arc-wrap")) $("#sent-edit-arc-wrap").classList.toggle("hidden", !isThread);
+  if (isThread && $("#sent-edit-arc")) $("#sent-edit-arc").value = sentimentEditCtx.arc;
+  if ($("#sent-edit-note")) $("#sent-edit-note").value = sentimentEditCtx.manualNote;
+  if ($("#sent-edit-custom-emo")) $("#sent-edit-custom-emo").value = "";
+  const propChk = $("#sent-edit-prop");
+  const propLbl = $("#sent-edit-prop-lbl");
+  if (propChk && propLbl) {
+    propChk.checked = !isThread; // Default true for message->recompute parent thread, false for thread->propagate turns
+    propLbl.textContent = isThread
+      ? "Zastosuj również jako kontekst do nieedytowanych wiadomości w tym wątku"
+      : "Przelicz automatycznie średnią i przebieg wątku nadrzędnego";
+  }
+  if ($("#btn-sent-edit-reset")) {
+    $("#btn-sent-edit-reset").classList.toggle("hidden", !sentimentEditCtx.manualOverride);
+  }
+  syncSentimentEditModalVisuals();
+  $("#sent-edit-modal")?.classList.remove("hidden");
+}
+
+async function applyQuickSentimentOverride(target, idOrKey, label) {
+  const defaultScore = label === "positive" ? 0.55 : (label === "negative" ? -0.55 : 0.0);
+  if (target === "thread") {
+    await apiJson("/api/sentiment/thread/override", {
+      method: "POST",
+      body: JSON.stringify({ thread_key: idOrKey, label, score: defaultScore }),
+    });
+    showToast(`✍️ Zmieniono sentyment wątku → ${label === "positive" ? "Pozytywny" : (label === "negative" ? "Napięty" : "Neutralny")}`);
+  } else {
+    const r = await apiJson("/api/sentiment/record/override", {
+      method: "POST",
+      body: JSON.stringify({ sentiment_id: Number(idOrKey), label, score: defaultScore, recompute_parent_thread: true }),
+    });
+    showToast(`✍️ Zmieniono sentyment wiadomości${r.parent_recomputed ? " (przeliczono wątek)" : ""}`);
+  }
+  await refreshSentimentAfterOverride(target === "thread" ? idOrKey : (sentimentRowCache.records.get(Number(idOrKey))?.thread_key || ""));
+}
+
+async function refreshSentimentAfterOverride(affectedThreadKey = "") {
+  // Reload any currently expanded inline turns box for the affected thread
+  if (affectedThreadKey) {
+    const box = document.querySelector(`[data-sent-turns-box="${CSS.escape(affectedThreadKey)}"]`);
+    if (box && !box.classList.contains("hidden")) {
+      box.dataset.loaded = "0";
+      await reloadExpandedSentimentThread(affectedThreadKey);
+    }
+  }
+  await Promise.all([
+    loadSentimentTab({ skipSearchReset: true }),
+    runSentimentAsyncSearch({ append: false }),
+  ]);
+}
+
+async function reloadExpandedSentimentThread(threadKey) {
+  const box = document.querySelector(`[data-sent-turns-box="${CSS.escape(threadKey)}"]`);
+  if (!box) return;
+  box.innerHTML = '<div class="muted-note">⏳ Ładuję wiadomości wątku z oceną kontekstową vs solo…</div>';
+  try {
+    const data = await apiJson(`/api/sentiment/thread?thread_key=${encodeURIComponent(threadKey)}`);
+    const turns = data.turns || [];
+    if (!turns.length) {
+      box.innerHTML = '<div class="muted-note">Brak pojedynczych wpisów w tym wątku.</div>';
+      box.dataset.loaded = "1";
+      return;
+    }
+    const q = ($("#sent-q")?.value || "").trim();
+    box.innerHTML = turns.map((t) => {
+      const fullRec = { ...t, thread_key: threadKey, chat_name: data.thread?.chat_name || "", platform: data.thread?.platform || "" };
+      sentimentRowCache.records.set(Number(t.sentiment_id), fullRec);
+      const spHtml = t.speaker_id
+        ? personLinkPillHtml(t.speaker_id, { label: t.speaker_name })
+        : `<strong>${esc(t.speaker_name)}</strong>`;
+      const scStr = `${Number(t.score) >= 0 ? "+" : ""}${Number(t.score).toFixed(2)}`;
+      const rawStr = t.raw_score != null ? `${Number(t.raw_score) >= 0 ? "+" : ""}${Number(t.raw_score).toFixed(2)}` : null;
+      const badgeHtml = t.manual_override
+        ? `<span class="sent-manual-badge" title="${esc(t.manual_note || "Korekta ręczna")}">✍️ ${scStr}</span>`
+        : (t.context_adjusted && rawStr !== null
+          ? `<span class="sent-ctx-badge" title="Bez kontekstu wątku pojedyncza wiadomość miała wynik ${rawStr}; kontekst rozmowy skorygował ją do ${scStr}">🎯 kontekst: ${scStr} (solo: ${rawStr})</span>`
+          : `<span class="pill ${t.label === "positive" ? "pill-ok" : (t.label === "negative" ? "pill-err" : "pill-muted")}" style="font-size:11px;padding:1px 6px">${scStr}</span>`);
+      const qbtns = `<span class="sent-quick-edit" style="margin-top:0">
+        <button type="button" class="sent-qbtn ${t.label === "positive" ? "is-active" : ""}" data-sent-quick-record="${t.sentiment_id}" data-lbl="positive" title="Pozytywny">😊</button>
+        <button type="button" class="sent-qbtn ${t.label === "neutral" ? "is-active" : ""}" data-sent-quick-record="${t.sentiment_id}" data-lbl="neutral" title="Neutralny">⚖️</button>
+        <button type="button" class="sent-qbtn ${t.label === "negative" ? "is-active" : ""}" data-sent-quick-record="${t.sentiment_id}" data-lbl="negative" title="Napięty">⚡</button>
+        <button type="button" class="sent-qbtn" data-sent-edit-record="${t.sentiment_id}" title="Edytuj sentyment tej wiadomości">✏️</button>
+      </span>`;
+      return `<div class="sent-turn-row ${t.context_adjusted || t.manual_override ? "is-adjusted" : ""}">
+        <span class="muted-note" style="font-size:11px;white-space:nowrap">${fmtTime(t.occurred_at)}</span>
+        ${spHtml}
+        ${badgeHtml}
+        <span style="flex:1;min-width:180px">${highlightSearchTextHtml(t.excerpt, q)}</span>
+        ${qbtns}
+      </div>`;
+    }).join("");
+    box.dataset.loaded = "1";
+  } catch (err) {
+    box.innerHTML = `<div class="alert alert-err">Błąd ładowania wątku: ${esc(err.message)}</div>`;
+  }
 }
 
 function renderSentimentNarrative(rep, isAi = false) {
@@ -8172,45 +8572,26 @@ async function toggleSentimentThreadTurns(btn, threadKey) {
   box.classList.remove("hidden");
   if (btn) btn.textContent = "▾ Zwiń wiadomości wątku";
   if (box.dataset.loaded === "1") return;
-  box.innerHTML = '<div class="muted-note">⏳ Ładuję wiadomości wątku z oceną kontekstową vs solo…</div>';
-  try {
-    const data = await apiJson(`/api/sentiment/thread?thread_key=${encodeURIComponent(threadKey)}`);
-    const turns = data.turns || [];
-    if (!turns.length) {
-      box.innerHTML = '<div class="muted-note">Brak pojedynczych wpisów w tym wątku.</div>';
-      box.dataset.loaded = "1";
-      return;
-    }
-    box.innerHTML = turns.map((t) => {
-      const spHtml = t.speaker_id
-        ? personLinkPillHtml(t.speaker_id, { label: t.speaker_name })
-        : `<strong>${esc(t.speaker_name)}</strong>`;
-      const scStr = `${Number(t.score) >= 0 ? "+" : ""}${Number(t.score).toFixed(2)}`;
-      const rawStr = t.raw_score != null ? `${Number(t.raw_score) >= 0 ? "+" : ""}${Number(t.raw_score).toFixed(2)}` : null;
-      const adjHtml = t.context_adjusted && rawStr !== null
-        ? `<span class="sent-ctx-badge" title="Bez kontekstu wątku pojedyncza wiadomość miała wynik ${rawStr}; kontekst rozmowy skorygował ją do ${scStr}">🎯 kontekst: ${scStr} (solo: ${rawStr})</span>`
-        : `<span class="pill ${t.label === "positive" ? "pill-ok" : (t.label === "negative" ? "pill-err" : "pill-muted")}" style="font-size:11px;padding:1px 6px">${scStr}</span>`;
-      return `<div class="sent-turn-row ${t.context_adjusted ? "is-adjusted" : ""}">
-        <span class="muted-note" style="font-size:11px;white-space:nowrap">${fmtTime(t.occurred_at)}</span>
-        ${spHtml}
-        ${adjHtml}
-        <span style="flex:1;min-width:180px">${renderTextWithKnownPersonsHtml(t.excerpt)}</span>
-      </div>`;
-    }).join("");
-    box.dataset.loaded = "1";
-  } catch (err) {
-    box.innerHTML = `<div class="alert alert-err">Błąd ładowania wątku: ${esc(err.message)}</div>`;
-  }
+  await reloadExpandedSentimentThread(threadKey);
 }
 
-async function loadSentimentTab() {
+async function loadSentimentTab({ skipSearchReset = false } = {}) {
   if (!personsCache.length) await loadPersonsDirectorySilent();
-  const params = getSentimentQueryParams();
-  const qs = new URLSearchParams();
-  for (const [k, v] of Object.entries(params)) {
-    if (v !== "" && v !== null && v !== undefined) qs.set(k, String(v));
+  if (sentimentOverviewAbort) {
+    try { sentimentOverviewAbort.abort(); } catch {}
   }
-  const data = await apiJson(`/api/sentiment/overview?${qs.toString()}`);
+  sentimentOverviewAbort = new AbortController();
+  const params = getSentimentQueryParams();
+  updateSentimentActiveFilterChips(params);
+  let data;
+  try {
+    data = await apiJson(`/api/sentiment/overview?${sentQueryString(params, { limit: sentimentSearchState.limit || 40 })}`, {
+      signal: sentimentOverviewAbort.signal,
+    });
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+    throw err;
+  }
   sentimentLastOverview = data;
   if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
 
@@ -8386,89 +8767,24 @@ async function loadSentimentTab() {
     }).join("") || '<tr><td colspan="3" class="muted-note">Brak danych wg czatów / stref</td></tr>';
   }
 
-  // Drilldown table: Thread-first (default) OR Contextual Messages
-  const dTitle = $("#sent-drilldown-title");
-  const dSub = $("#sent-drilldown-sub");
-  const theadRow = $("#sent-items-thead-row");
-  const itTbody = $("#sent-items-tbody");
-
-  if (effectiveView === "threads" && (data.threads || []).length > 0) {
-    const threads = data.threads || [];
-    if (dTitle) dTitle.textContent = "🧵 Ocenione wątki rozmów (analiza kontekstowa)";
-    if (dSub) dSub.innerHTML = "Każdy wątek oceniany jest jako spójny dialog (z łączeniem wypowiedzi i przebiegiem emocji od początku do końca). Kliknij <strong>Rozwiń wiadomości</strong>, aby zobaczyć ocenę kontekstową vs solo.";
-    if (theadRow) {
-      theadRow.innerHTML = "<th>Czas / Skala</th><th>Źródło / Kategoria</th><th>Uczestnicy</th><th>Sentyment wątku &amp; Przebieg</th><th>Kontekst rozmowy i przebieg dialogu</th>";
-    }
-    if ($("#sent-items-pill")) $("#sent-items-pill").textContent = `${threads.length} z ${s.threads_total ?? threads.length} wątków`;
-    if (itTbody) {
-      itTbody.innerHTML = threads.map((th) => {
-        const parts = (th.participants || []).slice(0, 3).map((p) =>
-          p.speaker_id
-            ? personLinkPillHtml(p.speaker_id, { label: p.speaker_name })
-            : `<span class="pill pill-muted">${esc(p.speaker_name)}</span>`
-        ).join(" ");
-        const extraP = (th.participants || []).length > 3
-          ? ` <span class="muted-note">+${th.participants.length - 3}</span>`
-          : "";
-        const emosHtml = (th.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
-        const thrBtn = th.source_kind === "message"
-          ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(th.platform)}" data-chat-id="${esc(th.chat_id)}" data-chat-name="${esc(th.chat_name)}" title="Otwórz cały czat">💬</button>`
-          : "";
-        const l2Badge = th.l2_session_id ? ' <span class="pill pill-purple" title="Powiązany z wątkiem pamięci L2">L2</span>' : "";
-        const expLabel = `▸ Rozwiń wiadomości (${th.message_count})`;
-        return `<tr>
-          <td class="col-time">
-            <div>${fmtTime(th.ended_at)}</div>
-            <div class="dbg-pills mt-4"><span class="pill pill-blue">${th.message_count} wiad.</span>${l2Badge}</div>
-          </td>
-          <td>${sentCatBadgeHtml(th.category)}<div class="muted-note mt-4"><strong>${esc(th.chat_name || th.platform)}</strong>${thrBtn}</div></td>
-          <td><div class="dbg-pills">${parts}${extraP}</div></td>
-          <td>
-            ${sentLabelBadgeHtml(th.label, th.score)}
-            <div class="dbg-pills mt-4">${sentArcBadgeHtml(th.arc, th.opening_score, th.closing_score, th.turn_count)}</div>
-            <div class="dbg-pills mt-4">${emosHtml}</div>
-          </td>
-          <td>
-            <div class="sent-thread-topic">${renderTextWithKnownPersonsHtml(th.topic || "Wątek rozmowy")}</div>
-            <div class="sent-thread-dialogue">${renderTextWithKnownPersonsHtml(th.dialogue_preview || "")}</div>
-            <div class="sent-thread-note">${esc(th.context_note || "")}</div>
-            <div class="mt-4">
-              <button type="button" class="btn btn-secondary btn-xs" data-sent-expand-thread="${esc(th.thread_key)}" data-closed-label="${esc(expLabel)}">${esc(expLabel)}</button>
-            </div>
-            <div class="sent-turns-box hidden" data-sent-turns-box="${esc(th.thread_key)}"></div>
-          </td>
-        </tr>`;
-      }).join("");
-    }
-  } else {
-    const items = data.items || [];
-    if (dTitle) dTitle.textContent = "💬 Ocenione wypowiedzi i wiadomości (z korektą kontekstu wątku)";
-    if (dSub) dSub.innerHTML = "Pojedyncze wypowiedzi/wiadomości wraz z porównaniem oceny w kontekście wątku vs oceny w izolacji (<code>solo</code>).";
-    if (theadRow) {
-      theadRow.innerHTML = "<th>Data</th><th>Źródło / Kategoria</th><th>Osoba</th><th>Sentyment (kontekst vs solo)</th><th>Fragment wypowiedzi / wiadomości</th>";
-    }
-    if ($("#sent-items-pill")) $("#sent-items-pill").textContent = `${items.length} z ${s.messages_total ?? s.total ?? 0} wpisów`;
-    if (itTbody) {
-      itTbody.innerHTML = items.map((it) => {
-        const spHtml = it.speaker_id
-          ? personLinkPillHtml(it.speaker_id, { label: it.speaker_name })
-          : `<strong>${esc(it.speaker_name)}</strong>`;
-        const emosHtml = (it.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
-        const thrBtn = it.source_kind === "message"
-          ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(it.platform)}" data-chat-id="${esc(it.chat_id)}" data-chat-name="${esc(it.chat_name)}" title="Podgląd czatu">💬</button>`
-          : "";
-        const rawStr = it.raw_score != null ? `${Number(it.raw_score) >= 0 ? "+" : ""}${Number(it.raw_score).toFixed(2)}` : null;
-        const adjBadge = it.context_adjusted && rawStr !== null
-          ? `<div class="mt-4"><span class="sent-ctx-badge" title="Bez kontekstu rozmowy ta pojedyncza wiadomość miała wynik ${rawStr}">🎯 skorygowano kontekstem (solo: ${rawStr})</span></div>`
-          : "";
-        return `<tr>
-          <td class="col-time">${fmtTime(it.occurred_at)}</td>
-          <td>${sentCatBadgeHtml(it.category)}<div class="muted-note mt-4"><strong>${esc(it.chat_name || it.platform)}</strong>${thrBtn}</div></td>
-          <td>${spHtml}</td>
-          <td>${sentLabelBadgeHtml(it.label, it.score)}${adjBadge}<div class="dbg-pills mt-4">${emosHtml}</div></td>
-          <td>${renderTextWithKnownPersonsHtml(it.excerpt)}</td>
-        </tr>`;
-      }).join("") || '<tr><td colspan="5" class="muted-note">Brak ocenionych wątków/wiadomości dla wybranych filtrów. Kliknij „📥 Uruchom Backfill sentymentu” powyżej.</td></tr>';
+  // Drilldown table: rendered via unified search renderer (supports async pagination + manual edits)
+  if (!skipSearchReset) {
+    const isTh = effectiveView === "threads" && ((data.threads || []).length > 0 || (s.threads_total ?? 0) === 0);
+    const rows = isTh ? (data.threads || []) : (data.items || []);
+    const totM = isTh ? Number(s.threads_total ?? rows.length) : Number(s.messages_total ?? s.total ?? rows.length);
+    renderSentimentSearchResults({
+      view: isTh ? "threads" : "messages",
+      rows,
+      totalMatched: totM,
+      hasMore: rows.length < totM,
+      append: false,
+      query: params.q,
+      elapsedMs: null,
+    });
+    const stEl = $("#sent-search-status");
+    if (stEl) {
+      stEl.textContent = `⚡ ${totM} ${isTh ? "wątków" : "wiad."}`;
+      stEl.className = "pill pill-ok";
     }
   }
 }
@@ -8643,6 +8959,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#manual-l3-modal")?.classList.contains("hidden")) { $("#manual-l3-modal").classList.add("hidden"); return; }
       if (!$("#timeline-modal")?.classList.contains("hidden")) { $("#timeline-modal").classList.add("hidden"); return; }
       if (!$("#chat-thread-modal")?.classList.contains("hidden")) { $("#chat-thread-modal").classList.add("hidden"); return; }
+      if (!$("#sent-edit-modal")?.classList.contains("hidden")) { closeSentimentEditModal(); return; }
       if (activeTab === "chat" && document.activeElement === $("#chat-input")) { $("#chat-input").blur(); return; }
       if (activeTab === "kg" && kgExplorer) { kgExplorer.clearPath(true); kgExplorer.selectNodeById(null, true); }
       return;
@@ -10523,35 +10840,201 @@ document.addEventListener("DOMContentLoaded", () => {
     showToast("Zrestartowano orchestrator i audio-gateway");
   });
 
-  // Sentiment Analysis Tab
+  // Sentiment Analysis Tab (Async Search, Filters, Pagination & Manual Override)
+  const triggerSentimentFilterUpdate = () => {
+    runSentimentAsyncSearch({ append: false });
+    loadSentimentTab({ skipSearchReset: true }).catch((err) => showToast(err.message, true));
+  };
+
   $("#sent-cat-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-cat]");
     if (!btn) return;
     sentimentActiveCat = btn.getAttribute("data-sent-cat") || "all";
     if ($("#sent-chat")) $("#sent-chat").value = "";
-    loadSentimentTab().catch((err) => showToast(err.message, true));
+    triggerSentimentFilterUpdate();
   });
   $("#sent-view-pills")?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-sent-view]");
     if (!btn) return;
     sentimentActiveView = btn.getAttribute("data-sent-view") || "threads";
-    loadSentimentTab().catch((err) => showToast(err.message, true));
+    triggerSentimentFilterUpdate();
+  });
+  $("#sent-days")?.addEventListener("change", () => {
+    if ($("#sent-date-from")) $("#sent-date-from").value = "";
+    if ($("#sent-date-to")) $("#sent-date-to").value = "";
+    triggerSentimentFilterUpdate();
+  });
+  ["#sent-date-from", "#sent-date-to", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label", "#sent-arc", "#sent-override-filter"].forEach((sel) => {
+    $(sel)?.addEventListener("change", triggerSentimentFilterUpdate);
+  });
+  $("#sent-sort")?.addEventListener("change", () => {
+    runSentimentAsyncSearch({ append: false });
+  });
+  let sentQTimer = null;
+  let sentQOverviewTimer = null;
+  $("#sent-q")?.addEventListener("input", () => {
+    clearTimeout(sentQTimer);
+    clearTimeout(sentQOverviewTimer);
+    // Instant lightweight async search (~10 ms), then sync overview KPIs smoothly
+    sentQTimer = setTimeout(() => runSentimentAsyncSearch({ append: false }), 190);
+    sentQOverviewTimer = setTimeout(() => loadSentimentTab({ skipSearchReset: true }).catch(() => {}), 420);
+  });
+  $("#btn-sent-reset-filters")?.addEventListener("click", () => {
+    sentimentActiveCat = "all";
+    if ($("#sent-days")) $("#sent-days").value = "90";
+    ["#sent-date-from", "#sent-date-to", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label", "#sent-arc", "#sent-override-filter", "#sent-q"].forEach((s) => {
+      if ($(s)) $(s).value = "";
+    });
+    if ($("#sent-sort")) $("#sent-sort").value = "date_desc";
+    triggerSentimentFilterUpdate();
+  });
+  $("#btn-sent-load-more")?.addEventListener("click", () => {
+    runSentimentAsyncSearch({ append: true });
   });
   $("#sent-items-tbody")?.addEventListener("click", (e) => {
     const expBtn = e.target.closest("[data-sent-expand-thread]");
-    if (!expBtn) return;
-    const tkey = expBtn.getAttribute("data-sent-expand-thread") || "";
-    if (tkey) toggleSentimentThreadTurns(expBtn, tkey).catch((err) => showToast(err.message, true));
+    if (expBtn) {
+      const tkey = expBtn.getAttribute("data-sent-expand-thread") || "";
+      if (tkey) toggleSentimentThreadTurns(expBtn, tkey).catch((err) => showToast(err.message, true));
+      return;
+    }
+    const qTh = e.target.closest("[data-sent-quick-thread]");
+    if (qTh) {
+      const tkey = qTh.getAttribute("data-sent-quick-thread") || "";
+      const lbl = qTh.getAttribute("data-lbl") || "neutral";
+      if (tkey) applyQuickSentimentOverride("thread", tkey, lbl).catch((err) => showToast(err.message, true));
+      return;
+    }
+    const qRec = e.target.closest("[data-sent-quick-record]");
+    if (qRec) {
+      const sid = Number(qRec.getAttribute("data-sent-quick-record") || 0);
+      const lbl = qRec.getAttribute("data-lbl") || "neutral";
+      if (sid) applyQuickSentimentOverride("record", sid, lbl).catch((err) => showToast(err.message, true));
+      return;
+    }
+    const edTh = e.target.closest("[data-sent-edit-thread]");
+    if (edTh) {
+      const tkey = edTh.getAttribute("data-sent-edit-thread") || "";
+      const obj = sentimentRowCache.threads.get(tkey);
+      if (obj) openSentimentEditModal("thread", obj);
+      return;
+    }
+    const edRec = e.target.closest("[data-sent-edit-record]");
+    if (edRec) {
+      const sid = Number(edRec.getAttribute("data-sent-edit-record") || 0);
+      const obj = sentimentRowCache.records.get(sid);
+      if (obj) openSentimentEditModal("record", obj);
+      return;
+    }
   });
-  ["#sent-days", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label"].forEach((sel) => {
-    $(sel)?.addEventListener("change", () => loadSentimentTab().catch((err) => showToast(err.message, true)));
+
+  // Sentiment Manual Edit Modal wiring
+  $("#btn-sent-edit-close")?.addEventListener("click", closeSentimentEditModal);
+  $("#btn-sent-edit-cancel")?.addEventListener("click", closeSentimentEditModal);
+  $("#sent-edit-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#sent-edit-modal")) closeSentimentEditModal();
   });
-  let sentQTimer = null;
-  $("#sent-q")?.addEventListener("input", () => {
-    clearTimeout(sentQTimer);
-    sentQTimer = setTimeout(() => loadSentimentTab().catch(() => {}), 260);
+  $("#sent-edit-label-btns")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sent-edit-lbl]");
+    if (!btn || !sentimentEditCtx) return;
+    const lbl = btn.getAttribute("data-sent-edit-lbl") || "neutral";
+    sentimentEditCtx.label = lbl;
+    if (lbl === "positive" && sentimentEditCtx.score < 0.18) sentimentEditCtx.score = 0.55;
+    else if (lbl === "negative" && sentimentEditCtx.score > -0.18) sentimentEditCtx.score = -0.55;
+    else if (lbl === "neutral" && Math.abs(sentimentEditCtx.score) >= 0.18) sentimentEditCtx.score = 0.0;
+    syncSentimentEditModalVisuals();
   });
-  $("#btn-sent-refresh")?.addEventListener("click", () => loadSentimentTab().catch((err) => showToast(err.message, true)));
+  $("#sent-edit-score")?.addEventListener("input", () => {
+    if (!sentimentEditCtx) return;
+    const v = Number($("#sent-edit-score").value || 0);
+    sentimentEditCtx.score = v;
+    sentimentEditCtx.label = v >= 0.18 ? "positive" : (v <= -0.18 ? "negative" : "neutral");
+    syncSentimentEditModalVisuals();
+  });
+  $("#sent-edit-emotions")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sent-emo]");
+    if (!btn || !sentimentEditCtx) return;
+    const emo = btn.getAttribute("data-sent-emo");
+    const cur = new Set(sentimentEditCtx.emotions || []);
+    if (cur.has(emo)) cur.delete(emo);
+    else if (cur.size < 3) cur.add(emo);
+    sentimentEditCtx.emotions = Array.from(cur);
+    syncSentimentEditModalVisuals();
+  });
+  $("#sent-edit-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!sentimentEditCtx) return;
+    const ctx = sentimentEditCtx;
+    const customEmo = ($("#sent-edit-custom-emo")?.value || "").trim();
+    const emos = (ctx.emotions || []).slice();
+    if (customEmo && !emos.includes(customEmo)) emos.push(customEmo);
+    const note = ($("#sent-edit-note")?.value || "").trim();
+    const prop = !!$("#sent-edit-prop")?.checked;
+    const saveBtn = $("#btn-sent-edit-save");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      if (ctx.target === "thread") {
+        await apiJson("/api/sentiment/thread/override", {
+          method: "POST",
+          body: JSON.stringify({
+            thread_key: ctx.threadKey,
+            label: ctx.label,
+            score: ctx.score,
+            arc: $("#sent-edit-arc")?.value || ctx.arc,
+            emotions: emos,
+            manual_note: note,
+            propagate_to_turns: prop,
+          }),
+        });
+        showToast("✍️ Zapisano ręczną korektę sentymentu wątku");
+      } else {
+        const r = await apiJson("/api/sentiment/record/override", {
+          method: "POST",
+          body: JSON.stringify({
+            sentiment_id: ctx.sentimentId,
+            label: ctx.label,
+            score: ctx.score,
+            emotions: emos,
+            manual_note: note,
+            recompute_parent_thread: prop,
+          }),
+        });
+        showToast(`✍️ Zapisano ręczną korektę wiadomości${r.parent_recomputed ? " (przeliczono wątek)" : ""}`);
+      }
+      const affKey = ctx.threadKey;
+      closeSentimentEditModal();
+      await refreshSentimentAfterOverride(affKey);
+    } catch (err) {
+      showToast(`Błąd zapisu korekty: ${err.message}`, true);
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  });
+  $("#btn-sent-edit-reset")?.addEventListener("click", async () => {
+    if (!sentimentEditCtx) return;
+    const ctx = sentimentEditCtx;
+    try {
+      if (ctx.target === "thread") {
+        await apiJson("/api/sentiment/thread/override", {
+          method: "POST",
+          body: JSON.stringify({ thread_key: ctx.threadKey, reset: true }),
+        });
+      } else {
+        await apiJson("/api/sentiment/record/override", {
+          method: "POST",
+          body: JSON.stringify({ sentiment_id: ctx.sentimentId, reset: true }),
+        });
+      }
+      const affKey = ctx.threadKey;
+      closeSentimentEditModal();
+      showToast("↩️ Przywrócono automatyczną ocenę sentymentu");
+      await refreshSentimentAfterOverride(affKey);
+    } catch (err) {
+      showToast(`Błąd resetu: ${err.message}`, true);
+    }
+  });
+
+  $("#btn-sent-refresh")?.addEventListener("click", () => triggerSentimentFilterUpdate());
   $("#btn-sent-backfill")?.addEventListener("click", () => runSentimentBackfill().catch((err) => showToast(err.message, true)));
   $("#btn-sent-ai-summary")?.addEventListener("click", () => runSentimentAiSummary().catch((err) => showToast(err.message, true)));
 
@@ -10562,7 +11045,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const sel = $("#sent-speaker");
     if (sel) {
       sel.value = sel.value === sp ? "" : sp;
-      loadSentimentTab().catch((err) => showToast(err.message, true));
+      triggerSentimentFilterUpdate();
     }
   });
   $("#sent-chats-tbody")?.addEventListener("click", (e) => {
@@ -10572,7 +11055,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const sel = $("#sent-chat");
     if (sel) {
       sel.value = sel.value === cid ? "" : cid;
-      loadSentimentTab().catch((err) => showToast(err.message, true));
+      triggerSentimentFilterUpdate();
     }
   });
   $("#sent-kpi-grid")?.addEventListener("click", (e) => {
@@ -10580,7 +11063,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!btn) return;
     sentimentActiveCat = btn.getAttribute("data-sent-jump-cat") || "all";
     if ($("#sent-chat")) $("#sent-chat").value = "";
-    loadSentimentTab().catch((err) => showToast(err.message, true));
+    triggerSentimentFilterUpdate();
   });
 
   // Logs (filter + tail size + auto-tail)

@@ -1381,20 +1381,28 @@ class AlfredAdminContext:
         *,
         category: str,
         days: int,
+        date_from: str = "",
+        date_to: str = "",
         platform: str,
         chat_id: str,
         zone: str,
         speaker: str,
+        arc: str = "",
+        override_filter: str = "",
         include_vaults: bool,
     ) -> str:
         return "|".join(
             [
                 (category or "all").strip().lower(),
                 str(int(days or 0)),
+                (date_from or "").strip(),
+                (date_to or "").strip(),
                 (platform or "").strip().lower(),
                 (chat_id or "").strip(),
                 (zone or "").strip().lower(),
                 (speaker or "").strip().lower(),
+                (arc or "").strip().lower(),
+                (override_filter or "").strip().lower(),
                 "dbg" if include_vaults else "pub",
             ]
         )
@@ -1415,11 +1423,16 @@ class AlfredAdminContext:
         *,
         category: str = "all",
         days: int = 30,
+        date_from: str = "",
+        date_to: str = "",
         platform: str = "",
         chat_id: str = "",
         zone: str = "",
         speaker: str = "",
         label: str = "",
+        arc: str = "",
+        override_filter: str = "",
+        sort: str = "date_desc",
         q: str = "",
         view: str = "threads",
         limit: int = 60,
@@ -1428,11 +1441,16 @@ class AlfredAdminContext:
         ov = self.pg.query_sentiment_overview(
             category=category,
             days=days,
+            date_from=date_from,
+            date_to=date_to,
             platform=platform,
             chat_id=chat_id,
             zone=zone,
             speaker=speaker,
             label=label,
+            arc=arc,
+            override_filter=override_filter,
+            sort=sort,
             q=q,
             view=view,
             include_vaults=include_vaults,
@@ -1471,10 +1489,14 @@ class AlfredAdminContext:
         fkey = self._sentiment_filter_key(
             category=ov["filters"]["category"],
             days=ov["filters"]["days"],
+            date_from=ov["filters"].get("date_from", ""),
+            date_to=ov["filters"].get("date_to", ""),
             platform=ov["filters"]["platform"],
             chat_id=ov["filters"]["chat_id"],
             zone=ov["filters"]["zone"],
             speaker=ov["filters"]["speaker"],
+            arc=ov["filters"].get("arc", ""),
+            override_filter=ov["filters"].get("override_filter", ""),
             include_vaults=include_vaults,
         )
         ai_rep = None
@@ -1488,6 +1510,128 @@ class AlfredAdminContext:
         ov["backfill_job"] = self._sentiment_job_snapshot()
         ov["analyzer_mode"] = "e5+lexicon+thread" if self.sentiment.analyzer.semantic_active else "lexicon+thread"
         return ov
+
+    def search_sentiment(
+        self,
+        *,
+        category: str = "all",
+        days: int = 90,
+        date_from: str = "",
+        date_to: str = "",
+        platform: str = "",
+        chat_id: str = "",
+        zone: str = "",
+        speaker: str = "",
+        label: str = "",
+        arc: str = "",
+        override_filter: str = "",
+        sort: str = "date_desc",
+        q: str = "",
+        view: str = "threads",
+        limit: int = 40,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Fast lightweight paginated search over threads or contextual messages."""
+        if not hasattr(self.pg, "search_sentiment"):
+            raise ValueError("Brak obsługi wyszukiwania sentymentu w storage")
+        return self.pg.search_sentiment(
+            category=category,
+            days=days,
+            date_from=date_from,
+            date_to=date_to,
+            platform=platform,
+            chat_id=chat_id,
+            zone=zone,
+            speaker=speaker,
+            label=label,
+            arc=arc,
+            override_filter=override_filter,
+            sort=sort,
+            q=q,
+            view=view,
+            include_vaults=bool(self.debug_mode),
+            limit=limit,
+            offset=offset,
+        )
+
+    def _rescore_sentiment_thread(self, thread_key: str) -> dict[str, Any]:
+        """Fast single-thread re-score (<0.5s) used when resetting a manual override back to automatic."""
+        if not thread_key or not hasattr(self.pg, "fetch_sentiment_thread_source_items"):
+            return {"rescored": 0}
+        items = self.pg.fetch_sentiment_thread_source_items(thread_key, include_vaults=True)
+        if not items:
+            return {"rescored": 0}
+        res_names = self.sentiment._resident_names_map()
+        th_rows, rec_rows, _, _, _ = self.sentiment._score_channel_threads(
+            items,
+            res_names=res_names,
+            category_filter="all",
+            reuse_existing_keys=True,
+        )
+        if th_rows:
+            self.pg.upsert_sentiment_threads(th_rows)
+        if rec_rows:
+            self.pg.upsert_sentiment_records(rec_rows)
+        return {"rescored": len(rec_rows), "threads_rescored": len(th_rows)}
+
+    def override_sentiment_thread(
+        self,
+        *,
+        thread_key: str,
+        label: str | None = None,
+        score: float | None = None,
+        arc: str | None = None,
+        emotions: list[str] | None = None,
+        manual_note: str = "",
+        propagate_to_turns: bool = False,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        if not hasattr(self.pg, "override_sentiment_thread"):
+            raise ValueError("Brak obsługi ręcznej korekty wątku w storage")
+        res = self.pg.override_sentiment_thread(
+            thread_key,
+            label=label,
+            score=score,
+            arc=arc,
+            emotions=emotions,
+            manual_note=manual_note,
+            propagate_to_turns=bool(propagate_to_turns),
+            reset=bool(reset),
+            include_vaults=bool(self.debug_mode),
+        )
+        if reset and res.get("reset"):
+            res["rescore"] = self._rescore_sentiment_thread(str(res.get("thread_key") or thread_key))
+            res.pop("started_at", None)
+        return res
+
+    def override_sentiment_record(
+        self,
+        *,
+        sentiment_id: int,
+        label: str | None = None,
+        score: float | None = None,
+        emotions: list[str] | None = None,
+        manual_note: str = "",
+        recompute_parent_thread: bool = True,
+        reset: bool = False,
+    ) -> dict[str, Any]:
+        if not hasattr(self.pg, "override_sentiment_record"):
+            raise ValueError("Brak obsługi ręcznej korekty wiadomości w storage")
+        res = self.pg.override_sentiment_record(
+            int(sentiment_id),
+            label=label,
+            score=score,
+            emotions=emotions,
+            manual_note=manual_note,
+            recompute_parent_thread=bool(recompute_parent_thread),
+            reset=bool(reset),
+            include_vaults=bool(self.debug_mode),
+        )
+        if reset and res.get("reset"):
+            tkey = str(res.get("thread_key") or "")
+            res["rescore"] = self._rescore_sentiment_thread(tkey) if tkey else {"rescored": 0}
+            res.pop("occurred_at", None)
+        return res
 
     def get_sentiment_thread_turns(self, thread_key: str) -> dict[str, Any]:
         """Return one conversation thread + all turns inside it with contextual vs standalone scores."""
@@ -1604,21 +1748,29 @@ class AlfredAdminContext:
         *,
         category: str = "all",
         days: int = 30,
+        date_from: str = "",
+        date_to: str = "",
         platform: str = "",
         chat_id: str = "",
         zone: str = "",
         speaker: str = "",
         label: str = "",
+        arc: str = "",
+        override_filter: str = "",
         q: str = "",
     ) -> dict[str, Any]:
         ov = self.get_sentiment_overview(
             category=category,
             days=days,
+            date_from=date_from,
+            date_to=date_to,
             platform=platform,
             chat_id=chat_id,
             zone=zone,
             speaker=speaker,
             label=label,
+            arc=arc,
+            override_filter=override_filter,
             q=q,
             view="threads",
             limit=30,
@@ -1649,10 +1801,14 @@ class AlfredAdminContext:
         fkey = self._sentiment_filter_key(
             category=ov["filters"]["category"],
             days=ov["filters"]["days"],
+            date_from=ov["filters"].get("date_from", ""),
+            date_to=ov["filters"].get("date_to", ""),
             platform=ov["filters"]["platform"],
             chat_id=ov["filters"]["chat_id"],
             zone=ov["filters"]["zone"],
             speaker=ov["filters"]["speaker"],
+            arc=ov["filters"].get("arc", ""),
+            override_filter=ov["filters"].get("override_filter", ""),
             include_vaults=bool(self.debug_mode),
         )
         saved = report
@@ -7466,14 +7622,40 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         ctx.get_sentiment_overview(
                             category=(qs.get("category") or ["all"])[0],
                             days=int((qs.get("days") or ["30"])[0]),
+                            date_from=(qs.get("date_from") or [""])[0],
+                            date_to=(qs.get("date_to") or [""])[0],
                             platform=(qs.get("platform") or [""])[0],
                             chat_id=(qs.get("chat_id") or [""])[0],
                             zone=(qs.get("zone") or [""])[0],
                             speaker=(qs.get("speaker") or [""])[0],
                             label=(qs.get("label") or [""])[0],
+                            arc=(qs.get("arc") or [""])[0],
+                            override_filter=(qs.get("override_filter") or [""])[0],
+                            sort=(qs.get("sort") or ["date_desc"])[0],
                             q=(qs.get("q") or [""])[0],
                             view=(qs.get("view") or ["threads"])[0],
                             limit=int((qs.get("limit") or ["60"])[0]),
+                        )
+                    )
+                elif path == "/api/sentiment/search":
+                    self._send_json(
+                        ctx.search_sentiment(
+                            category=(qs.get("category") or ["all"])[0],
+                            days=int((qs.get("days") or ["90"])[0]),
+                            date_from=(qs.get("date_from") or [""])[0],
+                            date_to=(qs.get("date_to") or [""])[0],
+                            platform=(qs.get("platform") or [""])[0],
+                            chat_id=(qs.get("chat_id") or [""])[0],
+                            zone=(qs.get("zone") or [""])[0],
+                            speaker=(qs.get("speaker") or [""])[0],
+                            label=(qs.get("label") or [""])[0],
+                            arc=(qs.get("arc") or [""])[0],
+                            override_filter=(qs.get("override_filter") or [""])[0],
+                            sort=(qs.get("sort") or ["date_desc"])[0],
+                            q=(qs.get("q") or [""])[0],
+                            view=(qs.get("view") or ["threads"])[0],
+                            limit=int((qs.get("limit") or ["40"])[0]),
+                            offset=int((qs.get("offset") or ["0"])[0]),
                         )
                     )
                 elif path == "/api/sentiment/thread":
@@ -8502,12 +8684,49 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         ctx.generate_sentiment_narrative(
                             category=str(body.get("category") or "all"),
                             days=int(body.get("days") if body.get("days") is not None else 30),
+                            date_from=str(body.get("date_from") or ""),
+                            date_to=str(body.get("date_to") or ""),
                             platform=str(body.get("platform") or ""),
                             chat_id=str(body.get("chat_id") or ""),
                             zone=str(body.get("zone") or ""),
                             speaker=str(body.get("speaker") or ""),
                             label=str(body.get("label") or ""),
+                            arc=str(body.get("arc") or ""),
+                            override_filter=str(body.get("override_filter") or ""),
                             q=str(body.get("q") or ""),
+                        )
+                    )
+                elif path == "/api/sentiment/thread/override":
+                    raw_emos = body.get("emotions")
+                    emos_list = [str(x) for x in raw_emos] if isinstance(raw_emos, list) else None
+                    raw_sc = body.get("score")
+                    sc_val = float(raw_sc) if raw_sc is not None and str(raw_sc).strip() != "" else None
+                    self._send_json(
+                        ctx.override_sentiment_thread(
+                            thread_key=str(body.get("thread_key") or ""),
+                            label=str(body.get("label") or "") or None,
+                            score=sc_val,
+                            arc=str(body.get("arc") or "") or None,
+                            emotions=emos_list,
+                            manual_note=str(body.get("manual_note") or ""),
+                            propagate_to_turns=bool(body.get("propagate_to_turns", False)),
+                            reset=bool(body.get("reset", False)),
+                        )
+                    )
+                elif path == "/api/sentiment/record/override":
+                    raw_emos = body.get("emotions")
+                    emos_list = [str(x) for x in raw_emos] if isinstance(raw_emos, list) else None
+                    raw_sc = body.get("score")
+                    sc_val = float(raw_sc) if raw_sc is not None and str(raw_sc).strip() != "" else None
+                    self._send_json(
+                        ctx.override_sentiment_record(
+                            sentiment_id=int(body.get("sentiment_id") or 0),
+                            label=str(body.get("label") or "") or None,
+                            score=sc_val,
+                            emotions=emos_list,
+                            manual_note=str(body.get("manual_note") or ""),
+                            recompute_parent_thread=bool(body.get("recompute_parent_thread", True)),
+                            reset=bool(body.get("reset", False)),
                         )
                     )
                 elif path == "/api/memory/rag-test":

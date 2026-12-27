@@ -516,5 +516,122 @@ class ConversationThreadSentimentTests(unittest.TestCase):
         self.assertTrue(any("3 wątkach" in h for h in inst["highlights_positive"]))
 
 
+class SentimentManualOverrideAndSearchTests(unittest.TestCase):
+    def test_date_bounds_parser_and_safe_sort_mapping(self) -> None:
+        from orchestrator.storage import PostgresStore
+
+        # Explicit YYYY-MM-DD range in Europe/Warsaw -> UTC bounds + matching previous window
+        st, en, prev = PostgresStore._parse_sentiment_time_bounds(90, "2026-12-01", "2026-12-10")
+        self.assertIsNotNone(st)
+        self.assertIsNotNone(en)
+        self.assertIsNotNone(prev)
+        self.assertLess(prev, st)
+        self.assertLess(st, en)
+        self.assertEqual(st.year, 2026)
+
+        # All-time (days=0, no explicit dates)
+        st0, en0, prev0 = PostgresStore._parse_sentiment_time_bounds(0, "", "")
+        self.assertIsNone(st0)
+        self.assertIsNone(en0)
+        self.assertIsNone(prev0)
+
+        # Safe sort SQL mapping (rejects arbitrary/injected sort values)
+        self.assertIn("st.score ASC", PostgresStore._sentiment_order_sql("threads", "score_asc"))
+        self.assertIn("st.message_count DESC", PostgresStore._sentiment_order_sql("threads", "msgs_desc"))
+        self.assertIn("st.ended_at DESC", PostgresStore._sentiment_order_sql("threads", "DROP TABLE; --"))
+        self.assertIn("sr.score DESC", PostgresStore._sentiment_order_sql("messages", "score_desc"))
+
+    def test_admin_context_search_and_override_endpoints_flow(self) -> None:
+        from orchestrator.admin_server import AlfredAdminContext
+
+        calls: dict[str, Any] = {}
+
+        class _FakePG:
+            def search_sentiment(self, **kw: Any) -> dict[str, Any]:
+                calls["search"] = kw
+                return {
+                    "view": kw["view"],
+                    "total_matched": 2,
+                    "total_messages": 10,
+                    "limit": kw["limit"],
+                    "offset": kw["offset"],
+                    "has_more": False,
+                    "elapsed_ms": 4.2,
+                    "threads": [{"thread_key": "thr:message:abc", "label": "neutral", "score": 0.0}],
+                    "items": [],
+                }
+
+            def override_sentiment_thread(self, thread_key: str, **kw: Any) -> dict[str, Any]:
+                calls["override_thread"] = (thread_key, kw)
+                if kw.get("reset"):
+                    return {
+                        "ok": True,
+                        "reset": True,
+                        "thread_key": thread_key,
+                        "source_kind": "message",
+                        "platform": "whatsapp",
+                        "canonical_chat_id": "whatsapp:123@g.us",
+                        "started_at": dt.datetime(2026, 12, 20, 12, 0, tzinfo=dt.timezone.utc),
+                    }
+                return {"ok": True, "reset": False, "thread_key": thread_key, "label": kw["label"], "score": kw["score"], "manual_override": True}
+
+            def override_sentiment_record(self, sentiment_id: int, **kw: Any) -> dict[str, Any]:
+                calls["override_record"] = (sentiment_id, kw)
+                return {"ok": True, "reset": False, "sentiment_id": sentiment_id, "label": kw["label"], "score": kw["score"], "parent_recomputed": True}
+
+        ctx = object.__new__(AlfredAdminContext)
+        ctx.pg = _FakePG()
+        ctx.debug_mode = True
+        ctx.sentiment = SentimentEngine(pg=ctx.pg, embedder=None)
+
+        sres = ctx.search_sentiment(
+            category="residents_dm",
+            days=30,
+            date_from="2026-12-01",
+            date_to="2026-12-27",
+            platform="whatsapp",
+            speaker="marta",
+            label="negative",
+            arc="escalation",
+            override_filter="manual",
+            sort="score_asc",
+            q="korek",
+            view="threads",
+            limit=25,
+            offset=0,
+        )
+        self.assertEqual(sres["total_matched"], 2)
+        self.assertEqual(calls["search"]["speaker"], "marta")
+        self.assertEqual(calls["search"]["date_from"], "2026-12-01")
+        self.assertEqual(calls["search"]["override_filter"], "manual")
+        self.assertEqual(calls["search"]["sort"], "score_asc")
+
+        ot = ctx.override_sentiment_thread(
+            thread_key="thr:message:abc",
+            label="positive",
+            score=0.65,
+            arc="resolution_positive",
+            emotions=["humor/luz"],
+            manual_note="Żart między nami",
+            propagate_to_turns=True,
+        )
+        self.assertTrue(ot["ok"])
+        self.assertTrue(ot["manual_override"])
+        self.assertEqual(calls["override_thread"][0], "thr:message:abc")
+        self.assertTrue(calls["override_thread"][1]["propagate_to_turns"])
+
+        or_res = ctx.override_sentiment_record(
+            sentiment_id=77,
+            label="neutral",
+            score=0.0,
+            emotions=["logistyka/sprawy"],
+            manual_note="Zwykła logistyka",
+            recompute_parent_thread=True,
+        )
+        self.assertTrue(or_res["ok"])
+        self.assertTrue(or_res["parent_recomputed"])
+        self.assertEqual(calls["override_record"][0], 77)
+
+
 if __name__ == "__main__":
     unittest.main()

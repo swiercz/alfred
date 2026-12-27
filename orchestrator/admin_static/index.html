@@ -2552,9 +2552,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
 
-          <!-- Granular Filters -->
-          <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px">
-            <select id="sent-days" class="select-sm" title="Zakres czasowy (wg oryginalnej daty wypowiedzi/wiadomości)">
+          <!-- Granular Async Filters (Row 1: Time Range, Channel, Chat, Person, Sentiment) -->
+          <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
+            <select id="sent-days" class="select-sm" title="Szybki zakres czasowy (wg oryginalnej daty rozmowy)">
               <option value="1">Ostatnie 24 h</option>
               <option value="7">Ostatnie 7 dni</option>
               <option value="30">Ostatnie 30 dni</option>
@@ -2562,27 +2562,66 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="365">Ostatni rok (365 dni)</option>
               <option value="0">Cała dostępna historia</option>
             </select>
-            <select id="sent-platform" class="select-sm" title="Filtruj po komunikatorze lub mikrofonach w domu">
+            <label class="sent-date-lbl" title="Początek własnego zakresu dat (nadpisuje szybki preset)">
+              <span>Od:</span>
+              <input type="date" id="sent-date-from" class="select-sm" />
+            </label>
+            <label class="sent-date-lbl" title="Koniec własnego zakresu dat (włącznie)">
+              <span>Do:</span>
+              <input type="date" id="sent-date-to" class="select-sm" />
+            </label>
+            <select id="sent-platform" class="select-sm" title="Filtruj po kanale komunikacji">
               <option value="">🌐 Wszystkie kanały</option>
               <option value="voice">🏠 Mikrofony w domu (L1)</option>
               <option value="whatsapp">💚 WhatsApp</option>
               <option value="messenger">💙 Messenger</option>
               <option value="signal">💬 Signal</option>
             </select>
-            <select id="sent-chat" class="select-sm" style="max-width:250px" title="Wybierz konkretny czat lub strefę domu">
+            <select id="sent-chat" class="select-sm" style="max-width:240px" title="Wybierz konkretny czat lub strefę domu">
               <option value="">💬 Wszystkie czaty / strefy…</option>
             </select>
-            <select id="sent-speaker" class="select-sm" style="max-width:220px" title="Filtruj po mówcy lub nadawcy">
+            <select id="sent-speaker" class="select-sm" style="max-width:210px" title="Filtruj po osobie / mówcy / nadawcy">
               <option value="">👤 Wszystkie osoby…</option>
             </select>
-            <select id="sent-label" class="select-sm" title="Filtruj po polaryzacji sentymentu">
-              <option value="">🎭 Wszystkie nastroje</option>
-              <option value="positive">😊 Tylko pozytywne</option>
-              <option value="neutral">⚖️ Tylko neutralne</option>
-              <option value="negative">⚡ Tylko napięte / negatywne</option>
+            <select id="sent-label" class="select-sm" title="Filtruj po przypisanym sentymencie">
+              <option value="">🎭 Wszystkie sentymenty</option>
+              <option value="positive">😊 Pozytywne</option>
+              <option value="neutral">⚖️ Neutralne</option>
+              <option value="negative">⚡ Napięte / negatywne</option>
             </select>
-            <input type="text" id="sent-q" placeholder="Szukaj frazy, tematu lub osoby…" style="min-width:190px;flex:1" />
           </div>
+
+          <!-- Async Full-Text Search & Advanced Filters (Row 2: Live Search, Arc, Override State, Sort) -->
+          <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
+            <div class="sent-search-input-wrap" style="flex:1;min-width:230px">
+              <input type="search" id="sent-q" placeholder="🔎 Szukaj asynchronicznie po treści rozmów, temacie, osobie, notatce…" autocomplete="off" />
+            </div>
+            <select id="sent-arc" class="select-sm" title="Filtruj wątki po przebiegu emocji">
+              <option value="">🌊 Wszystkie przebiegi</option>
+              <option value="resolution_positive">📉→📈 Napięcie → uspokojenie</option>
+              <option value="escalation">📈→📉 Eskalacja napięcia</option>
+              <option value="sustained_positive">☀️ Stabilnie ciepłe</option>
+              <option value="sustained_negative">⛈️ Utrzymujące się napięcie</option>
+              <option value="mixed_dynamic">🌊 Zmienna dynamika</option>
+              <option value="steady_neutral">⚖️ Rzeczowe / organizacyjne</option>
+            </select>
+            <select id="sent-override-filter" class="select-sm" title="Filtruj wg sposobu oceny (ręczne korekty vs kontekst vs auto)">
+              <option value="">🏷️ Wszystkie oceny</option>
+              <option value="manual">✍️ Tylko ręcznie zmienione</option>
+              <option value="context_adjusted">🎯 Skorygowane kontekstem</option>
+              <option value="auto">🤖 Tylko automatyczne</option>
+            </select>
+            <select id="sent-sort" class="select-sm" title="Kolejność wyników">
+              <option value="date_desc" selected>🕒 Najnowsze</option>
+              <option value="date_asc">🕒 Najstarsze</option>
+              <option value="score_asc">⚡ Najbardziej napięte</option>
+              <option value="score_desc">😊 Najbardziej pozytywne</option>
+              <option value="msgs_desc">🧵 Najdłuższe wątki</option>
+            </select>
+            <span id="sent-search-status" class="pill pill-muted">⚡ Gotowe</span>
+            <button type="button" id="btn-sent-reset-filters" class="btn btn-secondary btn-sm hidden" title="Wyczyść wszystkie aktywne filtry i wyszukiwanie">✖ Wyczyść filtry</button>
+          </div>
+          <div id="sent-active-filters" class="dbg-pills mt-4 hidden"></div>
 
           <!-- Backfill Bar -->
           <div class="sent-backfill-bar mt-8">
@@ -2698,23 +2737,26 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="card-header">
             <div>
               <h2 id="sent-drilldown-title">🧵 Ocenione wątki rozmów (analiza kontekstowa)</h2>
-              <div id="sent-drilldown-sub" class="muted-note mt-4">Każdy wątek oceniany jest jako spójny dialog (z przebiegiem emocji od początku do końca). Kliknij <strong>Rozwiń wiadomości</strong>, aby zobaczyć ocenę w kontekście vs solo.</div>
+              <div id="sent-drilldown-sub" class="muted-note mt-4">Każdy wątek oceniany jest jako spójny dialog. Możesz kliknąć <strong>😊 / ⚖️ / ⚡</strong> albo <strong>✏️ Edytuj</strong>, aby ręcznie skorygować sentyment wątku lub pojedynczej wiadomości (korekty przetrwają kolejne backfill-e).</div>
             </div>
             <span id="sent-items-pill" class="pill pill-muted">0 wyników</span>
           </div>
-          <div class="table-wrap mt-8" style="max-height:560px;overflow-y:auto">
+          <div class="table-wrap mt-8" style="max-height:600px;overflow-y:auto">
             <table class="data-table">
               <thead>
                 <tr id="sent-items-thead-row">
                   <th>Czas / Skala</th>
                   <th>Źródło / Kategoria</th>
                   <th>Uczestnicy</th>
-                  <th>Sentyment wątku &amp; Przebieg</th>
+                  <th>Sentyment &amp; Ręczna korekta</th>
                   <th>Kontekst rozmowy i przebieg dialogu</th>
                 </tr>
               </thead>
               <tbody id="sent-items-tbody"></tbody>
             </table>
+          </div>
+          <div id="sent-load-more-wrap" class="mt-8 hidden" style="text-align:center">
+            <button type="button" id="btn-sent-load-more" class="btn btn-secondary btn-sm">⬇️ Załaduj kolejne wyniki</button>
           </div>
         </div>
       </section>
@@ -3202,6 +3244,90 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
       </div>
       <div id="thread-stage" class="thread-stage mt-8"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Manual Sentiment Override (Thread or Individual Message/Utterance) -->
+  <div id="sent-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="card-header">
+        <div>
+          <h2 id="sent-edit-title">✏️ Ręczna korekta sentymentu</h2>
+          <div id="sent-edit-subtitle" class="muted-note mt-4"></div>
+        </div>
+        <button type="button" id="btn-sent-edit-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+
+      <div id="sent-edit-preview" class="alert alert-info mt-8" style="font-size:12.5px;line-height:1.5;max-height:130px;overflow-y:auto"></div>
+
+      <form id="sent-edit-form" class="mt-12" style="display:flex;flex-direction:column;gap:12px">
+        <div>
+          <label class="kv-key" style="display:block;margin-bottom:6px"><strong>1. Przypisany sentyment</strong></label>
+          <div id="sent-edit-label-btns" class="quick-prompts">
+            <button type="button" class="chip" data-sent-edit-lbl="positive">😊 Pozytywny</button>
+            <button type="button" class="chip" data-sent-edit-lbl="neutral">⚖️ Neutralny</button>
+            <button type="button" class="chip" data-sent-edit-lbl="negative">⚡ Napięty / negatywny</button>
+          </div>
+        </div>
+
+        <div>
+          <label class="kv-key" style="display:flex;justify-content:space-between;align-items:center">
+            <strong>2. Precyzyjny wynik (-1.00 do +1.00)</strong>
+            <strong id="sent-edit-score-val" style="font-size:14px">0.00</strong>
+          </label>
+          <input type="range" id="sent-edit-score" min="-1" max="1" step="0.05" value="0" style="width:100%;margin-top:4px" />
+          <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--text-muted)">
+            <span>-1.0 (silnie napięty)</span>
+            <span>0.0 (neutralny)</span>
+            <span>+1.0 (bardzo ciepły)</span>
+          </div>
+        </div>
+
+        <div id="sent-edit-arc-wrap">
+          <label class="kv-key" for="sent-edit-arc" style="display:block;margin-bottom:4px"><strong>3. Przebieg rozmowy (Arc)</strong></label>
+          <select id="sent-edit-arc" style="width:100%">
+            <option value="sustained_positive">☀️ Stabilnie ciepły wątek</option>
+            <option value="resolution_positive">📉→📈 Napięcie → uspokojenie / rozwiązanie</option>
+            <option value="steady_neutral">⚖️ Rzeczowy / organizacyjny</option>
+            <option value="mixed_dynamic">🌊 Zmienna dynamika</option>
+            <option value="escalation">📈→📉 Eskalacja napięcia</option>
+            <option value="sustained_negative">⛈️ Utrzymujące się napięcie</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="kv-key" style="display:block;margin-bottom:6px"><strong>Emocje i tony (wybierz do 3)</strong></label>
+          <div id="sent-edit-emotions" class="quick-prompts">
+            <button type="button" class="chip" data-sent-emo="ciepło/radość">ciepło/radość</button>
+            <button type="button" class="chip" data-sent-emo="wdzięczność/wsparcie">wdzięczność/wsparcie</button>
+            <button type="button" class="chip" data-sent-emo="humor/luz">humor/luz</button>
+            <button type="button" class="chip" data-sent-emo="logistyka/sprawy">logistyka/sprawy</button>
+            <button type="button" class="chip" data-sent-emo="stres/pośpiech">stres/pośpiech</button>
+            <button type="button" class="chip" data-sent-emo="zmęczenie">zmęczenie</button>
+            <button type="button" class="chip" data-sent-emo="napięcie/irytacja">napięcie/irytacja</button>
+            <button type="button" class="chip" data-sent-emo="troska/niepokój">troska/niepokój</button>
+          </div>
+          <input type="text" id="sent-edit-custom-emo" class="mt-4" placeholder="Opcjonalny własny tag emocji (np. ironia/żart)…" style="width:100%" />
+        </div>
+
+        <div>
+          <label class="kv-key" for="sent-edit-note" style="display:block;margin-bottom:4px"><strong>Notatka korekty (opcjonalnie)</strong></label>
+          <input type="text" id="sent-edit-note" placeholder="Np. Żart między nami, nie napięcie…" style="width:100%" maxlength="260" />
+        </div>
+
+        <label class="chk" id="sent-edit-prop-wrap">
+          <input type="checkbox" id="sent-edit-prop" />
+          <span id="sent-edit-prop-lbl">Zastosuj również jako kontekst do nieedytowanych wiadomości w tym wątku</span>
+        </label>
+
+        <div class="btn-row" style="justify-content:space-between;margin-top:4px;flex-wrap:wrap;gap:8px">
+          <button type="button" id="btn-sent-edit-reset" class="btn btn-secondary btn-sm hidden" title="Usuwa ręczną korektę i przelicza ten wpis ponownie lokalnym silnikiem E5">↩️ Przywróć ocenę automatyczną</button>
+          <div class="btn-row" style="margin-left:auto">
+            <button type="button" id="btn-sent-edit-cancel" class="btn btn-secondary btn-sm">Anuluj</button>
+            <button type="submit" id="btn-sent-edit-save" class="btn btn-primary btn-sm">💾 Zapisz ręczną korektę</button>
+          </div>
+        </div>
+      </form>
     </div>
   </div>
 

@@ -1925,8 +1925,14 @@ class PostgresStore:
                     first_source_id BIGINT NOT NULL DEFAULT 0,
                     last_source_id BIGINT NOT NULL DEFAULT 0,
                     analyzer TEXT NOT NULL DEFAULT 'e5+lexicon+thread',
+                    manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+                    manual_note TEXT NOT NULL DEFAULT '',
+                    manual_updated_at TIMESTAMPTZ,
                     analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+                ALTER TABLE sentiment_threads ADD COLUMN IF NOT EXISTS manual_override BOOLEAN NOT NULL DEFAULT FALSE;
+                ALTER TABLE sentiment_threads ADD COLUMN IF NOT EXISTS manual_note TEXT NOT NULL DEFAULT '';
+                ALTER TABLE sentiment_threads ADD COLUMN IF NOT EXISTS manual_updated_at TIMESTAMPTZ;
                 CREATE INDEX IF NOT EXISTS idx_sentiment_threads_ended ON sentiment_threads (ended_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_threads_cat_ended ON sentiment_threads (category, ended_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_threads_scope ON sentiment_threads (scope, ended_at DESC);
@@ -1955,12 +1961,18 @@ class PostgresStore:
                     emotions TEXT[] NOT NULL DEFAULT '{}',
                     excerpt TEXT NOT NULL DEFAULT '',
                     analyzer TEXT NOT NULL DEFAULT 'e5+lexicon+thread',
+                    manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+                    manual_note TEXT NOT NULL DEFAULT '',
+                    manual_updated_at TIMESTAMPTZ,
                     analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     UNIQUE (source_kind, source_id)
                 );
                 ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS thread_key TEXT;
                 ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS raw_score DOUBLE PRECISION;
                 ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS context_adjusted BOOLEAN NOT NULL DEFAULT FALSE;
+                ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS manual_override BOOLEAN NOT NULL DEFAULT FALSE;
+                ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS manual_note TEXT NOT NULL DEFAULT '';
+                ALTER TABLE sentiment_records ADD COLUMN IF NOT EXISTS manual_updated_at TIMESTAMPTZ;
                 CREATE INDEX IF NOT EXISTS idx_sentiment_occurred ON sentiment_records (occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_cat_occ ON sentiment_records (category, occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_scope ON sentiment_records (scope, occurred_at DESC);
@@ -9466,19 +9478,19 @@ class PostgresStore:
                         message_count = EXCLUDED.message_count,
                         participants = EXCLUDED.participants,
                         participant_ids = EXCLUDED.participant_ids,
-                        score = EXCLUDED.score,
-                        label = EXCLUDED.label,
-                        confidence = EXCLUDED.confidence,
+                        score = CASE WHEN sentiment_threads.manual_override THEN sentiment_threads.score ELSE EXCLUDED.score END,
+                        label = CASE WHEN sentiment_threads.manual_override THEN sentiment_threads.label ELSE EXCLUDED.label END,
+                        confidence = CASE WHEN sentiment_threads.manual_override THEN sentiment_threads.confidence ELSE EXCLUDED.confidence END,
                         opening_score = EXCLUDED.opening_score,
                         closing_score = EXCLUDED.closing_score,
-                        arc = EXCLUDED.arc,
-                        emotions = EXCLUDED.emotions,
+                        arc = CASE WHEN sentiment_threads.manual_override THEN sentiment_threads.arc ELSE EXCLUDED.arc END,
+                        emotions = CASE WHEN sentiment_threads.manual_override THEN sentiment_threads.emotions ELSE EXCLUDED.emotions END,
                         topic = EXCLUDED.topic,
                         dialogue_preview = EXCLUDED.dialogue_preview,
                         context_note = EXCLUDED.context_note,
                         first_source_id = EXCLUDED.first_source_id,
                         last_source_id = EXCLUDED.last_source_id,
-                        analyzer = EXCLUDED.analyzer,
+                        analyzer = CASE WHEN sentiment_threads.manual_override THEN sentiment_threads.analyzer ELSE EXCLUDED.analyzer END,
                         analyzed_at = NOW()
                     """,
                     (
@@ -9521,6 +9533,7 @@ class PostgresStore:
                         """
                         DELETE FROM sentiment_threads
                         WHERE source_kind = %s AND platform = %s AND canonical_chat_id = %s
+                          AND NOT manual_override
                           AND NOT (thread_key = ANY(%s))
                         """,
                         (str(r_kind), str(r_plat), str(r_canon), kept_keys),
@@ -9530,6 +9543,7 @@ class PostgresStore:
                         """
                         DELETE FROM sentiment_threads
                         WHERE source_kind = %s AND platform = %s AND canonical_chat_id = %s
+                          AND NOT manual_override
                         """,
                         (str(r_kind), str(r_plat), str(r_canon)),
                     )
@@ -9555,7 +9569,8 @@ class PostgresStore:
                        st.scope, st.started_at, st.ended_at, st.turn_count, st.message_count,
                        st.participants, st.score, st.label, st.confidence,
                        st.opening_score, st.closing_score, st.arc, st.emotions,
-                       st.topic, st.dialogue_preview, st.context_note, st.analyzer
+                       st.topic, st.dialogue_preview, st.context_note, st.analyzer,
+                       st.manual_override, st.manual_note, st.manual_updated_at
                 FROM sentiment_threads st
                 WHERE st.thread_key = %s AND {scope_th}
                 LIMIT 1
@@ -9593,12 +9608,16 @@ class PostgresStore:
                 "dialogue_preview": str(tr[24] or ""),
                 "context_note": str(tr[25] or ""),
                 "analyzer": str(tr[26] or "e5+lexicon+thread"),
+                "manual_override": bool(tr[27]),
+                "manual_note": str(tr[28] or ""),
+                "manual_updated_at": tr[29].isoformat() if tr[29] else None,
             }
             cur.execute(
                 f"""
                 SELECT sr.sentiment_id, sr.source_kind, sr.source_id, sr.speaker_id, sr.speaker_name,
                        sr.occurred_at, sr.score, sr.raw_score, sr.context_adjusted,
-                       sr.label, sr.confidence, sr.emotions, sr.excerpt, sr.analyzer
+                       sr.label, sr.confidence, sr.emotions, sr.excerpt, sr.analyzer,
+                       sr.manual_override, sr.manual_note, sr.manual_updated_at
                 FROM sentiment_records sr
                 WHERE sr.thread_key = %s AND {scope_sr}
                 ORDER BY sr.occurred_at ASC, sr.source_id ASC
@@ -9622,10 +9641,131 @@ class PostgresStore:
                     "emotions": list(r[11] or []),
                     "excerpt": str(r[12] or ""),
                     "analyzer": str(r[13] or "e5+lexicon+thread"),
+                    "manual_override": bool(r[14]),
+                    "manual_note": str(r[15] or ""),
+                    "manual_updated_at": r[16].isoformat() if r[16] else None,
                 }
                 for r in cur.fetchall()
             ]
         return {"thread": thread, "turns": turns}
+
+    def fetch_sentiment_thread_source_items(
+        self,
+        thread_key: str,
+        *,
+        include_vaults: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Fetch raw source rows for ONE specific `thread_key` so resetting an override re-scores only that thread (<0.5s)."""
+        tkey = (thread_key or "").strip()
+        if not tkey:
+            return []
+        out: list[dict[str, Any]] = []
+        with self._tx() as cur:
+            cur.execute("SELECT source_kind FROM sentiment_threads WHERE thread_key = %s LIMIT 1", (tkey,))
+            row = cur.fetchone()
+            if not row:
+                return []
+            sk = str(row[0])
+            if sk == "l1":
+                scope_sql = "TRUE" if include_vaults else "u.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(u.flags))"
+                cur.execute(
+                    f"""
+                    SELECT u.utterance_id,
+                           COALESCE(NULLIF(BTRIM(u.zone), ''), 'salon') AS zone_k,
+                           u.speaker,
+                           COALESCE(p.display_name, u.speaker) AS speaker_name,
+                           COALESCE(NULLIF(BTRIM(u.text_refined), ''), u.text) AS eff_text,
+                           u.scope,
+                           u.ts,
+                           u.session_id,
+                           l2.active_topic,
+                           l2.rolling_summary,
+                           sr.thread_key
+                    FROM sentiment_records sr
+                    JOIN memory_l1 u ON sr.source_kind = 'l1' AND sr.source_id = u.utterance_id
+                    LEFT JOIN persons p ON LOWER(p.person_id) = LOWER(u.speaker)
+                    LEFT JOIN memory_l2 l2 ON l2.session_id = u.session_id
+                    WHERE sr.thread_key = %s AND {scope_sql}
+                    ORDER BY u.ts ASC, u.utterance_id ASC
+                    LIMIT 200
+                    """,
+                    (tkey,),
+                )
+                for r in cur.fetchall():
+                    out.append(
+                        {
+                            "source_kind": "l1",
+                            "source_id": int(r[0]),
+                            "platform": "voice",
+                            "chat_id": str(r[1] or "salon"),
+                            "canonical_chat_id": f"voice:{r[1] or 'salon'}",
+                            "chat_name": f"Dom: {r[1] or 'salon'}",
+                            "is_group": False,
+                            "owner_user_id": str(r[2] or "przemek"),
+                            "speaker_id": str(r[2] or "unknown"),
+                            "speaker_name": str(r[3] or r[2] or "?"),
+                            "text": str(r[4] or ""),
+                            "scope": str(r[5] or "HOUSEHOLD"),
+                            "occurred_at": r[6],
+                            "l2_session_id": str(r[7]) if r[7] else None,
+                            "l2_topic": str(r[8] or ""),
+                            "l2_summary": str(r[9] or ""),
+                            "existing_thread_key": str(r[10]) if r[10] else tkey,
+                        }
+                    )
+            else:
+                scope_sql = "TRUE" if include_vaults else "ma.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(ma.flags))"
+                cur.execute(
+                    f"""
+                    SELECT ma.msg_id,
+                           ma.platform,
+                           ma.chat_id,
+                           COALESCE(NULLIF(BTRIM(ma.canonical_chat_id), ''), ma.chat_id) AS canon_id,
+                           ma.chat_name,
+                           ma.is_group,
+                           ma.owner_user_id,
+                           ma.sender_person_id,
+                           COALESCE(p.display_name, ma.sender_name, ma.sender_person_id, '?') AS sender_disp,
+                           ma.content,
+                           ma.scope,
+                           ma.sent_at,
+                           ma.l2_session_id,
+                           l2.active_topic,
+                           l2.rolling_summary,
+                           sr.thread_key
+                    FROM sentiment_records sr
+                    JOIN messages_archive ma ON sr.source_kind = 'message' AND sr.source_id = ma.msg_id
+                    LEFT JOIN persons p ON LOWER(p.person_id) = LOWER(ma.sender_person_id)
+                    LEFT JOIN memory_l2 l2 ON l2.session_id = ma.l2_session_id
+                    WHERE sr.thread_key = %s AND {scope_sql}
+                    ORDER BY ma.sent_at ASC, ma.msg_id ASC
+                    LIMIT 200
+                    """,
+                    (tkey,),
+                )
+                for r in cur.fetchall():
+                    out.append(
+                        {
+                            "source_kind": "message",
+                            "source_id": int(r[0]),
+                            "platform": str(r[1] or "whatsapp"),
+                            "chat_id": str(r[2] or ""),
+                            "canonical_chat_id": str(r[3] or ""),
+                            "chat_name": str(r[4] or r[2] or ""),
+                            "is_group": bool(r[5]),
+                            "owner_user_id": str(r[6] or "przemek"),
+                            "speaker_id": str(r[7]) if r[7] else None,
+                            "speaker_name": str(r[8] or "?"),
+                            "text": str(r[9] or ""),
+                            "scope": str(r[10] or "HOUSEHOLD"),
+                            "occurred_at": r[11],
+                            "l2_session_id": str(r[12]) if r[12] else None,
+                            "l2_topic": str(r[13] or ""),
+                            "l2_summary": str(r[14] or ""),
+                            "existing_thread_key": str(r[15]) if r[15] else tkey,
+                        }
+                    )
+        return out
 
     def fetch_sentiment_candidates(
         self,
@@ -9795,14 +9935,14 @@ class PostgresStore:
                         speaker_name = EXCLUDED.speaker_name,
                         scope = EXCLUDED.scope,
                         occurred_at = EXCLUDED.occurred_at,
-                        score = EXCLUDED.score,
+                        score = CASE WHEN sentiment_records.manual_override THEN sentiment_records.score ELSE EXCLUDED.score END,
                         raw_score = EXCLUDED.raw_score,
-                        context_adjusted = EXCLUDED.context_adjusted,
-                        label = EXCLUDED.label,
-                        confidence = EXCLUDED.confidence,
-                        emotions = EXCLUDED.emotions,
+                        context_adjusted = CASE WHEN sentiment_records.manual_override THEN sentiment_records.context_adjusted ELSE EXCLUDED.context_adjusted END,
+                        label = CASE WHEN sentiment_records.manual_override THEN sentiment_records.label ELSE EXCLUDED.label END,
+                        confidence = CASE WHEN sentiment_records.manual_override THEN sentiment_records.confidence ELSE EXCLUDED.confidence END,
+                        emotions = CASE WHEN sentiment_records.manual_override THEN sentiment_records.emotions ELSE EXCLUDED.emotions END,
                         excerpt = EXCLUDED.excerpt,
-                        analyzer = EXCLUDED.analyzer,
+                        analyzer = CASE WHEN sentiment_records.manual_override THEN sentiment_records.analyzer ELSE EXCLUDED.analyzer END,
                         analyzed_at = NOW()
                     """,
                     (
@@ -9831,16 +9971,86 @@ class PostgresStore:
                 saved += 1
         return saved
 
+    @staticmethod
+    def _parse_sentiment_time_bounds(
+        days: int | None,
+        date_from: str = "",
+        date_to: str = "",
+    ) -> tuple[dt.datetime | None, dt.datetime | None, dt.datetime | None]:
+        """Return `(start_utc, end_utc, prev_start_utc)` supporting either explicit `date_from`/`date_to` or `days`."""
+        from zoneinfo import ZoneInfo  # noqa: PLC0415
+
+        tz_pl = ZoneInfo("Europe/Warsaw")
+        now_utc = dt.datetime.now(dt.timezone.utc)
+        df = (date_from or "").strip()
+        dt_s = (date_to or "").strip()
+
+        def _parse_bound(raw: str, end_of_day: bool) -> dt.datetime | None:
+            if not raw:
+                return None
+            try:
+                if len(raw) == 10 and raw[4] == "-" and raw[7] == "-":
+                    d_only = dt.date.fromisoformat(raw)
+                    t_part = dt.time(23, 59, 59, 999999) if end_of_day else dt.time(0, 0, 0)
+                    return dt.datetime.combine(d_only, t_part, tzinfo=tz_pl).astimezone(dt.timezone.utc)
+                parsed = coerce_utc_datetime(raw)
+                return parsed
+            except Exception:
+                return None
+
+        start_dt = _parse_bound(df, False)
+        end_dt = _parse_bound(dt_s, True)
+        if start_dt is not None or end_dt is not None:
+            prev_start: dt.datetime | None = None
+            if start_dt is not None:
+                eff_end = end_dt or now_utc
+                span = eff_end - start_dt
+                if span.total_seconds() >= 3600:
+                    prev_start = start_dt - span
+            return start_dt, end_dt, prev_start
+
+        d_int = max(0, min(int(days if days is not None else 30), 3650))
+        if d_int > 0:
+            cutoff = now_utc - dt.timedelta(days=d_int)
+            return cutoff, None, now_utc - dt.timedelta(days=d_int * 2)
+        return None, None, None
+
+    @staticmethod
+    def _sentiment_order_sql(view_mode: str, sort: str) -> str:
+        s = (sort or "date_desc").strip().lower()
+        if view_mode == "threads":
+            mapping = {
+                "date_desc": "st.ended_at DESC, st.thread_id DESC",
+                "date_asc": "st.ended_at ASC, st.thread_id ASC",
+                "score_asc": "st.score ASC, st.ended_at DESC",
+                "score_desc": "st.score DESC, st.ended_at DESC",
+                "msgs_desc": "st.message_count DESC, st.ended_at DESC",
+            }
+            return mapping.get(s, mapping["date_desc"])
+        mapping_sr = {
+            "date_desc": "sr.occurred_at DESC, sr.sentiment_id DESC",
+            "date_asc": "sr.occurred_at ASC, sr.sentiment_id ASC",
+            "score_asc": "sr.score ASC, sr.occurred_at DESC",
+            "score_desc": "sr.score DESC, sr.occurred_at DESC",
+            "msgs_desc": "sr.occurred_at DESC, sr.sentiment_id DESC",
+        }
+        return mapping_sr.get(s, mapping_sr["date_desc"])
+
     def query_sentiment_overview(
         self,
         *,
         category: str = "all",
         days: int = 30,
+        date_from: str = "",
+        date_to: str = "",
         platform: str = "",
         chat_id: str = "",
         zone: str = "",
         speaker: str = "",
         label: str = "",
+        arc: str = "",
+        override_filter: str = "",
+        sort: str = "date_desc",
         q: str = "",
         view: str = "threads",
         include_vaults: bool = False,
@@ -9854,17 +10064,20 @@ class PostgresStore:
         if view_mode not in ("threads", "messages"):
             view_mode = "threads"
         d_int = max(0, min(int(days if days is not None else 30), 3650))
+        df_s = (date_from or "").strip()
+        dt_s = (date_to or "").strip()
         plat_f = (platform or "").strip().lower()
         cid_f = (chat_id or "").strip()
         zone_f = (zone or "").strip().lower()
         sp_f = (speaker or "").strip().lower()
         lbl_f = (label or "").strip().lower()
+        arc_f = (arc or "").strip().lower()
+        ov_f = (override_filter or "").strip().lower()
+        sort_f = (sort or "date_desc").strip().lower()
         q_f = (q or "").strip()
         lim = max(10, min(int(limit), 200))
 
-        now_utc = dt.datetime.now(dt.timezone.utc)
-        cutoff = (now_utc - dt.timedelta(days=d_int)) if d_int > 0 else None
-        prev_start = (now_utc - dt.timedelta(days=d_int * 2)) if d_int > 0 else None
+        cutoff, end_cutoff, prev_start = self._parse_sentiment_time_bounds(d_int, df_s, dt_s)
 
         scope_sr = "TRUE" if include_vaults else "sr.scope NOT LIKE 'PRIVATE:%%'"
         scope_st = "TRUE" if include_vaults else "st.scope NOT LIKE 'PRIVATE:%%'"
@@ -9879,6 +10092,9 @@ class PostgresStore:
             if include_time and cutoff is not None:
                 clauses.append("sr.occurred_at >= %s")
                 params.append(cutoff)
+            if include_time and end_cutoff is not None:
+                clauses.append("sr.occurred_at <= %s")
+                params.append(end_cutoff)
             if include_category and cat != "all":
                 clauses.append("sr.category = %s")
                 params.append(cat)
@@ -9897,10 +10113,18 @@ class PostgresStore:
             if include_label and lbl_f in ("positive", "neutral", "negative"):
                 clauses.append("sr.label = %s")
                 params.append(lbl_f)
+            if ov_f == "manual":
+                clauses.append("sr.manual_override = TRUE")
+            elif ov_f == "context_adjusted":
+                clauses.append("sr.context_adjusted = TRUE")
+            elif ov_f == "auto":
+                clauses.append("sr.manual_override = FALSE")
             if q_f:
-                clauses.append("(sr.excerpt ILIKE %s OR sr.chat_name ILIKE %s OR sr.speaker_name ILIKE %s)")
+                clauses.append(
+                    "(sr.excerpt ILIKE %s OR sr.chat_name ILIKE %s OR sr.speaker_name ILIKE %s OR sr.manual_note ILIKE %s)"
+                )
                 pat = f"%{q_f}%"
-                params.extend([pat, pat, pat])
+                params.extend([pat, pat, pat, pat])
             return " AND ".join(clauses), params
 
         def _build_st_where(
@@ -9911,6 +10135,9 @@ class PostgresStore:
             if include_time and cutoff is not None:
                 clauses.append("st.ended_at >= %s")
                 params.append(cutoff)
+            if include_time and end_cutoff is not None:
+                clauses.append("st.ended_at <= %s")
+                params.append(end_cutoff)
             if include_category and cat != "all":
                 clauses.append("st.category = %s")
                 params.append(cat)
@@ -9931,12 +10158,27 @@ class PostgresStore:
             if include_label and lbl_f in ("positive", "neutral", "negative"):
                 clauses.append("st.label = %s")
                 params.append(lbl_f)
+            if arc_f:
+                clauses.append("st.arc = %s")
+                params.append(arc_f)
+            if ov_f == "manual":
+                clauses.append(
+                    "(st.manual_override = TRUE OR EXISTS (SELECT 1 FROM sentiment_records sr_m WHERE sr_m.thread_key = st.thread_key AND sr_m.manual_override = TRUE))"
+                )
+            elif ov_f == "context_adjusted":
+                clauses.append(
+                    "EXISTS (SELECT 1 FROM sentiment_records sr_c WHERE sr_c.thread_key = st.thread_key AND sr_c.context_adjusted = TRUE)"
+                )
+            elif ov_f == "auto":
+                clauses.append("st.manual_override = FALSE")
             if q_f:
                 clauses.append(
-                    "(st.topic ILIKE %s OR st.dialogue_preview ILIKE %s OR st.chat_name ILIKE %s OR st.context_note ILIKE %s)"
+                    "(st.topic ILIKE %s OR st.dialogue_preview ILIKE %s OR st.chat_name ILIKE %s "
+                    "OR st.context_note ILIKE %s OR st.manual_note ILIKE %s "
+                    "OR EXISTS (SELECT 1 FROM sentiment_records sr_q WHERE sr_q.thread_key = st.thread_key AND (sr_q.excerpt ILIKE %s OR sr_q.speaker_name ILIKE %s)))"
                 )
                 pat = f"%{q_f}%"
-                params.extend([pat, pat, pat, pat])
+                params.extend([pat, pat, pat, pat, pat, pat, pat])
             return " AND ".join(clauses), params
 
         def _row_to_thread(r: Any) -> dict[str, Any]:
@@ -9968,6 +10210,9 @@ class PostgresStore:
                 "dialogue_preview": str(r[24] or ""),
                 "context_note": str(r[25] or ""),
                 "analyzer": str(r[26] or "e5+lexicon+thread"),
+                "manual_override": bool(r[27]),
+                "manual_note": str(r[28] or ""),
+                "manual_updated_at": r[29].isoformat() if r[29] else None,
             }
 
         def _row_to_item(r: Any) -> dict[str, Any]:
@@ -9993,6 +10238,9 @@ class PostgresStore:
                 "emotions": list(r[18] or []),
                 "excerpt": str(r[19] or ""),
                 "analyzer": str(r[20] or "e5+lexicon+thread"),
+                "manual_override": bool(r[21]),
+                "manual_note": str(r[22] or ""),
+                "manual_updated_at": r[23].isoformat() if r[23] else None,
             }
 
         st_cols = """
@@ -10001,13 +10249,15 @@ class PostgresStore:
             st.scope, st.started_at, st.ended_at, st.turn_count, st.message_count,
             st.participants, st.score, st.label, st.confidence,
             st.opening_score, st.closing_score, st.arc, st.emotions,
-            st.topic, st.dialogue_preview, st.context_note, st.analyzer
+            st.topic, st.dialogue_preview, st.context_note, st.analyzer,
+            st.manual_override, st.manual_note, st.manual_updated_at
         """
         sr_cols = """
             sr.sentiment_id, sr.source_kind, sr.source_id, sr.thread_key, sr.category, sr.platform,
             sr.chat_id, sr.chat_name, sr.is_group, sr.speaker_id, sr.speaker_name,
             sr.scope, sr.occurred_at, sr.score, sr.raw_score, sr.context_adjusted,
-            sr.label, sr.confidence, sr.emotions, sr.excerpt, sr.analyzer
+            sr.label, sr.confidence, sr.emotions, sr.excerpt, sr.analyzer,
+            sr.manual_override, sr.manual_note, sr.manual_updated_at
         """
 
         with self._tx() as cur:
@@ -10528,14 +10778,16 @@ class PostgresStore:
                 }
 
             # 7. Threads drilldown + contextual messages drilldown
+            order_st = self._sentiment_order_sql("threads", sort_f)
+            order_sr = self._sentiment_order_sql("messages", sort_f)
             cur.execute(
-                f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} ORDER BY st.ended_at DESC LIMIT %s",
+                f"SELECT {st_cols} FROM sentiment_threads st WHERE {where_st} ORDER BY {order_st} LIMIT %s",
                 tuple(params_st + [lim]),
             )
             threads = [_row_to_thread(r) for r in cur.fetchall()]
 
             cur.execute(
-                f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} ORDER BY sr.occurred_at DESC LIMIT %s",
+                f"SELECT {sr_cols} FROM sentiment_records sr WHERE {where_sr} ORDER BY {order_sr} LIMIT %s",
                 tuple(params_sr + [lim]),
             )
             items = [_row_to_item(r) for r in cur.fetchall()]
@@ -10616,11 +10868,16 @@ class PostgresStore:
             "filters": {
                 "category": cat,
                 "days": d_int,
+                "date_from": df_s,
+                "date_to": dt_s,
                 "platform": plat_f,
                 "chat_id": cid_f,
                 "zone": zone_f,
                 "speaker": sp_f,
                 "label": lbl_f,
+                "arc": arc_f,
+                "override_filter": ov_f,
+                "sort": sort_f,
                 "q": q_f,
                 "view": view_mode,
             },
@@ -10645,6 +10902,617 @@ class PostgresStore:
                 "chats": avail_chats,
                 "speakers": avail_speakers,
             },
+        }
+
+    def search_sentiment(
+        self,
+        *,
+        category: str = "all",
+        days: int = 90,
+        date_from: str = "",
+        date_to: str = "",
+        platform: str = "",
+        chat_id: str = "",
+        zone: str = "",
+        speaker: str = "",
+        label: str = "",
+        arc: str = "",
+        override_filter: str = "",
+        sort: str = "date_desc",
+        q: str = "",
+        view: str = "threads",
+        include_vaults: bool = False,
+        limit: int = 40,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Fast lightweight paginated search over conversation threads OR contextual records (for async UI search)."""
+        import time as _time  # noqa: PLC0415
+
+        t0 = _time.monotonic()
+        cat = (category or "all").strip().lower()
+        if cat not in ("all", "residents_dm", "home_voice", "group_chats", "other_dm"):
+            cat = "all"
+        view_mode = (view or "threads").strip().lower()
+        if view_mode not in ("threads", "messages"):
+            view_mode = "threads"
+        d_int = max(0, min(int(days if days is not None else 90), 3650))
+        df_s = (date_from or "").strip()
+        dt_s = (date_to or "").strip()
+        plat_f = (platform or "").strip().lower()
+        cid_f = (chat_id or "").strip()
+        zone_f = (zone or "").strip().lower()
+        sp_f = (speaker or "").strip().lower()
+        lbl_f = (label or "").strip().lower()
+        arc_f = (arc or "").strip().lower()
+        ov_f = (override_filter or "").strip().lower()
+        sort_f = (sort or "date_desc").strip().lower()
+        q_f = (q or "").strip()
+        lim = max(5, min(int(limit), 150))
+        off = max(0, int(offset))
+
+        cutoff, end_cutoff, _ = self._parse_sentiment_time_bounds(d_int, df_s, dt_s)
+        scope_sr = "TRUE" if include_vaults else "sr.scope NOT LIKE 'PRIVATE:%%'"
+        scope_st = "TRUE" if include_vaults else "st.scope NOT LIKE 'PRIVATE:%%'"
+
+        with self._tx() as cur:
+            if view_mode == "threads":
+                clauses = [scope_st]
+                params: list[Any] = []
+                if cutoff is not None:
+                    clauses.append("st.ended_at >= %s")
+                    params.append(cutoff)
+                if end_cutoff is not None:
+                    clauses.append("st.ended_at <= %s")
+                    params.append(end_cutoff)
+                if cat != "all":
+                    clauses.append("st.category = %s")
+                    params.append(cat)
+                if plat_f:
+                    clauses.append("st.platform = %s")
+                    params.append(plat_f)
+                if cid_f:
+                    clauses.append("st.chat_id = %s")
+                    params.append(cid_f)
+                if zone_f:
+                    clauses.append("st.source_kind = 'l1' AND LOWER(st.chat_id) = %s")
+                    params.append(zone_f)
+                if sp_f:
+                    clauses.append("(%s = ANY(st.participant_ids) OR LOWER(st.participants::text) LIKE %s)")
+                    params.extend([sp_f, f"%{sp_f}%"])
+                if lbl_f in ("positive", "neutral", "negative"):
+                    clauses.append("st.label = %s")
+                    params.append(lbl_f)
+                if arc_f:
+                    clauses.append("st.arc = %s")
+                    params.append(arc_f)
+                if ov_f == "manual":
+                    clauses.append(
+                        "(st.manual_override = TRUE OR EXISTS (SELECT 1 FROM sentiment_records sr_m WHERE sr_m.thread_key = st.thread_key AND sr_m.manual_override = TRUE))"
+                    )
+                elif ov_f == "context_adjusted":
+                    clauses.append(
+                        "EXISTS (SELECT 1 FROM sentiment_records sr_c WHERE sr_c.thread_key = st.thread_key AND sr_c.context_adjusted = TRUE)"
+                    )
+                elif ov_f == "auto":
+                    clauses.append("st.manual_override = FALSE")
+                if q_f:
+                    clauses.append(
+                        "(st.topic ILIKE %s OR st.dialogue_preview ILIKE %s OR st.chat_name ILIKE %s "
+                        "OR st.context_note ILIKE %s OR st.manual_note ILIKE %s "
+                        "OR EXISTS (SELECT 1 FROM sentiment_records sr_q WHERE sr_q.thread_key = st.thread_key AND (sr_q.excerpt ILIKE %s OR sr_q.speaker_name ILIKE %s)))"
+                    )
+                    pat = f"%{q_f}%"
+                    params.extend([pat, pat, pat, pat, pat, pat, pat])
+                where_sql = " AND ".join(clauses)
+                order_sql = self._sentiment_order_sql("threads", sort_f)
+
+                cur.execute(f"SELECT COUNT(*), COALESCE(SUM(st.message_count), 0) FROM sentiment_threads st WHERE {where_sql}", tuple(params))
+                cnt_r = cur.fetchone() or (0, 0)
+                total_matched = int(cnt_r[0] or 0)
+                total_msgs = int(cnt_r[1] or 0)
+
+                cur.execute(
+                    f"""
+                    SELECT st.thread_id, st.thread_key, st.source_kind, st.category, st.platform,
+                           st.chat_id, st.canonical_chat_id, st.chat_name, st.is_group, st.l2_session_id,
+                           st.scope, st.started_at, st.ended_at, st.turn_count, st.message_count,
+                           st.participants, st.score, st.label, st.confidence,
+                           st.opening_score, st.closing_score, st.arc, st.emotions,
+                           st.topic, st.dialogue_preview, st.context_note, st.analyzer,
+                           st.manual_override, st.manual_note, st.manual_updated_at
+                    FROM sentiment_threads st
+                    WHERE {where_sql}
+                    ORDER BY {order_sql}
+                    LIMIT %s OFFSET %s
+                    """,
+                    tuple(params + [lim, off]),
+                )
+                threads = [
+                    {
+                        "thread_id": int(r[0]),
+                        "thread_key": str(r[1]),
+                        "source_kind": str(r[2]),
+                        "category": str(r[3]),
+                        "platform": str(r[4]),
+                        "chat_id": str(r[5] or ""),
+                        "canonical_chat_id": str(r[6] or ""),
+                        "chat_name": str(r[7] or ""),
+                        "is_group": bool(r[8]),
+                        "l2_session_id": str(r[9]) if r[9] else None,
+                        "scope": str(r[10] or "HOUSEHOLD"),
+                        "started_at": r[11].isoformat() if r[11] else None,
+                        "ended_at": r[12].isoformat() if r[12] else None,
+                        "turn_count": int(r[13] or 1),
+                        "message_count": int(r[14] or 1),
+                        "participants": list(r[15] or []),
+                        "score": round(float(r[16] or 0.0), 3),
+                        "label": str(r[17]),
+                        "confidence": round(float(r[18] or 0.0), 2),
+                        "opening_score": round(float(r[19] or 0.0), 3),
+                        "closing_score": round(float(r[20] or 0.0), 3),
+                        "arc": str(r[21] or "steady_neutral"),
+                        "emotions": list(r[22] or []),
+                        "topic": str(r[23] or ""),
+                        "dialogue_preview": str(r[24] or ""),
+                        "context_note": str(r[25] or ""),
+                        "analyzer": str(r[26] or "e5+lexicon+thread"),
+                        "manual_override": bool(r[27]),
+                        "manual_note": str(r[28] or ""),
+                        "manual_updated_at": r[29].isoformat() if r[29] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+                return {
+                    "view": "threads",
+                    "total_matched": total_matched,
+                    "total_messages": total_msgs,
+                    "limit": lim,
+                    "offset": off,
+                    "has_more": (off + len(threads)) < total_matched,
+                    "elapsed_ms": round((_time.monotonic() - t0) * 1000.0, 1),
+                    "threads": threads,
+                    "items": [],
+                }
+
+            # Messages view
+            clauses = [scope_sr]
+            params = []
+            if cutoff is not None:
+                clauses.append("sr.occurred_at >= %s")
+                params.append(cutoff)
+            if end_cutoff is not None:
+                clauses.append("sr.occurred_at <= %s")
+                params.append(end_cutoff)
+            if cat != "all":
+                clauses.append("sr.category = %s")
+                params.append(cat)
+            if plat_f:
+                clauses.append("sr.platform = %s")
+                params.append(plat_f)
+            if cid_f:
+                clauses.append("sr.chat_id = %s")
+                params.append(cid_f)
+            if zone_f:
+                clauses.append("sr.source_kind = 'l1' AND LOWER(sr.chat_id) = %s")
+                params.append(zone_f)
+            if sp_f:
+                clauses.append("(LOWER(COALESCE(sr.speaker_id, '')) = %s OR LOWER(sr.speaker_name) LIKE %s)")
+                params.extend([sp_f, f"%{sp_f}%"])
+            if lbl_f in ("positive", "neutral", "negative"):
+                clauses.append("sr.label = %s")
+                params.append(lbl_f)
+            if ov_f == "manual":
+                clauses.append("sr.manual_override = TRUE")
+            elif ov_f == "context_adjusted":
+                clauses.append("sr.context_adjusted = TRUE")
+            elif ov_f == "auto":
+                clauses.append("sr.manual_override = FALSE")
+            if q_f:
+                clauses.append(
+                    "(sr.excerpt ILIKE %s OR sr.chat_name ILIKE %s OR sr.speaker_name ILIKE %s OR sr.manual_note ILIKE %s)"
+                )
+                pat = f"%{q_f}%"
+                params.extend([pat, pat, pat, pat])
+            where_sql = " AND ".join(clauses)
+            order_sql = self._sentiment_order_sql("messages", sort_f)
+
+            cur.execute(f"SELECT COUNT(*) FROM sentiment_records sr WHERE {where_sql}", tuple(params))
+            total_matched = int((cur.fetchone() or (0,))[0] or 0)
+            cur.execute(
+                f"""
+                SELECT sr.sentiment_id, sr.source_kind, sr.source_id, sr.thread_key, sr.category, sr.platform,
+                       sr.chat_id, sr.chat_name, sr.is_group, sr.speaker_id, sr.speaker_name,
+                       sr.scope, sr.occurred_at, sr.score, sr.raw_score, sr.context_adjusted,
+                       sr.label, sr.confidence, sr.emotions, sr.excerpt, sr.analyzer,
+                       sr.manual_override, sr.manual_note, sr.manual_updated_at
+                FROM sentiment_records sr
+                WHERE {where_sql}
+                ORDER BY {order_sql}
+                LIMIT %s OFFSET %s
+                """,
+                tuple(params + [lim, off]),
+            )
+            items = [
+                {
+                    "sentiment_id": int(r[0]),
+                    "source_kind": str(r[1]),
+                    "source_id": int(r[2]),
+                    "thread_key": str(r[3]) if r[3] else None,
+                    "category": str(r[4]),
+                    "platform": str(r[5]),
+                    "chat_id": str(r[6] or ""),
+                    "chat_name": str(r[7] or ""),
+                    "is_group": bool(r[8]),
+                    "speaker_id": str(r[9]) if r[9] else None,
+                    "speaker_name": str(r[10] or "?"),
+                    "scope": str(r[11] or "HOUSEHOLD"),
+                    "occurred_at": r[12].isoformat() if r[12] else None,
+                    "score": round(float(r[13] or 0.0), 3),
+                    "raw_score": round(float(r[14]), 3) if r[14] is not None else None,
+                    "context_adjusted": bool(r[15]),
+                    "label": str(r[16]),
+                    "confidence": round(float(r[17] or 0.0), 2),
+                    "emotions": list(r[18] or []),
+                    "excerpt": str(r[19] or ""),
+                    "analyzer": str(r[20] or "e5+lexicon+thread"),
+                    "manual_override": bool(r[21]),
+                    "manual_note": str(r[22] or ""),
+                    "manual_updated_at": r[23].isoformat() if r[23] else None,
+                }
+                for r in cur.fetchall()
+            ]
+            return {
+                "view": "messages",
+                "total_matched": total_matched,
+                "total_messages": total_matched,
+                "limit": lim,
+                "offset": off,
+                "has_more": (off + len(items)) < total_matched,
+                "elapsed_ms": round((_time.monotonic() - t0) * 1000.0, 1),
+                "threads": [],
+                "items": items,
+            }
+
+    def override_sentiment_thread(
+        self,
+        thread_key: str,
+        *,
+        label: str | None = None,
+        score: float | None = None,
+        arc: str | None = None,
+        emotions: Sequence[str] | None = None,
+        manual_note: str = "",
+        propagate_to_turns: bool = False,
+        reset: bool = False,
+        include_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Manually override (or reset to auto) a conversation thread's sentiment — preserved across backfills."""
+        tkey = (thread_key or "").strip()
+        if not tkey:
+            raise ValueError("Brak identyfikatora wątku (thread_key)")
+        scope_guard = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
+
+        valid_arcs = {
+            "resolution_positive",
+            "escalation",
+            "sustained_positive",
+            "sustained_negative",
+            "mixed_dynamic",
+            "steady_neutral",
+        }
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT thread_id, source_kind, platform, canonical_chat_id, started_at, score, label, arc, emotions
+                FROM sentiment_threads
+                WHERE thread_key = %s AND {scope_guard}
+                LIMIT 1
+                """,
+                (tkey,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Nie znaleziono wątku (lub brak dostępu bez trybu Debug).")
+            source_kind, platform, canon_id, started_at = str(row[1]), str(row[2]), str(row[3] or ""), row[4]
+
+            if reset:
+                cur.execute(
+                    """
+                    UPDATE sentiment_threads
+                    SET manual_override = FALSE,
+                        manual_note = '',
+                        manual_updated_at = NULL
+                    WHERE thread_key = %s
+                    """,
+                    (tkey,),
+                )
+                return {
+                    "ok": True,
+                    "reset": True,
+                    "thread_key": tkey,
+                    "source_kind": source_kind,
+                    "platform": platform,
+                    "canonical_chat_id": canon_id,
+                    "started_at": started_at,
+                }
+
+            eff_label = (label or "").strip().lower()
+            if eff_label not in ("positive", "neutral", "negative"):
+                if score is not None:
+                    sc_tmp = float(score)
+                    eff_label = "positive" if sc_tmp >= 0.18 else ("negative" if sc_tmp <= -0.18 else "neutral")
+                else:
+                    raise ValueError("Nieprawidłowy sentyment (dozwolone: positive, neutral, negative).")
+
+            if score is None:
+                eff_score = 0.55 if eff_label == "positive" else (-0.55 if eff_label == "negative" else 0.0)
+            else:
+                eff_score = round(max(-1.0, min(1.0, float(score))), 4)
+                # Ensure label & score polarity never contradict each other
+                if eff_label == "positive" and eff_score < 0.18:
+                    eff_score = 0.25
+                elif eff_label == "negative" and eff_score > -0.18:
+                    eff_score = -0.25
+                elif eff_label == "neutral" and abs(eff_score) >= 0.18:
+                    eff_score = 0.0
+
+            eff_arc = (arc or "").strip().lower()
+            if eff_arc not in valid_arcs:
+                eff_arc = str(row[7] or "steady_neutral")
+            clean_emos = (
+                [str(e).strip()[:40] for e in emotions if str(e).strip()][:4]
+                if emotions is not None
+                else list(row[8] or [])
+            )
+            note_clean = str(manual_note or "").strip()[:260]
+
+            cur.execute(
+                """
+                UPDATE sentiment_threads
+                SET score = %s,
+                    label = %s,
+                    confidence = 1.0,
+                    arc = %s,
+                    emotions = %s,
+                    analyzer = 'manual',
+                    manual_override = TRUE,
+                    manual_note = %s,
+                    manual_updated_at = NOW(),
+                    analyzed_at = NOW()
+                WHERE thread_key = %s
+                """,
+                (eff_score, eff_label, eff_arc, clean_emos, note_clean, tkey),
+            )
+            turns_updated = 0
+            if propagate_to_turns:
+                cur.execute(
+                    """
+                    UPDATE sentiment_records
+                    SET score = ROUND(GREATEST(-1.0, LEAST(1.0, (0.40 * COALESCE(raw_score, score) + 0.60 * %s)))::numeric, 4),
+                        label = CASE
+                            WHEN (0.40 * COALESCE(raw_score, score) + 0.60 * %s) >= 0.18 THEN 'positive'
+                            WHEN (0.40 * COALESCE(raw_score, score) + 0.60 * %s) <= -0.18 THEN 'negative'
+                            ELSE 'neutral'
+                        END,
+                        context_adjusted = TRUE,
+                        analyzed_at = NOW()
+                    WHERE thread_key = %s AND NOT manual_override
+                    """,
+                    (eff_score, eff_score, eff_score, tkey),
+                )
+                turns_updated = int(cur.rowcount or 0)
+
+        return {
+            "ok": True,
+            "reset": False,
+            "thread_key": tkey,
+            "score": eff_score,
+            "label": eff_label,
+            "arc": eff_arc,
+            "emotions": clean_emos,
+            "manual_override": True,
+            "manual_note": note_clean,
+            "turns_updated": turns_updated,
+        }
+
+    def override_sentiment_record(
+        self,
+        sentiment_id: int,
+        *,
+        label: str | None = None,
+        score: float | None = None,
+        emotions: Sequence[str] | None = None,
+        manual_note: str = "",
+        recompute_parent_thread: bool = True,
+        reset: bool = False,
+        include_vaults: bool = False,
+    ) -> dict[str, Any]:
+        """Manually override (or reset to auto) a single message/utterance sentiment record."""
+        sid = int(sentiment_id)
+        scope_guard = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%'"
+
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT sentiment_id, source_kind, source_id, thread_key, platform, chat_id, occurred_at, emotions
+                FROM sentiment_records
+                WHERE sentiment_id = %s AND {scope_guard}
+                LIMIT 1
+                """,
+                (sid,),
+            )
+            row = cur.fetchone()
+            if not row:
+                raise ValueError("Nie znaleziono wpisu sentymentu (lub brak dostępu bez trybu Debug).")
+            source_kind, source_id, tkey = str(row[1]), int(row[2]), (str(row[3]) if row[3] else None)
+            platform, chat_id, occurred_at = str(row[4]), str(row[5] or ""), row[6]
+
+            if reset:
+                cur.execute(
+                    """
+                    UPDATE sentiment_records
+                    SET manual_override = FALSE,
+                        manual_note = '',
+                        manual_updated_at = NULL
+                    WHERE sentiment_id = %s
+                    """,
+                    (sid,),
+                )
+                canon_id = chat_id
+                if tkey:
+                    cur.execute("SELECT canonical_chat_id FROM sentiment_threads WHERE thread_key = %s", (tkey,))
+                    cr = cur.fetchone()
+                    if cr and cr[0]:
+                        canon_id = str(cr[0])
+                return {
+                    "ok": True,
+                    "reset": True,
+                    "sentiment_id": sid,
+                    "thread_key": tkey,
+                    "source_kind": source_kind,
+                    "source_id": source_id,
+                    "platform": platform,
+                    "canonical_chat_id": canon_id,
+                    "occurred_at": occurred_at,
+                }
+
+            eff_label = (label or "").strip().lower()
+            if eff_label not in ("positive", "neutral", "negative"):
+                if score is not None:
+                    sc_tmp = float(score)
+                    eff_label = "positive" if sc_tmp >= 0.18 else ("negative" if sc_tmp <= -0.18 else "neutral")
+                else:
+                    raise ValueError("Nieprawidłowy sentyment (dozwolone: positive, neutral, negative).")
+
+            if score is None:
+                eff_score = 0.55 if eff_label == "positive" else (-0.55 if eff_label == "negative" else 0.0)
+            else:
+                eff_score = round(max(-1.0, min(1.0, float(score))), 4)
+                if eff_label == "positive" and eff_score < 0.18:
+                    eff_score = 0.25
+                elif eff_label == "negative" and eff_score > -0.18:
+                    eff_score = -0.25
+                elif eff_label == "neutral" and abs(eff_score) >= 0.18:
+                    eff_score = 0.0
+
+            clean_emos = (
+                [str(e).strip()[:40] for e in emotions if str(e).strip()][:3]
+                if emotions is not None
+                else list(row[7] or [])
+            )
+            note_clean = str(manual_note or "").strip()[:260]
+
+            cur.execute(
+                """
+                UPDATE sentiment_records
+                SET score = %s,
+                    label = %s,
+                    confidence = 1.0,
+                    emotions = %s,
+                    analyzer = 'manual',
+                    manual_override = TRUE,
+                    manual_note = %s,
+                    manual_updated_at = NOW(),
+                    analyzed_at = NOW()
+                WHERE sentiment_id = %s
+                """,
+                (eff_score, eff_label, clean_emos, note_clean, sid),
+            )
+
+            parent_recomputed = False
+            parent_thread_score: float | None = None
+            parent_thread_label: str | None = None
+            if recompute_parent_thread and tkey:
+                cur.execute(
+                    "SELECT manual_override FROM sentiment_threads WHERE thread_key = %s",
+                    (tkey,),
+                )
+                pt = cur.fetchone()
+                if pt and not bool(pt[0]):
+                    cur.execute(
+                        """
+                        SELECT score, speaker_id, speaker_name
+                        FROM sentiment_records
+                        WHERE thread_key = %s
+                        ORDER BY occurred_at ASC, source_id ASC
+                        """,
+                        (tkey,),
+                    )
+                    t_rows = cur.fetchall()
+                    if t_rows:
+                        scores = [float(x[0] or 0.0) for x in t_rows]
+                        n_sc = len(scores)
+                        if n_sc >= 2:
+                            mid = max(1, n_sc // 2)
+                            op_s = sum(scores[:mid]) / mid
+                            cl_s = sum(scores[mid:]) / max(1, n_sc - mid)
+                            new_th_sc = round(max(-1.0, min(1.0, 0.38 * op_s + 0.62 * cl_s)), 4)
+                            delta = cl_s - op_s
+                            if op_s <= -0.14 and cl_s >= 0.05 and delta >= 0.24:
+                                new_arc = "resolution_positive"
+                            elif cl_s <= -0.20 and delta <= -0.24:
+                                new_arc = "escalation"
+                            elif op_s >= 0.14 and cl_s >= 0.14:
+                                new_arc = "sustained_positive"
+                            elif op_s <= -0.16 and cl_s <= -0.16:
+                                new_arc = "sustained_negative"
+                            elif n_sc >= 3 and (max(scores) - min(scores)) >= 0.55:
+                                new_arc = "mixed_dynamic"
+                            else:
+                                new_arc = "steady_neutral"
+                        else:
+                            op_s = cl_s = scores[0]
+                            new_th_sc = round(scores[0], 4)
+                            new_arc = "sustained_positive" if new_th_sc >= 0.18 else ("sustained_negative" if new_th_sc <= -0.18 else "steady_neutral")
+                        new_th_lbl = "positive" if new_th_sc >= 0.18 else ("negative" if new_th_sc <= -0.18 else "neutral")
+
+                        # Recompute participants averages
+                        pmap: dict[str, dict[str, Any]] = {}
+                        for sc_v, sp_id, sp_nm in t_rows:
+                            pk = (str(sp_id or sp_nm or "?")).lower()
+                            e = pmap.setdefault(pk, {"speaker_id": sp_id, "speaker_name": str(sp_nm or sp_id or "?"), "messages": 0, "sum": 0.0})
+                            e["messages"] += 1
+                            e["sum"] += float(sc_v or 0.0)
+                        parts = [
+                            {
+                                "speaker_id": v["speaker_id"],
+                                "speaker_name": v["speaker_name"],
+                                "messages": v["messages"],
+                                "avg_score": round(v["sum"] / max(1, v["messages"]), 3),
+                            }
+                            for v in sorted(pmap.values(), key=lambda x: x["messages"], reverse=True)
+                        ]
+                        cur.execute(
+                            """
+                            UPDATE sentiment_threads
+                            SET score = %s,
+                                label = %s,
+                                opening_score = %s,
+                                closing_score = %s,
+                                arc = %s,
+                                participants = %s::jsonb,
+                                analyzed_at = NOW()
+                            WHERE thread_key = %s
+                            """,
+                            (new_th_sc, new_th_lbl, round(op_s, 4), round(cl_s, 4), new_arc, json.dumps(parts, ensure_ascii=False), tkey),
+                        )
+                        parent_recomputed = True
+                        parent_thread_score = new_th_sc
+                        parent_thread_label = new_th_lbl
+
+        return {
+            "ok": True,
+            "reset": False,
+            "sentiment_id": sid,
+            "thread_key": tkey,
+            "score": eff_score,
+            "label": eff_label,
+            "emotions": clean_emos,
+            "manual_override": True,
+            "manual_note": note_clean,
+            "parent_recomputed": parent_recomputed,
+            "parent_thread_score": parent_thread_score,
+            "parent_thread_label": parent_thread_label,
         }
 
     def save_sentiment_report(

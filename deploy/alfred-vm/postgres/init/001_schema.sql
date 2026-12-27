@@ -462,6 +462,9 @@ CREATE TABLE IF NOT EXISTS sentiment_threads (
     first_source_id BIGINT NOT NULL DEFAULT 0,
     last_source_id BIGINT NOT NULL DEFAULT 0,
     analyzer TEXT NOT NULL DEFAULT 'e5+lexicon+thread',
+    manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+    manual_note TEXT NOT NULL DEFAULT '',
+    manual_updated_at TIMESTAMPTZ,
     analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_sentiment_threads_ended ON sentiment_threads (ended_at DESC);
@@ -493,6 +496,9 @@ CREATE TABLE IF NOT EXISTS sentiment_records (
     emotions TEXT[] NOT NULL DEFAULT '{}',
     excerpt TEXT NOT NULL DEFAULT '',
     analyzer TEXT NOT NULL DEFAULT 'e5+lexicon+thread',
+    manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+    manual_note TEXT NOT NULL DEFAULT '',
+    manual_updated_at TIMESTAMPTZ,
     analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (source_kind, source_id)
 );
