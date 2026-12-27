@@ -3747,16 +3747,16 @@ async function loadMemoryBrowse() {
       const refLine = r.text_refined && r.text_refined !== r.text
         ? `<div class="muted-note"><strong>refined:</strong> ${esc(r.text_refined)}</div>` : "";
       const l2Tag = r.session_id
-        ? `<span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(r.session_id)}" title="Kliknij, aby zobaczyć ten wątek L2">🧵 ${esc(r.session_id.slice(0, 26))}</span>
-           <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.session_id)}" title="Drzewo wątku L2">🔍</button>`
+        ? `<div class="btn-row" style="flex-wrap:nowrap;gap:4px"><span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(r.session_id)}" title="Kliknij, aby zobaczyć ten wątek L2">🧵 ${esc(r.session_id.slice(0, 26))}</span>
+           <button type="button" class="btn btn-secondary btn-sm" data-open-lineage-layer="l2" data-open-lineage-id="${esc(r.session_id)}" title="Drzewo wątku L2">🔍</button></div>`
         : `<span class="pill pill-warn">⏳ czeka na L2</span>`;
       return `<tr>
         <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
         <td class="col-time">${fmtTime(r.ts)}</td>
         <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><code>${esc(r.zone)}</code></div><div class="muted-note">${esc(r.node_id || "—")}</div></td>
-        <td>${personLinkPillHtml(r.speaker, { allowLink: true, platform: "voice" })}</td>
+        <td class="col-speaker">${personLinkPillHtml(r.speaker, { allowLink: true, platform: "voice" })}</td>
         <td>${esc(r.text)}${refLine}</td>
-        <td>${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div>
+        <td style="white-space:nowrap">${l2Tag}<div class="muted-note mt-4">${esc(r.stt_fast || "—")} / ${esc(r.stt_refined || "—")} • conf: ${r.confidence ?? "—"}</div>
             <div class="btn-row mt-4">
               <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="l1" data-edit-item-id="${esc(r.id)}" title="Edytuj wypowiedź L1">✏️</button>
               <button type="button" class="btn btn-secondary btn-sm" data-recl-layer="l1" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności">🏷️</button>
@@ -3767,8 +3767,8 @@ async function loadMemoryBrowse() {
   } else if (layer === "redis_l1") {
     head.innerHTML = "<tr><th>Czas</th><th>Strefa</th><th>Mówca</th><th>Bufor RAM (redis-l1)</th></tr>";
     body.innerHTML = rows.map((r) => `<tr>
-      <td>${r.ts ? fmtTime(r.ts * 1000) : "—"}</td><td><code>${esc(r.zone)}</code></td>
-      <td>${personLinkPillHtml(r.speaker)}</td><td>${esc(r.text)}</td>
+      <td class="col-time">${r.ts ? fmtTime(r.ts * 1000) : "—"}</td><td><code>${esc(r.zone)}</code></td>
+      <td class="col-speaker">${personLinkPillHtml(r.speaker)}</td><td>${esc(r.text)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
     head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data rozmowy</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Akcje</th></tr>';
@@ -4812,16 +4812,16 @@ function personLinkPillHtml(personOrStr, opts = {}) {
     const cid = raw.toLowerCase();
     const disp = formatClusterLabel(cid);
     const col = speakerAccentColor(cid);
-    return `<button type="button" class="person-link-pill is-cluster" style="--cl-accent:${col}" data-open-cluster="${esc(cid)}" title="Wykryty nieznany mówca (${esc(cid)}) — kliknij, aby odsłuchać pasywne próbki i przypisać wstecz w 🧬 Biometrii głosu">🔍 ${esc(disp)}</button>`;
+    return `<button type="button" class="person-link-pill is-cluster" style="--cl-accent:${col}" data-open-cluster="${esc(cid)}" title="Wykryty nieznany mówca (${esc(cid)}) — kliknij, aby odsłuchać pasywne próbki i przypisać wstecz w 🧬 Biometrii głosu"><span class="person-link-ico" aria-hidden="true">🔍</span><span class="person-link-lbl">${esc(disp)}</span></button>`;
   }
   const prof = findPersonInCache(personOrStr);
   if (prof) {
     const lbl = opts.label || prof.display_name;
     const tipParts = [prof.display_name, prof.relation, prof.phone_number || ""].filter(Boolean).join(" • ");
-    return `<button type="button" class="person-link-pill" data-open-person="${esc(prof.person_id)}" title="Otwórz w Katalogu osób: ${esc(tipParts)}">👤 ${esc(lbl)}</button>`;
+    return `<button type="button" class="person-link-pill" data-open-person="${esc(prof.person_id)}" title="Otwórz w Katalogu osób: ${esc(tipParts)}"><span class="person-link-ico" aria-hidden="true">👤</span><span class="person-link-lbl">${esc(lbl)}</span></button>`;
   }
   if (opts.allowLink && raw.toLowerCase() !== "unknown" && raw.toLowerCase() !== "household" && raw !== "?") {
-    return `<button type="button" class="person-link-pill is-subtle" data-quick-link-plat="${esc(opts.platform || "whatsapp")}" data-quick-link-sid="${esc(opts.senderId || "")}" data-quick-link-name="${esc(raw)}" title="Nieznana osoba — kliknij, aby przypisać do Katalogu osób">🔗 ${esc(raw)}</button>`;
+    return `<button type="button" class="person-link-pill is-subtle" data-quick-link-plat="${esc(opts.platform || "whatsapp")}" data-quick-link-sid="${esc(opts.senderId || "")}" data-quick-link-name="${esc(raw)}" title="Nieznana osoba — kliknij, aby przypisać do Katalogu osób"><span class="person-link-ico" aria-hidden="true">🔗</span><span class="person-link-lbl">${esc(raw)}</span></button>`;
   }
   return opts.plainStrong ? `<strong>${esc(raw)}</strong>` : esc(raw);
 }
