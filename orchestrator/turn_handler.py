@@ -848,8 +848,10 @@ class TurnHandler:
                 plat = sanitize_untrusted(str(d.get("platform") or "czat"))
                 cname = _clip_text(sanitize_untrusted(str(d.get("chat_name") or "")), 60)
                 summ = _clip_text(sanitize_untrusted(str(d.get("summary") or "")), 220)
+                d_day = str(d.get("source_latest_at") or d.get("created_at") or "")[:10]
                 due = f" [termin: {sanitize_untrusted(str(d['deadline']))}]" if d.get("deadline") else ""
-                lines.append(f"- [{plat} / {cname}] {summ}{due}")
+                head = f"[{d_day} | {plat} / {cname}]" if d_day else f"[{plat} / {cname}]"
+                lines.append(f"- {head} {summ}{due}")
         if daily_agenda_query and not agenda_items and not message_digests and not facts:
             lines.append("Plan na dziś (kalendarz, przypomnienia, pilne wiadomości): brak zaplanowanych wydarzeń ani pilnych zadań.")
         if chat_messages:

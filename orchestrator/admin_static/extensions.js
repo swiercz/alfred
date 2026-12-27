@@ -546,16 +546,22 @@
 
       uList.innerHTML = unconf.length
         ? unconf
-            .map(
-              (f) => `<div class="inbox-item">
-                <div class="dbg-pills">${scopePillHtml(f.scope, f.flags)} <span class="pill pill-blue">${esc(f.category)}</span> <span class="muted-note">conf ${f.confidence}</span></div>
+            .map((f) => {
+              const dtStr = fmtDateOnly(f.fact_date || f.created_at);
+              const dtTip = [
+                `Data faktu (${factDateSourceMeta(f.fact_date_source).label})`,
+                f.source_occurred_at ? `rozmowa: ${fmtTime(f.source_occurred_at)}` : "",
+                f.created_at ? `dodano: ${fmtDateOnly(f.created_at)}` : "",
+              ].filter(Boolean).join(" • ");
+              return `<div class="inbox-item">
+                <div class="dbg-pills">${scopePillHtml(f.scope, f.flags)} <span class="pill pill-blue">${esc(f.category)}</span> <span class="pill pill-muted" title="${esc(dtTip)}">📅 ${esc(dtStr)}</span> ${factDateBadgeHtml(f.fact_date_source)} <span class="muted-note">conf ${f.confidence}</span></div>
                 <div>${esc(f.content)}</div>
                 <div class="btn-row">
                   <button type="button" class="btn btn-primary btn-xs" data-inbox-fact-act="confirm" data-inbox-fact-id="${f.fact_id}">✅ Zatwierdź</button>
                   <button type="button" class="btn btn-danger btn-xs" data-inbox-fact-act="delete" data-inbox-fact-id="${f.fact_id}">🗑️ Odrzuć</button>
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")
         : '<div class="muted-note">✅ Brak niepotwierdzonych faktów L3.</div>';
 
@@ -564,8 +570,8 @@
             .map(
               (c) => `<div class="inbox-item is-conflict">
                 <div class="dbg-pills"><span class="pill pill-warn">${esc(c.reason)}</span> <span class="pill pill-muted">${esc(c.category)}</span></div>
-                <div class="muted-note"><strong>A (#${c.fact_a.fact_id}):</strong> ${esc(c.fact_a.content)}</div>
-                <div class="muted-note"><strong>B (#${c.fact_b.fact_id}):</strong> ${esc(c.fact_b.content)}</div>
+                <div class="muted-note"><strong>A (#${c.fact_a.fact_id} • ${esc(fmtDateOnly(c.fact_a.fact_date || c.fact_a.created_at))}):</strong> ${esc(c.fact_a.content)}</div>
+                <div class="muted-note"><strong>B (#${c.fact_b.fact_id} • ${esc(fmtDateOnly(c.fact_b.fact_date || c.fact_b.created_at))}):</strong> ${esc(c.fact_b.content)}</div>
                 <div class="btn-row">
                   <button type="button" class="btn btn-danger btn-xs" data-inbox-fact-act="delete" data-inbox-fact-id="${c.fact_a.fact_id}">🗑️ Usuń A</button>
                   <button type="button" class="btn btn-danger btn-xs" data-inbox-fact-act="delete" data-inbox-fact-id="${c.fact_b.fact_id}">🗑️ Usuń B</button>
@@ -645,10 +651,10 @@
         .map(([k, v]) => `<span class="pill pill-muted">${esc(k)}: <strong>${Math.round(Number(v) * 100)}%</strong></span>`)
         .join(" ");
       const l3Vec = (res.l3_vector_top || [])
-        .map((x) => `<div class="dbg-item">${scopePillHtml(x.scope)} <span class="pill pill-blue">cos ${x.cosine_sim}</span> ${esc(x.content)}</div>`)
+        .map((x) => `<div class="dbg-item">${scopePillHtml(x.scope)} <span class="pill pill-blue">cos ${x.cosine_sim}</span> <span class="pill pill-muted">📅 ${esc(fmtDateOnly(x.fact_date || x.created_at))}</span> ${esc(x.content)}</div>`)
         .join("") || '<div class="muted-note">Brak wektorów L3</div>';
       const l2Vec = (res.l2_vector_top || [])
-        .map((x) => `<div class="dbg-item">${scopePillHtml(x.scope)} <span class="pill pill-purple">cos ${x.cosine_sim}</span> <strong>${esc(x.topic || x.session_id)}</strong><div class="muted-note">${esc(x.summary_preview)}</div></div>`)
+        .map((x) => `<div class="dbg-item">${scopePillHtml(x.scope)} <span class="pill pill-purple">cos ${x.cosine_sim}</span> <span class="pill pill-muted">📅 ${esc(fmtDateOnly(x.updated_at || x.created_at))}</span> <strong>${esc(x.topic || x.session_id)}</strong><div class="muted-note">${esc(x.summary_preview)}</div></div>`)
         .join("") || '<div class="muted-note">Brak wektorów L2</div>';
       const withheldHtml = (res.l3_withheld || []).length
         ? `<div class="alert alert-warn mt-8">🔐 Wstrzymane przez politykę prywatności (${res.l3_withheld.length}): ${res.l3_withheld.map((f) => esc(f.content)).join(" • ")}</div>`
@@ -707,10 +713,17 @@
               e.kind === "message" && e.meta?.platform && e.meta?.chat_id
                 ? `<button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(e.meta.platform)}" data-chat-id="${esc(e.meta.chat_id)}" data-chat-name="${esc(e.meta.chat_name || "")}">💬 Otwórz wątek</button>`
                 : "";
+            const tsLabel = e.kind === "l3"
+              ? `${esc(fmtDateOnly(e.meta?.fact_date || e.ts))} ${factDateBadgeHtml(e.meta?.fact_date_source)}`
+              : esc(fmtTime(e.ts));
+            const auditNote =
+              e.meta?.created_at && isoDayKey(e.meta.created_at) !== isoDayKey(e.meta?.fact_date || e.ts)
+                ? ` <span class="muted-note" title="Data zapisu / wczytania do bazy">(${e.kind === "message" ? "wczytano" : "dodano"}: ${esc(fmtDateOnly(e.meta.created_at))})</span>`
+                : "";
             return `<div class="timeline-node" data-kind="${esc(e.kind)}">
               <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;align-items:center">
                 <span><strong>${esc(e.title)}</strong> ${scopePillHtml(e.scope)}</span>
-                <span class="muted-note">${esc(fmtTime(e.ts))} ${threadBtn}</span>
+                <span class="muted-note">${tsLabel}${auditNote} ${threadBtn}</span>
               </div>
               <div class="mt-4">${esc(e.text || "")}</div>
             </div>`;
@@ -1192,6 +1205,7 @@
       e.preventDefault();
       try {
         const flags = $$(".ml3-flag:checked").map((x) => x.value);
+        const factDate = ($("#ml3-fact-date")?.value || "").trim() || null;
         await apiJson("/api/memory/l3/create", {
           method: "POST",
           body: JSON.stringify({
@@ -1200,9 +1214,11 @@
             scope: $("#ml3-scope").value,
             owner_id: $("#ml3-owner").value,
             flags,
+            fact_date: factDate,
           }),
         });
         $("#ml3-content").value = "";
+        if ($("#ml3-fact-date")) $("#ml3-fact-date").value = "";
         $$(".ml3-flag").forEach((x) => { x.checked = false; });
         $("#manual-l3-modal")?.classList.add("hidden");
         showToast("Zapisano stały fakt L3 z wektorem pgvector");

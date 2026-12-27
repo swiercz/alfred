@@ -217,8 +217,11 @@ def run_daemon(
     try:
         pg.ensure_kg_links_schema()
         pg.rebuild_kg_links_and_scopes()
+        bt_fix = pg.backfill_temporal_dates()
+        if bt_fix.get("l2_updated") or bt_fix.get("l3_updated"):
+            log.info("Orchestrator startup bi-temporal backfill: %s", bt_fix)
     except Exception as exc:
-        log.warning("Orchestrator startup KG schema/scope check skipped: %s", exc)
+        log.warning("Orchestrator startup KG/temporal schema check skipped: %s", exc)
     hot_cache = HotMemoryCache(pg=pg, redis_client=tts_bus._r)
     try:
         hot_cache.get_kg_index()

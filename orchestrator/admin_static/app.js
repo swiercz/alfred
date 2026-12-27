@@ -192,8 +192,60 @@ function esc(s) {
     .replace(/"/g, "&quot;");
 }
 
+function isoDayKey(val) {
+  if (!val) return "";
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  try {
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return s.slice(0, 10);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  } catch {
+    return s.slice(0, 10);
+  }
+}
+
+function fmtDateOnly(val) {
+  if (!val) return "—";
+  const s = String(val).trim();
+  const bare = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (bare) return `${bare[3]}.${bare[2]}.${bare[1]}`;
+  try {
+    const d = new Date(s);
+    if (Number.isNaN(d.getTime())) return s;
+    return d.toLocaleDateString("pl-PL", { day: "2-digit", month: "2-digit", year: "numeric" });
+  } catch {
+    return s;
+  }
+}
+
+function factDateSourceMeta(src) {
+  const s = String(src || "created").toLowerCase();
+  if (s === "semantic") {
+    return { label: "z treści", badge: "🗓️ z treści", cls: "pill-purple", title: "Data wyliczona semantycznie z treści faktu względem daty źródła" };
+  }
+  if (s === "source") {
+    return { label: "ze źródła", badge: "💬 ze źródła", cls: "pill-blue", title: "Oryginalna data wypowiedzi lub wiadomości źródłowej" };
+  }
+  if (s === "manual") {
+    return { label: "ręczna", badge: "✏️ ręczna", cls: "pill-ok", title: "Data ustawiona ręcznie w panelu admina" };
+  }
+  return { label: "dodano", badge: "🕒 dodano", cls: "pill-muted", title: "Data zapisu w bazie (brak wcześniejszej daty źródłowej)" };
+}
+
+function factDateBadgeHtml(src) {
+  const m = factDateSourceMeta(src);
+  return `<span class="pill ${m.cls}" title="${esc(m.title)}">${m.badge}</span>`;
+}
+
 function fmtTime(iso) {
   if (!iso) return "—";
+  if (typeof iso === "string" && /^\d{4}-\d{2}-\d{2}$/.test(iso.trim())) {
+    return fmtDateOnly(iso);
+  }
   try {
     const d = new Date(iso);
     return d.toLocaleString("pl-PL", { dateStyle: "short", timeStyle: "medium" });
@@ -3235,16 +3287,24 @@ async function openLineageModal(layer, itemId) {
 
     if (layer === "l3") {
       titleEl.textContent = `🔗 Źródła faktu L3 #${it.id}`;
-      subEl.textContent = `Kategoria: ${it.category || "—"} • pewność: ${Number(it.confidence ?? 1).toFixed(2)} • zapis: ${fmtTime(it.ts)} • źródło tekstowe: ${replaceKnownPhonesPlain(it.source || "—")}`;
+      const fDateStr = fmtDateOnly(it.fact_date || it.ts);
+      const fSrcLbl = factDateSourceMeta(it.fact_date_source).label;
+      const srcOccPart = it.source_occurred_at && isoDayKey(it.source_occurred_at) !== isoDayKey(it.fact_date || it.ts)
+        ? ` • źródło: ${fmtTime(it.source_occurred_at)}` : "";
+      const createdPart = it.created_at && isoDayKey(it.created_at) !== isoDayKey(it.fact_date || it.ts)
+        ? ` • dodano: ${fmtDateOnly(it.created_at)}` : "";
+      subEl.textContent = `Kategoria: ${it.category || "—"} • pewność: ${Number(it.confidence ?? 1).toFixed(2)} • data faktu: ${fDateStr} (${fSrcLbl})${srcOccPart}${createdPart} • źródło tekstowe: ${replaceKnownPhonesPlain(it.source || "—")}`;
       itemBox.innerHTML = `<div class="alert alert-info">
-        <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <span class="pill pill-blue">${esc(it.category)}</span></div>
+        <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <span class="pill pill-blue">${esc(it.category)}</span> <span class="pill pill-muted">📅 ${esc(fDateStr)}</span> ${factDateBadgeHtml(it.fact_date_source)}</div>
         <strong>${renderTextWithKnownPersonsHtml(it.content)}</strong>
       </div>`;
     } else {
       let prettySum = it.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
       titleEl.textContent = `🔗 Źródła wątku L2: ${replaceKnownPhonesPlain(it.topic || it.session_id)}`;
-      subEl.textContent = `session_id: ${it.session_id} • strefa: ${it.zone} • aktualizacja: ${fmtTime(it.updated_at)}`;
+      const l2CreatedPart = it.created_at && isoDayKey(it.created_at) !== isoDayKey(it.updated_at)
+        ? ` • zapisano: ${fmtDateOnly(it.created_at)}` : "";
+      subEl.textContent = `session_id: ${it.session_id} • strefa: ${it.zone} • rozmowa: ${fmtTime(it.updated_at)}${l2CreatedPart}`;
       itemBox.innerHTML = `<div class="alert alert-info">
         <div class="dbg-pills" style="margin-bottom:6px">${scopePillHtml(it.scope, it.flags)} <code>${esc(it.zone)}</code>
           ${(it.participants || []).length ? (it.participants || []).map((p) => personLinkPillHtml(p, { allowLink: true })).join(" ") : ""}
@@ -3311,6 +3371,8 @@ async function openLineageModal(layer, itemId) {
           <div class="lineage-entry-meta">
             ${scopePillHtml(f.scope, f.flags)}
             <span class="pill pill-blue">${esc(f.category)}</span>
+            <span class="pill pill-muted">📅 ${esc(fmtDateOnly(f.fact_date || f.ts))}</span>
+            ${factDateBadgeHtml(f.fact_date_source)}
             <span class="pill pill-muted">${esc(f.relation_type)}</span>
             <span>conf: ${Number(f.confidence ?? 1).toFixed(2)}</span>
             <button type="button" class="btn btn-secondary btn-sm" style="margin-left:auto" data-open-lineage-layer="l3" data-open-lineage-id="${esc(f.id)}">🔍 Drzewo L3</button>
@@ -3492,12 +3554,19 @@ function openEditItemModal(layer, itemId) {
       <div class="edit-field-row"><label>Uczestnicy (po przecinku)</label><input type="text" id="ed-participants" value="${esc((row.participants || []).join(", "))}" /></div>
       <div class="edit-field-row"><label>Streszczenie L2 (JSON lub tekst)</label><textarea id="ed-summary" rows="6">${esc(row.summary || "")}</textarea></div>`;
   } else if (layer === "l3") {
+    const fDateIso = String(row.fact_date || "").slice(0, 10);
+    const metaDates = [
+      row.source_occurred_at ? `źródło: ${fmtTime(row.source_occurred_at)}` : "",
+      row.created_at ? `dodano do bazy: ${fmtTime(row.created_at)}` : "",
+    ].filter(Boolean).join(" • ");
     fieldsEl.innerHTML = `
       <div class="edit-field-row"><label>Treść faktu L3 (embedding 1024-dim zostanie przeliczony automatycznie)</label><textarea id="ed-content" rows="4" required>${esc(row.content || "")}</textarea></div>
-      <div class="grid-2" style="gap:8px">
+      <div class="grid-3" style="gap:8px">
         <div class="edit-field-row"><label>Kategoria</label><input type="text" id="ed-category" value="${esc(row.category || "other")}" /></div>
         <div class="edit-field-row"><label>Źródło</label><input type="text" id="ed-source" value="${esc(row.source || "")}" /></div>
+        <div class="edit-field-row"><label>📅 Data faktu <span class="muted-note">(puste = auto)</span></label><input type="date" id="ed-fact-date" value="${esc(fDateIso)}" /></div>
       </div>
+      ${metaDates ? `<div class="muted-note mt-4">${esc(metaDates)}</div>` : ""}
       <label class="chk mt-4"><input type="checkbox" id="ed-confirmed" ${row.confirmed ? "checked" : ""} /> Fakt potwierdzony (confirmed)</label>`;
   } else if (layer === "messages") {
     fieldsEl.innerHTML = `
@@ -3544,7 +3613,13 @@ async function saveEditItem(e) {
   } else if (layer === "l2") {
     updates = { topic: $("#ed-topic").value.trim(), zone: $("#ed-zone").value.trim(), participants: $("#ed-participants").value.trim(), summary: $("#ed-summary").value.trim() };
   } else if (layer === "l3") {
-    updates = { content: $("#ed-content").value.trim(), category: $("#ed-category").value.trim(), source: $("#ed-source").value.trim(), confirmed: !!$("#ed-confirmed").checked };
+    updates = {
+      content: $("#ed-content").value.trim(),
+      category: $("#ed-category").value.trim(),
+      source: $("#ed-source").value.trim(),
+      fact_date: ($("#ed-fact-date")?.value || "").trim(),
+      confirmed: !!$("#ed-confirmed").checked,
+    };
   } else if (layer === "messages") {
     updates = { chat_name: $("#ed-chat-name").value.trim(), sender_name: $("#ed-sender-name").value.trim(), content: $("#ed-content").value.trim() };
   } else if (layer === "digests") {
@@ -3668,10 +3743,17 @@ async function loadMemoryBrowse() {
       <td>${personLinkPillHtml(r.speaker)}</td><td>${esc(r.text)}</td>
     </tr>`).join("") || '<tr><td colspan="4" class="muted-note">Bufor RAM Redis L1 jest pusty</td></tr>';
   } else if (layer === "l2") {
-    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Aktualizacja</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Akcje</th></tr>';
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data rozmowy</th><th>Zakres / Strefa &amp; Powiązania</th><th>Temat / Uczestnicy</th><th>Streszczenie i Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       let prettySum = r.summary || "";
       try { prettySum = JSON.stringify(JSON.parse(prettySum), null, 2); } catch {}
+      const updDay = isoDayKey(r.updated_at);
+      const startDay = isoDayKey(r.started_at);
+      const crtDay = isoDayKey(r.created_at);
+      const spanNote = startDay && updDay && startDay !== updDay
+        ? `<div class="muted-note">od: ${fmtDateOnly(r.started_at)}</div>` : "";
+      const savedNote = crtDay && updDay && crtDay !== updDay
+        ? `<div class="muted-note" title="Data zapisu wątku L2 w bazie">zapisano: ${fmtDateOnly(r.created_at)}</div>` : "";
       const badges = [
         scopePillHtml(r.scope, r.flags),
         r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak vec</span>',
@@ -3694,7 +3776,7 @@ async function loadMemoryBrowse() {
         : `<span class="pill pill-muted">🧠 L3: 0</span>`;
       return `<tr>
         <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-        <td class="col-time">${fmtTime(r.updated_at)}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
+        <td class="col-time"><strong>${fmtTime(r.updated_at)}</strong>${spanNote}${savedNote}<div class="muted-note mt-4"><code>${esc(r.id)}</code></div></td>
         <td><code>${esc(r.zone)}</code><div class="dbg-pills mt-4">${badges}</div>
             <div class="source-bar">${l1Jump}${chatJump}${digJump}${l3Jump}</div>
             <div class="btn-row mt-8">
@@ -3708,7 +3790,7 @@ async function loadMemoryBrowse() {
       </tr>`;
     }).join("") || '<tr><td colspan="5" class="muted-note">Brak wątków L2 dla wybranego filtra</td></tr>';
   } else if (layer === "l3") {
-    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i przejście do źródeł (L2 / L1 / Czaty)</th><th>Źródło tekstowe</th><th>Meta &amp; Akcje</th></tr>';
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data faktu</th><th>Poziom &amp; Kategoria</th><th>Treść faktu i przejście do źródeł (L2 / L1 / Czaty)</th><th>Źródło tekstowe</th><th>Meta &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       const srcL2 = r.source_l2 || [];
       const srcBadges = srcL2.map((s) =>
@@ -3727,9 +3809,16 @@ async function loadMemoryBrowse() {
       const flagsLine = (r.flags || []).length ? `<div class="mt-4">${r.flags.map((fl) => `<span class="pill pill-warn">${esc(fl)}</span>`).join(" ")}</div>` : "";
       const hiddenLine = (r.hidden_from || []).length ? `<div class="muted-note mt-4">ukryte przed: ${esc(r.hidden_from.join(", "))}</div>` : "";
       const ownerBadge = r.owner_id ? `<div class="mt-4">${personLinkPillHtml(r.owner_id)}</div>` : "";
+      const fDay = isoDayKey(r.fact_date || r.ts);
+      const srcDay = isoDayKey(r.source_occurred_at);
+      const crtDay = isoDayKey(r.created_at);
+      const srcOccLine = srcDay && srcDay !== fDay
+        ? `<div class="muted-note" title="Data oryginalnej rozmowy / wiadomości źródłowej">rozmowa: ${fmtDateOnly(r.source_occurred_at)}</div>` : "";
+      const addedLine = crtDay && crtDay !== fDay
+        ? `<div class="muted-note" title="Data ekstrakcji i zapisu faktu w bazie">dodano: ${fmtDateOnly(r.created_at)}</div>` : "";
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-      <td class="col-time">${fmtTime(r.ts)}</td>
+      <td class="col-time"><strong>${fmtDateOnly(r.fact_date || r.ts)}</strong><div class="mt-4">${factDateBadgeHtml(r.fact_date_source)}</div>${srcOccLine}${addedLine}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-blue">${esc(r.category)}</span></div>${ownerBadge}${flagsLine}${hiddenLine}</td>
       <td>
         <div>${renderTextWithKnownPersonsHtml(r.content)}</div>
@@ -3743,7 +3832,7 @@ async function loadMemoryBrowse() {
       <td>${r.has_embedding ? '<span class="pill pill-ok">1024-dim</span>' : '<span class="pill pill-muted">brak</span>'}
           <div class="muted-note mt-4">conf: ${Number(r.confidence ?? 1).toFixed(2)} • ${r.confirmed ? "potw." : "kand."}</div>
           <div class="btn-row mt-4">
-            <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="l3" data-edit-item-id="${esc(r.id)}" title="Edytuj treść faktu L3">✏️</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-edit-item-layer="l3" data-edit-item-id="${esc(r.id)}" title="Edytuj treść i datę faktu L3">✏️</button>
             <button type="button" class="btn btn-primary btn-sm" data-recl-layer="l3" data-recl-id="${esc(r.id)}" title="Zmień poziom prywatności faktu i powiązanych L2/L1">🏷️</button>
             <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="l3" data-del-item-id="${esc(r.id)}" title="Usuń fakt L3">🗑️</button>
           </div></td>
@@ -3769,7 +3858,7 @@ async function loadMemoryBrowse() {
       <td><span class="muted-note">${esc(r.source)}</span> <button type="button" class="btn btn-danger btn-sm" data-del-item-layer="router" data-del-item-id="${esc(r.id)}">🗑️</button></td>
     </tr>`).join("") || '<tr><td colspan="5" class="muted-note">Brak przykładów douczania routera</td></tr>';
   } else if (layer === "messages") {
-    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Czas</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ &amp; Wątek L2</th><th>Treść &amp; Akcje</th></tr>';
+    head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data wysłania</th><th>Zakres / Platforma</th><th>Czat / Nadawca</th><th>Typ &amp; Wątek L2</th><th>Treść &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       const l2Link = r.l2_session_id
         ? `<div class="mt-4"><span class="pill pill-ok pill-link" data-lineage-layer="l2" data-lineage-q="session:${esc(r.l2_session_id)}" title="Przejdź do wątku L2 tej wiadomości">🧵 L2</span>
@@ -3790,9 +3879,12 @@ async function loadMemoryBrowse() {
       const chatTitleHtml = chatPeer
         ? personLinkPillHtml(chatPeer)
         : `<strong>${renderTextWithKnownPersonsHtml(r.chat_name)}</strong>`;
+      const sentVal = r.sent_at || r.ts;
+      const importedNote = r.created_at && isoDayKey(r.created_at) !== isoDayKey(sentVal)
+        ? `<div class="muted-note" title="Data pobrania i zapisania wiadomości w bazie">wczytano: ${fmtDateOnly(r.created_at)}</div>` : "";
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-      <td class="col-time">${fmtTime(r.ts)}</td>
+      <td class="col-time"><strong>${fmtTime(sentVal)}</strong>${importedNote}</td>
       <td>${scopePillHtml(r.scope, r.flags)}<div class="mt-4"><span class="pill pill-purple">${esc(r.platform)}</span>${sharedPill}</div></td>
       <td>${chatTitleHtml}<div class="mt-4">${senderBadge}</div></td>
       <td>${kindBadge}${l2Link}</td>
@@ -3810,13 +3902,16 @@ async function loadMemoryBrowse() {
     head.innerHTML = '<tr><th style="width:28px"><input type="checkbox" id="browse-chk-all" title="Zaznacz wszystkie" /></th><th>Data wiad.</th><th>Zakres / Czat</th><th>Status / Pilność</th><th>Streszczenie (Gemma)</th><th>Termin &amp; Akcje</th></tr>';
     body.innerHTML = rows.map((r) => {
       const expNote = r.expires_at ? `<div class="muted-note">wygasa: ${fmtTime(r.expires_at)}</div>` : "";
+      const digTs = r.source_latest_at || r.ts;
+      const digAddedNote = r.created_at && isoDayKey(r.created_at) !== isoDayKey(digTs)
+        ? `<div class="muted-note" title="Data wygenerowania streszczenia">dodano: ${fmtDateOnly(r.created_at)}</div>` : "";
       const doneQuick = r.status === "active"
         ? `<button type="button" class="btn btn-secondary btn-sm" data-digest-act="done" data-digest-id="${esc(r.id)}" title="Oznacz jako zrobione">✓</button>
            <button type="button" class="btn btn-secondary btn-sm" data-digest-act="snooze" data-digest-id="${esc(r.id)}" title="Uśpij na 24h">💤</button>`
         : "";
       return `<tr>
       <td><input type="checkbox" class="browse-row-chk" value="${esc(r.id)}" /></td>
-      <td>${fmtTime(r.source_latest_at || r.ts)}</td>
+      <td class="col-time"><strong>${fmtTime(digTs)}</strong>${digAddedNote}</td>
       <td>${scopePillHtml(r.scope)}<div class="mt-4"><strong>${esc(r.platform)}</strong>: ${renderTextWithKnownPersonsHtml(r.chat_name)}</div>${r.owner_user_id ? `<div class="mt-4">${personLinkPillHtml(r.owner_user_id)}</div>` : ""}</td>
       <td>${digestStatusPillHtml(r.status, r.action_today, r.recurrence)}</td>
       <td>${renderTextWithKnownPersonsHtml(r.summary)}</td>

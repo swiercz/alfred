@@ -26,6 +26,7 @@ from .persons import (
     strip_bridge_suffix,
 )
 from .privacy import L3Fact
+from .temporal import coerce_utc_datetime, parse_iso_date, resolve_l3_fact_dates
 
 log = logging.getLogger("alfred.storage")
 
@@ -1446,6 +1447,8 @@ class PostgresStore:
         select_cols = """
             f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags, f.known_to, f.hidden_from,
             COALESCE(
+                f.fact_date,
+                f.source_occurred_at::date,
                 (SELECT MAX(l2.updated_at)::date
                  FROM memory_l3_sources s
                  JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
@@ -1801,13 +1804,23 @@ class PostgresStore:
         with self._tx() as cur:
             cur.execute(
                 """
-                SELECT fact_id, scope, content, owner_id, category, flags, known_to, hidden_from
-                FROM memory_l3
-                WHERE created_at >= NOW() - (%s * INTERVAL '1 day')
-                ORDER BY created_at DESC
+                SELECT f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags, f.known_to, f.hidden_from,
+                       COALESCE(
+                           f.fact_date,
+                           f.source_occurred_at::date,
+                           (SELECT MAX(l2.updated_at)::date
+                            FROM memory_l3_sources s
+                            JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
+                            WHERE s.fact_id = f.fact_id),
+                           f.created_at::date
+                       ) AS source_date
+                FROM memory_l3 f
+                WHERE f.created_at >= NOW() - (%s * INTERVAL '1 day')
+                   OR f.fact_date >= (NOW() - (%s * INTERVAL '1 day'))::date
+                ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
                 LIMIT %s
                 """,
-                (int(days), int(limit)),
+                (int(days), int(days), int(limit)),
             )
             return [
                 L3Fact(
@@ -1819,6 +1832,7 @@ class PostgresStore:
                     flags=frozenset(r[5] or ()),
                     known_to=frozenset(r[6] or ()),
                     hidden_from=frozenset(r[7] or ()),
+                    source_date=r[8].isoformat() if hasattr(r[8], "isoformat") else (str(r[8]) if r[8] else None),
                 )
                 for r in cur.fetchall()
             ]
@@ -1873,8 +1887,102 @@ class PostgresStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_messages_archive_l2_session
                     ON messages_archive (l2_session_id, sent_at DESC) WHERE l2_session_id IS NOT NULL;
+                ALTER TABLE memory_l2 ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+                ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS fact_date DATE;
+                ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS fact_date_source TEXT NOT NULL DEFAULT 'source';
+                ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS source_occurred_at TIMESTAMPTZ;
+                CREATE INDEX IF NOT EXISTS idx_memory_l3_fact_date
+                    ON memory_l3 (fact_date DESC NULLS LAST, created_at DESC);
                 """
             )
+
+    def backfill_temporal_dates(self) -> dict[str, int]:
+        """Idempotently align historical `memory_l2` and `memory_l3` dates with original source/semantic dates.
+
+        Preserves `created_at` (ingestion time) untouched while ensuring:
+        - `memory_l2.started_at` / `updated_at` match the real min/max timestamps of linked chat/L1 sources.
+        - `memory_l3.source_occurred_at`, `fact_date`, and `fact_date_source` reflect true source/semantic time.
+        """
+        stats = {"l2_chat_aligned": 0, "l2_voice_aligned": 0, "l3_dates_backfilled": 0}
+        self.ensure_kg_links_schema()
+        with self._tx() as cur:
+            # 1. Align chat-backed memory_l2 started_at / updated_at to real MIN/MAX(messages_archive.sent_at)
+            cur.execute(
+                """
+                UPDATE memory_l2 m
+                SET started_at = sub.min_ts,
+                    updated_at = sub.max_ts
+                FROM (
+                    SELECT l2_session_id, MIN(sent_at) AS min_ts, MAX(sent_at) AS max_ts
+                    FROM messages_archive
+                    WHERE l2_session_id IS NOT NULL
+                    GROUP BY l2_session_id
+                ) sub
+                WHERE m.session_id = sub.l2_session_id
+                  AND (
+                      ABS(EXTRACT(EPOCH FROM (m.started_at - sub.min_ts))) > 60
+                      OR ABS(EXTRACT(EPOCH FROM (m.updated_at - sub.max_ts))) > 60
+                  )
+                """
+            )
+            stats["l2_chat_aligned"] = int(cur.rowcount)
+
+            # 2. Align voice-backed memory_l2 started_at / updated_at to real MIN/MAX(memory_l1.ts)
+            cur.execute(
+                """
+                UPDATE memory_l2 m
+                SET started_at = sub.min_ts,
+                    updated_at = sub.max_ts
+                FROM (
+                    SELECT session_id, MIN(ts) AS min_ts, MAX(ts) AS max_ts
+                    FROM memory_l1
+                    WHERE session_id IS NOT NULL
+                    GROUP BY session_id
+                ) sub
+                WHERE m.session_id = sub.session_id
+                  AND (
+                      ABS(EXTRACT(EPOCH FROM (m.started_at - sub.min_ts))) > 60
+                      OR ABS(EXTRACT(EPOCH FROM (m.updated_at - sub.max_ts))) > 60
+                  )
+                """
+            )
+            stats["l2_voice_aligned"] = int(cur.rowcount)
+
+            # 3. Backfill memory_l3 fact_date / fact_date_source / source_occurred_at for rows without fact_date
+            cur.execute(
+                """
+                SELECT f.fact_id, f.content, f.created_at, f.source_occurred_at,
+                       (SELECT MAX(l2.updated_at)
+                        FROM memory_l3_sources s
+                        JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
+                        WHERE s.fact_id = f.fact_id) AS l2_max_ts
+                FROM memory_l3 f
+                WHERE f.fact_date IS NULL
+                   OR (f.source_occurred_at IS NULL AND EXISTS (
+                       SELECT 1 FROM memory_l3_sources s WHERE s.fact_id = f.fact_id
+                   ))
+                """
+            )
+            rows = cur.fetchall()
+            for fid, content, created_at, existing_src_ts, l2_max_ts in rows:
+                src_ts = l2_max_ts or existing_src_ts
+                f_date, f_src, norm_src_dt = resolve_l3_fact_dates(
+                    content=str(content or ""),
+                    source_occurred_at=src_ts,
+                    created_at=created_at,
+                )
+                cur.execute(
+                    """
+                    UPDATE memory_l3
+                    SET fact_date = COALESCE(fact_date, %s),
+                        fact_date_source = CASE WHEN fact_date IS NULL THEN %s ELSE fact_date_source END,
+                        source_occurred_at = COALESCE(source_occurred_at, %s)
+                    WHERE fact_id = %s
+                    """,
+                    (f_date, f_src, norm_src_dt, int(fid)),
+                )
+                stats["l3_dates_backfilled"] += 1
+        return stats
 
     def upsert_kg_entity(self, *, kind: str, name: str, aliases: list[str] | None = None, scope: str = "HOUSEHOLD") -> int:
         eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
@@ -2136,6 +2244,8 @@ class PostgresStore:
                 SELECT f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags,
                        f.known_to, f.hidden_from, f.confirmed, f.embedding::text,
                        COALESCE(
+                           f.fact_date,
+                           f.source_occurred_at::date,
                            (SELECT MAX(l2.updated_at)::date
                             FROM memory_l3_sources s
                             JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
@@ -2144,7 +2254,7 @@ class PostgresStore:
                        ) AS source_date
                 FROM memory_l3 f
                 WHERE NOT (f.flags && ARRAY['outdated', 'contradicted', 'duplicate', 'expired']::text[])
-                ORDER BY f.created_at DESC
+                ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
                 LIMIT %s
                 """,
                 (lim,),
@@ -2372,18 +2482,23 @@ class PostgresStore:
         state: Mapping[str, Any],
         embedding: list[float] | None = None,
         scope: str = "HOUSEHOLD",
+        started_at: dt.datetime | None = None,
         updated_at: dt.datetime | None = None,
     ) -> None:
-        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with optional 1024-dim embedding, scope & real event timestamp."""
+        """Persist L2 state permanently in PostgreSQL (expires_at = NULL) with real conversation `started_at`/`updated_at`."""
         vec_lit = format_pgvector(embedding) if embedding else None
         eff_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else "HOUSEHOLD"
+        eff_start = coerce_utc_datetime(started_at) if started_at is not None else coerce_utc_datetime(updated_at)
+        eff_upd = coerce_utc_datetime(updated_at)
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l2 (
-                    session_id, zone, scope, participants, active_topic, positions, rolling_summary, embedding, expires_at, updated_at
-                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL, COALESCE(%s, NOW()))
+                    session_id, zone, scope, participants, active_topic, positions, rolling_summary, embedding,
+                    expires_at, started_at, updated_at
+                ) VALUES (%s, %s, %s, %s::jsonb, %s, %s::jsonb, %s, %s::vector, NULL, COALESCE(%s, %s, NOW()), COALESCE(%s, NOW()))
                 ON CONFLICT (session_id) DO UPDATE SET
+                    started_at = LEAST(memory_l2.started_at, COALESCE(%s, memory_l2.started_at)),
                     updated_at = COALESCE(%s, NOW()),
                     scope = EXCLUDED.scope,
                     participants = EXCLUDED.participants,
@@ -2413,8 +2528,11 @@ class PostgresStore:
                         ensure_ascii=False,
                     ),
                     vec_lit,
-                    updated_at,
-                    updated_at,
+                    eff_start,
+                    eff_upd,
+                    eff_upd,
+                    eff_start,
+                    eff_upd,
                 ),
             )
 
@@ -5053,7 +5171,8 @@ class PostgresStore:
                                 WHERE ma.l2_session_id = m.session_id
                                   AND ma.msg_id = ANY(d.source_msg_ids)
                                   {ma_priv_sql}
-                            ) {dig_priv_sql}) AS digest_count
+                            ) {dig_priv_sql}) AS digest_count,
+                           m.created_at
                     FROM memory_l2 m
                     WHERE {' AND '.join(clauses)}
                     ORDER BY m.updated_at DESC LIMIT %s
@@ -5082,6 +5201,7 @@ class PostgresStore:
                         "hidden_from": list(r[17] or []),
                         "chat_platforms": [str(p) for p in (r[18] or []) if p],
                         "digest_count": int(r[19] or 0),
+                        "created_at": r[20].isoformat() if r[20] else None,
                     }
                     for r in cur.fetchall()
                 ]
@@ -5119,7 +5239,8 @@ class PostgresStore:
                                     'zone', m.zone,
                                     'scope', m.scope,
                                     'topic', m.active_topic,
-                                    'relation_type', s.relation_type
+                                    'relation_type', s.relation_type,
+                                    'occurred_at', m.updated_at
                                 ))
                                 FROM memory_l3_sources s
                                 JOIN memory_l2 m ON m.session_id = s.l2_session_id
@@ -5140,10 +5261,36 @@ class PostgresStore:
                                 JOIN messages_archive ma ON ma.l2_session_id = s.l2_session_id
                                 WHERE s.fact_id = f.fact_id {ma_priv_sql}),
                                '{{}}'::text[]
-                           ) AS chat_platforms
+                           ) AS chat_platforms,
+                           COALESCE(
+                               f.fact_date,
+                               f.source_occurred_at::date,
+                               (SELECT MAX(m.updated_at)::date
+                                FROM memory_l3_sources s
+                                JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id),
+                               f.created_at::date
+                           ) AS eff_fact_date,
+                           f.fact_date_source,
+                           COALESCE(
+                               f.source_occurred_at,
+                               (SELECT MAX(m.updated_at)
+                                FROM memory_l3_sources s
+                                JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id)
+                           ) AS eff_source_at
                     FROM memory_l3 f
                     WHERE {' AND '.join(clauses)}
-                    ORDER BY f.created_at DESC LIMIT %s
+                    ORDER BY COALESCE(
+                        f.fact_date,
+                        f.source_occurred_at::date,
+                        (SELECT MAX(m.updated_at)::date
+                         FROM memory_l3_sources s
+                         JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                         WHERE s.fact_id = f.fact_id),
+                        f.created_at::date
+                    ) DESC, f.created_at DESC
+                    LIMIT %s
                     """,
                     tuple(params),
                 )
@@ -5161,7 +5308,15 @@ class PostgresStore:
                         "known_to": list(r[9] or []),
                         "hidden_from": list(r[10] or []),
                         "has_embedding": bool(r[11]),
-                        "ts": r[12].isoformat() if r[12] else None,
+                        "created_at": r[12].isoformat() if r[12] else None,
+                        "fact_date": r[17].isoformat() if hasattr(r[17], "isoformat") else (str(r[17]) if r[17] else None),
+                        "fact_date_source": str(r[18] or "source"),
+                        "source_occurred_at": r[19].isoformat() if r[19] else None,
+                        "ts": (
+                            r[17].isoformat()
+                            if hasattr(r[17], "isoformat")
+                            else (r[19].isoformat() if r[19] else (r[12].isoformat() if r[12] else None))
+                        ),
                         "source_l2": list(r[13] or []),
                         "l1_count": int(r[14] or 0),
                         "chat_msg_count": int(r[15] or 0),
@@ -5256,7 +5411,7 @@ class PostgresStore:
                 params.append(lim)
                 cur.execute(
                     f"""
-                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id, media_url, media_mime, seen_by_owners, COALESCE(canonical_chat_id, chat_id)
+                    SELECT msg_id, platform, chat_name, is_group, sender_name, owner_user_id, scope, kind, content, sent_at, l2_session_id, flags, sender_id, sender_person_id, media_url, media_mime, seen_by_owners, COALESCE(canonical_chat_id, chat_id), created_at
                     FROM messages_archive
                     WHERE {' AND '.join(clauses)}
                     ORDER BY sent_at DESC LIMIT %s
@@ -5274,7 +5429,9 @@ class PostgresStore:
                         "scope": str(r[6] or "HOUSEHOLD"),
                         "kind": r[7],
                         "content": r[8],
+                        "sent_at": r[9].isoformat() if r[9] else None,
                         "ts": r[9].isoformat() if r[9] else None,
+                        "created_at": r[18].isoformat() if r[18] else None,
                         "l2_session_id": r[10],
                         "flags": list(r[11] or []),
                         "sender_id": r[12],
@@ -5451,10 +5608,12 @@ class PostgresStore:
                 cur.execute(
                     f"""
                     SELECT d.digest_id, d.platform, d.chat_name, d.scope, d.flags, d.action_today,
-                           d.urgency, d.summary, d.deadline, d.created_at
+                           d.urgency, d.summary, d.deadline,
+                           COALESCE(d.source_latest_at, d.created_at) AS eff_ts,
+                           d.created_at
                     FROM message_digests d
                     WHERE d.source_msg_ids && %s::bigint[]{dig_vg}
-                    ORDER BY d.created_at DESC
+                    ORDER BY COALESCE(d.source_latest_at, d.created_at) DESC
                     LIMIT 20
                     """,
                     (msg_ids,),
@@ -5471,6 +5630,8 @@ class PostgresStore:
                         "summary": str(r[7]),
                         "deadline": r[8],
                         "ts": r[9].isoformat() if r[9] else None,
+                        "source_latest_at": r[9].isoformat() if r[9] else None,
+                        "created_at": r[10].isoformat() if r[10] else None,
                     }
                     for r in cur.fetchall()
                 ]
@@ -5482,7 +5643,18 @@ class PostgresStore:
                 cur.execute(
                     f"""
                     SELECT f.fact_id, f.scope, f.category, f.owner_id, f.content, f.source, f.confidence,
-                           f.confirmed, f.flags, f.known_to, f.hidden_from, f.created_at
+                           f.confirmed, f.flags, f.known_to, f.hidden_from, f.created_at,
+                           COALESCE(
+                               f.fact_date,
+                               f.source_occurred_at::date,
+                               (SELECT MAX(m.updated_at)::date
+                                FROM memory_l3_sources s
+                                JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id),
+                               f.created_at::date
+                           ) AS eff_fact_date,
+                           f.fact_date_source,
+                           f.source_occurred_at
                     FROM memory_l3 f
                     WHERE f.fact_id = %s{l3_vg}
                     """,
@@ -5491,6 +5663,7 @@ class PostgresStore:
                 row = cur.fetchone()
                 if not row:
                     raise ValueError(f"Fakt L3 #{fid} nie istnieje lub wymaga trybu Debug")
+                eff_fd = row[12].isoformat() if hasattr(row[12], "isoformat") else (str(row[12]) if row[12] else None)
                 item = {
                     "id": int(row[0]),
                     "scope": str(row[1]),
@@ -5503,7 +5676,11 @@ class PostgresStore:
                     "flags": list(row[8] or []),
                     "known_to": list(row[9] or []),
                     "hidden_from": list(row[10] or []),
-                    "ts": row[11].isoformat() if row[11] else None,
+                    "created_at": row[11].isoformat() if row[11] else None,
+                    "fact_date": eff_fd,
+                    "fact_date_source": str(row[13] or "source"),
+                    "source_occurred_at": row[14].isoformat() if row[14] else None,
+                    "ts": eff_fd or (row[11].isoformat() if row[11] else None),
                 }
                 cur.execute(
                     f"""
@@ -5596,7 +5773,7 @@ class PostgresStore:
                 f"""
                 SELECT m.session_id, m.zone, m.scope, m.flags, m.hidden_from, m.active_topic,
                        m.participants, m.positions, m.rolling_summary, m.started_at, m.updated_at,
-                       m.consolidated_at, m.deep_consolidated_at, m.needs_recompress
+                       m.consolidated_at, m.deep_consolidated_at, m.needs_recompress, m.created_at
                 FROM memory_l2 m
                 WHERE m.session_id = %s{l2_vg}
                 """,
@@ -5621,16 +5798,19 @@ class PostgresStore:
                 "consolidated_at": row[11].isoformat() if row[11] else None,
                 "deep_consolidated_at": row[12].isoformat() if row[12] else None,
                 "needs_recompress": bool(row[13]),
+                "created_at": row[14].isoformat() if row[14] else None,
             }
             l1_list, chats_list, digests_list = _fetch_l1_and_chats(cur, [sid])
             cur.execute(
                 f"""
                 SELECT f.fact_id, f.scope, f.category, f.content, f.confidence, f.confirmed,
-                       f.flags, f.created_at, s.relation_type
+                       f.flags, f.created_at, s.relation_type,
+                       COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) AS eff_fact_date,
+                       f.fact_date_source, f.source_occurred_at
                 FROM memory_l3_sources s
                 JOIN memory_l3 f ON f.fact_id = s.fact_id
                 WHERE s.l2_session_id = %s{l3_vg}
-                ORDER BY f.created_at DESC
+                ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
                 LIMIT %s
                 """,
                 (sid, lim),
@@ -5644,7 +5824,11 @@ class PostgresStore:
                     "confidence": float(r[4]) if r[4] is not None else 1.0,
                     "confirmed": bool(r[5]),
                     "flags": list(r[6] or []),
-                    "ts": r[7].isoformat() if r[7] else None,
+                    "ts": r[9].isoformat() if r[9] else (r[7].isoformat() if r[7] else None),
+                    "fact_date": r[9].isoformat() if r[9] else None,
+                    "fact_date_source": str(r[10] or "created"),
+                    "source_occurred_at": r[11].isoformat() if r[11] else None,
+                    "created_at": r[7].isoformat() if r[7] else None,
                     "relation_type": str(r[8] or "extracted"),
                 }
                 for r in cur.fetchall()
@@ -5717,7 +5901,7 @@ class PostgresStore:
                 counts["l3"] = _exec(
                     cur,
                     "memory_l3",
-                    "created_at",
+                    "COALESCE(source_occurred_at, fact_date::timestamptz, created_at)",
                     "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))",
                     [],
                 )
@@ -7095,14 +7279,27 @@ class PostgresStore:
         hidden_from: list[str] | None = None,
         confidence: float | None = None,
         confirmed: bool = False,
+        fact_date: dt.date | str | None = None,
+        fact_date_source: str | None = None,
+        source_occurred_at: dt.datetime | str | None = None,
     ) -> int:
         eff_conf = float(confidence) if confidence is not None else (1.0 if confirmed else 0.85)
+        parsed_manual = parse_iso_date(fact_date) if fact_date_source == "manual" else None
+        parsed_llm = parse_iso_date(fact_date) if fact_date_source != "manual" else None
+        resolved_date, resolved_src, norm_src_dt = resolve_l3_fact_dates(
+            content=content,
+            source_occurred_at=source_occurred_at,
+            llm_fact_date=parsed_llm,
+            manual_fact_date=parsed_manual,
+        )
+        eff_src = fact_date_source if fact_date_source in ("semantic", "source", "manual", "created") else resolved_src
         with self._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO memory_l3 (
-                    scope, flags, known_to, hidden_from, owner_id, category, content, source, confidence, confirmed
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    scope, flags, known_to, hidden_from, owner_id, category, content, source,
+                    confidence, confirmed, fact_date, fact_date_source, source_occurred_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING fact_id
                 """,
                 (
@@ -7116,6 +7313,9 @@ class PostgresStore:
                     source,
                     eff_conf,
                     bool(confirmed),
+                    resolved_date,
+                    eff_src,
+                    norm_src_dt,
                 ),
             )
             return int(cur.fetchone()[0])
@@ -8292,7 +8492,7 @@ class PostgresStore:
 
             if lay == "l3":
                 fid = int(item_id)
-                cur.execute("SELECT scope, flags FROM memory_l3 WHERE fact_id = %s", (fid,))
+                cur.execute("SELECT scope, flags, source_occurred_at, created_at FROM memory_l3 WHERE fact_id = %s", (fid,))
                 row = cur.fetchone()
                 if not row:
                     raise ValueError(f"Nie znaleziono faktu L3 #{fid}")
@@ -8304,16 +8504,32 @@ class PostgresStore:
                 category = str(u.get("category") or "").strip()
                 source = str(u.get("source") or "").strip()
                 confirmed = u.get("confirmed")
+                raw_fd = u.get("fact_date")
+                fd_sql = ""
+                fd_params: list[Any] = []
+                if "fact_date" in u:
+                    parsed_fd = parse_iso_date(raw_fd)
+                    if parsed_fd is not None:
+                        fd_sql = ", fact_date = %s, fact_date_source = 'manual'"
+                        fd_params.append(parsed_fd)
+                    elif str(raw_fd or "").strip() == "":
+                        rec_d, rec_src, _ = resolve_l3_fact_dates(
+                            content=content,
+                            source_occurred_at=row[2],
+                            created_at=row[3],
+                        )
+                        fd_sql = ", fact_date = %s, fact_date_source = %s"
+                        fd_params.extend([rec_d, rec_src])
                 cur.execute(
-                    """
+                    f"""
                     UPDATE memory_l3
                     SET content = %s,
                         category = COALESCE(NULLIF(%s, ''), category),
                         source = COALESCE(NULLIF(%s, ''), source),
-                        confirmed = COALESCE(%s, confirmed)
+                        confirmed = COALESCE(%s, confirmed){fd_sql}
                     WHERE fact_id = %s
                     """,
-                    (content, category, source, bool(confirmed) if confirmed is not None else None, fid),
+                    (content, category, source, bool(confirmed) if confirmed is not None else None, *fd_params, fid),
                 )
                 if embedder is not None:
                     try:

@@ -1286,8 +1286,11 @@ class AlfredAdminContext:
                 kg_fix = self.pg.rebuild_kg_links_and_scopes()
                 if kg_fix.get("links_created") or kg_fix.get("entities_repaired") or kg_fix.get("relations_repaired"):
                     log.info("Admin startup KG provenance/scope check: %s", kg_fix)
+                bt_fix = self.pg.backfill_temporal_dates()
+                if bt_fix.get("l2_updated") or bt_fix.get("l3_updated"):
+                    log.info("Admin startup bi-temporal backfill: %s", bt_fix)
             except Exception as exc:
-                log.warning("Admin startup KG schema/scope check skipped: %s", exc)
+                log.warning("Admin startup KG/temporal schema check skipped: %s", exc)
         self.hot_cache = HotMemoryCache(
             pg=self.pg,
             redis_client=self.privacy_store._r if use_live_cache else None,
@@ -7599,6 +7602,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             flags=raw_flags,
                             hidden_from=raw_hid if isinstance(raw_hid, list) else [],
                             known_to=raw_kn if isinstance(raw_kn, list) else [],
+                            fact_date=str(body.get("fact_date") or "").strip() or None,
                         )
                     )
                 elif path == "/api/memory/backfill-embeddings":

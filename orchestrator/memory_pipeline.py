@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import datetime as dt
+import inspect
 import json
 import threading
 import uuid
@@ -12,6 +14,7 @@ from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient, extract_source_speaker, resolve_l3_fact_candidate
 from .privacy import PrivacyState
 from .storage import PostgresStore, RedisL1Buffer, l2_embedding_text
+from .temporal import coerce_utc_datetime, resolve_l3_fact_dates
 
 MAX_SESSION_RECENT_LINES = 120
 
@@ -39,6 +42,8 @@ class ZoneSession:
     l2_state: dict[str, Any]
     recent_lines: list[str] = field(default_factory=list)
     recent_uids: list[str | None] = field(default_factory=list)
+    started_at: dt.datetime | None = None
+    last_utterance_at: dt.datetime | None = None
 
 
 class MemoryPipeline:
@@ -100,9 +105,14 @@ class MemoryPipeline:
             return None
 
         uid = (external_utterance_id or "").strip() or None
+        utt_dt = coerce_utc_datetime(ts) or dt.datetime.now(dt.timezone.utc)
         formatted_line = f"[{speaker}] {text}"
         with self._sessions_lock:
             sess = self._ensure_session(zone, [speaker])
+            if sess.started_at is None or utt_dt < sess.started_at:
+                sess.started_at = utt_dt
+            if sess.last_utterance_at is None or utt_dt > sess.last_utterance_at:
+                sess.last_utterance_at = utt_dt
             if speaker not in sess.l2_state["participants"]:
                 sess.l2_state["participants"].append(speaker)
             replaced = False
@@ -184,12 +194,18 @@ class MemoryPipeline:
                     )
 
         # 2. Persist new L1 utterances into Redis cache + Postgres under the active session_id
+        utt_dts: list[dt.datetime] = []
         for u in utterances:
+            u_ts = u.get("ts")
+            u_dt = coerce_utc_datetime(u_ts)
+            if u_dt is not None:
+                utt_dts.append(u_dt)
             self.ingest_utterance(
                 zone=zone,
                 speaker=u["speaker"],
                 text=u["text"],
                 privacy=privacy,
+                ts=float(u_ts) if isinstance(u_ts, (int, float)) else None,
                 persist_l1=persist_l1,
                 external_utterance_id=u.get("external_utterance_id") or u.get("utterance_id"),
             )
@@ -198,6 +214,8 @@ class MemoryPipeline:
             sess = self._ensure_session(zone, [u["speaker"] for u in utterances])
             l2_snapshot = json.dumps(sess.l2_state, ensure_ascii=False)
             session_id = sess.session_id
+            l2_started_at = min(utt_dts) if utt_dts else sess.started_at
+            l2_updated_at = max(utt_dts) if utt_dts else sess.last_utterance_at
 
         # 3. Update L2 state (Gemma)
         upd_resp = self.llm.run_skill(
@@ -226,7 +244,14 @@ class MemoryPipeline:
                     l2_emb = self.embedder.embed_passage(emb_text)
                 except Exception:
                     l2_emb = None
-            self.pg.upsert_l2_state(session_id=session_id, zone=zone, state=new_l2, embedding=l2_emb)
+            self._upsert_l2_with_dates(
+                session_id=session_id,
+                zone=zone,
+                state=new_l2,
+                embedding=l2_emb,
+                started_at=l2_started_at,
+                updated_at=l2_updated_at,
+            )
             # Back-link L1 rows persisted by standalone L1Archiver (`persist_l1=False`) to this L2 session_id
             if not persist_l1 and hasattr(self.pg, "link_l1_to_l2_session"):
                 ext_ids = [
@@ -259,17 +284,26 @@ class MemoryPipeline:
         )
         parsed = json.loads(resp["choices"][0]["message"]["content"])
         saved: list[dict[str, Any]] = []
+        src_occurred_at = session.last_utterance_at or session.started_at or dt.datetime.now(dt.timezone.utc)
         for raw in parsed.get("facts", []):
             resolved = resolve_l3_fact_candidate(raw, transcript)
             owner = extract_source_speaker(resolved.get("source", "")) or "przemek"
+            eff_date, date_src, norm_src_dt = resolve_l3_fact_dates(
+                content=resolved["content"],
+                source_occurred_at=src_occurred_at,
+                llm_fact_date=raw.get("fact_date") if isinstance(raw, Mapping) else None,
+            )
             if self.pg is not None:
-                fact_id = self.pg.save_l3_fact_candidate(
+                fact_id = self._save_l3_with_dates(
                     scope=resolved["scope"],
                     owner_id=owner,
                     category=resolved.get("category", "other"),
                     content=resolved["content"],
                     source=resolved["source"],
                     confirmed=False,
+                    fact_date=eff_date,
+                    fact_date_source=date_src,
+                    source_occurred_at=norm_src_dt,
                 )
                 if fact_id and hasattr(self.pg, "set_l3_embedding"):
                     self.pg.set_l3_embedding(int(fact_id), self.embedder.embed_passage(resolved["content"]))
@@ -279,8 +313,48 @@ class MemoryPipeline:
                     except Exception:
                         pass
                 resolved["fact_id"] = fact_id
+                resolved["fact_date"] = eff_date.isoformat()
+                resolved["fact_date_source"] = date_src
             saved.append(resolved)
         return saved
+
+    def _upsert_l2_with_dates(
+        self,
+        *,
+        session_id: str,
+        zone: str,
+        state: dict[str, Any],
+        embedding: Any = None,
+        started_at: dt.datetime | None = None,
+        updated_at: dt.datetime | None = None,
+    ) -> None:
+        if self.pg is None:
+            return
+        fn = self.pg.upsert_l2_state
+        kw: dict[str, Any] = {"session_id": session_id, "zone": zone, "state": state, "embedding": embedding}
+        try:
+            sig = inspect.signature(fn)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if started_at is not None and (has_varkw or "started_at" in sig.parameters):
+                kw["started_at"] = started_at
+            if updated_at is not None and (has_varkw or "updated_at" in sig.parameters):
+                kw["updated_at"] = updated_at
+        except (TypeError, ValueError):
+            pass
+        fn(**kw)
+
+    def _save_l3_with_dates(self, **kwargs: Any) -> Any:
+        if self.pg is None:
+            return None
+        fn = self.pg.save_l3_fact_candidate
+        try:
+            sig = inspect.signature(fn)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if not has_varkw:
+                kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+        return fn(**kwargs)
 
     def _ensure_session(self, zone: str, participants: Sequence[str]) -> ZoneSession:
         sess = self.sessions.get(zone)

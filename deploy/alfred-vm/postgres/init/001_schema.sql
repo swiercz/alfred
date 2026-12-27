@@ -139,6 +139,7 @@ CREATE TABLE IF NOT EXISTS memory_l2 (
     hidden_from TEXT[] NOT NULL DEFAULT '{}',
     started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     participants JSONB NOT NULL DEFAULT '[]'::jsonb,
     active_topic TEXT NOT NULL DEFAULT '',
     positions JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -177,11 +178,16 @@ CREATE TABLE IF NOT EXISTS memory_l3 (
     confirmed BOOLEAN NOT NULL DEFAULT FALSE,
     search_tsv TSVECTOR GENERATED ALWAYS AS (to_tsvector('simple', content)) STORED,
     embedding VECTOR(1024),
+    fact_date DATE,
+    fact_date_source TEXT NOT NULL DEFAULT 'source'
+        CHECK (fact_date_source IN ('semantic', 'source', 'manual', 'created')),
+    source_occurred_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     expires_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_memory_l3_search_tsv ON memory_l3 USING GIN (search_tsv);
 CREATE INDEX IF NOT EXISTS idx_memory_l3_scope ON memory_l3 (scope, confirmed);
+CREATE INDEX IF NOT EXISTS idx_memory_l3_fact_date ON memory_l3 (fact_date DESC NULLS LAST, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_memory_l3_embedding_hnsw ON memory_l3 USING hnsw (embedding vector_cosine_ops);
 
 CREATE TABLE IF NOT EXISTS memory_l3_sources (

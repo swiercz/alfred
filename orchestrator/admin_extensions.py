@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import difflib
+import inspect
 import io
 import json
 import logging
@@ -33,6 +34,7 @@ from orchestrator.connectors import parse_calendar_feed_spec, parse_ics_events
 from orchestrator.privacy import HouseMode, L3Fact, PrivacyState, filter_l3_facts
 from orchestrator.proactive import parse_known_places_travel
 from orchestrator.router import RouteTarget
+from orchestrator.temporal import resolve_l3_fact_dates
 
 log = logging.getLogger("alfred.admin_extensions")
 
@@ -599,14 +601,27 @@ class AdminExtensions:
                 log.debug("Could not load kg_duplicate_ignores: %s", exc)
 
         with self.ctx.pg._tx() as cur:
-            # 1. Unconfirmed L3 candidates
+            # 1. Unconfirmed L3 candidates (ordered by original event/source date)
             cur.execute(
                 f"""
-                SELECT fact_id, scope, flags, owner_id, category, content, source, confidence, created_at,
-                       (embedding IS NOT NULL) AS has_emb
-                FROM memory_l3
-                WHERE confirmed = FALSE {scope_clause}
-                ORDER BY created_at DESC
+                SELECT f.fact_id, f.scope, f.flags, f.owner_id, f.category, f.content, f.source,
+                       f.confidence, f.created_at, (f.embedding IS NOT NULL) AS has_emb,
+                       COALESCE(
+                           f.fact_date,
+                           f.source_occurred_at::date,
+                           (
+                               SELECT MAX(m.updated_at)::date
+                               FROM memory_l3_sources s
+                               JOIN memory_l2 m ON m.session_id = s.l2_session_id
+                               WHERE s.fact_id = f.fact_id
+                           ),
+                           f.created_at::date
+                       ) AS eff_fact_date,
+                       f.fact_date_source,
+                       f.source_occurred_at
+                FROM memory_l3 f
+                WHERE f.confirmed = FALSE {scope_clause}
+                ORDER BY eff_fact_date DESC, f.created_at DESC
                 LIMIT %s
                 """,
                 (lim,),
@@ -624,6 +639,9 @@ class AdminExtensions:
                         "confidence": round(float(row[7] or 0), 2),
                         "created_at": _iso_or_none(row[8]),
                         "has_embedding": bool(row[9]),
+                        "fact_date": row[10].isoformat() if row[10] else None,
+                        "fact_date_source": str(row[11] or "created"),
+                        "source_occurred_at": _iso_or_none(row[12]),
                     }
                 )
 
@@ -653,10 +671,12 @@ class AdminExtensions:
             # 3. Potential conflicts / near-duplicate L3 facts (same category + owner/scope + shared content words)
             cur.execute(
                 f"""
-                SELECT fact_id, scope, owner_id, category, content, confirmed, created_at
+                SELECT fact_id, scope, owner_id, category, content, confirmed, created_at,
+                       COALESCE(fact_date, source_occurred_at::date, created_at::date) AS eff_fact_date,
+                       fact_date_source, source_occurred_at
                 FROM memory_l3
                 WHERE 1=1 {scope_clause}
-                ORDER BY created_at DESC
+                ORDER BY COALESCE(fact_date, source_occurred_at::date, created_at::date) DESC, created_at DESC
                 LIMIT 180
                 """
             )
@@ -700,12 +720,18 @@ class AdminExtensions:
                                         "content": a[4],
                                         "confirmed": bool(a[5]),
                                         "created_at": _iso_or_none(a[6]),
+                                        "fact_date": a[7].isoformat() if a[7] else None,
+                                        "fact_date_source": str(a[8] or "created"),
+                                        "source_occurred_at": _iso_or_none(a[9]),
                                     },
                                     "fact_b": {
                                         "fact_id": int(b[0]),
                                         "content": b[4],
                                         "confirmed": bool(b[5]),
                                         "created_at": _iso_or_none(b[6]),
+                                        "fact_date": b[7].isoformat() if b[7] else None,
+                                        "fact_date_source": str(b[8] or "created"),
+                                        "source_occurred_at": _iso_or_none(b[9]),
                                     },
                                 }
                             )
@@ -836,6 +862,7 @@ class AdminExtensions:
         hidden_from: list[str] | None = None,
         known_to: list[str] | None = None,
         source: str = "admin_manual",
+        fact_date: str | None = None,
     ) -> dict[str, Any]:
         txt = (content or "").strip()
         if len(txt) < 3:
@@ -853,6 +880,11 @@ class AdminExtensions:
         clean_hidden = [x.strip().lower() for x in (hidden_from or []) if x.strip()]
         clean_known = [x.strip().lower() for x in (known_to or []) if x.strip()]
 
+        eff_fact_date, date_source, src_dt = resolve_l3_fact_dates(
+            content=txt,
+            manual_fact_date=fact_date,
+        )
+
         emb: list[float] | None = None
         if self.ctx.embedder is not None:
             try:
@@ -860,18 +892,30 @@ class AdminExtensions:
             except Exception as exc:
                 log.warning("Manual L3 fact embedding skipped: %s", exc)
 
-        fact_id = self.ctx.pg.save_l3_fact_candidate(
-            scope=sc,
-            owner_id=owner,
-            category=cat,
-            content=txt,
-            source=source or "admin_manual",
-            flags=clean_flags,
-            hidden_from=clean_hidden,
-            known_to=clean_known,
-            confidence=1.0,
-            confirmed=True,
-        )
+        save_kw: dict[str, Any] = {
+            "scope": sc,
+            "owner_id": owner,
+            "category": cat,
+            "content": txt,
+            "source": source or "admin_manual",
+            "flags": clean_flags,
+            "hidden_from": clean_hidden,
+            "known_to": clean_known,
+            "confidence": 1.0,
+            "confirmed": True,
+            "fact_date": eff_fact_date,
+            "fact_date_source": date_source,
+            "source_occurred_at": src_dt,
+        }
+        fn = self.ctx.pg.save_l3_fact_candidate
+        try:
+            sig = inspect.signature(fn)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if not has_varkw:
+                save_kw = {k: v for k, v in save_kw.items() if k in sig.parameters}
+        except (TypeError, ValueError):
+            pass
+        fact_id = fn(**save_kw)
         if emb is not None and hasattr(self.ctx.pg, "set_l3_embedding"):
             try:
                 self.ctx.pg.set_l3_embedding(int(fact_id), emb)
@@ -888,6 +932,8 @@ class AdminExtensions:
             "category": cat,
             "content": txt,
             "flags": clean_flags,
+            "fact_date": eff_fact_date.isoformat(),
+            "fact_date_source": date_source,
             "has_embedding": emb is not None,
         }
 
@@ -1011,33 +1057,53 @@ class AdminExtensions:
         per_src = max(12, lim // 2)
 
         with self.ctx.pg._tx() as cur:
-            # L3 facts
+            # L3 facts (positioned on their original event/source date, with ingestion created_at in meta)
             cur.execute(
                 f"""
-                SELECT fact_id, created_at, scope, category, content, owner_id, confirmed
+                SELECT fact_id,
+                       COALESCE(fact_date, source_occurred_at::date, created_at::date) AS eff_fact_date,
+                       scope, category, content, owner_id, confirmed,
+                       fact_date_source, source_occurred_at, created_at
                 FROM memory_l3
                 WHERE (owner_id = %s OR content ILIKE ANY(%s)) {scope_clause}
-                ORDER BY created_at DESC LIMIT %s
+                ORDER BY COALESCE(fact_date, source_occurred_at::date, created_at::date) DESC, created_at DESC LIMIT %s
                 """,
                 (pid or "__none__", pats, per_src),
             )
             for r in cur.fetchall():
+                eff_d = r[1]
+                date_src = str(r[7] or "created")
+                src_dt = r[8]
+                # Use full timestamp when the date comes directly from the source conversation on the same day
+                if date_src == "source" and src_dt is not None and eff_d is not None and src_dt.date() == eff_d:
+                    ev_ts = _iso_or_none(src_dt)
+                elif eff_d is not None:
+                    ev_ts = eff_d.isoformat()
+                else:
+                    ev_ts = _iso_or_none(r[9])
                 events.append(
                     {
                         "kind": "l3",
                         "id": int(r[0]),
-                        "ts": _iso_or_none(r[1]),
+                        "ts": ev_ts,
                         "scope": r[2],
                         "title": f"Fakt L3 ({r[3]})",
                         "text": r[4],
-                        "meta": {"owner_id": r[5], "confirmed": bool(r[6])},
+                        "meta": {
+                            "owner_id": r[5],
+                            "confirmed": bool(r[6]),
+                            "fact_date": eff_d.isoformat() if eff_d else None,
+                            "fact_date_source": date_src,
+                            "source_occurred_at": _iso_or_none(src_dt),
+                            "created_at": _iso_or_none(r[9]),
+                        },
                     }
                 )
 
             # L2 threads
             cur.execute(
                 f"""
-                SELECT session_id, updated_at, scope, zone, active_topic, rolling_summary
+                SELECT session_id, updated_at, scope, zone, active_topic, rolling_summary, started_at, created_at
                 FROM memory_l2
                 WHERE (active_topic ILIKE ANY(%s) OR rolling_summary ILIKE ANY(%s) OR participants::text ILIKE ANY(%s))
                   {scope_clause}
@@ -1054,7 +1120,11 @@ class AdminExtensions:
                         "scope": r[2],
                         "title": f"Wątek L2 [{r[3]}]: {r[4] or r[0]}",
                         "text": str(r[5] or "")[:360],
-                        "meta": {"zone": r[3]},
+                        "meta": {
+                            "zone": r[3],
+                            "started_at": _iso_or_none(r[6]),
+                            "created_at": _iso_or_none(r[7]),
+                        },
                     }
                 )
 
@@ -1084,7 +1154,7 @@ class AdminExtensions:
             # Archived chat messages
             cur.execute(
                 f"""
-                SELECT msg_id, sent_at, scope, platform, chat_name, sender_name, content, chat_id, kind
+                SELECT msg_id, sent_at, scope, platform, chat_name, sender_name, content, chat_id, kind, created_at
                 FROM messages_archive
                 WHERE (sender_person_id = %s OR sender_name ILIKE ANY(%s) OR chat_name ILIKE ANY(%s) OR content ILIKE ANY(%s))
                   {scope_clause}
@@ -1101,7 +1171,13 @@ class AdminExtensions:
                         "scope": r[2],
                         "title": f"{r[3]} / {r[4]} ({r[5]})",
                         "text": str(r[6] or "")[:320],
-                        "meta": {"platform": r[3], "chat_id": r[7], "chat_name": r[4], "msg_kind": r[8]},
+                        "meta": {
+                            "platform": r[3],
+                            "chat_id": r[7],
+                            "chat_name": r[4],
+                            "msg_kind": r[8],
+                            "created_at": _iso_or_none(r[9]),
+                        },
                     }
                 )
 
@@ -1235,7 +1311,9 @@ class AdminExtensions:
                 cur.execute(
                     f"""
                     SELECT fact_id, scope, category, content, confirmed,
-                           1 - (embedding <=> %s::vector) AS cosine_sim
+                           1 - (embedding <=> %s::vector) AS cosine_sim,
+                           COALESCE(fact_date, source_occurred_at::date, created_at::date) AS eff_fact_date,
+                           fact_date_source, created_at
                     FROM memory_l3
                     WHERE embedding IS NOT NULL {scope_guard}
                     ORDER BY embedding <=> %s::vector ASC
@@ -1252,13 +1330,17 @@ class AdminExtensions:
                             "content": r[3],
                             "confirmed": bool(r[4]),
                             "cosine_sim": round(float(r[5] or 0.0), 4),
+                            "fact_date": r[6].isoformat() if r[6] else None,
+                            "fact_date_source": str(r[7] or "created"),
+                            "created_at": _iso_or_none(r[8]),
                         }
                     )
 
                 cur.execute(
                     f"""
                     SELECT session_id, scope, zone, active_topic, rolling_summary,
-                           1 - (embedding <=> %s::vector) AS cosine_sim
+                           1 - (embedding <=> %s::vector) AS cosine_sim,
+                           updated_at, created_at
                     FROM memory_l2
                     WHERE embedding IS NOT NULL {scope_guard}
                     ORDER BY embedding <=> %s::vector ASC
@@ -1275,6 +1357,8 @@ class AdminExtensions:
                             "topic": r[3],
                             "summary_preview": str(r[4] or "")[:240],
                             "cosine_sim": round(float(r[5] or 0.0), 4),
+                            "updated_at": _iso_or_none(r[6]),
+                            "created_at": _iso_or_none(r[7]),
                         }
                     )
 

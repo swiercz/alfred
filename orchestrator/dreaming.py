@@ -27,6 +27,7 @@ from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient
 from .privacy import L3Fact
 from .storage import PostgresStore, l2_embedding_text
+from .temporal import coerce_utc_datetime, resolve_l3_fact_dates
 
 log = logging.getLogger("alfred.dreaming")
 
@@ -86,7 +87,10 @@ def _select_existing_l3_context(
     if not l3_rows:
         return "brak"
     if len(l3_rows) <= max_facts:
-        lines = [f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows]
+        lines = [
+            f"fact_id {f.fact_id} [{getattr(f, 'source_date', None) or '?'}]: {f.content} Zakres: {f.scope}."
+            for f in l3_rows
+        ]
         joined = "\n".join(lines)
         if len(joined) <= max_chars:
             return joined
@@ -106,7 +110,7 @@ def _select_existing_l3_context(
     out_lines: list[str] = []
     total_chars = 0
     for _ov, _neg_idx, f in scored[:max_facts]:
-        ln = f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}."
+        ln = f"fact_id {f.fact_id} [{getattr(f, 'source_date', None) or '?'}]: {f.content} Zakres: {f.scope}."
         if out_lines and total_chars + len(ln) + 1 > max_chars:
             break
         out_lines.append(ln)
@@ -171,6 +175,77 @@ class DreamingJob:
         if not sids and len(idx_to_sid) == 1:
             sids = [next(iter(idx_to_sid.values()))]
         return sids
+
+    def _upsert_l2_with_dates(
+        self,
+        *,
+        session_id: str,
+        zone: str,
+        state: dict[str, Any],
+        embedding: list[float] | None = None,
+        scope: str | None = None,
+        started_at: dt.datetime | None = None,
+        updated_at: dt.datetime | None = None,
+    ) -> None:
+        kwargs: dict[str, Any] = {
+            "session_id": session_id,
+            "zone": zone,
+            "state": state,
+            "embedding": embedding,
+        }
+        if scope is not None:
+            kwargs["scope"] = scope
+        try:
+            sig = inspect.signature(self.pg.upsert_l2_state)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if started_at is not None and (has_varkw or "started_at" in sig.parameters):
+                kwargs["started_at"] = started_at
+            if updated_at is not None and (has_varkw or "updated_at" in sig.parameters):
+                kwargs["updated_at"] = updated_at
+        except (TypeError, ValueError):
+            pass
+        self.pg.upsert_l2_state(**kwargs)
+
+    def _save_l3_with_dates(
+        self,
+        *,
+        scope: str,
+        owner_id: str,
+        category: str,
+        content: str,
+        source: str,
+        confirmed: bool = False,
+        fact_date: dt.date | None = None,
+        fact_date_source: str | None = None,
+        source_occurred_at: dt.datetime | None = None,
+    ) -> int:
+        kwargs: dict[str, Any] = {
+            "scope": scope,
+            "owner_id": owner_id,
+            "category": category,
+            "content": content,
+            "source": source,
+            "confirmed": confirmed,
+        }
+        try:
+            sig = inspect.signature(self.pg.save_l3_fact_candidate)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if fact_date is not None and (has_varkw or "fact_date" in sig.parameters):
+                kwargs["fact_date"] = fact_date
+            if fact_date_source is not None and (has_varkw or "fact_date_source" in sig.parameters):
+                kwargs["fact_date_source"] = fact_date_source
+            if source_occurred_at is not None and (has_varkw or "source_occurred_at" in sig.parameters):
+                kwargs["source_occurred_at"] = source_occurred_at
+        except (TypeError, ValueError):
+            pass
+        return self.pg.save_l3_fact_candidate(**kwargs)
+
+    @staticmethod
+    def _latest_source_ts(ref_sids: list[str], sid_to_ts: dict[str, dt.datetime]) -> dt.datetime | None:
+        cands = [sid_to_ts[s] for s in ref_sids if s in sid_to_ts]
+        if not cands and sid_to_ts:
+            cands = list(sid_to_ts.values())
+        return max(cands) if cands else None
 
     def _link_l3_sources(self, fact_id: int | None, sids: list[str], *, relation_type: str) -> int:
         if fact_id and sids and hasattr(self.pg, "link_l3_to_l2_sources"):
@@ -243,7 +318,15 @@ class DreamingJob:
                     if not new_l2.get("participants"):
                         new_l2["participants"] = participants
                     emb = self.embedder.embed_passage(l2_embedding_text(z, new_l2)) if self.embedder is not None else None
-                    self.pg.upsert_l2_state(session_id=sid, zone=z, state=new_l2, embedding=emb)
+                    re_ts = [t for t in (coerce_utc_datetime(u.get("ts")) for u in utts) if t is not None]
+                    self._upsert_l2_with_dates(
+                        session_id=sid,
+                        zone=z,
+                        state=new_l2,
+                        embedding=emb,
+                        started_at=min(re_ts) if re_ts else None,
+                        updated_at=max(re_ts) if re_ts else None,
+                    )
                     if hasattr(self.pg, "clear_l2_recompress_flag"):
                         self.pg.clear_l2_recompress_flag(sid)
                     stats["recompressed_l2"] += 1
@@ -321,7 +404,15 @@ class DreamingJob:
                         emb = self.embedder.embed_passage(emb_text)
                     except Exception:
                         emb = None
-                self.pg.upsert_l2_state(session_id=session_id, zone=z, state=new_l2, embedding=emb)
+                utt_ts_list = [t for t in (coerce_utc_datetime(u.get("ts")) for u in utts) if t is not None]
+                self._upsert_l2_with_dates(
+                    session_id=session_id,
+                    zone=z,
+                    state=new_l2,
+                    embedding=emb,
+                    started_at=min(utt_ts_list) if utt_ts_list else None,
+                    updated_at=max(utt_ts_list) if utt_ts_list else None,
+                )
                 if hasattr(self.pg, "link_l1_to_l2_session"):
                     self.pg.link_l1_to_l2_session(session_id, utterance_ids=utt_ids)
                 stats["voice_batches"] += 1
@@ -524,30 +615,16 @@ class DreamingJob:
                 except Exception:
                     emb = None
 
-            last_msg_ts: dt.datetime | None = None
-            for m in msgs:
-                raw_ts = m.get("sent_at")
-                if isinstance(raw_ts, dt.datetime):
-                    ts_utc = raw_ts.astimezone(dt.timezone.utc) if raw_ts.tzinfo else raw_ts.replace(tzinfo=dt.timezone.utc)
-                    if last_msg_ts is None or ts_utc > last_msg_ts:
-                        last_msg_ts = ts_utc
-            upsert_kwargs: dict[str, Any] = {
-                "session_id": session_id,
-                "zone": zone,
-                "state": new_l2,
-                "embedding": emb,
-                "scope": batch_scope,
-            }
-            if last_msg_ts is not None:
-                try:
-                    sig = inspect.signature(self.pg.upsert_l2_state)
-                    if "updated_at" in sig.parameters or any(
-                        p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
-                    ):
-                        upsert_kwargs["updated_at"] = last_msg_ts
-                except (TypeError, ValueError):
-                    pass
-            self.pg.upsert_l2_state(**upsert_kwargs)
+            msg_ts_list = [t for t in (coerce_utc_datetime(m.get("sent_at")) for m in msgs) if t is not None]
+            self._upsert_l2_with_dates(
+                session_id=session_id,
+                zone=zone,
+                state=new_l2,
+                embedding=emb,
+                scope=batch_scope,
+                started_at=min(msg_ts_list) if msg_ts_list else None,
+                updated_at=max(msg_ts_list) if msg_ts_list else None,
+            )
             self.pg.mark_messages_compressed_to_l2(msg_ids, session_id)
             stats["batches_processed"] += 1
             stats["messages_compressed"] += len(msg_ids)
@@ -634,14 +711,18 @@ class DreamingJob:
         for chunk_idx, chunk in enumerate(chunks, start=1):
             idx_to_sid: dict[int, str] = {}
             sid_to_scope: dict[str, str] = {}
+            sid_to_ts: dict[str, dt.datetime] = {}
             l2_lines: list[str] = []
             for idx, r in enumerate(chunk, start=1):
                 sid = str(r.get("session_id") or "")
                 r_scope = str(r.get("scope") or "HOUSEHOLD")
+                r_ts = coerce_utc_datetime(r.get("updated_at"))
                 if sid:
                     idx_to_sid[idx] = sid
                     sid_to_scope[sid] = r_scope
-                day = str(r.get("updated_at") or "")[:10]
+                    if r_ts is not None:
+                        sid_to_ts[sid] = r_ts
+                day = r_ts.strftime("%Y-%m-%d") if r_ts is not None else str(r.get("updated_at") or "")[:10]
                 l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {r['summary']}")
             l2_text = "\n".join(l2_lines)
             l3_text = _select_existing_l3_context(l3_rows, chunk)
@@ -709,16 +790,25 @@ class DreamingJob:
                 about_s = str(nf.get("about", ""))
                 if person_reg_l3 is not None and about_s:
                     about_s = person_reg_l3.replace_known_phones_in_text(about_s)
-                fid = self.pg.save_l3_fact_candidate(
+                src_ts = self._latest_source_ts(ref_sids, sid_to_ts)
+                f_date, f_date_src, norm_src_dt = resolve_l3_fact_dates(
+                    content=nf["content"],
+                    source_occurred_at=src_ts,
+                    llm_fact_date=nf.get("fact_date"),
+                )
+                fid = self._save_l3_with_dates(
                     scope=scope,
                     owner_id=owner,
                     category=nf.get("category", "other"),
                     content=nf["content"],
                     source=f"[dreaming:{kind}] {about_s}",
                     confirmed=False,
+                    fact_date=f_date,
+                    fact_date_source=f_date_src,
+                    source_occurred_at=norm_src_dt,
                 )
                 existing_by_key[key] = fid
-                l3_rows.insert(0, L3Fact(fid, scope, nf["content"], owner))
+                l3_rows.insert(0, L3Fact(fid, scope, nf["content"], owner, source_date=f_date.isoformat()))
                 batch_l3_records.append((fid, scope, raw_content.lower()))
                 self._index_fact_embedding(fid, nf["content"])
                 stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
@@ -888,17 +978,22 @@ class DreamingJob:
             for batch in batches:
                 idx_to_sid: dict[int, str] = {}
                 sid_to_scope: dict[str, str] = {}
+                sid_to_ts: dict[str, dt.datetime] = {}
                 batch_sids: list[str] = []
                 b_lines: list[str] = []
                 for idx, r in enumerate(batch, start=1):
                     sid = str(r.get("session_id") or "")
                     r_scope = str(r.get("scope") or "HOUSEHOLD")
+                    r_ts = coerce_utc_datetime(r.get("updated_at"))
                     if sid:
                         idx_to_sid[idx] = sid
                         sid_to_scope[sid] = r_scope
+                        if r_ts is not None:
+                            sid_to_ts[sid] = r_ts
                         batch_sids.append(sid)
+                    day_s = r_ts.strftime("%Y-%m-%d") if r_ts is not None else str(r.get("updated_at") or "")[:10]
                     b_lines.append(
-                        f"[L2#{idx} | {str(r.get('updated_at') or '')[:10]} | {r['zone']} | {r_scope}] {r['topic']}: {r['summary']}"
+                        f"[L2#{idx} | {day_s} | {r['zone']} | {r_scope}] {r['topic']}: {r['summary']}"
                     )
                 l2_text = "\n".join(b_lines) if b_lines else "brak nowych rozmów"
                 l3_text = _select_existing_l3_context(
@@ -936,16 +1031,25 @@ class DreamingJob:
                     if priv_ref_scopes and not scope.startswith("PRIVATE:"):
                         scope = sorted(priv_ref_scopes)[0]
                         owner = scope.split(":", 1)[1]
-                    fid = self.pg.save_l3_fact_candidate(
+                    src_ts = self._latest_source_ts(ref_sids, sid_to_ts)
+                    f_date, f_date_src, norm_src_dt = resolve_l3_fact_dates(
+                        content=nf["content"],
+                        source_occurred_at=src_ts,
+                        llm_fact_date=nf.get("fact_date"),
+                    )
+                    fid = self._save_l3_with_dates(
                         scope=scope,
                         owner_id=owner,
                         category=nf.get("category", "other"),
                         content=nf["content"],
                         source=f"[dreaming:weekly] {nf.get('about', '')}",
                         confirmed=False,
+                        fact_date=f_date,
+                        fact_date_source=f_date_src,
+                        source_occurred_at=norm_src_dt,
                     )
                     existing_by_key[key] = fid
-                    l3_rows.insert(0, L3Fact(fid, scope, nf["content"], owner))
+                    l3_rows.insert(0, L3Fact(fid, scope, nf["content"], owner, source_date=f_date.isoformat()))
                     self._index_fact_embedding(fid, nf["content"])
                     stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
                     stats["new_facts"] += 1
