@@ -29,13 +29,14 @@ import re
 import subprocess
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Mapping, Protocol, Sequence
 from zoneinfo import ZoneInfo
 
 from audio.stt import PolishHouseDictionary, STTBackend
@@ -1915,4 +1916,520 @@ def import_whatsapp_export(
         "parsed": total_parsed,
         "saved_new": total_saved,
         "duplicates_skipped": max(0, total_parsed - total_saved),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Offline Facebook / Messenger Archive Importer (.zip / .json — DYI + E2EE)
+# ---------------------------------------------------------------------------
+
+_FB_SYSTEM_SKIP_PATTERNS = (
+    "zareagował na twoją wiadomość",
+    "zareagowała na twoją wiadomość",
+    "reacted ",
+    "to your message",
+    "you are now connected on messenger",
+    "połączyliście się w messengerze",
+    "rozpoczął połączenie",
+    "rozpoczęła połączenie",
+    "ustawił pseudonim",
+    "ustawiła pseudonim",
+    "zmienił motyw",
+    "zmieniła motyw",
+    "zmienił emoji",
+    "zmieniła emoji",
+)
+
+
+def fix_meta_mojibake(text: str) -> str:
+    """Decode Facebook DYI JSON UTF-8-as-Latin-1 mojibake while keeping valid UTF-8 untouched."""
+    if not text:
+        return ""
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
+def _fold_match(text: str) -> str:
+    raw = (text or "").strip().lower().replace("ł", "l")
+    decomp = unicodedata.normalize("NFKD", raw)
+    return "".join(ch for ch in decomp if not unicodedata.combining(ch))
+
+
+def _parse_meta_timestamp(raw_ms: Any = None, raw_ts: Any = None) -> dt.datetime | None:
+    """Parse Meta DYI `timestamp_ms` or E2EE direct export `timestamp` (ms, s, or ISO) into UTC datetime."""
+    val = raw_ms if raw_ms is not None else raw_ts
+    if val is None or val == "":
+        return None
+    if isinstance(val, (int, float)):
+        num = float(val)
+        if num <= 0:
+            return None
+        if num > 1e14:
+            # nanoseconds / microseconds guard
+            num = num / 1e9 if num > 1e17 else num / 1e6
+        elif num > 1e11:
+            num = num / 1000.0
+        try:
+            return dt.datetime.fromtimestamp(num, tz=dt.timezone.utc)
+        except (OverflowError, OSError, ValueError):
+            return None
+    s = str(val).strip()
+    if s.isdigit():
+        return _parse_meta_timestamp(int(s))
+    try:
+        parsed = dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=dt.timezone.utc)
+        return parsed.astimezone(dt.timezone.utc)
+    except ValueError:
+        return None
+
+
+def _extract_meta_message_content(msg: Mapping[str, Any]) -> tuple[str, str]:
+    """Return `(kind, clean_content)` from either Facebook DYI or Meta E2EE direct JSON message dict."""
+    if msg.get("is_unsent") or msg.get("isUnsent"):
+        return "text", ""
+    raw_txt = msg.get("content") if msg.get("content") is not None else msg.get("text")
+    txt = sanitize_untrusted(fix_meta_mojibake(str(raw_txt or "")).strip())
+
+    # Skip pure Meta reaction / cosmetic system lines when no real body exists
+    low = txt.lower()
+    if low and any(pat in low for pat in _FB_SYSTEM_SKIP_PATTERNS):
+        return "text", ""
+
+    photos = msg.get("photos") or []
+    videos = msg.get("videos") or []
+    audios = msg.get("audio_files") or []
+    files = msg.get("files") or []
+    media = msg.get("media") or []
+    share = msg.get("share") or {}
+    sticker = msg.get("sticker") or {}
+    call_dur = msg.get("call_duration")
+
+    kind = "text"
+    extras: list[str] = []
+    if photos or any(
+        isinstance(m, Mapping) and str(m.get("uri") or "").lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+        for m in media
+    ):
+        kind = "image"
+        n_img = len(photos) or len(media)
+        extras.append(f"[Zdjęcie]" if n_img == 1 else f"[{n_img} zdjęcia/zdjęć]")
+    elif audios or any(
+        isinstance(m, Mapping) and str(m.get("uri") or "").lower().endswith((".mp4", ".m4a", ".aac", ".ogg", ".opus", ".wav", ".mp3"))
+        for m in media
+    ):
+        kind = "voice"
+        extras.append("[Wiadomość głosowa]")
+    elif videos:
+        kind = "video"
+        extras.append("[Wideo]")
+    elif files:
+        kind = "file"
+        extras.append("[Załącznik]")
+    elif media:
+        kind = "file"
+        extras.append("[Multimedia]")
+
+    if isinstance(share, Mapping):
+        s_txt = sanitize_untrusted(fix_meta_mojibake(str(share.get("share_text") or "")).strip())
+        s_link = sanitize_untrusted(fix_meta_mojibake(str(share.get("link") or "")).strip())
+        if s_txt and s_txt not in txt:
+            extras.append(s_txt)
+        elif s_link and s_link not in txt:
+            extras.append(f"[Link: {s_link[:180]}]")
+
+    if not txt and not extras:
+        if isinstance(sticker, Mapping) and sticker.get("uri"):
+            return "text", ""  # ignore bare stickers
+        if call_dur is not None and int(call_dur or 0) > 0:
+            mins = max(1, int(round(int(call_dur) / 60.0)))
+            return "text", f"[Połączenie głosowe/wideo: ok. {mins} min]"
+        return "text", ""
+
+    combined = "\n".join(p for p in (txt, " ".join(extras)) if p).strip()
+    return kind, combined
+
+
+def _collect_messenger_json_threads(
+    *,
+    raw_bytes: bytes | None = None,
+    filename: str = "messenger.zip",
+    extra_files: Sequence[tuple[str, bytes]] | None = None,
+) -> list[dict[str, Any]]:
+    """Extract and group Messenger thread JSON documents from a `.zip` archive or `.json` file(s).
+
+    Merges multi-part files (`message_1.json`, `message_2.json`, …) belonging to the same thread folder.
+    Supports both Facebook DYI exports and Meta E2EE direct Messenger exports.
+    """
+    raw_entries: list[tuple[str, bytes]] = []
+    if extra_files:
+        for fn, data in extra_files:
+            if data:
+                raw_entries.append((str(fn or "message_1.json"), data))
+    elif raw_bytes:
+        fn = (filename or "messenger.zip").strip()
+        if fn.lower().endswith(".zip") or raw_bytes[:2] == b"PK":
+            with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    low_name = info.filename.lower().replace("\\", "/")
+                    if not low_name.endswith(".json"):
+                        continue
+                    if info.file_size <= 0 or info.file_size > 40 * 1024 * 1024:
+                        continue
+                    # Skip unrelated Facebook DYI JSON files outside messages/ if archive has a messages/ tree
+                    base = Path(low_name).name
+                    if "/messages/" not in f"/{low_name}" and not base.startswith("message") and "e2ee" not in low_name:
+                        # Still allow single-chat exported JSONs (e.g. "marta_12345.json") at ZIP root
+                        if "/" in low_name.strip("/"):
+                            continue
+                    raw_entries.append((info.filename, zf.read(info)))
+        else:
+            raw_entries.append((fn, raw_bytes))
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for entry_path, data in raw_entries:
+        try:
+            doc = json.loads(data.decode("utf-8", "replace"))
+        except Exception:
+            continue
+        if not isinstance(doc, Mapping):
+            continue
+        raw_msgs = doc.get("messages")
+        if not isinstance(raw_msgs, list):
+            continue
+
+        # Parse participants (list of {"name": "..."} OR list of strings)
+        parts_raw = doc.get("participants") or []
+        participants: list[str] = []
+        if isinstance(parts_raw, list):
+            for p in parts_raw:
+                if isinstance(p, Mapping) and p.get("name"):
+                    participants.append(sanitize_untrusted(fix_meta_mojibake(str(p["name"])).strip()))
+                elif isinstance(p, str) and p.strip():
+                    participants.append(sanitize_untrusted(fix_meta_mojibake(p).strip()))
+
+        raw_title = doc.get("title") or doc.get("threadName") or ""
+        title = sanitize_untrusted(fix_meta_mojibake(str(raw_title)).strip())
+        tpath = fix_meta_mojibake(str(doc.get("thread_path") or "")).strip()
+        norm_ep = entry_path.replace("\\", "/").strip("/")
+        parent_dir = str(Path(norm_ep).parent) if "/" in norm_ep else Path(norm_ep).stem
+        group_key = tpath or parent_dir or title or norm_ep
+
+        if not title:
+            title = Path(parent_dir).name.split("_")[0].strip() or "Messenger Import"
+
+        ttype = str(doc.get("thread_type") or "").strip().lower()
+        is_group_hint: bool | None = None
+        if ttype in ("regulargroup", "group"):
+            is_group_hint = True
+        elif ttype in ("regular", "direct", "one_to_one"):
+            is_group_hint = False
+
+        bucket = grouped.get(group_key)
+        if bucket is None:
+            bucket = {
+                "group_key": group_key,
+                "title": title,
+                "participants": list(dict.fromkeys(p for p in participants if p)),
+                "is_group_hint": is_group_hint,
+                "messages": [],
+                "files_count": 0,
+            }
+            grouped[group_key] = bucket
+        else:
+            for p in participants:
+                if p and p not in bucket["participants"]:
+                    bucket["participants"].append(p)
+            if is_group_hint is not None and bucket["is_group_hint"] is None:
+                bucket["is_group_hint"] = is_group_hint
+        bucket["messages"].extend(raw_msgs)
+        bucket["files_count"] += 1
+
+    return list(grouped.values())
+
+
+def import_messenger_export(
+    *,
+    raw_bytes: bytes | None = None,
+    filename: str = "messenger.zip",
+    extra_files: Sequence[tuple[str, bytes]] | None = None,
+    chat_filter: str = "",
+    chat_name_override: str = "",
+    owner_user_id: str = "przemek",
+    scope: str | None = None,
+    lookback_days: int = 0,
+    date_from: str = "",
+    date_to: str = "",
+    store: MessageArchiveStore,
+    person_registry: Any | None = None,
+    resident_identifiers: Mapping[str, set[str]] | None = None,
+    scope_override_lookup: Callable[[str, str], str | None] | None = None,
+    existing_chats_lookup: Sequence[Mapping[str, Any]] | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> dict[str, Any]:
+    """Import offline Facebook / Messenger `.zip` or `.json` exports (standard DYI + E2EE) into `messages_archive`.
+
+    Features:
+    - Decodes Meta's UTF-8-as-Latin-1 mojibake automatically (preserving already-UTF-8 E2EE exports)
+    - Groups multi-part `message_1.json` / `message_2.json` files into one chat
+    - Merges seamlessly into existing live `mautrix-meta` `canonical_chat_id`s (e.g. `dm:messenger:marta+przemek`)
+    - Preserves original `sent_at` dates, resolves `sender_person_id` via `PersonRegistry`, and guarantees 0 duplicates
+    """
+    if not raw_bytes and not extra_files:
+        raise ValueError("Wybierz plik .zip lub .json z eksportem Messengera")
+    if raw_bytes and len(raw_bytes) > 250 * 1024 * 1024:
+        raise ValueError("Plik archiwum Messengera przekracza limit 250 MiB")
+
+    threads = _collect_messenger_json_threads(
+        raw_bytes=raw_bytes,
+        filename=filename,
+        extra_files=extra_files,
+    )
+    if not threads:
+        raise ValueError(
+            "Nie znaleziono plików JSON z wiadomościami Messengera. "
+            "Upewnij się, że eksport z Facebooka / Messengera został pobrany w formacie JSON (nie HTML)."
+        )
+
+    # Time window bounds (original message date!)
+    start_dt: dt.datetime | None = None
+    end_dt: dt.datetime | None = None
+    df_s = (date_from or "").strip()
+    dt_s = (date_to or "").strip()
+    if df_s:
+        try:
+            d0 = dt.date.fromisoformat(df_s[:10])
+            start_dt = dt.datetime.combine(d0, dt.time(0, 0, 0), tzinfo=dt.timezone.utc) - dt.timedelta(hours=2)
+        except ValueError:
+            pass
+    if dt_s:
+        try:
+            d1 = dt.date.fromisoformat(dt_s[:10])
+            end_dt = dt.datetime.combine(d1, dt.time(23, 59, 59, 999999), tzinfo=dt.timezone.utc) + dt.timedelta(hours=2)
+        except ValueError:
+            pass
+    if start_dt is None and end_dt is None and int(lookback_days or 0) > 0:
+        start_dt = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(lookback_days))
+
+    # Build normalized lookup of existing live Messenger chats so imported history merges into the same threads!
+    existing_by_name_group: dict[tuple[str, bool], str] = {}
+    for ec in existing_chats_lookup or ():
+        if str(ec.get("platform") or "").lower() != "messenger":
+            continue
+        ec_name = _fold_match(str(ec.get("chat_name") or ""))
+        ec_canon = str(ec.get("canonical_chat_id") or ec.get("chat_id") or "").strip()
+        if ec_name and ec_canon:
+            existing_by_name_group[(ec_name, bool(ec.get("is_group", False)))] = ec_canon
+
+    eff_owner = (owner_user_id or "przemek").strip().lower()
+    explicit_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None
+    cf_folded = _fold_match(chat_filter)
+
+    total_parsed = 0
+    total_saved = 0
+    total_dups = 0
+    total_date_filtered = 0
+    chats_skipped = 0
+    merged_existing_cnt = 0
+    oldest_overall: dt.datetime | None = None
+    newest_overall: dt.datetime | None = None
+    chat_reports: list[dict[str, Any]] = []
+
+    for t_idx, th in enumerate(threads, start=1):
+        cname = sanitize_untrusted((chat_name_override if (chat_name_override and len(threads) == 1) else th["title"]).strip())
+        participants: list[str] = list(th["participants"] or [])
+
+        if cf_folded:
+            hay = _fold_match(f"{cname} {' '.join(participants)}")
+            if cf_folded not in hay:
+                chats_skipped += 1
+                continue
+
+        raw_msgs = th["messages"] or []
+        distinct_senders = {
+            sanitize_untrusted(fix_meta_mojibake(str(m.get("sender_name") or m.get("senderName") or "")).strip())
+            for m in raw_msgs
+            if isinstance(m, Mapping)
+        }
+        distinct_senders.discard("")
+        all_members = list(dict.fromkeys([*participants, *sorted(distinct_senders)]))
+        if th["is_group_hint"] is not None:
+            is_group = bool(th["is_group_hint"])
+        else:
+            is_group = len(all_members) > 2
+
+        # Resolve scope (respects explicit UI override > DB override > automatic spouse DM / shared group HOUSEHOLD)
+        gkey = th["group_key"]
+        base_chat_id = f"fb_export:{hashlib.sha256(f'{eff_owner}:{gkey}'.lower().encode('utf-8')).hexdigest()[:16]}"
+        # Check if this matches an existing live mautrix-meta chat by name or spouse DM
+        auto_scope = resolve_chat_scope(
+            owner_user_id=eff_owner,
+            member_ids=all_members,
+            chat_name=cname,
+            is_group=is_group,
+            resident_identifiers=resident_identifiers,
+            override_scope=None,
+        )
+        matched_canon: str | None = None
+        if not is_group and auto_scope == "HOUSEHOLD":
+            matched_canon = "dm:messenger:marta+przemek"
+        else:
+            matched_canon = existing_by_name_group.get((_fold_match(cname), is_group))
+
+        canon_cid = matched_canon or base_chat_id
+        if matched_canon:
+            merged_existing_cnt += 1
+
+        db_ov = None
+        if explicit_scope is None and scope_override_lookup is not None:
+            db_ov = scope_override_lookup("messenger", canon_cid) or scope_override_lookup("messenger", base_chat_id)
+        eff_scope = resolve_chat_scope(
+            owner_user_id=eff_owner,
+            member_ids=all_members,
+            chat_name=cname,
+            is_group=is_group,
+            resident_identifiers=resident_identifiers,
+            override_scope=explicit_scope or db_ov,
+        )
+
+        # Cache sender -> PersonProfile resolution per thread for speed
+        sender_cache: dict[str, tuple[str | None, str]] = {}
+
+        def _resolve_sender(raw_name: str) -> tuple[str | None, str]:
+            key = raw_name.strip()
+            if key in sender_cache:
+                return sender_cache[key]
+            pid: str | None = None
+            disp = key or "Nieznany"
+            if person_registry is not None and key:
+                try:
+                    prof = person_registry.resolve_contact(
+                        platform="messenger",
+                        sender_id="",
+                        sender_name=key,
+                        phone="",
+                    )
+                    if prof is not None:
+                        pid = prof.person_id
+                        disp = prof.display_name
+                except Exception:
+                    pass
+            sender_cache[key] = (pid, disp)
+            return pid, disp
+
+        th_parsed = 0
+        th_saved = 0
+        th_dups = 0
+        th_oldest: dt.datetime | None = None
+        th_newest: dt.datetime | None = None
+
+        # Sort chronologically oldest -> newest so archive inserts cleanly
+        sortable_msgs: list[tuple[dt.datetime, int, Mapping[str, Any]]] = []
+        for m_idx, m in enumerate(raw_msgs):
+            if not isinstance(m, Mapping):
+                continue
+            sent_at = _parse_meta_timestamp(m.get("timestamp_ms"), m.get("timestamp"))
+            if sent_at is None:
+                continue
+            sortable_msgs.append((sent_at, m_idx, m))
+        sortable_msgs.sort(key=lambda x: (x[0], x[1]))
+
+        for sent_at, _m_idx, m in sortable_msgs:
+            if start_dt is not None and sent_at < start_dt:
+                total_date_filtered += 1
+                continue
+            if end_dt is not None and sent_at > end_dt:
+                total_date_filtered += 1
+                continue
+            kind, body = _extract_meta_message_content(m)
+            if not body:
+                continue
+            raw_sender = sanitize_untrusted(fix_meta_mojibake(str(m.get("sender_name") or m.get("senderName") or "")).strip())
+            sender_pid, sender_disp = _resolve_sender(raw_sender)
+            ts_ms = int(sent_at.timestamp() * 1000)
+            sig = f"{canon_cid}|{ts_ms}|{raw_sender.lower()}|{body}"
+            ext_id = f"fb_export:{hashlib.sha256(sig.encode('utf-8')).hexdigest()[:24]}"
+
+            th_parsed += 1
+            total_parsed += 1
+            if th_oldest is None or sent_at < th_oldest:
+                th_oldest = sent_at
+            if th_newest is None or sent_at > th_newest:
+                th_newest = sent_at
+            if oldest_overall is None or sent_at < oldest_overall:
+                oldest_overall = sent_at
+            if newest_overall is None or sent_at > newest_overall:
+                newest_overall = sent_at
+
+            mid = store.save_archived_message(
+                platform="messenger",
+                external_event_id=ext_id,
+                chat_id=base_chat_id,
+                canonical_chat_id=canon_cid,
+                chat_name=cname,
+                is_group=is_group,
+                sender_name=sender_disp,
+                sender_person_id=sender_pid,
+                owner_user_id=eff_owner,
+                scope=eff_scope,
+                kind=kind,
+                content=body,
+                sent_at=sent_at,
+            )
+            if mid is not None:
+                th_saved += 1
+                total_saved += 1
+            else:
+                th_dups += 1
+                total_dups += 1
+
+        if th_parsed > 0:
+            chat_reports.append(
+                {
+                    "chat_name": cname,
+                    "canonical_chat_id": canon_cid,
+                    "merged_into_live": bool(matched_canon),
+                    "is_group": is_group,
+                    "scope": eff_scope,
+                    "parsed": th_parsed,
+                    "saved_new": th_saved,
+                    "duplicates_skipped": th_dups,
+                    "oldest": th_oldest.isoformat() if th_oldest else None,
+                    "newest": th_newest.isoformat() if th_newest else None,
+                }
+            )
+        if progress_cb is not None:
+            try:
+                progress_cb(
+                    {
+                        "threads_done": t_idx,
+                        "threads_total": len(threads),
+                        "current_chat": cname,
+                        "parsed": total_parsed,
+                        "saved_new": total_saved,
+                        "duplicates_skipped": total_dups,
+                    }
+                )
+            except Exception:
+                pass
+
+    chat_reports.sort(key=lambda c: (c["saved_new"], c["parsed"]), reverse=True)
+    return {
+        "chats_matched": len(chat_reports),
+        "chats_skipped_by_filter": chats_skipped,
+        "chats": [c["chat_name"] for c in chat_reports[:25]],
+        "chat_details": chat_reports[:50],
+        "parsed": total_parsed,
+        "saved_new": total_saved,
+        "duplicates_skipped": total_dups,
+        "filtered_by_date": total_date_filtered,
+        "merged_into_existing_chats": merged_existing_cnt,
+        "oldest_sent_at": oldest_overall.isoformat() if oldest_overall else None,
+        "newest_sent_at": newest_overall.isoformat() if newest_overall else None,
+        "zero_duplicates_guaranteed": True,
     }

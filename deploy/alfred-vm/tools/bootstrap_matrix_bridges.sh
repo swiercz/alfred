@@ -153,6 +153,8 @@ text = replace_in_section(text, "network", "send_presence_on_typing", "false")
 if bridge_host == "mautrix-whatsapp":
     text = replace_in_section(text, "network", "os_name", "Alfred")
     text = replace_in_section(text, "network", "browser_name", "desktop")
+elif bridge_host == "mautrix-meta":
+    text = replace_in_section(text, "network", "e2ee_backfill", "true")
 text = replace_in_section(text, "logging", "min_level", "info")
 
 # Replace default example.com permissions block with alfred.local residents

@@ -50,6 +50,7 @@ const TRACKED_JOB_POST_PREFIXES = [
   "/api/bridges/backfill",
   "/api/bridges/compress",
   "/api/bridges/whatsapp/import",
+  "/api/bridges/messenger/import",
   "/api/bridges/reclassify-scopes",
   "/api/bridges/deduplicate",
   "/api/bridges/repair-timestamps",
@@ -6440,6 +6441,21 @@ async function loadBridgesTab() {
     renderMatrixCard("messenger", "Facebook Messenger", "💙", data.messenger || {}) +
     sigCard;
 
+  const fbE2eePill = $("#fb-e2ee-backfill-pill");
+  if (fbE2eePill) {
+    const e2eeOn = data.messenger?.e2ee_backfill_enabled;
+    if (e2eeOn === true) {
+      fbE2eePill.textContent = "🔐 E2EE Backfill (PIN): WŁĄCZONY";
+      fbE2eePill.className = "pill pill-ok";
+    } else if (e2eeOn === false) {
+      fbE2eePill.textContent = "⚪ E2EE Backfill (PIN): wyłączony";
+      fbE2eePill.className = "pill pill-warn";
+    } else {
+      fbE2eePill.textContent = "🔐 E2EE Backfill: nieznany";
+      fbE2eePill.className = "pill pill-muted";
+    }
+  }
+
   $("#signal-status-box").innerHTML = [
     ["Status daemon", sig.ok ? '<span class="pill pill-ok">ONLINE</span>' : `<span class="pill pill-err">${esc(sig.error || "OFFLINE")}</span>`],
     ["Wersja / Tryb", `${esc(sig.about?.version || "?")} / ${esc(sig.about?.mode || "?")}`],
@@ -7070,6 +7086,96 @@ async function runWhatsAppImport(e) {
   }
 }
 
+async function runMessengerImport(e) {
+  e.preventDefault();
+  const fileInp = $("#fb-import-file");
+  const files = fileInp?.files ? Array.from(fileInp.files) : [];
+  if (!files.length) {
+    showToast("Wybierz plik .zip lub .json z eksportem Facebook / Messenger", true);
+    return;
+  }
+  const btn = $("#btn-fb-import");
+  const resBox = $("#fb-import-result");
+  const owner = $("#fb-import-owner")?.value || "przemek";
+  const scope = $("#fb-import-scope")?.value || "";
+  const chatFilter = ($("#fb-import-chat-filter")?.value || "").trim();
+  const dateFrom = ($("#fb-import-date-from")?.value || "").trim();
+  const dateTo = ($("#fb-import-date-to")?.value || "").trim();
+  const lookbackDays = (dateFrom || dateTo) ? 0 : Number($("#fb-import-days")?.value ?? 0);
+
+  if (btn) btn.disabled = true;
+  if (resBox) {
+    const mb = (files.reduce((a, f) => a + (f.size || 0), 0) / (1024 * 1024)).toFixed(1);
+    resBox.innerHTML = `<div class="alert alert-info">⏳ Importuję archiwum Messengera (${files.length} plik(i), ${mb} MB)… Postęp widoczny także w <strong>⚙️ Zadania w tle</strong>.</div>`;
+  }
+  boostJobsPolling();
+  try {
+    let r;
+    if (files.length === 1) {
+      const file = files[0];
+      const qs = new URLSearchParams({
+        filename: file.name || "messenger.zip",
+        owner_user_id: owner,
+        scope,
+        chat_filter: chatFilter,
+        lookback_days: String(lookbackDays),
+        date_from: dateFrom,
+        date_to: dateTo,
+      });
+      const resp = await fetch(`/api/bridges/messenger/import-file?${qs.toString()}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: file,
+      });
+      r = await resp.json().catch(() => ({}));
+      if (!resp.ok) throw new Error(r.error || `HTTP ${resp.status}`);
+    } else {
+      const encoded = [];
+      for (const f of files) {
+        const txt = await f.text();
+        encoded.push({ filename: f.name || "message_1.json", text: txt });
+      }
+      r = await apiJson("/api/bridges/messenger/import", {
+        method: "POST",
+        body: JSON.stringify({
+          files: encoded,
+          owner_user_id: owner,
+          scope,
+          chat_filter: chatFilter,
+          lookback_days: lookbackDays,
+          date_from: dateFrom,
+          date_to: dateTo,
+        }),
+      });
+    }
+    const detailsRows = (r.chat_details || []).slice(0, 12).map((c) => {
+      const span = c.oldest && c.newest ? `${fmtDateOnly(c.oldest)} → ${fmtDateOnly(c.newest)}` : "—";
+      const mergeTag = c.merged_into_live ? ' <span class="pill pill-ok">połączono z czatem na żywo</span>' : "";
+      return `<li><strong>${esc(c.chat_name)}</strong> (${esc(c.scope)}) — nowe: <strong>${c.saved_new}</strong>, duplikaty: ${c.duplicates_skipped}, zakres: ${esc(span)}${mergeTag}</li>`;
+    }).join("");
+    const spanAll = r.oldest_sent_at && r.newest_sent_at
+      ? ` • okres: <strong>${fmtDateOnly(r.oldest_sent_at)} → ${fmtDateOnly(r.newest_sent_at)}</strong>`
+      : "";
+    const skipNote = r.chats_skipped_by_filter ? ` (pominięto filtrem czatów: ${r.chats_skipped_by_filter})` : "";
+    const dateNote = r.filtered_by_date ? ` • poza oknem dat: ${r.filtered_by_date}` : "";
+    if (resBox) {
+      resBox.innerHTML = `<div class="alert alert-ok">
+        ✅ <strong>Import Messengera zakończony!</strong> Dopasowane czaty: <strong>${r.chats_matched ?? 0}</strong>${skipNote} • zapisano nowych: <strong>${r.saved_new ?? 0}</strong> (duplikaty pominięte: ${r.duplicates_skipped ?? 0})${dateNote}${spanAll}.
+        ${detailsRows ? `<ul class="sent-list mt-8">${detailsRows}</ul>` : ""}
+      </div>`;
+    }
+    if (fileInp) fileInp.value = "";
+    showToast(`Zaimportowano ${r.saved_new ?? 0} wiadomości Messengera (${r.chats_matched ?? 0} czatów)`);
+    await loadBridgesTab();
+  } catch (err) {
+    if (resBox) resBox.innerHTML = `<div class="alert alert-err">❌ Błąd importu Messengera: ${esc(err.message)}</div>`;
+    throw err;
+  } finally {
+    if (btn) btn.disabled = false;
+    setTimeout(() => pollActiveJobsNow(), 180);
+  }
+}
+
 function renderMatrixConsole(bridge, data) {
   const consoleEl = bridge === "whatsapp" ? $("#wa-console") : $("#fb-console");
   const lines = (data.messages || []).map((m) => `[${m.is_bot ? data.bot : "Ty"}]: ${m.body}`);
@@ -7119,6 +7225,19 @@ function renderMatrixConsole(bridge, data) {
       const lastBot = [...(data.messages || [])].reverse().find((m) => m.is_bot);
       if (lastBot && /already|error|failed|invalid|limit|błąd/i.test(lastBot.body || "")) {
         stBox.innerHTML = `<div class="alert alert-warn">⚠️ Odpowiedź bota: ${esc(lastBot.body)}</div>`;
+      }
+    } else if (bridge === "messenger" && data.state === "pin_required") {
+      const lastBot = [...(data.messages || [])].reverse().find((m) => m.is_bot);
+      stBox.innerHTML = `<div class="alert alert-warn">🔐 <strong>Wymagany PIN bezpiecznej pamięci Messengera (E2EE Backfill):</strong> ${esc(lastBot ? lastBot.body : "Podaj 6-cyfrowy PIN lub 40-znakowy kod odzyskiwania, aby odszyfrować historię czatów E2EE.")}</div>`;
+      const rWrap = $("#pair-modal-reply-wrap");
+      if (rWrap) rWrap.classList.remove("hidden");
+      const rLbl = $("#pair-modal-reply-lbl");
+      if (rLbl) rLbl.textContent = "🔐 Wpisz 6-cyfrowy PIN bezpiecznej pamięci Messengera (lub 40-znakowy kod odzyskiwania):";
+      const rInp = $("#pair-modal-reply-input");
+      if (rInp) {
+        rInp.rows = 1;
+        rInp.placeholder = "Np. 123456 (PIN jest automatycznie ukrywany w logach)";
+        rInp.focus();
       }
     } else if (bridge === "messenger") {
       const lastBot = [...(data.messages || [])].reverse().find((m) => m.is_bot);
@@ -10958,6 +11077,7 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   $("#wa-import-form").addEventListener("submit", (e) => runWhatsAppImport(e).catch((err) => showToast(err.message, true)));
+  $("#fb-import-form")?.addEventListener("submit", (e) => runMessengerImport(e).catch((err) => showToast(err.message, true)));
   $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));
   $("#fb-user").addEventListener("change", () => pollMatrixBridge("messenger"));
   $("#btn-wa-reply").addEventListener("click", async () => {

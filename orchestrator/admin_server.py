@@ -96,6 +96,7 @@ from .message_bridges import (
     build_local_voice_note_stt,
     decode_audio_bytes_to_pcm16,
     epoch_to_utc,
+    import_messenger_export,
     import_whatsapp_export,
     parse_matrix_sync_accounts,
     parse_resident_phones,
@@ -546,11 +547,13 @@ class DockerUnixClient:
             }
 
         cname = f"alfred-{svc}-1"
+        e2ee_clause = 'in_net && /^    e2ee_backfill:/ { print "    e2ee_backfill: true"; next; } ' if b == "messenger" else ""
         awk_prog = (
-            f"BEGIN {{ in_bf=0; in_hs=0; }} "
-            f"/^[a-zA-Z0-9_]+:/ {{ in_bf=($0 ~ /^backfill:/); in_hs=0; }} "
+            f"BEGIN {{ in_bf=0; in_hs=0; in_net=0; }} "
+            f"/^[a-zA-Z0-9_]+:/ {{ in_bf=($0 ~ /^backfill:/); in_net=($0 ~ /^network:/); in_hs=0; }} "
             f"/^    history_sync:/ {{ in_hs=1; }} "
             f"/^    [a-zA-Z0-9_]+:/ && !/^    history_sync:/ {{ in_hs=0; }} "
+            f"{e2ee_clause}"
             f"in_hs && /^        request_full_sync:/ {{ print \"        request_full_sync: true\"; next; }} "
             f"in_hs && /^            days_limit:/ {{ print \"            days_limit: {wa_days}\"; next; }} "
             f"in_hs && /^        backwards_on_demand:/ {{ print \"        backwards_on_demand: true\"; next; }} "
@@ -600,9 +603,53 @@ class DockerUnixClient:
             "requested_days": days,
             "max_initial_messages": max_initial,
             "max_catchup_messages": max_catchup,
+            "e2ee_backfill": True if b == "messenger" else None,
             "changed": changed,
             "restarted": restarted,
         }
+
+    def read_messenger_e2ee_backfill(self) -> bool | None:
+        """Read current `e2ee_backfill` boolean from live `mautrix-meta` `/data/config.yaml` (cached 20s)."""
+        now = time.monotonic()
+        cached = getattr(self, "_meta_e2ee_cache", None)
+        if cached is not None and (now - float(cached[0])) < 20.0:
+            return cached[1]
+        if not self.available():
+            return None
+        try:
+            exec_payload = json.dumps(
+                {
+                    "AttachStdout": True,
+                    "AttachStderr": True,
+                    "Tty": False,
+                    "Cmd": ["sh", "-c", "grep -E '^[[:space:]]*e2ee_backfill:' /data/config.yaml | head -n 1"],
+                }
+            ).encode("utf-8")
+            st, raw = self._request(
+                "POST",
+                "/containers/alfred-mautrix-meta-1/exec",
+                body=exec_payload,
+                headers={"Content-Type": "application/json"},
+                timeout=6.0,
+            )
+            if st not in (200, 201):
+                return None
+            exec_id = json.loads(raw.decode("utf-8")).get("Id")
+            st2, out_raw = self._request(
+                "POST",
+                f"/exec/{urllib.parse.quote(exec_id)}/start",
+                body=json.dumps({"Detach": False, "Tty": False}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                timeout=6.0,
+            )
+            if st2 != 200:
+                return None
+            line = self._demux_docker_logs(out_raw).strip().lower()
+            val = "true" in line if "e2ee_backfill" in line else None
+            self._meta_e2ee_cache = (now, val)
+            return val
+        except Exception:
+            return None
 
     @staticmethod
     def _demux_docker_logs(raw: bytes) -> str:
@@ -875,8 +922,14 @@ class BridgePairingController:
             c = raw_c["m.new_content"] if is_edit else raw_c
             msgtype = str(c.get("msgtype") or ("" if is_edit else raw_c.get("msgtype")) or "m.text")
             body = str(c.get("body") or ("" if is_edit else raw_c.get("body")) or "")
-            if sender != bot_mxid and ("c_user" in body or "curl " in body.lower() or "cookie" in body.lower()):
-                body = "[przekazano dane sesji / cookies — ukryte]"
+            if sender != bot_mxid and (
+                "c_user" in body
+                or "curl " in body.lower()
+                or "cookie" in body.lower()
+                or re.fullmatch(r"\d{6}", body.strip())
+                or re.fullmatch(r"[A-Za-z0-9]{36,44}", body.strip())
+            ):
+                body = "[przekazano dane sesji / PIN E2EE — ukryte]"
             mxc_url = str(c.get("url") or ("" if is_edit else raw_c.get("url")) or "")
             item: dict[str, Any] = {
                 "event_id": ev.get("event_id"),
@@ -906,6 +959,12 @@ class BridgePairingController:
             if any(k in b_low for k in ("successfully logged in", "logged in as")):
                 latest_qr_mxc = None
                 state = "logged_in"
+            elif any(
+                k in b_low
+                for k in ("secure storage pin", "40-character messenger recovery code", "encrypted chat history")
+            ) and "couldn't restore" not in b_low:
+                latest_qr_mxc = None
+                state = "pin_required"
             elif any(k in b_low for k in ("timed out", "expired")):
                 latest_qr_mxc = None
                 state = "timed_out"
@@ -2701,6 +2760,8 @@ class AlfredAdminContext:
         except Exception as exc:
             log.debug("Signal chat overview enrichment skipped: %s", exc)
 
+        meta_plat = _build_matrix_platform("messenger", "mautrix-meta")
+        meta_plat["e2ee_backfill_enabled"] = self.docker.read_messenger_e2ee_backfill()
         return {
             "debug_mode": self.debug_mode,
             "vaults_accessible": bool(self.debug_mode),
@@ -2710,7 +2771,7 @@ class AlfredAdminContext:
             "chats": chats_list,
             "health": health,
             "whatsapp": _build_matrix_platform("whatsapp", "mautrix-whatsapp"),
-            "messenger": _build_matrix_platform("messenger", "mautrix-meta"),
+            "messenger": meta_plat,
             "signal": {
                 "platform": "signal",
                 "mode": "two_way_1to1_and_groups",
@@ -3849,6 +3910,80 @@ class AlfredAdminContext:
             "l3": l3_stats,
             "remaining_uncompressed": remaining,
         }
+
+    def import_messenger_archive(
+        self,
+        *,
+        raw_bytes: bytes | None = None,
+        filename: str = "messenger.zip",
+        extra_files: Sequence[tuple[str, bytes]] | None = None,
+        chat_filter: str = "",
+        chat_name_override: str = "",
+        owner_user_id: str = "przemek",
+        scope: str = "",
+        lookback_days: int = 0,
+        date_from: str = "",
+        date_to: str = "",
+    ) -> dict[str, Any]:
+        """Run offline Facebook / Messenger JSON/ZIP archive import with full PersonRegistry, scope & Jobs Tray tracking."""
+        reg = self.hps.registry
+        try:
+            db_reg = self.pg.load_persons()
+            if db_reg and db_reg.all():
+                reg = db_reg
+        except Exception:
+            pass
+        res_ids = (
+            self.pg.load_resident_bridge_identifiers(self._resident_phones())
+            if hasattr(self.pg, "load_resident_bridge_identifiers")
+            else None
+        )
+        override_fn = getattr(self.pg, "get_chat_scope_override", None)
+        existing_chats: list[dict[str, Any]] = []
+        try:
+            if hasattr(self.pg, "admin_list_archived_chats"):
+                existing_chats = self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
+        except Exception:
+            existing_chats = []
+
+        det_label = chat_filter or chat_name_override or filename or "archiwum Messengera"
+        with self._job_tracker().track(
+            kind="messenger_import",
+            label="Import archiwum Messengera (JSON/ZIP)",
+            detail=f"Parsowanie: {det_label}…",
+            tab="bridges",
+            subtab="backfill",
+            severity="blue",
+        ) as jh:
+            def _on_prog(p: dict[str, Any]) -> None:
+                jh.update(
+                    f"Wątek {p.get('threads_done', 0)}/{p.get('threads_total', '?')} ({p.get('current_chat', '')}) • "
+                    f"nowe: {p.get('saved_new', 0)}, duplikaty: {p.get('duplicates_skipped', 0)}"
+                )
+
+            res = import_messenger_export(
+                raw_bytes=raw_bytes,
+                filename=filename,
+                extra_files=extra_files,
+                chat_filter=chat_filter,
+                chat_name_override=chat_name_override,
+                owner_user_id=owner_user_id or "przemek",
+                scope=scope.strip() or None,
+                lookback_days=int(lookback_days or 0),
+                date_from=date_from,
+                date_to=date_to,
+                store=self.pg,
+                person_registry=reg,
+                resident_identifiers=res_ids,
+                scope_override_lookup=override_fn,
+                existing_chats_lookup=existing_chats,
+                progress_cb=_on_prog,
+            )
+            jh.finish_detail = (
+                f"Czaty: {res.get('chats_matched', 0)} • zapisano: {res.get('saved_new', 0)} "
+                f"(pominięto duplikatów: {res.get('duplicates_skipped', 0)})"
+            )
+            return res
 
     # --- Manual Dreaming Triggers (L1->L2, L2->L3, Weekly 90d Gemma/Qwen-Flash) ---
 
@@ -8022,10 +8157,36 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
+                if path == "/api/bridges/messenger/import-file":
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if length <= 0:
+                        raise ValueError("Plik archiwum Messengera jest pusty")
+                    if length > 250 * 1024 * 1024:
+                        raise ValueError("Plik archiwum Messengera przekracza limit 250 MiB")
+                    raw_upload = self.rfile.read(length)
+                    res = ctx.import_messenger_archive(
+                        raw_bytes=raw_upload,
+                        filename=(qs.get("filename") or ["messenger.zip"])[0],
+                        chat_filter=(qs.get("chat_filter") or [""])[0],
+                        chat_name_override=(qs.get("chat_name") or [""])[0],
+                        owner_user_id=(qs.get("owner_user_id") or ["przemek"])[0],
+                        scope=(qs.get("scope") or [""])[0],
+                        lookback_days=int((qs.get("lookback_days") or ["0"])[0] or 0),
+                        date_from=(qs.get("date_from") or [""])[0],
+                        date_to=(qs.get("date_to") or [""])[0],
+                    )
+                    self._send_json(res)
+                    return
+
                 max_len = (
-                    36 * 1024 * 1024
-                    if path == "/api/bridges/whatsapp/import"
-                    else (16 * 1024 * 1024 if path.startswith("/api/audio/") else 2 * 1024 * 1024)
+                    80 * 1024 * 1024
+                    if path == "/api/bridges/messenger/import"
+                    else (
+                        36 * 1024 * 1024
+                        if path == "/api/bridges/whatsapp/import"
+                        else (16 * 1024 * 1024 if path.startswith("/api/audio/") else 2 * 1024 * 1024)
+                    )
                 )
                 body = self._read_json(max_bytes=max_len)
 
@@ -8385,6 +8546,39 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             store=ctx.pg,
                         )
                         jh.finish_detail = f"Zaimportowano: {res.get('archived_new', 0)} (pominięto: {res.get('duplicates_skipped', 0)})"
+                    self._send_json(res)
+                elif path == "/api/bridges/messenger/import":
+                    raw_files_in = body.get("files")
+                    extra_f: list[tuple[str, bytes]] = []
+                    if isinstance(raw_files_in, list) and raw_files_in:
+                        for fobj in raw_files_in:
+                            if not isinstance(fobj, dict):
+                                continue
+                            fname_i = str(fobj.get("filename") or "message_1.json")
+                            if fobj.get("file_b64"):
+                                extra_f.append((fname_i, base64.b64decode(str(fobj["file_b64"]))))
+                            elif fobj.get("text"):
+                                extra_f.append((fname_i, str(fobj["text"]).encode("utf-8")))
+                    raw_b: bytes | None = None
+                    if not extra_f:
+                        b64 = str(body.get("file_b64") or "")
+                        txt_raw = str(body.get("json_text") or body.get("text") or "")
+                        if b64:
+                            raw_b = base64.b64decode(b64)
+                        elif txt_raw:
+                            raw_b = txt_raw.encode("utf-8")
+                    res = ctx.import_messenger_archive(
+                        raw_bytes=raw_b,
+                        filename=str(body.get("filename") or "messenger.zip"),
+                        extra_files=extra_f or None,
+                        chat_filter=str(body.get("chat_filter") or ""),
+                        chat_name_override=str(body.get("chat_name") or ""),
+                        owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                        scope=str(body.get("scope") or ""),
+                        lookback_days=int(body.get("lookback_days") or 0),
+                        date_from=str(body.get("date_from") or ""),
+                        date_to=str(body.get("date_to") or ""),
+                    )
                     self._send_json(res)
                 elif path == "/api/memory/wipe-all/preview":
                     self._send_json(

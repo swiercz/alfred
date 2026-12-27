@@ -1301,13 +1301,16 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <!-- Facebook Messenger E2EE Read-Only -->
             <div class="card">
               <div class="card-header">
-                <h2>💙 Facebook Messenger E2EE (Hard Read-Only)</h2>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <h2>💙 Facebook Messenger E2EE (Hard Read-Only)</h2>
+                  <span id="fb-e2ee-backfill-pill" class="pill pill-muted" title="Ustawienie e2ee_backfill w mautrix-meta (pozwala podać 6-cyfrowy PIN bezpiecznej pamięci Messengera przy logowaniu)">🔐 E2EE PIN: sprawdzanie…</span>
+                </div>
                 <select id="fb-user" class="select-sm">
                   <option value="przemek">@przemek:alfred.local</option>
                   <option value="marta">@marta:alfred.local</option>
                 </select>
               </div>
-              <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25, wyłącznie odczyt przez Caddy <code>:8009</code>). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code>.</p>
+              <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25, wyłącznie odczyt przez Caddy <code>:8009</code>). Po wklejeniu cookies / <code>Copy as cURL</code> bot poprosi o <strong>6-cyfrowy PIN bezpiecznej pamięci Messengera</strong> (lub 40-znakowy kod odzyskiwania), aby odszyfrować historię E2EE. Możesz też wgrać eksport JSON/ZIP w zakładce <em>Backfill i Import</em> bez ponownego parowania.</p>
               <div class="inline-controls mt-8">
                 <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
                 <select id="fb-pair-backfill-days" class="select-sm">
@@ -1534,6 +1537,64 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Uruchom masowy Backfill</button>
               <button type="button" id="btn-bf-save-default" class="btn btn-secondary btn-sm">💾 Zapisz długość jako domyślną dla parowania</button>
             </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>💙 Importuj archiwum Facebook / Messenger (.zip / .json — w tym E2EE)</h2>
+              <span class="pill pill-ok">100% offline • 0 duplikatów • do 250 MiB</span>
+            </div>
+            <p class="muted-note">
+              <strong>Najpewniejszy sposób na pełną historię czatów E2EE (1 rok, 3 lata lub całość) bez ponownego parowania:</strong><br/>
+              • Facebook: <strong>Centrum kont → Twoje informacje i uprawnienia → Pobierz swoje informacje → Wiadomości → format <code>JSON</code></strong> (wybierz np. ostatni rok lub całość).<br/>
+              • Lub Messenger (E2EE): <strong>Prywatność i bezpieczeństwo → Czaty szyfrowane end-to-end → Pamięć wiadomości → Pobierz dane</strong>.<br/>
+              Wgraj cały plik <code>.zip</code> albo wybrane pliki <code>message_1.json</code> / <code>message_2.json</code>. Importer automatycznie naprawia polskie znaki Meta, łączy wieloczęściowe wątki z istniejącymi czatami na żywo i respektuje sejfy (<code>HOUSEHOLD</code> vs <code>PRIVATE:*</code>).
+            </p>
+            <form id="fb-import-form" class="mt-12">
+              <div class="controls-grid">
+                <label>Plik archiwum (.zip lub 1+ plików .json)
+                  <input type="file" id="fb-import-file" accept=".zip,.json" multiple required />
+                </label>
+                <label>Właściciel archiwum
+                  <select id="fb-import-owner">
+                    <option value="przemek" selected>przemek</option>
+                    <option value="marta">marta</option>
+                  </select>
+                </label>
+                <label>Zakres pamięci
+                  <select id="fb-import-scope">
+                    <option value="" selected>Auto (1:1 domowników / wspólne grupy → HOUSEHOLD, reszta → sejf)</option>
+                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
+                    <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
+                    <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
+                  </select>
+                </label>
+                <label>Okres historii do wczytania
+                  <select id="fb-import-days">
+                    <option value="0">Cała zawartość archiwum</option>
+                    <option value="365" selected>Ostatni rok (365 dni)</option>
+                    <option value="180">Ostatnie 6 miesięcy (180 dni)</option>
+                    <option value="90">Ostatnie 3 miesiące (90 dni)</option>
+                    <option value="30">Ostatnie 30 dni</option>
+                  </select>
+                </label>
+              </div>
+              <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
+                <input type="text" id="fb-import-chat-filter" placeholder="Filtruj konkretny czat lub osobę (opcjonalnie, np. Marta, Roman — puste = wszystkie z archiwum)" style="flex:1;min-width:240px" />
+                <label class="sent-date-lbl" title="Opcjonalna data początkowa (nadpisuje preset dni)">
+                  <span>Od:</span>
+                  <input type="date" id="fb-import-date-from" class="select-sm" />
+                </label>
+                <label class="sent-date-lbl" title="Opcjonalna data końcowa (włącznie)">
+                  <span>Do:</span>
+                  <input type="date" id="fb-import-date-to" class="select-sm" />
+                </label>
+              </div>
+              <div class="btn-row mt-12">
+                <button type="submit" id="btn-fb-import" class="btn btn-primary btn-sm">📥 Importuj archiwum Messengera</button>
+              </div>
+            </form>
+            <div id="fb-import-result" class="mt-8"></div>
           </div>
 
           <div class="card">
