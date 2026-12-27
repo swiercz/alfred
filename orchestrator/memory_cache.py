@@ -561,6 +561,9 @@ class HotMemoryCache:
         except Exception as exc:
             log.debug("HotMemoryCache Redis invalidate skipped: %s", exc)
 
+    def invalidate_agenda(self) -> None:
+        self.invalidate({"agenda"})
+
     def invalidate_all(self) -> None:
         self.invalidate({"kg", "l3", "l2", "agenda", "persons"})
         with self._lock:

@@ -761,12 +761,14 @@
                 <button type="button" id="btn-inbox-filter-apply" class="btn btn-secondary btn-sm">Filtruj</button>
                 <button type="button" id="btn-inbox-filter-reset" class="btn btn-ghost btn-sm hidden">✖ Reset</button>
               </div>
-              <div class="quick-prompts mt-4" style="align-items:center">
-                <span class="muted-note" style="font-size:11.5px">Szybkie daty:</span>
-                <button type="button" class="chip" data-inbox-date-preset="older_90">⌛ Starsze niż 90 dni</button>
-                <button type="button" class="chip" data-inbox-date-preset="older_30">⌛ Starsze niż 30 dni</button>
-                <button type="button" class="chip" data-inbox-date-preset="last_7">🆕 Ostatnie 7 dni</button>
-                <button type="button" class="chip" data-inbox-date-preset="last_30">📆 Ostatnie 30 dni</button>
+              <div class="quick-prompts uni-preset-strip mt-4" style="align-items:center">
+                <span class="muted-note uni-preset-lbl">Szybkie daty:</span>
+                <button type="button" class="chip uni-preset-chip is-active" data-inbox-date-preset="all">🌐 Wszystkie</button>
+                <button type="button" class="chip uni-preset-chip" data-inbox-date-preset="last_1">🕒 24 h</button>
+                <button type="button" class="chip uni-preset-chip" data-inbox-date-preset="last_7">🆕 Ost. 7 dni</button>
+                <button type="button" class="chip uni-preset-chip" data-inbox-date-preset="last_30">📆 Ost. 30 dni</button>
+                <button type="button" class="chip uni-preset-chip" data-inbox-date-preset="older_30">⌛ &gt; 30 dni</button>
+                <button type="button" class="chip uni-preset-chip" data-inbox-date-preset="older_90">⌛ &gt; 90 dni</button>
               </div>
               <div class="batch-bar mt-8" id="inbox-bulk-bar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
                 <div class="btn-row" style="align-items:center;gap:8px">
@@ -878,9 +880,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="chat:messenger">chat:messenger</option>
                 <option value="chat:signal">chat:signal</option>
               </select>
+              <label class="sent-date-lbl" title="Data wpisu od (włącznie)"><span>Od:</span><input type="date" id="browse-date-from" class="select-sm" /></label>
+              <label class="sent-date-lbl" title="Data wpisu do (włącznie)"><span>Do:</span><input type="date" id="browse-date-to" class="select-sm" /></label>
               <input type="text" id="browse-q" placeholder="Szukaj tekstu, nadawcy lub session_id…" />
               <button id="btn-browse" class="btn btn-primary btn-sm">🔍 Szukaj</button>
             </div>
+            <div id="browse-date-presets" class="mt-4"></div>
             <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
             <div id="browse-media-chips" class="quick-prompts mt-8 hidden">
               <span class="muted-note">Szybki filtr czatów:</span>
@@ -893,6 +898,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-browse-batch-confirm" class="btn btn-primary btn-sm hidden">✅ Zatwierdź L3</button>
               <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone</button>
               <button type="button" id="btn-browse-batch-done" class="btn btn-secondary btn-sm hidden">✓ Oznacz zrobione</button>
+              <button type="button" id="btn-browse-batch-snooze" class="btn btn-secondary btn-sm hidden">💤 Przełóż +24h</button>
+              <button type="button" id="btn-browse-batch-dismiss" class="btn btn-secondary btn-sm hidden">✖ Odrzuć</button>
               <button type="button" id="btn-browse-batch-del" class="btn btn-danger btn-sm">🗑️ Usuń zaznaczone</button>
               <button type="button" id="btn-browse-batch-clear" class="btn btn-secondary btn-sm">Odznacz</button>
             </div>
@@ -1498,13 +1505,17 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="unknown" selected>❓ Tylko nierozpoznane (unknown / gość)</option>
                 <option value="all">🌐 Wszyscy mówcy</option>
               </select>
+              <label class="sent-date-lbl" title="Wypowiedzi od daty"><span>Od:</span><input type="date" id="bio-l1-date-from" class="select-sm" /></label>
+              <label class="sent-date-lbl" title="Wypowiedzi do daty"><span>Do:</span><input type="date" id="bio-l1-date-to" class="select-sm" /></label>
               <input type="text" id="bio-l1-search" placeholder="Szukaj w treści wypowiedzi lub strefie…" />
               <button type="button" id="btn-bio-l1-refresh" class="btn btn-secondary btn-sm">🔍 Szukaj</button>
               <div style="margin-left:auto" class="inline-controls">
                 <select id="bio-l1-target-person" class="select-sm"></select>
                 <button type="button" id="btn-bio-l1-batch-assign" class="btn btn-primary btn-sm" disabled>✅ Przypisz zaznaczone</button>
+                <button type="button" id="btn-bio-l1-batch-del" class="btn btn-danger btn-sm" disabled>🗑️ Usuń zaznaczone</button>
               </div>
             </div>
+            <div id="bio-l1-date-presets" class="mt-4"></div>
             <div class="table-wrap mt-8" style="max-height:460px;overflow-y:auto">
               <table class="data-table">
                 <thead>
@@ -1618,6 +1629,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="negative">⚡ Napięte / negatywne</option>
             </select>
           </div>
+          <div id="sent-date-presets" class="mt-4"></div>
           <div class="subtab-bar mt-12" data-subtab-group="sentiment">
             <button type="button" class="subtab-btn active" data-subtab="dashboard">📊 Podsumowanie i Trendy</button>
             <button type="button" class="subtab-btn" data-subtab="threads">🧵 Wątki i Korekta</button>
@@ -4387,5 +4399,6 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
   <script src="/static/extensions.js"></script>
   <script src="/static/workspace.js"></script>
+  <script src="/static/list_kit.js"></script>
 </body>
 </html>

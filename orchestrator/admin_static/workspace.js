@@ -2334,5 +2334,6 @@
     });
   });
 
+  ws.getCalendarOverview = () => calOverviewCache;
   window.AlfredWorkspace = ws;
 })();

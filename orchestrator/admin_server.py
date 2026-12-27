@@ -167,7 +167,7 @@ from .turn_handler import (
 log = logging.getLogger("alfred.admin")
 
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
-_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "app.js", "extensions.js", "workspace.js")
+_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "list_kit.js", "app.js", "extensions.js", "workspace.js")
 
 
 def _static_asset_version() -> str:
@@ -1909,6 +1909,104 @@ class AlfredAdminContext:
             res["learned_examples_total"] = self.sentiment.reload_learned_examples(bump_redis=True)
         return res
 
+    def bulk_override_sentiment(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Bulk manual override or reset for multiple sentiment threads or individual records."""
+        target = str(body.get("target") or "thread").strip().lower()
+        if target not in ("thread", "record"):
+            raise ValueError(f"Nieprawidłowy cel aktualizacji sentymentu: {target!r}")
+        raw_ids: list[Any] = []
+        if isinstance(body.get("ids"), list) and body.get("ids"):
+            raw_ids = list(body["ids"])
+        elif target == "record" and isinstance(body.get("sentiment_ids"), list):
+            raw_ids = list(body["sentiment_ids"])
+        elif target == "thread" and isinstance(body.get("thread_keys"), list):
+            raw_ids = list(body["thread_keys"])
+        # Deduplicate while preserving order
+        deduped: list[Any] = []
+        seen_keys: set[str] = set()
+        for item in raw_ids[:200]:
+            s = str(item).strip()
+            if not s or s in seen_keys:
+                continue
+            seen_keys.add(s)
+            deduped.append(item)
+        if not deduped:
+            raise ValueError("Wybierz co najmniej jeden element do aktualizacji sentymentu")
+        reset = bool(body.get("reset", False))
+        label = str(body.get("label") or "").strip().lower() or None
+        if not reset and label not in ("positive", "neutral", "negative"):
+            raise ValueError("Wybierz poprawną etykietę sentymentu (positive / neutral / negative)")
+        raw_score = body.get("score")
+        score = float(raw_score) if raw_score not in (None, "") else (
+            0.55 if label == "positive" else (-0.55 if label == "negative" else (0.0 if label == "neutral" else None))
+        )
+        manual_note = str(body.get("manual_note") or body.get("note") or "").strip()
+        updated = 0
+        errors: list[str] = []
+        rescored_threads: set[str] = set()
+        for raw_item in deduped:
+            try:
+                if target == "record":
+                    sid = int(raw_item)
+                    r = self.pg.override_sentiment_record(
+                        sid,
+                        label=label,
+                        score=score,
+                        manual_note=manual_note,
+                        recompute_parent_thread=True,
+                        reset=reset,
+                        include_vaults=bool(self.debug_mode),
+                    )
+                    if reset and r.get("reset"):
+                        if hasattr(self.pg, "delete_sentiment_training_example"):
+                            try:
+                                self.pg.delete_sentiment_training_example(source_ref=f"record:{sid}")
+                            except Exception:
+                                pass
+                        if r.get("thread_key"):
+                            rescored_threads.add(str(r["thread_key"]))
+                    updated += 1
+                else:
+                    tkey = str(raw_item).strip()
+                    if not tkey:
+                        continue
+                    r = self.pg.override_sentiment_thread(
+                        tkey,
+                        label=label,
+                        score=score,
+                        manual_note=manual_note,
+                        propagate_to_turns=bool(body.get("propagate_to_turns", False)),
+                        reset=reset,
+                        include_vaults=bool(self.debug_mode),
+                    )
+                    if reset and r.get("reset"):
+                        if hasattr(self.pg, "delete_sentiment_training_example"):
+                            try:
+                                self.pg.delete_sentiment_training_example(source_ref=f"thread:{tkey}")
+                            except Exception:
+                                pass
+                        rescored_threads.add(tkey)
+                    updated += 1
+            except Exception as exc:
+                errors.append(f"{raw_item}: {exc}")
+
+        loaded_cnt = 0
+        if hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
+            loaded_cnt = self.sentiment.reload_learned_examples(bump_redis=True)
+        for tk in list(rescored_threads)[:40]:
+            try:
+                self._rescore_sentiment_thread(tk)
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "target": target,
+            "updated": updated,
+            "reset": reset,
+            "errors": errors[:10],
+            "learned_examples_total": loaded_cnt,
+        }
+
     def override_sentiment_record(
         self,
         *,
@@ -1957,6 +2055,104 @@ class AlfredAdminContext:
         elif res.get("learned_example_saved") and hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
             res["learned_examples_total"] = self.sentiment.reload_learned_examples(bump_redis=True)
         return res
+
+    def bulk_override_sentiment(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Bulk manual override or reset for multiple sentiment threads or individual records."""
+        target = str(body.get("target") or "thread").strip().lower()
+        if target not in ("thread", "record"):
+            raise ValueError(f"Nieprawidłowy cel aktualizacji sentymentu: {target!r}")
+        raw_ids: list[Any] = []
+        if isinstance(body.get("ids"), list) and body.get("ids"):
+            raw_ids = list(body["ids"])
+        elif target == "record" and isinstance(body.get("sentiment_ids"), list):
+            raw_ids = list(body["sentiment_ids"])
+        elif target == "thread" and isinstance(body.get("thread_keys"), list):
+            raw_ids = list(body["thread_keys"])
+        # Deduplicate while preserving order
+        deduped: list[Any] = []
+        seen_keys: set[str] = set()
+        for item in raw_ids[:200]:
+            s = str(item).strip()
+            if not s or s in seen_keys:
+                continue
+            seen_keys.add(s)
+            deduped.append(item)
+        if not deduped:
+            raise ValueError("Wybierz co najmniej jeden element do aktualizacji sentymentu")
+        reset = bool(body.get("reset", False))
+        label = str(body.get("label") or "").strip().lower() or None
+        if not reset and label not in ("positive", "neutral", "negative"):
+            raise ValueError("Wybierz poprawną etykietę sentymentu (positive / neutral / negative)")
+        raw_score = body.get("score")
+        score = float(raw_score) if raw_score not in (None, "") else (
+            0.55 if label == "positive" else (-0.55 if label == "negative" else (0.0 if label == "neutral" else None))
+        )
+        manual_note = str(body.get("manual_note") or body.get("note") or "").strip()
+        updated = 0
+        errors: list[str] = []
+        rescored_threads: set[str] = set()
+        for raw_item in deduped:
+            try:
+                if target == "record":
+                    sid = int(raw_item)
+                    r = self.pg.override_sentiment_record(
+                        sid,
+                        label=label,
+                        score=score,
+                        manual_note=manual_note,
+                        recompute_parent_thread=True,
+                        reset=reset,
+                        include_vaults=bool(self.debug_mode),
+                    )
+                    if reset and r.get("reset"):
+                        if hasattr(self.pg, "delete_sentiment_training_example"):
+                            try:
+                                self.pg.delete_sentiment_training_example(source_ref=f"record:{sid}")
+                            except Exception:
+                                pass
+                        if r.get("thread_key"):
+                            rescored_threads.add(str(r["thread_key"]))
+                    updated += 1
+                else:
+                    tkey = str(raw_item).strip()
+                    if not tkey:
+                        continue
+                    r = self.pg.override_sentiment_thread(
+                        tkey,
+                        label=label,
+                        score=score,
+                        manual_note=manual_note,
+                        propagate_to_turns=bool(body.get("propagate_to_turns", False)),
+                        reset=reset,
+                        include_vaults=bool(self.debug_mode),
+                    )
+                    if reset and r.get("reset"):
+                        if hasattr(self.pg, "delete_sentiment_training_example"):
+                            try:
+                                self.pg.delete_sentiment_training_example(source_ref=f"thread:{tkey}")
+                            except Exception:
+                                pass
+                        rescored_threads.add(tkey)
+                    updated += 1
+            except Exception as exc:
+                errors.append(f"{raw_item}: {exc}")
+
+        loaded_cnt = 0
+        if hasattr(self, "sentiment") and hasattr(self.sentiment, "reload_learned_examples"):
+            loaded_cnt = self.sentiment.reload_learned_examples(bump_redis=True)
+        for tk in list(rescored_threads)[:40]:
+            try:
+                self._rescore_sentiment_thread(tk)
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "target": target,
+            "updated": updated,
+            "reset": reset,
+            "errors": errors[:10],
+            "learned_examples_total": loaded_cnt,
+        }
 
     def get_sentiment_learning_overview(self, *, q: str = "", label: str = "", limit: int = 150) -> dict[str, Any]:
         data = (
@@ -4020,6 +4216,95 @@ class AlfredAdminContext:
                 pass
         res["undo_snapshot_id"] = undo_snapshot_id
         return res
+
+    def bulk_chats_action(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        """Execute bulk scope change, ignore (+optional DB/memory purge), unignore, or purge across multiple chats."""
+        action = str(body.get("action") or "").strip().lower()
+        chats = body.get("chats") if isinstance(body.get("chats"), list) else []
+        if not chats:
+            raise ValueError("Wybierz co najmniej jeden czat")
+        if action not in ("set_scope", "ignore", "unignore", "purge_ignored"):
+            raise ValueError(f"Nieznana akcja zbiorcza na czatach: {action!r}")
+
+        scope_val = str(body.get("scope") or "").strip()
+        if action == "set_scope" and scope_val not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            raise ValueError(f"Nieprawidłowy zakres: {scope_val!r}")
+        delete_db = bool(body.get("delete_db", False))
+        delete_memory = bool(body.get("delete_memory", False))
+        reason = str(body.get("reason") or "").strip()
+
+        affected = 0
+        errors: list[str] = []
+        undo_ids: list[str] = []
+        seen_chats: set[tuple[str, str]] = set()
+        purged_totals: dict[str, int] = {
+            "messages_deleted": 0,
+            "l2_deleted": 0,
+            "l3_deleted": 0,
+            "digests_deleted": 0,
+            "sentiment_records_deleted": 0,
+            "sentiment_threads_deleted": 0,
+        }
+        for item in chats[:200]:
+            if not isinstance(item, dict):
+                continue
+            plat = str(item.get("platform") or "").strip().lower()
+            cid = str(item.get("chat_id") or "").strip()
+            if not plat or not cid or (plat, cid) in seen_chats:
+                continue
+            seen_chats.add((plat, cid))
+            try:
+                if action == "set_scope":
+                    self.pg.set_chat_scope_override(platform=plat, chat_id=cid, scope=scope_val)
+                    affected += 1
+                elif action == "ignore":
+                    r = self.ignore_chat(
+                        {
+                            **item,
+                            "reason": reason or str(item.get("reason") or ""),
+                            "delete_db": delete_db,
+                            "delete_memory": delete_memory,
+                        }
+                    )
+                    if r.get("undo_snapshot_id"):
+                        undo_ids.append(str(r["undo_snapshot_id"]))
+                    p = r.get("purged") if isinstance(r.get("purged"), dict) else {}
+                    for k in purged_totals:
+                        purged_totals[k] += int(p.get(k) or 0)
+                    affected += 1
+                elif action == "unignore":
+                    self.unignore_chat({"platform": plat, "chat_id": cid})
+                    affected += 1
+                elif action == "purge_ignored":
+                    r = self.purge_ignored_chat(
+                        {
+                            **item,
+                            "delete_db": bool(body.get("delete_db", True)),
+                            "delete_memory": bool(body.get("delete_memory", True)),
+                        }
+                    )
+                    if r.get("undo_snapshot_id"):
+                        undo_ids.append(str(r["undo_snapshot_id"]))
+                    p = r.get("purged") if isinstance(r.get("purged"), dict) else {}
+                    for k in purged_totals:
+                        purged_totals[k] += int(p.get(k) or 0)
+                    affected += 1
+            except Exception as exc:
+                errors.append(f"{plat}/{cid}: {exc}")
+
+        if action == "set_scope" and getattr(self, "hot_cache", None) is not None:
+            try:
+                self.hot_cache.invalidate({"l2", "l3", "kg", "agenda"})
+            except Exception:
+                pass
+        return {
+            "ok": True,
+            "action": action,
+            "affected": affected,
+            "purged": purged_totals,
+            "errors": errors[:10],
+            "undo_snapshot_ids": undo_ids[:10],
+        }
 
     def _default_backfill_days(self) -> int:
         raw = self.env_mgr._read_raw_map().get("ALFRED_BACKFILL_DAYS", os.environ.get("ALFRED_BACKFILL_DAYS", "90"))
@@ -9012,6 +9297,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     zone = (qs.get("zone") or [""])[0]
                     q = (qs.get("q") or [""])[0]
                     scope = (qs.get("scope") or [""])[0]
+                    date_from = (qs.get("date_from") or [""])[0]
+                    date_to = (qs.get("date_to") or [""])[0]
                     if layer == "redis_l1":
                         rows = ctx.debug_redis_l1_dump(zone=zone or None, limit=limit, query=q)
                     else:
@@ -9022,6 +9309,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             query=q,
                             include_vaults=True,
                             scope_filter=scope,
+                            date_from=date_from,
+                            date_to=date_to,
                         )
                     self._send_json(
                         {
@@ -9167,12 +9456,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     sp_f = (qs.get("speaker") or ["unknown"])[0]
                     q_l1 = (qs.get("q") or [""])[0]
                     lim = int((qs.get("limit") or ["60"])[0])
+                    d_from = (qs.get("date_from") or [""])[0]
+                    d_to = (qs.get("date_to") or [""])[0]
                     rows = (
                         ctx.pg.admin_list_l1_for_speaker_attribution(
                             speaker_filter=sp_f,
                             query=q_l1,
                             limit=lim,
                             include_vaults=ctx.debug_mode,
+                            date_from=d_from,
+                            date_to=d_to,
                         )
                         if hasattr(ctx.pg, "admin_list_l1_for_speaker_attribution")
                         else []
@@ -9820,6 +10113,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.unignore_chat(body))
                 elif path == "/api/bridges/ignored-chats/purge":
                     self._send_json(ctx.purge_ignored_chat(body))
+                elif path == "/api/bridges/chats/bulk-action":
+                    self._send_json(ctx.bulk_chats_action(body))
                 elif path == "/api/bridges/reclassify-scopes":
                     with ctx._job_tracker().track(
                         kind="reclassify_scopes",
@@ -10727,6 +11022,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             reset=bool(body.get("reset", False)),
                         )
                     )
+                elif path == "/api/sentiment/bulk-override":
+                    self._send_json(ctx.bulk_override_sentiment(body))
                 elif path == "/api/memory/rag-test":
                     self._send_json(
                         ctx.ext.rag_playground_search(

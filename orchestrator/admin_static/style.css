@@ -2864,3 +2864,150 @@ mark.sent-hl {
     box-shadow: none !important;
   }
 }
+
+
+/* ==========================================================================
+   UNIFIED LIST TOOLBAR, DATE PRESETS & STICKY BULK ACTION BAR (list_kit.js)
+   ========================================================================== */
+
+.uni-list-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  background: rgba(15, 23, 42, 0.45);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.uni-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.uni-search-input {
+  flex: 1 1 200px;
+  min-width: 170px;
+  background: var(--bg-input, #0f172a);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12.5px;
+}
+
+.uni-date-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.uni-preset-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.uni-preset-lbl {
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.uni-preset-chip {
+  font-size: 11.5px !important;
+  padding: 3px 9px !important;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.uni-preset-chip.is-active {
+  background: rgba(56, 189, 248, 0.22) !important;
+  border-color: rgba(56, 189, 248, 0.65) !important;
+  color: #e0f2fe !important;
+  font-weight: 600;
+}
+
+.uni-bulk-bar {
+  position: sticky;
+  top: 0;
+  z-index: 12;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 12px;
+  background: linear-gradient(90deg, rgba(14, 116, 144, 0.24), rgba(30, 41, 59, 0.94));
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  border-radius: 10px;
+  backdrop-filter: blur(6px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+.uni-bulk-left,
+.uni-bulk-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.uni-bulk-selall-lbl {
+  margin: 0;
+  font-size: 12px;
+}
+
+.uni-bulk-count {
+  font-size: 12.5px;
+  color: #e2e8f0;
+}
+
+.uni-target-select {
+  max-width: 210px;
+  font-size: 12px;
+}
+
+.uni-progress-pill {
+  font-size: 11.5px;
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.uni-chk-th,
+.uni-chk-td {
+  width: 30px;
+  text-align: center;
+  vertical-align: middle;
+  padding-left: 6px !important;
+  padding-right: 6px !important;
+}
+
+tr.uni-row-selected,
+.uni-card-item.uni-row-selected {
+  background: rgba(56, 189, 248, 0.11) !important;
+  outline: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.uni-row-hidden {
+  display: none !important;
+}
+
+.uni-card-item {
+  position: relative;
+  padding-left: 34px !important;
+}
+
+.uni-card-chk-wrap {
+  position: absolute;
+  left: 10px;
+  top: 12px;
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  z-index: 2;
+}

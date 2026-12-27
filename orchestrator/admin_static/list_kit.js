@@ -1,0 +1,2298 @@
+/**
+ * Alfred Unified List, Filter, Date-Preset & Bulk-Action Kit
+ *
+ * Provides one consistent UX across EVERY table and card list in the Admin Panel:
+ *  - Standardized Polish date presets (Wszystkie / 24 h / Ost. 7 dni / Ost. 30 dni / > 30 dni / > 90 dni
+ *    plus future-aware Dziś / Nast. 7 dni / Nast. 30 dni for agendas/calendars)
+ *  - Custom Od: / Do: date inputs synchronized with presets + live text search + visible/total counter
+ *  - Multi-select checkboxes with "Select all visible" + Shift+Click range selection
+ *  - Sticky unified Bulk Action Bar (.uni-bulk-bar) mirroring EVERY single-item action in bulk
+ *    with optional inline target pickers (Person / Scope) and live batch progress indicator
+ *  - Zero global lexical collisions (IIFE-wrapped, exposes window.AlfredListKit)
+ */
+(function () {
+  "use strict";
+
+  const $id = (id) => document.getElementById(id);
+
+  function _esc(s) {
+    if (typeof window.esc === "function") return window.esc(s);
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function _toast(msg, isErr) {
+    if (typeof window.showToast === "function") return window.showToast(msg, !!isErr);
+    console[isErr ? "error" : "log"]("[ListKit]", msg);
+  }
+
+  async function _apiJson(url, opts) {
+    if (typeof window.apiJson === "function") return window.apiJson(url, opts);
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(opts && opts.headers ? opts.headers : {}) },
+      ...(opts || {}),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+    return data;
+  }
+
+  // ---------------------------------------------------------------------------
+  // STANDARDIZED DATE PRESETS & POLISH/ISO DATE PARSING
+  // ---------------------------------------------------------------------------
+
+  const DATE_PRESETS = [
+    { key: "all", label: "🌐 Wszystkie", title: "Pokaż wszystkie elementy niezależnie od daty" },
+    { key: "last_1", label: "🕒 24 h", title: "Ostatnie 24 godziny" },
+    { key: "last_7", label: "🆕 Ost. 7 dni", title: "Ostatnie 7 dni" },
+    { key: "last_30", label: "📆 Ost. 30 dni", title: "Ostatnie 30 dni" },
+    { key: "older_30", label: "⌛ > 30 dni", title: "Starsze niż 30 dni" },
+    { key: "older_90", label: "⌛ > 90 dni", title: "Starsze niż 90 dni" },
+  ];
+
+  const FUTURE_DATE_PRESETS = [
+    { key: "all", label: "🌐 Wszystkie", title: "Wszystkie terminy" },
+    { key: "today", label: "☀️ Dziś", title: "Tylko dzisiejsze" },
+    { key: "next_7", label: "📅 Nast. 7 dni", title: "Od dziś przez najbliższe 7 dni" },
+    { key: "next_30", label: "📆 Nast. 30 dni", title: "Od dziś przez najbliższe 30 dni" },
+    { key: "older_30", label: "⌛ > 30 dni", title: "Starsze niż 30 dni" },
+    { key: "older_90", label: "⌛ > 90 dni", title: "Starsze niż 90 dni" },
+  ];
+
+  function isoDateOffset(deltaDays) {
+    const d = new Date();
+    d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + deltaDays);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+  }
+
+  function presetToDateBounds(key) {
+    const today = isoDateOffset(0);
+    switch (key) {
+      case "last_1":
+        return { from: isoDateOffset(-1), to: "" };
+      case "last_7":
+        return { from: isoDateOffset(-7), to: "" };
+      case "last_30":
+        return { from: isoDateOffset(-30), to: "" };
+      case "older_30":
+        return { from: "", to: isoDateOffset(-30) };
+      case "older_90":
+        return { from: "", to: isoDateOffset(-90) };
+      case "today":
+        return { from: today, to: today };
+      case "next_7":
+        return { from: today, to: isoDateOffset(7) };
+      case "next_30":
+        return { from: today, to: isoDateOffset(30) };
+      case "all":
+      default:
+        return { from: "", to: "" };
+    }
+  }
+
+  /**
+   * Extract epoch ms from Polish / ISO / relative date text inside a table cell or card.
+   * When multiple dates appear (e.g. "01.10.2026 → 27.12.2026"), returns the latest one.
+   */
+  function parseAnyDateMs(rawText) {
+    const s = String(rawText || "").trim();
+    if (!s || s === "—") return null;
+
+    const candidates = [];
+
+    // 1. ISO YYYY-MM-DD[T| ]HH:MM[:SS]
+    const isoRe = /(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/g;
+    let m;
+    while ((m = isoRe.exec(s)) !== null) {
+      const yr = Number(m[1]);
+      const mo = Number(m[2]) - 1;
+      const dy = Number(m[3]);
+      const hr = m[4] ? Number(m[4]) : 12;
+      const mi = m[5] ? Number(m[5]) : 0;
+      const se = m[6] ? Number(m[6]) : 0;
+      if (yr >= 1990 && yr <= 2100 && mo >= 0 && mo <= 11 && dy >= 1 && dy <= 31) {
+        const ms = new Date(yr, mo, dy, hr, mi, se).getTime();
+        if (Number.isFinite(ms)) candidates.push(ms);
+      }
+    }
+
+    // 2. Polish DD.MM.YYYY[, ]HH:MM[:SS] or DD.MM.YYYY
+    const plRe = /(\d{1,2})\.(\d{1,2})\.(\d{4})(?:[, ]+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/g;
+    while ((m = plRe.exec(s)) !== null) {
+      const dy = Number(m[1]);
+      const mo = Number(m[2]) - 1;
+      const yr = Number(m[3]);
+      const hr = m[4] ? Number(m[4]) : 12;
+      const mi = m[5] ? Number(m[5]) : 0;
+      const se = m[6] ? Number(m[6]) : 0;
+      if (yr >= 1990 && yr <= 2100 && mo >= 0 && mo <= 11 && dy >= 1 && dy <= 31) {
+        const ms = new Date(yr, mo, dy, hr, mi, se).getTime();
+        if (Number.isFinite(ms)) candidates.push(ms);
+      }
+    }
+
+    if (candidates.length) {
+      return Math.max.apply(null, candidates);
+    }
+
+    // 3. Relative Polish labels (used in upcoming reminders / calendar)
+    const low = s.toLowerCase();
+    const now = new Date();
+    if (/\b(dziś|dzisiaj)\b/.test(low)) {
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0).getTime();
+    }
+    if (/\bjutro\b/.test(low)) {
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0).getTime();
+    }
+    if (/\bwczoraj\b/.test(low)) {
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0).getTime();
+    }
+    return null;
+  }
+
+  function matchesDateFilter(ms, fromStr, toStr) {
+    if (!fromStr && !toStr) return true;
+    if (ms === null || !Number.isFinite(ms)) return false;
+    if (fromStr) {
+      const p = fromStr.split("-").map(Number);
+      if (p.length === 3) {
+        const startMs = new Date(p[0], p[1] - 1, p[2], 0, 0, 0, 0).getTime();
+        if (ms < startMs) return false;
+      }
+    }
+    if (toStr) {
+      const p = toStr.split("-").map(Number);
+      if (p.length === 3) {
+        const endMs = new Date(p[0], p[1] - 1, p[2], 23, 59, 59, 999).getTime();
+        if (ms > endMs) return false;
+      }
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // CONCURRENT BATCH RUNNER WITH LIVE PROGRESS
+  // ---------------------------------------------------------------------------
+
+  async function runBatch(items, fn, opts) {
+    const cfg = opts || {};
+    const list = Array.isArray(items) ? items : [];
+    const total = list.length;
+    if (!total) return { ok: 0, fail: 0, errors: [] };
+
+    const concurrency = Math.max(1, Math.min(Number(cfg.concurrency || 3), 8));
+    const progressEl = cfg.progressEl || null;
+    const label = cfg.label || "Przetwarzanie";
+
+    let done = 0;
+    let ok = 0;
+    let fail = 0;
+    const errors = [];
+    let cursor = 0;
+
+    const updateProgress = () => {
+      if (!progressEl) return;
+      progressEl.classList.remove("hidden");
+      progressEl.textContent = `⏳ ${label}: ${done}/${total}…`;
+    };
+    updateProgress();
+
+    async function worker() {
+      while (cursor < total) {
+        const idx = cursor++;
+        const item = list[idx];
+        try {
+          await fn(item, idx);
+          ok += 1;
+        } catch (err) {
+          fail += 1;
+          errors.push(err && err.message ? err.message : String(err));
+        } finally {
+          done += 1;
+          updateProgress();
+        }
+      }
+    }
+
+    const workers = [];
+    for (let i = 0; i < Math.min(concurrency, total); i++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+
+    if (progressEl) {
+      progressEl.classList.add("hidden");
+      progressEl.textContent = "";
+    }
+    return { ok, fail, errors };
+  }
+
+  // ---------------------------------------------------------------------------
+  // PERSON PICKER HELPER (SYNCS LIVE WITH PERSONS CATALOG)
+  // ---------------------------------------------------------------------------
+
+  function populatePersonSelect(sel, placeholder) {
+    if (!sel) return;
+    const prev = sel.value || "";
+    const persons = (window.AlfredBridge && window.AlfredBridge.getPersonsCache && window.AlfredBridge.getPersonsCache()) || [];
+    const opts = [`<option value="">${_esc(placeholder || "Wybierz osobę…")}</option>`];
+    for (const p of persons) {
+      opts.push(`<option value="${_esc(p.person_id)}">${_esc(p.display_name || p.person_id)} (${_esc(p.relation || p.person_id)})</option>`);
+    }
+    sel.innerHTML = opts.join("");
+    if (prev && Array.from(sel.options).some((o) => o.value === prev)) {
+      sel.value = prev;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // SHIFT+CLICK RANGE SELECTION HELPER FOR ANY CHECKBOX GROUP
+  // ---------------------------------------------------------------------------
+
+  function wireShiftSelect(containerEl, checkboxSelector, onRangeChanged) {
+    if (!containerEl || containerEl.dataset.uniShiftWired) return;
+    containerEl.dataset.uniShiftWired = "1";
+    let lastCheckedEl = null;
+
+    containerEl.addEventListener("click", (e) => {
+      const cb = e.target && e.target.closest ? e.target.closest(checkboxSelector) : null;
+      if (!cb || cb.disabled) return;
+      if (e.shiftKey && lastCheckedEl && lastCheckedEl !== cb && containerEl.contains(lastCheckedEl)) {
+        const all = Array.from(containerEl.querySelectorAll(checkboxSelector)).filter((el) => {
+          if (el.disabled) return false;
+          const row = el.closest("tr, .inbox-item, .bio-inbox-item, .uni-card-item");
+          return !row || !row.classList.contains("uni-row-hidden");
+        });
+        const a = all.indexOf(lastCheckedEl);
+        const b = all.indexOf(cb);
+        if (a >= 0 && b >= 0) {
+          const lo = Math.min(a, b);
+          const hi = Math.max(a, b);
+          const state = cb.checked;
+          const changed = [];
+          for (let i = lo; i <= hi; i++) {
+            if (all[i].checked !== state) {
+              all[i].checked = state;
+              changed.push(all[i]);
+            }
+          }
+          if (typeof onRangeChanged === "function") onRangeChanged(changed, state);
+        }
+      }
+      lastCheckedEl = cb;
+    });
+  }
+
+  // ---------------------------------------------------------------------------
+  // SERVER-SIDE DATE PRESET STRIP HELPER
+  // ---------------------------------------------------------------------------
+
+  function attachServerDatePresets(cfg) {
+    const container = typeof cfg.container === "string" ? $id(cfg.container) : cfg.container;
+    const fromInput = typeof cfg.fromInput === "string" ? $id(cfg.fromInput) : cfg.fromInput;
+    const toInput = typeof cfg.toInput === "string" ? $id(cfg.toInput) : cfg.toInput;
+    if (!container || !fromInput || !toInput) return null;
+    if (container.dataset.uniPresetAttached) return null;
+    container.dataset.uniPresetAttached = "1";
+
+    const presets = cfg.presets || DATE_PRESETS;
+    const labelText = cfg.label || "Szybkie daty:";
+
+    container.classList.add("uni-preset-strip");
+    container.innerHTML =
+      `<span class="muted-note uni-preset-lbl">${_esc(labelText)}</span>` +
+      presets
+        .map(
+          (p) =>
+            `<button type="button" class="chip uni-preset-chip${p.key === (cfg.defaultPreset || "all") ? " is-active" : ""}" data-uni-srv-preset="${_esc(p.key)}" title="${_esc(p.title || p.label)}">${_esc(p.label)}</button>`
+        )
+        .join("");
+
+    const setActiveChip = (key) => {
+      container.querySelectorAll("[data-uni-srv-preset]").forEach((btn) => {
+        btn.classList.toggle("is-active", btn.getAttribute("data-uni-srv-preset") === key);
+      });
+    };
+
+    container.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-uni-srv-preset]");
+      if (!btn) return;
+      const key = btn.getAttribute("data-uni-srv-preset") || "all";
+      const bounds = presetToDateBounds(key);
+      fromInput.value = bounds.from;
+      toInput.value = bounds.to;
+      setActiveChip(key);
+      if (typeof cfg.onApply === "function") cfg.onApply(key, bounds);
+    });
+
+    const onManualDate = () => {
+      if (!fromInput.value && !toInput.value) setActiveChip("all");
+      else setActiveChip("");
+    };
+    fromInput.addEventListener("change", onManualDate);
+    toInput.addEventListener("change", onManualDate);
+
+    return { setActiveChip };
+  }
+
+  // ---------------------------------------------------------------------------
+  // UNIFIED TABLE / CARD-LIST ENHANCER (FILTER + PRESETS + MULTI-SELECT + BULK BAR)
+  // ---------------------------------------------------------------------------
+
+  const enhancedRegistry = new Map();
+
+  function enhanceList(cfg) {
+    const container = $id(cfg.id);
+    if (!container) return null;
+    if (enhancedRegistry.has(cfg.id)) return enhancedRegistry.get(cfg.id);
+
+    const isTable = container.tagName === "TBODY";
+    const tableEl = isTable ? container.closest("table") : null;
+    const mountAnchor = isTable ? (tableEl ? tableEl.closest(".table-wrap") || tableEl : container) : container;
+    if (!mountAnchor || !mountAnchor.parentNode) return null;
+
+    const actions = Array.isArray(cfg.actions) ? cfg.actions : [];
+    const hasBulk = actions.length > 0;
+    const useNativeCheckboxes = !!cfg.nativeCheckboxSelector;
+    const showSearch = cfg.showSearch !== false;
+    const showDatePresets = !!cfg.showDatePresets;
+    const presets = cfg.futureDates ? FUTURE_DATE_PRESETS : DATE_PRESETS;
+    const itemSelector = isTable ? ":scope > tr" : (cfg.itemSelector || ":scope > div");
+
+    const state = {
+      selected: new Map(), // id -> itemData
+      query: "",
+      dateFrom: "",
+      dateTo: "",
+      activePreset: "all",
+      busy: false,
+      mutating: false,
+    };
+
+    // 1. Build unified toolbar (only if search, datePresets, or custom counter requested)
+    let toolbarEl = null;
+    let searchInput = null;
+    let dateFromEl = null;
+    let dateToEl = null;
+    let countPill = null;
+    let resetBtn = null;
+
+    if (showSearch || showDatePresets) {
+      toolbarEl = document.createElement("div");
+      toolbarEl.className = "uni-list-toolbar";
+      toolbarEl.dataset.uniFor = cfg.id;
+
+      const rowTop = document.createElement("div");
+      rowTop.className = "uni-toolbar-row";
+
+      if (showSearch) {
+        searchInput = document.createElement("input");
+        searchInput.type = "search";
+        searchInput.className = "uni-search-input";
+        searchInput.placeholder = cfg.searchPlaceholder || "🔎 Filtruj listę…";
+        rowTop.appendChild(searchInput);
+      }
+
+      if (showDatePresets) {
+        const lblFrom = document.createElement("label");
+        lblFrom.className = "sent-date-lbl uni-date-lbl";
+        lblFrom.innerHTML = '<span>Od:</span>';
+        dateFromEl = document.createElement("input");
+        dateFromEl.type = "date";
+        dateFromEl.className = "select-sm";
+        lblFrom.appendChild(dateFromEl);
+
+        const lblTo = document.createElement("label");
+        lblTo.className = "sent-date-lbl uni-date-lbl";
+        lblTo.innerHTML = '<span>Do:</span>';
+        dateToEl = document.createElement("input");
+        dateToEl.type = "date";
+        dateToEl.className = "select-sm";
+        lblTo.appendChild(dateToEl);
+
+        rowTop.appendChild(lblFrom);
+        rowTop.appendChild(lblTo);
+      }
+
+      countPill = document.createElement("span");
+      countPill.className = "pill pill-muted uni-count-pill";
+      countPill.textContent = "0 pozycji";
+      rowTop.appendChild(countPill);
+
+      resetBtn = document.createElement("button");
+      resetBtn.type = "button";
+      resetBtn.className = "btn btn-ghost btn-xs hidden uni-reset-btn";
+      resetBtn.textContent = "✖ Reset";
+      rowTop.appendChild(resetBtn);
+
+      toolbarEl.appendChild(rowTop);
+
+      if (showDatePresets) {
+        const strip = document.createElement("div");
+        strip.className = "uni-preset-strip";
+        strip.innerHTML =
+          '<span class="muted-note uni-preset-lbl">Zakres dat:</span>' +
+          presets
+            .map(
+              (p) =>
+                `<button type="button" class="chip uni-preset-chip${p.key === "all" ? " is-active" : ""}" data-uni-preset="${_esc(p.key)}" title="${_esc(p.title || p.label)}">${_esc(p.label)}</button>`
+            )
+            .join("");
+        toolbarEl.appendChild(strip);
+
+        strip.addEventListener("click", (e) => {
+          const btn = e.target.closest("[data-uni-preset]");
+          if (!btn) return;
+          const key = btn.getAttribute("data-uni-preset") || "all";
+          state.activePreset = key;
+          const b = presetToDateBounds(key);
+          state.dateFrom = b.from;
+          state.dateTo = b.to;
+          if (dateFromEl) dateFromEl.value = b.from;
+          if (dateToEl) dateToEl.value = b.to;
+          strip.querySelectorAll("[data-uni-preset]").forEach((el) => {
+            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === key);
+          });
+          applyClientFilters();
+        });
+      }
+
+      mountAnchor.parentNode.insertBefore(toolbarEl, mountAnchor);
+    }
+
+    // 2. Build unified sticky bulk action bar (if list has bulk actions)
+    let bulkBarEl = null;
+    let bulkCountEl = null;
+    let bulkProgressEl = null;
+    let bulkSelectAllEl = null;
+    let bulkTargetSelEl = null;
+    let bulkActionBtns = [];
+
+    if (hasBulk) {
+      bulkBarEl = document.createElement("div");
+      bulkBarEl.className = "uni-bulk-bar hidden";
+      bulkBarEl.dataset.uniBulkFor = cfg.id;
+
+      const leftGroup = document.createElement("div");
+      leftGroup.className = "uni-bulk-left";
+
+      if (!isTable || !useNativeCheckboxes) {
+        const selAllLbl = document.createElement("label");
+        selAllLbl.className = "chk uni-bulk-selall-lbl";
+        bulkSelectAllEl = document.createElement("input");
+        bulkSelectAllEl.type = "checkbox";
+        bulkSelectAllEl.className = "uni-bulk-selall";
+        selAllLbl.appendChild(bulkSelectAllEl);
+        selAllLbl.appendChild(document.createTextNode(" Zaznacz widoczne"));
+        leftGroup.appendChild(selAllLbl);
+      }
+
+      bulkCountEl = document.createElement("span");
+      bulkCountEl.className = "uni-bulk-count";
+      bulkCountEl.innerHTML = 'Zaznaczono: <strong>0</strong>';
+      leftGroup.appendChild(bulkCountEl);
+
+      bulkProgressEl = document.createElement("span");
+      bulkProgressEl.className = "pill pill-blue uni-progress-pill hidden";
+      leftGroup.appendChild(bulkProgressEl);
+
+      bulkBarEl.appendChild(leftGroup);
+
+      const rightGroup = document.createElement("div");
+      rightGroup.className = "uni-bulk-actions";
+
+      if (cfg.targetPicker === "person") {
+        bulkTargetSelEl = document.createElement("select");
+        bulkTargetSelEl.className = "select-sm uni-target-select";
+        bulkTargetSelEl.title = cfg.targetPickerTitle || "Wybierz docelową osobę z katalogu";
+        populatePersonSelect(bulkTargetSelEl, cfg.targetPickerPlaceholder || "Wybierz osobę…");
+        rightGroup.appendChild(bulkTargetSelEl);
+      }
+
+      for (const act of actions) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `btn ${act.variant || "btn-secondary"} btn-xs uni-bulk-btn`;
+        btn.textContent = act.label;
+        if (act.title) btn.title = act.title;
+        if (act.key) btn.dataset.uniBulkAction = act.key;
+        btn.addEventListener("click", () => executeBulkAction(act));
+        rightGroup.appendChild(btn);
+        bulkActionBtns.push({ btn, act });
+      }
+
+      const clearBtn = document.createElement("button");
+      clearBtn.type = "button";
+      clearBtn.className = "btn btn-ghost btn-xs uni-bulk-clear";
+      clearBtn.textContent = "Odznacz";
+      clearBtn.addEventListener("click", () => clearSelection());
+      rightGroup.appendChild(clearBtn);
+
+      bulkBarEl.appendChild(rightGroup);
+      mountAnchor.parentNode.insertBefore(bulkBarEl, mountAnchor);
+    }
+
+    // 3. Helper: detect real item vs empty/placeholder row
+    function isEmptyPlaceholder(el) {
+      if (isTable) {
+        if (el.cells.length === 0) return true;
+        if (el.cells.length === 1 && el.cells[0].hasAttribute("colspan")) return true;
+        if (el.cells.length === 1 && el.cells[0].classList.contains("muted-note")) return true;
+      } else {
+        if (el.classList.contains("muted-note")) return true;
+      }
+      return false;
+    }
+
+    function getItemNodes() {
+      return Array.from(container.querySelectorAll(itemSelector));
+    }
+
+    function getRowIdAndData(el, idx) {
+      if (isEmptyPlaceholder(el)) return null;
+      if (typeof cfg.extractItem === "function") {
+        const data = cfg.extractItem(el, idx);
+        if (!data || data.id == null || data.id === "") return null;
+        return { id: String(data.id), data };
+      }
+      const id = el.dataset.uniItemId || String(idx);
+      return { id, data: { id, el } };
+    }
+
+    function getDateMs(el) {
+      if (typeof cfg.extractDateMs === "function") {
+        return cfg.extractDateMs(el);
+      }
+      if (isTable && typeof cfg.dateCol === "number") {
+        const offset = hasBulk && !useNativeCheckboxes && el.querySelector(":scope > td.uni-chk-td") ? 1 : 0;
+        const cell = el.cells[cfg.dateCol + offset];
+        return cell ? parseAnyDateMs(cell.textContent) : null;
+      }
+      return parseAnyDateMs(el.textContent);
+    }
+
+    // 4. Ensure table header checkbox column (idempotent, survives thead rewrites!)
+    let headChkEl = null;
+
+    function ensureHeaderCheckbox() {
+      if (!isTable || !hasBulk || useNativeCheckboxes || !tableEl) return;
+      const thead = tableEl.querySelector("thead");
+      if (!thead) return;
+      const tr = thead.querySelector("tr");
+      if (!tr) return;
+      const existing = tr.querySelector(":scope > th.uni-chk-th");
+      if (existing) {
+        headChkEl = existing.querySelector("input[type=checkbox]");
+        return;
+      }
+      state.mutating = true;
+      try {
+        const th = document.createElement("th");
+        th.className = "uni-chk-th";
+        th.style.width = "30px";
+        const inp = document.createElement("input");
+        inp.type = "checkbox";
+        inp.className = "uni-chk-all";
+        inp.title = "Zaznacz / odznacz wszystkie widoczne pozycje";
+        inp.addEventListener("change", () => toggleSelectAllVisible(inp.checked));
+        th.appendChild(inp);
+        tr.insertBefore(th, tr.firstChild);
+        headChkEl = inp;
+      } finally {
+        state.mutating = false;
+      }
+    }
+
+    // 5. Sync row checkboxes & colspan adjustments
+    function syncRows() {
+      if (state.mutating) return;
+      state.mutating = true;
+      try {
+        ensureHeaderCheckbox();
+        if (bulkTargetSelEl && cfg.targetPicker === "person") {
+          populatePersonSelect(bulkTargetSelEl, cfg.targetPickerPlaceholder || "Wybierz osobę…");
+        }
+
+        const nodes = getItemNodes();
+        const presentIds = new Set();
+
+        nodes.forEach((el, idx) => {
+          if (isEmptyPlaceholder(el)) {
+            if (isTable && hasBulk && !useNativeCheckboxes && el.cells[0] && el.cells[0].hasAttribute("colspan")) {
+              const td = el.cells[0];
+              if (!td.dataset.uniColspanAdjusted) {
+                td.setAttribute("colspan", String(Number(td.getAttribute("colspan") || 1) + 1));
+                td.dataset.uniColspanAdjusted = "1";
+              }
+            }
+            return;
+          }
+
+          const info = getRowIdAndData(el, idx);
+          if (!info) {
+            // Non-actionable row inside an actionable table (e.g., calendar row inside reminders table)
+            if (isTable && hasBulk && !useNativeCheckboxes && !el.querySelector(":scope > td.uni-chk-td")) {
+              const td = document.createElement("td");
+              td.className = "uni-chk-td";
+              td.innerHTML = '<span class="muted-note" title="Ten wiersz nie obsługuje akcji zbiorczych">·</span>';
+              el.insertBefore(td, el.firstChild);
+            }
+            return;
+          }
+
+          presentIds.add(info.id);
+          el.dataset.uniItemId = info.id;
+          el._uniData = info.data;
+
+          if (!hasBulk) return;
+
+          if (useNativeCheckboxes) {
+            const cb = el.querySelector(cfg.nativeCheckboxSelector);
+            if (cb) {
+              if (cb.checked) state.selected.set(info.id, info.data);
+              else state.selected.delete(info.id);
+              el.classList.toggle("uni-row-selected", !!cb.checked);
+            }
+          } else if (isTable) {
+            let td = el.querySelector(":scope > td.uni-chk-td");
+            if (!td) {
+              td = document.createElement("td");
+              td.className = "uni-chk-td";
+              const cb = document.createElement("input");
+              cb.type = "checkbox";
+              cb.className = "uni-row-chk";
+              cb.value = info.id;
+              td.appendChild(cb);
+              el.insertBefore(td, el.firstChild);
+            }
+            const cb = td.querySelector(".uni-row-chk");
+            if (cb) {
+              cb.value = info.id;
+              const isSel = state.selected.has(info.id);
+              cb.checked = isSel;
+              if (isSel) state.selected.set(info.id, info.data);
+              el.classList.toggle("uni-row-selected", isSel);
+            }
+          } else {
+            // Card list item
+            el.classList.add("uni-card-item");
+            let wrap = el.querySelector(":scope > .uni-card-chk-wrap");
+            if (!wrap) {
+              wrap = document.createElement("label");
+              wrap.className = "uni-card-chk-wrap";
+              wrap.title = "Zaznacz do akcji zbiorczej (Shift+klik zaznacza zakres)";
+              const cb = document.createElement("input");
+              cb.type = "checkbox";
+              cb.className = "uni-row-chk";
+              cb.value = info.id;
+              wrap.appendChild(cb);
+              el.insertBefore(wrap, el.firstChild);
+            }
+            const cb = wrap.querySelector(".uni-row-chk");
+            if (cb) {
+              cb.value = info.id;
+              const isSel = state.selected.has(info.id);
+              cb.checked = isSel;
+              if (isSel) state.selected.set(info.id, info.data);
+              el.classList.toggle("uni-row-selected", isSel);
+            }
+          }
+        });
+
+        // Prune selected IDs that are no longer in the DOM
+        for (const id of Array.from(state.selected.keys())) {
+          if (!presentIds.has(id)) state.selected.delete(id);
+        }
+      } finally {
+        state.mutating = false;
+      }
+
+      applyClientFilters();
+      updateBulkBar();
+    }
+
+    // 6. Client-side live search + date-range filtering
+    function applyClientFilters() {
+      const q = (state.query || "").trim().toLowerCase();
+      const fromStr = state.dateFrom || "";
+      const toStr = state.dateTo || "";
+      const nodes = getItemNodes();
+      let total = 0;
+      let visible = 0;
+
+      for (const el of nodes) {
+        if (isEmptyPlaceholder(el)) continue;
+        total += 1;
+        let show = true;
+        if (q) {
+          const hay = (el.textContent || "").toLowerCase();
+          if (!hay.includes(q)) show = false;
+        }
+        if (show && (fromStr || toStr)) {
+          const ms = getDateMs(el);
+          if (!matchesDateFilter(ms, fromStr, toStr)) show = false;
+        }
+        el.classList.toggle("uni-row-hidden", !show);
+        if (show) visible += 1;
+      }
+
+      if (countPill) {
+        const filtered = !!(q || fromStr || toStr);
+        countPill.textContent = filtered ? `${visible} / ${total}` : `${total} poz.`;
+        countPill.className = `pill ${filtered ? (visible > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} uni-count-pill`;
+      }
+      if (resetBtn) {
+        resetBtn.classList.toggle("hidden", !(q || fromStr || toStr));
+      }
+      syncSelectAllState();
+    }
+
+    // 7. Selection management
+    function getVisibleCheckboxes() {
+      const sel = useNativeCheckboxes ? cfg.nativeCheckboxSelector : ".uni-row-chk";
+      return Array.from(container.querySelectorAll(sel)).filter((cb) => {
+        if (cb.disabled) return false;
+        const row = cb.closest("tr, .uni-card-item");
+        return !row || !row.classList.contains("uni-row-hidden");
+      });
+    }
+
+    function syncSelectAllState() {
+      if (!hasBulk) return;
+      const vis = getVisibleCheckboxes();
+      const checkedCnt = vis.filter((c) => c.checked).length;
+      const allOn = vis.length > 0 && checkedCnt === vis.length;
+      const partial = checkedCnt > 0 && checkedCnt < vis.length;
+      if (headChkEl) {
+        headChkEl.checked = allOn;
+        headChkEl.indeterminate = partial;
+      }
+      if (bulkSelectAllEl) {
+        bulkSelectAllEl.checked = allOn;
+        bulkSelectAllEl.indeterminate = partial;
+      }
+    }
+
+    function toggleSelectAllVisible(checked) {
+      const vis = getVisibleCheckboxes();
+      for (const cb of vis) {
+        cb.checked = !!checked;
+        const row = cb.closest("tr, .uni-card-item");
+        const id = (row && row.dataset.uniItemId) || cb.value;
+        if (checked) {
+          state.selected.set(String(id), (row && row._uniData) || { id: String(id), el: row });
+        } else {
+          state.selected.delete(String(id));
+        }
+        if (row) row.classList.toggle("uni-row-selected", !!checked);
+        if (useNativeCheckboxes) {
+          cb.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+      }
+      updateBulkBar();
+    }
+
+    function clearSelection() {
+      state.selected.clear();
+      const sel = useNativeCheckboxes ? cfg.nativeCheckboxSelector : ".uni-row-chk";
+      container.querySelectorAll(sel).forEach((cb) => {
+        if (cb.checked) {
+          cb.checked = false;
+          if (useNativeCheckboxes) cb.dispatchEvent(new Event("change", { bubbles: true }));
+        }
+        const row = cb.closest("tr, .uni-card-item");
+        if (row) row.classList.remove("uni-row-selected");
+      });
+      updateBulkBar();
+    }
+
+    function updateBulkBar() {
+      if (!hasBulk || !bulkBarEl) return;
+      const items = Array.from(state.selected.values());
+      const n = items.length;
+      bulkBarEl.classList.toggle("hidden", n === 0);
+      if (bulkCountEl) {
+        bulkCountEl.innerHTML = `Zaznaczono: <strong>${n}</strong>`;
+      }
+      for (const { btn, act } of bulkActionBtns) {
+        if (typeof act.isVisible === "function") {
+          btn.classList.toggle("hidden", !act.isVisible(items));
+        }
+        const minN = act.minItems || 1;
+        btn.disabled = state.busy || n < minN;
+      }
+      syncSelectAllState();
+    }
+
+    async function executeBulkAction(act) {
+      if (state.busy) return;
+      const items = Array.from(state.selected.values());
+      if (!items.length) return;
+      const targetValue = bulkTargetSelEl ? bulkTargetSelEl.value : "";
+      if (act.requireTarget && !targetValue) {
+        _toast(act.requireTargetMsg || "Wybierz najpierw cel z listy obok przycisków", true);
+        if (bulkTargetSelEl) bulkTargetSelEl.focus();
+        return;
+      }
+      if (act.confirm) {
+        const msg = typeof act.confirm === "function" ? act.confirm(items, targetValue) : act.confirm;
+        if (msg && !window.confirm(msg)) return;
+      }
+      state.busy = true;
+      updateBulkBar();
+      try {
+        await act.run(items, {
+          targetValue,
+          progressEl: bulkProgressEl,
+          clearSelection,
+          runBatch: (arr, fn, bOpts) =>
+            runBatch(arr, fn, { progressEl: bulkProgressEl, ...(bOpts || {}) }),
+        });
+        if (!act.keepSelection) clearSelection();
+      } catch (err) {
+        _toast(err && err.message ? err.message : String(err), true);
+      } finally {
+        state.busy = false;
+        if (bulkProgressEl) bulkProgressEl.classList.add("hidden");
+        updateBulkBar();
+      }
+    }
+
+    // 8. Wire DOM events
+    if (searchInput) {
+      let qTimer = null;
+      searchInput.addEventListener("input", () => {
+        clearTimeout(qTimer);
+        qTimer = setTimeout(() => {
+          state.query = searchInput.value || "";
+          applyClientFilters();
+        }, 90);
+      });
+    }
+    if (dateFromEl) {
+      dateFromEl.addEventListener("change", () => {
+        state.dateFrom = dateFromEl.value || "";
+        state.activePreset = !state.dateFrom && !state.dateTo ? "all" : "";
+        if (toolbarEl) {
+          toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
+            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
+          });
+        }
+        applyClientFilters();
+      });
+    }
+    if (dateToEl) {
+      dateToEl.addEventListener("change", () => {
+        state.dateTo = dateToEl.value || "";
+        state.activePreset = !state.dateFrom && !state.dateTo ? "all" : "";
+        if (toolbarEl) {
+          toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
+            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === state.activePreset);
+          });
+        }
+        applyClientFilters();
+      });
+    }
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        state.query = "";
+        state.dateFrom = "";
+        state.dateTo = "";
+        state.activePreset = "all";
+        if (searchInput) searchInput.value = "";
+        if (dateFromEl) dateFromEl.value = "";
+        if (dateToEl) dateToEl.value = "";
+        if (toolbarEl) {
+          toolbarEl.querySelectorAll("[data-uni-preset]").forEach((el) => {
+            el.classList.toggle("is-active", el.getAttribute("data-uni-preset") === "all");
+          });
+        }
+        applyClientFilters();
+      });
+    }
+    if (bulkSelectAllEl) {
+      bulkSelectAllEl.addEventListener("change", () => toggleSelectAllVisible(bulkSelectAllEl.checked));
+    }
+
+    if (hasBulk) {
+      const cbSel = useNativeCheckboxes ? cfg.nativeCheckboxSelector : ".uni-row-chk";
+      container.addEventListener("change", (e) => {
+        const cb = e.target && e.target.closest ? e.target.closest(cbSel) : null;
+        if (!cb) return;
+        const row = cb.closest("tr, .uni-card-item");
+        const id = (row && row.dataset.uniItemId) || cb.value;
+        if (cb.checked) {
+          state.selected.set(String(id), (row && row._uniData) || { id: String(id), el: row });
+        } else {
+          state.selected.delete(String(id));
+        }
+        if (row) row.classList.toggle("uni-row-selected", cb.checked);
+        updateBulkBar();
+      });
+
+      wireShiftSelect(container, cbSel, (changed, isOn) => {
+        for (const cb of changed) {
+          const row = cb.closest("tr, .uni-card-item");
+          const id = (row && row.dataset.uniItemId) || cb.value;
+          if (isOn) {
+            state.selected.set(String(id), (row && row._uniData) || { id: String(id), el: row });
+          } else {
+            state.selected.delete(String(id));
+          }
+          if (row) row.classList.toggle("uni-row-selected", isOn);
+          if (useNativeCheckboxes) {
+            cb.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+        updateBulkBar();
+      });
+    }
+
+    // 9. Observe dynamic re-renders of tbody / list (and thead if requested)
+    let syncTimer = null;
+    const scheduleSync = () => {
+      if (state.mutating) return;
+      if (syncTimer) return;
+      syncTimer = requestAnimationFrame(() => {
+        syncTimer = null;
+        syncRows();
+      });
+    };
+
+    const obs = new MutationObserver(scheduleSync);
+    obs.observe(container, { childList: true });
+
+    if (isTable && cfg.observeThead && tableEl) {
+      const thead = tableEl.querySelector("thead");
+      if (thead) {
+        const theadObs = new MutationObserver(scheduleSync);
+        theadObs.observe(thead, { childList: true, subtree: true });
+      }
+    }
+
+    // Initial pass
+    syncRows();
+
+    const handle = {
+      id: cfg.id,
+      sync: syncRows,
+      clearSelection,
+      applyFilters: applyClientFilters,
+      getSelected: () => Array.from(state.selected.values()),
+    };
+    enhancedRegistry.set(cfg.id, handle);
+    return handle;
+  }
+
+  // ---------------------------------------------------------------------------
+  // BOOTSTRAP ALL 27 LISTS ACROSS ALL 9 ADMIN TABS
+  // ---------------------------------------------------------------------------
+
+  function initAllAdminLists() {
+    const B = () => window.AlfredBridge || {};
+    const E = () => window.AlfredExt || {};
+    const W = () => window.AlfredWorkspace || {};
+
+    // =========================================================================
+    // A. SERVER-BACKED LISTS WITH UNIFIED DATE PRESETS & SHIFT+CLICK
+    // =========================================================================
+
+    // 1. Memory Browser (#browse-tbody) — server date presets + Shift+Click
+    attachServerDatePresets({
+      container: "browse-date-presets",
+      fromInput: "browse-date-from",
+      toInput: "browse-date-to",
+      presets: DATE_PRESETS,
+      onApply: () => B().loadMemoryBrowse && B().loadMemoryBrowse().catch((e) => _toast(e.message, true)),
+    });
+    const browseTbody = $id("browse-tbody");
+    if (browseTbody) {
+      wireShiftSelect(browseTbody, ".browse-row-chk", (changed) => {
+        for (const cb of changed) cb.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+
+    // 2. Knowledge Inbox Unconfirmed L3 (#inbox-unconf-list) — Shift+Click
+    const inboxUnconf = $id("inbox-unconf-list");
+    if (inboxUnconf) {
+      wireShiftSelect(inboxUnconf, ".inbox-fact-chk", (changed) => {
+        for (const cb of changed) cb.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+
+    // 3. Biometrics Post-Factum L1 (#bio-l1-tbody) — server date presets + Shift+Click
+    attachServerDatePresets({
+      container: "bio-l1-date-presets",
+      fromInput: "bio-l1-date-from",
+      toInput: "bio-l1-date-to",
+      presets: DATE_PRESETS,
+      onApply: () => B().loadBiometricsL1Attribution && B().loadBiometricsL1Attribution().catch((e) => _toast(e.message, true)),
+    });
+    const bioL1Tbody = $id("bio-l1-tbody");
+    if (bioL1Tbody) {
+      wireShiftSelect(bioL1Tbody, ".bio-l1-chk", (changed) => {
+        for (const cb of changed) cb.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+
+    // 4. Sentiment Search & Threads (#sent-items-tbody) — server date presets + bulk override
+    const sentPresetsHandle = attachServerDatePresets({
+      container: "sent-date-presets",
+      fromInput: "sent-date-from",
+      toInput: "sent-date-to",
+      presets: DATE_PRESETS,
+      onApply: (key) => {
+        const daysSel = $id("sent-days");
+        if (daysSel) {
+          if (key === "all") daysSel.value = "0";
+          else if (key === "last_1") daysSel.value = "1";
+          else if (key === "last_7") daysSel.value = "7";
+          else if (key === "last_30") daysSel.value = "30";
+        }
+        if (B().triggerSentimentFilterUpdate) B().triggerSentimentFilterUpdate();
+      },
+    });
+    const sentResetBtn = $id("btn-sent-reset-filters");
+    if (sentResetBtn && sentPresetsHandle) {
+      sentResetBtn.addEventListener("click", () => sentPresetsHandle.setActiveChip("all"));
+    }
+
+    enhanceList({
+      id: "sent-items-tbody",
+      showSearch: false,
+      showDatePresets: false,
+      observeThead: true,
+      extractItem: (tr) => {
+        const thBtn = tr.querySelector("[data-sent-quick-thread]");
+        if (thBtn) {
+          const tkey = thBtn.getAttribute("data-sent-quick-thread") || "";
+          return tkey ? { id: `thread:${tkey}`, target: "thread", thread_key: tkey } : null;
+        }
+        const recBtn = tr.querySelector("[data-sent-quick-record]");
+        if (recBtn) {
+          const sid = Number(recBtn.getAttribute("data-sent-quick-record") || 0);
+          return sid ? { id: `record:${sid}`, target: "record", sentiment_id: sid } : null;
+        }
+        return null;
+      },
+      actions: [
+        {
+          key: "sent_positive",
+          label: "😊 Pozytywne",
+          variant: "btn-primary",
+          run: async (items) => bulkSentimentAction(items, "positive", false),
+        },
+        {
+          key: "sent_neutral",
+          label: "⚖️ Neutralne",
+          variant: "btn-secondary",
+          run: async (items) => bulkSentimentAction(items, "neutral", false),
+        },
+        {
+          key: "sent_negative",
+          label: "⚡ Napięte",
+          variant: "btn-danger",
+          run: async (items) => bulkSentimentAction(items, "negative", false),
+        },
+        {
+          key: "sent_reset",
+          label: "↩️ Przywróć auto",
+          variant: "btn-secondary",
+          confirm: (items) => `Cofnąć ręczną korektę i przywrócić automatyczną ocenę dla ${items.length} pozycji?`,
+          run: async (items) => bulkSentimentAction(items, "", true),
+        },
+      ],
+    });
+
+    async function bulkSentimentAction(items, label, reset) {
+      const threads = items.filter((x) => x.target === "thread").map((x) => x.thread_key);
+      const records = items.filter((x) => x.target === "record").map((x) => x.sentiment_id);
+      let updated = 0;
+      if (threads.length) {
+        const r = await _apiJson("/api/sentiment/bulk-override", {
+          method: "POST",
+          body: JSON.stringify({ target: "thread", thread_keys: threads, label, reset }),
+        });
+        updated += Number(r.updated || 0);
+      }
+      if (records.length) {
+        const r = await _apiJson("/api/sentiment/bulk-override", {
+          method: "POST",
+          body: JSON.stringify({ target: "record", sentiment_ids: records, label, reset }),
+        });
+        updated += Number(r.updated || 0);
+      }
+      _toast(
+        reset
+          ? `↩️ Przywrócono automatyczny sentyment dla ${updated} pozycji`
+          : `✅ Zaktualizowano sentyment (${label}) dla ${updated} pozycji (+uczenie)`
+      );
+      if (B().triggerSentimentFilterUpdate) B().triggerSentimentFilterUpdate();
+      if (W().loadSentimentLearning) W().loadSentimentLearning().catch(() => {});
+    }
+
+    // =========================================================================
+    // B. TAB 3: PROAKTYWNOŚĆ & DZIEŃ
+    // =========================================================================
+
+    // 5. Upcoming events & reminders (#proactive-upcoming-tbody)
+    enhanceList({
+      id: "proactive-upcoming-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      futureDates: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj spotkania i przypomnienia…",
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-rem-id]");
+        if (!btn) return null; // Calendar read-only rows aren't reminder-actionable
+        const rid = Number(btn.getAttribute("data-rem-id") || 0);
+        return rid ? { id: String(rid), reminder_id: rid } : null;
+      },
+      actions: [
+        {
+          key: "rem_done",
+          label: "✓ Oznacz zrobione",
+          variant: "btn-primary",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/proactive/reminders/status", {
+                method: "POST",
+                body: JSON.stringify({ id: it.reminder_id, action: "done" }),
+              }), { label: "Oznaczanie przypomnień" }
+            );
+            _toast(`✓ Oznaczono jako zrobione: ${res.ok}/${items.length}`);
+            if (B().loadProactiveTab) await B().loadProactiveTab(false);
+          },
+        },
+        {
+          key: "rem_snooze",
+          label: "💤 Przełóż +24h",
+          variant: "btn-secondary",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/proactive/reminders/status", {
+                method: "POST",
+                body: JSON.stringify({ id: it.reminder_id, action: "snooze" }),
+              }), { label: "Przekładanie" }
+            );
+            _toast(`💤 Przełożono na jutro: ${res.ok}/${items.length}`);
+            if (B().loadProactiveTab) await B().loadProactiveTab(false);
+          },
+        },
+        {
+          key: "rem_delete",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych przypomnień?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/proactive/reminders/status", {
+                method: "POST",
+                body: JSON.stringify({ id: it.reminder_id, action: "delete" }),
+              }), { label: "Usuwanie przypomnień" }
+            );
+            _toast(`🗑️ Usunięto przypomnień: ${res.ok}/${items.length}`);
+            if (B().loadProactiveTab) await B().loadProactiveTab(false);
+          },
+        },
+      ],
+    });
+
+    // 6. Active Chat Digests / Tasks (#proactive-digests-tbody)
+    enhanceList({
+      id: "proactive-digests-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj sprawy z czatów…",
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-digest-id]");
+        const did = btn ? Number(btn.getAttribute("data-digest-id") || 0) : 0;
+        return did ? { id: String(did), digest_id: did } : null;
+      },
+      actions: [
+        {
+          key: "dig_done",
+          label: "✓ Zrobione",
+          variant: "btn-primary",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/proactive/digests/status", {
+                method: "POST",
+                body: JSON.stringify({ id: it.digest_id, action: "done" }),
+              }), { label: "Zamykanie spraw" }
+            );
+            _toast(`✓ Oznaczono jako zrobione: ${res.ok}/${items.length}`);
+            if (B().loadProactiveTab) await B().loadProactiveTab(false);
+          },
+        },
+        {
+          key: "dig_snooze",
+          label: "💤 +24h",
+          variant: "btn-secondary",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/proactive/digests/status", {
+                method: "POST",
+                body: JSON.stringify({ id: it.digest_id, action: "snooze" }),
+              }), { label: "Przekładanie spraw" }
+            );
+            _toast(`💤 Przełożono na jutro: ${res.ok}/${items.length}`);
+            if (B().loadProactiveTab) await B().loadProactiveTab(false);
+          },
+        },
+        {
+          key: "dig_dismiss",
+          label: "✖ Odrzuć",
+          variant: "btn-danger",
+          confirm: (items) => `Odrzucić ${items.length} zaznaczonych spraw z czatów?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/proactive/digests/status", {
+                method: "POST",
+                body: JSON.stringify({ id: it.digest_id, action: "dismissed" }),
+              }), { label: "Odrzucanie spraw" }
+            );
+            _toast(`✖ Odrzucono spraw: ${res.ok}/${items.length}`);
+            if (B().loadProactiveTab) await B().loadProactiveTab(false);
+          },
+        },
+      ],
+    });
+
+    // 7. Proactive Notification History (#proactive-log-tbody)
+    enhanceList({
+      id: "proactive-log-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj historię powiadomień…",
+    });
+
+    // =========================================================================
+    // C. TAB 4: PAMIĘĆ & GRAF WIEDZY
+    // =========================================================================
+
+    // 8. Inbox KG Duplicate Entities (#inbox-dups-list)
+    enhanceList({
+      id: "inbox-dups-list",
+      itemSelector: ":scope > .inbox-item",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj duplikaty encji…",
+      extractItem: (card) => {
+        const mrg = card.querySelector("[data-inbox-merge-src]");
+        const ign = card.querySelector("[data-inbox-ignore-a]");
+        if (!mrg && !ign) return null;
+        const src = Number(mrg ? mrg.dataset.inboxMergeSrc : 0);
+        const dst = Number(mrg ? mrg.dataset.inboxMergeDst : 0);
+        const a = Number(ign ? ign.dataset.inboxIgnoreA : dst);
+        const b = Number(ign ? ign.dataset.inboxIgnoreB : src);
+        const reason = ign ? String(ign.dataset.inboxIgnoreReason || "") : "";
+        return { id: `${a}:${b}`, src, dst, a, b, reason };
+      },
+      actions: [
+        {
+          key: "dup_merge",
+          label: "🔀 Scal zaznaczone (B→A)",
+          variant: "btn-primary",
+          confirm: (items) => `Scalić ${items.length} zaznaczonych par duplikatów encji KG?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/kg/entity/merge", {
+                method: "POST",
+                body: JSON.stringify({ source_entity_id: it.src, target_entity_id: it.dst }),
+              }), { label: "Scalanie duplikatów KG", concurrency: 1 }
+            );
+            _toast(`🔀 Scalono par duplikatów: ${res.ok}/${items.length}`);
+            if (E().loadKnowledgeInbox) await E().loadKnowledgeInbox();
+          },
+        },
+        {
+          key: "dup_ignore",
+          label: "🙈 Ignoruj zaznaczone",
+          variant: "btn-secondary",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/kg/duplicates/ignore", {
+                method: "POST",
+                body: JSON.stringify({ entity_a_id: it.a, entity_b_id: it.b, reason: it.reason }),
+              }), { label: "Ignorowanie par" }
+            );
+            _toast(`🙈 Zignorowano par duplikatów: ${res.ok}/${items.length}`);
+            if (E().loadKnowledgeInbox) await E().loadKnowledgeInbox();
+          },
+        },
+      ],
+    });
+
+    // 9. KG Entities (#kg-entities-tbody)
+    enhanceList({
+      id: "kg-entities-tbody",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj encje (nazwa, typ, aliasy)…",
+      extractItem: (tr) => {
+        const delBtn = tr.querySelector("[data-kg-del-entity]");
+        const eid = delBtn ? Number(delBtn.dataset.kgDelEntity || 0) : 0;
+        const name = delBtn ? (delBtn.dataset.kgName || `#${eid}`) : "";
+        return eid ? { id: String(eid), entity_id: eid, name } : null;
+      },
+      actions: [
+        {
+          key: "kg_ent_recl",
+          label: "🏷️ Przekwalifikuj zakres",
+          variant: "btn-primary",
+          run: async (items) => {
+            if (!B().openReclassifyModal) return;
+            await B().openReclassifyModal({
+              layer: "kg_entity",
+              itemIds: items.map((x) => x.entity_id),
+              label: `${items.length} zaznaczonych encji KG`,
+              scope: "HOUSEHOLD",
+            });
+          },
+        },
+        {
+          key: "kg_ent_merge",
+          label: "🔀 Scal zaznaczone (2+ → w pierwszą)",
+          variant: "btn-secondary",
+          minItems: 2,
+          confirm: (items) =>
+            `Scalić ${items.length - 1} encji do docelowej „${items[0].name}”? Wszystkie ich relacje i aliasy zostaną przeniesione.`,
+          run: async (items, ctx) => {
+            const dst = items[0];
+            const sources = items.slice(1);
+            const res = await ctx.runBatch(sources, (src) =>
+              _apiJson("/api/kg/entity/merge", {
+                method: "POST",
+                body: JSON.stringify({ source_entity_id: src.entity_id, target_entity_id: dst.entity_id }),
+              }), { label: "Scalanie encji KG", concurrency: 1 }
+            );
+            _toast(`🔀 Scalono ${res.ok}/${sources.length} encji → „${dst.name}”`);
+            if (B().loadKG) await B().loadKG();
+          },
+        },
+        {
+          key: "kg_ent_del_rels",
+          label: "🗑️ Usuń (+relacje)",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaznaczonych encji ORAZ wszystkie ich relacje?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/kg/entity/delete", {
+                method: "POST",
+                body: JSON.stringify({ entity_id: it.entity_id, delete_relations: true }),
+              }), { label: "Usuwanie encji" }
+            );
+            _toast(`🗑️ Usunięto encji (z relacjami): ${res.ok}/${items.length}`);
+            if (B().loadKG) await B().loadKG();
+          },
+        },
+        {
+          key: "kg_ent_del_only",
+          label: "🗑️ Usuń (same encje)",
+          variant: "btn-secondary",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych encji (pozostawiając relacje)?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/kg/entity/delete", {
+                method: "POST",
+                body: JSON.stringify({ entity_id: it.entity_id, delete_relations: false }),
+              }), { label: "Usuwanie encji" }
+            );
+            _toast(`🗑️ Usunięto encji: ${res.ok}/${items.length}`);
+            if (B().loadKG) await B().loadKG();
+          },
+        },
+      ],
+    });
+
+    // 10. KG Relations (#kg-relations-tbody)
+    enhanceList({
+      id: "kg-relations-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj relacje (podmiot, predykat, obiekt)…",
+      extractItem: (tr) => {
+        const delBtn = tr.querySelector("[data-kg-del-rel]");
+        const rid = delBtn ? Number(delBtn.dataset.kgDelRel || 0) : 0;
+        return rid ? { id: String(rid), relation_id: rid } : null;
+      },
+      actions: [
+        {
+          key: "kg_rel_confirm",
+          label: "✓ Zatwierdź",
+          variant: "btn-primary",
+          run: async (items, ctx) => bulkKgRelConfirm(items, true, ctx),
+        },
+        {
+          key: "kg_rel_unconfirm",
+          label: "○ Cofnij zatwierdzenie",
+          variant: "btn-secondary",
+          run: async (items, ctx) => bulkKgRelConfirm(items, false, ctx),
+        },
+        {
+          key: "kg_rel_recl",
+          label: "🏷️ Przekwalifikuj zakres",
+          variant: "btn-secondary",
+          run: async (items) => {
+            if (!B().openReclassifyModal) return;
+            await B().openReclassifyModal({
+              layer: "kg_relation",
+              itemIds: items.map((x) => x.relation_id),
+              label: `${items.length} zaznaczonych relacji KG`,
+              scope: "HOUSEHOLD",
+            });
+          },
+        },
+        {
+          key: "kg_rel_del",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaznaczonych relacji z Grafu Wiedzy?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/kg/relation/delete", {
+                method: "POST",
+                body: JSON.stringify({ relation_id: it.relation_id }),
+              }), { label: "Usuwanie relacji" }
+            );
+            _toast(`🗑️ Usunięto relacji KG: ${res.ok}/${items.length}`);
+            if (B().loadKG) await B().loadKG();
+          },
+        },
+      ],
+    });
+
+    async function bulkKgRelConfirm(items, confirmed, ctx) {
+      const rels = (B().getKgCache && B().getKgCache()?.relations) || [];
+      const byId = new Map(rels.map((r) => [Number(r.relation_id), r]));
+      const valid = items.map((it) => byId.get(it.relation_id)).filter(Boolean);
+      const res = await ctx.runBatch(valid, (rel) =>
+        _apiJson("/api/kg/relation/save", {
+          method: "POST",
+          body: JSON.stringify({
+            relation_id: rel.relation_id,
+            subject_name: rel.subject_name,
+            predicate: rel.predicate,
+            object_name: rel.object_name,
+            confirmed: !!confirmed,
+          }),
+        }), { label: confirmed ? "Zatwierdzanie relacji" : "Cofanie zatwierdzenia" }
+      );
+      _toast(`${confirmed ? "✓ Zatwierdzono" : "○ Cofnięto zatwierdzenie"} relacji: ${res.ok}/${valid.length}`);
+      if (B().loadKG) await B().loadKG();
+    }
+
+    // =========================================================================
+    // D. TAB 5: OSOBY & BIOMETRIA GŁOSU
+    // =========================================================================
+
+    // 11. Persons Catalog (#persons-tbody)
+    enhanceList({
+      id: "persons-tbody",
+      showSearch: false, // Already has #persons-search + #persons-relation-filter directly above
+      showDatePresets: false,
+      extractItem: (tr) => {
+        const pid = tr.dataset.personRow || "";
+        if (!pid) return null;
+        const delBtn = tr.querySelector("[data-person-del]");
+        const pname = (delBtn && delBtn.dataset.personName) || (tr.cells[0] ? tr.cells[0].textContent.trim().split("\n")[0] : pid);
+        const deletable = !!delBtn && pid !== "przemek" && pid !== "marta";
+        return { id: pid, person_id: pid, display_name: pname, deletable };
+      },
+      actions: [
+        {
+          key: "persons_merge",
+          label: "🔀 Scal zaznaczone (2+ → w pierwszą)",
+          variant: "btn-primary",
+          minItems: 2,
+          confirm: (items) => {
+            const dst = items[0];
+            const srcs = items.slice(1).filter((x) => x.person_id !== "przemek" && x.person_id !== "marta");
+            if (!srcs.length) return "";
+            return `Scalić ${srcs.length} osób (${srcs.map((s) => s.display_name).join(", ")}) do docelowej osoby „${dst.display_name}” (wraz z wiadomościami, L1/L3, sentymentem, KG i wzorcami głosu)?`;
+          },
+          run: async (items, ctx) => {
+            const dst = items[0];
+            const srcs = items.slice(1).filter((x) => x.person_id !== "przemek" && x.person_id !== "marta");
+            if (!srcs.length) {
+              _toast("Główni domownicy (Przemek/Marta) nie mogą być źródłem scalenia — zaznacz ich jako pierwszych (cel)", true);
+              return;
+            }
+            const res = await ctx.runBatch(srcs, (src) =>
+              _apiJson("/api/persons/merge", {
+                method: "POST",
+                body: JSON.stringify({
+                  source_person_id: src.person_id,
+                  target_person_id: dst.person_id,
+                  dry_run: false,
+                  merge_voiceprints: true,
+                  merge_kg: true,
+                  remap_messages: true,
+                }),
+              }), { label: "Scalanie kontaktów", concurrency: 1 }
+            );
+            _toast(`🔀 Scalono ${res.ok}/${srcs.length} osób → „${dst.display_name}”`);
+            if (B().loadPersonsTab) await B().loadPersonsTab();
+          },
+        },
+        {
+          key: "persons_delete",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => {
+            const dels = items.filter((x) => x.deletable);
+            if (!dels.length) return "";
+            return `Usunąć ${dels.length} zaznaczonych osób z katalogu? (Domownicy Przemek i Marta są chronieni)`;
+          },
+          run: async (items, ctx) => {
+            const dels = items.filter((x) => x.deletable);
+            if (!dels.length) {
+              _toast("Zaznaczone osoby to chronieni domownicy (Przemek/Marta) — brak pozycji do usunięcia", true);
+              return;
+            }
+            const res = await ctx.runBatch(dels, (p) =>
+              _apiJson("/api/persons/delete", {
+                method: "POST",
+                body: JSON.stringify({ person_id: p.person_id }),
+              }), { label: "Usuwanie osób" }
+            );
+            _toast(`🗑️ Usunięto osób z katalogu: ${res.ok}/${dels.length}`);
+            if (B().loadPersonsTab) await B().loadPersonsTab();
+          },
+        },
+      ],
+    });
+
+    // 12. Smart Person Match Suggestions (#match-sug-list)
+    enhanceList({
+      id: "match-sug-list",
+      itemSelector: ":scope > .inbox-item",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj sugestie dopasowań…",
+      extractItem: (card) => {
+        const btn = card.querySelector("[data-accept-match-idx]");
+        if (!btn) return null;
+        const idx = Number(btn.dataset.acceptMatchIdx);
+        const list = (E().getMatchSuggestionsCache && E().getMatchSuggestionsCache()) || [];
+        const s = list[idx];
+        if (!s) return null;
+        return { id: `${s.platform}:${s.sender_id}:${s.suggested_person_id}`, suggestion: s };
+      },
+      actions: [
+        {
+          key: "match_accept_bulk",
+          label: "🔗 Zatwierdź zaznaczone dopasowania",
+          variant: "btn-primary",
+          confirm: (items) => `Przypisać ${items.length} zaznaczonych kontaktów do zasugerowanych osób i przemapować wiadomości?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, ({ suggestion: s }) =>
+              _apiJson("/api/persons/link-contact", {
+                method: "POST",
+                body: JSON.stringify({
+                  person_id: s.suggested_person_id,
+                  platform: s.platform,
+                  sender_id: s.sender_id,
+                  display_name: s.contact_name,
+                  phone: s.phone || "",
+                  remap_messages: true,
+                }),
+              }), { label: "Przypisywanie sugestii", concurrency: 2 }
+            );
+            _toast(`🔗 Przypisano kontaktów: ${res.ok}/${items.length}`);
+            if (B().loadPersonsTab) await B().loadPersonsTab();
+            if (E().loadPersonMatchSuggestions) await E().loadPersonMatchSuggestions();
+          },
+        },
+      ],
+    });
+
+    // 13. Contacts Discovery (#contacts-discovery-tbody)
+    enhanceList({
+      id: "contacts-discovery-tbody",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj odkryte kontakty (nazwa, telefon, ID)…",
+      targetPicker: "person",
+      targetPickerPlaceholder: "Docelowa osoba…",
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-link-contact-idx]");
+        if (!btn) return null;
+        const idx = Number(btn.dataset.linkContactIdx);
+        const list = (B().getContactsCache && B().getContactsCache()) || [];
+        const c = list[idx];
+        if (!c) return null;
+        return { id: `${c.platform}:${c.contact_id || c.phone || idx}`, contact: c };
+      },
+      actions: [
+        {
+          key: "contacts_link_bulk",
+          label: "🔗 Przypisz zaznaczone do osoby",
+          variant: "btn-primary",
+          requireTarget: true,
+          requireTargetMsg: "Wybierz docelową osobę z listy obok przycisku",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, ({ contact: c }) =>
+              _apiJson("/api/persons/link-contact", {
+                method: "POST",
+                body: JSON.stringify({
+                  person_id: ctx.targetValue,
+                  platform: c.platform,
+                  contact_id: c.contact_id,
+                  contact_name: c.display_name,
+                  phone: c.phone,
+                }),
+              }), { label: "Mapowanie kontaktów", concurrency: 2 }
+            );
+            _toast(`🔗 Przypisano kontaktów: ${res.ok}/${items.length}`);
+            if (B().loadPersonsTab) await B().loadPersonsTab();
+          },
+        },
+        {
+          key: "contacts_create_bulk",
+          label: "➕ Utwórz nowe osoby (niezmapowane)",
+          variant: "btn-secondary",
+          confirm: (items) => {
+            const unmapped = items.filter((x) => !x.contact.mapped_person_id);
+            if (!unmapped.length) return "";
+            return `Utworzyć ${unmapped.length} nowych wpisów w Katalogu osób na podstawie zaznaczonych niezmapowanych kontaktów?`;
+          },
+          run: async (items, ctx) => {
+            const unmapped = items.filter((x) => !x.contact.mapped_person_id);
+            if (!unmapped.length) {
+              _toast("Wszystkie zaznaczone kontakty są już zmapowane do osób", true);
+              return;
+            }
+            const res = await ctx.runBatch(unmapped, ({ contact: c }) =>
+              _apiJson("/api/persons/save", {
+                method: "POST",
+                body: JSON.stringify({
+                  person_id: "",
+                  display_name: c.display_name || c.phone || c.contact_id,
+                  relation: "znajomy",
+                  grammatical_gender: "m",
+                  voice_access: "none",
+                  phone_number: c.phone || "",
+                  phone_numbers: c.phone ? [c.phone] : [],
+                  signal_id: c.phone || (c.platform === "signal" ? c.contact_id : ""),
+                  whatsapp_ids: c.platform === "whatsapp" && c.contact_id ? [c.contact_id] : [],
+                  messenger_ids: c.platform === "messenger" && c.contact_id ? [c.contact_id] : [],
+                  messenger_names: c.platform === "messenger" && c.display_name ? [c.display_name] : [],
+                  aliases: [],
+                  name_forms: {},
+                  address_form: "ty",
+                  notes: "",
+                }),
+              }), { label: "Tworzenie osób", concurrency: 1 }
+            );
+            _toast(`➕ Utworzono nowych osób: ${res.ok}/${unmapped.length}`);
+            if (B().loadPersonsTab) await B().loadPersonsTab();
+          },
+        },
+      ],
+    });
+
+    // 14. Biometrics WAV Samples (#bio-samples-tbody)
+    enhanceList({
+      id: "bio-samples-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 1,
+      searchPlaceholder: "🔎 Filtruj próbki WAV (osoba, opis, źródło)…",
+      targetPicker: "person",
+      targetPickerPlaceholder: "Przenieś do osoby…",
+      extractItem: (tr) => {
+        const delBtn = tr.querySelector("[data-bio-del-sample-pid]");
+        if (!delBtn) return null;
+        const pid = delBtn.dataset.bioDelSamplePid;
+        const sid = delBtn.dataset.bioDelSampleSid;
+        return pid && sid ? { id: `${pid}:${sid}`, person_id: pid, sample_id: sid } : null;
+      },
+      actions: [
+        {
+          key: "bio_samples_move",
+          label: "🔀 Przenieś zaznaczone",
+          variant: "btn-primary",
+          requireTarget: true,
+          requireTargetMsg: "Wybierz docelową osobę z listy obok przycisku",
+          confirm: (items, target) => `Przenieść ${items.length} zaznaczonych próbek WAV do „${target}” i przeliczyć wzorce?`,
+          run: async (items, ctx) => {
+            const movable = items.filter((it) => it.person_id !== ctx.targetValue);
+            const res = await ctx.runBatch(movable, (it) =>
+              _apiJson("/api/audio/biometrics/sample/reassign", {
+                method: "POST",
+                body: JSON.stringify({
+                  from_person_id: it.person_id,
+                  sample_id: it.sample_id,
+                  to_person_id: ctx.targetValue,
+                }),
+              }), { label: "Przenoszenie próbek WAV", concurrency: 1 }
+            );
+            _toast(`🔀 Przeniesiono próbek WAV: ${res.ok}/${movable.length}`);
+            if (B().loadBiometricsStatus) await B().loadBiometricsStatus();
+          },
+        },
+        {
+          key: "bio_samples_del",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych próbek WAV i przeliczyć wzorce głosu?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/audio/biometrics/sample/delete", {
+                method: "POST",
+                body: JSON.stringify({ person_id: it.person_id, sample_id: it.sample_id }),
+              }), { label: "Usuwanie próbek WAV", concurrency: 1 }
+            );
+            _toast(`🗑️ Usunięto próbek WAV: ${res.ok}/${items.length}`);
+            if (B().loadBiometricsStatus) await B().loadBiometricsStatus();
+          },
+        },
+      ],
+    });
+
+    // 15. Biometrics Post-Factum Clip Inbox (#bio-inbox-list)
+    enhanceList({
+      id: "bio-inbox-list",
+      itemSelector: ":scope > .bio-inbox-item",
+      showSearch: true,
+      showDatePresets: true,
+      searchPlaceholder: "🔎 Filtruj nagrania post factum (tekst, strefa, wykryty mówca)…",
+      targetPicker: "person",
+      targetPickerPlaceholder: "Przypisz klipy do…",
+      extractItem: (card) => {
+        const delBtn = card.querySelector("[data-bio-inbox-del]");
+        const cid = delBtn ? delBtn.dataset.bioInboxDel : "";
+        return cid ? { id: cid, clip_id: cid } : null;
+      },
+      actions: [
+        {
+          key: "bio_inbox_assign_bulk",
+          label: "✅ Przypisz zaznaczone (+próbka +L1)",
+          variant: "btn-primary",
+          requireTarget: true,
+          requireTargetMsg: "Wybierz docelową osobę z listy obok przycisku",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/audio/biometrics/inbox/assign", {
+                method: "POST",
+                body: JSON.stringify({
+                  clip_id: it.clip_id,
+                  person_id: ctx.targetValue,
+                  enroll_sample: true,
+                  update_l1: true,
+                }),
+              }), { label: "Przypisywanie klipów", concurrency: 1 }
+            );
+            _toast(`✅ Przypisano klipów post factum: ${res.ok}/${items.length}`);
+            if (B().loadBiometricsStatus) await B().loadBiometricsStatus({ silent: true });
+            if (B().loadBiometricsInbox) await B().loadBiometricsInbox({ silent: true });
+          },
+        },
+        {
+          key: "bio_inbox_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych klipów z kolejki post factum?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/audio/biometrics/inbox/delete", {
+                method: "POST",
+                body: JSON.stringify({ clip_id: it.clip_id }),
+              }), { label: "Usuwanie klipów", concurrency: 2 }
+            );
+            _toast(`🗑️ Usunięto klipów z kolejki: ${res.ok}/${items.length}`);
+            if (B().loadBiometricsInbox) await B().loadBiometricsInbox({ silent: true });
+            if (B().loadBiometricsStatus) await B().loadBiometricsStatus({ silent: true });
+          },
+        },
+      ],
+    });
+
+    // =========================================================================
+    // E. TAB 6: SENTYMENT — PRZYKŁADY UCZĄCE
+    // =========================================================================
+
+    // 16. Sentiment Learning Examples (#sent-learn-tbody)
+    enhanceList({
+      id: "sent-learn-tbody",
+      showSearch: false, // Already has #sent-learn-q + #sent-learn-filter-lbl
+      showDatePresets: true,
+      dateCol: 4,
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-del-sent-learn]");
+        const eid = btn ? Number(btn.dataset.delSentLearn || 0) : 0;
+        return eid ? { id: String(eid), example_id: eid } : null;
+      },
+      actions: [
+        {
+          key: "sent_learn_del",
+          label: "🗑️ Usuń zaznaczone przykłady",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych przykładów uczących sentymentu?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/sentiment/learning/delete", {
+                method: "POST",
+                body: JSON.stringify({ example_id: it.example_id }),
+              }), { label: "Usuwanie przykładów" }
+            );
+            _toast(`🗑️ Usunięto przykładów uczących: ${res.ok}/${items.length}`);
+            if (W().loadSentimentLearning) await W().loadSentimentLearning();
+          },
+        },
+      ],
+    });
+
+    // =========================================================================
+    // F. TAB 7: ŹRÓDŁA I INTEGRACJE (KOMUNIKATORY + KALENDARZE)
+    // =========================================================================
+
+    function buildChatBulkActions(refreshFn) {
+      return [
+        {
+          key: "chats_scope_hh",
+          label: "🏠 HOUSEHOLD",
+          variant: "btn-primary",
+          title: "Ustaw zakres HOUSEHOLD (wspólne domowe) dla wszystkich zaznaczonych czatów",
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({ action: "set_scope", scope: "HOUSEHOLD", chats: items }),
+            });
+            _toast(`🏠 Zmieniono zakres na HOUSEHOLD dla ${r.affected ?? items.length} czatów`);
+            await refreshFn();
+          },
+        },
+        {
+          key: "chats_scope_p",
+          label: "🔐 PRIVATE:przemek",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({ action: "set_scope", scope: "PRIVATE:przemek", chats: items }),
+            });
+            _toast(`🔐 Przeniesiono do sejfu Przemka: ${r.affected ?? items.length} czatów`);
+            await refreshFn();
+          },
+        },
+        {
+          key: "chats_scope_m",
+          label: "🔐 PRIVATE:marta",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({ action: "set_scope", scope: "PRIVATE:marta", chats: items }),
+            });
+            _toast(`🔐 Przeniesiono do sejfu Marty: ${r.affected ?? items.length} czatów`);
+            await refreshFn();
+          },
+        },
+        {
+          key: "chats_ignore_keep",
+          label: "🚫 Ignoruj (zachowaj bazę)",
+          variant: "btn-secondary",
+          confirm: (items) => `Dodać ${items.length} zaznaczonych czatów do listy ignorowanych (zachowując dotychczasowe dane w bazie)?`,
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "ignore",
+                delete_db: false,
+                delete_memory: false,
+                reason: "Masowe ignorowanie w panelu admina",
+                chats: items,
+              }),
+            });
+            _toast(`🚫 Zignorowano czatów: ${r.affected ?? items.length}`);
+            await refreshFn();
+          },
+        },
+        {
+          key: "chats_ignore_purge",
+          label: "🚫🗑️ Ignoruj + usuń z bazy i pamięci",
+          variant: "btn-danger",
+          confirm: (items) =>
+            `Zignorować ${items.length} zaznaczonych czatów ORAZ usunąć ich wiadomości z bazy i pochodną pamięć L2/L3/sentyment? (Utworzony zostanie snapshot Undo)`,
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "ignore",
+                delete_db: true,
+                delete_memory: true,
+                reason: "Masowe ignorowanie + czyszczenie w panelu admina",
+                chats: items,
+              }),
+            });
+            const p = r.purged || {};
+            _toast(`🚫🗑️ Zignorowano ${r.affected ?? items.length} czatów (usunięto wiad.: ${p.messages_deleted ?? 0}, L2: ${p.l2_deleted ?? 0}, L3: ${p.l3_deleted ?? 0})`);
+            await refreshFn();
+          },
+        },
+        {
+          key: "chats_unignore",
+          label: "✅ Przywróć",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({ action: "unignore", chats: items }),
+            });
+            _toast(`✅ Przywrócono z ignorowanych: ${r.affected ?? items.length} czatów`);
+            await refreshFn();
+          },
+        },
+      ];
+    }
+
+    async function refreshBridgesAndBackfill() {
+      if (B().loadBridgesTab) await B().loadBridgesTab();
+      if (B().loadBackfillChatsCatalog) await B().loadBackfillChatsCatalog(false);
+    }
+
+    // 17. Chat Scopes (#chat-scopes-tbody)
+    enhanceList({
+      id: "chat-scopes-tbody",
+      showSearch: false, // Already has dedicated filter-bar above (#chat-scopes-filter etc.)
+      showDatePresets: true,
+      dateCol: 3,
+      extractItem: (tr) => {
+        const sel = tr.querySelector("[data-chat-scope-plat]");
+        if (!sel) return null;
+        const platform = sel.dataset.chatScopePlat;
+        const chat_id = sel.dataset.chatScopeId;
+        const cache = (B().getBridgeChatsCache && B().getBridgeChatsCache()) || [];
+        const obj = cache.find((c) => c.platform === platform && c.chat_id === chat_id);
+        return {
+          id: `${platform}:${chat_id}`,
+          platform,
+          chat_id,
+          chat_name: (obj && obj.chat_name) || chat_id,
+          is_group: !!(obj && obj.is_group),
+          owner: (obj && obj.owner_user_id) || "",
+        };
+      },
+      actions: buildChatBulkActions(refreshBridgesAndBackfill),
+    });
+
+    // 18. Ignored Chats (#ignored-chats-tbody)
+    enhanceList({
+      id: "ignored-chats-tbody",
+      showSearch: false, // Has #ignored-plat-filter, #ignored-type-filter, #ignored-q-filter
+      showDatePresets: true,
+      dateCol: 2,
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-unignore-plat]");
+        if (!btn) return null;
+        const platform = btn.dataset.unignorePlat;
+        const chat_id = btn.dataset.unignoreId;
+        const chat_name = btn.dataset.unignoreName || chat_id;
+        return { id: `${platform}:${chat_id}`, platform, chat_id, chat_name };
+      },
+      actions: [
+        {
+          key: "ign_purge_bulk",
+          label: "🧹 Wyczyść dane zaznaczonych",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć pozostałe wiadomości oraz pamięć L2/L3/sentyment dla ${items.length} ignorowanych czatów?`,
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "purge_ignored",
+                delete_db: true,
+                delete_memory: true,
+                chats: items,
+              }),
+            });
+            const p = r.purged || {};
+            _toast(`🧹 Wyczyszczono ${r.affected ?? items.length} czatów (wiad.: ${p.messages_deleted ?? 0}, L2: ${p.l2_deleted ?? 0}, L3: ${p.l3_deleted ?? 0})`);
+            await refreshBridgesAndBackfill();
+          },
+        },
+        {
+          key: "ign_unignore_bulk",
+          label: "✅ Przywróć zaznaczone",
+          variant: "btn-primary",
+          run: async (items) => {
+            const r = await _apiJson("/api/bridges/chats/bulk-action", {
+              method: "POST",
+              body: JSON.stringify({ action: "unignore", chats: items }),
+            });
+            _toast(`✅ Przywrócono ${r.affected ?? items.length} czatów z listy ignorowanych`);
+            await refreshBridgesAndBackfill();
+          },
+        },
+      ],
+    });
+
+    // 19. Selective Backfill Chats (#bf-sel-tbody) — uses native .bf-sel-chk + unified date presets + bulk scope/ignore/unignore!
+    enhanceList({
+      id: "bf-sel-tbody",
+      nativeCheckboxSelector: ".bf-sel-chk",
+      showSearch: false, // Already has rich platform/type/owner/group/person/q filter-bar
+      showDatePresets: true,
+      dateCol: 3, // History range column (shows oldest → newest date)
+      extractItem: (tr) => {
+        const cb = tr.querySelector(".bf-sel-chk");
+        if (!cb) return null;
+        const key = cb.value;
+        const all = (B().getBackfillCatalogAll && B().getBackfillCatalogAll()) || [];
+        const obj = all.find((c) => `${c.platform}|${c.owner}|${c.chat_id}` === key);
+        if (!obj) return { id: key };
+        return {
+          id: key,
+          platform: obj.platform,
+          chat_id: obj.chat_id,
+          canonical_chat_id: obj.canonical_chat_id || obj.chat_id,
+          chat_name: obj.chat_name || obj.chat_id,
+          is_group: !!obj.is_group,
+          owner: obj.owner || "",
+          ignored: !!obj.ignored,
+        };
+      },
+      actions: buildChatBulkActions(refreshBridgesAndBackfill),
+    });
+
+    // 20. Calendar Sources (#cal-sources-tbody)
+    enhanceList({
+      id: "cal-sources-tbody",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj kalendarze (nazwa, zakres, tryb)…",
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-cal-del]");
+        const cid = btn ? Number(btn.dataset.calDel || 0) : 0;
+        return cid ? { id: String(cid), calendar_id: cid } : null;
+      },
+      actions: [
+        {
+          key: "cal_test_bulk",
+          label: "🔄 Testuj / Synchronizuj",
+          variant: "btn-primary",
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/calendars/source/test", {
+                method: "POST",
+                body: JSON.stringify({ calendar_id: it.calendar_id }),
+              }), { label: "Synchronizacja kalendarzy", concurrency: 2 }
+            );
+            _toast(`🔄 Zsynchronizowano kalendarzy: ${res.ok}/${items.length}`);
+            if (W().loadCalendarsOverview) await W().loadCalendarsOverview();
+          },
+        },
+        {
+          key: "cal_enable_bulk",
+          label: "✅ Włącz",
+          variant: "btn-secondary",
+          run: async (items, ctx) => bulkCalendarEnabled(items, true, ctx),
+        },
+        {
+          key: "cal_disable_bulk",
+          label: "⏸️ Wyłącz",
+          variant: "btn-secondary",
+          run: async (items, ctx) => bulkCalendarEnabled(items, false, ctx),
+        },
+        {
+          key: "cal_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych kalendarzy z Alfreda? (Wydarzenia w Google Calendar pozostają nietknięte)`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/calendars/source/delete", {
+                method: "POST",
+                body: JSON.stringify({ calendar_id: it.calendar_id }),
+              }), { label: "Usuwanie kalendarzy" }
+            );
+            _toast(`🗑️ Usunięto kalendarzy: ${res.ok}/${items.length}`);
+            if (W().loadCalendarsOverview) await W().loadCalendarsOverview();
+          },
+        },
+      ],
+    });
+
+    async function bulkCalendarEnabled(items, enabled, ctx) {
+      const ov = (W().getCalendarOverview && W().getCalendarOverview()) || {};
+      const byId = new Map((ov.calendars || []).map((c) => [Number(c.calendar_id), c]));
+      const valid = items.map((it) => byId.get(it.calendar_id)).filter(Boolean);
+      const res = await ctx.runBatch(valid, (cal) =>
+        _apiJson("/api/calendars/source/save", {
+          method: "POST",
+          body: JSON.stringify({ ...cal, enabled: !!enabled }),
+        }), { label: enabled ? "Włączanie kalendarzy" : "Wyłączanie kalendarzy" }
+      );
+      _toast(`${enabled ? "✅ Włączono" : "⏸️ Wyłączono"} kalendarzy: ${res.ok}/${valid.length}`);
+      if (W().loadCalendarsOverview) await W().loadCalendarsOverview();
+    }
+
+    // 21. Calendar Events (#cal-events-tbody)
+    enhanceList({
+      id: "cal-events-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      futureDates: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj wydarzenia (tytuł, kalendarz, miejsce)…",
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-cal-del-ev]");
+        if (!btn) return null; // Read-only ICS events cannot be deleted from Google Calendar
+        const gevId = btn.dataset.calDelEv;
+        const cid = Number(btn.dataset.calDelEvCid || 0);
+        return gevId && cid ? { id: `${cid}:${gevId}`, calendar_id: cid, google_event_id: gevId } : null;
+      },
+      actions: [
+        {
+          key: "cal_ev_del_bulk",
+          label: "🗑️ Usuń zaznaczone z Google Calendar",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaznaczonych wydarzeń z Google Calendar?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/calendars/events/delete", {
+                method: "POST",
+                body: JSON.stringify({ calendar_id: it.calendar_id, google_event_id: it.google_event_id }),
+              }), { label: "Usuwanie wydarzeń", concurrency: 2 }
+            );
+            _toast(`🗑️ Usunięto wydarzeń z Google Calendar: ${res.ok}/${items.length}`);
+            if (W().loadCalendarEvents) await W().loadCalendarEvents();
+          },
+        },
+      ],
+    });
+
+    // =========================================================================
+    // G. TAB 8 & 9: SYSTEM, KONFIGURACJA & AUDYT
+    // =========================================================================
+
+    // 22. Docker Containers (#containers-tbody)
+    enhanceList({
+      id: "containers-tbody",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj kontenery (usługa, obraz, stan)…",
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-restart-svc]");
+        const svc = btn ? btn.dataset.restartSvc : "";
+        return svc ? { id: svc, service: svc } : null;
+      },
+      actions: [
+        {
+          key: "docker_restart_bulk",
+          label: "🔄 Zrestartuj zaznaczone",
+          variant: "btn-primary",
+          confirm: (items) => `Zrestartować ${items.length} zaznaczonych kontenerów (${items.map((x) => x.service).join(", ")})?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/docker/restart", {
+                method: "POST",
+                body: JSON.stringify({ service: it.service }),
+              }), { label: "Restart kontenerów", concurrency: 1 }
+            );
+            _toast(`🔄 Zrestartowano kontenerów: ${res.ok}/${items.length}`);
+            if (B().loadOverview) await B().loadOverview();
+          },
+        },
+      ],
+    });
+
+    // 23. Router Learning Examples (#router-ex-tbody)
+    enhanceList({
+      id: "router-ex-tbody",
+      showSearch: false, // Already has #router-ex-q + #router-ex-label
+      showDatePresets: true,
+      dateCol: 4,
+      extractItem: (tr) => {
+        const btn = tr.querySelector("[data-del-router-ex]");
+        const id = btn ? Number(btn.dataset.delRouterEx || 0) : 0;
+        return id ? { id: String(id), example_id: id } : null;
+      },
+      actions: [
+        {
+          key: "router_ex_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych przykładów douczania routera?`,
+          run: async (items, ctx) => {
+            const res = await ctx.runBatch(items, (it) =>
+              _apiJson("/api/router/examples/delete", {
+                method: "POST",
+                body: JSON.stringify({ id: it.example_id }),
+              }), { label: "Usuwanie przykładów routera" }
+            );
+            _toast(`🗑️ Usunięto przykładów routera: ${res.ok}/${items.length}`);
+            if (W().loadRouterExamples) await W().loadRouterExamples();
+          },
+        },
+      ],
+    });
+
+    // 24–27. Audit Tables (read-only unified search + 6 date presets)
+    enhanceList({
+      id: "audit-vault-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj audyt sejfów (kto, sejf, cel)…",
+    });
+    enhanceList({
+      id: "audit-egress-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj wyjścia do chmury (model, cel, status)…",
+    });
+    enhanceList({
+      id: "audit-actions-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj akcje HA i blokady (kto, narzędzie, wynik)…",
+    });
+    enhanceList({
+      id: "audit-jobs-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 2, // Start timestamp column
+      searchPlaceholder: "🔎 Filtruj zadania Dreaming (typ, status, statystyki)…",
+    });
+  }
+
+  window.AlfredListKit = {
+    DATE_PRESETS,
+    FUTURE_DATE_PRESETS,
+    isoDateOffset,
+    presetToDateBounds,
+    parseAnyDateMs,
+    matchesDateFilter,
+    runBatch,
+    wireShiftSelect,
+    attachServerDatePresets,
+    enhanceList,
+    getEnhanced: (id) => enhancedRegistry.get(id) || null,
+    listEnhancedIds: () => Array.from(enhancedRegistry.keys()),
+    initAllAdminLists,
+  };
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => setTimeout(initAllAdminLists, 0));
+  } else {
+    setTimeout(initAllAdminLists, 0);
+  }
+})();

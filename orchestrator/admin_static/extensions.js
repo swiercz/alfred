@@ -1830,7 +1830,13 @@
       if (inbDatePreset) {
         const p = inbDatePreset.dataset.inboxDatePreset;
         const isoDaysAgo = (d) => new Date(Date.now() - d * 86400 * 1000).toISOString().slice(0, 10);
-        if (p === "older_90") {
+        if (p === "all") {
+          if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = "";
+          if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = "";
+        } else if (p === "last_1") {
+          if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = isoDaysAgo(1);
+          if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = "";
+        } else if (p === "older_90") {
           if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = "";
           if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = isoDaysAgo(90);
         } else if (p === "older_30") {
@@ -1843,6 +1849,9 @@
           if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = isoDaysAgo(30);
           if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = "";
         }
+        $$("[data-inbox-date-preset]").forEach((el) => {
+          el.classList.toggle("is-active", el.dataset.inboxDatePreset === p);
+        });
         ext.loadKnowledgeInbox();
         return;
       }
@@ -2034,5 +2043,6 @@
     });
   });
 
+  ext.getMatchSuggestionsCache = () => matchSuggestionsCache;
   window.AlfredExt = ext;
 })();

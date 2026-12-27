@@ -3752,6 +3752,10 @@ function updateBrowseBatchBar() {
   if (confBtn) confBtn.classList.toggle("hidden", layer !== "l3");
   const doneBtn = $("#btn-browse-batch-done");
   if (doneBtn) doneBtn.classList.toggle("hidden", layer !== "digests");
+  const snoozeBtn = $("#btn-browse-batch-snooze");
+  if (snoozeBtn) snoozeBtn.classList.toggle("hidden", layer !== "digests");
+  const dismissBtn = $("#btn-browse-batch-dismiss");
+  if (dismissBtn) dismissBtn.classList.toggle("hidden", layer !== "digests");
 }
 
 function digestStatusPillHtml(status, actionToday, recurrence) {
@@ -3935,6 +3939,8 @@ async function loadMemoryBrowse() {
   const scope = $("#browse-scope") ? $("#browse-scope").value : "";
   const zone = $("#browse-zone").value;
   const q = $("#browse-q").value.trim();
+  const dateFrom = ($("#browse-date-from")?.value || "").trim();
+  const dateTo = ($("#browse-date-to")?.value || "").trim();
   const mediaChips = $("#browse-media-chips");
   if (mediaChips) {
     mediaChips.classList.toggle("hidden", layer !== "messages");
@@ -3942,7 +3948,7 @@ async function loadMemoryBrowse() {
   browseSelectedIds.clear();
   updateBrowseBatchBar();
   const data = await apiJson(
-    `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&scope=${encodeURIComponent(scope)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}`
+    `/api/debug/memory/browse?layer=${encodeURIComponent(layer)}&scope=${encodeURIComponent(scope)}&zone=${encodeURIComponent(zone)}&limit=100&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}`
   );
   const rows = data.rows || [];
   browseRowsCache = {};
@@ -5801,7 +5807,9 @@ function renderBiometricsInbox() {
 async function loadBiometricsL1Attribution() {
   const sp = $("#bio-l1-speaker-filter")?.value || "unknown";
   const q = ($("#bio-l1-search")?.value || "").trim();
-  const data = await apiJson(`/api/audio/biometrics/unattributed-l1?speaker=${encodeURIComponent(sp)}&q=${encodeURIComponent(q)}&limit=80`);
+  const dateFrom = ($("#bio-l1-date-from")?.value || "").trim();
+  const dateTo = ($("#bio-l1-date-to")?.value || "").trim();
+  const data = await apiJson(`/api/audio/biometrics/unattributed-l1?speaker=${encodeURIComponent(sp)}&q=${encodeURIComponent(q)}&date_from=${encodeURIComponent(dateFrom)}&date_to=${encodeURIComponent(dateTo)}&limit=80`);
   bioL1Cache = data.rows || [];
   renderBiometricsL1Table();
 }
@@ -5812,6 +5820,11 @@ function updateBioL1BatchButton() {
   if (btn) {
     btn.disabled = n === 0;
     btn.textContent = n > 0 ? `✅ Przypisz zaznaczone (${n})` : "✅ Przypisz zaznaczone";
+  }
+  const delBtn = $("#btn-bio-l1-batch-del");
+  if (delBtn) {
+    delBtn.disabled = n === 0;
+    delBtn.textContent = n > 0 ? `🗑️ Usuń zaznaczone (${n})` : "🗑️ Usuń zaznaczone";
   }
 }
 
@@ -7158,9 +7171,9 @@ function bfPlatformBadgeHtml(plat) {
 function updateBackfillSelBatchBtn() {
   const btn = $("#btn-bf-sel-run-selected");
   if (!btn) return;
-  const n = backfillSelectedKeys.size;
-  btn.textContent = `📥 Backfill zaznaczonych (${n})`;
-  btn.disabled = backfillJobRunning || n === 0;
+  const activeCount = (backfillCatalogAll || []).filter((c) => !c.ignored && backfillSelectedKeys.has(bfChatKey(c))).length;
+  btn.textContent = `📥 Backfill zaznaczonych (${activeCount})`;
+  btn.disabled = backfillJobRunning || activeCount === 0;
 }
 
 async function loadBackfillChatsCatalog(forceRefresh = false) {
@@ -7375,7 +7388,7 @@ function renderBackfillChatsTable() {
       : `<button type="button" class="btn btn-danger btn-xs" data-bf-ignore-key="${esc(key)}" title="Ignoruj ten czat (z opcją usunięcia z bazy i pamięci)">🚫 Ignoruj</button>`;
 
     return `<tr${c.ignored ? ' style="opacity:0.7"' : ""}>
-      <td><input type="checkbox" class="bf-sel-chk" value="${esc(key)}" ${checked} ${c.ignored ? "disabled" : ""} /></td>
+      <td><input type="checkbox" class="bf-sel-chk" value="${esc(key)}" ${checked} /></td>
       <td>
         <div>${titleHtml} ${scopeBadge}${ignBadge}</div>
         ${subParts.length ? `<div class="muted-note mt-4">${subParts.join(" • ")}</div>` : ""}
@@ -10144,6 +10157,8 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#btn-bio-l1-refresh")?.addEventListener("click", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
   $("#bio-l1-speaker-filter")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
+  $("#bio-l1-date-from")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
+  $("#bio-l1-date-to")?.addEventListener("change", () => loadBiometricsL1Attribution().catch((e) => showToast(e.message, true)));
   $("#bio-l1-search")?.addEventListener("keydown", (e) => {
     if (e.key === "Enter") { e.preventDefault(); loadBiometricsL1Attribution().catch((err) => showToast(err.message, true)); }
   });
@@ -10164,6 +10179,21 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({ utterance_ids: ids, person_id: pid }),
       });
       showToast(`✅ Zmieniono mówcę w ${r.updated} wypowiedziach L1 → ${pid} (L2 do rekompresji: ${r.l2_marked_recompress})`);
+      await loadBiometricsL1Attribution();
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  $("#btn-bio-l1-batch-del")?.addEventListener("click", async () => {
+    const ids = $$(".bio-l1-chk:checked").map((cb) => Number(cb.value)).filter((n) => Number.isFinite(n) && n > 0);
+    if (!ids.length) return;
+    if (!confirm(`Trwale usunąć ${ids.length} zaznaczonych wypowiedzi L1 z bazy danych?`)) return;
+    try {
+      const r = await apiJson("/api/debug/memory/item/delete", {
+        method: "POST",
+        body: JSON.stringify({ layer: "l1", ids }),
+      });
+      showToast(`🗑️ Usunięto ${r.deleted ?? ids.length} wypowiedzi L1`);
       await loadBiometricsL1Attribution();
     } catch (err) {
       showToast(err.message, true);
@@ -11086,6 +11116,8 @@ document.addEventListener("DOMContentLoaded", () => {
     await loadMemoryBrowse();
     if (window.AlfredExt?.loadKnowledgeInbox) window.AlfredExt.loadKnowledgeInbox().catch(() => {});
   });
+  $("#browse-date-from")?.addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
+  $("#browse-date-to")?.addEventListener("change", () => loadMemoryBrowse().catch((e) => showToast(e.message, true)));
   $("#btn-browse-batch-done")?.addEventListener("click", async () => {
     const ids = Array.from(browseSelectedIds);
     if (!ids.length) return;
@@ -11093,6 +11125,25 @@ document.addEventListener("DOMContentLoaded", () => {
       await apiJson("/api/proactive/digests/status", { method: "POST", body: JSON.stringify({ id: Number(id), action: "done" }) });
     }
     showToast(`Oznaczono ${ids.length} spraw jako zrobione ✓`);
+    await loadMemoryBrowse();
+  });
+  $("#btn-browse-batch-snooze")?.addEventListener("click", async () => {
+    const ids = Array.from(browseSelectedIds);
+    if (!ids.length) return;
+    for (const id of ids) {
+      await apiJson("/api/proactive/digests/status", { method: "POST", body: JSON.stringify({ id: Number(id), action: "snooze" }) });
+    }
+    showToast(`Przełożono ${ids.length} spraw na jutro (+24h) 💤`);
+    await loadMemoryBrowse();
+  });
+  $("#btn-browse-batch-dismiss")?.addEventListener("click", async () => {
+    const ids = Array.from(browseSelectedIds);
+    if (!ids.length) return;
+    if (!confirm(`Odrzucić ${ids.length} zaznaczonych spraw z czatów?`)) return;
+    for (const id of ids) {
+      await apiJson("/api/proactive/digests/status", { method: "POST", body: JSON.stringify({ id: Number(id), action: "dismissed" }) });
+    }
+    showToast(`Odrzucono ${ids.length} spraw ✖`);
     await loadMemoryBrowse();
   });
 
@@ -11588,12 +11639,18 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#bf-sel-chk-all")?.addEventListener("change", (e) => {
     const on = !!e.target.checked;
     for (const c of backfillCatalogFiltered) {
-      if (c.ignored) continue;
       const k = bfChatKey(c);
+      const rowEl = document.querySelector(`.bf-sel-chk[value="${CSS.escape(k)}"]`)?.closest("tr");
+      if (rowEl && rowEl.classList.contains("uni-row-hidden")) continue;
       if (on) backfillSelectedKeys.add(k);
       else backfillSelectedKeys.delete(k);
     }
-    $$(".bf-sel-chk:not(:disabled)").forEach((el) => { el.checked = on; });
+    $$(".bf-sel-chk").forEach((el) => {
+      const tr = el.closest("tr");
+      if (tr && tr.classList.contains("uni-row-hidden")) return;
+      el.checked = on;
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+    });
     updateBackfillSelBatchBtn();
   });
   $("#bf-sel-tbody")?.addEventListener("change", (e) => {
@@ -11623,7 +11680,11 @@ document.addEventListener("DOMContentLoaded", () => {
     runSelectiveBackfill([target]).catch((err) => showToast(err.message, true));
   });
   $("#btn-bf-sel-run-selected")?.addEventListener("click", () => {
-    const selected = (backfillCatalogAll || []).filter((c) => backfillSelectedKeys.has(bfChatKey(c)));
+    const selected = (backfillCatalogAll || []).filter((c) => !c.ignored && backfillSelectedKeys.has(bfChatKey(c)));
+    if (!selected.length) {
+      showToast("Brak nieignorowanych czatów wśród zaznaczonych", true);
+      return;
+    }
     runSelectiveBackfill(selected).catch((err) => showToast(err.message, true));
   });
   $("#btn-bf-save-default")?.addEventListener("click", async () => {
@@ -12223,13 +12284,33 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 });
 
-// Shared read-only bridge for workspace.js (zero global lexical collisions)
+// Shared bridge for workspace.js and list_kit.js (zero global lexical collisions)
 window.AlfredBridge = {
   renderDebugInspector,
   ensureKgExplorer,
   getKgCache: () => kgCache,
   getSentimentLastOverview: () => sentimentLastOverview,
   getPersonsCache: () => personsCache,
+  getContactsCache: () => contactsCache,
+  getBridgeChatsCache: () => bridgeChatsCache,
+  getBridgeIgnoredCache: () => bridgeIgnoredCache,
+  getBackfillCatalogAll: () => backfillCatalogAll,
+  loadMemoryBrowse,
+  loadMemory,
+  loadKG,
+  loadPersonsTab,
+  loadBiometricsStatus,
+  loadBiometricsInbox,
+  loadBiometricsL1Attribution,
+  loadProactiveTab,
+  loadBridgesTab,
+  loadBackfillChatsCatalog,
+  loadOverview,
+  openReclassifyModal,
+  triggerSentimentFilterUpdate: () => {
+    runSentimentAsyncSearch({ append: false });
+    loadSentimentTab({ skipSearchReset: true }).catch((err) => showToast(err.message, true));
+  },
   openPersonModalById: (pid) => {
     const p = findPersonInCache(pid);
     if (p) openPersonModal(p);

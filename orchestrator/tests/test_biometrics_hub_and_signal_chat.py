@@ -189,8 +189,11 @@ class _FakePG:
         *,
         speaker_filter: str = "unknown",
         query: str = "",
+        date_from: str = "",
+        date_to: str = "",
         limit: int = 60,
         include_vaults: bool = False,
+        **_kw: Any,
     ) -> list[dict[str, Any]]:
         out = []
         for r in self.l1_rows:

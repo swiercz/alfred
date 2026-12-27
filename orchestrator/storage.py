@@ -6445,12 +6445,28 @@ class PostgresStore:
         query: str = "",
         include_vaults: bool = False,
         scope_filter: str = "",
+        date_from: str = "",
+        date_to: str = "",
     ) -> list[dict[str, Any]]:
         """Browse memory records for administration (strictly excludes vaults unless `include_vaults=True` in debug mode)."""
         lim = max(1, min(int(limit), 200))
         q = (query or "").strip()
         z = (zone or "").strip()
         sf = (scope_filter or "").strip()
+        df_s = (date_from or "").strip()[:10]
+        dt_s = (date_to or "").strip()[:10]
+        if df_s and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", df_s):
+            df_s = ""
+        if dt_s and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt_s):
+            dt_s = ""
+
+        def _apply_date_clause(clauses: list[str], params: list[Any], col_expr: str) -> None:
+            if df_s:
+                clauses.append(f"({col_expr})::date >= %s::date")
+                params.append(df_s)
+            if dt_s:
+                clauses.append(f"({col_expr})::date <= %s::date")
+                params.append(dt_s)
 
         def _apply_scope_clause(clauses: list[str], params: list[Any], col: str = "scope", flags_col: str | None = None) -> None:
             if not include_vaults:
@@ -6507,6 +6523,7 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params: list[Any] = []
                 _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
+                _apply_date_clause(clauses, params, "ts")
                 if z:
                     clauses.append("zone = %s")
                     params.append(z)
@@ -6560,6 +6577,7 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="m.scope", flags_col="m.flags")
+                _apply_date_clause(clauses, params, "m.updated_at")
                 if z:
                     clauses.append("m.zone = %s")
                     params.append(z)
@@ -6647,6 +6665,7 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="f.scope", flags_col="f.flags")
+                _apply_date_clause(clauses, params, "COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date)")
                 if fact_filter_id is not None:
                     clauses.append("f.fact_id = %s")
                     params.append(fact_filter_id)
@@ -6766,6 +6785,7 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="scope")
+                _apply_date_clause(clauses, params, "created_at")
                 if person_filter_id is not None:
                     like_terms = [f"%{t}%" for t in person_filter_terms]
                     clauses.append("(subject_name ILIKE ANY(%s) OR object_name ILIKE ANY(%s))")
@@ -6800,6 +6820,7 @@ class PostgresStore:
             if layer == "router":
                 clauses = ["TRUE"]
                 params = []
+                _apply_date_clause(clauses, params, "ts")
                 if q:
                     clauses.append("(query_text ILIKE %s OR label ILIKE %s)")
                     params.extend([f"%{q}%", f"%{q}%"])
@@ -6828,6 +6849,7 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
+                _apply_date_clause(clauses, params, "sent_at")
                 if fact_filter_id is not None:
                     clauses.append("l2_session_id IN (SELECT l2_session_id FROM memory_l3_sources WHERE fact_id = %s)")
                     params.append(fact_filter_id)
@@ -6885,6 +6907,7 @@ class PostgresStore:
                 clauses = ["TRUE"]
                 params = []
                 _apply_scope_clause(clauses, params, col="scope", flags_col="flags")
+                _apply_date_clause(clauses, params, "COALESCE(source_latest_at, created_at)")
                 if fact_filter_id is not None:
                     clauses.append(
                         """EXISTS (
@@ -9495,15 +9518,25 @@ class PostgresStore:
         query: str = "",
         limit: int = 60,
         include_vaults: bool = False,
+        date_from: str = "",
+        date_to: str = "",
     ) -> list[dict[str, Any]]:
         """List recent `memory_l1` voice utterances for post-factum speaker attribution (never touches biometric vectors)."""
         lim = max(1, min(int(limit), 200))
         sp_f = (speaker_filter or "").strip().lower()
         q = (query or "").strip()
+        df_s = (date_from or "").strip()[:10]
+        dt_s = (date_to or "").strip()[:10]
         conds: list[str] = []
         params: list[Any] = []
         if not include_vaults:
             conds.append("scope NOT LIKE 'PRIVATE:%%'")
+        if df_s and re.fullmatch(r"\d{4}-\d{2}-\d{2}", df_s):
+            conds.append("ts::date >= %s::date")
+            params.append(df_s)
+        if dt_s and re.fullmatch(r"\d{4}-\d{2}-\d{2}", dt_s):
+            conds.append("ts::date <= %s::date")
+            params.append(dt_s)
         if sp_f == "unknown":
             conds.append(
                 "(speaker IS NULL OR TRIM(speaker) = '' OR LOWER(speaker) IN ('unknown', 'nieznany', 'guest', 'gosc', 'gość') OR LOWER(speaker) LIKE 'speaker\\_%%' ESCAPE '\\')"
