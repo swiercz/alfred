@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import html
 import http.client
 import io
 import json
@@ -27,6 +28,7 @@ import mimetypes
 import os
 import queue
 import re
+import secrets
 import shutil
 import signal
 import socket
@@ -1401,10 +1403,11 @@ class AlfredAdminContext:
         )
         self.proactive_monitor = ProactiveMonitor(
             broker=self.proactive_broker,
-            calendar=CalendarConnector(),
+            calendar=CalendarConnector(pg=self.pg, redis_client=self.privacy_store._r),
             travel=self.travel,
             pg=self.pg,
         )
+        self._google_oauth_states: dict[str, dict[str, Any]] = {}
 
         # Ensure KG provenance schema & scopes are healthy on startup, then initialize Redis HotMemoryCache + FastMemoryRetriever
         use_live_cache = isinstance(self.pg, PostgresStore)
@@ -2447,10 +2450,12 @@ class AlfredAdminContext:
             safety=self.safety,
             gemini=self.gemini,
             pg=self.pg,
+            calendar=self.proactive_monitor.calendar,
             ha_tools_schema=DEFAULT_HA_TOOLS_SCHEMA,
             tool_executor=ha.as_tool_executor(device_state_provider=ha.fetch_device_state),
             on_forget=lambda zone, secs: self.redis_l1.forget_last(zone, seconds=secs),
             on_private_mode=self.privacy_store.set_private,
+            on_calendar_changed=self.hot_cache.invalidate_agenda,
         )
 
     def _live_occupied_zones(self) -> dict[str, set[str]]:
@@ -2517,6 +2522,30 @@ class AlfredAdminContext:
             sig_conn = self._make_signal_connector()
             self.proactive_broker.signal_connector = sig_conn
 
+    def _refresh_calendar_connector(self) -> CalendarConnector:
+        env_raw = self.env_mgr._read_raw_map().get("ALFRED_CALENDAR_ICS_URLS", os.environ.get("ALFRED_CALENDAR_ICS_URLS", ""))
+        ics_tuple = tuple(u.strip() for u in (env_raw or "").split(",") if u.strip())
+        cur = getattr(self.proactive_monitor, "calendar", None)
+        if isinstance(cur, CalendarConnector):
+            cur.ics_urls = ics_tuple
+            cur.pg = self.pg
+            cur.redis_client = self.privacy_store._r
+            return cur
+        cal = CalendarConnector(ics_urls=ics_tuple, pg=self.pg, redis_client=self.privacy_store._r)
+        self.proactive_monitor.calendar = cal
+        if hasattr(self, "retriever") and self.retriever is not None:
+            self.retriever.calendar = cal
+        return cal
+
+    def _invalidate_calendar_caches(self) -> None:
+        cal = self._refresh_calendar_connector()
+        cal.bump_cache_version()
+        if hasattr(self, "hot_cache") and self.hot_cache is not None and hasattr(self.hot_cache, "invalidate_agenda"):
+            try:
+                self.hot_cache.invalidate_agenda()
+            except Exception:
+                pass
+
     def proactive_overview(self, *, force_refresh_calendar: bool = False) -> dict[str, Any]:
         if hasattr(self.pg, "expire_stale_tasks"):
             try:
@@ -2524,7 +2553,7 @@ class AlfredAdminContext:
             except Exception:
                 pass
         self.travel.reload_from_env()
-        self.proactive_monitor.calendar = CalendarConnector()
+        cal = self._refresh_calendar_connector()
         self._refresh_proactive_signal_connector()
         policy = self.proactive_broker.current_policy_snapshot()
         upcoming = self.proactive_monitor.preview_upcoming_schedule(
@@ -2542,6 +2571,7 @@ class AlfredAdminContext:
             else []
         )
         enabled = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
+        db_cals_cnt = len(cal.list_db_sources(enabled_only=True, include_vaults=True))
         return {
             "enabled": enabled,
             "policy": policy,
@@ -2554,7 +2584,7 @@ class AlfredAdminContext:
                 "default_travel_minutes": self.travel.default_travel_minutes,
                 "departure_buffer_minutes": self.travel.departure_buffer_minutes,
                 "provider": self.travel.provider,
-                "calendar_feeds_count": len(self.proactive_monitor.calendar.ics_urls),
+                "calendar_feeds_count": len(cal.ics_urls) + db_cals_cnt,
             },
             "signal_ready": not self.proactive_broker.signal_connector.dry_run,
             "debug_mode": self.debug_mode,
@@ -2563,9 +2593,399 @@ class AlfredAdminContext:
     def run_proactive_check_now(self) -> dict[str, Any]:
         self._ensure_proactive_tts()
         self.travel.reload_from_env()
-        self.proactive_monitor.calendar = CalendarConnector()
+        self._refresh_calendar_connector()
         self._refresh_proactive_signal_connector()
         return self.proactive_monitor.run_once(force_refresh_calendar=True)
+
+    # ------------------------------------------------------------------
+    # Multi-Calendar Integrations (Google Calendar R/W + ICS Feeds)
+    # ------------------------------------------------------------------
+
+    def get_calendars_overview(self, *, request_origin: str = "") -> dict[str, Any]:
+        from .calendar_service import CALENDAR_CATEGORY_LABELS, DEFAULT_OAUTH_REDIRECT_URI  # noqa: PLC0415
+        from .connectors import parse_calendar_feed_spec  # noqa: PLC0415
+
+        accounts = self.pg.list_calendar_accounts(include_secrets=False) if hasattr(self.pg, "list_calendar_accounts") else []
+        calendars = self.pg.list_calendar_sources(enabled_only=False, include_vaults=True) if hasattr(self.pg, "list_calendar_sources") else []
+        existing_ics_urls = {str(c.get("ics_url") or "").strip() for c in calendars if c.get("source_type") == "ics"}
+
+        env_raw = self.env_mgr._read_raw_map().get("ALFRED_CALENDAR_ICS_URLS", os.environ.get("ALFRED_CALENDAR_ICS_URLS", ""))
+        legacy_ics: list[dict[str, Any]] = []
+        for spec in (env_raw or "").split(","):
+            s = spec.strip()
+            if not s:
+                continue
+            url, owner, scope, is_wb = parse_calendar_feed_spec(s)
+            if url and url not in existing_ics_urls:
+                legacy_ics.append({"raw": s, "url": url, "owner": owner, "scope": scope, "is_work_busy": bool(is_wb)})
+
+        rw_cnt = sum(1 for c in calendars if c.get("enabled") and c.get("source_type") == "google" and c.get("access_mode") == "read_write")
+        google_cnt = sum(1 for c in calendars if c.get("source_type") == "google")
+        ics_cnt = sum(1 for c in calendars if c.get("source_type") == "ics") + len(legacy_ics)
+        conn_acc = sum(1 for a in accounts if a.get("status") == "connected")
+        origin = (request_origin or "").rstrip("/")
+        suggested_cb = f"{origin}/api/calendars/google/oauth/callback" if origin else DEFAULT_OAUTH_REDIRECT_URI
+        return {
+            "accounts": accounts,
+            "calendars": calendars,
+            "legacy_ics_feeds": legacy_ics,
+            "category_labels": CALENDAR_CATEGORY_LABELS,
+            "oauth_callback_url": suggested_cb,
+            "oauth_localhost_callback_url": DEFAULT_OAUTH_REDIRECT_URI,
+            "stats": {
+                "total": len(calendars) + len(legacy_ics),
+                "google_count": google_cnt,
+                "ics_count": ics_cnt,
+                "rw_count": rw_cnt,
+                "accounts_total": len(accounts),
+                "accounts_connected": conn_acc,
+            },
+            "debug_mode": bool(self.debug_mode),
+        }
+
+    def save_calendar_source(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        cid_raw = body.get("calendar_id")
+        cid = int(cid_raw) if cid_raw not in (None, "", 0, "0") else None
+        acc_raw = body.get("account_id")
+        acc_id = int(acc_raw) if acc_raw not in (None, "", 0, "0") else None
+        saved = self.pg.upsert_calendar_source(
+            calendar_id=cid,
+            name=str(body.get("name") or "").strip(),
+            source_type=str(body.get("source_type") or "ics").strip().lower(),
+            category=str(body.get("category") or "shared").strip().lower(),
+            owner_id=str(body.get("owner_id") or "household").strip().lower(),
+            scope=str(body.get("scope") or "").strip(),
+            access_mode=str(body.get("access_mode") or "read_only").strip().lower(),
+            is_work_busy=bool(body.get("is_work_busy", False)),
+            is_default_write=bool(body.get("is_default_write", False)),
+            enabled=bool(body.get("enabled", True)),
+            color=str(body.get("color") or "#3b82f6").strip(),
+            ics_url=str(body.get("ics_url") or "").strip(),
+            account_id=acc_id,
+            google_calendar_id=str(body.get("google_calendar_id") or "").strip(),
+            timezone=str(body.get("timezone") or "Europe/Warsaw").strip(),
+        )
+        self._invalidate_calendar_caches()
+        return {"ok": True, "calendar": saved}
+
+    def delete_calendar_source(self, calendar_id: int) -> dict[str, Any]:
+        res = self.pg.delete_calendar_source(int(calendar_id))
+        self._invalidate_calendar_caches()
+        return res
+
+    def test_calendar_source(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        from .connectors import parse_ics_events  # noqa: PLC0415
+
+        t0 = time.monotonic()
+        cal = self._refresh_calendar_connector()
+        cid_raw = body.get("calendar_id")
+        if cid_raw not in (None, "", 0, "0"):
+            cid = int(cid_raw)
+            src = self.pg.get_calendar_source(cid)
+            if src is None:
+                raise ValueError(f"Nie znaleziono kalendarza #{cid}")
+            events = cal.upcoming_events(days=30, calendar_ids=[cid], include_vaults=True)
+            return {
+                "ok": True,
+                "calendar_id": cid,
+                "name": src["name"],
+                "source_type": src["source_type"],
+                "access_mode": src["access_mode"],
+                "upcoming_count": len(events),
+                "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+                "preview": [
+                    {
+                        "title": e.summary,
+                        "start": e.start.isoformat(),
+                        "location": e.location,
+                        "all_day": bool(e.all_day),
+                    }
+                    for e in events[:8]
+                ],
+            }
+        ics_url = str(body.get("ics_url") or "").strip()
+        if not (ics_url.startswith("http://") or ics_url.startswith("https://")):
+            raise ValueError("Podaj poprawny URL .ics (http:// lub https://)")
+        with urllib.request.urlopen(ics_url, timeout=12) as resp:
+            raw_text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+        now_naive = dt.datetime.now()
+        events = parse_ics_events(
+            raw_text,
+            is_work_busy=bool(body.get("is_work_busy", False)),
+            window_start=now_naive - dt.timedelta(hours=2),
+            window_end=now_naive + dt.timedelta(days=30),
+        )
+        upcoming = [e for e in events if e.start >= now_naive - dt.timedelta(hours=2)]
+        return {
+            "ok": True,
+            "source_type": "ics",
+            "total_parsed": len(events),
+            "upcoming_count": len(upcoming),
+            "latency_ms": round((time.monotonic() - t0) * 1000, 1),
+            "preview": [
+                {"title": e.summary, "start": e.start.isoformat(), "location": e.location, "all_day": bool(e.all_day)}
+                for e in upcoming[:8]
+            ],
+        }
+
+    def init_google_oauth_account(self, body: Mapping[str, Any], *, request_origin: str = "") -> dict[str, Any]:
+        from .calendar_service import (  # noqa: PLC0415
+            DEFAULT_OAUTH_REDIRECT_URI,
+            build_google_oauth_url,
+            parse_google_oauth_client_json,
+        )
+
+        raw_json = str(body.get("client_json") or "").strip()
+        if raw_json:
+            parsed = parse_google_oauth_client_json(raw_json)
+            client_id = parsed["client_id"]
+            client_secret = parsed["client_secret"]
+            default_redir = parsed["redirect_uri"]
+        else:
+            client_id = str(body.get("client_id") or "").strip()
+            client_secret = str(body.get("client_secret") or "").strip()
+            default_redir = ""
+
+        acc_raw = body.get("account_id")
+        acc_id = int(acc_raw) if acc_raw not in (None, "", 0, "0") else None
+        if acc_id is not None and (not client_id or not client_secret):
+            prev = self.pg.get_calendar_account(acc_id, include_secrets=True)
+            if prev:
+                pcreds = prev.get("credentials") or {}
+                client_id = client_id or str(pcreds.get("client_id") or "")
+                client_secret = client_secret or str(pcreds.get("client_secret") or "")
+                default_redir = default_redir or str(pcreds.get("redirect_uri") or "")
+
+        if not client_id or not client_secret:
+            raise ValueError("Podaj Client ID i Client Secret (lub wklej JSON klienta OAuth2 z Google Cloud Console)")
+
+        redir_in = str(body.get("redirect_uri") or "").strip()
+        origin_cb = f"{request_origin.rstrip('/')}/api/calendars/google/oauth/callback" if request_origin else ""
+        redirect_uri = redir_in or default_redir or origin_cb or DEFAULT_OAUTH_REDIRECT_URI
+        read_write = bool(body.get("read_write", True))
+        label = str(body.get("label") or "").strip() or "Konto Google"
+        owner_id = str(body.get("owner_id") or "household").strip().lower()
+
+        acc = self.pg.upsert_calendar_account(
+            account_id=acc_id,
+            provider="google",
+            auth_type="oauth2",
+            label=label,
+            owner_id=owner_id,
+            credentials={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "redirect_uri": redirect_uri,
+                "read_write": read_write,
+            },
+            status="pending",
+            last_error="",
+        )
+        state = f"alfred_gcal_{acc['account_id']}_{secrets.token_urlsafe(16)}"
+        # Prune old states (>30 min)
+        now_m = time.monotonic()
+        self._google_oauth_states = {
+            k: v for k, v in self._google_oauth_states.items() if (now_m - float(v.get("created_m") or 0)) < 1800
+        }
+        self._google_oauth_states[state] = {
+            "account_id": acc["account_id"],
+            "redirect_uri": redirect_uri,
+            "created_m": now_m,
+        }
+        auth_url = build_google_oauth_url(
+            client_id=client_id,
+            redirect_uri=redirect_uri,
+            state=state,
+            read_write=read_write,
+        )
+        return {
+            "ok": True,
+            "account": acc,
+            "auth_url": auth_url,
+            "redirect_uri": redirect_uri,
+            "state": state,
+        }
+
+    def complete_google_oauth_account(
+        self,
+        *,
+        account_id: int | None = None,
+        code_or_url: str = "",
+        state: str = "",
+    ) -> dict[str, Any]:
+        eff_acc_id = int(account_id) if account_id not in (None, 0) else None
+        override_redir = ""
+        if state and state in self._google_oauth_states:
+            st_meta = self._google_oauth_states.pop(state)
+            eff_acc_id = eff_acc_id or int(st_meta["account_id"])
+            override_redir = str(st_meta.get("redirect_uri") or "")
+        if eff_acc_id is None:
+            raise ValueError("Brak ID konta Google (lub wygasł token state) — rozpocznij autoryzację ponownie")
+
+        acc_full = self.pg.get_calendar_account(eff_acc_id, include_secrets=True)
+        if acc_full is None:
+            raise ValueError(f"Nie znaleziono konta Google #{eff_acc_id}")
+        creds = dict(acc_full.get("credentials") or {})
+        cal = self._refresh_calendar_connector()
+        gclient = cal._get_google_client()
+        tokens = gclient.exchange_oauth_code(
+            client_id=str(creds.get("client_id") or ""),
+            client_secret=str(creds.get("client_secret") or ""),
+            code=code_or_url,
+            redirect_uri=override_redir or str(creds.get("redirect_uri") or ""),
+        )
+        acc = self.pg.update_calendar_account_tokens(eff_acc_id, credentials=tokens, status="connected", last_error="")
+        remote_cals: list[dict[str, Any]] = []
+        try:
+            remote_cals = gclient.list_remote_calendars(self.pg, eff_acc_id)
+            acc = self.pg.get_calendar_account(eff_acc_id, include_secrets=False) or acc
+        except Exception as exc:
+            log.warning("Post-OAuth remote calendar discovery failed for #%d: %s", eff_acc_id, exc)
+        self._invalidate_calendar_caches()
+        return {"ok": True, "account": acc, "remote_calendars": remote_cals}
+
+    def save_google_service_account(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        from .calendar_service import parse_google_service_account_json  # noqa: PLC0415
+
+        raw_json = str(body.get("service_account_json") or "").strip()
+        parsed = parse_google_service_account_json(raw_json)
+        read_write = bool(body.get("read_write", True))
+        label = str(body.get("label") or "").strip() or f"Service Account ({parsed['client_email'].split('@')[0]})"
+        owner_id = str(body.get("owner_id") or "household").strip().lower()
+        acc_raw = body.get("account_id")
+        acc_id = int(acc_raw) if acc_raw not in (None, "", 0, "0") else None
+
+        acc = self.pg.upsert_calendar_account(
+            account_id=acc_id,
+            provider="google",
+            auth_type="service_account",
+            label=label,
+            owner_id=owner_id,
+            email=parsed["client_email"],
+            credentials={**parsed, "read_write": read_write},
+            status="pending",
+            last_error="",
+        )
+        cal = self._refresh_calendar_connector()
+        gclient = cal._get_google_client()
+        # Verify key & mint initial token immediately
+        tok = gclient.fetch_service_account_token(
+            client_email=parsed["client_email"],
+            private_key=parsed["private_key"],
+            token_uri=parsed["token_uri"],
+            read_write=read_write,
+        )
+        acc = self.pg.update_calendar_account_tokens(
+            acc["account_id"],
+            credentials=tok,
+            email=parsed["client_email"],
+            status="connected",
+            last_error="",
+        )
+        remote_cals: list[dict[str, Any]] = []
+        try:
+            remote_cals = gclient.list_remote_calendars(self.pg, acc["account_id"])
+        except Exception as exc:
+            log.debug("Service Account calendarList discovery returned warning: %s", exc)
+        self._invalidate_calendar_caches()
+        return {
+            "ok": True,
+            "account": acc,
+            "service_email": parsed["client_email"],
+            "remote_calendars": remote_cals,
+        }
+
+    def discover_google_account_calendars(self, account_id: int) -> dict[str, Any]:
+        cal = self._refresh_calendar_connector()
+        gclient = cal._get_google_client()
+        remote = gclient.list_remote_calendars(self.pg, int(account_id))
+        attached = {
+            str(c.get("google_calendar_id") or ""): c["calendar_id"]
+            for c in self.pg.list_calendar_sources(enabled_only=False, include_vaults=True, source_type="google")
+            if c.get("account_id") == int(account_id)
+        }
+        for rc in remote:
+            rc["attached_calendar_id"] = attached.get(rc["google_calendar_id"])
+        acc = self.pg.get_calendar_account(int(account_id), include_secrets=False)
+        return {"ok": True, "account": acc, "remote_calendars": remote}
+
+    def delete_google_account(self, account_id: int) -> dict[str, Any]:
+        res = self.pg.delete_calendar_account(int(account_id))
+        self._invalidate_calendar_caches()
+        return res
+
+    def list_calendar_events_api(self, *, days: int = 14, calendar_id: int | None = None) -> dict[str, Any]:
+        cal = self._refresh_calendar_connector()
+        cids = [int(calendar_id)] if calendar_id not in (None, 0) else None
+        events = cal.upcoming_events(
+            days=max(1, min(90, int(days or 14))),
+            calendar_ids=cids,
+            include_vaults=bool(self.debug_mode),
+        )
+        items: list[dict[str, Any]] = []
+        for ev in events:
+            est = self.travel.estimate(ev.location, description=ev.description)
+            items.append(
+                {
+                    "uid": ev.uid,
+                    "google_event_id": ev.google_event_id,
+                    "html_link": ev.html_link,
+                    "title": ev.summary,
+                    "start": ev.start.isoformat(),
+                    "end": ev.end.isoformat() if ev.end else None,
+                    "all_day": bool(ev.all_day),
+                    "location": ev.location,
+                    "description": ev.description,
+                    "owner": ev.owner,
+                    "scope": ev.scope,
+                    "is_work_busy": bool(ev.is_work_busy),
+                    "calendar_id": ev.calendar_id,
+                    "calendar_name": ev.calendar_name,
+                    "category": ev.category,
+                    "source_type": ev.source_type,
+                    "color": ev.color,
+                    "travel_label": est.label,
+                    "travel_minutes": est.minutes,
+                }
+            )
+        return {"ok": True, "days": int(days), "count": len(items), "events": items}
+
+    def create_calendar_event_api(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        cal = self._refresh_calendar_connector()
+        cid_raw = body.get("calendar_id")
+        cid = int(cid_raw) if cid_raw not in (None, "", 0, "0") else None
+        allowed = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") if self.debug_mode else ("HOUSEHOLD", "PRIVATE:przemek")
+        raw_att = body.get("attendees")
+        att_list = (
+            [str(x).strip() for x in raw_att if str(x).strip()]
+            if isinstance(raw_att, list)
+            else [x.strip() for x in str(raw_att or "").split(",") if x.strip()]
+        )
+        created = cal.create_event(
+            title=str(body.get("title") or "").strip(),
+            start=str(body.get("start") or "").strip(),
+            end=str(body.get("end") or "").strip() or None,
+            duration_minutes=int(body.get("duration_minutes") or 60),
+            location=str(body.get("location") or "").strip(),
+            description=str(body.get("description") or "").strip(),
+            all_day=bool(body.get("all_day", False)),
+            attendees=att_list,
+            calendar_id=cid,
+            target_calendar=str(body.get("target_calendar") or body.get("calendar") or "").strip(),
+            requester_id=str(body.get("requester_id") or "przemek").strip().lower(),
+            allowed_scopes=allowed,
+        )
+        self._invalidate_calendar_caches()
+        return created
+
+    def delete_calendar_event_api(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        cal = self._refresh_calendar_connector()
+        cid = int(body.get("calendar_id") or 0)
+        gev_id = str(body.get("google_event_id") or "").strip()
+        allowed = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") if self.debug_mode else ("HOUSEHOLD", "PRIVATE:przemek")
+        res = cal.delete_event(calendar_id=cid, google_event_id=gev_id, allowed_scopes=allowed)
+        self._invalidate_calendar_caches()
+        return res
 
     def simulate_or_send_proactive_test(self, body: dict[str, Any]) -> dict[str, Any]:
         self._ensure_proactive_tts()
@@ -8889,6 +9309,53 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             limit=int((qs.get("limit") or ["150"])[0]),
                         )
                     )
+                elif path == "/api/calendars/overview":
+                    proto = self.headers.get("X-Forwarded-Proto") or "https"
+                    host_hdr = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+                    origin = f"{proto}://{host_hdr}" if host_hdr else ""
+                    self._send_json(ctx.get_calendars_overview(request_origin=origin))
+                elif path == "/api/calendars/events":
+                    days_v = int((qs.get("days") or ["14"])[0])
+                    cid_q = (qs.get("calendar_id") or [""])[0].strip()
+                    cid_v = int(cid_q) if cid_q.isdigit() and int(cid_q) > 0 else None
+                    self._send_json(ctx.list_calendar_events_api(days=days_v, calendar_id=cid_v))
+                elif path == "/api/calendars/google/account/discover":
+                    aid_v = int((qs.get("account_id") or ["0"])[0])
+                    self._send_json(ctx.discover_google_account_calendars(aid_v))
+                elif path == "/api/calendars/google/oauth/callback":
+                    err_q = (qs.get("error") or [""])[0]
+                    code_q = (qs.get("code") or [""])[0]
+                    state_q = (qs.get("state") or [""])[0]
+                    if err_q:
+                        html_msg = (
+                            "<!doctype html><meta charset='utf-8'><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:32px'>"
+                            f"<h2>❌ Autoryzacja Google przerwana</h2><p>{html.escape(err_q)}</p>"
+                            "<p><a href='/#calendars/accounts' style='color:#60a5fa'>← Wróć do panelu Alfreda</a></p></body>"
+                        )
+                    else:
+                        try:
+                            res_cb = ctx.complete_google_oauth_account(code_or_url=code_q, state=state_q)
+                            em = html.escape(str((res_cb.get("account") or {}).get("email") or "Google"))
+                            n_rc = len(res_cb.get("remote_calendars") or [])
+                            html_msg = (
+                                "<!doctype html><meta charset='utf-8'><meta http-equiv='refresh' content='2;url=/#calendars/accounts'>"
+                                "<body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:32px'>"
+                                f"<h2>✅ Połączono konto Google ({em})</h2>"
+                                f"<p>Wykryto kalendarzy: <strong>{n_rc}</strong>. Przekierowanie do panelu Alfreda…</p>"
+                                "<p><a href='/#calendars/accounts' style='color:#60a5fa'>Przejdź teraz →</a></p></body>"
+                            )
+                        except Exception as exc_cb:
+                            html_msg = (
+                                "<!doctype html><meta charset='utf-8'><body style='font-family:sans-serif;background:#0f172a;color:#f8fafc;padding:32px'>"
+                                f"<h2>❌ Błąd wymiany tokenu Google OAuth2</h2><p>{html.escape(str(exc_cb))}</p>"
+                                "<p><a href='/#calendars/accounts' style='color:#60a5fa'>← Wróć do panelu Alfreda</a></p></body>"
+                            )
+                    raw_b = html_msg.encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/html; charset=utf-8")
+                    self.send_header("Content-Length", str(len(raw_b)))
+                    self.end_headers()
+                    self.wfile.write(raw_b)
                 elif path == "/api/persons":
                     self._send_json(ctx.list_persons_overview())
                 elif path == "/api/persons/contacts":
@@ -9923,6 +10390,35 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.sync_sentiment_learning_overrides())
                 elif path == "/api/sentiment/learning/test":
                     self._send_json(ctx.test_sentiment_learning(str(body.get("text") or "")))
+                elif path == "/api/calendars/source/save":
+                    self._send_json(ctx.save_calendar_source(body))
+                elif path == "/api/calendars/source/delete":
+                    self._send_json(ctx.delete_calendar_source(int(body.get("calendar_id") or 0)))
+                elif path == "/api/calendars/source/test":
+                    self._send_json(ctx.test_calendar_source(body))
+                elif path == "/api/calendars/google/account/oauth/init":
+                    proto = self.headers.get("X-Forwarded-Proto") or "https"
+                    host_hdr = self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or ""
+                    origin = f"{proto}://{host_hdr}" if host_hdr else ""
+                    self._send_json(ctx.init_google_oauth_account(body, request_origin=origin))
+                elif path == "/api/calendars/google/account/oauth/complete":
+                    acc_raw = body.get("account_id")
+                    acc_v = int(acc_raw) if acc_raw not in (None, "", 0, "0") else None
+                    self._send_json(
+                        ctx.complete_google_oauth_account(
+                            account_id=acc_v,
+                            code_or_url=str(body.get("code_or_url") or body.get("code") or ""),
+                            state=str(body.get("state") or ""),
+                        )
+                    )
+                elif path == "/api/calendars/google/account/service-account":
+                    self._send_json(ctx.save_google_service_account(body))
+                elif path == "/api/calendars/google/account/delete":
+                    self._send_json(ctx.delete_google_account(int(body.get("account_id") or 0)))
+                elif path == "/api/calendars/events/create":
+                    self._send_json(ctx.create_calendar_event_api(body))
+                elif path == "/api/calendars/events/delete":
+                    self._send_json(ctx.delete_calendar_event_api(body))
                 elif path == "/api/audio/tts":
                     steps_raw = body.get("supertonic_steps")
                     steps_val = int(steps_raw) if steps_raw not in (None, "") else None

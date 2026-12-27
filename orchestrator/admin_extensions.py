@@ -2643,7 +2643,7 @@ class AdminExtensions:
             "latency_ms": round((time.monotonic() - t0) * 1000, 1),
             "preview": [
                 {
-                    "title": e.title,
+                    "title": e.summary,
                     "start": e.start.isoformat(),
                     "location": e.location,
                 }
@@ -3142,6 +3142,33 @@ class AdminExtensions:
             except Exception:
                 pass
 
+        calendar_sources_safe: list[dict[str, Any]] = []
+        if hasattr(self.ctx.pg, "list_calendar_sources"):
+            try:
+                for cs in self.ctx.pg.list_calendar_sources(enabled_only=False, include_vaults=True):
+                    calendar_sources_safe.append(
+                        {
+                            k: cs.get(k)
+                            for k in (
+                                "name",
+                                "source_type",
+                                "category",
+                                "owner_id",
+                                "scope",
+                                "access_mode",
+                                "is_work_busy",
+                                "is_default_write",
+                                "enabled",
+                                "color",
+                                "ics_url",
+                                "google_calendar_id",
+                                "timezone",
+                            )
+                        }
+                    )
+            except Exception:
+                pass
+
         return {
             "schema": "alfred-config-snapshot-v1",
             "exported_at": dt.datetime.now().astimezone().isoformat(),
@@ -3150,6 +3177,7 @@ class AdminExtensions:
             "chat_scope_overrides": overrides,
             "ignored_chats": ignored_chats,
             "sentiment_training_examples": sentiment_learning,
+            "calendar_sources": calendar_sources_safe,
             "config": safe_config,
         }
 

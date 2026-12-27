@@ -37,6 +37,7 @@
     alfred_get_sentiment_summary: '{"days": 30, "category": "all"}',
     alfred_memory_stats: "{}",
     alfred_remember_fact: '{"content": "Przykładowy fakt testowy", "category": "fact"}',
+    alfred_create_calendar_event: '{"title": "Wizyta u dentysty", "start": "2026-12-28T15:00", "calendar": "wspolny"}',
   };
 
   function _fmtDateShort(iso) {
@@ -1005,6 +1006,8 @@
       ws.loadSttConfig();
     } else if (tab === "sentiment" && sub === "settings") {
       ws.loadSentimentLearning();
+    } else if (tab === "calendars") {
+      ws.loadCalendarsTab(sub || "sources");
     }
   };
 
@@ -1264,6 +1267,589 @@
   }
 
   // =========================================================================
+  // 13. MULTI-CALENDAR INTEGRATIONS (Google Calendar R/W + ICS Feeds)
+  // =========================================================================
+
+  let calOverviewCache = null;
+
+  const CAL_CAT_BADGES = {
+    shared: ["pill-ok", "💑 Wspólny"],
+    private: ["pill-vault", "🔐 Prywatny"],
+    work: ["pill-warn", "💼 Służbowy"],
+    family: ["pill-blue", "👨‍👩‍👦 Rodzinny"],
+  };
+
+  function _syncCalSourceFormVisibility() {
+    const t = $("#cal-src-type")?.value || "google";
+    $("#cal-src-google-fields")?.classList.toggle("hidden", t !== "google");
+    $("#cal-src-ics-fields")?.classList.toggle("hidden", t !== "ics");
+    const defChk = $("#cal-src-default-write");
+    if (defChk) {
+      const canW = t === "google" && ($("#cal-src-access-mode")?.value || "read_write") === "read_write";
+      defChk.disabled = !canW;
+      if (!canW) defChk.checked = false;
+    }
+  }
+
+  function _syncCalScopeDefaults() {
+    const cat = $("#cal-src-category")?.value || "shared";
+    const ownSel = $("#cal-src-owner");
+    const scSel = $("#cal-src-scope");
+    const wbChk = $("#cal-src-work-busy");
+    if (cat === "shared" || cat === "family") {
+      if (ownSel && !$("#cal-src-id")?.value) ownSel.value = "household";
+      if (scSel) scSel.value = "HOUSEHOLD";
+      if (wbChk) wbChk.checked = false;
+    } else if (cat === "work") {
+      if (ownSel && ownSel.value === "household") ownSel.value = "przemek";
+      const o = ownSel?.value || "przemek";
+      if (scSel) scSel.value = o === "marta" ? "PRIVATE:marta" : "PRIVATE:przemek";
+      if (wbChk && !$("#cal-src-id")?.value) wbChk.checked = true;
+    } else if (cat === "private") {
+      if (ownSel && ownSel.value === "household") ownSel.value = "przemek";
+      const o = ownSel?.value || "przemek";
+      if (scSel) scSel.value = o === "marta" ? "PRIVATE:marta" : "PRIVATE:przemek";
+    }
+  }
+
+  function _resetCalSourceForm() {
+    if ($("#cal-src-id")) $("#cal-src-id").value = "";
+    if ($("#cal-src-form-title")) $("#cal-src-form-title").textContent = "➕ Dodaj kalendarz (Google Calendar R/W lub ICS)";
+    $("#btn-cal-src-cancel-edit")?.classList.add("hidden");
+    if ($("#cal-src-name")) $("#cal-src-name").value = "";
+    if ($("#cal-src-ics-url")) $("#cal-src-ics-url").value = "";
+    if ($("#cal-src-google-id")) $("#cal-src-google-id").value = "primary";
+    if ($("#cal-src-default-write")) $("#cal-src-default-write").checked = false;
+    if ($("#cal-src-work-busy")) $("#cal-src-work-busy").checked = false;
+    if ($("#cal-src-enabled")) $("#cal-src-enabled").checked = true;
+    _syncCalSourceFormVisibility();
+  }
+
+  function renderCalendarsOverview(data) {
+    if (!data) return;
+    calOverviewCache = data;
+    const st = data.stats || {};
+    const cals = data.calendars || [];
+    const accs = data.accounts || [];
+    const legacy = data.legacy_ics_feeds || [];
+
+    const navB = $("#nav-badge-calendars");
+    if (navB) {
+      navB.textContent = String(st.total || 0);
+      navB.classList.toggle("hidden", !(st.total > 0));
+    }
+    const hdr = $("#cal-header-pill");
+    if (hdr) {
+      hdr.textContent = `${st.total || 0} kalendarzy • ${st.rw_count || 0} R/W • ${st.accounts_connected || 0} kont Google`;
+      hdr.className = `pill ${st.rw_count > 0 ? "pill-ok" : (st.total > 0 ? "pill-blue" : "pill-muted")}`;
+    }
+    const pills = $("#cal-summary-pills");
+    if (pills) {
+      pills.innerHTML = [
+        `<span class="pill ${st.rw_count > 0 ? "pill-ok" : "pill-warn"}">✏️ Google R/W (zapis): <strong>${st.rw_count || 0}</strong></span>`,
+        `<span class="pill pill-blue">🟢 Google ogółem: ${st.google_count || 0}</span>`,
+        `<span class="pill pill-muted">📄 ICS (.ics): ${st.ics_count || 0}</span>`,
+        `<span class="pill ${st.accounts_connected > 0 ? "pill-ok" : "pill-muted"}">🔑 Konta Google: ${st.accounts_connected || 0} / ${st.accounts_total || 0}</span>`,
+      ].join("");
+    }
+
+    // Legacy .env ICS box
+    const legBox = $("#cal-legacy-ics-box");
+    if (legBox) {
+      if (legacy.length) {
+        legBox.classList.remove("hidden");
+        legBox.innerHTML = `<div class="alert alert-info">
+          <strong>📄 Wykryto ${legacy.length} feed(y) ICS z <code>.env</code> (<code>ALFRED_CALENDAR_ICS_URLS</code>):</strong>
+          <div class="mt-4">${legacy
+            .map(
+              (l, idx) => `<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap">
+                <span><code>${esc(l.url.slice(0, 80))}</code> <span class="pill pill-muted">${esc(l.scope)}</span></span>
+                <button type="button" class="btn btn-secondary btn-xs" data-cal-migrate-legacy="${idx}">📥 Przenieś do bazy</button>
+              </div>`
+            )
+            .join("")}</div>
+        </div>`;
+      } else {
+        legBox.classList.add("hidden");
+        legBox.innerHTML = "";
+      }
+    }
+
+    // Main sources table
+    const tbody = $("#cal-sources-tbody");
+    if (tbody) {
+      tbody.innerHTML = cals.length
+        ? cals
+            .map((c) => {
+              const [catCls, catLbl] = CAL_CAT_BADGES[c.category] || ["pill-muted", c.category || "shared"];
+              const isGoogle = c.source_type === "google";
+              const isRw = isGoogle && c.access_mode === "read_write";
+              const srcBadge = isGoogle
+                ? `<span class="pill ${isRw ? "pill-ok" : "pill-blue"}">${isRw ? "🟢 Google R/W" : "🟢 Google R/O"}</span>`
+                : `<span class="pill pill-muted">📄 ICS (R/O)</span>`;
+              const subSrc = isGoogle
+                ? `${esc(c.account_email || c.account_label || "Google")} • <code>${esc(c.google_calendar_id)}</code>`
+                : `<code>${esc(String(c.ics_url || "").slice(0, 56))}${String(c.ics_url || "").length > 56 ? "…" : ""}</code>`;
+              const syncCell = c.last_error
+                ? `<span class="pill pill-err" title="${esc(c.last_error)}">⚠️ Błąd</span><div class="muted-note mt-4" style="font-size:11px">${esc(c.last_error.slice(0, 64))}</div>`
+                : `<span class="pill pill-muted">${c.events_count || 0} wyd.</span><div class="muted-note mt-4" style="font-size:11px">${_fmtDateShort(c.last_sync_at)}</div>`;
+              const defCell = isRw
+                ? `<button type="button" class="btn ${c.is_default_write ? "btn-primary" : "btn-secondary"} btn-xs" data-cal-set-default="${c.calendar_id}" title="Ustaw jako domyślny kalendarz zapisu dla zakresu ${esc(c.scope)}">${c.is_default_write ? "⭐ Domyślny" : "☆ Ustaw"}</button>`
+                : '<span class="muted-note">— (R/O)</span>';
+              return `<tr style="${c.enabled ? "" : "opacity:0.55"}">
+                <td>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${esc(c.color || "#3b82f6")}"></span>
+                    <strong>${esc(c.name)}</strong>
+                    ${c.enabled ? "" : '<span class="pill pill-muted">WYŁ.</span>'}
+                  </div>
+                  <div class="dbg-pills mt-4">
+                    <span class="pill ${catCls}">${catLbl}</span>
+                    ${c.is_work_busy ? '<span class="pill pill-warn">🙈 work_busy</span>' : ""}
+                  </div>
+                </td>
+                <td>
+                  ${srcBadge}
+                  <div class="muted-note mt-4" style="font-size:11px">${subSrc}</div>
+                </td>
+                <td>
+                  ${scopePillHtml(c.scope)}
+                  <div class="muted-note mt-4" style="font-size:11px">właściciel: ${esc(c.owner_id)}</div>
+                </td>
+                <td>${defCell}</td>
+                <td>${syncCell}</td>
+                <td>
+                  <div class="btn-row" style="gap:4px">
+                    <button type="button" class="btn btn-secondary btn-xs" data-cal-test="${c.calendar_id}" title="Przetestuj pobieranie wydarzeń">🔄 Test</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-cal-edit="${c.calendar_id}" title="Edytuj kalendarz">✏️</button>
+                    <button type="button" class="btn btn-danger btn-xs" data-cal-del="${c.calendar_id}" title="Usuń kalendarz">🗑️</button>
+                  </div>
+                </td>
+              </tr>`;
+            })
+            .join("")
+        : '<tr><td colspan="6" class="muted-note">Brak skonfigurowanych kalendarzy — dodaj kalendarz ICS poniżej albo połącz konto Google (OAuth2 / Service Account), aby włączyć odczyt i zapis R/W.</td></tr>';
+    }
+
+    // Populate account dropdown in add/edit source form
+    const accSel = $("#cal-src-account-id");
+    if (accSel) {
+      const prevA = accSel.value;
+      if (accs.length) {
+        accSel.innerHTML = accs
+          .map(
+            (a) =>
+              `<option value="${a.account_id}">${esc(a.label)}${a.email ? ` (${esc(a.email)})` : ""} [${a.status === "connected" ? "OK" : a.status}]</option>`
+          )
+          .join("");
+        if (prevA && accs.some((a) => String(a.account_id) === String(prevA))) accSel.value = prevA;
+      } else {
+        accSel.innerHTML = '<option value="">— brak podpiętych kont Google (dodaj w zakładce Konta Google) —</option>';
+      }
+    }
+
+    // Accounts list in subtab 2
+    if ($("#cal-acc-cnt-pill")) $("#cal-acc-cnt-pill").textContent = `${accs.length} kont`;
+    const accList = $("#cal-accounts-list");
+    if (accList) {
+      accList.innerHTML = accs.length
+        ? accs
+            .map((a) => {
+              const stCls = a.status === "connected" ? "pill-ok" : (a.status === "error" ? "pill-err" : "pill-warn");
+              const stLbl = a.status === "connected" ? "🟢 Połączono" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje na kod");
+              const m = a.credentials_meta || {};
+              const saCopy = m.service_email
+                ? `<button type="button" class="btn btn-secondary btn-xs" data-cal-copy-text="${esc(m.service_email)}" title="Skopiuj adres Service Account, aby udostępnić mu kalendarze w Google Calendar">📋 Kopiuj email SA</button>`
+                : "";
+              return `<div class="subcard" style="padding:10px 12px">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                  <div>
+                    <strong>${esc(a.label)}</strong>
+                    <span class="pill ${stCls}">${stLbl}</span>
+                    <span class="pill pill-purple">${a.auth_type === "service_account" ? "🛡️ Service Account" : "🌐 OAuth2"}</span>
+                    <span class="pill pill-muted">${a.calendars_count || 0} kal.</span>
+                    <div class="muted-note mt-4" style="font-size:12px">
+                      ${a.email ? `<code>${esc(a.email)}</code> • ` : ""}właściciel: <strong>${esc(a.owner_id)}</strong>
+                      ${m.client_id_masked ? ` • client: <code>${esc(m.client_id_masked)}</code>` : ""}
+                      ${a.last_sync_at ? ` • ost. sync: ${_fmtDateShort(a.last_sync_at)}` : ""}
+                    </div>
+                    ${a.last_error ? `<div class="alert alert-err mt-4" style="padding:5px 8px;font-size:11.5px">${esc(a.last_error)}</div>` : ""}
+                  </div>
+                  <div class="btn-row" style="gap:6px">
+                    ${saCopy}
+                    ${a.status === "connected" ? `<button type="button" class="btn btn-primary btn-xs" data-cal-discover="${a.account_id}">🔍 Wykryj kalendarze</button>` : ""}
+                    <button type="button" class="btn btn-danger btn-xs" data-cal-del-acc="${a.account_id}">🗑️ Odłącz</button>
+                  </div>
+                </div>
+              </div>`;
+            })
+            .join("")
+        : '<div class="muted-note">Brak podłączonych kont Google. Skonfiguruj konto OAuth2 albo Service Account poniżej.</div>';
+    }
+
+    // Update OAuth redirect URI placeholder if untouched
+    const redirInput = $("#gcal-oauth-redir");
+    if (redirInput && !redirInput.dataset.userEdited && data.oauth_localhost_callback_url) {
+      redirInput.value = data.oauth_localhost_callback_url;
+    }
+
+    // Populate Events subtab dropdowns (R/W targets + filter)
+    const rwCals = cals.filter((c) => c.enabled && c.source_type === "google" && c.access_mode === "read_write");
+    if ($("#cal-rw-avail-pill")) {
+      $("#cal-rw-avail-pill").textContent = `${rwCals.length} kalendarzy R/W`;
+      $("#cal-rw-avail-pill").className = `pill ${rwCals.length > 0 ? "pill-ok" : "pill-warn"}`;
+    }
+    const evCalSel = $("#cal-ev-calendar");
+    if (evCalSel) {
+      const prev = evCalSel.value;
+      evCalSel.innerHTML = rwCals.length
+        ? rwCals
+            .map(
+              (c) =>
+                `<option value="${c.calendar_id}">${c.is_default_write ? "⭐ " : ""}${esc(c.name)} (${esc(c.scope)} • ${esc(c.category)})</option>`
+            )
+            .join("")
+        : '<option value="">— brak kalendarzy Google w trybie R/W —</option>';
+      if (prev && rwCals.some((c) => String(c.calendar_id) === String(prev))) evCalSel.value = prev;
+    }
+    const filtCalSel = $("#cal-ev-filter-cal");
+    if (filtCalSel) {
+      const prevF = filtCalSel.value;
+      filtCalSel.innerHTML =
+        '<option value="">🌐 Wszystkie kalendarze</option>' +
+        cals.map((c) => `<option value="${c.calendar_id}">${esc(c.name)} (${esc(c.source_type)})</option>`).join("");
+      if (prevF && cals.some((c) => String(c.calendar_id) === String(prevF))) filtCalSel.value = prevF;
+    }
+
+    // Default start datetime-local in event creation form (+1h rounded)
+    const stInp = $("#cal-ev-start");
+    if (stInp && !stInp.value) {
+      const d = new Date(Date.now() + 3600 * 1000);
+      d.setMinutes(0, 0, 0);
+      const pad = (n) => String(n).padStart(2, "0");
+      stInp.value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:00`;
+    }
+  }
+
+  ws.loadCalendarsOverview = async function loadCalendarsOverview() {
+    if (!$("#tab-calendars")) return;
+    try {
+      const data = await apiJson("/api/calendars/overview");
+      renderCalendarsOverview(data);
+    } catch (err) {
+      if ($("#cal-header-pill")) {
+        $("#cal-header-pill").textContent = `Błąd: ${err.message}`;
+        $("#cal-header-pill").className = "pill pill-err";
+      }
+    }
+  };
+
+  ws.loadCalendarEvents = async function loadCalendarEvents() {
+    const tbody = $("#cal-events-tbody");
+    if (!tbody) return;
+    const days = Number($("#cal-ev-filter-days")?.value || 14);
+    const cid = ($("#cal-ev-filter-cal")?.value || "").trim();
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-note">⏳ Pobieram wydarzenia ze wszystkich kalendarzy…</td></tr>';
+    try {
+      const data = await apiJson(`/api/calendars/events?days=${encodeURIComponent(days)}&calendar_id=${encodeURIComponent(cid)}`);
+      const evs = data.events || [];
+      if ($("#cal-events-cnt-pill")) $("#cal-events-cnt-pill").textContent = `${evs.length} wydarzeń`;
+      const rwSet = new Set(
+        (calOverviewCache?.calendars || [])
+          .filter((c) => c.source_type === "google" && c.access_mode === "read_write")
+          .map((c) => c.calendar_id)
+      );
+      tbody.innerHTML = evs.length
+        ? evs
+            .map((ev) => {
+              const canDel = ev.source_type === "google" && ev.google_event_id && rwSet.has(ev.calendar_id);
+              const whenStr = ev.all_day ? `${String(ev.start || "").slice(0, 10)} (cały dzień)` : _fmtDateShort(ev.start);
+              return `<tr>
+                <td style="white-space:nowrap"><strong>${esc(whenStr)}</strong></td>
+                <td>
+                  <strong>${esc(ev.title)}</strong>
+                  ${ev.description ? `<div class="muted-note mt-4" style="font-size:11.5px">${esc(ev.description.slice(0, 160))}</div>` : ""}
+                </td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                    <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(ev.color || "#3b82f6")}"></span>
+                    <span>${esc(ev.calendar_name || "Kalendarz")}</span>
+                  </div>
+                  <div class="mt-4">${scopePillHtml(ev.scope)}</div>
+                </td>
+                <td>
+                  ${ev.location ? `<div>📍 ${esc(ev.location)}</div>` : '<span class="muted-note">—</span>'}
+                  ${ev.travel_minutes > 0 ? `<div class="muted-note mt-4" style="font-size:11px">🚗 ${esc(ev.travel_label)}</div>` : ""}
+                </td>
+                <td>
+                  <div class="btn-row" style="gap:4px">
+                    ${ev.html_link ? `<a href="${esc(ev.html_link)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🔗 Google</a>` : ""}
+                    ${canDel ? `<button type="button" class="btn btn-danger btn-xs" data-cal-del-ev="${esc(ev.google_event_id)}" data-cal-del-ev-cid="${ev.calendar_id}">🗑️ Usuń</button>` : ""}
+                  </div>
+                </td>
+              </tr>`;
+            })
+            .join("")
+        : '<tr><td colspan="5" class="muted-note">Brak nadchodzących wydarzeń w wybranym oknie czasowym.</td></tr>';
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="5" class="alert alert-err">${esc(err.message)}</td></tr>`;
+    }
+  };
+
+  ws.loadCalendarsTab = async function loadCalendarsTab(sub = "sources") {
+    await ws.loadCalendarsOverview();
+    if (sub === "events") {
+      await ws.loadCalendarEvents();
+    }
+  };
+
+  async function saveCalendarSourceFromForm() {
+    const btn = $("#btn-cal-src-save");
+    const box = $("#cal-src-result");
+    const stype = $("#cal-src-type")?.value || "google";
+    const gSelVal = ($("#cal-src-google-id-select")?.value || "").trim();
+    const gTxtVal = ($("#cal-src-google-id")?.value || "").trim();
+    const payload = {
+      calendar_id: $("#cal-src-id")?.value ? Number($("#cal-src-id").value) : null,
+      name: ($("#cal-src-name")?.value || "").trim(),
+      source_type: stype,
+      category: $("#cal-src-category")?.value || "shared",
+      owner_id: $("#cal-src-owner")?.value || "household",
+      scope: $("#cal-src-scope")?.value || "HOUSEHOLD",
+      access_mode: stype === "google" ? ($("#cal-src-access-mode")?.value || "read_write") : "read_only",
+      is_work_busy: !!$("#cal-src-work-busy")?.checked,
+      is_default_write: !!$("#cal-src-default-write")?.checked,
+      enabled: !!$("#cal-src-enabled")?.checked,
+      color: $("#cal-src-color")?.value || "#3b82f6",
+      ics_url: stype === "ics" ? ($("#cal-src-ics-url")?.value || "").trim() : "",
+      account_id: stype === "google" && $("#cal-src-account-id")?.value ? Number($("#cal-src-account-id").value) : null,
+      google_calendar_id: stype === "google" ? (gTxtVal || gSelVal || "primary") : "",
+    };
+    if (!payload.name) {
+      showToast("Podaj nazwę kalendarza", true);
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiJson("/api/calendars/source/save", { method: "POST", body: JSON.stringify(payload) });
+      if (box) {
+        box.innerHTML = `<div class="alert alert-ok">✅ Zapisano kalendarz <strong>${esc(res.calendar?.name)}</strong> (${esc(res.calendar?.source_type)} / ${esc(res.calendar?.access_mode)}).</div>`;
+      }
+      showToast(`💾 Zapisano kalendarz „${res.calendar?.name}”`);
+      _resetCalSourceForm();
+      await ws.loadCalendarsOverview();
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function discoverRemoteGoogleCalendars(accountId, { renderInAccounts = true } = {}) {
+    const aid = Number(accountId || 0);
+    if (!aid) {
+      showToast("Wybierz podłączone konto Google", true);
+      return;
+    }
+    const res = await apiJson(`/api/calendars/google/account/discover?account_id=${encodeURIComponent(aid)}`);
+    const rlist = res.remote_calendars || [];
+    // Always populate select in source form too
+    const sel = $("#cal-src-google-id-select");
+    if (sel) {
+      sel.innerHTML =
+        '<option value="">— wybierz wykryty kalendarz —</option>' +
+        rlist
+          .map(
+            (rc) =>
+              `<option value="${esc(rc.google_calendar_id)}" data-name="${esc(rc.summary)}" data-color="${esc(rc.background_color)}" data-can-write="${rc.can_write ? "1" : "0"}">${rc.primary ? "⭐ " : ""}${esc(rc.summary)} [${rc.can_write ? "R/W" : "R/O"}]</option>`
+          )
+          .join("");
+    }
+    if (!renderInAccounts) {
+      showToast(`🔍 Pobrano ${rlist.length} kalendarzy z Google`);
+      return;
+    }
+    const wrap = $("#cal-discovered-wrap");
+    if (!wrap) return;
+    wrap.classList.remove("hidden");
+    const acc = res.account || {};
+    wrap.innerHTML = `<div class="subcard" style="border-color:rgba(59,130,246,0.5)">
+      <div class="card-header" style="margin-bottom:6px">
+        <strong>🔍 Wykryte kalendarze na koncie: ${esc(acc.label || acc.email || `#${aid}`)} (${rlist.length})</strong>
+        <button type="button" class="btn btn-ghost btn-xs" id="btn-cal-disc-close">✖</button>
+      </div>
+      ${rlist.length
+        ? `<div class="kv-list">${rlist
+            .map((rc) => {
+              const attached = !!rc.attached_calendar_id;
+              return `<div class="home-att-row" style="gap:8px;flex-wrap:wrap">
+                <div>
+                  <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(rc.background_color || "#3b82f6")};margin-right:4px"></span>
+                  <strong>${esc(rc.summary)}</strong>
+                  ${rc.primary ? '<span class="pill pill-blue">Główny</span>' : ""}
+                  <span class="pill ${rc.can_write ? "pill-ok" : "pill-muted"}">${esc(rc.access_role)}</span>
+                  ${attached ? '<span class="pill pill-ok">✅ Już podpięty</span>' : ""}
+                  <div class="muted-note" style="font-size:11px"><code>${esc(rc.google_calendar_id)}</code> • ${esc(rc.timezone || "Europe/Warsaw")}</div>
+                </div>
+                <div class="btn-row" style="gap:4px">
+                  ${rc.can_write ? `<button type="button" class="btn btn-primary btn-xs" data-cal-quick-attach="read_write" data-acc="${aid}" data-gid="${esc(rc.google_calendar_id)}" data-name="${esc(rc.summary)}" data-col="${esc(rc.background_color || "#3b82f6")}" data-tz="${esc(rc.timezone || "Europe/Warsaw")}">+ Podłącz R/W</button>` : ""}
+                  <button type="button" class="btn btn-secondary btn-xs" data-cal-quick-attach="read_only" data-acc="${aid}" data-gid="${esc(rc.google_calendar_id)}" data-name="${esc(rc.summary)}" data-col="${esc(rc.background_color || "#3b82f6")}" data-tz="${esc(rc.timezone || "Europe/Warsaw")}">+ Podłącz R/O</button>
+                </div>
+              </div>`;
+            })
+            .join("")}</div>`
+        : '<div class="muted-note">Brak widocznych kalendarzy. Jeśli to Service Account, udostępnij mu wybrane kalendarze w Google Calendar → Ustawienia i udostępnianie, a następnie kliknij ponownie „Wykryj kalendarze”.</div>'}
+    </div>`;
+  }
+
+  async function initGoogleOAuthFromForm() {
+    const btn = $("#btn-gcal-oauth-init");
+    const box = $("#gcal-oauth-result");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiJson("/api/calendars/google/account/oauth/init", {
+        method: "POST",
+        body: JSON.stringify({
+          label: ($("#gcal-oauth-label")?.value || "").trim() || "Konto Google",
+          owner_id: $("#gcal-oauth-owner")?.value || "przemek",
+          client_json: ($("#gcal-oauth-json")?.value || "").trim(),
+          client_id: ($("#gcal-oauth-cid")?.value || "").trim(),
+          client_secret: ($("#gcal-oauth-csec")?.value || "").trim(),
+          redirect_uri: ($("#gcal-oauth-redir")?.value || "").trim(),
+          read_write: !!$("#gcal-oauth-rw")?.checked,
+        }),
+      });
+      if ($("#gcal-oauth-acc-id")) $("#gcal-oauth-acc-id").value = String(res.account?.account_id || "");
+      if ($("#gcal-oauth-state")) $("#gcal-oauth-state").value = String(res.state || "");
+      if ($("#gcal-oauth-link")) $("#gcal-oauth-link").href = res.auth_url;
+      $("#gcal-oauth-step2")?.classList.remove("hidden");
+      if (box) {
+        box.innerHTML = '<div class="alert alert-info">✅ Link autoryzacji gotowy. Kliknij „Otwórz logowanie Google”, zaloguj się, a następnie wklej kod lub przekierowany adres URL powyżej.</div>';
+      }
+      await ws.loadCalendarsOverview();
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function completeGoogleOAuthFromForm() {
+    const btn = $("#btn-gcal-oauth-complete");
+    const box = $("#gcal-oauth-result");
+    const code = ($("#gcal-oauth-code")?.value || "").trim();
+    if (!code) {
+      showToast("Wklej kod lub pełny URL przekierowania z Google", true);
+      return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiJson("/api/calendars/google/account/oauth/complete", {
+        method: "POST",
+        body: JSON.stringify({
+          account_id: Number($("#gcal-oauth-acc-id")?.value || 0) || null,
+          state: ($("#gcal-oauth-state")?.value || "").trim(),
+          code_or_url: code,
+        }),
+      });
+      if ($("#gcal-oauth-code")) $("#gcal-oauth-code").value = "";
+      $("#gcal-oauth-step2")?.classList.add("hidden");
+      if (box) {
+        box.innerHTML = `<div class="alert alert-ok">✅ Połączono konto Google <strong>${esc(res.account?.email || res.account?.label)}</strong>! Wykryto kalendarzy: <strong>${(res.remote_calendars || []).length}</strong>.</div>`;
+      }
+      showToast(`✅ Połączono konto Google (${res.account?.email || res.account?.label})`);
+      await ws.loadCalendarsOverview();
+      if (res.account?.account_id) {
+        await discoverRemoteGoogleCalendars(res.account.account_id);
+      }
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function saveGoogleServiceAccountFromForm() {
+    const btn = $("#btn-gcal-sa-save");
+    const box = $("#gcal-sa-result");
+    const raw = ($("#gcal-sa-json")?.value || "").trim();
+    if (!raw) {
+      showToast("Wklej zawartość pliku JSON klucza Service Account", true);
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (box) box.innerHTML = '<div class="muted-note">⏳ Weryfikuję klucz RSA i pobieram token Google…</div>';
+    try {
+      const res = await apiJson("/api/calendars/google/account/service-account", {
+        method: "POST",
+        body: JSON.stringify({
+          label: ($("#gcal-sa-label")?.value || "").trim(),
+          owner_id: $("#gcal-sa-owner")?.value || "household",
+          service_account_json: raw,
+          read_write: !!$("#gcal-sa-rw")?.checked,
+        }),
+      });
+      if ($("#gcal-sa-json")) $("#gcal-sa-json").value = "";
+      if (box) {
+        box.innerHTML = `<div class="alert alert-ok">✅ Połączono Service Account <code>${esc(res.service_email)}</code>! Udostępnij temu adresowi wybrane kalendarze w Google Calendar, a następnie kliknij „Wykryj kalendarze”.</div>`;
+      }
+      showToast(`✅ Połączono Service Account (${res.service_email})`);
+      await ws.loadCalendarsOverview();
+      if (res.account?.account_id) {
+        await discoverRemoteGoogleCalendars(res.account.account_id);
+      }
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function createCalendarEventFromForm(e) {
+    e.preventDefault();
+    const btn = $("#btn-cal-ev-create");
+    const box = $("#cal-ev-create-result");
+    const cid = Number($("#cal-ev-calendar")?.value || 0);
+    if (!cid) {
+      showToast("Najpierw podłącz kalendarz Google w trybie R/W", true);
+      return;
+    }
+    const allDay = !!$("#cal-ev-allday")?.checked;
+    const rawStart = ($("#cal-ev-start")?.value || "").trim();
+    const rawEnd = ($("#cal-ev-end")?.value || "").trim();
+    const payload = {
+      calendar_id: cid,
+      title: ($("#cal-ev-title")?.value || "").trim(),
+      start: allDay ? rawStart.slice(0, 10) : rawStart,
+      end: rawEnd ? (allDay ? rawEnd.slice(0, 10) : rawEnd) : "",
+      location: ($("#cal-ev-location")?.value || "").trim(),
+      description: ($("#cal-ev-desc")?.value || "").trim(),
+      all_day: allDay,
+    };
+    if (btn) btn.disabled = true;
+    try {
+      const res = await apiJson("/api/calendars/events/create", { method: "POST", body: JSON.stringify(payload) });
+      if (box) {
+        box.innerHTML = `<div class="alert alert-ok">✅ Dodano „<strong>${esc(res.title)}</strong>” do kalendarza <strong>${esc(res.calendar_name)}</strong> (${esc(res.start)}). ${res.html_link ? `<a href="${esc(res.html_link)}" target="_blank" rel="noopener">Otwórz w Google Calendar →</a>` : ""}</div>`;
+      }
+      showToast(`📅 Dodano wydarzenie „${res.title}”`);
+      if ($("#cal-ev-title")) $("#cal-ev-title").value = "";
+      if ($("#cal-ev-location")) $("#cal-ev-location").value = "";
+      if ($("#cal-ev-desc")) $("#cal-ev-desc").value = "";
+      await ws.loadCalendarEvents();
+    } catch (err) {
+      if (box) box.innerHTML = `<div class="alert alert-err">${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  // =========================================================================
   // EVENT WIRING
   // =========================================================================
 
@@ -1385,6 +1971,195 @@
       if (e.target.closest("#btn-replay-diff-dismiss")) {
         $("#chat-replay-diff-box")?.classList.add("hidden");
       }
+      if (e.target.closest("#btn-cal-disc-close")) {
+        $("#cal-discovered-wrap")?.classList.add("hidden");
+        return;
+      }
+      const copyTxtBtn = e.target.closest("[data-cal-copy-text]");
+      if (copyTxtBtn) {
+        _copyText(copyTxtBtn.dataset.calCopyText || "", "📋 Skopiowano do schowka");
+        return;
+      }
+      const calTestBtn = e.target.closest("[data-cal-test]");
+      if (calTestBtn) {
+        const cid = Number(calTestBtn.dataset.calTest);
+        calTestBtn.disabled = true;
+        apiJson("/api/calendars/source/test", { method: "POST", body: JSON.stringify({ calendar_id: cid }) })
+          .then((r) => {
+            const box = $("#cal-test-result");
+            const prev = (r.preview || []).map((p) => `<li><strong>${esc(p.title)}</strong> — ${_fmtDateShort(p.start)}${p.location ? ` (${esc(p.location)})` : ""}</li>`).join("");
+            if (box) {
+              box.innerHTML = `<div class="alert alert-ok">✅ <strong>${esc(r.name)}</strong>: ${r.upcoming_count} nadchodzących wydarzeń (30d) w ${r.latency_ms} ms.${prev ? `<ul style="margin:6px 0 0 18px;font-size:12px">${prev}</ul>` : ""}</div>`;
+            }
+            return ws.loadCalendarsOverview();
+          })
+          .catch((err) => {
+            const box = $("#cal-test-result");
+            if (box) box.innerHTML = `<div class="alert alert-err">Błąd testu kalendarza: ${esc(err.message)}</div>`;
+            showToast(err.message, true);
+          })
+          .finally(() => { calTestBtn.disabled = false; });
+        return;
+      }
+      const calEditBtn = e.target.closest("[data-cal-edit]");
+      if (calEditBtn) {
+        const cid = Number(calEditBtn.dataset.calEdit);
+        const item = (calOverviewCache?.calendars || []).find((x) => x.calendar_id === cid);
+        if (item) {
+          if ($("#cal-src-id")) $("#cal-src-id").value = String(item.calendar_id);
+          if ($("#cal-src-form-title")) $("#cal-src-form-title").textContent = `✏️ Edytuj kalendarz: ${item.name}`;
+          $("#btn-cal-src-cancel-edit")?.classList.remove("hidden");
+          if ($("#cal-src-name")) $("#cal-src-name").value = item.name || "";
+          if ($("#cal-src-type")) $("#cal-src-type").value = item.source_type || "ics";
+          if ($("#cal-src-category")) $("#cal-src-category").value = item.category || "shared";
+          if ($("#cal-src-owner")) $("#cal-src-owner").value = item.owner_id || "household";
+          if ($("#cal-src-scope")) $("#cal-src-scope").value = item.scope || "HOUSEHOLD";
+          if ($("#cal-src-color")) $("#cal-src-color").value = item.color || "#3b82f6";
+          if ($("#cal-src-access-mode")) $("#cal-src-access-mode").value = item.access_mode || "read_only";
+          if ($("#cal-src-account-id") && item.account_id) $("#cal-src-account-id").value = String(item.account_id);
+          if ($("#cal-src-google-id")) $("#cal-src-google-id").value = item.google_calendar_id || "primary";
+          if ($("#cal-src-ics-url")) $("#cal-src-ics-url").value = item.ics_url || "";
+          if ($("#cal-src-work-busy")) $("#cal-src-work-busy").checked = !!item.is_work_busy;
+          if ($("#cal-src-default-write")) $("#cal-src-default-write").checked = !!item.is_default_write;
+          if ($("#cal-src-enabled")) $("#cal-src-enabled").checked = !!item.enabled;
+          _syncCalSourceFormVisibility();
+          $("#cal-source-form-card")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        return;
+      }
+      const calDefBtn = e.target.closest("[data-cal-set-default]");
+      if (calDefBtn) {
+        const cid = Number(calDefBtn.dataset.calSetDefault);
+        const item = (calOverviewCache?.calendars || []).find((x) => x.calendar_id === cid);
+        if (item) {
+          apiJson("/api/calendars/source/save", {
+            method: "POST",
+            body: JSON.stringify({ ...item, is_default_write: !item.is_default_write }),
+          })
+            .then(() => {
+              showToast(`⭐ Zaktualizowano domyślny kalendarz zapisu dla ${item.scope}`);
+              return ws.loadCalendarsOverview();
+            })
+            .catch((err) => showToast(err.message, true));
+        }
+        return;
+      }
+      const calDelBtn = e.target.closest("[data-cal-del]");
+      if (calDelBtn) {
+        const cid = Number(calDelBtn.dataset.calDel);
+        if (!confirm("Usunąć ten kalendarz z Alfreda? (Wydarzenia w Google Calendar pozostają nietknięte)")) return;
+        apiJson("/api/calendars/source/delete", { method: "POST", body: JSON.stringify({ calendar_id: cid }) })
+          .then(() => {
+            showToast("🗑️ Usunięto kalendarz");
+            return ws.loadCalendarsOverview();
+          })
+          .catch((err) => showToast(err.message, true));
+        return;
+      }
+      const migBtn = e.target.closest("[data-cal-migrate-legacy]");
+      if (migBtn) {
+        const idx = Number(migBtn.dataset.calMigrateLegacy);
+        const leg = (calOverviewCache?.legacy_ics_feeds || [])[idx];
+        if (leg) {
+          const cat = leg.is_work_busy ? "work" : (leg.scope.startsWith("PRIVATE:") ? "private" : "shared");
+          const nm = leg.is_work_busy ? "Kalendarz służbowy (ICS)" : (leg.owner === "household" ? "Wspólny kalendarz (ICS)" : `Kalendarz ${leg.owner} (ICS)`);
+          apiJson("/api/calendars/source/save", {
+            method: "POST",
+            body: JSON.stringify({
+              name: nm,
+              source_type: "ics",
+              category: cat,
+              owner_id: leg.owner || "household",
+              scope: leg.scope || "HOUSEHOLD",
+              access_mode: "read_only",
+              is_work_busy: !!leg.is_work_busy,
+              ics_url: leg.url,
+              enabled: true,
+            }),
+          })
+            .then(() => {
+              showToast(`📥 Przeniesiono feed ICS „${nm}” do bazy kalendarzy`);
+              return ws.loadCalendarsOverview();
+            })
+            .catch((err) => showToast(err.message, true));
+        }
+        return;
+      }
+      const discBtn = e.target.closest("[data-cal-discover]");
+      if (discBtn) {
+        discBtn.disabled = true;
+        discoverRemoteGoogleCalendars(discBtn.dataset.calDiscover, { renderInAccounts: true })
+          .catch((err) => showToast(err.message, true))
+          .finally(() => { discBtn.disabled = false; });
+        return;
+      }
+      const qaBtn = e.target.closest("[data-cal-quick-attach]");
+      if (qaBtn) {
+        const mode = qaBtn.dataset.calQuickAttach || "read_write";
+        const nm = qaBtn.dataset.name || "Kalendarz Google";
+        const low = nm.toLowerCase();
+        const isShared = low.includes("marta") || low.includes("wspól") || low.includes("wspol") || low.includes("dom") || low.includes("rodzin");
+        const isWork = low.includes("prac") || low.includes("work") || low.includes("służb") || low.includes("sluzb");
+        const acc = (calOverviewCache?.accounts || []).find((a) => String(a.account_id) === String(qaBtn.dataset.acc));
+        const own = isShared ? "household" : (acc?.owner_id || "przemek");
+        const cat = isWork ? "work" : (isShared ? "shared" : (own === "household" ? "shared" : "private"));
+        const sc = cat === "shared" || own === "household" ? "HOUSEHOLD" : `PRIVATE:${own}`;
+        qaBtn.disabled = true;
+        apiJson("/api/calendars/source/save", {
+          method: "POST",
+          body: JSON.stringify({
+            name: nm,
+            source_type: "google",
+            category: cat,
+            owner_id: own,
+            scope: sc,
+            access_mode: mode,
+            is_work_busy: isWork,
+            is_default_write: mode === "read_write" && sc === "HOUSEHOLD",
+            enabled: true,
+            color: qaBtn.dataset.col || "#3b82f6",
+            account_id: Number(qaBtn.dataset.acc),
+            google_calendar_id: qaBtn.dataset.gid,
+            timezone: qaBtn.dataset.tz || "Europe/Warsaw",
+          }),
+        })
+          .then(() => {
+            showToast(`✅ Podłączono kalendarz „${nm}” (${mode === "read_write" ? "R/W" : "R/O"})`);
+            return ws.loadCalendarsOverview().then(() => discoverRemoteGoogleCalendars(qaBtn.dataset.acc));
+          })
+          .catch((err) => showToast(err.message, true))
+          .finally(() => { qaBtn.disabled = false; });
+        return;
+      }
+      const delAccBtn = e.target.closest("[data-cal-del-acc]");
+      if (delAccBtn) {
+        const aid = Number(delAccBtn.dataset.calDelAcc);
+        if (!confirm("Odłączyć to konto Google oraz wszystkie podpięte z niego kalendarze?")) return;
+        apiJson("/api/calendars/google/account/delete", { method: "POST", body: JSON.stringify({ account_id: aid }) })
+          .then(() => {
+            showToast("🗑️ Odłączono konto Google");
+            $("#cal-discovered-wrap")?.classList.add("hidden");
+            return ws.loadCalendarsOverview();
+          })
+          .catch((err) => showToast(err.message, true));
+        return;
+      }
+      const delEvBtn = e.target.closest("[data-cal-del-ev]");
+      if (delEvBtn) {
+        const gevId = delEvBtn.dataset.calDelEv;
+        const cid = Number(delEvBtn.dataset.calDelEvCid || 0);
+        if (!confirm("Usunąć to wydarzenie z Google Calendar?")) return;
+        apiJson("/api/calendars/events/delete", {
+          method: "POST",
+          body: JSON.stringify({ calendar_id: cid, google_event_id: gevId }),
+        })
+          .then(() => {
+            showToast("🗑️ Usunięto wydarzenie z Google Calendar");
+            return ws.loadCalendarEvents();
+          })
+          .catch((err) => showToast(err.message, true));
+        return;
+      }
     });
 
     // Split-View Chat Inspector buttons
@@ -1465,6 +2240,73 @@
       sentLearnTimer = setTimeout(() => ws.loadSentimentLearning(), 220);
     });
     $("#sent-learn-filter-lbl")?.addEventListener("change", () => ws.loadSentimentLearning());
+
+    // Multi-Calendar Integrations (Google Calendar R/W + ICS)
+    $("#btn-cals-refresh")?.addEventListener("click", () => ws.loadCalendarsTab(activeSubtabs.calendars || "sources"));
+    $("#cal-src-type")?.addEventListener("change", _syncCalSourceFormVisibility);
+    $("#cal-src-access-mode")?.addEventListener("change", _syncCalSourceFormVisibility);
+    $("#cal-src-category")?.addEventListener("change", _syncCalScopeDefaults);
+    $("#cal-src-owner")?.addEventListener("change", () => {
+      const cat = $("#cal-src-category")?.value || "shared";
+      const o = $("#cal-src-owner")?.value || "household";
+      if (cat === "private" || cat === "work") {
+        if ($("#cal-src-scope")) $("#cal-src-scope").value = o === "household" ? "HOUSEHOLD" : `PRIVATE:${o}`;
+      }
+    });
+    $("#btn-cal-src-cancel-edit")?.addEventListener("click", _resetCalSourceForm);
+    $("#btn-cal-src-save")?.addEventListener("click", () => saveCalendarSourceFromForm());
+    $("#btn-cal-src-fetch-remote")?.addEventListener("click", () =>
+      discoverRemoteGoogleCalendars($("#cal-src-account-id")?.value, { renderInAccounts: false }).catch((err) => showToast(err.message, true))
+    );
+    $("#cal-src-google-id-select")?.addEventListener("change", (ev) => {
+      const opt = ev.target.selectedOptions?.[0];
+      if (!opt || !opt.value) return;
+      if ($("#cal-src-google-id")) $("#cal-src-google-id").value = opt.value;
+      if ($("#cal-src-name") && !$("#cal-src-name").value.trim() && opt.dataset.name) {
+        $("#cal-src-name").value = opt.dataset.name;
+      }
+      if ($("#cal-src-color") && opt.dataset.color) $("#cal-src-color").value = opt.dataset.color;
+      if ($("#cal-src-access-mode")) {
+        $("#cal-src-access-mode").value = opt.dataset.canWrite === "1" ? "read_write" : "read_only";
+      }
+      _syncCalSourceFormVisibility();
+    });
+    $("#btn-cal-src-test-ics")?.addEventListener("click", () => {
+      const url = ($("#cal-src-ics-url")?.value || "").trim();
+      const box = $("#cal-src-result");
+      if (!url) {
+        showToast("Wklej adres URL pliku .ics", true);
+        return;
+      }
+      if (box) box.innerHTML = '<div class="muted-note">⏳ Testuję połączenie i parsuję .ics…</div>';
+      apiJson("/api/calendars/source/test", {
+        method: "POST",
+        body: JSON.stringify({ ics_url: url, is_work_busy: !!$("#cal-src-work-busy")?.checked }),
+      })
+        .then((r) => {
+          const prev = (r.preview || []).map((p) => `<li><strong>${esc(p.title)}</strong> — ${_fmtDateShort(p.start)}</li>`).join("");
+          if (box) {
+            box.innerHTML = `<div class="alert alert-ok">✅ Feed .ics działa! Sparsowano ${r.total_parsed} wydarzeń (${r.upcoming_count} nadchodzących) w ${r.latency_ms} ms.${prev ? `<ul style="margin:6px 0 0 18px;font-size:12px">${prev}</ul>` : ""}</div>`;
+          }
+        })
+        .catch((err) => {
+          if (box) box.innerHTML = `<div class="alert alert-err">Błąd testu .ics: ${esc(err.message)}</div>`;
+        });
+    });
+    $("#gcal-oauth-redir")?.addEventListener("input", () => {
+      if ($("#gcal-oauth-redir")) $("#gcal-oauth-redir").dataset.userEdited = "1";
+    });
+    $("#btn-gcal-copy-redir")?.addEventListener("click", () =>
+      _copyText($("#gcal-oauth-redir")?.value || "", "📋 Skopiowano Redirect URI")
+    );
+    $("#btn-gcal-oauth-init")?.addEventListener("click", () => initGoogleOAuthFromForm());
+    $("#btn-gcal-oauth-complete")?.addEventListener("click", () => completeGoogleOAuthFromForm());
+    $("#btn-gcal-sa-save")?.addEventListener("click", () => saveGoogleServiceAccountFromForm());
+    $("#cal-ev-create-form")?.addEventListener("submit", createCalendarEventFromForm);
+    $("#btn-cal-ev-refresh")?.addEventListener("click", () => ws.loadCalendarEvents());
+    $("#cal-ev-filter-cal")?.addEventListener("change", () => ws.loadCalendarEvents());
+    $("#cal-ev-filter-days")?.addEventListener("change", () => ws.loadCalendarEvents());
+    _syncCalSourceFormVisibility();
 
     // KG Timeline Date Filter & Ego-Graph Isolation
     $("#kg-date-from")?.addEventListener("change", _applyKgFiltersNow);

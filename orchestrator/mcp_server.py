@@ -199,6 +199,28 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "alfred_create_calendar_event",
+        "description": (
+            "Dodaje nowe wydarzenie do podpiętego kalendarza Google R/W (wspólny HOUSEHOLD, lub prywatny jeśli włączono sejfy). "
+            "Zablokowane w trybie Read-Only."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "description": "Tytuł wydarzenia"},
+                "start": {"type": "string", "description": "Data i godzina rozpoczęcia ISO 8601 (YYYY-MM-DDTHH:MM lub YYYY-MM-DD)"},
+                "end": {"type": "string", "description": "Opcjonalna data/godzina zakończenia ISO 8601"},
+                "duration_minutes": {"type": "integer", "minimum": 15, "maximum": 1440, "default": 60},
+                "calendar": {"type": "string", "default": "", "description": "Nazwa lub kategoria kalendarza (np. wspolny, prywatny, sluzbowy)"},
+                "location": {"type": "string", "default": ""},
+                "description": {"type": "string", "default": ""},
+                "all_day": {"type": "boolean", "default": False},
+            },
+            "required": ["title", "start"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "alfred_memory_stats",
         "description": "Zwraca aktualne statystyki pamięci Alfreda (L1, L2, L3, Graf Wiedzy, archiwum czatów i stan kolejek).",
         "inputSchema": {
@@ -654,6 +676,34 @@ class AlfredMemoryMCPServer:
         eff_date, date_src, _ = resolve_l3_fact_dates(content=content, manual_fact_date=fact_date)
         return {"ok": True, "scope": "HOUSEHOLD", "content": content, "fact_date": eff_date.isoformat() if eff_date else None, "fact_date_source": date_src}
 
+    def _tool_create_calendar_event(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        cfg = self.get_config()
+        if cfg["read_only"]:
+            raise PermissionError("Serwer MCP działa w trybie Read-Only — tworzenie wydarzeń kalendarza jest zablokowane")
+        cal = getattr(getattr(self.ctx, "proactive_monitor", None), "calendar", None)
+        if cal is None or not hasattr(cal, "create_event"):
+            raise RuntimeError("Brak skonfigurowanego połączenia z kalendarzem Google")
+        allow_v = self._effective_allow_vaults()
+        scopes = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") if allow_v else ("HOUSEHOLD",)
+        created = cal.create_event(
+            title=str(args.get("title") or "").strip(),
+            start=str(args.get("start") or "").strip(),
+            end=str(args.get("end") or "").strip() or None,
+            duration_minutes=int(args.get("duration_minutes") or 60),
+            location=str(args.get("location") or "").strip(),
+            description=str(args.get("description") or "").strip(),
+            all_day=bool(args.get("all_day", False)),
+            target_calendar=str(args.get("calendar") or "").strip(),
+            requester_id="przemek",
+            allowed_scopes=scopes,
+        )
+        if getattr(self.ctx, "hot_cache", None) is not None and hasattr(self.ctx.hot_cache, "invalidate_agenda"):
+            try:
+                self.ctx.hot_cache.invalidate_agenda()
+            except Exception:
+                pass
+        return created
+
     def _tool_memory_stats(self, _args: Mapping[str, Any]) -> dict[str, Any]:
         if hasattr(self.ctx, "memory_stats"):
             return self.ctx.memory_stats()
@@ -670,6 +720,7 @@ class AlfredMemoryMCPServer:
             "alfred_search_chats": self._tool_search_chats,
             "alfred_get_sentiment_summary": self._tool_sentiment_summary,
             "alfred_remember_fact": self._tool_remember_fact,
+            "alfred_create_calendar_event": self._tool_create_calendar_event,
             "alfred_memory_stats": self._tool_memory_stats,
         }
         fn = handlers.get(name)

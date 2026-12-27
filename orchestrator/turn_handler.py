@@ -31,7 +31,7 @@ import loader as prompt_loader  # noqa: E402
 
 from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
-from .privacy import L3Fact, PrivacyState, filter_l3_facts
+from .privacy import L3Fact, PrivacyState, allowed_scopes_for_turn, filter_l3_facts
 from .priority_guard import get_priority_guard
 from .router import RouteDecision, RouteTarget, classify_query
 from .safety import REFUSAL_TEXT, DeviceState, SafetyPolicy, SecurityViolationError
@@ -113,7 +113,13 @@ def collect_agenda_items(
     if not scopes:
         return []
     items: list[dict[str, Any]] = []
-    if calendar is not None and getattr(calendar, "ics_urls", None):
+    has_cal = False
+    if calendar is not None:
+        if hasattr(calendar, "has_sources"):
+            has_cal = bool(calendar.has_sources())
+        else:
+            has_cal = bool(getattr(calendar, "ics_urls", None))
+    if has_cal:
         try:
             for ev in calendar.upcoming_events(days=max(1, int(horizon_days)), now=now):
                 if str(getattr(ev, "scope", "HOUSEHOLD") or "HOUSEHOLD") not in scopes:
@@ -126,6 +132,8 @@ def collect_agenda_items(
                         "when": ev.start.strftime("%Y-%m-%d %H:%M") if getattr(ev, "start", None) else "",
                         "location": str(ev.location or ""),
                         "scope": str(ev.scope or "HOUSEHOLD"),
+                        "calendar_name": str(getattr(ev, "calendar_name", "") or ""),
+                        "category": str(getattr(ev, "category", "shared") or "shared"),
                         "flags": [],
                     }
                 )
@@ -222,19 +230,23 @@ class TurnHandler:
         safety: SafetyPolicy,
         gemini: GeminiClient | None = None,
         pg: PostgresStore | None = None,
+        calendar: Any = None,
         ha_tools_schema: list[dict[str, Any]] | None = None,
         tool_executor: Callable[[str, dict[str, Any]], Any] | None = None,
         on_forget: Callable[[str, int], None] | None = None,
         on_private_mode: Callable[[str, bool], None] | None = None,
+        on_calendar_changed: Callable[[], None] | None = None,
     ) -> None:
         self.local_llm = local_llm
         self.safety = safety
         self.gemini = gemini
         self.pg = pg
+        self.calendar = calendar
         self.ha_tools_schema = ha_tools_schema or []
         self.tool_executor = tool_executor
         self.on_forget = on_forget
         self.on_private_mode = on_private_mode
+        self.on_calendar_changed = on_calendar_changed
 
     def handle_turn(
         self,
@@ -554,6 +566,8 @@ class TurnHandler:
 
         executed: list[dict[str, Any]] = []
         blocked: list[str] = []
+        cal_confirmations: list[str] = []
+        cal_errors: list[str] = []
         for tc in tool_calls:
             fn = tc.get("function") or {}
             name = str(fn.get("name") or "")
@@ -574,6 +588,9 @@ class TurnHandler:
                 elif name == "update_shopping_list":
                     if voice_access == "none":
                         raise SecurityViolationError("voice_access='none' cannot update shopping list")
+                elif name == "create_calendar_event":
+                    if voice_access != "full":
+                        raise SecurityViolationError("Tylko domownicy mogą dodawać wydarzenia do kalendarza")
                 else:
                     raise SecurityViolationError(f"unknown tool {name!r}")
             except SecurityViolationError as exc:
@@ -581,11 +598,51 @@ class TurnHandler:
                 self._log_action(requester_id, channel, name, args, str(exc), blocked=True)
                 continue
 
+            if name == "create_calendar_event":
+                if self.calendar is None or not hasattr(self.calendar, "create_event"):
+                    err_msg = "Integracja zapisu do kalendarza Google nie jest jeszcze skonfigurowana."
+                    cal_errors.append(err_msg)
+                    self._log_action(requester_id, channel, name, args, err_msg, blocked=False)
+                    continue
+                allowed_cal_scopes = list(allowed_scopes_for_turn(privacy, channel=channel, requester_id=requester_id))
+                if not allowed_cal_scopes and voice_access == "full":
+                    allowed_cal_scopes = ["HOUSEHOLD"]
+                try:
+                    res = self.calendar.create_event(
+                        title=str(args.get("title") or "").strip(),
+                        start=str(args.get("start") or "").strip(),
+                        end=str(args.get("end") or "").strip() or None,
+                        duration_minutes=int(args.get("duration_minutes") or 60),
+                        location=str(args.get("location") or "").strip(),
+                        description=str(args.get("description") or "").strip(),
+                        all_day=bool(args.get("all_day", False)),
+                        target_calendar=str(args.get("calendar") or "").strip(),
+                        requester_id=requester_id,
+                        allowed_scopes=allowed_cal_scopes,
+                    )
+                    if self.on_calendar_changed is not None:
+                        try:
+                            self.on_calendar_changed()
+                        except Exception:
+                            pass
+                    executed.append({"tool": name, "args": args, "result": res})
+                    self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                    ev_title = str(res.get("title") or args.get("title") or "wydarzenie")
+                    cal_nm = str(res.get("calendar_name") or "kalendarza")
+                    st_raw = str(res.get("start") or args.get("start") or "")
+                    when_lbl = st_raw[:16].replace("T", " o ") if "T" in st_raw else st_raw
+                    cal_confirmations.append(f"Dodałem „{ev_title}” do kalendarza {cal_nm} ({when_lbl}).")
+                except (ValueError, PermissionError, RuntimeError) as exc:
+                    err_txt = str(exc)
+                    cal_errors.append(err_txt)
+                    self._log_action(requester_id, channel, name, args, f"error: {err_txt}", blocked=False)
+                continue
+
             res = self.tool_executor(name, args) if self.tool_executor else {"ok": True}
             executed.append({"tool": name, "args": args, "result": res})
             self._log_action(requester_id, channel, name, args, "ok", blocked=False)
 
-        if blocked and not executed:
+        if blocked and not executed and not cal_errors:
             sents, _ = self._emit_text(REFUSAL_TEXT, on_sentence)
             return TurnResult(
                 route=RouteTarget.LOCAL_HA,
@@ -593,6 +650,20 @@ class TurnHandler:
                 sentences=sents,
                 blocked_tools=blocked,
                 private_channel_note=private_note,
+            )
+
+        if cal_confirmations or cal_errors:
+            spoken_reply = " ".join(cal_confirmations + cal_errors).strip()
+            sents, has_more = self._emit_text(spoken_reply, on_sentence)
+            return TurnResult(
+                route=RouteTarget.LOCAL_HA,
+                backend="bocian",
+                sentences=sents,
+                has_more=has_more,
+                tool_results=executed,
+                blocked_tools=blocked,
+                private_channel_note=private_note,
+                chime_confirm=False,
             )
 
         return TurnResult(
@@ -873,7 +944,11 @@ class TurnHandler:
         if agenda_items:
             lines.append("Kalendarz i przypomnienia (najbliższe):")
             for item in agenda_items[:8]:
-                kind_lbl = "kalendarz" if item.get("kind") == "calendar" else "przypomnienie"
+                kind_lbl = (
+                    f"kalendarz: {item.get('calendar_name')}"
+                    if item.get("kind") == "calendar" and item.get("calendar_name")
+                    else ("kalendarz" if item.get("kind") == "calendar" else "przypomnienie")
+                )
                 when = sanitize_untrusted(str(item.get("when") or "")).strip()
                 title = _clip_text(sanitize_untrusted(str(item.get("title") or "")), 160)
                 loc = _clip_text(sanitize_untrusted(str(item.get("location") or "")), 80)

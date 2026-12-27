@@ -316,7 +316,7 @@ class TestMcpServerAndWorkspaceFeatures(unittest.TestCase):
 
     def test_mcp_protocol_initialize_tools_resources_and_auth(self) -> None:
         self.assertTrue(generate_mcp_token().startswith("alfred_mcp_"))
-        self.assertEqual(len(MCP_TOOLS_SCHEMA), 8)
+        self.assertEqual(len(MCP_TOOLS_SCHEMA), 9)
         self.assertEqual(len(MCP_RESOURCES_SCHEMA), 4)
 
         # Bearer authentication (constant-time)
@@ -337,7 +337,8 @@ class TestMcpServerAndWorkspaceFeatures(unittest.TestCase):
         tool_names = [t["name"] for t in tools_res["result"]["tools"]]
         self.assertIn("alfred_search_memory", tool_names)
         self.assertIn("alfred_remember_fact", tool_names)
-        self.assertEqual(len(tool_names), 8)
+        self.assertIn("alfred_create_calendar_event", tool_names)
+        self.assertEqual(len(tool_names), 9)
 
         res_list = self.mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 3, "method": "resources/list"})
         uris = [r["uri"] for r in res_list["result"]["resources"]]

@@ -59,6 +59,11 @@ _HARD_LOCAL_HA_RE = re.compile(
     r"\b(rozbrój\s+alarm|uzbrój\s+alarm|otwórz\s+(?:drzwi|zamek|bram|klatk)|zamknij\s+zamek|wyłącz\s+kamer)",
     re.IGNORECASE,
 )
+_CALENDAR_WRITE_RE = re.compile(
+    r"\b(dodaj|wpisz|dopisz|zapisz|utwórz|utworz|stwórz|stworz|zaplanuj|umów|umow|wrzuć|wrzuc)\b.{0,80}\bkalendarz\w*"
+    r"|\bkalendarz\w*.{0,50}\b(dodaj|wpisz|dopisz|zapisz|utwórz|utworz|zaplanuj|wrzuć|wrzuc)\b",
+    re.IGNORECASE,
+)
 
 # Balanced Polish seed corpus (~116 examples across all 4 classes).
 # Names, nicknames, kinship, and non-secret gift/activity ideas are PUBLIC (eligible for Gemini);
@@ -89,6 +94,11 @@ SEED_EXAMPLES: tuple[tuple[str, RouteTarget], ...] = (
     ("Włącz oczyszczacz powietrza w pokoju dziecka.", RouteTarget.LOCAL_HA),
     ("Sprawdź czy okno w kuchni jest zamknięte.", RouteTarget.LOCAL_HA),
     ("Sprawdź stan baterii w czujniku na balkonie.", RouteTarget.LOCAL_HA),
+    ("Dodaj do kalendarza wizytę u dentysty jutro o piętnastej.", RouteTarget.LOCAL_HA),
+    ("Wpisz do wspólnego kalendarza z Martą zebranie w przedszkolu w piątek o siedemnastej.", RouteTarget.LOCAL_HA),
+    ("Dodaj do mojego prywatnego kalendarza spotkanie jutro o dziesiątej.", RouteTarget.LOCAL_HA),
+    ("Zapisz w kalendarzu służbowym rozmowę z klientem w poniedziałek o dziewiątej.", RouteTarget.LOCAL_HA),
+    ("Zaplanuj w kalendarzu wyjazd w góry na sobotę rano.", RouteTarget.LOCAL_HA),
     # --- LOCAL_PRIVATE (26): health, allergies, medicine, doctors, therapy, personal finance, bills, vaults ---
     ("Czy Romek ma uczulenie na orzechy?", RouteTarget.LOCAL_PRIVATE),
     ("Na co Romek ma uczulenie?", RouteTarget.LOCAL_PRIVATE),
@@ -484,6 +494,14 @@ class AdaptiveQueryClassifier:
                 "hard privacy keyword",
                 needs_house_context=True,
                 allow_cloud=False,
+            )
+        if _CALENDAR_WRITE_RE.search(q):
+            return RouteDecision(
+                RouteTarget.LOCAL_HA,
+                "calendar write command -> local tool",
+                needs_house_context=False,
+                allow_cloud=False,
+                confidence=0.96,
             )
 
         # 1b. Pure arithmetic / math calculations (including STT-clipped "To jest 1234 razy 4565."):

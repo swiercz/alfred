@@ -1177,20 +1177,36 @@ class ProactiveMonitor:
         self.pg = pg
         self.calendar_cache_seconds = max(30, int(calendar_cache_seconds))
         self._cal_cache_at = 0.0
+        self._cal_ver_seen: str | None = None
         self._cal_events: list[CalendarEvent] = []
         self._cal_lock = threading.Lock()
 
     def _get_calendar_events(self, *, now: dt.datetime, force_refresh: bool = False) -> list[CalendarEvent]:
-        if self.calendar is None or not self.calendar.ics_urls:
+        if self.calendar is None:
             return []
+        has_src = self.calendar.has_sources() if hasattr(self.calendar, "has_sources") else bool(self.calendar.ics_urls)
+        if not has_src:
+            return []
+        cal_ver: str | None = None
+        r_client = getattr(self.calendar, "redis_client", None)
+        if r_client is not None:
+            try:
+                raw_v = r_client.get("alfred:calendar:ver")
+                if raw_v is not None:
+                    cal_ver = raw_v.decode("utf-8") if isinstance(raw_v, (bytes, bytearray)) else str(raw_v)
+            except Exception:
+                pass
         mono = time.monotonic()
         with self._cal_lock:
-            if not force_refresh and (mono - self._cal_cache_at) < self.calendar_cache_seconds:
+            ver_same = cal_ver is None or cal_ver == self._cal_ver_seen
+            if not force_refresh and ver_same and (mono - self._cal_cache_at) < self.calendar_cache_seconds:
                 return list(self._cal_events)
         events = self.calendar.upcoming_events(days=2, now=now)
         with self._cal_lock:
             self._cal_events = list(events)
             self._cal_cache_at = mono
+            if cal_ver is not None:
+                self._cal_ver_seen = cal_ver
         return events
 
     def build_meeting_alert(
@@ -1340,6 +1356,11 @@ class ProactiveMonitor:
                     "minutes_until_departure": mins_to_leave,
                     "recipient": ev.owner,
                     "scope": ev.scope,
+                    "calendar_id": getattr(ev, "calendar_id", None),
+                    "calendar_name": getattr(ev, "calendar_name", ""),
+                    "category": getattr(ev, "category", "shared"),
+                    "source_type": getattr(ev, "source_type", "ics"),
+                    "color": getattr(ev, "color", "#3b82f6"),
                     "status": "scheduled",
                 }
             )

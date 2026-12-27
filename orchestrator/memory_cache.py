@@ -830,7 +830,10 @@ class HotMemoryCache:
         if snap is None:
             all_scopes = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta")
             cal_items: list[dict[str, Any]] = []
-            if calendar is not None and getattr(calendar, "ics_urls", None):
+            has_cal = False
+            if calendar is not None:
+                has_cal = calendar.has_sources() if hasattr(calendar, "has_sources") else bool(getattr(calendar, "ics_urls", None))
+            if has_cal:
                 try:
                     for ev in calendar.upcoming_events(days=7):
                         cal_items.append(
@@ -842,6 +845,9 @@ class HotMemoryCache:
                                 "due_at": ev.start.isoformat() if getattr(ev, "start", None) else None,
                                 "location": str(ev.location or ""),
                                 "scope": str(getattr(ev, "scope", "HOUSEHOLD") or "HOUSEHOLD"),
+                                "calendar_name": str(getattr(ev, "calendar_name", "") or ""),
+                                "category": str(getattr(ev, "category", "shared") or "shared"),
+                                "source_type": str(getattr(ev, "source_type", "ics") or "ics"),
                                 "flags": [],
                             }
                         )

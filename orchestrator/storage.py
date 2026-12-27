@@ -2377,6 +2377,46 @@ class PostgresStore:
                 );
                 CREATE INDEX IF NOT EXISTS idx_sentiment_train_label
                     ON sentiment_training_examples (label, created_at DESC);
+                CREATE TABLE IF NOT EXISTS calendar_accounts (
+                    account_id SERIAL PRIMARY KEY,
+                    provider TEXT NOT NULL DEFAULT 'google' CHECK (provider IN ('google')),
+                    auth_type TEXT NOT NULL DEFAULT 'oauth2' CHECK (auth_type IN ('oauth2', 'service_account')),
+                    label TEXT NOT NULL,
+                    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id IN ('household', 'przemek', 'marta')),
+                    email TEXT NOT NULL DEFAULT '',
+                    credentials_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'connected', 'error')),
+                    last_error TEXT NOT NULL DEFAULT '',
+                    last_sync_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE TABLE IF NOT EXISTS calendar_sources (
+                    calendar_id SERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    source_type TEXT NOT NULL CHECK (source_type IN ('ics', 'google')),
+                    category TEXT NOT NULL DEFAULT 'shared' CHECK (category IN ('shared', 'private', 'work', 'family')),
+                    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id IN ('household', 'przemek', 'marta')),
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                    access_mode TEXT NOT NULL DEFAULT 'read_only' CHECK (access_mode IN ('read_only', 'read_write')),
+                    is_work_busy BOOLEAN NOT NULL DEFAULT FALSE,
+                    is_default_write BOOLEAN NOT NULL DEFAULT FALSE,
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    color TEXT NOT NULL DEFAULT '#3b82f6',
+                    ics_url TEXT NOT NULL DEFAULT '',
+                    account_id INTEGER REFERENCES calendar_accounts(account_id) ON DELETE CASCADE,
+                    google_calendar_id TEXT NOT NULL DEFAULT '',
+                    timezone TEXT NOT NULL DEFAULT 'Europe/Warsaw',
+                    last_sync_at TIMESTAMPTZ,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    events_count INTEGER NOT NULL DEFAULT 0,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_calendar_sources_scope
+                    ON calendar_sources (scope, enabled);
+                CREATE INDEX IF NOT EXISTS idx_calendar_sources_account
+                    ON calendar_sources (account_id);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_cat_occ ON sentiment_records (category, occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_scope ON sentiment_records (scope, occurred_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_sentiment_thread_occ ON sentiment_records (thread_key, occurred_at ASC);
@@ -13043,6 +13083,469 @@ class PostgresStore:
             "model_used": str(r[10] or "gemma-4-12b"),
             "created_at": r[11].isoformat() if r[11] else None,
         }
+
+    # ------------------------------------------------------------------
+    # Multi-Calendar Integrations (Google Calendar R/W + ICS feeds)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _redact_calendar_credentials(raw_json: str, auth_type: str) -> dict[str, Any]:
+        try:
+            creds = json.loads(raw_json or "{}")
+            if not isinstance(creds, dict):
+                creds = {}
+        except Exception:
+            creds = {}
+        cid = str(creds.get("client_id") or "")
+        cid_masked = (cid[:10] + "…" + cid[-14:]) if len(cid) > 28 else cid
+        return {
+            "auth_type": auth_type,
+            "client_id_masked": cid_masked,
+            "has_client_secret": bool(creds.get("client_secret")),
+            "has_refresh_token": bool(creds.get("refresh_token")),
+            "has_access_token": bool(creds.get("access_token")),
+            "has_service_key": bool(creds.get("private_key") and creds.get("client_email")),
+            "service_email": str(creds.get("client_email") or ""),
+            "redirect_uri": str(creds.get("redirect_uri") or ""),
+            "token_expiry": creds.get("token_expiry"),
+            "scope_rw": bool(creds.get("read_write", True)),
+        }
+
+    def list_calendar_accounts(self, *, include_secrets: bool = False) -> list[dict[str, Any]]:
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT a.account_id, a.provider, a.auth_type, a.label, a.owner_id, a.email,
+                       a.credentials_json, a.status, a.last_error, a.last_sync_at, a.created_at, a.updated_at,
+                       (SELECT COUNT(*) FROM calendar_sources s WHERE s.account_id = a.account_id) AS cal_cnt
+                FROM calendar_accounts a
+                ORDER BY a.account_id ASC
+                """
+            )
+            rows = cur.fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            raw_json = str(r[6] or "{}")
+            auth_type = str(r[2] or "oauth2")
+            rec: dict[str, Any] = {
+                "account_id": int(r[0]),
+                "provider": str(r[1] or "google"),
+                "auth_type": auth_type,
+                "label": str(r[3] or ""),
+                "owner_id": str(r[4] or "household"),
+                "email": str(r[5] or ""),
+                "status": str(r[7] or "pending"),
+                "last_error": str(r[8] or ""),
+                "last_sync_at": r[9].isoformat() if r[9] else None,
+                "created_at": r[10].isoformat() if r[10] else None,
+                "updated_at": r[11].isoformat() if r[11] else None,
+                "calendars_count": int(r[12] or 0),
+                "credentials_meta": self._redact_calendar_credentials(raw_json, auth_type),
+            }
+            if include_secrets:
+                try:
+                    rec["credentials"] = json.loads(raw_json) if raw_json else {}
+                except Exception:
+                    rec["credentials"] = {}
+            out.append(rec)
+        return out
+
+    def get_calendar_account(self, account_id: int, *, include_secrets: bool = False) -> dict[str, Any] | None:
+        for acc in self.list_calendar_accounts(include_secrets=include_secrets):
+            if acc["account_id"] == int(account_id):
+                return acc
+        return None
+
+    def upsert_calendar_account(
+        self,
+        *,
+        account_id: int | None = None,
+        provider: str = "google",
+        auth_type: str = "oauth2",
+        label: str,
+        owner_id: str = "household",
+        email: str = "",
+        credentials: Mapping[str, Any] | None = None,
+        status: str | None = None,
+        last_error: str | None = None,
+    ) -> dict[str, Any]:
+        prov = (provider or "google").strip().lower()
+        if prov != "google":
+            raise ValueError(f"Nieobsługiwany dostawca konta kalendarza: {provider!r}")
+        atype = (auth_type or "oauth2").strip().lower()
+        if atype not in ("oauth2", "service_account"):
+            raise ValueError("Typ autoryzacji musi być 'oauth2' lub 'service_account'")
+        own = (owner_id or "household").strip().lower()
+        if own not in ("household", "przemek", "marta"):
+            own = "household"
+        lbl = (label or "").strip() or (email.strip() if email else "Konto Google")
+
+        with self._tx() as cur:
+            if account_id is not None:
+                cur.execute(
+                    "SELECT credentials_json, email, status, last_error FROM calendar_accounts WHERE account_id = %s",
+                    (int(account_id),),
+                )
+                prev = cur.fetchone()
+                if prev is None:
+                    raise ValueError(f"Nie znaleziono konta kalendarza #{account_id}")
+                try:
+                    merged_creds = json.loads(prev[0] or "{}")
+                    if not isinstance(merged_creds, dict):
+                        merged_creds = {}
+                except Exception:
+                    merged_creds = {}
+                if credentials:
+                    for k, v in dict(credentials).items():
+                        if v is not None and v != "":
+                            merged_creds[k] = v
+                eff_email = (email or "").strip() or str(prev[1] or "")
+                eff_status = status if status in ("pending", "connected", "error") else str(prev[2] or "pending")
+                eff_err = last_error if last_error is not None else str(prev[3] or "")
+                cur.execute(
+                    """
+                    UPDATE calendar_accounts
+                    SET auth_type = %s, label = %s, owner_id = %s, email = %s,
+                        credentials_json = %s, status = %s, last_error = %s, updated_at = NOW()
+                    WHERE account_id = %s
+                    RETURNING account_id
+                    """,
+                    (
+                        atype,
+                        lbl[:120],
+                        own,
+                        eff_email[:200],
+                        json.dumps(merged_creds, ensure_ascii=False),
+                        eff_status,
+                        eff_err[:400],
+                        int(account_id),
+                    ),
+                )
+                aid = int(cur.fetchone()[0])
+            else:
+                creds_dict = dict(credentials or {})
+                eff_status = status if status in ("pending", "connected", "error") else "pending"
+                cur.execute(
+                    """
+                    INSERT INTO calendar_accounts (
+                        provider, auth_type, label, owner_id, email, credentials_json, status, last_error
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                    RETURNING account_id
+                    """,
+                    (
+                        prov,
+                        atype,
+                        lbl[:120],
+                        own,
+                        (email or "").strip()[:200],
+                        json.dumps(creds_dict, ensure_ascii=False),
+                        eff_status,
+                        (last_error or "")[:400],
+                    ),
+                )
+                aid = int(cur.fetchone()[0])
+        acc = self.get_calendar_account(aid, include_secrets=False)
+        assert acc is not None
+        return acc
+
+    def update_calendar_account_tokens(
+        self,
+        account_id: int,
+        *,
+        credentials: Mapping[str, Any],
+        email: str | None = None,
+        status: str = "connected",
+        last_error: str = "",
+    ) -> dict[str, Any]:
+        with self._tx() as cur:
+            cur.execute("SELECT credentials_json, email FROM calendar_accounts WHERE account_id = %s", (int(account_id),))
+            prev = cur.fetchone()
+            if prev is None:
+                raise ValueError(f"Nie znaleziono konta kalendarza #{account_id}")
+            try:
+                merged = json.loads(prev[0] or "{}")
+                if not isinstance(merged, dict):
+                    merged = {}
+            except Exception:
+                merged = {}
+            for k, v in dict(credentials).items():
+                if v is not None:
+                    merged[k] = v
+            eff_email = (email or "").strip() or str(prev[1] or "")
+            eff_status = status if status in ("pending", "connected", "error") else "connected"
+            cur.execute(
+                """
+                UPDATE calendar_accounts
+                SET credentials_json = %s, email = %s, status = %s, last_error = %s,
+                    last_sync_at = NOW(), updated_at = NOW()
+                WHERE account_id = %s
+                """,
+                (json.dumps(merged, ensure_ascii=False), eff_email[:200], eff_status, (last_error or "")[:400], int(account_id)),
+            )
+        acc = self.get_calendar_account(int(account_id), include_secrets=False)
+        assert acc is not None
+        return acc
+
+    def delete_calendar_account(self, account_id: int) -> dict[str, Any]:
+        with self._tx() as cur:
+            cur.execute("SELECT COUNT(*) FROM calendar_sources WHERE account_id = %s", (int(account_id),))
+            cal_cnt = int(cur.fetchone()[0] or 0)
+            cur.execute("DELETE FROM calendar_accounts WHERE account_id = %s", (int(account_id),))
+            removed = int(cur.rowcount)
+        return {"ok": True, "removed": removed, "removed_calendars": cal_cnt}
+
+    def list_calendar_sources(
+        self,
+        *,
+        enabled_only: bool = False,
+        include_vaults: bool = True,
+        source_type: str = "",
+    ) -> list[dict[str, Any]]:
+        where: list[str] = []
+        params: list[Any] = []
+        if enabled_only:
+            where.append("s.enabled = TRUE")
+        if not include_vaults:
+            where.append("s.scope = 'HOUSEHOLD'")
+        st_f = (source_type or "").strip().lower()
+        if st_f in ("ics", "google"):
+            where.append("s.source_type = %s")
+            params.append(st_f)
+        where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+        with self._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT s.calendar_id, s.name, s.source_type, s.category, s.owner_id, s.scope,
+                       s.access_mode, s.is_work_busy, s.is_default_write, s.enabled, s.color,
+                       s.ics_url, s.account_id, s.google_calendar_id, s.timezone,
+                       s.last_sync_at, s.last_error, s.events_count, s.created_at, s.updated_at,
+                       a.label, a.email, a.status, a.auth_type
+                FROM calendar_sources s
+                LEFT JOIN calendar_accounts a ON a.account_id = s.account_id
+                {where_sql}
+                ORDER BY s.is_default_write DESC, s.category ASC, s.calendar_id ASC
+                """,
+                tuple(params),
+            )
+            rows = cur.fetchall()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            out.append(
+                {
+                    "calendar_id": int(r[0]),
+                    "name": str(r[1] or ""),
+                    "source_type": str(r[2] or "ics"),
+                    "category": str(r[3] or "shared"),
+                    "owner_id": str(r[4] or "household"),
+                    "scope": str(r[5] or "HOUSEHOLD"),
+                    "access_mode": str(r[6] or "read_only"),
+                    "is_work_busy": bool(r[7]),
+                    "is_default_write": bool(r[8]),
+                    "enabled": bool(r[9]),
+                    "color": str(r[10] or "#3b82f6"),
+                    "ics_url": str(r[11] or ""),
+                    "account_id": int(r[12]) if r[12] is not None else None,
+                    "google_calendar_id": str(r[13] or ""),
+                    "timezone": str(r[14] or "Europe/Warsaw"),
+                    "last_sync_at": r[15].isoformat() if r[15] else None,
+                    "last_error": str(r[16] or ""),
+                    "events_count": int(r[17] or 0),
+                    "created_at": r[18].isoformat() if r[18] else None,
+                    "updated_at": r[19].isoformat() if r[19] else None,
+                    "account_label": str(r[20] or "") if r[20] is not None else "",
+                    "account_email": str(r[21] or "") if r[21] is not None else "",
+                    "account_status": str(r[22] or "") if r[22] is not None else "",
+                    "account_auth_type": str(r[23] or "") if r[23] is not None else "",
+                }
+            )
+        return out
+
+    def get_calendar_source(self, calendar_id: int) -> dict[str, Any] | None:
+        for c in self.list_calendar_sources(enabled_only=False, include_vaults=True):
+            if c["calendar_id"] == int(calendar_id):
+                return c
+        return None
+
+    def upsert_calendar_source(
+        self,
+        *,
+        calendar_id: int | None = None,
+        name: str,
+        source_type: str,
+        category: str = "shared",
+        owner_id: str = "household",
+        scope: str = "",
+        access_mode: str = "read_only",
+        is_work_busy: bool = False,
+        is_default_write: bool = False,
+        enabled: bool = True,
+        color: str = "#3b82f6",
+        ics_url: str = "",
+        account_id: int | None = None,
+        google_calendar_id: str = "",
+        timezone: str = "Europe/Warsaw",
+    ) -> dict[str, Any]:
+        stype = (source_type or "").strip().lower()
+        if stype not in ("ics", "google"):
+            raise ValueError("source_type musi być 'ics' lub 'google'")
+        cat = (category or "shared").strip().lower()
+        if cat not in ("shared", "private", "work", "family"):
+            cat = "shared"
+        own = (owner_id or "household").strip().lower()
+        if own not in ("household", "przemek", "marta"):
+            own = "household"
+        sc = (scope or "").strip()
+        if sc not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            if cat in ("shared", "family") or own == "household":
+                sc = "HOUSEHOLD"
+            else:
+                sc = f"PRIVATE:{own}"
+        amode = (access_mode or "read_only").strip().lower()
+        if stype == "ics" or amode not in ("read_only", "read_write"):
+            amode = "read_only"
+        def_w = bool(is_default_write) and amode == "read_write" and bool(enabled)
+        nm = (name or "").strip()
+        if not nm:
+            raise ValueError("Nazwa kalendarza nie może być pusta")
+        clean_ics = (ics_url or "").strip()
+        clean_gcal = (google_calendar_id or "").strip()
+        if stype == "ics":
+            if not (clean_ics.startswith("http://") or clean_ics.startswith("https://")):
+                raise ValueError("URL kalendarza ICS musi zaczynać się od http:// lub https://")
+            acc_id_val = None
+            clean_gcal = ""
+        else:
+            if account_id is None:
+                raise ValueError("Kalendarz Google wymaga wyboru podpiętego konta Google (account_id)")
+            acc_id_val = int(account_id)
+            if not clean_gcal:
+                clean_gcal = "primary"
+            clean_ics = ""
+        col = (color or "#3b82f6").strip()[:24]
+        tz = (timezone or "Europe/Warsaw").strip()[:64]
+
+        with self._tx() as cur:
+            if def_w:
+                cur.execute(
+                    "UPDATE calendar_sources SET is_default_write = FALSE WHERE scope = %s AND (%s IS NULL OR calendar_id <> %s)",
+                    (sc, calendar_id, calendar_id),
+                )
+            if calendar_id is not None:
+                cur.execute(
+                    """
+                    UPDATE calendar_sources
+                    SET name = %s, source_type = %s, category = %s, owner_id = %s, scope = %s,
+                        access_mode = %s, is_work_busy = %s, is_default_write = %s, enabled = %s,
+                        color = %s, ics_url = %s, account_id = %s, google_calendar_id = %s,
+                        timezone = %s, updated_at = NOW()
+                    WHERE calendar_id = %s
+                    RETURNING calendar_id
+                    """,
+                    (
+                        nm[:120], stype, cat, own, sc, amode, bool(is_work_busy), def_w, bool(enabled),
+                        col, clean_ics, acc_id_val, clean_gcal[:240], tz, int(calendar_id),
+                    ),
+                )
+                row = cur.fetchone()
+                if row is None:
+                    raise ValueError(f"Nie znaleziono kalendarza #{calendar_id}")
+                cid = int(row[0])
+            else:
+                # Upsert seamlessly if same (account_id, google_calendar_id) already exists for Google
+                if stype == "google":
+                    cur.execute(
+                        "SELECT calendar_id FROM calendar_sources WHERE source_type = 'google' AND account_id = %s AND google_calendar_id = %s",
+                        (acc_id_val, clean_gcal[:240]),
+                    )
+                    existing = cur.fetchone()
+                    if existing is not None:
+                        cid_ex = int(existing[0])
+                        cur.execute(
+                            """
+                            UPDATE calendar_sources
+                            SET name = %s, category = %s, owner_id = %s, scope = %s,
+                                access_mode = %s, is_work_busy = %s, is_default_write = %s,
+                                enabled = %s, color = %s, timezone = %s, updated_at = NOW()
+                            WHERE calendar_id = %s
+                            RETURNING calendar_id
+                            """,
+                            (
+                                nm[:120], cat, own, sc, amode, bool(is_work_busy), def_w,
+                                bool(enabled), col, tz, cid_ex,
+                            ),
+                        )
+                        cid = int(cur.fetchone()[0])
+                    else:
+                        cur.execute(
+                            """
+                            INSERT INTO calendar_sources (
+                                name, source_type, category, owner_id, scope, access_mode,
+                                is_work_busy, is_default_write, enabled, color, ics_url,
+                                account_id, google_calendar_id, timezone
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                            RETURNING calendar_id
+                            """,
+                            (
+                                nm[:120], stype, cat, own, sc, amode, bool(is_work_busy), def_w,
+                                bool(enabled), col, clean_ics, acc_id_val, clean_gcal[:240], tz,
+                            ),
+                        )
+                        cid = int(cur.fetchone()[0])
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO calendar_sources (
+                            name, source_type, category, owner_id, scope, access_mode,
+                            is_work_busy, is_default_write, enabled, color, ics_url,
+                            account_id, google_calendar_id, timezone
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        RETURNING calendar_id
+                        """,
+                        (
+                            nm[:120], stype, cat, own, sc, amode, bool(is_work_busy), def_w,
+                            bool(enabled), col, clean_ics, acc_id_val, clean_gcal[:240], tz,
+                        ),
+                    )
+                    cid = int(cur.fetchone()[0])
+        res = self.get_calendar_source(cid)
+        assert res is not None
+        return res
+
+    def update_calendar_source_sync(
+        self,
+        calendar_id: int,
+        *,
+        events_count: int | None = None,
+        last_error: str = "",
+    ) -> None:
+        try:
+            with self._tx() as cur:
+                if events_count is not None:
+                    cur.execute(
+                        """
+                        UPDATE calendar_sources
+                        SET last_sync_at = NOW(), last_error = %s, events_count = %s, updated_at = NOW()
+                        WHERE calendar_id = %s
+                        """,
+                        ((last_error or "")[:400], int(events_count), int(calendar_id)),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        UPDATE calendar_sources
+                        SET last_sync_at = NOW(), last_error = %s, updated_at = NOW()
+                        WHERE calendar_id = %s
+                        """,
+                        ((last_error or "")[:400], int(calendar_id)),
+                    )
+        except Exception:
+            pass
+
+    def delete_calendar_source(self, calendar_id: int) -> dict[str, Any]:
+        with self._tx() as cur:
+            cur.execute("DELETE FROM calendar_sources WHERE calendar_id = %s", (int(calendar_id),))
+            removed = int(cur.rowcount)
+        return {"ok": True, "removed": removed}
 
 
 class RedisL1Stream:

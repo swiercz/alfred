@@ -78,6 +78,42 @@ DEFAULT_HA_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_calendar_event",
+            "description": (
+                "Dodaje nowe wydarzenie do podpiętego kalendarza Google (wspólnego z Martą, prywatnego lub służbowego). "
+                "Używaj, gdy domownik prosi o dodanie/wpisanie/zapisanie spotkania lub wydarzenia w kalendarzu."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Krótki tytuł wydarzenia po polsku"},
+                    "start": {
+                        "type": "string",
+                        "description": "Data i godzina rozpoczęcia w ISO 8601 (YYYY-MM-DDTHH:MM) lub YYYY-MM-DD dla całodniowego",
+                    },
+                    "end": {
+                        "type": "string",
+                        "description": "Opcjonalna data i godzina zakończenia w ISO 8601 (YYYY-MM-DDTHH:MM)",
+                    },
+                    "duration_minutes": {
+                        "type": "integer",
+                        "description": "Czas trwania w minutach, gdy nie podano godziny zakończenia (domyślnie 60)",
+                    },
+                    "calendar": {
+                        "type": "string",
+                        "description": "Docelowy kalendarz: 'wspolny' (z Martą/domowy), 'prywatny', 'sluzbowy' lub nazwa kalendarza",
+                    },
+                    "location": {"type": "string", "description": "Opcjonalne miejsce lub adres (do wyliczenia dojazdu)"},
+                    "description": {"type": "string", "description": "Opcjonalne notatki / szczegóły wydarzenia"},
+                    "all_day": {"type": "boolean", "description": "True dla wydarzenia całodniowego"},
+                },
+                "required": ["title", "start"],
+            },
+        },
+    },
 ]
 
 

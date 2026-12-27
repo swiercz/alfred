@@ -560,3 +560,47 @@ CREATE TABLE IF NOT EXISTS sentiment_training_examples (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS idx_sentiment_train_label ON sentiment_training_examples (label, created_at DESC);
+
+-- =============================================================================
+-- MULTI-CALENDAR INTEGRATIONS (Google Calendar API R/W + ICS feeds)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS calendar_accounts (
+    account_id SERIAL PRIMARY KEY,
+    provider TEXT NOT NULL DEFAULT 'google' CHECK (provider IN ('google')),
+    auth_type TEXT NOT NULL DEFAULT 'oauth2' CHECK (auth_type IN ('oauth2', 'service_account')),
+    label TEXT NOT NULL,
+    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id IN ('household', 'przemek', 'marta')),
+    email TEXT NOT NULL DEFAULT '',
+    credentials_json TEXT NOT NULL DEFAULT '{}',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'connected', 'error')),
+    last_error TEXT NOT NULL DEFAULT '',
+    last_sync_at TIMESTAMPTZ,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS calendar_sources (
+    calendar_id SERIAL PRIMARY KEY,
+    name TEXT NOT NULL,
+    source_type TEXT NOT NULL CHECK (source_type IN ('ics', 'google')),
+    category TEXT NOT NULL DEFAULT 'shared' CHECK (category IN ('shared', 'private', 'work', 'family')),
+    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id IN ('household', 'przemek', 'marta')),
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    access_mode TEXT NOT NULL DEFAULT 'read_only' CHECK (access_mode IN ('read_only', 'read_write')),
+    is_work_busy BOOLEAN NOT NULL DEFAULT FALSE,
+    is_default_write BOOLEAN NOT NULL DEFAULT FALSE,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    color TEXT NOT NULL DEFAULT '#3b82f6',
+    ics_url TEXT NOT NULL DEFAULT '',
+    account_id INTEGER REFERENCES calendar_accounts(account_id) ON DELETE CASCADE,
+    google_calendar_id TEXT NOT NULL DEFAULT '',
+    timezone TEXT NOT NULL DEFAULT 'Europe/Warsaw',
+    last_sync_at TIMESTAMPTZ,
+    last_error TEXT NOT NULL DEFAULT '',
+    events_count INTEGER NOT NULL DEFAULT 0,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_calendar_sources_scope ON calendar_sources (scope, enabled);
+CREATE INDEX IF NOT EXISTS idx_calendar_sources_account ON calendar_sources (account_id);

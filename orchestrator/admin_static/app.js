@@ -12,7 +12,8 @@ const TAB_TITLES = {
   persons: "Ludzie i Głos — Katalog Osób, Odkrywanie, Biometria WAV & Osoba#",
   sentiment: "Analiza Sentymentu — Dom (L1), Czaty 1:1 Domowników, Grupy & Raporty",
   bridges: "Komunikatory — WhatsApp, Messenger, Signal, Zakresy & Backfill",
-  system: "System i Administracja — Telemetria, Modele/TTS/MCP, Kolejki, .env, Audyt & Usuwanie",
+  calendars: "Kalendarze — Google Calendar (R/W) i ICS (prywatne, służbowy, wspólny)",
+  system: "System i Administracja — Telemetria, Modele/STT/TTS/MCP, Kolejki, .env, Audyt & Usuwanie",
 };
 
 const SECTION_SUBTABS = {
@@ -21,6 +22,7 @@ const SECTION_SUBTABS = {
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
   sentiment: ["dashboard", "threads", "settings"],
   bridges: ["accounts", "scopes", "backfill", "signal"],
+  calendars: ["sources", "accounts", "events"],
   system: ["telemetry", "models", "jobs", "config", "audit", "cleanup"],
 };
 const activeSubtabs = {};
@@ -51,6 +53,7 @@ function resolveTabAlias(rawTab, rawSub = null) {
     return ["system", "config"];
   }
   if (t === "stt") return ["system", "models"];
+  if (t === "calendar") return ["calendars", s];
   if (t === "audit") return ["system", "audit"];
   if (t === "cleanup") return ["system", "cleanup"];
   return [TAB_TITLES[t] ? t : "home", s];
@@ -467,6 +470,8 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
     } else if (resolved === "scopes") {
       renderBridgeChatScopesTable();
     }
+  } else if (tab === "calendars") {
+    window.AlfredWorkspace?.loadCalendarsTab?.(resolved);
   } else if (tab === "system") {
     if (resolved === "telemetry") {
       loadOverview().catch(() => {});
@@ -871,6 +876,8 @@ async function refreshActiveTab() {
       }
     } else if (activeTab === "bridges") {
       await loadBridgesTab();
+    } else if (activeTab === "calendars") {
+      await window.AlfredWorkspace?.loadCalendarsTab?.(activeSubtabs.calendars || "sources");
     } else if (activeTab === "system") {
       const sSub = activeSubtabs.system || "telemetry";
       if (sSub === "telemetry") {
@@ -8499,6 +8506,9 @@ function buildCommandPaletteItems(query) {
     { icon: "📱", title: "Komunikatory — Konta i Parowanie", sub: "Źródła i Integracje • WhatsApp, Messenger, Signal", run: () => switchTab("bridges", "accounts") },
     { icon: "🔐", title: "Komunikatory — Zakresy (Sejf / Dom)", sub: "Źródła i Integracje • PRIVATE:* vs HOUSEHOLD", run: () => switchTab("bridges", "scopes") },
     { icon: "💬", title: "Komunikatory — Signal Bot (1:1 i Grupy)", sub: "Źródła i Integracje • Ustawienia i grupy Signal", run: () => switchTab("bridges", "signal") },
+    { icon: "📅", title: "Kalendarze — Google Calendar R/W i ICS (wiele kalendarzy)", sub: "Źródła i Integracje • Prywatne, służbowy, wspólny z Martą", run: () => switchTab("calendars", "sources") },
+    { icon: "🔑", title: "Kalendarze — Konta Google (OAuth2 / Service Account)", sub: "Źródła i Integracje → Kalendarze", run: () => switchTab("calendars", "accounts") },
+    { icon: "🗓️", title: "Kalendarze — Nadchodzące wydarzenia i Dodaj wydarzenie", sub: "Źródła i Integracje → Kalendarze", run: () => switchTab("calendars", "events") },
     { icon: "📊", title: "System — Stan, Zasoby, Kontenery i Testy", sub: "System • CPU/NUMA/RAM, Docker, Golden Prompts", run: () => switchTab("system", "telemetry") },
     { icon: "🎙️", title: "Globalne modele STT (Pass 1 / Pass 2 / Głosówki)", sub: "System → Modele AI, STT, TTS, Router i MCP", run: () => switchTab("system", "models") },
     { icon: "🔌", title: "Serwer MCP pamięci Alfreda (JSON-RPC 2.0)", sub: "System → Modele AI, STT, TTS, Router i MCP", run: () => switchTab("system", "models") },

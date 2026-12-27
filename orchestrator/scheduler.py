@@ -228,7 +228,7 @@ def run_daemon(
             signal_conn.ensure_sender_number()
         except Exception as exc:
             log.debug("Signal account auto-discovery on startup skipped: %s", exc)
-    calendar_conn = CalendarConnector()
+    calendar_conn = CalendarConnector(pg=pg, redis_client=tts_bus._r)
 
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
     wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
@@ -315,10 +315,12 @@ def run_daemon(
         safety=safety,
         gemini=gemini,
         pg=pg,
+        calendar=calendar_conn,
         ha_tools_schema=DEFAULT_HA_TOOLS_SCHEMA,
         tool_executor=ha.as_tool_executor(device_state_provider=ha.fetch_device_state),
         on_forget=lambda zone, secs: redis_l1.forget_last(zone, seconds=secs),
         on_private_mode=hps.set_private_mode,
+        on_calendar_changed=hot_cache.invalidate_agenda,
     )
 
     filler_bank = FillerBank()

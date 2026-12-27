@@ -689,6 +689,104 @@ class CalendarEvent:
     owner: str = "household"  # 'household' | 'przemek' | 'marta'
     scope: str = "HOUSEHOLD"  # 'HOUSEHOLD' | 'PRIVATE:przemek' | 'PRIVATE:marta'
     is_work_busy: bool = False
+    calendar_id: int | None = None
+    calendar_name: str = ""
+    category: str = "shared"  # 'shared' | 'private' | 'work' | 'family'
+    source_type: str = "ics"  # 'ics' | 'google'
+    google_event_id: str = ""
+    html_link: str = ""
+    all_day: bool = False
+    color: str = "#3b82f6"
+
+
+_ICS_BYDAY_MAP: dict[str, int] = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
+
+
+def _expand_ics_rrule(
+    start: dt.datetime,
+    rrule: str,
+    *,
+    window_start: dt.datetime,
+    window_end: dt.datetime,
+    max_occurrences: int = 120,
+) -> list[dt.datetime]:
+    """Expand common iCalendar RRULE patterns (DAILY/WEEKLY/MONTHLY/YEARLY) within [window_start, window_end]."""
+    parts: dict[str, str] = {}
+    for seg in (rrule or "").split(";"):
+        if "=" in seg:
+            k, v = seg.split("=", 1)
+            parts[k.strip().upper()] = v.strip().upper()
+    freq = parts.get("FREQ", "")
+    if freq not in ("DAILY", "WEEKLY", "MONTHLY", "YEARLY"):
+        return [start]
+    try:
+        interval = max(1, int(parts.get("INTERVAL", "1")))
+    except ValueError:
+        interval = 1
+    count_limit: int | None = None
+    if "COUNT" in parts:
+        try:
+            count_limit = max(1, int(parts["COUNT"]))
+        except ValueError:
+            count_limit = None
+    until_dt: dt.datetime | None = _parse_ics_dt(parts["UNTIL"]) if "UNTIL" in parts else None
+    eff_end = min(window_end, until_dt) if until_dt is not None else window_end
+    if start > eff_end:
+        return []
+
+    bydays: list[int] = []
+    if "BYDAY" in parts:
+        for tok in parts["BYDAY"].split(","):
+            code = re.sub(r"[^A-Z]", "", tok)[-2:]
+            if code in _ICS_BYDAY_MAP:
+                bydays.append(_ICS_BYDAY_MAP[code])
+
+    out: list[dt.datetime] = []
+    produced = 0
+    if freq == "WEEKLY" and bydays:
+        week_start = start - dt.timedelta(days=start.weekday())
+        while week_start <= eff_end + dt.timedelta(days=7) and len(out) < max_occurrences:
+            for wd in sorted(set(bydays)):
+                cand = (week_start + dt.timedelta(days=wd)).replace(
+                    hour=start.hour, minute=start.minute, second=start.second
+                )
+                if cand < start:
+                    continue
+                if until_dt is not None and cand > until_dt:
+                    return out or ([start] if window_start <= start <= window_end else [])
+                produced += 1
+                if count_limit is not None and produced > count_limit:
+                    return out
+                if cand > eff_end:
+                    return out
+                if cand >= window_start:
+                    out.append(cand)
+            week_start += dt.timedelta(weeks=interval)
+        return out
+
+    cur = start
+    while cur <= eff_end and len(out) < max_occurrences:
+        produced += 1
+        if count_limit is not None and produced > count_limit:
+            break
+        if cur >= window_start:
+            out.append(cur)
+        if freq == "DAILY":
+            cur = cur + dt.timedelta(days=interval)
+        elif freq == "WEEKLY":
+            cur = cur + dt.timedelta(weeks=interval)
+        elif freq == "MONTHLY":
+            total_m = (cur.year * 12 + (cur.month - 1)) + interval
+            ny, nm = divmod(total_m, 12)
+            nm += 1
+            nd = min(cur.day, 28 if nm == 2 else (30 if nm in (4, 6, 9, 11) else 31))
+            cur = cur.replace(year=ny, month=nm, day=nd)
+        elif freq == "YEARLY":
+            try:
+                cur = cur.replace(year=cur.year + interval)
+            except ValueError:
+                cur = cur.replace(year=cur.year + interval, day=28)
+    return out
 
 
 def parse_ics_events(
@@ -697,44 +795,77 @@ def parse_ics_events(
     owner: str = "household",
     scope: str = "HOUSEHOLD",
     is_work_busy: bool = False,
+    calendar_id: int | None = None,
+    calendar_name: str = "",
+    category: str = "shared",
+    color: str = "#3b82f6",
+    window_start: dt.datetime | None = None,
+    window_end: dt.datetime | None = None,
 ) -> list[CalendarEvent]:
-    """Zero-dependency iCalendar (.ics) parser supporting VEVENT UID/SUMMARY/DTSTART/DTEND/LOCATION/DESCRIPTION."""
+    """Zero-dependency iCalendar (.ics) parser supporting VEVENT UID/SUMMARY/DTSTART/DTEND/LOCATION/DESCRIPTION/RRULE."""
     unfolded = re.sub(r"\r?\n[ \t]", "", ics_text or "")
     events: list[CalendarEvent] = []
     in_event = False
     cur: dict[str, str] = {}
+    cur_params: dict[str, str] = {}
 
     for raw_line in unfolded.splitlines():
         line = raw_line.strip()
         if line == "BEGIN:VEVENT":
             in_event = True
             cur = {}
+            cur_params = {}
             continue
         if line == "END:VEVENT":
             in_event = False
-            start = _parse_ics_dt(cur.get("DTSTART", ""))
+            raw_dtstart = cur.get("DTSTART", "")
+            start = _parse_ics_dt(raw_dtstart)
+            end = _parse_ics_dt(cur.get("DTEND", ""))
+            is_all_day = ("VALUE=DATE" in cur_params.get("DTSTART", "").upper()) or (
+                len(raw_dtstart.strip()) == 8 and raw_dtstart.strip().isdigit()
+            )
             raw_summary = sanitize_untrusted(cur.get("SUMMARY", "")).strip()
             summary = "Spotkanie służbowe (zajęty termin)" if is_work_busy else raw_summary
             if start is not None and summary:
                 uid = (cur.get("UID") or "").strip() or f"{start.isoformat()}:{summary[:48]}"
-                events.append(
-                    CalendarEvent(
-                        start=start,
-                        end=_parse_ics_dt(cur.get("DTEND", "")),
-                        summary=summary,
-                        location="" if is_work_busy else sanitize_untrusted(cur.get("LOCATION", "")).strip(),
-                        uid=uid,
-                        description="" if is_work_busy else sanitize_untrusted(cur.get("DESCRIPTION", "")).strip()[:400],
-                        owner=owner,
-                        scope=scope,
-                        is_work_busy=is_work_busy,
+                duration = (end - start) if (end is not None and end >= start) else None
+                rrule = cur.get("RRULE", "").strip()
+                if rrule and window_start is not None and window_end is not None:
+                    starts = _expand_ics_rrule(start, rrule, window_start=window_start, window_end=window_end)
+                else:
+                    starts = [start]
+                for occ_start in starts:
+                    occ_end = (occ_start + duration) if duration is not None else None
+                    occ_uid = uid if occ_start == start else f"{uid}@{occ_start.strftime('%Y%m%dT%H%M')}"
+                    events.append(
+                        CalendarEvent(
+                            start=occ_start,
+                            end=occ_end,
+                            summary=summary,
+                            location="" if is_work_busy else sanitize_untrusted(cur.get("LOCATION", "")).strip(),
+                            uid=occ_uid,
+                            description="" if is_work_busy else sanitize_untrusted(cur.get("DESCRIPTION", "")).strip()[:400],
+                            owner=owner,
+                            scope=scope,
+                            is_work_busy=is_work_busy,
+                            calendar_id=calendar_id,
+                            calendar_name=calendar_name,
+                            category=category,
+                            source_type="ics",
+                            all_day=is_all_day,
+                            color=color,
+                        )
                     )
-                )
             continue
         if in_event and ":" in line:
             key_part, val = line.split(":", 1)
-            key = key_part.split(";", 1)[0].upper()
-            cur[key] = val.replace("\\,", ",").replace("\\n", " ")
+            if ";" in key_part:
+                key, param_str = key_part.split(";", 1)
+            else:
+                key, param_str = key_part, ""
+            key = key.upper()
+            cur_params[key] = param_str
+            cur[key] = val.replace("\\,", ",").replace("\\;", ";").replace("\\n", " ").replace("\\N", " ")
 
     events.sort(key=lambda e: e.start)
     return events
@@ -777,34 +908,224 @@ def parse_calendar_feed_spec(raw_spec: str) -> tuple[str, str, str, bool]:
 
 @dataclass
 class CalendarConnector:
-    """Fetches upcoming household & resident events from one or more private iCal/CalDAV URLs."""
+    """Unified multi-calendar connector: Google Calendar API (R/W & R/O) + DB/ENV iCal (.ics) feeds."""
 
     ics_urls: tuple[str, ...] = ()
     timeout: int = 15
+    pg: Any = None
+    redis_client: Any = None
+    google_client: Any = None
 
     def __post_init__(self) -> None:
         if not self.ics_urls:
             env = os.environ.get("ALFRED_CALENDAR_ICS_URLS", "")
             self.ics_urls = tuple(u.strip() for u in env.split(",") if u.strip())
 
-    def upcoming_events(self, *, days: int = 2, now: dt.datetime | None = None) -> list[CalendarEvent]:
+    def _get_google_client(self) -> Any:
+        if self.google_client is None:
+            from .calendar_service import GoogleCalendarClient  # noqa: PLC0415
+
+            self.google_client = GoogleCalendarClient(timeout=self.timeout)
+        return self.google_client
+
+    def list_db_sources(self, *, enabled_only: bool = True, include_vaults: bool = True) -> list[dict[str, Any]]:
+        if self.pg is None or not hasattr(self.pg, "list_calendar_sources"):
+            return []
+        try:
+            return self.pg.list_calendar_sources(enabled_only=enabled_only, include_vaults=include_vaults)
+        except Exception as exc:
+            log.debug("CalendarConnector.list_db_sources failed: %s", exc)
+            return []
+
+    def has_sources(self) -> bool:
+        return bool(self.ics_urls) or bool(self.list_db_sources(enabled_only=True, include_vaults=True))
+
+    def bump_cache_version(self) -> None:
+        if self.redis_client is not None:
+            try:
+                self.redis_client.set("alfred:calendar:ver", str(time.time_ns()))
+            except Exception:
+                pass
+
+    def upcoming_events(
+        self,
+        *,
+        days: int = 2,
+        now: dt.datetime | None = None,
+        calendar_ids: Sequence[int] | None = None,
+        include_vaults: bool = True,
+    ) -> list[CalendarEvent]:
         ref = now or dt.datetime.now()
         if ref.tzinfo is not None:
             ref = ref.astimezone().replace(tzinfo=None)
-        end = ref + dt.timedelta(days=days)
+        win_start = ref - dt.timedelta(hours=1)
+        win_end = ref + dt.timedelta(days=max(1, int(days)))
+        id_filter = {int(x) for x in (calendar_ids or ())} if calendar_ids is not None else None
+
         all_events: list[CalendarEvent] = []
-        for raw_spec in self.ics_urls:
-            url, owner, scope, is_work_busy = parse_calendar_feed_spec(raw_spec)
-            if not url:
+        seen_ics_urls: set[str] = set()
+
+        # 1. Database-managed calendars (Google Calendar API R/W + R/O AND ICS feeds)
+        for src in self.list_db_sources(enabled_only=True, include_vaults=include_vaults):
+            cid = int(src["calendar_id"])
+            if id_filter is not None and cid not in id_filter:
                 continue
-            try:
-                with urllib.request.urlopen(url, timeout=self.timeout) as resp:
-                    text = resp.read().decode("utf-8", errors="replace")
-            except Exception as exc:
-                log.warning("Failed to fetch iCal feed %s: %s", url, exc)
-                continue
-            for ev in parse_ics_events(text, owner=owner, scope=scope, is_work_busy=is_work_busy):
-                if ref - dt.timedelta(hours=1) <= ev.start <= end:
-                    all_events.append(ev)
+            stype = str(src.get("source_type") or "ics")
+            if stype == "ics":
+                url = str(src.get("ics_url") or "").strip()
+                if not url:
+                    continue
+                seen_ics_urls.add(url)
+                try:
+                    with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+                        text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+                    parsed = parse_ics_events(
+                        text,
+                        owner=str(src.get("owner_id") or "household"),
+                        scope=str(src.get("scope") or "HOUSEHOLD"),
+                        is_work_busy=bool(src.get("is_work_busy", False)),
+                        calendar_id=cid,
+                        calendar_name=str(src.get("name") or "ICS"),
+                        category=str(src.get("category") or "shared"),
+                        color=str(src.get("color") or "#3b82f6"),
+                        window_start=win_start,
+                        window_end=win_end,
+                    )
+                    in_win = [ev for ev in parsed if win_start <= ev.start <= win_end]
+                    all_events.extend(in_win)
+                    if hasattr(self.pg, "update_calendar_source_sync"):
+                        self.pg.update_calendar_source_sync(cid, events_count=len(in_win), last_error="")
+                except Exception as exc:
+                    log.warning("Failed to fetch DB ICS calendar #%d (%s): %s", cid, src.get("name"), exc)
+                    if hasattr(self.pg, "update_calendar_source_sync"):
+                        self.pg.update_calendar_source_sync(cid, last_error=str(exc))
+            elif stype == "google":
+                if str(src.get("account_status") or "") not in ("connected", ""):
+                    continue
+                try:
+                    gclient = self._get_google_client()
+                    gevs = gclient.list_events(
+                        self.pg,
+                        src,
+                        time_min=win_start,
+                        time_max=win_end,
+                    )
+                    all_events.extend(gevs)
+                    if hasattr(self.pg, "update_calendar_source_sync"):
+                        self.pg.update_calendar_source_sync(cid, events_count=len(gevs), last_error="")
+                except Exception as exc:
+                    log.warning("Failed to fetch Google calendar #%d (%s): %s", cid, src.get("name"), exc)
+                    if hasattr(self.pg, "update_calendar_source_sync"):
+                        self.pg.update_calendar_source_sync(cid, last_error=str(exc))
+
+        # 2. Legacy ALFRED_CALENDAR_ICS_URLS fallback (deduplicated against DB ICS URLs)
+        if id_filter is None:
+            for raw_spec in self.ics_urls:
+                url, owner, scope, is_work_busy = parse_calendar_feed_spec(raw_spec)
+                if not url or url in seen_ics_urls:
+                    continue
+                if not include_vaults and scope.startswith("PRIVATE:"):
+                    continue
+                seen_ics_urls.add(url)
+                try:
+                    with urllib.request.urlopen(url, timeout=self.timeout) as resp:
+                        text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+                except Exception as exc:
+                    log.warning("Failed to fetch iCal feed %s: %s", url, exc)
+                    continue
+                for ev in parse_ics_events(
+                    text,
+                    owner=owner,
+                    scope=scope,
+                    is_work_busy=is_work_busy,
+                    calendar_name="Kalendarz ICS (.env)",
+                    category="work" if is_work_busy else ("private" if scope.startswith("PRIVATE:") else "shared"),
+                    window_start=win_start,
+                    window_end=win_end,
+                ):
+                    if win_start <= ev.start <= win_end:
+                        all_events.append(ev)
+
         all_events.sort(key=lambda e: e.start)
         return all_events
+
+    def resolve_write_calendar(
+        self,
+        *,
+        calendar_id: int | None = None,
+        target_hint: str = "",
+        requester_id: str = "przemek",
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Resolve which Google Calendar R/W source should receive a newly created event."""
+        from .calendar_service import resolve_target_write_calendar  # noqa: PLC0415
+
+        sources = self.list_db_sources(enabled_only=True, include_vaults=True)
+        return resolve_target_write_calendar(
+            sources,
+            calendar_id=calendar_id,
+            target_hint=target_hint,
+            requester_id=requester_id,
+            allowed_scopes=allowed_scopes,
+        )
+
+    def create_event(
+        self,
+        *,
+        title: str,
+        start: str | dt.datetime,
+        end: str | dt.datetime | None = None,
+        duration_minutes: int = 60,
+        location: str = "",
+        description: str = "",
+        all_day: bool = False,
+        attendees: Sequence[str] = (),
+        calendar_id: int | None = None,
+        target_calendar: str = "",
+        requester_id: str = "przemek",
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Create an event in an authorized R/W Google Calendar and invalidate agenda caches."""
+        if self.pg is None:
+            raise RuntimeError("Brak połączenia z bazą danych kalendarzy")
+        cal_src = self.resolve_write_calendar(
+            calendar_id=calendar_id,
+            target_hint=target_calendar,
+            requester_id=requester_id,
+            allowed_scopes=allowed_scopes,
+        )
+        gclient = self._get_google_client()
+        created = gclient.create_event(
+            self.pg,
+            cal_src,
+            title=title,
+            start=start,
+            end=end,
+            duration_minutes=duration_minutes,
+            location=location,
+            description=description,
+            all_day=all_day,
+            attendees=attendees,
+        )
+        self.bump_cache_version()
+        return created
+
+    def delete_event(
+        self,
+        *,
+        calendar_id: int,
+        google_event_id: str,
+        requester_id: str = "przemek",
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        if self.pg is None:
+            raise RuntimeError("Brak połączenia z bazą danych kalendarzy")
+        cal_src = self.resolve_write_calendar(
+            calendar_id=calendar_id,
+            requester_id=requester_id,
+            allowed_scopes=allowed_scopes,
+        )
+        gclient = self._get_google_client()
+        res = gclient.delete_event(self.pg, cal_src, google_event_id)
+        self.bump_cache_version()
+        return res

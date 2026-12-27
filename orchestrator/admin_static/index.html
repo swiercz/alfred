@@ -39,6 +39,7 @@
 
         <div class="nav-group-label">Źródła i Integracje</div>
         <button class="nav-btn" data-tab="bridges"><span class="nav-lbl">📱 Komunikatory</span><span class="nav-badge nav-badge-err hidden" id="nav-badge-bridges">!</span></button>
+        <button class="nav-btn" data-tab="calendars"><span class="nav-lbl">📅 Kalendarze</span><span class="nav-badge hidden" id="nav-badge-calendars">0</span></button>
 
         <div class="nav-group-label">System</div>
         <button class="nav-btn" data-tab="system"><span class="nav-lbl">⚙️ System i Administracja</span></button>
@@ -577,10 +578,13 @@
             <div class="card">
               <div class="card-header">
                 <div>
-                  <h2>📅 Podpięte kalendarze iCal / ICS</h2>
-                  <div class="muted-note mt-4">Zarządzaj feedami <code>.ics</code> (wspólny, osobisty lub <code>work_busy</code> do wyciszania podczas pracy) i testuj parsowanie na żywo.</div>
+                  <h2>📅 Podpięte kalendarze (ICS &amp; Google R/W)</h2>
+                  <div class="muted-note mt-4">Zarządzaj wieloma kalendarzami (prywatne, służbowy, wspólny z Martą — zarówno <code>.ics</code>, jak i <strong>Google Calendar API R/W</strong> do dodawania wydarzeń) w sekcji <strong>Źródła i Integracje → Kalendarze</strong>, albo szybko edytuj legacy feedy <code>.ics</code> poniżej.</div>
                 </div>
-                <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj kalendarz</button>
+                <div class="btn-row">
+                  <button type="button" class="btn btn-primary btn-sm" data-goto-tab="calendars/sources">📅 Pełne zarządzanie (Google R/W + ICS) →</button>
+                  <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj .ics</button>
+                </div>
               </div>
               <div id="calendars-rows-wrap" class="mt-8"></div>
               <div class="btn-row mt-12">
@@ -2545,7 +2549,383 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       </section>
 
       <!-- =================================================================
-           TAB 8: SYSTEM I ADMINISTRACJA (6 SUBTABS)
+           TAB 8: KALENDARZE (GOOGLE CALENDAR R/W + ICS — 3 SUBTABS)
+           ================================================================= -->
+      <section id="tab-calendars" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>📅 Integracje z kalendarzami (Google Calendar R/W + iCal / ICS)</h2>
+              <div class="muted-note mt-4">Podłącz wiele kalendarzy naraz: <strong>wspólny z Martą (<code>HOUSEHOLD</code>)</strong>, <strong>prywatne sejfy (<code>PRIVATE:przemek</code> / <code>PRIVATE:marta</code>)</strong> oraz <strong>służbowy (<code>work_busy</code>)</strong>. Kalendarze Google w trybie <strong>R/W</strong> pozwalają Alfredowi głosowo, na czacie, przez Signal i MCP <strong>dodawać nowe wydarzenia</strong>.</div>
+            </div>
+            <div class="btn-row">
+              <span id="cal-header-pill" class="pill pill-muted">Ładowanie…</span>
+              <button type="button" id="btn-cals-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+            </div>
+          </div>
+          <div id="cal-summary-pills" class="dbg-pills mt-8"></div>
+          <div class="subtab-bar mt-12" data-subtab-group="calendars">
+            <button type="button" class="subtab-btn active" data-subtab="sources">📋 Podpięte kalendarze (ICS &amp; Google R/W)</button>
+            <button type="button" class="subtab-btn" data-subtab="accounts">🔑 Konta Google (OAuth2 / Service Account)</button>
+            <button type="button" class="subtab-btn" data-subtab="events">🗓️ Wydarzenia i Dodaj (R/W)</button>
+          </div>
+        </div>
+
+        <!-- SUBTAB 1: Multi-Calendar Sources (ICS + Google R/W / R/O) -->
+        <div id="subpanel-calendars-sources" class="subpanel active">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📋 Skonfigurowane kalendarze (wiele kalendarzy: prywatne, służbowy, wspólny)</h2>
+                <div class="muted-note mt-4">Każdy kalendarz ma własny zakres prywatności (<code>HOUSEHOLD</code> vs <code>PRIVATE:*</code>), kategorię oraz tryb dostępu (<code>R/O</code> vs <code>R/W</code>). Gwiazdka ⭐ oznacza domyślny kalendarz zapisu dla danego zakresu.</div>
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary btn-sm" data-goto-tab="calendars/accounts">🔑 Podłącz konto Google →</button>
+                <button type="button" class="btn btn-primary btn-sm" data-goto-tab="calendars/events">➕ Dodaj wydarzenie →</button>
+              </div>
+            </div>
+            <div id="cal-legacy-ics-box" class="mt-8 hidden"></div>
+            <div class="table-wrap mt-8" style="max-height:420px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Kalendarz &amp; Kategoria</th>
+                    <th>Źródło / Tryb</th>
+                    <th>Zakres prywatności</th>
+                    <th>Domyślny zapis</th>
+                    <th>Synchronizacja</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="cal-sources-tbody">
+                  <tr><td colspan="6" class="muted-note">⏳ Ładowanie kalendarzy…</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="cal-test-result" class="mt-8"></div>
+          </div>
+
+          <div class="card mt-12" id="cal-source-form-card">
+            <div class="card-header">
+              <div>
+                <h2 id="cal-src-form-title">➕ Dodaj kalendarz (Google Calendar R/W lub ICS)</h2>
+                <div class="muted-note mt-4">Dla <strong>ICS</strong> wklej tajny link <code>.ics</code> (tylko odczyt). Dla <strong>Google Calendar API</strong> wybierz podpięte konto Google i kalendarz z listy (odczyt lub odczyt i zapis <strong>R/W</strong>).</div>
+              </div>
+              <button type="button" id="btn-cal-src-cancel-edit" class="btn btn-ghost btn-sm hidden">✖ Anuluj edycję</button>
+            </div>
+            <input type="hidden" id="cal-src-id" value="" />
+            <div class="controls-grid mt-8">
+              <label>
+                Nazwa kalendarza
+                <input type="text" id="cal-src-name" placeholder="np. Wspólny z Martą / Prywatny Przemek / Służbowy" />
+              </label>
+              <label>
+                Typ źródła
+                <select id="cal-src-type">
+                  <option value="google">🟢 Google Calendar API (Odczyt lub R/W)</option>
+                  <option value="ics">📄 iCal / ICS URL (tylko odczyt)</option>
+                </select>
+              </label>
+              <label>
+                Kategoria
+                <select id="cal-src-category">
+                  <option value="shared">💑 Wspólny (Przemek &amp; Marta)</option>
+                  <option value="private">🔐 Prywatny (osobisty)</option>
+                  <option value="work">💼 Służbowy / Praca</option>
+                  <option value="family">👨‍👩‍👦 Rodzinny / Przedszkole</option>
+                </select>
+              </label>
+              <label>
+                Właściciel
+                <select id="cal-src-owner">
+                  <option value="household">🏠 Wspólny (household)</option>
+                  <option value="przemek">👤 Przemek</option>
+                  <option value="marta">👤 Marta</option>
+                </select>
+              </label>
+              <label>
+                Zakres prywatności Alfreda
+                <select id="cal-src-scope">
+                  <option value="HOUSEHOLD">🏠 HOUSEHOLD (wspólny)</option>
+                  <option value="PRIVATE:przemek">🔐 PRIVATE:przemek (sejf Przemka)</option>
+                  <option value="PRIVATE:marta">🔐 PRIVATE:marta (sejf Marty)</option>
+                </select>
+              </label>
+              <label>
+                Kolor etykiety
+                <input type="color" id="cal-src-color" value="#3b82f6" style="height:36px;padding:2px 6px" />
+              </label>
+            </div>
+
+            <div id="cal-src-google-fields" class="subcard mt-8">
+              <strong>🟢 Ustawienia Google Calendar API</strong>
+              <div class="controls-grid mt-8">
+                <label>
+                  Podpięte konto Google
+                  <select id="cal-src-account-id">
+                    <option value="">— najpierw połącz konto Google w zakładce Konta Google —</option>
+                  </select>
+                </label>
+                <label>
+                  Tryb dostępu
+                  <select id="cal-src-access-mode">
+                    <option value="read_write">✏️ Odczyt i Zapis (R/W — Alfred może dodawać wydarzenia)</option>
+                    <option value="read_only">👁️ Tylko odczyt (R/O)</option>
+                  </select>
+                </label>
+                <label>
+                  Kalendarz z konta (opcjonalnie pobierz listę)
+                  <div class="inline-controls">
+                    <select id="cal-src-google-id-select" style="flex:1">
+                      <option value="">— wybierz z wykrytych lub wpisz ID obok —</option>
+                    </select>
+                    <button type="button" id="btn-cal-src-fetch-remote" class="btn btn-secondary btn-sm" title="Pobierz aktualną listę kalendarzy z wybranego konta Google">🔍 Pobierz</button>
+                  </div>
+                </label>
+                <label>
+                  Google Calendar ID (np. <code>primary</code> lub <code>...@group.calendar.google.com</code>)
+                  <input type="text" id="cal-src-google-id" value="primary" placeholder="primary lub xyz@group.calendar.google.com" />
+                </label>
+              </div>
+            </div>
+
+            <div id="cal-src-ics-fields" class="subcard mt-8 hidden">
+              <strong>📄 Ustawienia feedu iCal / .ics (tylko odczyt)</strong>
+              <div class="filter-bar mt-8" style="gap:8px">
+                <input type="url" id="cal-src-ics-url" placeholder="https://calendar.google.com/calendar/ical/.../private-.../basic.ics" style="flex:1" />
+                <button type="button" id="btn-cal-src-test-ics" class="btn btn-secondary btn-sm">🧪 Testuj URL .ics</button>
+              </div>
+            </div>
+
+            <div class="controls-toggles mt-8">
+              <label class="chk" title="Maskuje tytuły i szczegóły spotkań służbowych jako 'Spotkanie służbowe (zajęty termin)' i nie ujawnia treści w domu">
+                <input type="checkbox" id="cal-src-work-busy" /> 🙈 Maskuj szczegóły służbowe (<code>work_busy</code>)
+              </label>
+              <label class="chk" title="Gdy powiesz Alfredowi 'Dodaj do kalendarza...' bez podawania nazwy, zapisze tutaj (dla wybranego zakresu)">
+                <input type="checkbox" id="cal-src-default-write" /> ⭐ Domyślny kalendarz zapisu dla tego zakresu
+              </label>
+              <label class="chk">
+                <input type="checkbox" id="cal-src-enabled" checked /> ✅ Aktywny
+              </label>
+            </div>
+            <div class="btn-row mt-12">
+              <button type="button" id="btn-cal-src-save" class="btn btn-primary btn-sm">💾 Zapisz kalendarz</button>
+            </div>
+            <div id="cal-src-result" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Connected Google Accounts (Multi-Account OAuth2 + Service Account) -->
+        <div id="subpanel-calendars-accounts" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔑 Podłączone konta Google (obsługa wielu kont: prywatne, służbowe, Marta)</h2>
+                <div class="muted-note mt-4">Możesz podpiąć dowolną liczbę kont Google (np. prywatny Gmail Przemka, służbowy Google Workspace, Gmail Marty) albo jedno konto <strong>Service Account</strong>, któremu udostępnisz wybrane kalendarze. Tokeny i sekrety są zawsze maskowane.</div>
+              </div>
+              <span id="cal-acc-cnt-pill" class="pill pill-muted">0 kont</span>
+            </div>
+            <div id="cal-accounts-list" class="kv-list mt-8"></div>
+            <div id="cal-discovered-wrap" class="mt-12 hidden"></div>
+          </div>
+
+          <div class="grid-2 mt-12" style="gap:12px">
+            <!-- Option A: OAuth2 Multi-Account -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>🌐 Opcja A: Konto Google OAuth2 (logowanie kontem Google)</h2>
+                  <div class="muted-note mt-4">W Google Cloud Console włącz <strong>Google Calendar API</strong>, utwórz klienta OAuth2 (Desktop lub Web) i wklej pobrany plik JSON (lub Client ID + Secret). Po autoryzacji Alfred wykryje wszystkie kalendarze z tego konta.</div>
+                </div>
+                <span class="pill pill-blue">Wiele kont</span>
+              </div>
+              <div class="controls-grid mt-8">
+                <label>
+                  Etykieta konta
+                  <input type="text" id="gcal-oauth-label" placeholder="np. Google Przemek (prywatny) / Służbowy / Marta" />
+                </label>
+                <label>
+                  Właściciel
+                  <select id="gcal-oauth-owner">
+                    <option value="przemek">👤 Przemek</option>
+                    <option value="marta">👤 Marta</option>
+                    <option value="household">🏠 Wspólne</option>
+                  </select>
+                </label>
+              </div>
+              <div class="mt-8">
+                <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px">Wklej pobrany JSON klienta OAuth2 (opcjonalnie zamiast ręcznego Client ID / Secret)</label>
+                <textarea id="gcal-oauth-json" rows="3" placeholder='{"installed":{"client_id":"...","client_secret":"...","redirect_uris":["http://localhost"]}}' style="font-family:monospace;font-size:11.5px"></textarea>
+              </div>
+              <div class="controls-grid mt-8">
+                <label>
+                  lub Client ID
+                  <input type="text" id="gcal-oauth-cid" placeholder="123456-abc.apps.googleusercontent.com" />
+                </label>
+                <label>
+                  oraz Client Secret
+                  <input type="password" id="gcal-oauth-csec" placeholder="GOCSPX-..." autocomplete="off" />
+                </label>
+              </div>
+              <div class="mt-8">
+                <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px">Redirect URI (wpisz ten sam w Google Cloud Console — dla Desktop App wystarczy <code>http://localhost:8090/api/calendars/google/oauth/callback</code>)</label>
+                <div class="inline-controls">
+                  <input type="text" id="gcal-oauth-redir" style="flex:1;font-family:monospace;font-size:11.5px" value="http://localhost:8090/api/calendars/google/oauth/callback" />
+                  <button type="button" id="btn-gcal-copy-redir" class="btn btn-secondary btn-xs">📋 Kopiuj</button>
+                </div>
+              </div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="gcal-oauth-rw" checked /> ✏️ Uprawnienia Odczyt i Zapis (<code>calendar</code> — wymagane do dodawania wydarzeń)</label>
+              </div>
+              <div class="btn-row mt-8">
+                <button type="button" id="btn-gcal-oauth-init" class="btn btn-primary btn-sm">🔗 1. Wygeneruj link autoryzacji Google</button>
+              </div>
+
+              <div id="gcal-oauth-step2" class="subcard mt-12 hidden" style="border-color:rgba(59,130,246,0.5)">
+                <strong>🔐 Krok 2: Zaloguj się w Google i dokończ parowanie</strong>
+                <input type="hidden" id="gcal-oauth-acc-id" value="" />
+                <input type="hidden" id="gcal-oauth-state" value="" />
+                <div class="btn-row mt-8">
+                  <a id="gcal-oauth-link" href="#" target="_blank" rel="noopener" class="btn btn-primary btn-sm">🌐 Otwórz logowanie Google →</a>
+                </div>
+                <div class="muted-note mt-8">Jeśli Google przekierował Cię na adres <code>http://localhost:8090/...</code> lub pokazał kod — wklej poniżej <strong>cały adres URL z paska przeglądarki</strong> albo sam parametr <code>code</code>:</div>
+                <div class="filter-bar mt-8" style="gap:6px">
+                  <input type="text" id="gcal-oauth-code" placeholder="Wklej pełny URL przekierowania (?code=...) lub sam kod autoryzacji" style="flex:1" />
+                  <button type="button" id="btn-gcal-oauth-complete" class="btn btn-primary btn-sm">✅ 2. Połącz konto</button>
+                </div>
+              </div>
+              <div id="gcal-oauth-result" class="mt-8"></div>
+            </div>
+
+            <!-- Option B: Service Account JSON (Zero 7-day expiry!) -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>🛡️ Opcja B: Google Service Account (bez wygasania co 7 dni!)</h2>
+                  <div class="muted-note mt-4">Najstabilniejsza metoda dla własnego serwera: <strong>0 wygasania tokenów</strong>. W Google Cloud utwórz Service Account + klucz JSON, wklej go poniżej, a następnie w <strong>Kalendarzu Google → Ustawienia i udostępnianie</strong> udostępnij wybrane kalendarze (prywatny, wspólny z Martą, służbowy) na adres <code>client_email</code> z rolą <em>„Wprowadzanie zmian w wydarzeniach”</em>.</div>
+                </div>
+                <span class="pill pill-ok">Bez wygasania</span>
+              </div>
+              <div class="controls-grid mt-8">
+                <label>
+                  Etykieta konta
+                  <input type="text" id="gcal-sa-label" value="Alfred Service Account (Google)" />
+                </label>
+                <label>
+                  Właściciel
+                  <select id="gcal-sa-owner">
+                    <option value="household" selected>🏠 Wspólne (wiele kalendarzy)</option>
+                    <option value="przemek">👤 Przemek</option>
+                    <option value="marta">👤 Marta</option>
+                  </select>
+                </label>
+              </div>
+              <div class="mt-8">
+                <label style="display:block;font-size:12px;color:var(--text-muted);margin-bottom:4px">Klucz JSON konta Service Account (<code>client_email</code> + <code>private_key</code>)</label>
+                <textarea id="gcal-sa-json" rows="6" placeholder='{"type": "service_account", "project_id": "...", "client_email": "alfred@....iam.gserviceaccount.com", "private_key": "-----BEGIN PRIVATE KEY-----\n..."}' style="font-family:monospace;font-size:11.5px"></textarea>
+              </div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="gcal-sa-rw" checked /> ✏️ Odczyt i Zapis (R/W — Alfred może dodawać wydarzenia)</label>
+              </div>
+              <div class="btn-row mt-8">
+                <button type="button" id="btn-gcal-sa-save" class="btn btn-primary btn-sm">🔑 Zapisz i połącz Service Account</button>
+              </div>
+              <div id="gcal-sa-result" class="mt-8"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Unified Upcoming Events & Quick R/W Event Creator -->
+        <div id="subpanel-calendars-events" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>➕ Dodaj nowe wydarzenie do kalendarza Google (R/W)</h2>
+                <div class="muted-note mt-4">Testuj zapis R/W bezpośrednio z panelu (te same mechanizmy wywołuje Alfred głosowo, na czacie i przez Signal, np. <em>„Dodaj do wspólnego kalendarza z Martą wizytę u dentysty jutro o 15:00”</em>).</div>
+              </div>
+              <span id="cal-rw-avail-pill" class="pill pill-muted">0 kalendarzy R/W</span>
+            </div>
+            <form id="cal-ev-create-form" class="mt-8">
+              <div class="controls-grid">
+                <label>
+                  Tytuł wydarzenia
+                  <input type="text" id="cal-ev-title" placeholder="np. Wizyta u dentysty / Zebranie w przedszkolu" required />
+                </label>
+                <label>
+                  Docelowy kalendarz Google (R/W)
+                  <select id="cal-ev-calendar">
+                    <option value="">— najpierw dodaj kalendarz Google w trybie R/W —</option>
+                  </select>
+                </label>
+                <label>
+                  Rozpoczęcie
+                  <input type="datetime-local" id="cal-ev-start" required />
+                </label>
+                <label>
+                  Zakończenie (opcjonalne — domyślnie +60 min)
+                  <input type="datetime-local" id="cal-ev-end" />
+                </label>
+                <label>
+                  Miejsce / adres (wylicza czas dojazdu!)
+                  <input type="text" id="cal-ev-location" placeholder="np. ul. Głogowska 12 lub Online" />
+                </label>
+                <label>
+                  Notatka / opis (opcjonalnie)
+                  <input type="text" id="cal-ev-desc" placeholder="Dodatkowe informacje" />
+                </label>
+              </div>
+              <div class="controls-toggles mt-8">
+                <label class="chk"><input type="checkbox" id="cal-ev-allday" /> ☀️ Wydarzenie całodniowe</label>
+              </div>
+              <div class="btn-row mt-12">
+                <button type="submit" id="btn-cal-ev-create" class="btn btn-primary btn-sm">📅 Dodaj wydarzenie do Google Calendar</button>
+              </div>
+            </form>
+            <div id="cal-ev-create-result" class="mt-8"></div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>🗓️ Nadchodzące wydarzenia ze wszystkich podpiętych kalendarzy</h2>
+                <div class="muted-note mt-4">Zunifikowana agenda z Google Calendar (R/W i R/O) oraz feedów ICS z szacowanym czasem dojazdu i filtrowaniem prywatności.</div>
+              </div>
+              <span id="cal-events-cnt-pill" class="pill pill-blue">0 wydarzeń</span>
+            </div>
+            <div class="filter-bar mt-8" style="gap:8px;flex-wrap:wrap">
+              <select id="cal-ev-filter-cal" class="select-sm">
+                <option value="">🌐 Wszystkie kalendarze</option>
+              </select>
+              <select id="cal-ev-filter-days" class="select-sm">
+                <option value="7">Najbliższe 7 dni</option>
+                <option value="14" selected>Najbliższe 14 dni</option>
+                <option value="30">Najbliższe 30 dni</option>
+                <option value="60">Najbliższe 60 dni</option>
+              </select>
+              <button type="button" id="btn-cal-ev-refresh" class="btn btn-secondary btn-sm">↻ Odśwież wydarzenia</button>
+            </div>
+            <div class="table-wrap mt-8" style="max-height:480px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Kiedy</th>
+                    <th>Wydarzenie</th>
+                    <th>Kalendarz / Zakres</th>
+                    <th>Miejsce &amp; Dojazd</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="cal-events-tbody">
+                  <tr><td colspan="5" class="muted-note">Kliknij „Odśwież wydarzenia”, aby pobrać agendę.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 9: SYSTEM I ADMINISTRACJA (6 SUBTABS)
            ================================================================= -->
       <section id="tab-system" class="tab-panel">
         <div class="subtab-bar section-subtabs" data-subtab-group="system">
