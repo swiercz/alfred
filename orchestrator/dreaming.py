@@ -19,12 +19,13 @@ import json
 import logging
 import re
 import time
-from typing import Any
+from typing import Any, Sequence
 
 from .classifier import AdaptiveQueryClassifier
 from .egress import sanitize_untrusted
 from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient
+from .privacy import L3Fact
 from .storage import PostgresStore, l2_embedding_text
 
 log = logging.getLogger("alfred.dreaming")
@@ -38,6 +39,79 @@ _TRIVIAL_MEDIA_RE = re.compile(
 
 def _norm_fact_key(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower()).rstrip(".!?")
+
+
+_WORD_RE = re.compile(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9]{4,}")
+
+
+def _chunk_l2_rows(
+    rows: Sequence[dict[str, Any]],
+    *,
+    max_items: int = 4,
+    max_chars: int = 2400,
+    max_summary_chars: int = 1000,
+) -> list[list[dict[str, Any]]]:
+    """Split L2 threads into Gemma-safe batches bounded by both item count and total characters."""
+    if not rows:
+        return []
+    cap_items = max(1, int(max_items))
+    cap_chars = max(600, int(max_chars))
+    chunks: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    cur_chars = 0
+    for row in rows:
+        summary = str(row.get("summary") or "")
+        if len(summary) > max_summary_chars:
+            row = {**row, "summary": summary[:max_summary_chars] + "…"}
+        est = len(str(row.get("topic") or "")) + len(str(row.get("summary") or "")) + 64
+        if cur and (len(cur) >= cap_items or (cur_chars + est) > cap_chars):
+            chunks.append(cur)
+            cur = []
+            cur_chars = 0
+        cur.append(row)
+        cur_chars += est
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _select_existing_l3_context(
+    l3_rows: Sequence[Any],
+    batch_rows: Sequence[dict[str, Any]],
+    *,
+    max_facts: int = 35,
+    max_chars: int = 2400,
+) -> str:
+    """Select a bounded, high-relevance subset of existing L3 facts for a consolidation chunk."""
+    if not l3_rows:
+        return "brak"
+    if len(l3_rows) <= max_facts:
+        lines = [f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows]
+        joined = "\n".join(lines)
+        if len(joined) <= max_chars:
+            return joined
+
+    batch_tokens = {
+        m.group(0).lower()
+        for r in batch_rows
+        for m in _WORD_RE.finditer(f"{r.get('topic') or ''} {r.get('summary') or ''}")
+    }
+    scored: list[tuple[int, int, Any]] = []
+    for idx, f in enumerate(l3_rows):
+        f_tokens = {m.group(0).lower() for m in _WORD_RE.finditer(str(getattr(f, "content", "") or ""))}
+        overlap = len(batch_tokens & f_tokens) if batch_tokens else 0
+        scored.append((overlap, -idx, f))
+    scored.sort(key=lambda t: (t[0], t[1]), reverse=True)
+
+    out_lines: list[str] = []
+    total_chars = 0
+    for _ov, _neg_idx, f in scored[:max_facts]:
+        ln = f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}."
+        if out_lines and total_chars + len(ln) + 1 > max_chars:
+            break
+        out_lines.append(ln)
+        total_chars += len(ln) + 1
+    return "\n".join(out_lines) if out_lines else "brak"
 
 
 def _enforce_dreaming_scope(nf: dict[str, Any]) -> tuple[str, str]:
@@ -380,7 +454,20 @@ class DreamingJob:
                 "open_questions": [],
                 "positions": [],
             }
+            # Cap total transcript chars so wall-of-text 30-msg batches never time out on Gemma (-t 5)
+            max_tx_chars = 4500
             transcript = "\n".join(clean_lines)
+            if len(transcript) > max_tx_chars and len(clean_lines) > 3:
+                head = clean_lines[:2]
+                tail_kept: list[str] = []
+                budget = max_tx_chars - sum(len(x) + 1 for x in head) - 24
+                for ln in reversed(clean_lines[2:]):
+                    if budget - (len(ln) + 1) < 0:
+                        break
+                    tail_kept.append(ln)
+                    budget -= len(ln) + 1
+                tail_kept.reverse()
+                transcript = "\n".join(head + ["[...]"] + tail_kept)
             chat_hash = hashlib.sha1(chat_id.encode("utf-8")).hexdigest()[:8]
             session_id = f"l2:chat:{plat}:{chat_hash}:{first_day}:{msg_ids[0]}"
 
@@ -488,24 +575,40 @@ class DreamingJob:
         lookback_hours: int | None = None,
         date_label: str | None = None,
         only_pending: bool = True,
+        batch_size: int = 4,
+        max_batch_chars: int = 2400,
+        max_l2: int = 100,
     ) -> dict[str, Any]:
-        """Run `knowledge-consolidation` on Gemma-4-12B (incremental via L2 `consolidated_at` + M:N L2->L3 lineage)."""
+        """Run `knowledge-consolidation` on Gemma-4-12B in small resumable batches.
+
+        Each batch is bounded by both item count (`batch_size`) and character budget (`max_batch_chars`)
+        so Gemma on 5 CPU cores never exceeds the HTTP timeout, and every completed batch commits its
+        L3 facts, KG entities/relations, M:N lineage links, and `consolidated_at` watermark immediately
+        (strictly monotonic, resumable progress — no retry snowballing).
+        """
+        l2_limit = max(1, int(max_l2))
         if hasattr(self.pg, "fetch_l2_for_consolidation"):
             l2_rows = self.pg.fetch_l2_for_consolidation(
                 days=lookback_days,
                 hours=lookback_hours,
+                limit=l2_limit,
                 only_pending=only_pending,
                 deep=False,
             )
         elif lookback_hours is not None:
-            l2_rows = self.pg.recent_l2_summaries(hours=lookback_hours)
+            l2_rows = self.pg.recent_l2_summaries(hours=lookback_hours, limit=l2_limit)
         else:
-            l2_rows = self.pg.recent_l2_summaries(days=lookback_days)
-        l3_rows = self.pg.recent_l3_facts(days=max(lookback_days, 90))
+            l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=l2_limit)
+        l3_rows = list(self.pg.recent_l3_facts(days=max(lookback_days, 90)))
+        chunks = _chunk_l2_rows(l2_rows, max_items=batch_size, max_chars=max_batch_chars)
         stats: dict[str, Any] = {
             "stage": "l2_to_l3",
             "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
+            "l2_processed": 0,
+            "batches": 0,
+            "batches_total": len(chunks),
+            "batches_failed": 0,
             "existing_l3_count": len(l3_rows),
             "new_facts": 0,
             "corroborated": 0,
@@ -518,180 +621,194 @@ class DreamingJob:
             self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="skipped_empty")
             return stats
 
-        idx_to_sid: dict[int, str] = {}
-        sid_to_scope: dict[str, str] = {}
-        l2_lines: list[str] = []
-        for idx, r in enumerate(l2_rows, start=1):
-            sid = str(r.get("session_id") or "")
-            r_scope = str(r.get("scope") or "HOUSEHOLD")
-            if sid:
-                idx_to_sid[idx] = sid
-                sid_to_scope[sid] = r_scope
-            day = str(r.get("updated_at") or "")[:10]
-            l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {r['summary']}")
-        l2_text = "\n".join(l2_lines)
-        l3_text = (
-            "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
-            if l3_rows
-            else "brak"
-        )
         today = date_label or time.strftime("%Y-%m-%d")
         existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
-        try:
-            resp = self.llm.run_skill(
-                "knowledge-consolidation",
-                {"date": today, "l2_summaries": l2_text, "existing_facts": l3_text},
-            )
-            parsed = json.loads(resp["choices"][0]["message"]["content"])
-        except Exception as exc:
-            stats["error"] = str(exc)
-            self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="error")
-            raise
-
         person_reg_l3 = None
         if hasattr(self.pg, "load_persons"):
             try:
                 person_reg_l3 = self.pg.load_persons()
             except Exception:
                 person_reg_l3 = None
-
-        batch_l3_records: list[tuple[int, str, str]] = []  # (fact_id, scope, content_low)
-        batch_l2_records: list[tuple[str, str, str]] = [
-            (str(r.get("session_id") or ""), str(r.get("scope") or "HOUSEHOLD"), f"{r.get('topic') or ''} {r.get('summary') or ''}".lower())
-            for r in l2_rows
-            if r.get("session_id")
-        ]
-        batch_scopes = {sc for _sid, sc, _txt in batch_l2_records}
-        batch_priv_scopes = sorted(sc for sc in batch_scopes if sc.startswith("PRIVATE:"))
-        default_kg_scope = batch_priv_scopes[0] if (batch_priv_scopes and "HOUSEHOLD" not in batch_scopes) else "HOUSEHOLD"
-
-        for nf in parsed.get("new_facts", []):
-            raw_content = str(nf.get("content", ""))
-            if person_reg_l3 is not None and raw_content:
-                raw_content = person_reg_l3.replace_known_phones_in_text(raw_content)
-                nf["content"] = raw_content
-            key = _norm_fact_key(raw_content)
-            if not key:
-                continue
-            ref_sids = self._resolve_l2_refs(nf.get("source_l2_refs"), idx_to_sid)
-            if key in existing_by_key:
-                # Fact already exists -> record corroborating L2 link(s) & bump confidence!
-                n_links = self._link_l3_sources(existing_by_key[key], ref_sids, relation_type="corroborated")
-                if n_links > 0:
-                    stats["corroborated"] += 1
-                    stats["l3_links_created"] += n_links
-                existing_scope = default_kg_scope
-                batch_l3_records.append((existing_by_key[key], existing_scope, raw_content.lower()))
-                continue
-            scope, owner = _enforce_dreaming_scope(nf)
-            # Fail-Safe Vault Propagation: if all source L2 threads belong to a personal vault, never leak to HOUSEHOLD!
-            ref_scopes = {sid_to_scope.get(s, "HOUSEHOLD") for s in ref_sids} if ref_sids else set()
-            priv_ref_scopes = {sc for sc in ref_scopes if sc.startswith("PRIVATE:")}
-            if priv_ref_scopes and not scope.startswith("PRIVATE:"):
-                scope = sorted(priv_ref_scopes)[0]
-                owner = scope.split(":", 1)[1]
-            about_s = str(nf.get("about", ""))
-            if person_reg_l3 is not None and about_s:
-                about_s = person_reg_l3.replace_known_phones_in_text(about_s)
-            fid = self.pg.save_l3_fact_candidate(
-                scope=scope,
-                owner_id=owner,
-                category=nf.get("category", "other"),
-                content=nf["content"],
-                source=f"[dreaming:{kind}] {about_s}",
-                confirmed=False,
-            )
-            existing_by_key[key] = fid
-            batch_l3_records.append((fid, scope, raw_content.lower()))
-            self._index_fact_embedding(fid, nf["content"])
-            stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
-            stats["new_facts"] += 1
-
-        for upd in parsed.get("updates", []):
-            if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
-                self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
-            stats["updates"] += 1
-
         _core_names = {"przemek", "marta", "romek"}
 
-        def _match_kg_scope_and_targets(labels: list[str]) -> tuple[str, list[int], list[str]]:
-            matched_scopes: set[str] = set()
-            l3_ids: list[int] = []
-            l2_ids: list[str] = []
-            lows = [str(x).strip().lower() for x in labels if str(x).strip()]
-            for fid, fscope, fl in batch_l3_records:
-                if any(lbl in fl for lbl in lows):
-                    l3_ids.append(fid)
-                    matched_scopes.add(fscope)
-            for sid, l2sc, l2l in batch_l2_records:
-                if any(lbl in l2l for lbl in lows):
-                    l2_ids.append(sid)
-                    matched_scopes.add(l2sc)
-            priv = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
-            if priv and "HOUSEHOLD" not in matched_scopes:
-                return priv[0], l3_ids, l2_ids
-            if not matched_scopes:
-                return default_kg_scope, l3_ids, l2_ids
-            return "HOUSEHOLD", l3_ids, l2_ids
+        for chunk_idx, chunk in enumerate(chunks, start=1):
+            idx_to_sid: dict[int, str] = {}
+            sid_to_scope: dict[str, str] = {}
+            l2_lines: list[str] = []
+            for idx, r in enumerate(chunk, start=1):
+                sid = str(r.get("session_id") or "")
+                r_scope = str(r.get("scope") or "HOUSEHOLD")
+                if sid:
+                    idx_to_sid[idx] = sid
+                    sid_to_scope[sid] = r_scope
+                day = str(r.get("updated_at") or "")[:10]
+                l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {r['summary']}")
+            l2_text = "\n".join(l2_lines)
+            l3_text = _select_existing_l3_context(l3_rows, chunk)
 
-        for ent in parsed.get("entities", []):
-            ename = str(ent["name"])
-            if person_reg_l3 is not None:
-                ename = person_reg_l3.replace_known_phones_in_text(ename)
-            e_aliases = [
-                person_reg_l3.replace_known_phones_in_text(str(a)) if person_reg_l3 is not None else str(a)
-                for a in (ent.get("aliases") or [])
+            try:
+                resp = self.llm.run_skill(
+                    "knowledge-consolidation",
+                    {"date": today, "l2_summaries": l2_text, "existing_facts": l3_text},
+                )
+                parsed = json.loads(resp["choices"][0]["message"]["content"])
+            except Exception as exc:
+                stats["batches_failed"] += 1
+                stats["error"] = str(exc)
+                log.warning(
+                    "L2->L3 consolidation batch %d/%d failed (%d L2 rows, %d chars): %s",
+                    chunk_idx,
+                    len(chunks),
+                    len(chunk),
+                    len(l2_text),
+                    exc,
+                )
+                if stats["batches"] == 0:
+                    self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="error")
+                    raise
+                self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="partial")
+                return stats
+
+            batch_l3_records: list[tuple[int, str, str]] = []  # (fact_id, scope, content_low)
+            batch_l2_records: list[tuple[str, str, str]] = [
+                (
+                    str(r.get("session_id") or ""),
+                    str(r.get("scope") or "HOUSEHOLD"),
+                    f"{r.get('topic') or ''} {r.get('summary') or ''}".lower(),
+                )
+                for r in chunk
+                if r.get("session_id")
             ]
-            e_scope, l3_ids, l2_ids = _match_kg_scope_and_targets([ename, *e_aliases])
-            if ename.strip().lower() in _core_names:
-                e_scope = "HOUSEHOLD"
-            eid = self.pg.upsert_kg_entity(
-                kind=ent["kind"], name=ename, aliases=e_aliases, scope=e_scope
-            )
-            if eid and hasattr(self.pg, "link_kg_entity_targets") and (l3_ids or l2_ids):
-                self.pg.link_kg_entity_targets(int(eid), l3_ids=l3_ids, l2_session_ids=l2_ids, scope=e_scope)
-            stats["entities"] += 1
+            batch_scopes = {sc for _sid, sc, _txt in batch_l2_records}
+            batch_priv_scopes = sorted(sc for sc in batch_scopes if sc.startswith("PRIVATE:"))
+            default_kg_scope = batch_priv_scopes[0] if (batch_priv_scopes and "HOUSEHOLD" not in batch_scopes) else "HOUSEHOLD"
 
-        def _match_relation_scope(subj: str, obj: str) -> str:
-            sl, ol = subj.strip().lower(), obj.strip().lower()
-            matched_scopes: set[str] = set()
-            for _fid, fscope, fl in batch_l3_records:
-                if sl and ol and sl in fl and ol in fl:
-                    matched_scopes.add(fscope)
-            for _sid, l2sc, l2l in batch_l2_records:
-                if sl and ol and sl in l2l and ol in l2l:
-                    matched_scopes.add(l2sc)
-            if not matched_scopes:
-                non_core = [x for x in (sl, ol) if x and x not in _core_names]
-                if non_core:
-                    sc, _, _ = _match_kg_scope_and_targets(non_core)
-                    return sc
-                return default_kg_scope
-            priv = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
-            if priv and "HOUSEHOLD" not in matched_scopes:
-                return priv[0]
-            return "HOUSEHOLD"
+            for nf in parsed.get("new_facts", []):
+                raw_content = str(nf.get("content", ""))
+                if person_reg_l3 is not None and raw_content:
+                    raw_content = person_reg_l3.replace_known_phones_in_text(raw_content)
+                    nf["content"] = raw_content
+                key = _norm_fact_key(raw_content)
+                if not key:
+                    continue
+                ref_sids = self._resolve_l2_refs(nf.get("source_l2_refs"), idx_to_sid)
+                if key in existing_by_key:
+                    n_links = self._link_l3_sources(existing_by_key[key], ref_sids, relation_type="corroborated")
+                    if n_links > 0:
+                        stats["corroborated"] += 1
+                        stats["l3_links_created"] += n_links
+                    existing_scope = default_kg_scope
+                    batch_l3_records.append((existing_by_key[key], existing_scope, raw_content.lower()))
+                    continue
+                scope, owner = _enforce_dreaming_scope(nf)
+                ref_scopes = {sid_to_scope.get(s, "HOUSEHOLD") for s in ref_sids} if ref_sids else set()
+                priv_ref_scopes = {sc for sc in ref_scopes if sc.startswith("PRIVATE:")}
+                if priv_ref_scopes and not scope.startswith("PRIVATE:"):
+                    scope = sorted(priv_ref_scopes)[0]
+                    owner = scope.split(":", 1)[1]
+                about_s = str(nf.get("about", ""))
+                if person_reg_l3 is not None and about_s:
+                    about_s = person_reg_l3.replace_known_phones_in_text(about_s)
+                fid = self.pg.save_l3_fact_candidate(
+                    scope=scope,
+                    owner_id=owner,
+                    category=nf.get("category", "other"),
+                    content=nf["content"],
+                    source=f"[dreaming:{kind}] {about_s}",
+                    confirmed=False,
+                )
+                existing_by_key[key] = fid
+                l3_rows.insert(0, L3Fact(fid, scope, nf["content"], owner))
+                batch_l3_records.append((fid, scope, raw_content.lower()))
+                self._index_fact_embedding(fid, nf["content"])
+                stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
+                stats["new_facts"] += 1
 
-        for rel in parsed.get("relations", []):
-            rsub = str(rel["subject"])
-            robj = str(rel["object"])
-            if person_reg_l3 is not None:
-                rsub = person_reg_l3.replace_known_phones_in_text(rsub)
-                robj = person_reg_l3.replace_known_phones_in_text(robj)
-            r_scope = _match_relation_scope(rsub, robj)
-            self.pg.upsert_kg_relation(
-                subject=rsub, predicate=rel["predicate"], obj=robj, scope=r_scope
-            )
-            stats["relations"] += 1
+            for upd in parsed.get("updates", []):
+                if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
+                    self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
+                stats["updates"] += 1
 
-        if hasattr(self.pg, "mark_l2_consolidated") and idx_to_sid:
-            self.pg.mark_l2_consolidated(list(idx_to_sid.values()), deep=False)
+            def _match_kg_scope_and_targets(labels: list[str]) -> tuple[str, list[int], list[str]]:
+                matched_scopes: set[str] = set()
+                l3_ids: list[int] = []
+                l2_ids: list[str] = []
+                lows = [str(x).strip().lower() for x in labels if str(x).strip()]
+                for fid, fscope, fl in batch_l3_records:
+                    if any(lbl in fl for lbl in lows):
+                        l3_ids.append(fid)
+                        matched_scopes.add(fscope)
+                for sid, l2sc, l2l in batch_l2_records:
+                    if any(lbl in l2l for lbl in lows):
+                        l2_ids.append(sid)
+                        matched_scopes.add(l2sc)
+                priv = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
+                if priv and "HOUSEHOLD" not in matched_scopes:
+                    return priv[0], l3_ids, l2_ids
+                if not matched_scopes:
+                    return default_kg_scope, l3_ids, l2_ids
+                return "HOUSEHOLD", l3_ids, l2_ids
+
+            for ent in parsed.get("entities", []):
+                ename = str(ent["name"])
+                if person_reg_l3 is not None:
+                    ename = person_reg_l3.replace_known_phones_in_text(ename)
+                e_aliases = [
+                    person_reg_l3.replace_known_phones_in_text(str(a)) if person_reg_l3 is not None else str(a)
+                    for a in (ent.get("aliases") or [])
+                ]
+                e_scope, l3_ids, l2_ids = _match_kg_scope_and_targets([ename, *e_aliases])
+                if ename.strip().lower() in _core_names:
+                    e_scope = "HOUSEHOLD"
+                eid = self.pg.upsert_kg_entity(
+                    kind=ent["kind"], name=ename, aliases=e_aliases, scope=e_scope
+                )
+                if eid and hasattr(self.pg, "link_kg_entity_targets") and (l3_ids or l2_ids):
+                    self.pg.link_kg_entity_targets(int(eid), l3_ids=l3_ids, l2_session_ids=l2_ids, scope=e_scope)
+                stats["entities"] += 1
+
+            def _match_relation_scope(subj: str, obj: str) -> str:
+                sl, ol = subj.strip().lower(), obj.strip().lower()
+                matched_scopes: set[str] = set()
+                for _fid, fscope, fl in batch_l3_records:
+                    if sl and ol and sl in fl and ol in fl:
+                        matched_scopes.add(fscope)
+                for _sid, l2sc, l2l in batch_l2_records:
+                    if sl and ol and sl in l2l and ol in l2l:
+                        matched_scopes.add(l2sc)
+                if not matched_scopes:
+                    non_core = [x for x in (sl, ol) if x and x not in _core_names]
+                    if non_core:
+                        sc, _, _ = _match_kg_scope_and_targets(non_core)
+                        return sc
+                    return default_kg_scope
+                priv = sorted(s for s in matched_scopes if s.startswith("PRIVATE:"))
+                if priv and "HOUSEHOLD" not in matched_scopes:
+                    return priv[0]
+                return "HOUSEHOLD"
+
+            for rel in parsed.get("relations", []):
+                rsub = str(rel["subject"])
+                robj = str(rel["object"])
+                if person_reg_l3 is not None:
+                    rsub = person_reg_l3.replace_known_phones_in_text(rsub)
+                    robj = person_reg_l3.replace_known_phones_in_text(robj)
+                r_scope = _match_relation_scope(rsub, robj)
+                self.pg.upsert_kg_relation(
+                    subject=rsub, predicate=rel["predicate"], obj=robj, scope=r_scope
+                )
+                stats["relations"] += 1
+
+            if hasattr(self.pg, "mark_l2_consolidated") and idx_to_sid:
+                self.pg.mark_l2_consolidated(list(idx_to_sid.values()), deep=False)
+            stats["batches"] += 1
+            stats["l2_processed"] += len(chunk)
 
         self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="done")
         return stats
 
     def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
-        """Hourly daytime job on Gemma-4-12B: compress unlinked L1 + chats -> L2, then incrementally extract L3 + lineage."""
+        """Hourly daytime job on Gemma-4-12B: compress unlinked L1 + chats -> L2, then extract L3 in safe resumable chunks."""
         l1_l2 = self.compress_l1_to_l2(max_batches=8, include_chats=True, max_chat_batches=8)
         cons = self.run_consolidation(
             kind="hourly",
@@ -699,24 +816,37 @@ class DreamingJob:
             lookback_hours=lookback_hours,
             date_label=date_label,
             only_pending=True,
+            batch_size=4,
+            max_batch_chars=2400,
+            max_l2=16,
         )
         return {"l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
     def run_nightly(self) -> dict[str, Any]:
-        """Nightly dreaming: train router classifier, compress pending L1 + chats -> L2, consolidate pending L2 -> L3."""
+        """Nightly dreaming: train router classifier, compress pending L1 + chats -> L2, consolidate pending L2 -> L3 in batches."""
         labeled = self.train_classifier_from_queue()
         l1_l2 = self.compress_l1_to_l2(max_batches=20, include_chats=True, max_chat_batches=20)
-        cons = self.run_consolidation(kind="nightly", lookback_days=1, only_pending=True)
+        cons = self.run_consolidation(
+            kind="nightly",
+            lookback_days=1,
+            only_pending=True,
+            batch_size=4,
+            max_batch_chars=2400,
+            max_l2=64,
+        )
         return {"router_labeled": labeled, "l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
     def run_weekly_deep(
         self,
         *,
         lookback_days: int = 90,
-        batch_size: int = 40,
+        batch_size: int | None = None,
         only_pending: bool = False,
     ) -> dict[str, Any]:
-        """Weekly deep dreaming: 90-day lookback in batches using `weekly-dreaming` (Qwen3.8-Flash-Next / Gemma fallback)."""
+        """Weekly deep dreaming: 90-day lookback in resumable batches using `weekly-dreaming` (Qwen3.8-Flash / Gemma fallback)."""
+        has_fast_weekly = bool(getattr(self.llm, "weekly_url", None))
+        eff_batch_size = int(batch_size) if batch_size is not None else (30 if has_fast_weekly else 6)
+        eff_max_chars = 12000 if has_fast_weekly else 3000
         if hasattr(self.pg, "fetch_l2_for_consolidation"):
             l2_rows = self.pg.fetch_l2_for_consolidation(
                 days=lookback_days,
@@ -726,7 +856,7 @@ class DreamingJob:
             )
         else:
             l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=400)
-        l3_rows = self.pg.recent_l3_facts(days=lookback_days, limit=300)
+        l3_rows = list(self.pg.recent_l3_facts(days=lookback_days, limit=300))
         stats: dict[str, Any] = {
             "stage": "weekly_deep",
             "only_pending": bool(only_pending),
@@ -744,11 +874,6 @@ class DreamingJob:
             self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="skipped_empty")
             return stats
 
-        l3_text = (
-            "\n".join(f"fact_id {f.fact_id}: {f.content} Zakres: {f.scope}." for f in l3_rows)
-            if l3_rows
-            else "brak"
-        )
         existing_ent_rows = self.pg.list_kg_entities(limit=200) if hasattr(self.pg, "list_kg_entities") else []
         existing_ent_text = (
             "; ".join(f"{e['kind']}: {e['name']}" for e in existing_ent_rows)
@@ -757,13 +882,13 @@ class DreamingJob:
         )
         existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
         window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
-        batches = [l2_rows[i : i + max(1, batch_size)] for i in range(0, len(l2_rows), max(1, batch_size))] or [[]]
-        processed_sids: list[str] = []
+        batches = _chunk_l2_rows(l2_rows, max_items=eff_batch_size, max_chars=eff_max_chars) or [[]]
 
         try:
             for batch in batches:
                 idx_to_sid: dict[int, str] = {}
                 sid_to_scope: dict[str, str] = {}
+                batch_sids: list[str] = []
                 b_lines: list[str] = []
                 for idx, r in enumerate(batch, start=1):
                     sid = str(r.get("session_id") or "")
@@ -771,11 +896,17 @@ class DreamingJob:
                     if sid:
                         idx_to_sid[idx] = sid
                         sid_to_scope[sid] = r_scope
-                        processed_sids.append(sid)
+                        batch_sids.append(sid)
                     b_lines.append(
                         f"[L2#{idx} | {str(r.get('updated_at') or '')[:10]} | {r['zone']} | {r_scope}] {r['topic']}: {r['summary']}"
                     )
                 l2_text = "\n".join(b_lines) if b_lines else "brak nowych rozmów"
+                l3_text = _select_existing_l3_context(
+                    l3_rows,
+                    batch,
+                    max_facts=120 if has_fast_weekly else 60,
+                    max_chars=9000 if has_fast_weekly else 4200,
+                )
                 resp = self.llm.run_skill(
                     "weekly-dreaming",
                     {
@@ -814,6 +945,7 @@ class DreamingJob:
                         confirmed=False,
                     )
                     existing_by_key[key] = fid
+                    l3_rows.insert(0, L3Fact(fid, scope, nf["content"], owner))
                     self._index_fact_embedding(fid, nf["content"])
                     stats["l3_links_created"] += self._link_l3_sources(fid, ref_sids, relation_type="extracted")
                     stats["new_facts"] += 1
@@ -835,13 +967,16 @@ class DreamingJob:
                         subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"], scope=b_def_kg_scope
                     )
                     stats["relations"] += 1
+
+                if hasattr(self.pg, "mark_l2_consolidated") and batch_sids:
+                    self.pg.mark_l2_consolidated(batch_sids, deep=True)
         except Exception as exc:
             stats["error"] = str(exc)
+            if stats["batches"] > 0:
+                self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="partial")
+                return stats
             self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="error")
             raise
-
-        if hasattr(self.pg, "mark_l2_consolidated") and processed_sids:
-            self.pg.mark_l2_consolidated(processed_sids, deep=True)
 
         self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="done")
         return stats

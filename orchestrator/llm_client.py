@@ -150,7 +150,7 @@ class LocalLLMClient:
         vision_url: str | None = None,
         weekly_url: str | None = None,
         ca_file: str | None = None,
-        timeout: int = 300,
+        timeout: int | None = None,
     ) -> None:
         cont = continuous_url or os.environ.get("BOCIAN_URL") or "https://172.23.0.7:8443"
         vis = vision_url or os.environ.get("GEMMA_URL") or "https://172.23.0.7:8445"
@@ -158,7 +158,12 @@ class LocalLLMClient:
         w_url = weekly_url if weekly_url is not None else os.environ.get("ALFRED_WEEKLY_LLM_URL", "")
         self.weekly_url = w_url.rstrip("/") if w_url else None
         self.ca_file = ca_file
-        self.timeout = timeout
+        if timeout is None:
+            try:
+                timeout = int(os.environ.get("ALFRED_LOCAL_LLM_TIMEOUT", "360"))
+            except ValueError:
+                timeout = 360
+        self.timeout = max(30, int(timeout))
         self._locks = {"continuous": threading.Lock(), "night": threading.Lock(), "weekly": threading.Lock()}
 
     def _ssl_context(self, url: str) -> ssl.SSLContext | None:

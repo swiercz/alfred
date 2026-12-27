@@ -318,6 +318,73 @@ class TestDreamingJob(unittest.TestCase):
         self.assertEqual(pg.saved_l3[-1]["scope"], "PRIVATE:przemek")
         self.assertEqual(pg.saved_l3[-1]["owner_id"], "przemek")
 
+    def test_consolidation_chunks_large_l2_backlog_and_commits_incrementally(self) -> None:
+        pg = _FakePG()
+        many_l2 = [
+            {
+                "session_id": f"l2:chat:wa:{i}",
+                "zone": "chat:whatsapp",
+                "scope": "HOUSEHOLD",
+                "topic": f"Temat {i}",
+                "summary": f"Ustalenie numer {i}: spotkanie w sprawie remontu łazienki.",
+                "updated_at": f"2026-12-{(i % 20) + 1:02d}",
+            }
+            for i in range(1, 16)
+        ]
+        pg.recent_l2_summaries = lambda **kw: many_l2[: int(kw.get("limit", 100))]  # type: ignore[method-assign]
+
+        class _ChunkCountingLLM:
+            def __init__(self, fail_on_call: int | None = None) -> None:
+                self.calls = 0
+                self.fail_on_call = fail_on_call
+
+            def run_skill(self, skill_name, inputs, **_kw):
+                assert skill_name == "knowledge-consolidation"
+                self.calls += 1
+                if self.fail_on_call is not None and self.calls == self.fail_on_call:
+                    raise TimeoutError("timed out")
+                payload = {
+                    "new_facts": [
+                        {
+                            "content": f"Fakt z partii {self.calls}.",
+                            "about": "remont",
+                            "category": "household",
+                            "scope": "HOUSEHOLD",
+                            "secret_cue": None,
+                            "source_l2_refs": [1],
+                        }
+                    ],
+                    "updates": [],
+                    "entities": [],
+                    "relations": [],
+                }
+                return {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
+
+        # 1. Full success across 15 rows -> 3 chunks (6 + 6 + 3), each marked consolidated independently
+        llm_ok = _ChunkCountingLLM()
+        job = DreamingJob(llm=llm_ok, pg=pg)
+        stats = job.run_consolidation(kind="hourly", lookback_days=1, batch_size=6, max_batch_chars=3200, max_l2=24)
+        self.assertEqual(llm_ok.calls, 3)
+        self.assertEqual(stats["batches"], 3)
+        self.assertEqual(stats["batches_total"], 3)
+        self.assertEqual(stats["l2_processed"], 15)
+        self.assertEqual(stats["new_facts"], 3)
+        self.assertEqual([len(sids) for sids, _deep in pg.consolidated_sids], [6, 6, 3])
+        self.assertEqual(pg.jobs[-1]["status"], "done")
+
+        # 2. Timeout on chunk #2 -> chunk #1 already committed & marked consolidated, status == "partial"
+        pg2 = _FakePG()
+        pg2.recent_l2_summaries = lambda **kw: many_l2[: int(kw.get("limit", 100))]  # type: ignore[method-assign]
+        llm_fail = _ChunkCountingLLM(fail_on_call=2)
+        job2 = DreamingJob(llm=llm_fail, pg=pg2)
+        p_stats = job2.run_consolidation(kind="hourly", lookback_days=1, batch_size=6, max_batch_chars=3200, max_l2=24)
+        self.assertEqual(p_stats["batches"], 1)
+        self.assertEqual(p_stats["batches_failed"], 1)
+        self.assertEqual(p_stats["l2_processed"], 6)
+        self.assertEqual(len(pg2.consolidated_sids), 1)
+        self.assertEqual(len(pg2.consolidated_sids[0][0]), 6)
+        self.assertEqual(pg2.jobs[-1]["status"], "partial")
+
 
 if __name__ == "__main__":
     unittest.main()
