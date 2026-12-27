@@ -6306,6 +6306,32 @@ function renderSignalChatPanel(chat) {
   if ($("#sig-cfg-archive")) $("#sig-cfg-archive").checked = cfg.archive_incoming !== false;
 
   const groups = chat.groups || [];
+  const effHh = chat.effective_household_group || null;
+  const hhSel = $("#sig-cfg-household-group");
+  if (hhSel) {
+    const curHhCfg = String(cfg.household_group_id || "").trim();
+    const resGroups = groups.filter((g) => g.residents_only || (curHhCfg && (g.id === curHhCfg || g.internal_id === curHhCfg)));
+    const autoLabel = effHh && effHh.source === "auto"
+      ? `✨ Auto (wykryty: ${effHh.name})`
+      : "✨ Auto (grupa domowników)";
+    const opts = [`<option value="">${esc(autoLabel)}</option>`];
+    for (const g of resGroups) {
+      opts.push(`<option value="${esc(g.id)}" ${curHhCfg === g.id ? "selected" : ""}>🏠 ${esc(g.name)}${g.residents_only ? "" : " (uwaga: osoby spoza domu)"}</option>`);
+    }
+    hhSel.innerHTML = opts.join("");
+    hhSel.value = curHhCfg;
+  }
+  const hhPill = $("#sig-household-group-pill");
+  if (hhPill) {
+    if (effHh) {
+      const srcLbl = effHh.source === "config" ? "wybrany" : (effHh.source === "env" ? ".env" : "auto");
+      hhPill.textContent = `🏠 ${effHh.name} (${srcLbl})`;
+      hhPill.className = "pill pill-ok";
+    } else {
+      hhPill.textContent = "⚠️ Brak grupy domowej (utwórz poniżej)";
+      hhPill.className = "pill pill-warn";
+    }
+  }
   const gCnt = $("#sig-groups-count-pill");
   if (gCnt) gCnt.textContent = `${groups.length} grup`;
 
@@ -6318,9 +6344,12 @@ function renderSignalChatPanel(chat) {
         const privPill = g.residents_only
           ? '<span class="pill pill-ok">🏠 Tylko domownicy (FAMILY)</span>'
           : `<span class="pill pill-warn">👥 ${g.members_count} osób (GUESTS)</span>`;
+        const hhTag = g.is_household_group
+          ? ' <span class="pill pill-blue" title="Aktywny kanał domowy dla wspólnych powiadomień i spraw Romka">📣 Kanał domowy</span>'
+          : "";
         const memPreview = (g.member_labels || []).slice(0, 4).join(", ") + ((g.member_labels || []).length > 4 ? ` +${g.member_labels.length - 4}` : "");
         return `<tr>
-          <td><strong>${esc(g.name)}</strong><div class="muted-note" style="font-size:10.5px"><code>${esc(g.id.slice(0, 22))}…</code></div></td>
+          <td><strong>${esc(g.name)}</strong>${hhTag}<div class="muted-note" style="font-size:10.5px"><code>${esc(g.id.slice(0, 22))}…</code></div></td>
           <td>${privPill}<div class="muted-note mt-4">${esc(memPreview)}</div></td>
           <td>
             <select class="select-sm" data-sig-group-mode="${esc(g.id)}">
@@ -6848,7 +6877,12 @@ async function loadProactiveTab(forceRefreshCal = false) {
       : '<span class="pill pill-warn">Signal: dry-run (skonfiguruj numer)</span>';
     const qhTxt = p.in_quiet_hours ? `<span class="pill pill-warn">🌙 Cisza nocna (${esc(p.quiet_hours)})</span>` : `<span class="pill pill-muted">Cisza: ${esc(p.quiet_hours || "wył.")}</span>`;
     const fbTxt = p.fallback_label ? `<div class="mt-4">↪️ <strong>Powód przełączenia na Signal:</strong> ${esc(p.fallback_label)}</div>` : "";
-    const sigRecs = (p.signal_recipients || []).length ? ` • Odbiorcy Signal: <code>${esc(p.signal_recipients.join(", "))}</code>` : "";
+    const hhName = p.household_group_name || "kanał domowy";
+    const formatSigRec = (r) => (r === "household_group" ? `🏠 ${hhName}` : r);
+    const sigRecs = (p.signal_recipients || []).length ? ` • Kanał Signal: <code>${esc(p.signal_recipients.map(formatSigRec).join(", "))}</code>` : "";
+    const hhGrpBadge = p.household_group_name
+      ? `<span class="pill pill-ok" title="Wspólne alerty oraz dotyczące Romka trafiają raz na tę grupę (bez duplikowania na 1:1)">🏠 Signal: ${esc(p.household_group_name)}</span>`
+      : '<span class="pill pill-warn" title="Utwórz lub wybierz grupę domową w Integracje Czatów → Signal">🏠 Signal: brak grupy domowej</span>';
     const zoneTxt = p.target_zone ? ` • Strefa głosu: <code>${esc(p.target_zone)}</code>` : "";
     ban.innerHTML = `<div class="alert ${p.allow_voice ? "alert-ok" : "alert-info"}">
       <div class="dbg-pills" style="margin-bottom:4px">
@@ -6859,8 +6893,9 @@ async function loadProactiveTab(forceRefreshCal = false) {
         ${p.private_mode ? '<span class="pill pill-warn">🔕 TRYB PRYWATNY</span>' : ""}
         ${qhTxt}
         ${sigBadge}
+        ${hhGrpBadge}
       </div>
-      <div>${p.allow_voice ? "🔊 W obecnym trybie mieszkania pilne komunikaty wspólne są ogłaszane <strong>głosowo</strong>." : "💬 Obecny tryb mieszkania nie pozwala na głos — pilne komunikaty idą automatycznie na <strong>Signal 1:1</strong>."}${zoneTxt}${sigRecs}</div>
+      <div>${p.allow_voice ? "🔊 W obecnym trybie mieszkania pilne komunikaty wspólne są ogłaszane <strong>głosowo</strong>." : "💬 Obecny tryb mieszkania nie pozwala na głos — wspólne alerty i dot. Romka idą raz na <strong>kanał domowy Signal</strong>, a indywidualne na <strong>1:1</strong>."}${zoneTxt}${sigRecs}</div>
       ${fbTxt}
     </div>`;
   }
@@ -9266,12 +9301,26 @@ document.addEventListener("DOMContentLoaded", () => {
           note_to_self_enabled: !!$("#sig-cfg-nts")?.checked,
           dm_mention_enabled: !!$("#sig-cfg-dm-mention")?.checked,
           archive_incoming: !!$("#sig-cfg-archive")?.checked,
+          household_group_id: $("#sig-cfg-household-group")?.value ?? "",
         }),
       });
       if (r.overview) renderSignalChatPanel(r.overview);
       showToast("💾 Zapisano ustawienia rozmów Signal (aktywne natychmiast)");
     } catch (e) {
       showToast(e.message, true);
+    }
+  });
+  $("#sig-cfg-household-group")?.addEventListener("change", async (e) => {
+    try {
+      const gid = e.target.value || "";
+      const r = await apiJson("/api/bridges/signal/chat-config", {
+        method: "POST",
+        body: JSON.stringify({ household_group_id: gid }),
+      });
+      if (r.overview) renderSignalChatPanel(r.overview);
+      showToast(gid ? "🏠 Zapisano kanał domowy Signal" : "✨ Przywrócono automatyczny wybór kanału domowego Signal");
+    } catch (err) {
+      showToast(err.message, true);
     }
   });
   $("#signal-groups-tbody")?.addEventListener("change", async (e) => {

@@ -246,6 +246,7 @@ def run_daemon(
     proactive_broker = NotificationBroker(
         pg=pg,
         signal_connector=signal_conn,
+        redis_client=tts_bus._r,
         tts=tts,
         on_voice=lambda z, res: tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
         privacy_provider=hps.privacy_state_for,
@@ -317,6 +318,7 @@ def run_daemon(
         privacy_provider=hps.privacy_state_for,
         person_registry=hps.registry,
         signal_connector=signal_conn,
+        redis_client=tts_bus._r,
         calendar_connector=calendar_conn,
         hot_cache=hot_cache,
         retriever=retriever,

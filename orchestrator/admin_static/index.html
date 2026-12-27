@@ -1502,6 +1502,16 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <label class="chk" title="W rozmowie 1:1 z drugim domownikiem (np. Marta) Alfred odpowiada TYLKO na hasło 'Alfred, ...' / '@Alfred'"><input type="checkbox" id="sig-cfg-dm-mention" checked /> 📣 Hasło „Alfred,” w DM z domownikiem</label>
                 <label class="chk"><input type="checkbox" id="sig-cfg-archive" checked /> 💾 Archiwizuj rozmowy Signal do pamięci</label>
               </div>
+              <div class="mt-8" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
+                <label style="font-size:12.5px;display:flex;align-items:center;gap:8px;flex:1;min-width:260px">
+                  <span>🏠 <strong>Kanał domowy Signal</strong> (wspólne alerty i Romek):</span>
+                  <select id="sig-cfg-household-group" class="select-sm" style="flex:1;min-width:180px">
+                    <option value="">✨ Auto (grupa domowników)</option>
+                  </select>
+                </label>
+                <span id="sig-household-group-pill" class="pill pill-muted">Kanał domowy: sprawdzanie…</span>
+              </div>
+              <div class="muted-note mt-4">Alfred wysyła każdą wiadomość zawsze tylko na <strong>1 czat Signal</strong>: sprawy wspólne i dotyczące Romka → na <strong>kanał domowy</strong>, a sprawy indywidualne i sejfy → na <strong>1:1 danego domownika</strong>.</div>
               <div class="btn-row mt-8">
                 <button type="button" id="btn-sig-cfg-save" class="btn btn-primary btn-sm">💾 Zapisz ustawienia Signal</button>
                 <button type="button" id="btn-sig-groups-refresh" class="btn btn-secondary btn-sm">↻ Odśwież grupy Signal</button>
@@ -1968,9 +1978,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
               <div class="inline-controls mt-8">
                 <select id="pro-rem-recipient" class="select-sm">
-                  <option value="household">👥 Domownicy (Przemek + Marta)</option>
-                  <option value="przemek">👤 Tylko Przemek</option>
-                  <option value="marta">👤 Tylko Marta</option>
+                  <option value="household">👥 Domownicy (→ kanał domowy)</option>
+                  <option value="romek">👦 Romek (→ kanał domowy)</option>
+                  <option value="przemek">👤 Tylko Przemek (1:1)</option>
+                  <option value="marta">👤 Tylko Marta (1:1)</option>
                 </select>
                 <select id="pro-rem-scope" class="select-sm">
                   <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
@@ -2122,9 +2133,10 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div class="inline-controls mt-8">
               <select id="pro-sim-recipient" class="select-sm">
-                <option value="household">👥 Domownicy</option>
-                <option value="przemek">👤 Przemek</option>
-                <option value="marta">👤 Marta</option>
+                <option value="household">👥 Domownicy (→ kanał domowy)</option>
+                <option value="romek">👦 Romek (→ kanał domowy)</option>
+                <option value="przemek">👤 Przemek (1:1)</option>
+                <option value="marta">👤 Marta (1:1)</option>
               </select>
               <select id="pro-sim-scope" class="select-sm">
                 <option value="HOUSEHOLD">🏠 HOUSEHOLD</option>

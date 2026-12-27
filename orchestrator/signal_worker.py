@@ -28,6 +28,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -65,6 +66,7 @@ def default_signal_chat_config() -> dict[str, Any]:
         "dm_mention_enabled": True,
         "archive_incoming": True,
         "reply_prefix": DEFAULT_REPLY_PREFIX,
+        "household_group_id": "",  # empty = auto-detect residents-only Signal group (e.g. 'Dom (Alfred)')
         "group_modes": {},  # group_id (or internal_id) -> 'off' | 'archive_only' | 'mention' | 'always'
     }
 
@@ -84,6 +86,8 @@ def load_signal_chat_config(redis_client: Any) -> dict[str, Any]:
                 cfg["archive_incoming"] = bool(parsed.get("archive_incoming", True))
                 if isinstance(parsed.get("reply_prefix"), str):
                     cfg["reply_prefix"] = parsed["reply_prefix"]
+                if isinstance(parsed.get("household_group_id"), str):
+                    cfg["household_group_id"] = parsed["household_group_id"].strip()
                 gm = parsed.get("group_modes")
                 if isinstance(gm, dict):
                     clean_gm: dict[str, str] = {}
@@ -104,6 +108,8 @@ def save_signal_chat_config(redis_client: Any, updates: dict[str, Any]) -> dict[
             cfg[bool_key] = bool(updates[bool_key])
     if "reply_prefix" in updates and isinstance(updates["reply_prefix"], str):
         cfg["reply_prefix"] = updates["reply_prefix"][:40]
+    if "household_group_id" in updates and updates["household_group_id"] is not None:
+        cfg["household_group_id"] = str(updates["household_group_id"]).strip()[:160]
     if isinstance(updates.get("group_modes"), dict):
         gm = dict(cfg.get("group_modes") or {})
         for gid, mode_raw in updates["group_modes"].items():
@@ -118,6 +124,152 @@ def save_signal_chat_config(redis_client: Any, updates: dict[str, Any]) -> dict[
     if redis_client is not None:
         redis_client.set(SIGNAL_CONFIG_REDIS_KEY, json.dumps(cfg, ensure_ascii=False))
     return cfg
+
+
+def signal_message_hash(target: str, text: str) -> str:
+    """Canonical anti-loop hash shared across SignalChatWorker, NotificationBroker, VoiceWorker, and Admin UI."""
+    norm = " ".join((text or "").strip().lower().split())[:240]
+    return hashlib.sha256(f"{(target or '').strip().lower()}|{norm}".encode("utf-8")).hexdigest()[:24]
+
+
+def record_signal_outbound_echo(
+    redis_client: Any,
+    target: str,
+    text: str,
+    timestamp: int | None = None,
+) -> None:
+    """Record an outbound Alfred Signal message in Redis so SignalChatWorker ignores its Linked-Device sync echo."""
+    if redis_client is None or not (target or "").strip() or not (text or "").strip():
+        return
+    h = signal_message_hash(target, text)
+    try:
+        if hasattr(redis_client, "setex"):
+            redis_client.setex(f"alfred:signal:sent_hash:{h}", 180, "1")
+            if timestamp is not None:
+                redis_client.setex(f"alfred:signal:sent_ts:{int(timestamp)}", 3600, "1")
+        elif hasattr(redis_client, "set"):
+            redis_client.set(f"alfred:signal:sent_hash:{h}", "1", ex=180)
+            if timestamp is not None:
+                redis_client.set(f"alfred:signal:sent_ts:{int(timestamp)}", "1", ex=3600)
+    except Exception:
+        pass
+
+
+def is_residents_only_signal_group(
+    group: dict[str, Any],
+    *,
+    resident_phones: dict[str, str] | None = None,
+    person_registry: PersonRegistry | None = None,
+) -> bool:
+    """Return True iff every member in `group` is a known full-access adult household resident."""
+    members = [str(m).strip() for m in (group.get("members") or []) if str(m).strip()]
+    if not members:
+        return False
+    res_tails: set[str] = set()
+    for ph in (resident_phones or parse_resident_phones()).values():
+        t = _digits_tail9(ph)
+        if t:
+            res_tails.add(t)
+    reg = person_registry or default_household_registry()
+    for p in reg.all():
+        if p.voice_access == "full":
+            for cand in (p.phone_number, p.signal_id):
+                t = _digits_tail9(cand or "")
+                if t:
+                    res_tails.add(t)
+    for m in members:
+        mt = _digits_tail9(m)
+        if mt and mt in res_tails:
+            continue
+        mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m if mt else "")
+        if mp is not None and mp.voice_access == "full":
+            continue
+        return False
+    return True
+
+
+def resolve_household_signal_group(
+    signal_connector: Any,
+    *,
+    redis_client: Any = None,
+    person_registry: PersonRegistry | None = None,
+    resident_phones: dict[str, str] | None = None,
+    groups: list[dict[str, Any]] | None = None,
+) -> tuple[str, str, str] | None:
+    """Resolve the single household Signal group (`(api_group_id, group_name, source)`).
+
+    Priority:
+    1. Explicit `household_group_id` in Redis `alfred:signal:chat_config` (`source='config'`).
+    2. Explicit `ALFRED_SIGNAL_HOUSEHOLD_GROUP_ID` env var (`source='env'`).
+    3. Safe auto-detection strictly among `residents_only` groups (`source='auto'`):
+       - mode == 'always' (e.g. 'Dom (Alfred)')
+       - mode == 'mention'
+       - name containing 'dom' / 'alfred' / 'rodzin'
+       - residents-only group with >= 2 members
+    Never auto-selects external groups containing non-residents!
+    """
+    cfg = load_signal_chat_config(redis_client)
+    cfg_gid = str(cfg.get("household_group_id") or "").strip()
+    env_gid = os.environ.get("ALFRED_SIGNAL_HOUSEHOLD_GROUP_ID", "").strip()
+    gm = cfg.get("group_modes") or {}
+
+    raw_groups: list[dict[str, Any]] = list(groups) if groups is not None else []
+    if not raw_groups and signal_connector is not None and hasattr(signal_connector, "list_groups"):
+        try:
+            if not getattr(signal_connector, "dry_run", False):
+                raw_groups = list(signal_connector.list_groups() or [])
+        except Exception as exc:
+            log.debug("Could not list Signal groups for household channel resolution: %s", exc)
+
+    def _find_name(target_gid: str) -> tuple[str, str]:
+        for g in raw_groups:
+            gid = str(g.get("id") or "").strip()
+            iid = str(g.get("internal_id") or "").strip()
+            if target_gid in (gid, iid):
+                return (gid or encode_signal_api_group_id(target_gid), str(g.get("name") or "Kanał domowy"))
+        resolved = (
+            signal_connector.resolve_send_group_id(target_gid)
+            if signal_connector is not None and hasattr(signal_connector, "resolve_send_group_id")
+            else encode_signal_api_group_id(target_gid)
+        )
+        return (resolved or target_gid, "Kanał domowy")
+
+    if cfg_gid:
+        api_id, gname = _find_name(cfg_gid)
+        return (api_id, gname, "config")
+    if env_gid:
+        api_id, gname = _find_name(env_gid)
+        return (api_id, gname, "env")
+
+    # Safe auto-detect strictly within residents_only groups
+    res_groups = [
+        g
+        for g in raw_groups
+        if not g.get("blocked", False)
+        and g.get("member", True)
+        and is_residents_only_signal_group(g, resident_phones=resident_phones, person_registry=person_registry)
+    ]
+    if not res_groups:
+        return None
+
+    def _mode_of(g: dict[str, Any]) -> str:
+        gid = str(g.get("id") or "").strip()
+        iid = str(g.get("internal_id") or "").strip()
+        return str(gm.get(gid) or gm.get(iid) or "off").strip().lower()
+
+    def _score(g: dict[str, Any]) -> tuple[int, int, int]:
+        mode = _mode_of(g)
+        mode_rank = 3 if mode == "always" else (2 if mode == "mention" else (1 if mode == "archive_only" else 0))
+        name_low = str(g.get("name") or "").lower()
+        name_rank = 2 if ("dom" in name_low or "alfred" in name_low) else (1 if "rodzin" in name_low else 0)
+        multi_rank = 1 if len(g.get("members") or []) >= 2 else 0
+        return (mode_rank, name_rank, multi_rank)
+
+    best = max(res_groups, key=_score)
+    best_id = str(best.get("id") or "").strip() or encode_signal_api_group_id(str(best.get("internal_id") or ""))
+    if not best_id:
+        return None
+    return (best_id, str(best.get("name") or "Kanał domowy"), "auto")
 
 
 def strip_signal_mention(text: str) -> tuple[bool, str]:
@@ -227,8 +379,7 @@ class SignalChatWorker:
 
     @staticmethod
     def _msg_hash(target: str, text: str) -> str:
-        norm = " ".join((text or "").strip().lower().split())[:240]
-        return hashlib.sha256(f"{target.strip().lower()}|{norm}".encode("utf-8")).hexdigest()[:24]
+        return signal_message_hash(target, text)
 
     def _mark_sent(self, target: str, text: str, timestamp: int | None) -> None:
         h = self._msg_hash(target, text)
@@ -236,13 +387,7 @@ class SignalChatWorker:
             self._sent_hashes.append(h)
             if timestamp is not None:
                 self._sent_ts.append(int(timestamp))
-        if self.redis is not None:
-            try:
-                self.redis.setex(f"alfred:signal:sent_hash:{h}", 180, "1")
-                if timestamp is not None:
-                    self.redis.setex(f"alfred:signal:sent_ts:{int(timestamp)}", 3600, "1")
-            except Exception:
-                pass
+        record_signal_outbound_echo(self.redis, target, text, timestamp=timestamp)
 
     def _is_own_bot_echo(self, target: str, text: str, timestamp: Any) -> bool:
         low = (text or "").lstrip().lower()

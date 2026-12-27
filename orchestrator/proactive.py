@@ -34,8 +34,21 @@ from .connectors import CalendarConnector, CalendarEvent, SignalConnector
 from .message_bridges import parse_resident_phones
 from .persons import PersonRegistry, default_household_registry
 from .privacy import HouseMode, PrivacyState
+from .signal_worker import record_signal_outbound_echo, resolve_household_signal_group
 
 log = logging.getLogger("alfred.proactive")
+
+HOUSEHOLD_GROUP_TARGET = "household_group"
+
+_CHILD_TOPIC_RE = re.compile(
+    r"\b(?:romek|romk[a-z]*|romus[a-z]*|roman(?:a|owi|em|ie)?|"
+    r"przedszkol[a-z]*|maple\s+bear|zlobk[a-z]*|zlobek|"
+    r"opiekunk[a-z]*|nian[ia][a-z]*|synk[a-z]*|synek|syna|synowi|synem)\b",
+    re.IGNORECASE,
+)
+_PRZEMEK_MENTION_RE = re.compile(r"\bprzem(?:ek|k[a-z]*|yslaw[a-z]*)\b", re.IGNORECASE)
+_MARTA_MENTION_RE = re.compile(r"\bmart(?:a|y|e|cie|o|usia|usi[a-z]*)\b", re.IGNORECASE)
+_BOTH_MENTION_RE = re.compile(r"\b(?:oboje|obojg[aou]|obydwoje|obydwojga|nas\s+oboj|rodzinn[aeyio]\w*)\b", re.IGNORECASE)
 
 _ONLINE_LOC_RE = re.compile(
     r"(https?://|meet\.google|zoom\.us|teams\.microsoft|webex|discord|skype|facetime|"
@@ -368,16 +381,94 @@ def _pick_target_zone(
     return default_zone
 
 
-def _default_signal_recipients(recipient: str, scope: str) -> tuple[str, ...]:
+def _is_child_profile(prof: Any) -> bool:
+    rel = _fold_pl(str(getattr(prof, "relation", "") or ""))
+    return any(tok in rel for tok in ("syn", "cork", "dzieck", "child"))
+
+
+def is_household_or_child_topic(
+    recipient: str,
+    scope: str,
+    *,
+    topic_text: str = "",
+    flags: Sequence[str] = (),
+    person_registry: PersonRegistry | None = None,
+) -> bool:
+    """Return True iff the message belongs on the shared household Signal channel.
+
+    Routing rules:
+    1. Personal vaults (`PRIVATE:*`) and `SECRET`-flagged alerts NEVER go to the household group (strict 1:1).
+    2. Explicit shared/child recipients (`household`, `romek`, `both`, `all`, `family`, multi-recipient, or any
+       child in `PersonRegistry`) ALWAYS go to the household group.
+    3. For non-vault (`HOUSEHOLD`) messages addressed to one adult (`przemek`/`marta`), if the topic/text clearly
+       concerns Romek (or another household child / preschool) OR both residents together, route to the household
+       channel; otherwise route to that individual resident's 1:1 chat.
+    """
+    sc = (scope or "HOUSEHOLD").strip()
+    flag_set = {str(f).strip().upper() for f in (flags or ()) if str(f).strip()}
+    if sc.startswith("PRIVATE:") or "SECRET" in flag_set:
+        return False
+
+    rec = (recipient or "household").strip().lower()
+    if rec in ("", "household", "romek", "both", "all", "family", "dom"):
+        return True
+    if any(sep in rec for sep in (",", "+", ";", "/")):
+        return True
+    if person_registry is not None:
+        prof = person_registry.get(rec)
+        if prof is not None and _is_child_profile(prof):
+            return True
+    if rec not in ("przemek", "marta"):
+        return True
+
+    folded = _fold_pl(topic_text or "")
+    if not folded:
+        return False
+    if _CHILD_TOPIC_RE.search(folded):
+        return True
+    if person_registry is not None:
+        for p in person_registry.all():
+            if _is_child_profile(p):
+                forms = list((getattr(p, "name_forms", None) or {}).values())
+                for tok in (p.person_id, p.display_name, *(p.aliases or ()), *forms):
+                    tf = _fold_pl(str(tok or ""))
+                    if len(tf) >= 3 and re.search(rf"\b{re.escape(tf)}\w*\b", folded):
+                        return True
+    has_p = bool(_PRZEMEK_MENTION_RE.search(folded))
+    has_m = bool(_MARTA_MENTION_RE.search(folded))
+    if has_p and has_m:
+        return True
+    if _BOTH_MENTION_RE.search(folded):
+        return True
+    return False
+
+
+def _default_signal_recipients(
+    recipient: str,
+    scope: str,
+    *,
+    topic_text: str = "",
+    flags: Sequence[str] = (),
+    person_registry: PersonRegistry | None = None,
+) -> tuple[str, ...]:
+    """Always returns EXACTLY ONE logical Signal target: `(HOUSEHOLD_GROUP_TARGET,)` or `('przemek',)` / `('marta',)`."""
     sc = (scope or "HOUSEHOLD").strip()
     if sc == "PRIVATE:przemek":
         return ("przemek",)
     if sc == "PRIVATE:marta":
         return ("marta",)
-    rec = (recipient or "household").strip().lower()
+    if is_household_or_child_topic(
+        recipient,
+        sc,
+        topic_text=topic_text,
+        flags=flags,
+        person_registry=person_registry,
+    ):
+        return (HOUSEHOLD_GROUP_TARGET,)
+    rec = (recipient or "przemek").strip().lower()
     if rec in ("przemek", "marta"):
         return (rec,)
-    return ("przemek", "marta")
+    return (HOUSEHOLD_GROUP_TARGET,)
 
 
 def evaluate_voice_channel(
@@ -393,15 +484,21 @@ def evaluate_voice_channel(
     desired_channel: str = "auto",
     occupied_zones: Mapping[str, set[str]] | None = None,
     default_zone: str = "salon",
+    topic_text: str = "",
+    person_registry: PersonRegistry | None = None,
 ) -> VoiceChannelDecision:
-    """Determine whether a proactive alert may be spoken aloud or MUST fall back to Signal 1:1.
+    """Determine whether a proactive alert may be spoken aloud or MUST route to a SINGLE Signal channel.
 
-    Fail-safe invariants:
-    - Personal vaults (`PRIVATE:przemek`, `PRIVATE:marta`) NEVER speak aloud unless ONLY that owner is home.
+    Fail-safe & single-chat invariants:
+    - Personal vaults (`PRIVATE:przemek`, `PRIVATE:marta`) NEVER speak aloud unless ONLY that owner is home,
+      and on Signal ALWAYS go strictly to that owner's 1:1 chat.
+    - Alerts concerning BOTH residents or Romek (child / preschool) go to the single household Signal group
+      (`HOUSEHOLD_GROUP_TARGET`), NEVER duplicated across multiple 1:1 chats.
+    - Individual alerts go strictly to that single resident's 1:1 chat.
     - `REMOTE_AUDIENCE`, `private_mode`, `EMPTY`, `STRANGERS`, `GUESTS` (unless `PUBLIC`),
       HA modes (`night`, `movie`, `away`, `holiday`), and quiet hours force Signal delivery.
-    - For `household` alerts where one adult is at home and the other is away, speaks aloud for the
-      resident at home AND sends Signal to the absent spouse (`voice+signal`).
+    - For household/child alerts where one adult is at home and the other is away, speaks aloud for the
+      resident at home AND sends ONE Signal message to the household channel (`voice+signal`).
     """
     ref_now = now or dt.datetime.now()
     rec = (recipient or "household").strip().lower()
@@ -409,15 +506,26 @@ def evaluate_voice_channel(
     flag_set = {str(f).strip().upper() for f in (flags or ()) if str(f).strip()}
     sev = (severity or "urgent").strip().lower()
     ha_mode = (ha_house_mode or "day").strip().lower()
-    sig_all = _default_signal_recipients(rec, sc)
+    sig_target = _default_signal_recipients(
+        rec,
+        sc,
+        topic_text=topic_text,
+        flags=flags,
+        person_registry=person_registry,
+    )
+    is_shared_topic = sig_target == (HOUSEHOLD_GROUP_TARGET,)
     eff_mode = privacy.mode.value
 
     def _signal(reason: str, targets: tuple[str, ...] | None = None) -> VoiceChannelDecision:
+        chosen = targets if targets is not None else sig_target
+        # Hard invariant: never send the same Signal message to more than 1 chat
+        if len(chosen) > 1:
+            chosen = (HOUSEHOLD_GROUP_TARGET,)
         return VoiceChannelDecision(
             allow_voice=False,
             target_zone=None,
             fallback_reason=reason,
-            signal_recipients=targets if targets is not None else sig_all,
+            signal_recipients=chosen,
             effective_mode=eff_mode,
         )
 
@@ -485,7 +593,7 @@ def evaluate_voice_channel(
 
     # 8. Recipient presence check & hybrid voice+signal for absent spouse
     present_low = {p.lower() for p in privacy.present_ids}
-    if rec in ("przemek", "marta"):
+    if not is_shared_topic and rec in ("przemek", "marta"):
         if present_low and rec not in present_low:
             return _signal("recipient_not_home", (rec,))
         if not present_low:
@@ -502,17 +610,17 @@ def evaluate_voice_channel(
             effective_mode=eff_mode,
         )
 
-    # Household-wide alert: speak to resident(s) at home, Signal any absent adult owner!
+    # Household / child-topic alert: speak to resident(s) at home; if any adult owner is away, post ONCE to household Signal group!
     if present_low:
         owners_home = [o for o in ("przemek", "marta") if o in present_low]
         owners_away = tuple(o for o in ("przemek", "marta") if o not in present_low)
         if not owners_home:
-            return _signal("recipient_not_home", ("przemek", "marta"))
+            return _signal("recipient_not_home", (HOUSEHOLD_GROUP_TARGET,))
         return VoiceChannelDecision(
             allow_voice=True,
             target_zone=_pick_target_zone(owners_home, occupied_zones, default_zone),
             fallback_reason=None,
-            signal_recipients=owners_away,
+            signal_recipients=(HOUSEHOLD_GROUP_TARGET,) if owners_away else (),
             effective_mode=eff_mode,
         )
 
@@ -521,7 +629,7 @@ def evaluate_voice_channel(
             allow_voice=True,
             target_zone=_pick_target_zone(("przemek",), occupied_zones, default_zone),
             fallback_reason=None,
-            signal_recipients=("marta",),
+            signal_recipients=(HOUSEHOLD_GROUP_TARGET,),
             effective_mode=eff_mode,
         )
     if privacy.mode == HouseMode.SOLO_MARTA:
@@ -529,7 +637,7 @@ def evaluate_voice_channel(
             allow_voice=True,
             target_zone=_pick_target_zone(("marta",), occupied_zones, default_zone),
             fallback_reason=None,
-            signal_recipients=("przemek",),
+            signal_recipients=(HOUSEHOLD_GROUP_TARGET,),
             effective_mode=eff_mode,
         )
 
@@ -597,13 +705,14 @@ class DeliveryResult:
 
 
 class NotificationBroker:
-    """Central proactive dispatcher: privacy/mode gate -> Voice TTS or Signal 1:1 fallback + audit log."""
+    """Central proactive dispatcher: privacy/mode gate -> Voice TTS or SINGLE-target Signal channel + audit log."""
 
     def __init__(
         self,
         *,
         pg: Any = None,
         signal_connector: SignalConnector | None = None,
+        redis_client: Any = None,
         tts: StreamingTTSSynthesizer | None = None,
         on_voice: Callable[[str, SynthesisResult], Any] | None = None,
         privacy_provider: Callable[[str | None], PrivacyState] | None = None,
@@ -612,9 +721,11 @@ class NotificationBroker:
         person_registry: PersonRegistry | None = None,
         resident_phones_provider: Callable[[], dict[str, str]] | None = None,
         quiet_hours_provider: Callable[[], str] | None = None,
+        household_group_provider: Callable[[], tuple[str, str, str] | None] | None = None,
     ) -> None:
         self.pg = pg
         self.signal_connector = signal_connector
+        self.redis_client = redis_client
         self.tts = tts
         self.on_voice = on_voice
         self.privacy_provider = privacy_provider or (
@@ -627,6 +738,7 @@ class NotificationBroker:
         self.quiet_hours_provider = quiet_hours_provider or (
             lambda: os.environ.get("ALFRED_QUIET_HOURS", "22:00-07:00")
         )
+        self.household_group_provider = household_group_provider
         self._dedup_mem: dict[str, float] = {}
         self._lock = threading.Lock()
         self.stats = {
@@ -663,6 +775,68 @@ class NotificationBroker:
             return
         with self._lock:
             self._dedup_mem[dk] = time.time()
+
+    def _effective_registry(self) -> PersonRegistry:
+        if self.pg is not None and hasattr(self.pg, "load_persons"):
+            try:
+                reg = self.pg.load_persons()
+                if reg and reg.all():
+                    return reg
+            except Exception:
+                pass
+        return self.person_registry or default_household_registry()
+
+    def resolve_household_group(self) -> tuple[str, str, str] | None:
+        """Resolve `(api_group_id, group_name, source)` for the shared household Signal group."""
+        if self.household_group_provider is not None:
+            try:
+                return self.household_group_provider()
+            except Exception as exc:
+                log.debug("household_group_provider failed: %s", exc)
+        return resolve_household_signal_group(
+            self.signal_connector,
+            redis_client=self.redis_client,
+            person_registry=self._effective_registry(),
+            resident_phones=self.resident_phones_provider() or {},
+        )
+
+    def _resolve_single_fallback_resident(self, privacy: PrivacyState | None = None) -> str:
+        """Pick exactly ONE 1:1 adult resident when no household Signal group exists (never duplicate to 2 chats!)."""
+        if privacy is not None:
+            present = {p.lower() for p in privacy.present_ids}
+            if "przemek" in present and "marta" not in present:
+                return "marta"
+            if "marta" in present and "przemek" not in present:
+                return "przemek"
+            if privacy.mode == HouseMode.SOLO_PRZEMEK:
+                return "marta"
+            if privacy.mode == HouseMode.SOLO_MARTA:
+                return "przemek"
+        return "przemek"
+
+    def _resolve_signal_target(
+        self,
+        logical_target: str,
+        *,
+        privacy: PrivacyState | None = None,
+    ) -> tuple[str, str, bool]:
+        """Map logical target (`'household_group'` / `'przemek'` / `'marta'`) to `(address, display_label, is_group)`."""
+        t = (logical_target or "").strip().lower()
+        if t == HOUSEHOLD_GROUP_TARGET:
+            grp = self.resolve_household_group()
+            if grp is not None and grp[0]:
+                gid, gname, _src = grp
+                short_id = f"{gid[:18]}…" if len(gid) > 20 else gid
+                return (gid, f"🏠 {gname} ({short_id})", True)
+            fb_pid = self._resolve_single_fallback_resident(privacy)
+            fb_addr = self._resolve_signal_address(fb_pid)
+            log.warning(
+                "No household Signal group configured/detected — falling back to single 1:1 chat (%s) to avoid multi-chat duplicates",
+                fb_pid,
+            )
+            return (fb_addr, f"{fb_pid} ({fb_addr}) [brak grupy domowej]", False)
+        addr = self._resolve_signal_address(t)
+        return (addr, f"{t} ({addr})", False)
 
     def _resolve_signal_address(self, person_id: str) -> str:
         pid = (person_id or "").strip().lower()
@@ -736,7 +910,9 @@ class NotificationBroker:
             flags=flags,
             severity=severity,
             occupied_zones=zones,
+            person_registry=self._effective_registry(),
         )
+        hh_grp = self.resolve_household_group()
         return {
             "house_mode": priv.mode.value,
             "present_ids": sorted(priv.present_ids),
@@ -753,6 +929,9 @@ class NotificationBroker:
             "fallback_reason": dec.fallback_reason,
             "fallback_label": dec.fallback_label,
             "signal_recipients": list(dec.signal_recipients),
+            "household_group_id": hh_grp[0] if hh_grp else None,
+            "household_group_name": hh_grp[1] if hh_grp else None,
+            "household_group_source": hh_grp[2] if hh_grp else None,
         }
 
     def dispatch(
@@ -786,6 +965,17 @@ class NotificationBroker:
         priv = privacy_override or self.privacy_provider(None)
         ha_mode = (ha_house_mode_override if ha_house_mode_override is not None else self.ha_house_mode_provider()) or "day"
         qh = self.quiet_hours_provider()
+        eff_reg = self._effective_registry()
+        topic_text = " ".join(
+            p
+            for p in (
+                alert.title,
+                alert.spoken_text,
+                alert.signal_text,
+                str((alert.metadata or {}).get("chat_name") or ""),
+            )
+            if p
+        )
 
         decision = evaluate_voice_channel(
             priv,
@@ -798,6 +988,8 @@ class NotificationBroker:
             severity=alert.severity,
             desired_channel=alert.desired_channel,
             occupied_zones=zones,
+            topic_text=topic_text,
+            person_registry=eff_reg,
         )
 
         voice_sent = False
@@ -823,31 +1015,60 @@ class NotificationBroker:
                 log.warning("Proactive voice delivery failed (%s); falling back to Signal", exc)
                 errors.append(f"voice: {exc}")
                 fallback_reason = "voice_delivery_failed"
-                for r in _default_signal_recipients(alert.recipient, alert.scope):
-                    if r not in signal_targets:
-                        signal_targets.append(r)
+                signal_targets = list(
+                    _default_signal_recipients(
+                        alert.recipient,
+                        alert.scope,
+                        topic_text=topic_text,
+                        flags=alert.flags,
+                        person_registry=eff_reg,
+                    )
+                )
 
-        # 2. Signal delivery (either primary fallback or absent-spouse companion copy)
+        # Hard single-chat invariant: NEVER send the same Signal message to multiple Signal chats!
+        if len(signal_targets) > 1:
+            signal_targets = [HOUSEHOLD_GROUP_TARGET]
+
+        # 2. Signal delivery (ALWAYS at most ONE Signal chat: household group OR single 1:1)
         if signal_targets:
             sig_msg = alert.signal_text or alert.spoken_text
             if fallback_reason and fallback_reason != "explicit_signal":
                 self.stats["signal_fallbacks"] += 1
-            for person_id in signal_targets:
-                addr = self._resolve_signal_address(person_id)
-                if dry_run:
-                    signal_sent_to.append(f"{person_id} ({addr})")
-                    continue
-                if self.signal_connector is None:
-                    errors.append(f"signal({person_id}): connector not configured")
-                    continue
+            logical_target = signal_targets[0]
+            addr, label, is_group = self._resolve_signal_target(logical_target, privacy=priv)
+            if dry_run:
+                signal_sent_to.append(label)
+            elif self.signal_connector is None:
+                errors.append(f"signal({logical_target}): connector not configured")
+            else:
                 try:
-                    res = self.signal_connector.send_message(addr, sig_msg)
-                    st_sig = str(res.get("status") or "")
-                    signal_sent_to.append(f"{person_id} ({addr})" + (" [dry_run]" if st_sig == "dry_run" else ""))
+                    canonical_target = (
+                        self.signal_connector.resolve_send_group_id(addr)
+                        if is_group and hasattr(self.signal_connector, "resolve_send_group_id")
+                        else addr
+                    )
+                    # Pre-record anti-loop echo in Redis so SignalChatWorker ignores Linked-Device sync echo on Dom (Alfred)!
+                    record_signal_outbound_echo(self.redis_client, canonical_target, sig_msg, timestamp=None)
+                    if is_group:
+                        try:
+                            res = self.signal_connector.send_message(canonical_target, sig_msg, is_group=True)
+                        except TypeError:
+                            res = self.signal_connector.send_message(canonical_target, sig_msg)
+                    else:
+                        res = self.signal_connector.send_message(canonical_target, sig_msg)
+                    if isinstance(res, dict) and res.get("timestamp") is not None:
+                        record_signal_outbound_echo(
+                            self.redis_client,
+                            canonical_target,
+                            sig_msg,
+                            timestamp=int(res["timestamp"]),
+                        )
+                    st_sig = str(res.get("status") or "") if isinstance(res, dict) else ""
+                    signal_sent_to.append(label + (" [dry_run]" if st_sig == "dry_run" else ""))
                     self.stats["signal_sent"] += 1
                 except Exception as exc:
-                    log.warning("Proactive Signal delivery to %s (%s) failed: %s", person_id, addr, exc)
-                    errors.append(f"signal({person_id}): {exc}")
+                    log.warning("Proactive Signal delivery to %s (%s) failed: %s", logical_target, addr, exc)
+                    errors.append(f"signal({logical_target}): {exc}")
 
         if voice_sent and signal_sent_to:
             final_channel = "voice+signal"

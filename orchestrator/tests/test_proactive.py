@@ -20,12 +20,20 @@ from orchestrator.connectors import CalendarConnector, CalendarEvent, SignalConn
 from orchestrator.message_bridges import ArchivedChatMessage, MatrixReadOnlyClient, MatrixReadOnlyIngestor, parse_deadline_date
 from orchestrator.privacy import HouseMode, PrivacyState
 from orchestrator.proactive import (
+    HOUSEHOLD_GROUP_TARGET,
     NotificationBroker,
     ProactiveAlert,
     ProactiveMonitor,
     TravelTimeEstimator,
     evaluate_voice_channel,
+    is_household_or_child_topic,
     is_in_quiet_hours,
+)
+from orchestrator.signal_worker import (
+    SignalChatWorker,
+    load_signal_chat_config,
+    resolve_household_signal_group,
+    save_signal_chat_config,
 )
 from orchestrator.storage import PostgresStore
 
@@ -184,7 +192,7 @@ class TestProactiveUnit(unittest.TestCase):
         self.assertEqual(d_fam.chosen_channel, "voice")
         self.assertEqual(d_fam.signal_recipients, ())
 
-        # 2. SOLO_PRZEMEK + HOUSEHOLD -> Voice for Przemek in biuro + Signal for absent Marta!
+        # 2. SOLO_PRZEMEK + HOUSEHOLD -> Voice for Przemek in biuro + SINGLE Signal message to household group!
         d_solo_hh = evaluate_voice_channel(
             PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"})),
             ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
@@ -193,7 +201,7 @@ class TestProactiveUnit(unittest.TestCase):
         self.assertTrue(d_solo_hh.allow_voice)
         self.assertEqual(d_solo_hh.target_zone, "biuro")
         self.assertEqual(d_solo_hh.chosen_channel, "voice+signal")
-        self.assertEqual(d_solo_hh.signal_recipients, ("marta",))
+        self.assertEqual(d_solo_hh.signal_recipients, (HOUSEHOLD_GROUP_TARGET,))
 
         # 3. Vault PRIVATE:przemek in FAMILY -> NEVER voice! Strictly Signal to Przemek only!
         d_vault_block = evaluate_voice_channel(
@@ -215,7 +223,7 @@ class TestProactiveUnit(unittest.TestCase):
         self.assertEqual(d_vault_ok.target_zone, "biuro")
         self.assertEqual(d_vault_ok.signal_recipients, ())
 
-        # 5. GUESTS -> Signal fallback (unless PUBLIC flag)
+        # 5. GUESTS -> Signal fallback to SINGLE household group (NEVER duplicated to 2 individual 1:1 chats!)
         d_guests = evaluate_voice_channel(
             PrivacyState(mode=HouseMode.GUESTS, present_ids=frozenset({"przemek", "marta", "guest_1"})),
             ha_house_mode="day", quiet_hours="22:00-07:00", now=day_time,
@@ -223,7 +231,7 @@ class TestProactiveUnit(unittest.TestCase):
         )
         self.assertFalse(d_guests.allow_voice)
         self.assertEqual(d_guests.fallback_reason, "guests_present")
-        self.assertEqual(d_guests.signal_recipients, ("przemek", "marta"))
+        self.assertEqual(d_guests.signal_recipients, (HOUSEHOLD_GROUP_TARGET,))
 
         d_guests_pub = evaluate_voice_channel(
             PrivacyState(mode=HouseMode.GUESTS, present_ids=frozenset({"przemek", "marta", "guest_1"})),
@@ -643,6 +651,251 @@ class TestProactiveUnit(unittest.TestCase):
         self.assertEqual(saved[-1]["status"], "active")
         self.assertIsNotNone(saved[-1]["expires_at"])
         self.assertEqual(len(urgent_fired), 1)
+
+    def test_signal_single_chat_routing_household_romek_vs_1to1_and_antilop(self) -> None:
+        """Alfred must NEVER send the same Signal message to multiple chats:
+        - Household / Romek / both residents -> SINGLE household group ('Dom (Alfred)')
+        - Individual / personal vault -> SINGLE resident 1:1 chat
+        - Anti-loop Redis echo prevents SignalChatWorker from replying to its own proactive alerts.
+        """
+        hh_gid = "group.cE00aTRROTcxd3ZaK1JLWWRqUEZIZFJHYVVzSG5OellvUVlOV0JteGlkTT0="
+        friends_gid = "group.czloVlh2TXNrZDluV0JiKzdwaEVtUzFDRGkrRFBpaDdsOGdpZkNCR2U5WT0="
+
+        class _FakeRedisEcho(_FakeRedisSimple):
+            def setex(self, k: str, _ttl: int, v: str) -> None:
+                self.kv[k] = v
+
+            def exists(self, k: str) -> int:
+                return 1 if k in self.kv else 0
+
+        class _GroupAwareSignal:
+            dry_run = False
+            sender_number = "+48665763670"
+            account_aci = ""
+
+            def __init__(self, groups: list[dict[str, Any]]) -> None:
+                self._groups = groups
+                self.sent: list[tuple[str, str, bool]] = []
+                self._ts = 1798300000000
+
+            def list_groups(self, force_refresh: bool = False) -> list[dict[str, Any]]:
+                return list(self._groups)
+
+            def resolve_send_group_id(self, raw_gid: str) -> str:
+                return raw_gid
+
+            def send_message(self, recipient: str, message: str, *, is_group: bool = False) -> dict[str, Any]:
+                self._ts += 1000
+                self.sent.append((recipient, message, bool(is_group)))
+                return {"status": "ok", "http": 201, "recipient": recipient, "timestamp": self._ts}
+
+        fake_r = _FakeRedisEcho()
+        save_signal_chat_config(
+            fake_r,
+            {
+                "group_modes": {
+                    hh_gid: "always",
+                    friends_gid: "archive_only",
+                }
+            },
+        )
+        all_groups = [
+            {
+                "id": friends_gid,
+                "internal_id": "friends_internal",
+                "name": "Piwero",
+                "members": ["+48665763670", "+48695510019", "+48501368631"],
+                "blocked": False,
+                "member": True,
+            },
+            {
+                "id": hh_gid,
+                "internal_id": "dom_internal",
+                "name": "Dom (Alfred)",
+                "members": ["+48665763670", "+48517459221"],
+                "blocked": False,
+                "member": True,
+            },
+        ]
+        sig = _GroupAwareSignal(all_groups)
+
+        # 1. Auto-detection MUST pick residents-only 'Dom (Alfred)', NEVER external group 'Piwero'!
+        resolved = resolve_household_signal_group(
+            sig,
+            redis_client=fake_r,
+            resident_phones={"przemek": "+48665763670", "marta": "+48517459221"},
+        )
+        self.assertEqual(resolved, (hh_gid, "Dom (Alfred)", "auto"))
+
+        # External-only groups must return None (never leak household alerts to friends!)
+        sig_friends_only = _GroupAwareSignal([all_groups[0]])
+        self.assertIsNone(
+            resolve_household_signal_group(
+                sig_friends_only,
+                redis_client=fake_r,
+                resident_phones={"przemek": "+48665763670", "marta": "+48517459221"},
+            )
+        )
+
+        pg = _FakeProactivePG()
+        broker = NotificationBroker(
+            pg=pg,
+            signal_connector=sig,  # type: ignore[arg-type]
+            redis_client=fake_r,
+            tts=StreamingTTSSynthesizer(MockTTSBackend()),
+            on_voice=lambda _z, _res: None,
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            occupied_zones_provider=lambda: {"salon": {"przemek", "marta"}},
+            ha_house_mode_provider=lambda: "night",  # Forces Signal delivery
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+            quiet_hours_provider=lambda: "22:00-07:00",
+        )
+        day_dt = dt.datetime(2026, 12, 27, 14, 0)
+
+        # 2. Shared HOUSEHOLD alert (Maple Bear PreK) -> EXACTLY 1 message to Dom (Alfred) group!
+        sig.sent.clear()
+        r_hh = broker.dispatch(
+            ProactiveAlert(
+                source="message_digest",
+                title="Pilna wiadomość — Whatsapp (Maple Bear - PreK)",
+                spoken_text="Pilna wiadomość z przedszkola.",
+                signal_text="💬 Pilne (Whatsapp Maple Bear - PreK): Zgoda na wycieczkę.",
+                recipient="household",
+                scope="HOUSEHOLD",
+                dedup_key="test:hh:1",
+            ),
+            now=day_dt,
+        )
+        self.assertTrue(r_hh.delivered)
+        self.assertEqual(len(sig.sent), 1)
+        self.assertEqual(sig.sent[0][0], hh_gid)
+        self.assertTrue(sig.sent[0][2])  # is_group=True
+
+        # 3. Anti-loop check: SignalChatWorker MUST recognize our proactive group message as own echo!
+        worker = SignalChatWorker(
+            signal_connector=sig,  # type: ignore[arg-type]
+            turn_handler=MagicMock(),
+            retriever=MagicMock(),
+            pg=pg,
+            redis_client=fake_r,
+        )
+        self.assertTrue(worker._is_own_bot_echo(hh_gid, sig.sent[0][1], sig._ts))
+
+        # 4. Alert with recipient="romek" -> EXACTLY 1 message to Dom (Alfred)!
+        sig.sent.clear()
+        broker.dispatch(
+            ProactiveAlert(
+                source="reminder",
+                title="Szczepienie",
+                spoken_text="Wizyta u pediatry.",
+                signal_text="⏰ Szczepienie o 15:00",
+                recipient="romek",
+                scope="HOUSEHOLD",
+                dedup_key="test:romek:1",
+            ),
+            now=day_dt,
+        )
+        self.assertEqual(len(sig.sent), 1)
+        self.assertEqual(sig.sent[0][0], hh_gid)
+        self.assertTrue(sig.sent[0][2])
+
+        # 5. Non-vault HOUSEHOLD alert addressed to przemek, but mentioning Romek -> Dom (Alfred)!
+        sig.sent.clear()
+        broker.dispatch(
+            ProactiveAlert(
+                source="reminder",
+                title="Odbiór Romka",
+                spoken_text="Pora odebrać Romka.",
+                signal_text="🚗 Pora odebrać Romka o 16:00",
+                recipient="przemek",
+                scope="HOUSEHOLD",
+                dedup_key="test:romek:2",
+            ),
+            now=day_dt,
+        )
+        self.assertEqual(len(sig.sent), 1)
+        self.assertEqual(sig.sent[0][0], hh_gid)
+        self.assertTrue(sig.sent[0][2])
+
+        # 6. Non-vault HOUSEHOLD alert mentioning BOTH Przemek and Marta -> Dom (Alfred)!
+        self.assertTrue(
+            is_household_or_child_topic(
+                "przemek",
+                "HOUSEHOLD",
+                topic_text="Notariusz: spotkanie dla Przemka i Marty o 11:00",
+            )
+        )
+
+        # 7. Vault PRIVATE:przemek mentioning Romek & Marta -> STRICTLY 1:1 Przemek (NEVER household group!)
+        sig.sent.clear()
+        broker.dispatch(
+            ProactiveAlert(
+                source="reminder",
+                title="Tajny prezent dla Romka i Marty",
+                spoken_text="Kup prezent.",
+                signal_text="🔐 Odbierz tajny prezent dla Romka i Marty",
+                recipient="przemek",
+                scope="PRIVATE:przemek",
+                dedup_key="test:vault:1",
+            ),
+            now=day_dt,
+        )
+        self.assertEqual(len(sig.sent), 1)
+        self.assertEqual(sig.sent[0][0], "+48665763670")
+        self.assertFalse(sig.sent[0][2])  # is_group=False
+
+        # 8. Individual non-vault alert for Marta only -> STRICTLY 1:1 Marta (NEVER household group!)
+        sig.sent.clear()
+        broker.dispatch(
+            ProactiveAlert(
+                source="reminder",
+                title="Odbiór paczki z paczkomatu",
+                spoken_text="Odbierz paczkę.",
+                signal_text="📦 Odbierz paczkę z paczkomatu przed 18:00",
+                recipient="marta",
+                scope="HOUSEHOLD",
+                dedup_key="test:marta:1",
+            ),
+            now=day_dt,
+        )
+        self.assertEqual(len(sig.sent), 1)
+        self.assertEqual(sig.sent[0][0], "+48517459221")
+        self.assertFalse(sig.sent[0][2])
+
+        # 9. No household group available at all -> SINGLE 1:1 fallback (NEVER 2 chats simultaneously!)
+        sig_friends_only.sent.clear()
+        broker_no_grp = NotificationBroker(
+            pg=pg,
+            signal_connector=sig_friends_only,  # type: ignore[arg-type]
+            redis_client=fake_r,
+            ha_house_mode_provider=lambda: "night",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+        )
+        broker_no_grp.dispatch(
+            ProactiveAlert(
+                source="calendar",
+                title="Wspólne spotkanie",
+                spoken_text="Start za 10 min.",
+                signal_text="⏰ Wspólne spotkanie o 15:00",
+                recipient="household",
+                scope="HOUSEHOLD",
+                dedup_key="test:nogrp:1",
+            ),
+            now=day_dt,
+        )
+        self.assertEqual(len(sig_friends_only.sent), 1)
+        self.assertNotEqual(sig_friends_only.sent[0][0], friends_gid)
+        self.assertFalse(sig_friends_only.sent[0][2])
+
+        # 10. Explicit household_group_id persisted in Signal chat config
+        save_signal_chat_config(fake_r, {"household_group_id": hh_gid})
+        self.assertEqual(load_signal_chat_config(fake_r)["household_group_id"], hh_gid)
+        resolved_cfg = resolve_household_signal_group(
+            sig,
+            redis_client=fake_r,
+            resident_phones={"przemek": "+48665763670", "marta": "+48517459221"},
+        )
+        self.assertEqual(resolved_cfg, (hh_gid, "Dom (Alfred)", "config"))
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL proactive tests")

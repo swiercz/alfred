@@ -34,6 +34,8 @@ from .fast_retrieval import FastMemoryRetriever
 from .memory_cache import HotMemoryCache
 from .persons import PersonRegistry
 from .privacy import HouseMode, PrivacyState
+from .proactive import is_household_or_child_topic
+from .signal_worker import record_signal_outbound_echo, resolve_household_signal_group
 from .storage import PostgresStore, RedisL1Stream
 from .turn_handler import TurnHandler, TurnResult
 
@@ -56,6 +58,7 @@ class VoiceWorker:
         privacy_provider: Callable[[str], PrivacyState] | None = None,
         person_registry: PersonRegistry | None = None,
         signal_connector: SignalConnector | None = None,
+        redis_client: Any = None,
         calendar_connector: CalendarConnector | None = None,
         hot_cache: HotMemoryCache | None = None,
         retriever: FastMemoryRetriever | None = None,
@@ -76,6 +79,7 @@ class VoiceWorker:
         )
         self.person_registry = person_registry
         self.signal_connector = signal_connector
+        self.redis_client = redis_client
         self.calendar_connector = calendar_connector
         self.hot_cache = hot_cache or HotMemoryCache(pg=pg)
         self.retriever = retriever or FastMemoryRetriever(
@@ -258,14 +262,61 @@ class VoiceWorker:
             tts_q.put(None)
             tts_thread.join(timeout=15.0)
 
-        # Deliver optional `---SIGNAL---` details asynchronously to the requester's private channel
+        # Deliver optional `---SIGNAL---` details to EXACTLY ONE Signal channel:
+        # - household Signal group when non-vault FAMILY response concerns both residents or Romek,
+        # - requester's 1:1 Signal chat otherwise.
         if result.signal_details and self.signal_connector is not None:
-            recipient = notify_service or speaker
+            prof = self.person_registry.get(speaker) if self.person_registry is not None else None
+            direct_target = (
+                (prof.primary_signal_recipient() if prof is not None else "")
+                or notify_service
+                or speaker
+            )
+            use_household_group = (
+                not getattr(result, "vault_used", False)
+                and privacy.mode == HouseMode.FAMILY
+                and is_household_or_child_topic(
+                    speaker,
+                    "HOUSEHOLD",
+                    topic_text=f"{question} {result.text} {result.signal_details}",
+                    person_registry=self.person_registry,
+                )
+            )
+            sig_target = direct_target
+            is_group_target = False
+            if use_household_group:
+                grp = resolve_household_signal_group(
+                    self.signal_connector,
+                    redis_client=self.redis_client,
+                    person_registry=self.person_registry,
+                )
+                if grp is not None and grp[0]:
+                    sig_target = grp[0]
+                    is_group_target = True
             try:
-                self.signal_connector.send_message(recipient, result.signal_details)
+                canonical_target = (
+                    self.signal_connector.resolve_send_group_id(sig_target)
+                    if is_group_target and hasattr(self.signal_connector, "resolve_send_group_id")
+                    else sig_target
+                )
+                record_signal_outbound_echo(self.redis_client, canonical_target, result.signal_details, timestamp=None)
+                if is_group_target:
+                    try:
+                        sig_res = self.signal_connector.send_message(canonical_target, result.signal_details, is_group=True)
+                    except TypeError:
+                        sig_res = self.signal_connector.send_message(canonical_target, result.signal_details)
+                else:
+                    sig_res = self.signal_connector.send_message(canonical_target, result.signal_details)
+                if isinstance(sig_res, dict) and sig_res.get("timestamp") is not None:
+                    record_signal_outbound_echo(
+                        self.redis_client,
+                        canonical_target,
+                        result.signal_details,
+                        timestamp=int(sig_res["timestamp"]),
+                    )
                 self.stats["signal_sent"] += 1
             except Exception as exc:
-                log.warning("Failed to send Signal details to %s: %s", recipient, exc)
+                log.warning("Failed to send Signal details to %s: %s", sig_target, exc)
 
         self.stats["turns_handled"] += 1
         return result

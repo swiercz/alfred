@@ -124,7 +124,10 @@ from .router import (
 )
 from .signal_worker import (
     SIGNAL_STATUS_REDIS_KEY,
+    is_residents_only_signal_group,
     load_signal_chat_config,
+    record_signal_outbound_echo,
+    resolve_household_signal_group,
     save_signal_chat_config,
 )
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
@@ -1259,6 +1262,7 @@ class AlfredAdminContext:
         self.proactive_broker = NotificationBroker(
             pg=self.pg,
             signal_connector=SignalConnector(),
+            redis_client=self.privacy_store._r,
             tts=None,  # resolved lazily via get_tts_backend() so Piper only loads on demand
             on_voice=lambda z, res: self.tts_bus.publish_audio(z, res.pcm16, sample_rate=res.sample_rate),
             privacy_provider=self._live_privacy_state_for,
@@ -1412,6 +1416,14 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.debug("Could not attach TTS backend to proactive broker: %s", exc)
 
+    def _refresh_proactive_signal_connector(self) -> None:
+        """Keep `proactive_broker.signal_connector` and `redis_client` up-to-date without clobbering test mocks."""
+        self.proactive_broker.redis_client = self.privacy_store._r
+        cur = self.proactive_broker.signal_connector
+        if cur is None or isinstance(cur, SignalConnector):
+            sig_conn = self._make_signal_connector()
+            self.proactive_broker.signal_connector = sig_conn
+
     def proactive_overview(self, *, force_refresh_calendar: bool = False) -> dict[str, Any]:
         if hasattr(self.pg, "expire_stale_tasks"):
             try:
@@ -1420,13 +1432,7 @@ class AlfredAdminContext:
                 pass
         self.travel.reload_from_env()
         self.proactive_monitor.calendar = CalendarConnector()
-        sig_conn = SignalConnector()
-        if sig_conn.base_url:
-            try:
-                sig_conn.ensure_sender_number()
-            except Exception:
-                pass
-        self.proactive_broker.signal_connector = sig_conn
+        self._refresh_proactive_signal_connector()
         policy = self.proactive_broker.current_policy_snapshot()
         upcoming = self.proactive_monitor.preview_upcoming_schedule(
             include_vaults=self.debug_mode,
@@ -1465,19 +1471,13 @@ class AlfredAdminContext:
         self._ensure_proactive_tts()
         self.travel.reload_from_env()
         self.proactive_monitor.calendar = CalendarConnector()
-        sig_conn = SignalConnector()
-        if sig_conn.base_url:
-            try:
-                sig_conn.ensure_sender_number()
-            except Exception:
-                pass
-        self.proactive_broker.signal_connector = sig_conn
+        self._refresh_proactive_signal_connector()
         return self.proactive_monitor.run_once(force_refresh_calendar=True)
 
     def simulate_or_send_proactive_test(self, body: dict[str, Any]) -> dict[str, Any]:
         self._ensure_proactive_tts()
         self.travel.reload_from_env()
-        self.proactive_broker.signal_connector = SignalConnector()
+        self._refresh_proactive_signal_connector()
 
         title = str(body.get("title") or "Wizyta u dentysty").strip()
         location = str(body.get("location") or "").strip()
@@ -2105,10 +2105,13 @@ class AlfredAdminContext:
         res_tails = {re.sub(r"\D+", "", ph)[-9:] for ph in res_phones.values() if re.sub(r"\D+", "", ph)}
 
         groups_out: list[dict[str, Any]] = []
+        raw_groups: list[dict[str, Any]] = []
         groups_error: str | None = None
+        conn_for_hh: SignalConnector | None = None
         if primary and sig_st.get("ok"):
             try:
                 conn = SignalConnector(base_url=self.bridges.signal_api_url, sender_number=primary)
+                conn_for_hh = conn
                 raw_groups = conn.list_groups(force_refresh=force_refresh_groups)
                 gm = cfg.get("group_modes") or {}
                 for g in raw_groups:
@@ -2116,13 +2119,10 @@ class AlfredAdminContext:
                     iid = str(g.get("internal_id") or "")
                     members = list(g.get("members") or [])
                     member_labels: list[str] = []
-                    non_res_cnt = 0
                     for m in members:
                         mp = reg.resolve_contact(platform="signal", sender_id=m, phone=m)
                         member_labels.append(mp.display_name if mp is not None else m)
-                        mt = re.sub(r"\D+", "", m)[-9:]
-                        if mt and mt not in res_tails:
-                            non_res_cnt += 1
+                    res_only = is_residents_only_signal_group(g, resident_phones=res_phones, person_registry=reg)
                     cur_mode = str(gm.get(gid) or gm.get(iid) or "off")
                     groups_out.append(
                         {
@@ -2133,12 +2133,23 @@ class AlfredAdminContext:
                             "members": members,
                             "member_labels": member_labels,
                             "members_count": len(members),
-                            "residents_only": non_res_cnt == 0 and len(members) > 0,
+                            "residents_only": res_only,
                             "mode": cur_mode,
                         }
                     )
             except Exception as exc:
                 groups_error = str(exc)
+
+        hh_resolved = resolve_household_signal_group(
+            conn_for_hh,
+            redis_client=self.privacy_store._r,
+            person_registry=reg,
+            resident_phones=res_phones,
+            groups=raw_groups,
+        )
+        eff_hh_id = hh_resolved[0] if hh_resolved else None
+        for g_item in groups_out:
+            g_item["is_household_group"] = bool(eff_hh_id and eff_hh_id in (g_item["id"], g_item["internal_id"]))
 
         return {
             "ok": bool(sig_st.get("ok")),
@@ -2149,6 +2160,11 @@ class AlfredAdminContext:
             "owner_display_name": owner_prof.display_name if owner_prof else None,
             "resident_phones": res_phones,
             "config": cfg,
+            "effective_household_group": (
+                {"id": hh_resolved[0], "name": hh_resolved[1], "source": hh_resolved[2]}
+                if hh_resolved
+                else None
+            ),
             "worker": worker_status,
             "groups": groups_out,
             "groups_error": groups_error,
@@ -2172,7 +2188,17 @@ class AlfredAdminContext:
         res = conn.create_group(name=name, members=members, description=description)
         gid = str(res.get("id") or "").strip()
         if gid:
-            save_signal_chat_config(self.privacy_store._r, {"group_modes": {gid: mode}})
+            cfg_now = load_signal_chat_config(self.privacy_store._r)
+            upd: dict[str, Any] = {"group_modes": {gid: mode}}
+            if not cfg_now.get("household_group_id"):
+                reg = self._effective_person_registry()
+                if is_residents_only_signal_group(
+                    {"members": list(members) + ([conn.sender_number] if conn.sender_number else [])},
+                    resident_phones=self._resident_phones(),
+                    person_registry=reg,
+                ):
+                    upd["household_group_id"] = gid
+            save_signal_chat_config(self.privacy_store._r, upd)
         return {
             "ok": True,
             "group": res,
@@ -7351,7 +7377,12 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if not recipient:
                         raise ValueError("Podaj numer odbiorcy (+48...) lub wybierz grupę Signal")
                     conn = ctx._make_signal_connector()
-                    self._send_json(conn.send_message(recipient, message, is_group=is_grp))
+                    canonical = conn.resolve_send_group_id(recipient) if is_grp else recipient
+                    record_signal_outbound_echo(ctx.privacy_store._r, canonical, message, timestamp=None)
+                    send_res = conn.send_message(canonical, message, is_group=is_grp)
+                    if isinstance(send_res, dict) and send_res.get("timestamp") is not None:
+                        record_signal_outbound_echo(ctx.privacy_store._r, canonical, message, timestamp=int(send_res["timestamp"]))
+                    self._send_json(send_res)
                 elif path == "/api/audio/tts/config":
                     steps_raw = body.get("supertonic_steps")
                     steps_val = int(steps_raw) if steps_raw not in (None, "") else None
