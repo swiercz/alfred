@@ -1229,12 +1229,22 @@ class MatrixReadOnlyIngestor:
         platforms: Sequence[str] | None = None,
         owners: Sequence[str] | None = None,
         chat_filter: str = "",
+        room_ids: Sequence[str] | None = None,
+        chat_type: str | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
         now: dt.datetime | None = None,
     ) -> dict[str, Any]:
-        """On-demand Read-Only backfill across joined WhatsApp/Messenger rooms (0 duplicates guaranteed)."""
+        """On-demand Read-Only backfill across joined WhatsApp/Messenger rooms (0 duplicates guaranteed).
+
+        Supports exact targeted backfill via `room_ids` (Matrix `!room_id`s) and filtering by `chat_type`
+        (`'group'` | `'dm'` | `'all'`).
+        """
         plat_set = {str(p).strip().lower() for p in platforms if str(p).strip()} if platforms else None
         owner_set = {str(o).strip().lower() for o in owners if str(o).strip()} if owners else None
+        target_room_set = {str(r).strip() for r in room_ids if str(r).strip()} if room_ids else None
+        ct_norm = str(chat_type or "all").strip().lower()
+        if ct_norm not in ("group", "dm"):
+            ct_norm = "all"
         cf = (chat_filter or "").strip().lower()
         eff_pages = max(int(max_pages_per_room), 50 if (force or lookback_days == 0 or (lookback_days and lookback_days >= 180)) else 15)
         eff_pages = min(eff_pages, 120)
@@ -1244,6 +1254,7 @@ class MatrixReadOnlyIngestor:
             "whatsapp": {"rooms": 0, "archived_new": 0, "duplicates_skipped": 0},
             "messenger": {"rooms": 0, "archived_new": 0, "duplicates_skipped": 0},
         }
+        scanned_chats: list[dict[str, Any]] = []
         total_archived = 0
         total_dups = 0
         total_rooms = 0
@@ -1252,11 +1263,13 @@ class MatrixReadOnlyIngestor:
         for owner, token in self.accounts:
             if owner_set is not None and owner.strip().lower() not in owner_set:
                 continue
-            room_ids = self.client.get_joined_rooms(token=token)
+            joined_rooms = self.client.get_joined_rooms(token=token)
+            if target_room_set is not None:
+                joined_rooms = [r for r in joined_rooms if r in target_room_set]
             owner_rooms = 0
             owner_msgs = 0
             owner_dups = 0
-            for idx, room_id in enumerate(room_ids, start=1):
+            for idx, room_id in enumerate(joined_rooms, start=1):
                 meta = self._rooms.setdefault(room_id, _RoomMeta())
                 meta.state_loaded = False
                 meta = self._ensure_room_meta(room_id, token, meta)
@@ -1270,6 +1283,29 @@ class MatrixReadOnlyIngestor:
                     continue
                 if plat_set is not None and plat not in plat_set:
                     continue
+
+                # Determine group vs 1:1 DM accurately (bridge DB portal metadata > member count heuristic)
+                human_members = {
+                    uid: name
+                    for uid, name in meta.members.items()
+                    if not any(uid.lower().startswith(p) for p in _MANAGEMENT_BOT_PREFIXES)
+                }
+                room_is_group = len(human_members) > 2
+                if self._bridge_identity_lookup is not None:
+                    try:
+                        ident = self._bridge_identity_lookup(
+                            plat, event_id="", room_id=room_id, owner_user_id=owner
+                        ) or {}
+                        if ident.get("is_group") is not None:
+                            room_is_group = bool(ident["is_group"])
+                    except Exception:
+                        pass
+
+                if ct_norm == "group" and not room_is_group:
+                    continue
+                if ct_norm == "dm" and room_is_group:
+                    continue
+
                 if cf and cf not in (meta.name or "").lower() and cf not in room_id.lower():
                     # Also match against human member display names for 1:1 chats without room name
                     if not any(cf in str(dn).lower() for dn in meta.members.values()):
@@ -1304,13 +1340,26 @@ class MatrixReadOnlyIngestor:
                 ots = rstats.get("oldest_ts")
                 if ots and (oldest_overall is None or ots < oldest_overall):
                     oldest_overall = ots
+                scanned_chats.append(
+                    {
+                        "platform": plat,
+                        "owner": owner,
+                        "room_id": room_id,
+                        "chat_name": meta.name or room_id,
+                        "is_group": room_is_group,
+                        "archived_new": n_new,
+                        "duplicates_skipped": n_dup,
+                        "pages_fetched": int(rstats.get("pages_fetched") or 0),
+                        "oldest_ts": ots,
+                    }
+                )
                 if progress_cb is not None:
                     try:
                         progress_cb(
                             {
                                 "owner": owner,
                                 "room_index": idx,
-                                "rooms_total_candidate": len(room_ids),
+                                "rooms_total_candidate": len(joined_rooms),
                                 "rooms_scanned": total_rooms,
                                 "current_room": meta.name or room_id,
                                 "total_archived_new": total_archived,
@@ -1327,6 +1376,9 @@ class MatrixReadOnlyIngestor:
             "total_duplicates_skipped": total_dups,
             "lookback_days": lookback_days,
             "force": bool(force),
+            "chat_type": ct_norm,
+            "targeted_room_ids": sorted(target_room_set) if target_room_set else [],
+            "scanned_chats": scanned_chats,
             "oldest_sent_at": oldest_overall,
             "by_owner": per_owner,
             "by_platform": by_platform,

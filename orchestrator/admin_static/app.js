@@ -54,6 +54,11 @@ let kgCache = { entities: [], relations: [] };
 let kgExplorer = null;
 let kgActiveSubtab = "entities";
 let bridgeChatsCache = [];
+let backfillCatalogAll = [];
+let backfillCatalogFiltered = [];
+let backfillSelPlatform = "";
+let backfillSelectedKeys = new Set();
+let backfillJobRunning = false;
 let visibilityPresetsCache = null;
 let browseRowsCache = {};
 let reclState = null;
@@ -6172,7 +6177,7 @@ async function loadBridgesTab() {
   }
   if (data.default_backfill_days !== undefined && data.default_backfill_days !== null) {
     const dStr = String(data.default_backfill_days);
-    ["#bf-days", "#wa-pair-backfill-days", "#fb-pair-backfill-days"].forEach((sel) => {
+    ["#bf-days", "#bf-sel-days", "#wa-pair-backfill-days", "#fb-pair-backfill-days"].forEach((sel) => {
       const el = $(sel);
       if (el && Array.from(el.options).some((o) => o.value === dStr)) el.value = dStr;
     });
@@ -6335,7 +6340,11 @@ async function loadBridgesTab() {
     apiJson("/api/bridges/signal/chat-config").then(renderSignalChatPanel).catch(() => {});
   }
 
-  await Promise.all([pollMatrixBridge("whatsapp"), pollMatrixBridge("messenger")]);
+  await Promise.all([
+    pollMatrixBridge("whatsapp"),
+    pollMatrixBridge("messenger"),
+    loadBackfillChatsCatalog(false).catch(() => {}),
+  ]);
 }
 
 function renderSignalChatPanel(chat) {
@@ -6477,9 +6486,13 @@ function renderSignalChatPanel(chat) {
 function renderBackfillStatus(data) {
   const job = data.job || {};
   const running = !!job.running;
+  backfillJobRunning = running;
   const pill = $("#backfill-state-pill");
   const btn = $("#btn-bridges-backfill");
   if (btn) btn.disabled = running;
+  const selRunBtn = $("#btn-bf-sel-run-selected");
+  if (selRunBtn) selRunBtn.disabled = running || backfillSelectedKeys.size === 0;
+  $$("[data-bf-single-key]").forEach((b) => { b.disabled = running; });
   if (pill) {
     if (running) {
       pill.textContent = `⏳ Backfill działa (${job.elapsed_s ?? 0} s)`;
@@ -6503,13 +6516,313 @@ function renderBackfillStatus(data) {
     const r = job.result;
     const inv = r.invites_accepted?.joined_total ?? 0;
     const daysLbl = r.lookback_days === 0 ? "pełna historia" : `${r.lookback_days ?? "?"} dni`;
+    const targetLbl = job.chat_label ? ` • cel: <strong>${esc(job.chat_label)}</strong>` : "";
+    const scanned = Array.isArray(r.scanned_chats) ? r.scanned_chats : [];
+    const scannedHtml = scanned.length > 0 && scanned.length <= 6
+      ? `<div class="muted-note mt-4">${scanned.map((sc) =>
+          `• <strong>${esc(sc.chat_name || sc.room_id)}</strong> (${esc(sc.platform)}): +${sc.archived_new ?? 0} nowych, ${sc.duplicates_skipped ?? 0} duplikatów${sc.oldest_ts ? `, od ${fmtDateOnly(sc.oldest_ts)}` : ""}`
+        ).join("<br/>")}</div>`
+      : "";
+    const sigNoteHtml = r.signal?.note
+      ? `<div class="muted-note mt-4">ℹ️ ${esc(r.signal.note)}</div>`
+      : "";
     box.innerHTML = `<div class="alert alert-ok">
-      ✅ Zakończono ${r.force ? "wymuszony " : ""}backfill (okno: <strong>${esc(daysLbl)}</strong>, ${esc(job.elapsed_s ?? 0)} s)!<br/>
+      ✅ Zakończono ${r.force ? "wymuszony " : ""}backfill (okno: <strong>${esc(daysLbl)}</strong>${targetLbl}, ${esc(job.elapsed_s ?? 0)} s)!<br/>
       Przeskanowane czaty: <strong>${r.total_rooms ?? 0}</strong> • Nowe zarchiwizowane wiadomości: <strong>${r.total_archived_new ?? 0}</strong> • Pominięte duplikaty (0 powtórek): <strong>${r.total_duplicates_skipped ?? 0}</strong> • Nowe pokoje: <strong>${inv}</strong>${r.oldest_sent_at ? ` • Najstarsza wiadomość: ${fmtTime(r.oldest_sent_at)}` : ""}.
+      ${scannedHtml}${sigNoteHtml}
     </div>`;
   } else if (job.status === "error") {
     box.innerHTML = `<div class="alert alert-err">❌ Błąd backfillu: ${esc(job.error || job.phase)}</div>`;
   }
+}
+
+function bfChatKey(c) {
+  return `${c.platform}::${c.chat_id}`;
+}
+
+function bfPlatformBadgeHtml(plat) {
+  const p = String(plat || "").toLowerCase();
+  if (p === "whatsapp") return '<span class="pill pill-ok">💚 WhatsApp</span>';
+  if (p === "messenger") return '<span class="pill pill-blue">💙 Messenger</span>';
+  if (p === "signal") return '<span class="pill pill-purple">💬 Signal</span>';
+  return `<span class="pill pill-muted">${esc(plat)}</span>`;
+}
+
+function updateBackfillSelBatchBtn() {
+  const btn = $("#btn-bf-sel-run-selected");
+  if (!btn) return;
+  const n = backfillSelectedKeys.size;
+  btn.textContent = `📥 Backfill zaznaczonych (${n})`;
+  btn.disabled = backfillJobRunning || n === 0;
+}
+
+async function loadBackfillChatsCatalog(forceRefresh = false) {
+  const tbody = $("#bf-sel-tbody");
+  if (!tbody) return;
+  if (!personsCache.length) await loadPersonsDirectorySilent();
+  if (forceRefresh) {
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-note">⏳ Odświeżam listę czatów z mostków WhatsApp, Messenger i Signal…</td></tr>';
+  }
+  const data = await apiJson(`/api/bridges/backfill/chats?refresh=${forceRefresh ? "1" : "0"}`);
+  backfillCatalogAll = Array.isArray(data.chats) ? data.chats : [];
+  const cnts = data.counts || {};
+  if ($("#bf-cnt-all")) $("#bf-cnt-all").textContent = String(backfillCatalogAll.length);
+  if ($("#bf-cnt-whatsapp")) $("#bf-cnt-whatsapp").textContent = String(cnts.whatsapp ?? 0);
+  if ($("#bf-cnt-messenger")) $("#bf-cnt-messenger").textContent = String(cnts.messenger ?? 0);
+  if ($("#bf-cnt-signal")) $("#bf-cnt-signal").textContent = String(cnts.signal ?? 0);
+
+  // Dynamically populate paired owners dropdown
+  const ownerSel = $("#bf-sel-owner");
+  if (ownerSel) {
+    const prevO = ownerSel.value || "";
+    const ownersSet = new Set(["przemek", "marta"]);
+    for (const c of backfillCatalogAll) {
+      for (const o of (c.owners || [c.owner])) {
+        const low = String(o || "").trim().toLowerCase();
+        if (low) ownersSet.add(low);
+      }
+    }
+    const opts = ['<option value="">🔑 Wszystkie konta</option>'];
+    for (const o of Array.from(ownersSet).sort()) {
+      const disp = findPersonInCache(o)?.display_name || (o.charAt(0).toUpperCase() + o.slice(1));
+      opts.push(`<option value="${esc(o)}">🔑 Konto: ${esc(disp)}</option>`);
+    }
+    ownerSel.innerHTML = opts.join("");
+    if (Array.from(ownerSel.options).some((opt) => opt.value === prevO)) ownerSel.value = prevO;
+  }
+
+  populateBackfillGroupAndPersonSelects();
+  renderBackfillChatsTable();
+}
+
+function populateBackfillGroupAndPersonSelects() {
+  const grpSel = $("#bf-sel-group");
+  const perSel = $("#bf-sel-person");
+  const typeVal = ($("#bf-sel-type")?.value || "all").trim();
+  const ownerVal = ($("#bf-sel-owner")?.value || "").trim().toLowerCase();
+
+  // Scope dropdown options to active messenger + owner
+  const scoped = (backfillCatalogAll || []).filter((c) => {
+    if (backfillSelPlatform && c.platform !== backfillSelPlatform) return false;
+    if (ownerVal) {
+      const ows = (Array.isArray(c.owners) && c.owners.length ? c.owners : [c.owner]).map((x) => String(x || "").toLowerCase());
+      if (!ows.includes(ownerVal)) return false;
+    }
+    return true;
+  });
+
+  if (grpSel) {
+    const prevG = grpSel.value || "";
+    const groups = scoped
+      .filter((c) => c.is_group)
+      .slice()
+      .sort((a, b) => String(a.chat_name || "").localeCompare(String(b.chat_name || ""), "pl"));
+    const gOpts = [`<option value="">👥 Wszystkie grupy (${groups.length})…</option>`];
+    const platIcon = { whatsapp: "💚", messenger: "💙", signal: "💬" };
+    for (const g of groups) {
+      const key = bfChatKey(g);
+      const cntLbl = g.bridge_msg_count != null ? ` [${g.archived_msg_count}/${g.bridge_msg_count}]` : (g.archived_msg_count ? ` [${g.archived_msg_count}]` : "");
+      gOpts.push(`<option value="${esc(key)}">${platIcon[g.platform] || "•"} ${esc(g.chat_name)}${esc(cntLbl)}</option>`);
+    }
+    grpSel.innerHTML = gOpts.join("");
+    grpSel.value = Array.from(grpSel.options).some((o) => o.value === prevG) ? prevG : "";
+    grpSel.classList.toggle("hidden", typeVal === "dm");
+  }
+
+  if (perSel) {
+    const prevP = perSel.value || "";
+    const byPerson = new Map();
+    for (const c of scoped) {
+      if (c.is_group) continue;
+      const pKey = c.person_id ? `person:${c.person_id}` : `contact:${String(c.chat_name || c.chat_id).trim().toLowerCase()}`;
+      if (!byPerson.has(pKey)) {
+        byPerson.set(pKey, {
+          key: pKey,
+          label: c.person_name || c.chat_name || c.chat_id,
+          linked: !!c.person_id,
+          phone: c.peer_phone || "",
+          plats: new Set(),
+        });
+      }
+      byPerson.get(pKey).plats.add(c.platform);
+    }
+    const persons = Array.from(byPerson.values()).sort((a, b) => {
+      if (a.linked !== b.linked) return a.linked ? -1 : 1;
+      return String(a.label).localeCompare(String(b.label), "pl");
+    });
+    const pOpts = [`<option value="">👤 Wszystkie osoby 1:1 (${persons.length})…</option>`];
+    const pSym = { whatsapp: "WA", messenger: "MSG", signal: "SIG" };
+    for (const p of persons) {
+      const plStr = Array.from(p.plats).map((x) => pSym[x] || x).join("/");
+      const tag = p.linked ? "👤" : "📞";
+      pOpts.push(`<option value="${esc(p.key)}">${tag} ${esc(p.label)} (${plStr})${p.phone ? ` • ${esc(p.phone)}` : ""}</option>`);
+    }
+    perSel.innerHTML = pOpts.join("");
+    perSel.value = Array.from(perSel.options).some((o) => o.value === prevP) ? prevP : "";
+    perSel.classList.toggle("hidden", typeVal === "group");
+  }
+}
+
+function renderBackfillChatsTable() {
+  const tbody = $("#bf-sel-tbody");
+  if (!tbody) return;
+  const typeVal = ($("#bf-sel-type")?.value || "all").trim();
+  const grpVal = ($("#bf-sel-group")?.value || "").trim();
+  const perVal = ($("#bf-sel-person")?.value || "").trim();
+  const ownerVal = ($("#bf-sel-owner")?.value || "").trim().toLowerCase();
+  const q = ($("#bf-sel-q")?.value || "").trim().toLowerCase();
+
+  // Sync platform pill highlight
+  $$("#bf-sel-platform-pills [data-bf-plat]").forEach((btn) => {
+    const p = btn.getAttribute("data-bf-plat") || "";
+    btn.classList.toggle("btn-primary", p === backfillSelPlatform);
+  });
+
+  backfillCatalogFiltered = (backfillCatalogAll || []).filter((c) => {
+    if (backfillSelPlatform && c.platform !== backfillSelPlatform) return false;
+    if (typeVal === "group" && !c.is_group) return false;
+    if (typeVal === "dm" && c.is_group) return false;
+    if (ownerVal) {
+      const ows = (Array.isArray(c.owners) && c.owners.length ? c.owners : [c.owner]).map((x) => String(x || "").toLowerCase());
+      if (!ows.includes(ownerVal)) return false;
+    }
+    if (grpVal && typeVal !== "dm") {
+      if (!c.is_group || bfChatKey(c) !== grpVal) return false;
+    }
+    if (perVal && typeVal !== "group") {
+      if (c.is_group) return false;
+      const pKey = c.person_id ? `person:${c.person_id}` : `contact:${String(c.chat_name || c.chat_id).trim().toLowerCase()}`;
+      if (pKey !== perVal) return false;
+    }
+    if (q) {
+      const hay = [
+        c.chat_name, c.raw_name, c.person_name, c.person_id,
+        c.peer_phone, c.participants_preview, c.chat_id, c.remote_id,
+      ].map((v) => String(v || "")).join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const grpCnt = backfillCatalogFiltered.filter((c) => c.is_group).length;
+  const dmCnt = backfillCatalogFiltered.length - grpCnt;
+  const sumEl = $("#bf-sel-summary");
+  if (sumEl) {
+    sumEl.textContent = `${backfillCatalogFiltered.length} z ${backfillCatalogAll.length} czatów (👥 grupy: ${grpCnt} • 👤 1:1: ${dmCnt})`;
+  }
+
+  // Keep only visible selections or let user keep explicit checks across filters
+  const chkAll = $("#bf-sel-chk-all");
+  if (chkAll) {
+    chkAll.checked = backfillCatalogFiltered.length > 0 && backfillCatalogFiltered.every((c) => backfillSelectedKeys.has(bfChatKey(c)));
+  }
+
+  tbody.innerHTML = backfillCatalogFiltered.map((c) => {
+    const key = bfChatKey(c);
+    const checked = backfillSelectedKeys.has(key) ? "checked" : "";
+    const titleHtml = c.is_group
+      ? `<strong>👥 ${esc(c.chat_name)}</strong>`
+      : (c.person_id
+        ? personLinkPillHtml(c.person_id, { label: c.person_name || c.chat_name })
+        : `<strong>👤 ${esc(c.chat_name)}</strong>`);
+    const subParts = [];
+    if (!c.is_group && c.peer_phone && !String(c.chat_name || "").includes(c.peer_phone)) {
+      subParts.push(`📞 ${esc(c.peer_phone)}`);
+    }
+    if (c.is_group && c.participants_preview && !String(c.chat_name || "").startsWith("Grupa:")) {
+      subParts.push(`uczestnicy: ${esc(c.participants_preview.slice(0, 90))}`);
+    }
+    const scopeBadge = scopePillHtml(c.scope);
+    const ownersArr = Array.isArray(c.owners) && c.owners.length ? c.owners : [c.owner].filter(Boolean);
+    const ownerBadges = ownersArr.map((o) => personLinkPillHtml(o)).join(" ");
+
+    let histHtml = "";
+    if (c.platform === "signal") {
+      histHtml = `<div>Baza: <strong>${c.archived_msg_count ?? 0}</strong> wiad.</div>
+        <div class="muted-note">kolejka signal-api (Linked Device)</div>`;
+    } else {
+      const bCnt = c.bridge_msg_count ?? 0;
+      const aCnt = c.archived_msg_count ?? 0;
+      const miss = Math.max(0, Number(c.missing_estimate ?? (bCnt - aCnt)));
+      const statusBadge = miss > 0
+        ? `<span class="pill pill-warn" title="Szacowana liczba wiadomości w mostku nieobecnych jeszcze w bazie Alfreda">📥 ~${miss} do pobrania</span>`
+        : (bCnt > 0 ? `<span class="pill pill-ok">✅ ${aCnt}/${bCnt}</span>` : `<span class="pill pill-muted">0 w mostku</span>`);
+      const oldD = c.bridge_oldest_at || c.archived_oldest_at;
+      const newD = c.bridge_newest_at || c.archived_newest_at;
+      const rangeLine = oldD
+        ? `<div class="muted-note mt-4">${fmtDateOnly(oldD)}${newD && isoDayKey(newD) !== isoDayKey(oldD) ? ` → ${fmtDateOnly(newD)}` : ""}</div>`
+        : "";
+      histHtml = `<div>Mostek: <strong>${bCnt}</strong> • Baza: <strong>${aCnt}</strong> ${statusBadge}</div>${rangeLine}`;
+    }
+
+    const threadBtn = (c.archived_msg_count ?? 0) > 0
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(c.platform)}" data-chat-id="${esc(c.chat_id)}" data-chat-name="${esc(c.chat_name)}" title="Podgląd zarchiwizowanego wątku">💬</button>`
+      : "";
+
+    return `<tr>
+      <td><input type="checkbox" class="bf-sel-chk" value="${esc(key)}" ${checked} /></td>
+      <td>
+        <div>${titleHtml} ${scopeBadge}</div>
+        ${subParts.length ? `<div class="muted-note mt-4">${subParts.join(" • ")}</div>` : ""}
+      </td>
+      <td>
+        <div class="dbg-pills">${bfPlatformBadgeHtml(c.platform)} <span class="pill pill-muted">${c.is_group ? "Grupowy" : "1:1"}</span></div>
+        <div class="muted-note mt-4">konto: ${ownerBadges || esc(c.owner || "—")}</div>
+      </td>
+      <td>${histHtml}</td>
+      <td>
+        <div class="btn-row">
+          <button type="button" class="btn btn-primary btn-xs" data-bf-single-key="${esc(key)}" ${backfillJobRunning ? "disabled" : ""} title="Uruchom backfill tylko dla tego czatu (0 duplikatów)">📥 Backfill</button>
+          ${threadBtn}
+        </div>
+      </td>
+    </tr>`;
+  }).join("") || `<tr><td colspan="5" class="muted-note">${debugModeEnabled ? "Brak czatów pasujących do wybranych filtrów." : "Brak wspólnych czatów HOUSEHOLD dla wybranych filtrów (czaty z sejfów osobistych są widoczne w trybie Debug)."}</td></tr>`;
+
+  updateBackfillSelBatchBtn();
+}
+
+async function runSelectiveBackfill(chats) {
+  if (!Array.isArray(chats) || !chats.length) {
+    showToast("Wybierz przynajmniej jeden czat do backfillu", true);
+    return;
+  }
+  const days = Number($("#bf-sel-days")?.value ?? $("#bf-days")?.value ?? 90);
+  const force = $("#bf-sel-force") ? !!$("#bf-sel-force").checked : true;
+  const plats = Array.from(new Set(chats.map((c) => c.platform).filter(Boolean)));
+  const roomIds = Array.from(new Set(chats.filter((c) => c.room_id || String(c.chat_id || "").startsWith("!")).map((c) => c.room_id || c.chat_id)));
+  const signalIds = Array.from(new Set(chats.filter((c) => c.platform === "signal").map((c) => c.chat_id)));
+  const allOwners = new Set();
+  for (const c of chats) {
+    for (const o of (Array.isArray(c.owners) && c.owners.length ? c.owners : [c.owner])) {
+      if (o) allOwners.add(String(o).toLowerCase());
+    }
+  }
+  const account = allOwners.size === 1 ? Array.from(allOwners)[0] : "all";
+  const chatLabel = chats.length === 1
+    ? `${chats[0].chat_name} (${chats[0].platform}, ${chats[0].is_group ? "grupowy" : "1:1"})`
+    : `${chats.length} wybranych czatów (${plats.join(", ")})`;
+
+  const data = await apiJson("/api/bridges/backfill", {
+    method: "POST",
+    body: JSON.stringify({
+      async: true,
+      lookback_days: days,
+      force,
+      platforms: plats,
+      account,
+      room_ids: roomIds,
+      chat_ids: signalIds,
+      chat_label: chatLabel,
+      max_pages_per_room: force || days === 0 || days >= 180 ? 80 : 30,
+    }),
+  });
+  renderBackfillStatus(data);
+  if (data.job?.running && !backfillPollTimer) {
+    backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+  }
+  $("#bridges-backfill-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  showToast(`Uruchomiono backfill: ${chatLabel}`);
 }
 
 async function loadBackfillStatus() {
@@ -6552,6 +6865,9 @@ async function runBridgesBackfill(override = null) {
   const chatFilter = override && override.chat_filter !== undefined
     ? String(override.chat_filter)
     : ($("#bf-chat-filter")?.value || "").trim();
+  const chatType = override && override.chat_type !== undefined
+    ? String(override.chat_type)
+    : ($("#bf-chat-type")?.value || "all");
   const platforms = override && Array.isArray(override.platforms)
     ? override.platforms
     : $$(".bf-platform:checked").map((el) => el.value);
@@ -6568,6 +6884,7 @@ async function runBridgesBackfill(override = null) {
       platforms,
       account,
       chat_filter: chatFilter,
+      chat_type: chatType,
       apply_bridge_config: applyCfg,
       max_pages_per_room: force || days === 0 || days >= 180 ? 60 : 20,
     }),
@@ -9265,6 +9582,77 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Bridges & Per-Chat Scope Manager & Backfill Config
   $("#btn-bridges-backfill").addEventListener("click", () => runBridgesBackfill().catch((e) => showToast(e.message, true)));
+
+  // Per-Chat Selective Backfill filters & triggers
+  $("#btn-bf-sel-refresh")?.addEventListener("click", () =>
+    loadBackfillChatsCatalog(true).then(() => showToast("Odświeżono listę czatów z komunikatorów")).catch((e) => showToast(e.message, true))
+  );
+  $("#bf-sel-platform-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-bf-plat]");
+    if (!btn) return;
+    backfillSelPlatform = btn.getAttribute("data-bf-plat") || "";
+    populateBackfillGroupAndPersonSelects();
+    renderBackfillChatsTable();
+  });
+  $("#bf-sel-type")?.addEventListener("change", () => {
+    const tv = $("#bf-sel-type").value;
+    if (tv === "dm" && $("#bf-sel-group")) $("#bf-sel-group").value = "";
+    if (tv === "group" && $("#bf-sel-person")) $("#bf-sel-person").value = "";
+    populateBackfillGroupAndPersonSelects();
+    renderBackfillChatsTable();
+  });
+  $("#bf-sel-owner")?.addEventListener("change", () => {
+    populateBackfillGroupAndPersonSelects();
+    renderBackfillChatsTable();
+  });
+  $("#bf-sel-group")?.addEventListener("change", () => {
+    if ($("#bf-sel-group").value) {
+      if ($("#bf-sel-person")) $("#bf-sel-person").value = "";
+      if ($("#bf-sel-type") && $("#bf-sel-type").value === "dm") $("#bf-sel-type").value = "group";
+    }
+    renderBackfillChatsTable();
+  });
+  $("#bf-sel-person")?.addEventListener("change", () => {
+    if ($("#bf-sel-person").value) {
+      if ($("#bf-sel-group")) $("#bf-sel-group").value = "";
+      if ($("#bf-sel-type") && $("#bf-sel-type").value === "group") $("#bf-sel-type").value = "dm";
+    }
+    renderBackfillChatsTable();
+  });
+  $("#bf-sel-q")?.addEventListener("input", () => renderBackfillChatsTable());
+  $("#bf-sel-chk-all")?.addEventListener("change", (e) => {
+    const on = !!e.target.checked;
+    for (const c of backfillCatalogFiltered) {
+      const k = bfChatKey(c);
+      if (on) backfillSelectedKeys.add(k);
+      else backfillSelectedKeys.delete(k);
+    }
+    $$(".bf-sel-chk").forEach((el) => { el.checked = on; });
+    updateBackfillSelBatchBtn();
+  });
+  $("#bf-sel-tbody")?.addEventListener("change", (e) => {
+    const chk = e.target.closest(".bf-sel-chk");
+    if (!chk) return;
+    if (chk.checked) backfillSelectedKeys.add(chk.value);
+    else backfillSelectedKeys.delete(chk.value);
+    const chkAll = $("#bf-sel-chk-all");
+    if (chkAll) {
+      chkAll.checked = backfillCatalogFiltered.length > 0 && backfillCatalogFiltered.every((c) => backfillSelectedKeys.has(bfChatKey(c)));
+    }
+    updateBackfillSelBatchBtn();
+  });
+  $("#bf-sel-tbody")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-bf-single-key]");
+    if (!btn) return;
+    const key = btn.getAttribute("data-bf-single-key");
+    const target = (backfillCatalogAll || []).find((c) => bfChatKey(c) === key);
+    if (!target) return;
+    runSelectiveBackfill([target]).catch((err) => showToast(err.message, true));
+  });
+  $("#btn-bf-sel-run-selected")?.addEventListener("click", () => {
+    const selected = (backfillCatalogAll || []).filter((c) => backfillSelectedKeys.has(bfChatKey(c)));
+    runSelectiveBackfill(selected).catch((err) => showToast(err.message, true));
+  });
   $("#btn-bf-save-default")?.addEventListener("click", async () => {
     const days = Number($("#bf-days")?.value ?? 90);
     const btn = $("#btn-bf-save-default");
@@ -9275,7 +9663,7 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({ bridge: "all", days }),
       });
       const dStr = String(days);
-      ["#wa-pair-backfill-days", "#fb-pair-backfill-days"].forEach((sel) => {
+      ["#bf-sel-days", "#wa-pair-backfill-days", "#fb-pair-backfill-days"].forEach((sel) => {
         const el = $(sel);
         if (el && Array.from(el.options).some((o) => o.value === dStr)) el.value = dStr;
       });

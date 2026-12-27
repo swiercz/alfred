@@ -1392,9 +1392,94 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
         <!-- SUBTAB 3: Backfill & WhatsApp Export Import -->
         <div id="subpanel-bridges-backfill" class="subpanel">
+          <!-- Shared live status banner for both per-chat and bulk backfill -->
+          <div id="bridges-backfill-result" class="mb-8"></div>
+
+          <!-- CARD 1: Selective Per-Chat Backfill (Group or 1:1) with Messenger / Group / Person Filters -->
           <div class="card">
             <div class="card-header">
-              <h2>📥 Dociąganie / Wymuszony Backfill historii czatów (także po sparowaniu)</h2>
+              <div>
+                <h2>🎯 Backfill wybranego czatu (grupowy lub 1:1)</h2>
+                <div class="muted-note mt-4">Wybierz komunikator, filtruj po <strong>grupie</strong> lub <strong>osobie (1:1)</strong> i uruchom precyzyjny backfill dla jednego lub wielu czatów — 0 duplikatów (<code>UNIQUE event_id</code>).</div>
+              </div>
+              <div class="btn-row">
+                <span id="bf-sel-summary" class="pill pill-muted">Ładowanie czatów…</span>
+                <button type="button" id="btn-bf-sel-refresh" class="btn btn-secondary btn-sm" title="Odśwież listę czatów z mostków WhatsApp, Messenger i Signal">↻ Odśwież czaty</button>
+              </div>
+            </div>
+
+            <!-- Messenger quick-filter pills -->
+            <div id="bf-sel-platform-pills" class="quick-prompts mt-8">
+              <button type="button" class="chip btn-primary" data-bf-plat="">🌐 Wszystkie (<span id="bf-cnt-all">0</span>)</button>
+              <button type="button" class="chip" data-bf-plat="whatsapp">💚 WhatsApp (<span id="bf-cnt-whatsapp">0</span>)</button>
+              <button type="button" class="chip" data-bf-plat="messenger">💙 Messenger (<span id="bf-cnt-messenger">0</span>)</button>
+              <button type="button" class="chip" data-bf-plat="signal">💬 Signal (<span id="bf-cnt-signal">0</span>)</button>
+            </div>
+
+            <!-- Structured Filters: Type (Group/1:1) + Group dropdown + Person (1:1) dropdown + Owner + Search -->
+            <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:8px">
+              <select id="bf-sel-type" class="select-sm" title="Filtruj po typie czatu (grupowy vs 1:1)">
+                <option value="all">🌐 Grupowe i 1:1</option>
+                <option value="group">👥 Tylko grupowe</option>
+                <option value="dm">👤 Tylko 1:1 (osoby)</option>
+              </select>
+              <select id="bf-sel-group" class="select-sm" style="max-width:260px" title="Wybierz konkretną grupę (czaty grupowe)">
+                <option value="">👥 Wszystkie grupy…</option>
+              </select>
+              <select id="bf-sel-person" class="select-sm" style="max-width:260px" title="Wybierz konkretną osobę (czaty 1:1)">
+                <option value="">👤 Wszystkie osoby (1:1)…</option>
+              </select>
+              <select id="bf-sel-owner" class="select-sm" title="Filtruj po sparowanym koncie">
+                <option value="">🔑 Wszystkie konta</option>
+                <option value="przemek">🔑 Konto: Przemek</option>
+                <option value="marta">🔑 Konto: Marta</option>
+              </select>
+              <input type="text" id="bf-sel-q" placeholder="Szukaj grupy, osoby, nr tel. lub uczestnika…" style="min-width:210px;flex:1" />
+            </div>
+
+            <!-- Window & Batch Action Bar -->
+            <div class="btn-row mt-8" style="align-items:center;flex-wrap:wrap;gap:10px">
+              <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--text-muted);font-weight:600">
+                Okno wstecz:
+                <select id="bf-sel-days" class="select-sm">
+                  <option value="7">7 dni</option>
+                  <option value="30">30 dni</option>
+                  <option value="90" selected>90 dni (3 mies.)</option>
+                  <option value="180">180 dni (6 mies.)</option>
+                  <option value="365">365 dni (12 mies.)</option>
+                  <option value="1095">3 lata (1095 dni)</option>
+                  <option value="0">Cała dostępna historia</option>
+                </select>
+              </label>
+              <label class="chk chk-memory" title="Wymusza przejście przez starsze strony historii nawet gdy nowsze wiadomości są już w bazie (0 duplikatów)">
+                <input type="checkbox" id="bf-sel-force" checked /> 🔁 Wymuś pełny skan (0 duplikatów)
+              </label>
+              <button type="button" id="btn-bf-sel-run-selected" class="btn btn-primary btn-sm" disabled>📥 Backfill zaznaczonych (0)</button>
+            </div>
+
+            <!-- Interactive Per-Chat Table -->
+            <div class="table-wrap mt-8" style="max-height:440px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th style="width:28px"><input type="checkbox" id="bf-sel-chk-all" title="Zaznacz widoczne czaty" /></th>
+                    <th>Czat (Grupa / Osoba 1:1)</th>
+                    <th>Komunikator / Typ / Konto</th>
+                    <th>Historia (Mostek vs Baza)</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="bf-sel-tbody">
+                  <tr><td colspan="5" class="muted-note">⏳ Ładuję listę czatów z WhatsApp, Messenger i Signal…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- CARD 2: Global / Bulk Backfill -->
+          <div class="card">
+            <div class="card-header">
+              <h2>📥 Masowy Backfill wszystkich czatów (cały komunikator / konto)</h2>
               <span class="pill pill-ok">Idempotentny • 0 duplikatów (UNIQUE event_id)</span>
             </div>
             <div class="controls-grid">
@@ -1416,7 +1501,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <option value="0">Cała dostępna historia (bez limitu)</option>
                 </select>
               </label>
-              <label>Filtr konkretnego czatu (opcjonalnie)
+              <label>Typ czatów
+                <select id="bf-chat-type">
+                  <option value="all" selected>🌐 Grupowe i 1:1</option>
+                  <option value="group">👥 Tylko grupowe</option>
+                  <option value="dm">👤 Tylko 1:1</option>
+                </select>
+              </label>
+              <label>Filtr tekstowy nazwy (opcjonalnie)
                 <input type="text" id="bf-chat-filter" placeholder="Puste = wszystkie czaty (np. Maple Bear)" />
               </label>
             </div>
@@ -1433,10 +1525,9 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </label>
             </div>
             <div class="btn-row mt-12">
-              <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Uruchom Backfill czatów</button>
+              <button type="button" id="btn-bridges-backfill" class="btn btn-primary btn-sm">📥 Uruchom masowy Backfill</button>
               <button type="button" id="btn-bf-save-default" class="btn btn-secondary btn-sm">💾 Zapisz długość jako domyślną dla parowania</button>
             </div>
-            <div id="bridges-backfill-result" class="mt-8"></div>
           </div>
 
           <div class="card">

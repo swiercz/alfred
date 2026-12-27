@@ -320,6 +320,8 @@ class SignalConnector:
     _last_discover_ts: float = field(default=0.0, init=False, repr=False)
     _groups_cache: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
     _groups_cache_ts: float = field(default=0.0, init=False, repr=False)
+    _contacts_cache: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
+    _contacts_cache_ts: float = field(default=0.0, init=False, repr=False)
     _mode_cache: str = field(default="", init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -423,6 +425,52 @@ class SignalConnector:
             )
         self._groups_cache = out
         self._groups_cache_ts = now
+        return list(out)
+
+    def list_contacts(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
+        """List Signal 1:1 contacts known to the paired account (cached 45s)."""
+        num = self.ensure_sender_number()
+        if self.dry_run or not num:
+            return []
+        now = time.monotonic()
+        if not force_refresh and self._contacts_cache and (now - self._contacts_cache_ts) < 45.0:
+            return list(self._contacts_cache)
+        qnum = urllib.parse.quote(num, safe="")
+        req = urllib.request.Request(f"{self.base_url}/v1/contacts/{qnum}", method="GET")
+        with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        out: list[dict[str, Any]] = []
+        for c in raw or []:
+            if not isinstance(c, dict):
+                continue
+            phone = str(c.get("number") or "").strip()
+            uid = str(c.get("uuid") or "").strip()
+            if not phone and not uid:
+                continue
+            prof = c.get("profile") if isinstance(c.get("profile"), dict) else {}
+            given = str(prof.get("given_name") or "").strip()
+            family = str(prof.get("family_name") or "").strip()
+            prof_full = " ".join(p for p in (given, family) if p).strip()
+            raw_name = (
+                str(c.get("name") or "").strip()
+                or str(c.get("profile_name") or "").strip()
+                or prof_full
+                or str(c.get("username") or "").strip()
+                or phone
+                or uid
+            )
+            out.append(
+                {
+                    "number": phone,
+                    "uuid": uid,
+                    "name": sanitize_untrusted(raw_name).strip(),
+                    "profile_name": sanitize_untrusted(str(c.get("profile_name") or prof_full)).strip(),
+                    "username": sanitize_untrusted(str(c.get("username") or "")).strip(),
+                    "blocked": bool(c.get("blocked", False)),
+                }
+            )
+        self._contacts_cache = out
+        self._contacts_cache_ts = now
         return list(out)
 
     def resolve_send_group_id(self, raw_group_id: str) -> str:

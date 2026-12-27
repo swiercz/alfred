@@ -4999,6 +4999,368 @@ class PostgresStore:
                         pass
         return out
 
+    def list_bridge_backfill_targets(
+        self,
+        resident_phones: Mapping[str, str] | None = None,
+        *,
+        include_vaults: bool = False,
+    ) -> list[dict[str, Any]]:
+        """List all backfillable WhatsApp & Messenger chats (groups + 1:1 DMs) directly from bridge DBs + archive stats.
+
+        Enriches 1:1 chats with Alfred's Persons Directory (`person_id`, `person_name`, `peer_phone`),
+        labels unnamed Messenger groups using participant display names, and joins `messages_archive` counts
+        so the Admin UI can filter by messenger, group, or 1:1 person and run targeted per-chat backfill.
+        """
+        from .message_bridges import resolve_chat_scope  # noqa: PLC0415
+
+        reg = self.load_persons()
+        lid_map = self.load_whatsapp_lid_map()
+        res_ids = self.load_resident_bridge_identifiers(resident_phones or {})
+
+        # 1. Load chat scope overrides + existing messages_archive stats per room_id / canonical_chat_id
+        overrides: dict[tuple[str, str], str] = {}
+        arch_by_room: dict[tuple[str, str], dict[str, Any]] = {}
+        arch_by_canon: dict[tuple[str, str], dict[str, Any]] = {}
+        with self._tx() as cur:
+            try:
+                cur.execute("SELECT platform, chat_id, scope FROM chat_scope_overrides")
+                for pl, cid, sc in cur.fetchall():
+                    overrides[(str(pl).lower(), str(cid))] = str(sc)
+            except Exception:
+                pass
+            cur.execute(
+                """
+                SELECT platform,
+                       chat_id,
+                       COALESCE(canonical_chat_id, chat_id) AS canon_id,
+                       MAX(chat_name) AS chat_name,
+                       BOOL_OR(is_group) AS is_group,
+                       MIN(CASE WHEN scope = 'HOUSEHOLD' THEN '0' ELSE '1' || scope END) AS scope_sort,
+                       MAX(scope) AS scope_any,
+                       COUNT(DISTINCT msg_id) AS msg_cnt,
+                       MIN(sent_at) AS min_sent,
+                       MAX(sent_at) AS max_sent
+                FROM messages_archive
+                WHERE platform IN ('whatsapp', 'messenger')
+                GROUP BY platform, chat_id, COALESCE(canonical_chat_id, chat_id)
+                """
+            )
+            for r in cur.fetchall():
+                pl = str(r[0]).lower()
+                cid = str(r[1])
+                canon = str(r[2])
+                eff_sc = "HOUSEHOLD" if r[5] == "0" else str(r[6] or "HOUSEHOLD")
+                rec = {
+                    "chat_name": str(r[3] or ""),
+                    "is_group": bool(r[4]),
+                    "scope": eff_sc,
+                    "msg_count": int(r[7] or 0),
+                    "oldest_at": r[8].isoformat() if r[8] else None,
+                    "newest_at": r[9].isoformat() if r[9] else None,
+                }
+                arch_by_room[(pl, cid)] = rec
+                prev = arch_by_canon.get((pl, canon))
+                if prev is None or rec["msg_count"] > prev["msg_count"]:
+                    arch_by_canon[(pl, canon)] = rec
+
+        def _mautrix_ts_iso(raw_ts: Any) -> str | None:
+            if raw_ts is None:
+                return None
+            try:
+                v = float(raw_ts)
+                if v <= 0:
+                    return None
+                if v > 1e14:
+                    v /= 1e9
+                elif v > 1e11:
+                    v /= 1e3
+                return dt.datetime.fromtimestamp(v, tz=dt.timezone.utc).isoformat()
+            except Exception:
+                return None
+
+        targets: list[dict[str, Any]] = []
+        seen_keys: set[tuple[str, str]] = set()
+
+        for platform, dbname in (("whatsapp", "mautrix_whatsapp"), ("messenger", "mautrix_meta")):
+            conn = None
+            try:
+                conn = self._connect_sibling_db(dbname)
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        SELECT p.id,
+                               p.receiver,
+                               p.mxid,
+                               p.name,
+                               p.room_type,
+                               p.other_user_id,
+                               g.name AS ghost_name,
+                               g.identifiers AS ghost_ids,
+                               ARRAY_REMOVE(ARRAY_AGG(DISTINCT up.user_mxid), NULL) AS owners,
+                               COALESCE(ms.msg_cnt, 0) AS bridge_msg_count,
+                               ms.min_ts AS bridge_min_ts,
+                               ms.max_ts AS bridge_max_ts,
+                               ms.senders_preview AS senders_preview
+                        FROM portal p
+                        LEFT JOIN user_portal up
+                          ON up.portal_id = p.id
+                         AND up.portal_receiver = p.receiver
+                        LEFT JOIN ghost g
+                          ON g.id = p.other_user_id
+                        LEFT JOIN (
+                            SELECT m.room_id,
+                                   m.room_receiver,
+                                   COUNT(m.rowid) AS msg_cnt,
+                                   MIN(m.timestamp) AS min_ts,
+                                   MAX(m.timestamp) AS max_ts,
+                                   STRING_AGG(DISTINCT NULLIF(COALESCE(NULLIF(sg.name, ''), m.sender_id), ''), ', ') AS senders_preview
+                            FROM message m
+                            LEFT JOIN ghost sg ON sg.id = m.sender_id
+                            GROUP BY m.room_id, m.room_receiver
+                        ) ms
+                          ON ms.room_id = p.id
+                         AND ms.room_receiver = p.receiver
+                        WHERE p.mxid IS NOT NULL AND p.mxid <> ''
+                        GROUP BY p.id, p.receiver, p.mxid, p.name, p.room_type, p.other_user_id,
+                                 g.name, g.identifiers, ms.msg_cnt, ms.min_ts, ms.max_ts, ms.senders_preview
+                        ORDER BY COALESCE(ms.msg_cnt, 0) DESC, p.name ASC
+                        """
+                    )
+                    for row in cur.fetchall():
+                        portal_id = str(row[0] or "").strip()
+                        receiver = str(row[1] or "").strip()
+                        mxid = str(row[2] or "").strip()
+                        if not mxid or (platform, mxid) in seen_keys:
+                            continue
+                        seen_keys.add((platform, mxid))
+
+                        raw_name = str(row[3] or "").strip()
+                        room_type = str(row[4] or "").strip().lower()
+                        other_uid = str(row[5] or "").strip()
+                        ghost_name = str(row[6] or "").strip()
+                        ghost_ids = row[7] if isinstance(row[7], list) else []
+                        raw_owners = [str(o) for o in (row[8] or []) if o]
+                        owners = sorted(
+                            {
+                                o.lstrip("@").split(":", 1)[0].strip().lower()
+                                for o in raw_owners
+                                if o.strip()
+                            }
+                        )
+                        if not owners and receiver:
+                            # Fallback owner inference from receiver phone / login
+                            rec_dig = re.sub(r"\D+", "", receiver)
+                            for res_name, ph in (resident_phones or {}).items():
+                                p_dig = re.sub(r"\D+", "", str(ph or ""))
+                                if rec_dig and p_dig and rec_dig.endswith(p_dig[-9:]):
+                                    owners = [res_name.strip().lower()]
+                                    break
+                        primary_owner = owners[0] if owners else "przemek"
+
+                        bridge_cnt = int(row[9] or 0)
+                        bridge_oldest = _mautrix_ts_iso(row[10])
+                        bridge_newest = _mautrix_ts_iso(row[11])
+                        senders_preview = str(row[12] or "").strip()
+
+                        # Classify group vs 1:1 DM accurately
+                        if room_type == "dm":
+                            is_group = False
+                        elif room_type in ("group", "group_dm", "space"):
+                            is_group = True
+                        elif platform == "whatsapp":
+                            is_group = "@g.us" in portal_id or (not other_uid and "@lid" not in portal_id and "@s.whatsapp.net" not in portal_id)
+                        else:
+                            is_group = not bool(other_uid)
+
+                        # Resolve peer phone / person for 1:1 DMs
+                        peer_phone = ""
+                        if not is_group:
+                            for cand in (other_uid, portal_id.split("@", 1)[0]):
+                                if not cand:
+                                    continue
+                                mapped = lid_map.get(cand) or lid_map.get(cand.removeprefix("lid-"))
+                                if mapped:
+                                    peer_phone = f"+{mapped}" if not str(mapped).startswith("+") else str(mapped)
+                                    break
+                            if not peer_phone:
+                                for gid_item in ghost_ids:
+                                    s_gid = str(gid_item or "")
+                                    if s_gid.startswith("tel:"):
+                                        peer_phone = s_gid[4:].strip()
+                                        break
+                                if not peer_phone and platform == "whatsapp":
+                                    dig = re.sub(r"\D+", "", other_uid or portal_id)
+                                    if 9 <= len(dig) <= 13 and "lid" not in other_uid.lower() and "@lid" not in portal_id.lower():
+                                        peer_phone = f"+{dig}"
+
+                        person_id: str | None = None
+                        person_name: str | None = None
+                        if not is_group:
+                            clean_candidate = re.sub(r"\s*\(WA\)\s*$", "", raw_name or ghost_name, flags=re.IGNORECASE).strip()
+                            prof = reg.resolve_contact(
+                                platform=platform,
+                                sender_id=other_uid or portal_id,
+                                sender_name=clean_candidate or raw_name or ghost_name,
+                                phone=peer_phone,
+                            )
+                            if prof is not None:
+                                person_id = prof.person_id
+                                person_name = prof.display_name
+                                if not peer_phone and prof.phone_number:
+                                    peer_phone = prof.phone_number
+
+                        # Match archive stats by exact Matrix room_id (fallback canonical ID)
+                        arch = arch_by_room.get((platform, mxid))
+                        if arch is None and not is_group and person_id in ("przemek", "marta") and primary_owner in ("przemek", "marta") and person_id != primary_owner:
+                            arch = arch_by_canon.get((platform, f"dm:{platform}:marta+przemek"))
+                        if arch is None and portal_id:
+                            arch = arch_by_canon.get((platform, f"{platform}:{portal_id}"))
+
+                        # Human-readable chat label
+                        if is_group:
+                            if raw_name:
+                                chat_name = raw_name
+                            elif senders_preview:
+                                clean_senders = reg.replace_known_phones_in_text(senders_preview)
+                                parts = [p.strip() for p in clean_senders.split(",") if p.strip()]
+                                chat_name = "Grupa: " + ", ".join(parts[:4]) + (f" +{len(parts) - 4}" if len(parts) > 4 else "")
+                            elif arch and arch.get("chat_name"):
+                                chat_name = arch["chat_name"]
+                            else:
+                                chat_name = f"Grupa ({portal_id[:20]})"
+                        else:
+                            if person_name:
+                                chat_name = person_name
+                            elif raw_name:
+                                chat_name = reg.replace_known_phones_in_text(raw_name)
+                            elif ghost_name:
+                                chat_name = reg.replace_known_phones_in_text(ghost_name)
+                            elif peer_phone:
+                                chat_name = peer_phone
+                            else:
+                                chat_name = other_uid or portal_id
+
+                        # Determine effective scope (override > archived > rule-based)
+                        ov_scope = overrides.get((platform, mxid))
+                        if not ov_scope and not is_group and person_id in ("przemek", "marta") and primary_owner in ("przemek", "marta") and person_id != primary_owner:
+                            ov_scope = overrides.get((platform, f"dm:{platform}:marta+przemek"))
+                        if ov_scope:
+                            eff_scope = ov_scope
+                        elif arch and arch.get("scope"):
+                            eff_scope = str(arch["scope"])
+                        else:
+                            member_tokens = [f"@{o}:alfred.local" for o in (owners or [primary_owner])]
+                            if other_uid:
+                                member_tokens.append(other_uid)
+                            if peer_phone:
+                                member_tokens.append(peer_phone)
+                            if portal_id:
+                                member_tokens.append(portal_id)
+                            if person_id:
+                                member_tokens.append(f"@{person_id}:alfred.local")
+                            if senders_preview:
+                                member_tokens.append(senders_preview)
+                            eff_scope = resolve_chat_scope(
+                                owner_user_id=primary_owner,
+                                member_ids=member_tokens,
+                                chat_name=chat_name,
+                                is_group=is_group,
+                                resident_identifiers=res_ids,
+                                override_scope=None,
+                            )
+
+                        if (not include_vaults) and eff_scope.startswith("PRIVATE:"):
+                            continue
+
+                        arch_cnt = int(arch["msg_count"]) if arch else 0
+                        targets.append(
+                            {
+                                "platform": platform,
+                                "chat_id": mxid,
+                                "room_id": mxid,
+                                "remote_id": portal_id,
+                                "chat_name": chat_name,
+                                "raw_name": raw_name or ghost_name,
+                                "is_group": is_group,
+                                "chat_type": "group" if is_group else "dm",
+                                "owner": primary_owner,
+                                "owners": owners or [primary_owner],
+                                "scope": eff_scope,
+                                "person_id": person_id,
+                                "person_name": person_name,
+                                "peer_phone": peer_phone or None,
+                                "peer_remote_id": other_uid or None,
+                                "participants_preview": reg.replace_known_phones_in_text(senders_preview)[:180] if senders_preview else "",
+                                "bridge_msg_count": bridge_cnt,
+                                "bridge_oldest_at": bridge_oldest,
+                                "bridge_newest_at": bridge_newest,
+                                "archived_msg_count": arch_cnt,
+                                "archived_oldest_at": arch["oldest_at"] if arch else None,
+                                "archived_newest_at": arch["newest_at"] if arch else None,
+                                "missing_estimate": max(0, bridge_cnt - arch_cnt),
+                            }
+                        )
+            except Exception as exc:
+                log.warning("Could not inspect %s portals for backfill targets: %s", dbname, exc)
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+        # Include any WhatsApp/Messenger chats already in messages_archive that were missing from live portal DB
+        for (pl, cid), rec in arch_by_room.items():
+            if (pl, cid) in seen_keys:
+                continue
+            if (not include_vaults) and str(rec.get("scope") or "").startswith("PRIVATE:"):
+                continue
+            is_grp = bool(rec.get("is_group"))
+            cname = str(rec.get("chat_name") or cid)
+            pid_m: str | None = None
+            pname_m: str | None = None
+            if not is_grp:
+                prof = reg.resolve_contact(platform=pl, sender_id=cid, sender_name=cname)
+                if prof is not None:
+                    pid_m = prof.person_id
+                    pname_m = prof.display_name
+            targets.append(
+                {
+                    "platform": pl,
+                    "chat_id": cid,
+                    "room_id": cid if cid.startswith("!") else None,
+                    "remote_id": cid,
+                    "chat_name": pname_m or cname,
+                    "raw_name": cname,
+                    "is_group": is_grp,
+                    "chat_type": "group" if is_grp else "dm",
+                    "owner": "przemek",
+                    "owners": ["przemek"],
+                    "scope": str(rec.get("scope") or "HOUSEHOLD"),
+                    "person_id": pid_m,
+                    "person_name": pname_m,
+                    "peer_phone": None,
+                    "peer_remote_id": None,
+                    "participants_preview": "",
+                    "bridge_msg_count": None,
+                    "bridge_oldest_at": None,
+                    "bridge_newest_at": None,
+                    "archived_msg_count": int(rec.get("msg_count") or 0),
+                    "archived_oldest_at": rec.get("oldest_at"),
+                    "archived_newest_at": rec.get("newest_at"),
+                    "missing_estimate": 0,
+                }
+            )
+
+        targets.sort(
+            key=lambda x: (
+                -(int(x.get("bridge_msg_count") or 0)),
+                -(int(x.get("archived_msg_count") or 0)),
+                str(x.get("chat_name") or "").lower(),
+            )
+        )
+        return targets
+
     def admin_browse_memory(
         self,
         layer: str,
