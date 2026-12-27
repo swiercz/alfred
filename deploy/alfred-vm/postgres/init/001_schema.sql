@@ -430,10 +430,51 @@ CREATE INDEX IF NOT EXISTS idx_proactive_reminders_due ON proactive_reminders (s
 -- 10. Sentiment Analysis (100% Local: Home Voice L1 + Chat Archives + Reports)
 -- ============================================================================
 
+CREATE TABLE IF NOT EXISTS sentiment_threads (
+    thread_id BIGSERIAL PRIMARY KEY,
+    thread_key TEXT NOT NULL UNIQUE,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('l1', 'message')),
+    category TEXT NOT NULL CHECK (category IN ('residents_dm', 'home_voice', 'group_chats', 'other_dm')),
+    platform TEXT NOT NULL DEFAULT 'voice',
+    chat_id TEXT NOT NULL DEFAULT '',
+    canonical_chat_id TEXT NOT NULL DEFAULT '',
+    chat_name TEXT NOT NULL DEFAULT '',
+    is_group BOOLEAN NOT NULL DEFAULT FALSE,
+    l2_session_id TEXT,
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    started_at TIMESTAMPTZ NOT NULL,
+    ended_at TIMESTAMPTZ NOT NULL,
+    turn_count INTEGER NOT NULL DEFAULT 1,
+    message_count INTEGER NOT NULL DEFAULT 1,
+    participants JSONB NOT NULL DEFAULT '[]'::jsonb,
+    participant_ids TEXT[] NOT NULL DEFAULT '{}',
+    score DOUBLE PRECISION NOT NULL,
+    label TEXT NOT NULL CHECK (label IN ('positive', 'neutral', 'negative')),
+    confidence DOUBLE PRECISION NOT NULL DEFAULT 0.70,
+    opening_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    closing_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    arc TEXT NOT NULL DEFAULT 'steady_neutral',
+    emotions TEXT[] NOT NULL DEFAULT '{}',
+    topic TEXT NOT NULL DEFAULT '',
+    dialogue_preview TEXT NOT NULL DEFAULT '',
+    context_note TEXT NOT NULL DEFAULT '',
+    first_source_id BIGINT NOT NULL DEFAULT 0,
+    last_source_id BIGINT NOT NULL DEFAULT 0,
+    analyzer TEXT NOT NULL DEFAULT 'e5+lexicon+thread',
+    analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_sentiment_threads_ended ON sentiment_threads (ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_threads_cat_ended ON sentiment_threads (category, ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_threads_scope ON sentiment_threads (scope, ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_threads_chat ON sentiment_threads (chat_id, ended_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_threads_part ON sentiment_threads USING GIN (participant_ids);
+
 CREATE TABLE IF NOT EXISTS sentiment_records (
     sentiment_id BIGSERIAL PRIMARY KEY,
     source_kind TEXT NOT NULL CHECK (source_kind IN ('l1', 'message')),
     source_id BIGINT NOT NULL,
+    thread_key TEXT,
     category TEXT NOT NULL CHECK (category IN ('residents_dm', 'home_voice', 'group_chats', 'other_dm')),
     platform TEXT NOT NULL DEFAULT 'voice',
     chat_id TEXT NOT NULL DEFAULT '',
@@ -445,17 +486,20 @@ CREATE TABLE IF NOT EXISTS sentiment_records (
         CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
     occurred_at TIMESTAMPTZ NOT NULL,
     score DOUBLE PRECISION NOT NULL,
+    raw_score DOUBLE PRECISION,
+    context_adjusted BOOLEAN NOT NULL DEFAULT FALSE,
     label TEXT NOT NULL CHECK (label IN ('positive', 'neutral', 'negative')),
     confidence DOUBLE PRECISION NOT NULL DEFAULT 0.65,
     emotions TEXT[] NOT NULL DEFAULT '{}',
     excerpt TEXT NOT NULL DEFAULT '',
-    analyzer TEXT NOT NULL DEFAULT 'e5+lexicon',
+    analyzer TEXT NOT NULL DEFAULT 'e5+lexicon+thread',
     analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     UNIQUE (source_kind, source_id)
 );
 CREATE INDEX IF NOT EXISTS idx_sentiment_occurred ON sentiment_records (occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sentiment_cat_occ ON sentiment_records (category, occurred_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sentiment_scope ON sentiment_records (scope, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_thread_occ ON sentiment_records (thread_key, occurred_at ASC);
 
 CREATE TABLE IF NOT EXISTS sentiment_reports (
     report_id BIGSERIAL PRIMARY KEY,

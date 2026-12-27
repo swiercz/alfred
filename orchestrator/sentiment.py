@@ -43,6 +43,17 @@ CATEGORY_LABELS_PL: dict[str, str] = {
     "other_dm": "pozostałe czaty 1:1",
 }
 
+ARC_LABELS_PL: dict[str, tuple[str, str]] = {
+    "resolution_positive": ("Napięcie → uspokojenie", "📉→📈"),
+    "escalation": ("Eskalacja napięcia", "📈→📉"),
+    "sustained_positive": ("Stabilnie ciepły wątek", "☀️"),
+    "sustained_negative": ("Utrzymujące się napięcie", "⛈️"),
+    "mixed_dynamic": ("Zmienna dynamika", "🌊"),
+    "steady_neutral": ("Rzeczowy / organizacyjny", "⚖️"),
+}
+
+_LAUGHTER_RE = re.compile(r"(?:😂|🤣|\b(?:haha+|hehe+|hihi+|buahaha+|xdd?)\b)", re.IGNORECASE)
+
 _TRIVIAL_RE = re.compile(
     r"^\s*(?:"
     r"\[(?:zdj[eę]cie|obraz|film|wideo|naklejka|sticker|plik|za[łl][aą]cznik|audio|g[łl]os[oó]wka|lokalizacja|kontakt)[^\]]*\]"
@@ -84,6 +95,11 @@ _VALENCE_PROTOTYPES: dict[str, tuple[str, ...]] = {
         "Sprawdź proszę czy zamknęliśmy drzwi na taras.",
         "Zastanawiam się jaki model wybrać, porównam parametry.",
         "Będę w domu około siedemnastej trzydzieści.",
+        "Czy pamiętasz gdzie położyliśmy klucze albo dokumenty?",
+        "Nie wiem jeszcze dokładnie, sprawdzę później i dam Ci znać.",
+        "Wysłałem Ci link i zdjęcie, rzuć okiem w wolnej chwili.",
+        "Romek już śpi, zjadł kolację, wszystko spakowane na jutro.",
+        "Czy jedziemy dzisiaj autem czy idziemy pieszo?",
     ),
     "negative": (
         "Mam już dość, jestem strasznie zmęczony i wkurzony tą sytuacją.",
@@ -540,6 +556,18 @@ class PolishSentimentAnalyzer:
                 hits.append(w)
                 emotion_w[emo] = emotion_w.get(emo, 0.0) + abs(w)
 
+        # 4. Playful banter / laughter damper ("Ale dramat 😂", "Padam ze śmiechu haha")
+        has_laughter = bool(_LAUGHTER_RE.search(raw))
+        if has_laughter and hits:
+            dampened_hits: list[float] = []
+            for h in hits:
+                if h < 0 and h > -0.85:
+                    dampened_hits.append(h * 0.25)
+                else:
+                    dampened_hits.append(h)
+            hits = dampened_hits
+            emotion_w["humor/luz"] = emotion_w.get("humor/luz", 0.0) + 0.75
+
         if not hits:
             # Mild intensity signal for angry ALL CAPS or "?!?"
             if ("?!" in raw or "!?" in raw or "!!!" in raw) and len(tokens) >= 3:
@@ -583,12 +611,12 @@ class PolishSentimentAnalyzer:
                 # E5 cosine similarities live in ~[0.72, 0.90]; scale differences sensitively
                 margin_pn = sim_pos - sim_neg
                 best_pol = max(sim_pos, sim_neg)
-                neutral_pull = max(0.0, sim_neu - best_pol)
+                neutral_pull = max(0.0, sim_neu - best_pol + 0.006)
 
-                raw_sem = math.tanh(margin_pn * 14.0)
-                if neutral_pull > 0.012:
+                raw_sem = math.tanh(margin_pn * 11.5)
+                if neutral_pull > 0.008:
                     # Clearly closer to neutral logistics than either pole
-                    damp = max(0.15, 1.0 - neutral_pull * 18.0)
+                    damp = max(0.12, 1.0 - neutral_pull * 20.0)
                     raw_sem *= damp
                 sem_score = max(-1.0, min(1.0, raw_sem))
                 sem_conf = min(0.95, 0.50 + abs(margin_pn) * 8.0)
@@ -620,8 +648,11 @@ class PolishSentimentAnalyzer:
                 final_score = 0.45 * lex_score + 0.55 * sem_score
                 conf = min(0.94, 0.55 + 0.25 * max(lex_strength, abs(sem_score)))
             else:
-                # Pure semantic: keep mild neutral zone clean so logistics don't drift into false positives/negatives
-                final_score = sem_score * 0.85
+                # Pure semantic (zero explicit affective cues): keep everyday neutral logistics cleanly neutral
+                if abs(sem_score) < 0.22:
+                    final_score = sem_score * 0.55
+                else:
+                    final_score = sem_score * 0.72
                 conf = sem_conf
             analyzer_name = "e5+lexicon"
         else:
@@ -668,30 +699,623 @@ class PolishSentimentAnalyzer:
             analyzer=analyzer_name,
         )
 
+    def _embed_many(self, texts: Sequence[str]) -> list[Sequence[float] | None]:
+        """Batch-embed non-trivial texts with attached E5 embedder in one ONNX call."""
+        embs: list[Sequence[float] | None] = [None] * len(texts)
+        if not (self._semantic_ready and self._embedder is not None):
+            return embs
+        non_trivial_idx: list[int] = []
+        non_trivial_txt: list[str] = []
+        for i, t in enumerate(texts):
+            c = re.sub(r"\s+", " ", (t or "")).strip()
+            if len(c) >= 6 and not _TRIVIAL_RE.match(c):
+                non_trivial_idx.append(i)
+                non_trivial_txt.append(c[:500])
+        if non_trivial_txt:
+            try:
+                if hasattr(self._embedder, "embed_passages"):
+                    vecs = self._embedder.embed_passages(non_trivial_txt)
+                else:
+                    vecs = [self._embedder.embed_passage(t) for t in non_trivial_txt]
+                for idx, vec in zip(non_trivial_idx, vecs):
+                    embs[idx] = vec
+            except Exception as exc:
+                log.debug("Batch E5 embed failed in sentiment scorer: %s", exc)
+        return embs
+
     def score_batch(self, texts: Sequence[str]) -> list[SentimentResult]:
         """Score a batch of texts efficiently (uses batched ONNX E5 inference when available)."""
         if not texts:
             return []
-        embs: list[Sequence[float] | None] = [None] * len(texts)
-        if self._semantic_ready and self._embedder is not None:
-            non_trivial_idx: list[int] = []
-            non_trivial_txt: list[str] = []
-            for i, t in enumerate(texts):
-                c = re.sub(r"\s+", " ", (t or "")).strip()
-                if len(c) >= 6 and not _TRIVIAL_RE.match(c):
-                    non_trivial_idx.append(i)
-                    non_trivial_txt.append(c[:500])
-            if non_trivial_txt:
-                try:
-                    if hasattr(self._embedder, "embed_passages"):
-                        vecs = self._embedder.embed_passages(non_trivial_txt)
-                    else:
-                        vecs = [self._embedder.embed_passage(t) for t in non_trivial_txt]
-                    for idx, vec in zip(non_trivial_idx, vecs):
-                        embs[idx] = vec
-                except Exception as exc:
-                    log.debug("Batch E5 embed failed in sentiment scorer: %s", exc)
+        embs = self._embed_many(texts)
         return [self.score_text(t, embedding=embs[i]) for i, t in enumerate(texts)]
+
+    def score_thread(
+        self,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        l2_topic: str = "",
+        l2_summary: str = "",
+    ) -> dict[str, Any]:
+        """Score an entire conversation/thread as a coherent unit AND compute context-adjusted turn scores.
+
+        Why thread-level + sliding-window scoring beats isolated single-message scoring:
+        - Merges same-speaker multi-message bursts (Enter-pressed mid-thought) into one logical turn.
+        - Evaluates the whole dialogue holistically (plus optional L2 rolling summary).
+        - Evaluates each turn inside a +/-2 turn conversational window so short replies ("Tak!", "Serio?",
+          "Super.", "Bez sensu") inherit the actual dialogue context instead of false standalone polarity.
+        - Detects emotional arcs (e.g. `resolution_positive`: tension early -> warm resolution at the end)
+          and weights closing resolution higher so resolved difficulties don't skew the whole thread negative.
+        """
+        if not items:
+            raise ValueError("score_thread requires at least one item")
+        return self.score_threads_batch(
+            [{"items": list(items), "l2_topic": l2_topic, "l2_summary": l2_summary}]
+        )[0]
+
+    def score_threads_batch(
+        self,
+        thread_specs: Sequence[Mapping[str, Any]],
+    ) -> list[dict[str, Any]]:
+        """Score many conversation threads in ONE batched ONNX E5 pass for maximum speed on Newton."""
+        if not thread_specs:
+            return []
+
+        prepared: list[dict[str, Any]] = []
+        embed_queue: list[str] = []
+
+        def _queue_text(txt: str) -> int:
+            idx = len(embed_queue)
+            embed_queue.append(txt)
+            return idx
+
+        for spec in thread_specs:
+            raw_items = list(spec.get("items") or [])
+            if not raw_items:
+                continue
+            logical_turns = merge_speaker_bursts(raw_items)
+            l2_sum = re.sub(r"\s+", " ", str(spec.get("l2_summary") or "")).strip()
+            l2_top = re.sub(r"\s+", " ", str(spec.get("l2_topic") or "")).strip()
+
+            # Build whole-thread dialogue lines (skip pure [Zdjęcie]/ok filler if substantive lines exist)
+            all_lines = [f"{lt['speaker_name']}: {lt['text']}" for lt in logical_turns if lt["text"]]
+            substantive_lines = [
+                f"{lt['speaker_name']}: {lt['text']}"
+                for lt in logical_turns
+                if lt["text"] and not _TRIVIAL_RE.match(lt["text"])
+            ]
+            dialogue_lines = substantive_lines or all_lines
+            full_dialogue = "\n".join(dialogue_lines)
+
+            # Chunk dialogue into 1..3 overlapping 480-char windows for full-thread E5 representation
+            chunk_indices: list[int] = []
+            if len(full_dialogue) <= 480:
+                chunk_indices.append(_queue_text(full_dialogue))
+            else:
+                # Opening, middle (if long), and closing chunk so emotional resolution is captured!
+                chunk_indices.append(_queue_text(full_dialogue[:480]))
+                if len(full_dialogue) > 900:
+                    mid_start = max(0, (len(full_dialogue) - 480) // 2)
+                    chunk_indices.append(_queue_text(full_dialogue[mid_start : mid_start + 480]))
+                chunk_indices.append(_queue_text(full_dialogue[-480:]))
+
+            l2_emb_idx = _queue_text(l2_sum[:480]) if len(l2_sum) >= 15 else -1
+
+            # Queue logical turn texts selectively (skip redundant E5 on very short <=25ch or strong-lexicon turns,
+            # which inherit whole-thread / neighbor semantic vectors + exact Polish lexical scoring — 3x faster!).
+            turn_emb_idx: list[int] = []
+            win_texts: list[str] = []
+            n_lt = len(logical_turns)
+            for ti, lt in enumerate(logical_turns):
+                t_txt = lt["text"]
+                need_turn_emb = (
+                    len(t_txt) >= 24
+                    and not _TRIVIAL_RE.match(t_txt)
+                    and (n_lt <= 6 or self._lexical_score(t_txt)[1] < 0.55)
+                )
+                turn_emb_idx.append(_queue_text(t_txt[:280]) if need_turn_emb else -1)
+                w_parts: list[str] = []
+                if ti >= 2 and len(logical_turns[ti - 1]["text"]) < 35:
+                    w_parts.append(f"{logical_turns[ti - 2]['speaker_name']}: {logical_turns[ti - 2]['text'][:110]}")
+                if ti >= 1:
+                    w_parts.append(f"{logical_turns[ti - 1]['speaker_name']}: {logical_turns[ti - 1]['text'][:150]}")
+                w_parts.append(f"{lt['speaker_name']}: {lt['text'][:220]}")
+                if ti + 1 < n_lt:
+                    w_parts.append(f"{logical_turns[ti + 1]['speaker_name']}: {logical_turns[ti + 1]['text'][:150]}")
+                win_texts.append("\n".join(w_parts))
+
+            # Queue individual burst sub-items ONLY when long and lacking explicit lexical cues
+            item_raw_emb_idx: dict[int, int] = {}
+            for lt in logical_turns:
+                if len(lt["item_indices"]) > 1:
+                    for ii in lt["item_indices"]:
+                        rtxt = str(raw_items[ii].get("text") or "").strip()
+                        if len(rtxt) >= 32 and self._lexical_score(rtxt)[1] < 0.35:
+                            item_raw_emb_idx[ii] = _queue_text(rtxt[:240])
+
+            prepared.append(
+                {
+                    "items": raw_items,
+                    "logical_turns": logical_turns,
+                    "l2_topic": l2_top,
+                    "l2_summary": l2_sum,
+                    "full_dialogue": full_dialogue,
+                    "chunk_indices": chunk_indices,
+                    "l2_emb_idx": l2_emb_idx,
+                    "turn_emb_idx": turn_emb_idx,
+                    "win_texts": win_texts,
+                    "item_raw_emb_idx": item_raw_emb_idx,
+                }
+            )
+
+        # ONE batched E5 forward pass for ALL queued texts across the batch!
+        embs = self._embed_many(embed_queue)
+        results: list[dict[str, Any]] = []
+
+        for p in prepared:
+            raw_items = p["items"]
+            logical_turns = p["logical_turns"]
+            n_lt = len(logical_turns)
+
+            # 1. Whole-thread holistic score (averaged chunk vectors + optional 20% L2 summary vector)
+            chunk_vecs = [embs[idx] for idx in p["chunk_indices"] if embs[idx] is not None]
+            if p["l2_emb_idx"] >= 0 and embs[p["l2_emb_idx"]] is not None:
+                l2_v = embs[p["l2_emb_idx"]]
+                if chunk_vecs:
+                    base_v = _mean_norm(chunk_vecs)
+                    whole_vec: Sequence[float] | None = _norm_vec(
+                        [0.80 * float(a) + 0.20 * float(b) for a, b in zip(base_v, l2_v)]
+                    )
+                else:
+                    whole_vec = l2_v
+            elif chunk_vecs:
+                whole_vec = _mean_norm(chunk_vecs)
+            else:
+                whole_vec = None
+
+            whole_res = self.score_text(p["full_dialogue"], embedding=whole_vec)
+
+            # 2. Score each logical turn standalone AND inside its local dialogue window
+            turn_raw_res: list[SentimentResult] = []
+            turn_win_res: list[SentimentResult] = []
+            turn_ctx_scores: list[float] = []
+            turn_lex_strengths: list[float] = []
+            turn_is_trivial: list[bool] = []
+            emo_acc: dict[str, float] = {}
+            for ek in whole_res.emotions:
+                emo_acc[ek] = emo_acc.get(ek, 0.0) + 1.4
+
+            turn_vecs = [(embs[idx] if idx >= 0 else None) for idx in p["turn_emb_idx"]]
+            for ti, lt in enumerate(logical_turns):
+                t_txt = lt["text"]
+                triv = (not t_txt) or len(t_txt) < 2 or bool(_TRIVIAL_RE.match(t_txt))
+                turn_is_trivial.append(triv)
+                _, lex_str, _ = self._lexical_score(t_txt)
+                turn_lex_strengths.append(lex_str)
+
+                r_res = self.score_text(t_txt, embedding=turn_vecs[ti])
+
+                # Derive sliding-window semantic embedding via weighted neighbor pooling (zero extra ONNX passes!)
+                w_vec_parts: list[tuple[float, Sequence[float]]] = []
+                if ti >= 2 and turn_vecs[ti - 2] is not None and len(logical_turns[ti - 1]["text"]) < 35:
+                    w_vec_parts.append((0.15, turn_vecs[ti - 2]))
+                if ti >= 1 and turn_vecs[ti - 1] is not None:
+                    w_vec_parts.append((0.28, turn_vecs[ti - 1]))
+                if turn_vecs[ti] is not None:
+                    w_vec_parts.append((0.42 if not triv else 0.10, turn_vecs[ti]))
+                if ti + 1 < n_lt and turn_vecs[ti + 1] is not None:
+                    w_vec_parts.append((0.22, turn_vecs[ti + 1]))
+                if not w_vec_parts and whole_vec is not None:
+                    w_vec_parts.append((1.0, whole_vec))
+                if w_vec_parts:
+                    dim_v = len(w_vec_parts[0][1])
+                    acc_v = [0.0] * dim_v
+                    for wt, vv in w_vec_parts:
+                        for k_i, val in enumerate(vv):
+                            acc_v[k_i] += wt * float(val)
+                    win_vec: Sequence[float] | None = _norm_vec(acc_v)
+                else:
+                    win_vec = whole_vec
+
+                w_res = self.score_text(p["win_texts"][ti], embedding=win_vec)
+                turn_raw_res.append(r_res)
+                turn_win_res.append(w_res)
+
+                if triv:
+                    tc = 0.0
+                elif len(t_txt) <= 35 or lex_str < 0.35:
+                    tc = 0.35 * r_res.score + 0.65 * w_res.score
+                else:
+                    tc = 0.60 * r_res.score + 0.40 * w_res.score
+                turn_ctx_scores.append(tc)
+                if not triv:
+                    for ek in w_res.emotions:
+                        emo_acc[ek] = emo_acc.get(ek, 0.0) + (0.65 if abs(tc) >= 0.16 else 0.35)
+
+            # 3. Emotional Arc (Opening vs Closing across substantive logical turns)
+            subst_scores = [turn_ctx_scores[i] for i in range(n_lt) if not turn_is_trivial[i]]
+            if len(subst_scores) >= 2:
+                mid = max(1, len(subst_scores) // 2)
+                open_sc = sum(subst_scores[:mid]) / mid
+                close_sc = sum(subst_scores[mid:]) / max(1, len(subst_scores) - mid)
+                arc_delta = close_sc - open_sc
+                spread = max(subst_scores) - min(subst_scores)
+            elif len(subst_scores) == 1:
+                open_sc = close_sc = subst_scores[0]
+                arc_delta = 0.0
+                spread = 0.0
+            else:
+                open_sc = close_sc = whole_res.score
+                arc_delta = 0.0
+                spread = 0.0
+
+            if len(subst_scores) >= 2 and open_sc <= -0.14 and close_sc >= 0.05 and arc_delta >= 0.24:
+                arc = "resolution_positive"
+            elif len(subst_scores) >= 2 and close_sc <= -0.20 and arc_delta <= -0.24:
+                arc = "escalation"
+            elif open_sc >= 0.14 and close_sc >= 0.14:
+                arc = "sustained_positive"
+            elif open_sc <= -0.16 and close_sc <= -0.16:
+                arc = "sustained_negative"
+            elif len(subst_scores) >= 3 and spread >= 0.55:
+                arc = "mixed_dynamic"
+            else:
+                arc = "steady_neutral"
+
+            # 4. Final Thread Score (closing/resolution weighted higher than opening!)
+            if len(subst_scores) >= 2:
+                arc_weighted = 0.38 * open_sc + 0.62 * close_sc
+                thread_score = 0.55 * whole_res.score + 0.45 * arc_weighted
+                if arc == "resolution_positive" and thread_score < 0.08:
+                    # Resolved tension should not appear as an unresolved negative conversation
+                    thread_score = max(thread_score, 0.08 + 0.35 * max(0.0, close_sc))
+                elif arc == "escalation" and thread_score > -0.18:
+                    thread_score = min(thread_score, 0.45 * whole_res.score + 0.55 * close_sc)
+            else:
+                thread_score = whole_res.score
+
+            thread_score = round(max(-1.0, min(1.0, thread_score)), 4)
+            if thread_score >= 0.18:
+                thread_label = "positive"
+            elif thread_score <= -0.18:
+                thread_label = "negative"
+            else:
+                thread_label = "neutral"
+
+            # Coherent thread emotions (top 3)
+            pos_emos = {"ciepło/radość", "wdzięczność/wsparcie", "humor/luz"}
+            neg_emos = {"stres/pośpiech", "zmęczenie", "napięcie/irytacja", "troska/niepokój"}
+            ranked_emos = sorted(emo_acc.items(), key=lambda kv: kv[1], reverse=True)
+            thread_emos: list[str] = []
+            for ek, ew in ranked_emos:
+                if ew <= 0.15:
+                    continue
+                if thread_label == "positive" and ek in neg_emos and arc != "resolution_positive" and ew < 1.8:
+                    continue
+                if thread_label == "negative" and ek in pos_emos and ew < 1.8:
+                    continue
+                thread_emos.append(ek)
+                if len(thread_emos) >= 3:
+                    break
+            if not thread_emos:
+                thread_emos = list(whole_res.emotions[:2]) or ["logistyka/sprawy"]
+
+            # 5. Context-adjusted per-item scores (comparing standalone vs conversation context!)
+            item_results: list[dict[str, Any]] = [{} for _ in raw_items]
+            adjusted_cnt = 0
+            for ti, lt in enumerate(logical_turns):
+                w_sc = turn_win_res[ti].score
+                w_emos = turn_win_res[ti].emotions
+                is_burst = len(lt["item_indices"]) > 1
+                for ii in lt["item_indices"]:
+                    raw_txt = re.sub(r"\s+", " ", str(raw_items[ii].get("text") or "")).strip()
+                    if is_burst:
+                        raw_e_idx = p["item_raw_emb_idx"].get(ii)
+                        raw_e = embs[raw_e_idx] if raw_e_idx is not None else None
+                        raw_res = self.score_text(raw_txt, embedding=raw_e)
+                        _, item_lex_str, _ = self._lexical_score(raw_txt)
+                    else:
+                        raw_res = turn_raw_res[ti]
+                        item_lex_str = turn_lex_strengths[ti]
+
+                    item_triv = (not raw_txt) or len(raw_txt) < 2 or bool(_TRIVIAL_RE.match(raw_txt))
+                    if item_triv:
+                        ctx_sc = round(max(-1.0, min(1.0, 0.12 * thread_score)), 4)
+                    elif is_burst or len(raw_txt) <= 35:
+                        # Short / reactive / fragmented burst messages strongly inherit dialogue window & thread context
+                        ctx_sc = round(
+                            max(-1.0, min(1.0, 0.25 * raw_res.score + 0.45 * w_sc + 0.30 * thread_score)),
+                            4,
+                        )
+                    elif item_lex_str < 0.20 and abs(raw_res.score) < 0.14:
+                        # Substantive neutral logistics message: keep gently anchored so factual questions stay neutral
+                        ctx_sc = round(
+                            max(-1.0, min(1.0, 0.65 * raw_res.score + 0.20 * w_sc + 0.15 * thread_score)),
+                            4,
+                        )
+                    else:
+                        # Substantive emotional message: preserve turn nuance while still grounding in thread outcome
+                        ctx_sc = round(
+                            max(-1.0, min(1.0, 0.56 * raw_res.score + 0.26 * w_sc + 0.18 * thread_score)),
+                            4,
+                        )
+
+                    if ctx_sc >= 0.18:
+                        ctx_lbl = "positive"
+                    elif ctx_sc <= -0.18:
+                        ctx_lbl = "negative"
+                    else:
+                        ctx_lbl = "neutral"
+
+                    was_adj = (abs(ctx_sc - raw_res.score) >= 0.15) or (ctx_lbl != raw_res.label)
+                    if was_adj:
+                        adjusted_cnt += 1
+
+                    # Choose context-coherent emotions for this message
+                    it_emos = list(raw_res.emotions)
+                    if was_adj and ctx_lbl != raw_res.label:
+                        it_emos = list(w_emos) if w_emos else list(thread_emos[:2])
+                    elif not it_emos:
+                        it_emos = list(thread_emos[:2])
+
+                    item_results[ii] = {
+                        "score": ctx_sc,
+                        "raw_score": raw_res.score,
+                        "context_adjusted": was_adj,
+                        "label": ctx_lbl,
+                        "confidence": round(min(0.99, max(raw_res.confidence, 0.62 if n_lt >= 2 else raw_res.confidence)), 3),
+                        "emotions": it_emos[:2],
+                        "analyzer": "e5+lexicon+thread" if self._semantic_ready else "lexicon+thread",
+                    }
+
+            # 6. Build participant breakdown, topic, dialogue preview & Polish context note
+            part_map: dict[str, dict[str, Any]] = {}
+            part_ids_set: set[str] = set()
+            for ii, it in enumerate(raw_items):
+                sp_id = str(it.get("speaker_id")).strip() if it.get("speaker_id") else None
+                sp_name = str(it.get("speaker_name") or sp_id or "?").strip()
+                pkey = (sp_id or _fold_pl(sp_name) or "?").lower()
+                if sp_id:
+                    part_ids_set.add(sp_id.lower())
+                if sp_name and sp_name != "?":
+                    part_ids_set.add(_fold_pl(sp_name))
+                entry = part_map.setdefault(
+                    pkey,
+                    {"speaker_id": sp_id, "speaker_name": sp_name, "messages": 0, "score_sum": 0.0},
+                )
+                entry["messages"] += 1
+                entry["score_sum"] += float(item_results[ii]["score"])
+            participants = [
+                {
+                    "speaker_id": v["speaker_id"],
+                    "speaker_name": v["speaker_name"],
+                    "messages": v["messages"],
+                    "avg_score": round(v["score_sum"] / max(1, v["messages"]), 3),
+                }
+                for v in sorted(part_map.values(), key=lambda x: x["messages"], reverse=True)
+            ]
+
+            topic = p["l2_topic"]
+            if not topic:
+                # Pick first informative logical turn as natural thread topic snippet
+                first_subst = next(
+                    (lt["text"] for lt in logical_turns if lt["text"] and not _TRIVIAL_RE.match(lt["text"]) and len(lt["text"]) >= 8),
+                    logical_turns[0]["text"] if logical_turns else "",
+                )
+                topic = first_subst[:110]
+
+            # Dialogue preview: opening + middle/peak + closing turns so reader & LLM see the full arc
+            preview_idxs: list[int] = []
+            if n_lt <= 4:
+                preview_idxs = list(range(n_lt))
+            else:
+                preview_idxs = [0, 1]
+                # Include most emotionally salient middle turn
+                mid_candidates = list(range(2, n_lt - 1))
+                if mid_candidates:
+                    peak_i = max(mid_candidates, key=lambda idx: abs(turn_ctx_scores[idx]))
+                    preview_idxs.append(peak_i)
+                preview_idxs.append(n_lt - 1)
+            prev_parts = []
+            for idx in preview_idxs:
+                lt = logical_turns[idx]
+                prev_parts.append(f"{lt['speaker_name']}: {lt['text'][:150]}")
+            dialogue_preview = " | ".join(prev_parts)[:850]
+
+            arc_lbl, _ = ARC_LABELS_PL.get(arc, ("Rzeczowy / organizacyjny", "⚖️"))
+            p_names = ", ".join(x["speaker_name"] for x in participants[:3])
+            if len(participants) > 3:
+                p_names += f" +{len(participants) - 3}"
+            note_bits = [f"Wątek {len(raw_items)} wiad."]
+            if p_names:
+                note_bits.append(f"({p_names})")
+            if n_lt >= 2 and abs(arc_delta) >= 0.18:
+                note_bits.append(f"• {arc_lbl.lower()} ({open_sc:+.2f} → {close_sc:+.2f})")
+            else:
+                note_bits.append(f"• {arc_lbl.lower()}")
+            if adjusted_cnt > 0:
+                note_bits.append(f"• kontekst skorygował {adjusted_cnt} wiad.")
+            context_note = " ".join(note_bits)[:255]
+
+            th_conf = min(
+                0.98,
+                max(
+                    whole_res.confidence,
+                    0.62 + 0.04 * min(6, len(subst_scores)),
+                ),
+            )
+
+            results.append(
+                {
+                    "score": thread_score,
+                    "label": thread_label,
+                    "confidence": round(th_conf, 3),
+                    "opening_score": round(open_sc, 4),
+                    "closing_score": round(close_sc, 4),
+                    "arc": arc,
+                    "emotions": thread_emos,
+                    "turn_count": n_lt,
+                    "message_count": len(raw_items),
+                    "participants": participants,
+                    "participant_ids": sorted(part_ids_set),
+                    "topic": topic[:180],
+                    "dialogue_preview": dialogue_preview,
+                    "context_note": context_note,
+                    "context_adjusted_count": adjusted_cnt,
+                    "analyzer": "e5+lexicon+thread" if self._semantic_ready else "lexicon+thread",
+                    "item_results": item_results,
+                }
+            )
+        return results
+
+
+# ---------------------------------------------------------------------------
+# Conversation / Thread Segmentation & Burst Merging
+# ---------------------------------------------------------------------------
+
+def _as_utc_dt(val: Any) -> dt.datetime:
+    if isinstance(val, dt.datetime):
+        if val.tzinfo is None:
+            return val.replace(tzinfo=dt.timezone.utc)
+        return val.astimezone(dt.timezone.utc)
+    if isinstance(val, str) and val.strip():
+        s = val.strip()
+        if s.endswith("Z"):
+            s = s[:-1] + "+00:00"
+        try:
+            d = dt.datetime.fromisoformat(s)
+            return d.replace(tzinfo=dt.timezone.utc) if d.tzinfo is None else d.astimezone(dt.timezone.utc)
+        except ValueError:
+            pass
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def segment_channel_into_threads(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    chat_gap_minutes: float = 45.0,
+    voice_gap_minutes: float = 15.0,
+    max_span_minutes_chat: float = 240.0,
+    max_span_minutes_voice: float = 60.0,
+    soft_max_msgs: int = 24,
+    hard_max_msgs: int = 35,
+) -> list[list[Mapping[str, Any]]]:
+    """Segment chronologically ordered messages/utterances of ONE channel into coherent conversation threads.
+
+    Respects existing `l2_session_id` boundaries when present while still splitting long silence gaps so
+    multi-day batches never collapse into one artificial thread.
+    """
+    if not items:
+        return []
+
+    ordered = sorted(
+        items,
+        key=lambda r: (_as_utc_dt(r.get("occurred_at")), int(r.get("source_id") or 0)),
+    )
+    threads: list[list[Mapping[str, Any]]] = []
+    cur: list[Mapping[str, Any]] = [ordered[0]]
+    cur_start = _as_utc_dt(ordered[0].get("occurred_at"))
+    prev_ts = cur_start
+    prev_l2 = ordered[0].get("l2_session_id") or None
+
+    for item in ordered[1:]:
+        sk = str(item.get("source_kind") or "message")
+        ts = _as_utc_dt(item.get("occurred_at"))
+        gap_min = max(0.0, (ts - prev_ts).total_seconds() / 60.0)
+        span_min = max(0.0, (ts - cur_start).total_seconds() / 60.0)
+        l2_sid = item.get("l2_session_id") or None
+
+        base_gap = voice_gap_minutes if sk == "l1" else chat_gap_minutes
+        max_span = max_span_minutes_voice if sk == "l1" else max_span_minutes_chat
+        same_l2 = bool(prev_l2 and l2_sid and prev_l2 == l2_sid)
+
+        split = False
+        if prev_l2 and l2_sid and prev_l2 != l2_sid:
+            split = True
+        elif same_l2:
+            # Keep same L2 session together unless there is a very long silence gap
+            if gap_min > (base_gap * 2.0) or len(cur) >= hard_max_msgs:
+                split = True
+        else:
+            if gap_min > base_gap:
+                split = True
+            elif span_min > max_span and gap_min >= 5.0:
+                split = True
+            elif len(cur) >= soft_max_msgs and gap_min >= 8.0:
+                split = True
+            elif len(cur) >= hard_max_msgs:
+                split = True
+
+        if split:
+            threads.append(cur)
+            cur = [item]
+            cur_start = ts
+        else:
+            cur.append(item)
+        prev_ts = ts
+        prev_l2 = l2_sid
+
+    if cur:
+        threads.append(cur)
+    return threads
+
+
+def merge_speaker_bursts(
+    items: Sequence[Mapping[str, Any]],
+    *,
+    burst_gap_seconds: float = 180.0,
+) -> list[dict[str, Any]]:
+    """Merge consecutive messages by the same speaker sent within `burst_gap_seconds` into one logical turn.
+
+    Fixes classic chat fragmentation where one sentence is split across 2-4 quick messages.
+    """
+    turns: list[dict[str, Any]] = []
+    for idx, it in enumerate(items):
+        txt = re.sub(r"\s+", " ", str(it.get("text") or "")).strip()
+        sp_id = str(it.get("speaker_id")).strip() if it.get("speaker_id") else None
+        sp_name = str(it.get("speaker_name") or sp_id or "?").strip()
+        sp_key = (sp_id or _fold_pl(sp_name) or "?").lower()
+        ts = _as_utc_dt(it.get("occurred_at"))
+
+        if (
+            turns
+            and turns[-1]["speaker_key"] == sp_key
+            and (ts - turns[-1]["ended_at"]).total_seconds() <= burst_gap_seconds
+            and len(turns[-1]["text"]) + len(txt) <= 420
+        ):
+            if txt:
+                sep = " " if turns[-1]["text"] else ""
+                turns[-1]["text"] = f"{turns[-1]['text']}{sep}{txt}"
+            turns[-1]["item_indices"].append(idx)
+            turns[-1]["ended_at"] = ts
+        else:
+            turns.append(
+                {
+                    "speaker_key": sp_key,
+                    "speaker_id": sp_id,
+                    "speaker_name": sp_name,
+                    "text": txt,
+                    "item_indices": [idx],
+                    "started_at": ts,
+                    "ended_at": ts,
+                }
+            )
+    return turns
+
+
+def make_thread_key(
+    *,
+    source_kind: str,
+    platform: str,
+    canonical_chat_id: str,
+    first_source_id: int,
+    existing_thread_key: str | None = None,
+) -> str:
+    """Stable deterministic thread identifier (reuses existing key when incrementally extending an active thread)."""
+    if existing_thread_key and str(existing_thread_key).strip():
+        return str(existing_thread_key).strip()
+    raw = f"{source_kind}|{platform}|{canonical_chat_id}|{int(first_source_id)}".encode("utf-8")
+    return f"thr:{source_kind}:{hashlib.sha1(raw).hexdigest()[:16]}"
 
 
 # ---------------------------------------------------------------------------
@@ -801,22 +1425,53 @@ def build_descriptive_summary(
     emo_names = [str(e.get("emotion") or "") for e in top_emos[:3] if e.get("emotion")]
     emo_txt = f" Dominujące tony to: {', '.join(emo_names)}." if emo_names else ""
 
+    unit = str(summary.get("unit") or "threads")
+    is_threads = unit == "threads"
+    threads_tot = int(summary.get("threads_total") or total)
+    msgs_tot = int(summary.get("messages_total") or total)
+    ctx_adj = int(summary.get("context_adjusted_count") or 0)
+    ctx_adj_pct = float(summary.get("context_adjusted_pct") or 0.0)
+    arc_counts = dict(summary.get("arc_counts") or {})
+    unit_word = "wątków rozmów" if is_threads else "wypowiedzi/wiadomości"
+
     caution_txt = (
-        " Próba jest niewielka (< 5 wpisów), więc wnioski należy traktować orientacyjnie."
+        f" Próba jest niewielka (< 5 {unit_word}), więc wnioski należy traktować orientacyjnie."
         if total < 5
         else ""
     )
 
+    scope_count_txt = (
+        f"{threads_tot} wątków rozmów (łącznie {msgs_tot} wypowiedzi/wiadomości)"
+        if is_threads and msgs_tot >= threads_tot
+        else f"{total} wypowiedzi/wiadomości"
+    )
+    ctx_note_txt = (
+        f" Kontekst rozmowy skorygował ocenę {ctx_adj} pojedynczych wiadomości ({ctx_adj_pct:.0f}%), które w izolacji wyglądały inaczej."
+        if ctx_adj > 0
+        else ""
+    )
+
     narrative = (
-        f"W okresie {per_lbl} przeanalizowano {total} wypowiedzi/wiadomości w zakresie: {scope_desc}. "
-        f"Ogólny charakter komunikacji jest {atm_label.lower()} "
+        f"W okresie {per_lbl} przeanalizowano {scope_count_txt} w zakresie: {scope_desc}. "
+        f"Ogólny charakter rozmów jest {atm_label.lower()} "
         f"(indeks nastroju {mood_idx}/100, średni wynik {avg:+.2f}): "
-        f"{pos_pct:.0f}% wpisów ma wydźwięk pozytywny, {neu_pct:.0f}% neutralny/rzeczowy, a {neg_pct:.0f}% nosi oznaki napięcia lub negatywnych emocji."
-        f"{emo_txt}{trend_txt}{caution_txt}"
+        f"{pos_pct:.0f}% {unit_word} ma wydźwięk pozytywny, {neu_pct:.0f}% neutralny/rzeczowy, a {neg_pct:.0f}% nosi oznaki napięcia lub negatywnych emocji."
+        f"{emo_txt}{trend_txt}{ctx_note_txt}{caution_txt}"
     )
 
     highlights_pos: list[str] = []
     tension_src: list[str] = []
+
+    res_pos_cnt = int(arc_counts.get("resolution_positive") or 0)
+    esc_cnt = int(arc_counts.get("escalation") or 0)
+    if res_pos_cnt > 0:
+        highlights_pos.append(
+            f"W {res_pos_cnt} wątkach początkowe napięcie lub stres zostały rozładowane i rozmowa zakończyła się pozytywnie / spokojnie."
+        )
+    if esc_cnt > 0:
+        tension_src.append(
+            f"W {esc_cnt} wątkach nastąpiła eskalacja napięcia pod koniec rozmowy — warto rzucić na nie okiem poniżej."
+        )
 
     # Warmest & most tense chats/zones
     qualified_chats = [c for c in by_chat if int(c.get("total") or 0) >= 2]
@@ -831,7 +1486,7 @@ def build_descriptive_summary(
         if float(tensest.get("avg_score") or 0.0) <= -0.05 or int(tensest.get("negative_cnt") or 0) >= 3:
             tension_src.append(
                 f"Najwięcej napięcia lub skarg pojawia się w „{tensest.get('chat_name')}” ({tensest.get('platform')}): "
-                f"średnio {float(tensest.get('avg_score')):+.2f} ({tensest.get('negative_cnt')} wpisów napiętych)."
+                f"średnio {float(tensest.get('avg_score')):+.2f} ({tensest.get('negative_cnt')} napiętych)."
             )
 
     # Best & worst day on timeline
@@ -841,11 +1496,11 @@ def build_descriptive_summary(
         worst_d = min(qualified_days, key=lambda d: float(d.get("avg_score") or 0.0))
         if float(best_d.get("avg_score") or 0.0) >= 0.15:
             highlights_pos.append(
-                f"Najbardziej pogodny dzień: {best_d['day']} (średnio {float(best_d['avg_score']):+.2f}, {best_d['total']} wpisów)."
+                f"Najbardziej pogodny dzień: {best_d['day']} (średnio {float(best_d['avg_score']):+.2f}, {best_d['total']} {unit_word})."
             )
         if float(worst_d.get("avg_score") or 0.0) <= -0.10:
             tension_src.append(
-                f"Dzień o podwyższonym napięciu: {worst_d['day']} (średnio {float(worst_d['avg_score']):+.2f}, {worst_d['neg']} napiętych wpisów)."
+                f"Dzień o podwyższonym napięciu: {worst_d['day']} (średnio {float(worst_d['avg_score']):+.2f}, {worst_d['neg']} napiętych)."
             )
 
     # Emotion-driven cues
@@ -867,7 +1522,7 @@ def build_descriptive_summary(
     if pos_emo_hits:
         top_pe = pos_emo_hits[0]
         highlights_pos.append(
-            f"W pozytywnych momentach dominuje „{top_pe['emotion']}” ({top_pe['count']} wystąpień)."
+            f"W pozytywnych rozmowach dominuje „{top_pe['emotion']}” ({top_pe['count']} wystąpień)."
         )
 
     # Communication dynamics across categories & speakers
@@ -886,21 +1541,22 @@ def build_descriptive_summary(
             f"{s.get('speaker_name') or s.get('speaker_id')}: {float(s['avg_score']):+.2f} ({s['total']})"
             for s in qual_sp
         ]
-        dyn_parts.append("Rozkład wg głównych mówców/nadawców: " + ", ".join(sp_bits) + ".")
+        dyn_parts.append("Rozkład wg głównych mówców/nadawców (z uwzględnieniem kontekstu wątku): " + ", ".join(sp_bits) + ".")
     if neu_pct >= 65.0:
-        dyn_parts.append("Komunikacja jest w dużej mierze zadaniowo-logistyczna (sprawy codzienne, ustalenia).")
-    dynamics = " ".join(dyn_parts) if dyn_parts else "Równomierny rozkład wypowiedzi w analizowanym okresie."
+        dyn_parts.append("Rozmowy są w dużej mierze zadaniowo-logistyczne (sprawy codzienne, ustalenia).")
+    dynamics = " ".join(dyn_parts) if dyn_parts else "Równomierny rozkład rozmów w analizowanym okresie."
 
     recs: list[str] = []
     if neg_pct >= 25.0:
-        recs.append("Warto przejrzeć poniżej najbardziej napięte wątki i wygenerować głęboki raport Gemmy-4-12B, aby wychwycić powtarzające się przyczyny zmęczenia.")
+        recs.append("Warto rozwinąć poniżej najbardziej napięte wątki rozmów i wygenerować lokalny raport opisowy AI, aby wychwycić powtarzające się przyczyny stresu.")
     elif pos_pct >= 30.0:
-        recs.append("Atmosfera jest wyraźnie sprzyjająca — warto utrzymać obecny balans między sprawami organizacyjnymi a pozytywnymi gestami.")
+        recs.append("Atmosfera rozmów jest wyraźnie sprzyjająca — warto utrzymać obecny balans między sprawami organizacyjnymi a pozytywnymi gestami.")
     else:
-        recs.append("Dominują sprawy organizacyjne (ton rzeczowy); dla pogłębionego opisu kontekstu możesz kliknąć „Wygeneruj raport opisowy (Gemma-4-12B)”.")
+        recs.append("Dominują rzeczowe wątki organizacyjne; dla pogłębionej syntezy całych dialogów możesz kliknąć „🧠 Raport opisowy AI (lokalnie)”.")
 
+    hdr_count = f"{threads_tot} wątków / {msgs_tot} wiad." if is_threads and msgs_tot >= threads_tot else f"{total} wpisów"
     return {
-        "headline": f"{atm_emoji} {atm_label} — indeks nastroju {mood_idx}/100 ({total} wpisów)",
+        "headline": f"{atm_emoji} {atm_label} — indeks nastroju {mood_idx}/100 ({hdr_count})",
         "atmosphere_label": atm_label,
         "atmosphere_emoji": atm_emoji,
         "narrative": narrative,
@@ -908,7 +1564,7 @@ def build_descriptive_summary(
         "tension_sources": tension_src[:4],
         "dynamics": dynamics,
         "recommendations": recs[:3],
-        "model_used": "e5+lexicon (instant)",
+        "model_used": "e5+lexicon+thread (instant)",
         "sample_count": total,
     }
 
@@ -945,11 +1601,22 @@ def generate_gemma_narrative_summary(
     if speaker_filter_label:
         scope_desc += f" (osoba: {speaker_filter_label})"
 
+    unit_lbl = "wątków rozmów" if summary.get("unit") == "threads" else "wpisów"
     stats_lines = [
-        f"- Łącznie ocenionych wpisów: {total}",
+        f"- Łącznie ocenionych {unit_lbl}: {total}"
+        + (f" (łącznie {summary.get('messages_total')} wiadomości/wypowiedzi)" if summary.get("unit") == "threads" and summary.get("messages_total") else ""),
         f"- Średni sentyment: {float(summary.get('avg_score') or 0.0):+.2f} (indeks {summary.get('mood_index_0_100', 50)}/100)",
         f"- Pozytywne: {summary.get('positive_cnt', 0)} ({summary.get('positive_pct', 0)}%) | Neutralne: {summary.get('neutral_cnt', 0)} ({summary.get('neutral_pct', 0)}%) | Napięte/negatywne: {summary.get('negative_cnt', 0)} ({summary.get('negative_pct', 0)}%)",
     ]
+    arc_counts = summary.get("arc_counts") or {}
+    if arc_counts:
+        arc_bits = [f"{ARC_LABELS_PL.get(k, (k, ''))[0]}={v}" for k, v in arc_counts.items() if v]
+        if arc_bits:
+            stats_lines.append(f"- Przebieg rozmów (arcs): {', '.join(arc_bits)}")
+    if summary.get("context_adjusted_count"):
+        stats_lines.append(
+            f"- Wiadomości skorygowane przez kontekst wątku: {summary.get('context_adjusted_count')} ({summary.get('context_adjusted_pct', 0)}%)"
+        )
     if summary.get("trend_delta") is not None:
         stats_lines.append(f"- Zmiana vs poprzedni okres: {float(summary['trend_delta']):+.2f}")
     emos = [f"{e['emotion']} ({e['count']})" for e in (summary.get("top_emotions") or [])[:5]]
@@ -959,18 +1626,33 @@ def generate_gemma_narrative_summary(
     bd_lines: list[str] = []
     for c in (overview.get("by_category") or [])[:4]:
         bd_lines.append(
-            f"- Kategoria {CATEGORY_LABELS_PL.get(c['category'], c['category'])}: {c['total']} wpisów, średnia {float(c['avg_score']):+.2f}"
+            f"- Kategoria {CATEGORY_LABELS_PL.get(c['category'], c['category'])}: {c['total']} {unit_lbl}, średnia {float(c['avg_score']):+.2f}"
         )
     for s in (overview.get("by_speaker") or [])[:6]:
         bd_lines.append(
-            f"- Osoba {s.get('speaker_name') or s.get('speaker_id')}: {s['total']} wpisów, średnia {float(s['avg_score']):+.2f} (+{s['positive_cnt']}/-{s['negative_cnt']})"
+            f"- Osoba {s.get('speaker_name') or s.get('speaker_id')}: {s['total']} wiad. w {s.get('threads_cnt', '?')} wątkach, średnia {float(s['avg_score']):+.2f} (+{s['positive_cnt']}/-{s['negative_cnt']})"
         )
     for ch in (overview.get("by_chat") or [])[:6]:
         bd_lines.append(
-            f"- Czat/strefa {ch.get('chat_name')} [{ch.get('platform')}]: {ch['total']} wpisów, średnia {float(ch['avg_score']):+.2f}"
+            f"- Czat/strefa {ch.get('chat_name')} [{ch.get('platform')}]: {ch['total']} {unit_lbl}, średnia {float(ch['avg_score']):+.2f}"
         )
 
-    def _fmt_samples(rows: Sequence[Mapping[str, Any]], cap: int = 4) -> str:
+    def _fmt_thread_samples(rows: Sequence[Mapping[str, Any]], cap: int = 3) -> str:
+        out = []
+        for r in rows[:cap]:
+            day = str(r.get("ended_at") or r.get("started_at") or "")[:10]
+            ch = str(r.get("chat_name") or r.get("platform") or "")
+            sc = float(r.get("score") or 0.0)
+            op = float(r.get("opening_score") or sc)
+            cl = float(r.get("closing_score") or sc)
+            mc = int(r.get("message_count") or 1)
+            arc_txt = ARC_LABELS_PL.get(str(r.get("arc") or ""), ("rzeczowy", ""))[0]
+            dlg = str(r.get("dialogue_preview") or r.get("topic") or "").replace("\n", " ").strip()[:210]
+            if dlg:
+                out.append(f"[{day} | {ch} | {mc} wiad. | {sc:+.2f} ({op:+.2f}->{cl:+.2f}) | {arc_txt}] {dlg}")
+        return "\n".join(out) or "(brak)"
+
+    def _fmt_item_samples(rows: Sequence[Mapping[str, Any]], cap: int = 4) -> str:
         out = []
         for r in rows[:cap]:
             day = str(r.get("occurred_at") or "")[:10]
@@ -983,9 +1665,21 @@ def generate_gemma_narrative_summary(
         return "\n".join(out) or "(brak)"
 
     samples = overview.get("samples_for_report") or {}
-    pos_s = _fmt_samples(samples.get("positive") or [])
-    neg_s = _fmt_samples(samples.get("negative") or [])
-    rec_s = _fmt_samples(samples.get("recent") or overview.get("items") or [], cap=4)
+    has_thread_samples = bool(
+        samples.get("positive_threads")
+        or samples.get("negative_threads")
+        or samples.get("recent_threads")
+        or overview.get("threads")
+    )
+    if has_thread_samples:
+        pos_s = _fmt_thread_samples(samples.get("positive_threads") or [], cap=3)
+        neg_s = _fmt_thread_samples(samples.get("negative_threads") or [], cap=3)
+        rec_rows = list(samples.get("resolved_threads") or [])[:2] + list(samples.get("recent_threads") or overview.get("threads") or [])[:2]
+        rec_s = _fmt_thread_samples(rec_rows, cap=3)
+    else:
+        pos_s = _fmt_item_samples(samples.get("positive") or [])
+        neg_s = _fmt_item_samples(samples.get("negative") or [])
+        rec_s = _fmt_item_samples(samples.get("recent") or overview.get("items") or [], cap=4)
 
     skill_inputs = {
         "scope_label": scope_desc,
@@ -1093,6 +1787,176 @@ class SentimentEngine:
                 pass
         return out
 
+    def _supports_thread_storage(self) -> bool:
+        return (
+            hasattr(self.pg, "fetch_pending_sentiment_channels")
+            and hasattr(self.pg, "fetch_sentiment_channel_items")
+            and hasattr(self.pg, "upsert_sentiment_threads")
+            and hasattr(self.pg, "upsert_sentiment_records")
+        )
+
+    def _score_channel_threads(
+        self,
+        items: Sequence[Mapping[str, Any]],
+        *,
+        res_names: Mapping[str, Sequence[str]],
+        category_filter: str = "all",
+        reuse_existing_keys: bool = True,
+        on_chunk: Callable[[int, int], None] | None = None,
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, int]:
+        """Segment ONE channel's items into threads, score them in full dialogue context, and build DB payloads."""
+        if not items:
+            return [], [], 0, 0, 0
+
+        # Determine unified channel category (e.g. residents_dm if ANY turn/header identifies Przemek <-> Marta!)
+        sample_first = items[0]
+        sk = str(sample_first.get("source_kind") or "message")
+        is_grp = any(bool(r.get("is_group", False)) for r in items)
+        canon = str(sample_first.get("canonical_chat_id") or sample_first.get("chat_id") or "")
+        plat = str(sample_first.get("platform") or ("voice" if sk == "l1" else "whatsapp"))
+        cat_candidates = {
+            classify_sentiment_category(
+                source_kind=sk,
+                is_group=is_grp,
+                canonical_chat_id=r.get("canonical_chat_id"),
+                chat_id=r.get("chat_id"),
+                chat_name=r.get("chat_name"),
+                owner_user_id=r.get("owner_user_id"),
+                sender_person_id=r.get("speaker_id"),
+                resident_names=res_names,
+            )
+            for r in items
+        }
+        if sk == "l1":
+            channel_cat = "home_voice"
+        elif is_grp:
+            channel_cat = "group_chats"
+        elif "residents_dm" in cat_candidates:
+            channel_cat = "residents_dm"
+        else:
+            channel_cat = "other_dm"
+
+        if category_filter and category_filter != "all" and channel_cat != category_filter:
+            return [], [], 0, 0, 0
+
+        raw_threads = segment_channel_into_threads(items)
+        if not raw_threads:
+            return [], [], 0, 0, 0
+
+        thread_specs: list[dict[str, Any]] = []
+        for th_items in raw_threads:
+            l2_topic = next((str(x.get("l2_topic") or "").strip() for x in th_items if x.get("l2_topic")), "")
+            l2_summary = next((str(x.get("l2_summary") or "").strip() for x in th_items if x.get("l2_summary")), "")
+            thread_specs.append({"items": th_items, "l2_topic": l2_topic, "l2_summary": l2_summary})
+
+        # Process large mega-chats in bounded chunks of 16 threads so RAM stays flat and progress updates smoothly
+        scored_threads: list[dict[str, Any]] = []
+        chunk_sz = 16
+        for c_start in range(0, len(thread_specs), chunk_sz):
+            scored_threads.extend(self.analyzer.score_threads_batch(thread_specs[c_start : c_start + chunk_sz]))
+            if on_chunk is not None:
+                try:
+                    on_chunk(len(scored_threads), len(thread_specs))
+                except Exception:
+                    pass
+
+        thread_rows: list[dict[str, Any]] = []
+        record_rows: list[dict[str, Any]] = []
+        n_l1 = 0
+        n_msg = 0
+        n_adj = 0
+
+        for th_items, th_res in zip(raw_threads, scored_threads):
+            first_it = th_items[0]
+            last_it = th_items[-1]
+            tkey = make_thread_key(
+                source_kind=sk,
+                platform=plat,
+                canonical_chat_id=canon,
+                first_source_id=int(first_it["source_id"]),
+                existing_thread_key=(first_it.get("existing_thread_key") if reuse_existing_keys else None),
+            )
+            chat_id = str(first_it.get("chat_id") or "")
+            chat_name = str(first_it.get("chat_name") or chat_id)
+            if channel_cat == "residents_dm":
+                chat_name = "Przemek ↔ Marta"
+            elif sk == "l1" and not chat_name:
+                chat_name = f"Dom: {chat_id or 'salon'}"
+
+            # Strictest scope wins across the thread (vault preservation: any PRIVATE:* item keeps the thread private)
+            scopes = [str(x.get("scope") or "HOUSEHOLD") for x in th_items]
+            priv_scopes = [sc for sc in scopes if sc.startswith("PRIVATE:")]
+            th_scope = priv_scopes[0] if priv_scopes else "HOUSEHOLD"
+            l2_sid = next((str(x.get("l2_session_id")) for x in th_items if x.get("l2_session_id")), None)
+
+            thread_rows.append(
+                {
+                    "thread_key": tkey,
+                    "source_kind": sk,
+                    "category": channel_cat,
+                    "platform": plat,
+                    "chat_id": chat_id,
+                    "canonical_chat_id": canon,
+                    "chat_name": chat_name,
+                    "is_group": is_grp,
+                    "l2_session_id": l2_sid,
+                    "scope": th_scope,
+                    "started_at": first_it.get("occurred_at"),
+                    "ended_at": last_it.get("occurred_at"),
+                    "turn_count": th_res["turn_count"],
+                    "message_count": th_res["message_count"],
+                    "participants": th_res["participants"],
+                    "participant_ids": th_res["participant_ids"],
+                    "score": th_res["score"],
+                    "label": th_res["label"],
+                    "confidence": th_res["confidence"],
+                    "opening_score": th_res["opening_score"],
+                    "closing_score": th_res["closing_score"],
+                    "arc": th_res["arc"],
+                    "emotions": th_res["emotions"],
+                    "topic": th_res["topic"],
+                    "dialogue_preview": th_res["dialogue_preview"],
+                    "context_note": th_res["context_note"],
+                    "first_source_id": int(first_it["source_id"]),
+                    "last_source_id": int(last_it["source_id"]),
+                    "analyzer": th_res["analyzer"],
+                }
+            )
+            n_adj += int(th_res.get("context_adjusted_count") or 0)
+
+            for it, ires in zip(th_items, th_res["item_results"]):
+                if sk == "l1":
+                    n_l1 += 1
+                else:
+                    n_msg += 1
+                clean_exc = re.sub(r"\s+", " ", str(it.get("text") or "")).strip()[:220]
+                record_rows.append(
+                    {
+                        "source_kind": sk,
+                        "source_id": int(it["source_id"]),
+                        "thread_key": tkey,
+                        "category": channel_cat,
+                        "platform": plat,
+                        "chat_id": str(it.get("chat_id") or chat_id),
+                        "chat_name": chat_name,
+                        "is_group": is_grp,
+                        "speaker_id": it.get("speaker_id"),
+                        "speaker_name": str(it.get("speaker_name") or it.get("speaker_id") or "?"),
+                        "scope": str(it.get("scope") or th_scope),
+                        "occurred_at": it.get("occurred_at"),
+                        "score": ires["score"],
+                        "raw_score": ires["raw_score"],
+                        "context_adjusted": ires["context_adjusted"],
+                        "label": ires["label"],
+                        "confidence": ires["confidence"],
+                        "emotions": ires["emotions"],
+                        "excerpt": clean_exc,
+                        "analyzer": ires["analyzer"],
+                    }
+                )
+
+        return thread_rows, record_rows, n_l1, n_msg, n_adj
+
     def score_pending(
         self,
         *,
@@ -1103,48 +1967,107 @@ class SentimentEngine:
         include_vaults: bool = True,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Score pending (or all when `force_recompute=True`) L1 utterances and chat messages in batches."""
-        if not hasattr(self.pg, "fetch_sentiment_candidates") or not hasattr(self.pg, "upsert_sentiment_records"):
-            return {"scored": 0, "l1_scored": 0, "messages_scored": 0, "batches": 0}
-
+        """Incrementally score newly arrived L1 utterances & chat messages inside their live conversation threads."""
         cat_f = (category or "all").strip().lower()
         res_names = self._resident_names_map()
-        total_scored = 0
-        l1_scored = 0
-        msg_scored = 0
-        batches = 0
-        batch_size = max(10, min(int(limit), 150))
-        offset_cursor: tuple[str, int] | None = None
 
-        # When running incremental `score_pending` (non-recompute, small limit), 1 batch suffices;
-        # `run_backfill` loops until drained!
+        if self._supports_thread_storage():
+            channels = self.pg.fetch_pending_sentiment_channels(
+                days=days,
+                force_recompute=force_recompute,
+                include_vaults=include_vaults,
+                limit=min(12, max(2, int(limit) // 10)),
+            )
+            if not channels:
+                return {"scored": 0, "threads_scored": 0, "l1_scored": 0, "messages_scored": 0, "context_adjusted": 0, "batches": 0}
+
+            total_scored = 0
+            total_threads = 0
+            l1_scored = 0
+            msg_scored = 0
+            adj_total = 0
+            ch_done = 0
+
+            for ch in channels:
+                min_ts = ch.get("min_ts")
+                # Pull 6-hour context lookback around the earliest pending message so active threads stay intact!
+                since_dt = (_as_utc_dt(min_ts) - dt.timedelta(hours=6)) if (min_ts and not force_recompute) else None
+                items = self.pg.fetch_sentiment_channel_items(
+                    source_kind=ch["source_kind"],
+                    platform=ch["platform"],
+                    channel_key=ch["channel_key"],
+                    since=since_dt,
+                    days=days if since_dt is None else None,
+                    include_vaults=include_vaults,
+                )
+                if not items:
+                    continue
+                th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
+                    items,
+                    res_names=res_names,
+                    category_filter=cat_f,
+                    reuse_existing_keys=not force_recompute,
+                )
+                if th_rows:
+                    total_threads += self.pg.upsert_sentiment_threads(
+                        th_rows,
+                        replace_channel=(ch["source_kind"], ch["platform"], ch["channel_key"]) if since_dt is None else None,
+                    )
+                if rec_rows:
+                    total_scored += self.pg.upsert_sentiment_records(rec_rows)
+                    l1_scored += n_l1
+                    msg_scored += n_msg
+                    adj_total += n_adj
+                ch_done += 1
+                if progress_cb is not None:
+                    try:
+                        progress_cb(
+                            {
+                                "channels_done": ch_done,
+                                "channels_total": len(channels),
+                                "threads_scored": total_threads,
+                                "scored": total_scored,
+                                "l1_scored": l1_scored,
+                                "messages_scored": msg_scored,
+                                "context_adjusted": adj_total,
+                                "batches": ch_done,
+                            }
+                        )
+                    except Exception:
+                        pass
+
+            return {
+                "scored": total_scored,
+                "threads_scored": total_threads,
+                "l1_scored": l1_scored,
+                "messages_scored": msg_scored,
+                "context_adjusted": adj_total,
+                "batches": ch_done,
+                "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
+            }
+
+        # Fallback for minimal mock PG stores implementing only legacy `fetch_sentiment_candidates`
+        if not hasattr(self.pg, "fetch_sentiment_candidates") or not hasattr(self.pg, "upsert_sentiment_records"):
+            return {"scored": 0, "threads_scored": 0, "l1_scored": 0, "messages_scored": 0, "batches": 0}
+
+        batch_size = max(10, min(int(limit), 150))
         rows = self.pg.fetch_sentiment_candidates(
             limit=batch_size,
             days=days,
             force_recompute=force_recompute,
             include_vaults=include_vaults,
-            after_cursor=offset_cursor,
+            after_cursor=None,
         )
         if not rows:
-            return {"scored": 0, "l1_scored": 0, "messages_scored": 0, "batches": 0}
-
+            return {"scored": 0, "threads_scored": 0, "l1_scored": 0, "messages_scored": 0, "batches": 0}
         records, n_l1, n_msg = self._score_candidate_rows(rows, res_names=res_names, category_filter=cat_f)
-        if records:
-            saved = self.pg.upsert_sentiment_records(records)
-            total_scored += saved
-            l1_scored += n_l1
-            msg_scored += n_msg
-            batches = 1
-            if progress_cb is not None:
-                try:
-                    progress_cb({"scored": total_scored, "l1_scored": l1_scored, "messages_scored": msg_scored, "batches": batches})
-                except Exception:
-                    pass
+        saved = self.pg.upsert_sentiment_records(records) if records else 0
         return {
-            "scored": total_scored,
-            "l1_scored": l1_scored,
-            "messages_scored": msg_scored,
-            "batches": batches,
+            "scored": saved,
+            "threads_scored": 0,
+            "l1_scored": n_l1,
+            "messages_scored": n_msg,
+            "batches": 1 if saved else 0,
             "analyzer": "e5+lexicon" if self.analyzer.semantic_active else "lexicon",
         }
 
@@ -1159,15 +2082,118 @@ class SentimentEngine:
         max_items: int = 10000,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Full idempotent backfill across all matching L1 utterances and chat messages."""
-        if not hasattr(self.pg, "fetch_sentiment_candidates") or not hasattr(self.pg, "upsert_sentiment_records"):
-            return {"scored": 0, "l1_scored": 0, "messages_scored": 0, "batches": 0}
-
+        """Full idempotent thread-first backfill across all channels (zero conversation splits across batch cuts)."""
         cat_f = (category or "all").strip().lower()
         res_names = self._resident_names_map()
+
+        if self._supports_thread_storage():
+            channels = self.pg.fetch_pending_sentiment_channels(
+                days=days,
+                force_recompute=force_recompute,
+                include_vaults=include_vaults,
+                limit=500,
+            )
+            total_scored = 0
+            total_scanned = 0
+            total_threads = 0
+            l1_scored = 0
+            msg_scored = 0
+            adj_total = 0
+            ch_done = 0
+            cap = max(200, int(max_items))
+
+            for ch in channels:
+                if total_scanned >= cap:
+                    break
+                items = self.pg.fetch_sentiment_channel_items(
+                    source_kind=ch["source_kind"],
+                    platform=ch["platform"],
+                    channel_key=ch["channel_key"],
+                    since=None,
+                    days=days,
+                    include_vaults=include_vaults,
+                    limit=min(4000, cap - total_scanned),
+                )
+                total_scanned += len(items)
+                ch_done += 1
+                if items:
+                    def _on_sub(done_th: int, tot_th: int) -> None:
+                        if progress_cb is not None and tot_th > 16:
+                            progress_cb(
+                                {
+                                    "channels_done": ch_done,
+                                    "channels_total": len(channels),
+                                    "scanned": total_scanned,
+                                    "threads_scored": total_threads + done_th,
+                                    "scored": total_scored,
+                                    "l1_scored": l1_scored,
+                                    "messages_scored": msg_scored,
+                                    "context_adjusted": adj_total,
+                                    "batches": ch_done,
+                                }
+                            )
+
+                    th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
+                        items,
+                        res_names=res_names,
+                        category_filter=cat_f,
+                        reuse_existing_keys=False,
+                        on_chunk=_on_sub,
+                    )
+                    if th_rows:
+                        # Cleanly replace obsolete splits when recomputing full channel history
+                        rep_ch = (
+                            (ch["source_kind"], ch["platform"], ch["channel_key"])
+                            if (days is None or int(days) <= 0)
+                            else None
+                        )
+                        total_threads += self.pg.upsert_sentiment_threads(th_rows, replace_channel=rep_ch)
+                    if rec_rows:
+                        total_scored += self.pg.upsert_sentiment_records(rec_rows)
+                        l1_scored += n_l1
+                        msg_scored += n_msg
+                        adj_total += n_adj
+
+                if progress_cb is not None:
+                    try:
+                        progress_cb(
+                            {
+                                "channels_done": ch_done,
+                                "channels_total": len(channels),
+                                "scanned": total_scanned,
+                                "threads_scored": total_threads,
+                                "scored": total_scored,
+                                "l1_scored": l1_scored,
+                                "messages_scored": msg_scored,
+                                "context_adjusted": adj_total,
+                                "batches": ch_done,
+                            }
+                        )
+                    except Exception:
+                        pass
+
+            return {
+                "channels_done": ch_done,
+                "channels_total": len(channels),
+                "scanned": total_scanned,
+                "threads_scored": total_threads,
+                "scored": total_scored,
+                "l1_scored": l1_scored,
+                "messages_scored": msg_scored,
+                "context_adjusted": adj_total,
+                "batches": ch_done,
+                "days": days or 0,
+                "category": cat_f,
+                "force_recompute": bool(force_recompute),
+                "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
+            }
+
+        # Fallback for minimal mock PG stores implementing only legacy `fetch_sentiment_candidates`
+        if not hasattr(self.pg, "fetch_sentiment_candidates") or not hasattr(self.pg, "upsert_sentiment_records"):
+            return {"scored": 0, "threads_scored": 0, "l1_scored": 0, "messages_scored": 0, "batches": 0}
+
         bsize = max(20, min(int(batch_size), 150))
         cap = max(bsize, int(max_items))
-
         total_scored = 0
         total_scanned = 0
         l1_scored = 0
@@ -1215,6 +2241,7 @@ class SentimentEngine:
 
         return {
             "scanned": total_scanned,
+            "threads_scored": 0,
             "scored": total_scored,
             "l1_scored": l1_scored,
             "messages_scored": msg_scored,

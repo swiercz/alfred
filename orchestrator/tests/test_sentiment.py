@@ -17,7 +17,9 @@ from orchestrator.sentiment import (
     build_descriptive_summary,
     classify_sentiment_category,
     generate_gemma_narrative_summary,
+    merge_speaker_bursts,
     mood_index_from_score,
+    segment_channel_into_threads,
 )
 
 
@@ -278,6 +280,240 @@ class SentimentEngineAndSummaryTests(unittest.TestCase):
         self.assertEqual(fake_llm.called_skill, "sentiment-summary")
         self.assertIn("gemma-4-12b", ai_rep["model_used"])
         self.assertEqual(ai_rep["atmosphere_label"], "Pogodny i wspierający")
+
+
+class ConversationThreadSentimentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.analyzer = PolishSentimentAnalyzer(embedder=None)
+
+    def test_playful_banter_laughter_is_not_scored_negative(self) -> None:
+        res = self.analyzer.score_text("Ale dramat, zapomniałem mleka 😂 haha")
+        self.assertNotEqual(res.label, "negative")
+        self.assertGreaterEqual(res.score, -0.05)
+        self.assertIn("humor/luz", res.emotions)
+
+    def test_same_speaker_burst_and_thread_context_correct_isolated_fragment(self) -> None:
+        t0 = dt.datetime(2026, 12, 20, 18, 0, tzinfo=dt.timezone.utc)
+        items = [
+            {"source_id": 1, "speaker_id": "przemek", "speaker_name": "Przemek", "text": "Nie no bez sensu", "occurred_at": t0},
+            {"source_id": 2, "speaker_id": "przemek", "speaker_name": "Przemek", "text": "ta stara oferta była słaba, ale ta nowa jest super! Dziękuję bardzo! ❤️", "occurred_at": t0 + dt.timedelta(seconds=20)},
+            {"source_id": 3, "speaker_id": "marta", "speaker_name": "Marta", "text": "Super! Bardzo się cieszę! 🥰", "occurred_at": t0 + dt.timedelta(seconds=60)},
+        ]
+        turns = merge_speaker_bursts(items)
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[0]["item_indices"], [0, 1])
+
+        th = self.analyzer.score_thread(items)
+        self.assertEqual(th["label"], "positive")
+        self.assertGreater(th["score"], 0.25)
+        first_item = th["item_results"][0]
+        # Alone, "Nie no bez sensu" was strongly negative; in thread context it is corrected upward!
+        self.assertLess(first_item["raw_score"], -0.3)
+        self.assertGreater(first_item["score"], first_item["raw_score"] + 0.35)
+        self.assertTrue(first_item["context_adjusted"])
+
+    def test_resolved_tension_arc_is_not_flagged_as_negative_thread(self) -> None:
+        t0 = dt.datetime(2026, 12, 21, 17, 10, tzinfo=dt.timezone.utc)
+        items = [
+            {"source_id": 11, "speaker_id": "marta", "speaker_name": "Marta", "text": "Przepraszam, znowu koszmarny korek, straszny stres i masakra!", "occurred_at": t0},
+            {"source_id": 12, "speaker_id": "przemek", "speaker_name": "Przemek", "text": "Spokojnie, nie martw się, Romek już wykąpany, czekamy z kolacją ❤️", "occurred_at": t0 + dt.timedelta(minutes=2)},
+            {"source_id": 13, "speaker_id": "marta", "speaker_name": "Marta", "text": "Dzięki skarbie, jesteś najlepszy, bardzo mi pomogłeś! 🥰", "occurred_at": t0 + dt.timedelta(minutes=4)},
+        ]
+        th = self.analyzer.score_thread(items)
+        self.assertEqual(th["arc"], "resolution_positive")
+        self.assertLess(th["opening_score"], -0.14)
+        self.assertGreater(th["closing_score"], 0.20)
+        self.assertNotEqual(th["label"], "negative")
+        self.assertGreater(th["score"], 0.05)
+
+    def test_escalation_arc_flags_unresolved_tense_ending(self) -> None:
+        t0 = dt.datetime(2026, 12, 22, 19, 0, tzinfo=dt.timezone.utc)
+        items = [
+            {"source_id": 21, "speaker_id": "marta", "speaker_name": "Marta", "text": "O której dzisiaj wracasz do domu?", "occurred_at": t0},
+            {"source_id": 22, "speaker_id": "przemek", "speaker_name": "Przemek", "text": "Dopiero po dwudziestej, przedłużyło się spotkanie.", "occurred_at": t0 + dt.timedelta(minutes=2)},
+            {"source_id": 23, "speaker_id": "marta", "speaker_name": "Marta", "text": "Ile razy mam prosić żebyś pisał wcześniej?! Mam już dość, to jest totalna masakra! 😡", "occurred_at": t0 + dt.timedelta(minutes=4)},
+        ]
+        th = self.analyzer.score_thread(items)
+        self.assertEqual(th["arc"], "escalation")
+        self.assertEqual(th["label"], "negative")
+        self.assertLess(th["closing_score"], th["opening_score"] - 0.25)
+
+    def test_short_reply_inherits_positive_dialogue_context(self) -> None:
+        t0 = dt.datetime(2026, 12, 23, 12, 0, tzinfo=dt.timezone.utc)
+        items = [
+            {"source_id": 31, "speaker_id": "marta", "speaker_name": "Marta", "text": "Wspaniała wiadomość! Wszystko się udało, bardzo się cieszę! 🎉❤️", "occurred_at": t0},
+            {"source_id": 32, "speaker_id": "przemek", "speaker_name": "Przemek", "text": "No właśnie! W końcu!", "occurred_at": t0 + dt.timedelta(minutes=1)},
+        ]
+        th = self.analyzer.score_thread(items)
+        reply = th["item_results"][1]
+        self.assertEqual(reply["raw_score"], 0.0)
+        self.assertGreater(reply["score"], 0.20)
+        self.assertEqual(reply["label"], "positive")
+        self.assertTrue(reply["context_adjusted"])
+
+    def test_thread_segmentation_respects_time_gaps_and_l2_sessions(self) -> None:
+        t0 = dt.datetime(2026, 12, 20, 10, 0, tzinfo=dt.timezone.utc)
+        msgs = [
+            {"source_kind": "message", "source_id": 1, "occurred_at": t0, "l2_session_id": "s1"},
+            {"source_kind": "message", "source_id": 2, "occurred_at": t0 + dt.timedelta(minutes=5), "l2_session_id": "s1"},
+            # Same L2 session still splits if gap > 90 min (2x chat_gap)
+            {"source_kind": "message", "source_id": 3, "occurred_at": t0 + dt.timedelta(minutes=120), "l2_session_id": "s1"},
+            # Distinct L2 session splits immediately
+            {"source_kind": "message", "source_id": 4, "occurred_at": t0 + dt.timedelta(minutes=125), "l2_session_id": "s2"},
+            # Without L2, gap > 45 min splits cleanly
+            {"source_kind": "message", "source_id": 5, "occurred_at": t0 + dt.timedelta(minutes=135), "l2_session_id": None},
+            {"source_kind": "message", "source_id": 6, "occurred_at": t0 + dt.timedelta(minutes=200), "l2_session_id": None},
+        ]
+        segs = segment_channel_into_threads(msgs)
+        self.assertEqual([[m["source_id"] for m in s] for s in segs], [[1, 2], [3], [4, 5], [6]])
+
+    def test_channel_thread_engine_backfill_and_incremental_thread_key_stability(self) -> None:
+        t0 = dt.datetime(2026, 12, 24, 18, 0, tzinfo=dt.timezone.utc)
+        channel_msgs = [
+            {
+                "source_kind": "message",
+                "source_id": 501,
+                "platform": "messenger",
+                "chat_id": "!dm",
+                "canonical_chat_id": "dm:messenger:marta+przemek",
+                "chat_name": "Marta",
+                "is_group": False,
+                "owner_user_id": "przemek",
+                "speaker_id": "marta",
+                "speaker_name": "Marta",
+                "text": "Koszmarny korek dzisiaj, strasznie się stresuję!",
+                "scope": "HOUSEHOLD",
+                "occurred_at": t0,
+                "l2_session_id": "l2_dm_1",
+                "l2_topic": "Powrót do domu",
+                "l2_summary": "Marta stała w korku, Przemek ją uspokoił i czekał z kolacją.",
+                "existing_thread_key": None,
+            },
+            {
+                "source_kind": "message",
+                "source_id": 502,
+                "platform": "messenger",
+                "chat_id": "!dm",
+                "canonical_chat_id": "dm:messenger:marta+przemek",
+                "chat_name": "Marta",
+                "is_group": False,
+                "owner_user_id": "przemek",
+                "speaker_id": "przemek",
+                "speaker_name": "Przemek",
+                "text": "Spokojnie skarbie, nie martw się, wszystko ogarnięte, kocham Cię! ❤️",
+                "scope": "HOUSEHOLD",
+                "occurred_at": t0 + dt.timedelta(minutes=3),
+                "l2_session_id": "l2_dm_1",
+                "l2_topic": "Powrót do domu",
+                "l2_summary": "Marta stała w korku, Przemek ją uspokoił i czekał z kolacją.",
+                "existing_thread_key": None,
+            },
+        ]
+
+        class _FakeThreadPG:
+            def __init__(self) -> None:
+                self.threads: dict[str, dict[str, Any]] = {}
+                self.records: dict[tuple[str, int], dict[str, Any]] = {}
+
+            def fetch_pending_sentiment_channels(self, **_kw: Any):
+                return [
+                    {
+                        "source_kind": "message",
+                        "platform": "messenger",
+                        "channel_key": "dm:messenger:marta+przemek",
+                        "min_ts": channel_msgs[0]["occurred_at"],
+                        "max_ts": channel_msgs[-1]["occurred_at"],
+                        "pending_cnt": len(channel_msgs),
+                    }
+                ]
+
+            def fetch_sentiment_channel_items(self, **_kw: Any):
+                # Attach persisted existing_thread_key to simulate real DB join!
+                out = []
+                for m in channel_msgs:
+                    cp = dict(m)
+                    prev = self.records.get((m["source_kind"], m["source_id"]))
+                    if prev:
+                        cp["existing_thread_key"] = prev.get("thread_key")
+                    out.append(cp)
+                return out
+
+            def upsert_sentiment_threads(self, threads, **_kw: Any):
+                for th in threads:
+                    self.threads[th["thread_key"]] = dict(th)
+                return len(threads)
+
+            def upsert_sentiment_records(self, records):
+                for r in records:
+                    self.records[(r["source_kind"], r["source_id"])] = dict(r)
+                return len(records)
+
+        pg = _FakeThreadPG()
+        engine = SentimentEngine(pg=pg, embedder=None)
+        res1 = engine.run_backfill(force_recompute=True)
+        self.assertEqual(res1["threads_scored"], 1)
+        self.assertEqual(res1["scored"], 2)
+        tkey1 = next(iter(pg.threads.keys()))
+        self.assertEqual(pg.threads[tkey1]["category"], "residents_dm")
+        self.assertEqual(pg.threads[tkey1]["topic"], "Powrót do domu")
+        self.assertEqual(pg.threads[tkey1]["arc"], "resolution_positive")
+
+        # Now a 3rd message arrives 2 minutes later -> incremental score_pending MUST keep the same thread_key!
+        channel_msgs.append(
+            {
+                "source_kind": "message",
+                "source_id": 503,
+                "platform": "messenger",
+                "chat_id": "!dm",
+                "canonical_chat_id": "dm:messenger:marta+przemek",
+                "chat_name": "Marta",
+                "is_group": False,
+                "owner_user_id": "przemek",
+                "speaker_id": "marta",
+                "speaker_name": "Marta",
+                "text": "Dziękuję bardzo, już jestem pod domem! 🥰",
+                "scope": "HOUSEHOLD",
+                "occurred_at": t0 + dt.timedelta(minutes=5),
+                "l2_session_id": "l2_dm_1",
+                "l2_topic": "Powrót do domu",
+                "l2_summary": "",
+                "existing_thread_key": None,
+            }
+        )
+        res2 = engine.score_pending(limit=40)
+        self.assertEqual(res2["threads_scored"], 1)
+        self.assertEqual(len(pg.threads), 1)
+        self.assertIn(tkey1, pg.threads)
+        self.assertEqual(pg.threads[tkey1]["message_count"], 3)
+        self.assertEqual(pg.threads[tkey1]["label"], "positive")
+
+    def test_thread_descriptive_summary_mentions_threads_and_resolutions(self) -> None:
+        inst = build_descriptive_summary(
+            category="residents_dm",
+            days=30,
+            summary={
+                "unit": "threads",
+                "total": 12,
+                "threads_total": 12,
+                "messages_total": 84,
+                "context_adjusted_count": 14,
+                "context_adjusted_pct": 16.7,
+                "avg_score": 0.24,
+                "positive_pct": 50.0,
+                "neutral_pct": 41.7,
+                "negative_pct": 8.3,
+                "arc_counts": {"resolution_positive": 3, "sustained_positive": 4},
+                "top_emotions": [{"emotion": "ciepło/radość", "count": 6}],
+            },
+            by_category=[],
+            by_speaker=[],
+            by_chat=[],
+            timeline=[],
+        )
+        self.assertIn("12 wątków", inst["headline"])
+        self.assertIn("84 wypowiedzi", inst["narrative"])
+        self.assertIn("Kontekst rozmowy skorygował", inst["narrative"])
+        self.assertTrue(any("3 wątkach" in h for h in inst["highlights_positive"]))
 
 
 if __name__ == "__main__":

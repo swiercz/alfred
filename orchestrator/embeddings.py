@@ -140,6 +140,53 @@ class OnnxE5Embedder:
     def embed_passage(self, text: str) -> list[float]:
         return self._encode(f"passage: {text}")
 
+    def embed_passages(self, texts: Sequence[str], *, batch_size: int = 16) -> list[list[float]]:
+        """Length-sorted mini-batched ONNX passage embedding (3-6x faster than single-item loop on CPU)."""
+        if not texts:
+            return []
+        if len(texts) == 1:
+            return [self.embed_passage(texts[0])]
+
+        np = self._np
+        pad_id = self._tok.token_to_id("<pad>")
+        if pad_id is None:
+            pad_id = 1
+
+        prefixed = [f"passage: {t}" for t in texts]
+        encs = [self._tok.encode(p) for p in prefixed]
+        items: list[tuple[int, list[int], list[int]]] = []
+        for idx, enc in enumerate(encs):
+            ids_l = enc.ids[: self.max_length] or [0]
+            mask_l = enc.attention_mask[: self.max_length] or [1]
+            items.append((idx, ids_l, mask_l))
+
+        # Sort by token length so short messages aren't padded to long-message length
+        items.sort(key=lambda x: len(x[1]))
+        out: list[list[float]] = [[] for _ in texts]
+        bsize = max(1, int(batch_size))
+
+        for start in range(0, len(items), bsize):
+            chunk = items[start : start + bsize]
+            max_len = max(len(x[1]) for x in chunk)
+            bs = len(chunk)
+            ids = np.full((bs, max_len), pad_id, dtype=np.int64)
+            mask = np.zeros((bs, max_len), dtype=np.int64)
+            for row_i, (_, ids_l, mask_l) in enumerate(chunk):
+                L = len(ids_l)
+                ids[row_i, :L] = ids_l
+                mask[row_i, :L] = mask_l
+            feeds = {"input_ids": ids, "attention_mask": mask}
+            if self._has_token_type_ids:
+                feeds["token_type_ids"] = np.zeros_like(ids)
+            hidden = self._sess.run(None, feeds)[0]  # (bs, max_len, 1024)
+            mask_f = mask[:, :, np.newaxis].astype(np.float32)
+            pooled = (hidden * mask_f).sum(axis=1) / np.clip(mask_f.sum(axis=1), 1e-9, None)
+            norms = np.linalg.norm(pooled, axis=1, keepdims=True)
+            pooled = pooled / np.clip(norms, 1e-9, None)
+            for row_i, (orig_idx, _, _) in enumerate(chunk):
+                out[orig_idx] = pooled[row_i].tolist()
+        return out
+
 
 def default_embedder_paths(search_dirs: Sequence[str | Path] | None = None) -> tuple[Path, Path] | None:
     """Return `(model_onnx, tokenizer_json)` if a local 1024-dim ONNX embedder exists."""

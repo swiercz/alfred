@@ -2528,8 +2528,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>💚 Analiza sentymentu wypowiedzi i czatów (100% lokalnie)</h2>
-              <div class="muted-note mt-4">Bieżąca analiza w tle + backfill historyczny na Newtonie (E5 + leksykon PL + opcjonalny raport opisowy Gemmy-4-12B, <strong>0 chmury</strong>).</div>
+              <h2>💚 Analiza sentymentu rozmów i wątków (100% lokalnie)</h2>
+              <div class="muted-note mt-4">Kontekstowa analiza całych wątków rozmów (łączenie wypowiedzi, okno dialogowe ±2, przebieg emocji od początku do końca wątku) + korekta pojedynczych wiadomości na Newtonie (<strong>0 chmury</strong>).</div>
             </div>
             <div class="btn-row">
               <span id="sent-coverage-pill" class="pill pill-muted">Pokrycie: ładowanie…</span>
@@ -2537,13 +2537,19 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
 
-          <!-- Primary Category Filter Pills -->
-          <div id="sent-cat-pills" class="quick-prompts mt-8">
-            <button type="button" class="chip btn-primary" data-sent-cat="all">🌐 Wszystkie źródła</button>
-            <button type="button" class="chip" data-sent-cat="residents_dm">💑 Czaty 1:1 domowników (Przemek ↔ Marta)</button>
-            <button type="button" class="chip" data-sent-cat="home_voice">🏠 Wypowiedzi w domu (L1)</button>
-            <button type="button" class="chip" data-sent-cat="group_chats">👥 Czaty grupowe</button>
-            <button type="button" class="chip hidden" id="sent-cat-other-dm" data-sent-cat="other_dm">👤 Pozostałe czaty 1:1</button>
+          <!-- Primary Category Filter Pills + Granularity Toggle -->
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" class="mt-8">
+            <div id="sent-cat-pills" class="quick-prompts">
+              <button type="button" class="chip btn-primary" data-sent-cat="all">🌐 Wszystkie źródła</button>
+              <button type="button" class="chip" data-sent-cat="residents_dm">💑 Czaty 1:1 domowników (Przemek ↔ Marta)</button>
+              <button type="button" class="chip" data-sent-cat="home_voice">🏠 Wypowiedzi w domu (L1)</button>
+              <button type="button" class="chip" data-sent-cat="group_chats">👥 Czaty grupowe</button>
+              <button type="button" class="chip hidden" id="sent-cat-other-dm" data-sent-cat="other_dm">👤 Pozostałe czaty 1:1</button>
+            </div>
+            <div id="sent-view-pills" class="quick-prompts" title="Przełącz między analizą całych wątków rozmów a pojedynczymi wypowiedziami (z kontekstem wątku)">
+              <button type="button" class="chip btn-primary" data-sent-view="threads">🧵 Wątki rozmów (kontekst)</button>
+              <button type="button" class="chip" data-sent-view="messages">💬 Wiadomości (z korektą)</button>
+            </div>
           </div>
 
           <!-- Granular Filters -->
@@ -2664,7 +2670,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="table-wrap mt-8" style="max-height:340px;overflow-y:auto">
               <table class="data-table">
                 <thead>
-                  <tr><th>Osoba</th><th>Średni wynik</th><th>Wpisy (+ / = / -)</th></tr>
+                  <tr><th>Osoba</th><th>Średni wynik (kontekst)</th><th>Wątki / Wpisy (+ / = / -)</th></tr>
                 </thead>
                 <tbody id="sent-speakers-tbody"></tbody>
               </table>
@@ -2679,7 +2685,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="table-wrap mt-8" style="max-height:340px;overflow-y:auto">
               <table class="data-table">
                 <thead>
-                  <tr><th>Czat / Strefa</th><th>Średni wynik</th><th>Wpisy (+ / -)</th></tr>
+                  <tr><th>Czat / Strefa</th><th>Średni wynik wątków</th><th>Wątki / Wiad. (+ / -)</th></tr>
                 </thead>
                 <tbody id="sent-chats-tbody"></tbody>
               </table>
@@ -2687,24 +2693,24 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
         </div>
 
-        <!-- Drilldown Table of Scored Utterances & Messages -->
+        <!-- Drilldown Table: Scored Conversation Threads (Primary) & Contextual Messages -->
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>🔎 Ocenione wypowiedzi i wiadomości</h2>
-              <div class="muted-note mt-4">Najnowsze wpisy spełniające aktywne filtry wraz z oceną lokalnego silnika i tagami emocji.</div>
+              <h2 id="sent-drilldown-title">🧵 Ocenione wątki rozmów (analiza kontekstowa)</h2>
+              <div id="sent-drilldown-sub" class="muted-note mt-4">Każdy wątek oceniany jest jako spójny dialog (z przebiegiem emocji od początku do końca). Kliknij <strong>Rozwiń wiadomości</strong>, aby zobaczyć ocenę w kontekście vs solo.</div>
             </div>
             <span id="sent-items-pill" class="pill pill-muted">0 wyników</span>
           </div>
-          <div class="table-wrap mt-8" style="max-height:460px;overflow-y:auto">
+          <div class="table-wrap mt-8" style="max-height:560px;overflow-y:auto">
             <table class="data-table">
               <thead>
-                <tr>
-                  <th>Data</th>
+                <tr id="sent-items-thead-row">
+                  <th>Czas / Skala</th>
                   <th>Źródło / Kategoria</th>
-                  <th>Osoba</th>
-                  <th>Sentyment &amp; Emocje</th>
-                  <th>Fragment wypowiedzi / wiadomości</th>
+                  <th>Uczestnicy</th>
+                  <th>Sentyment wątku &amp; Przebieg</th>
+                  <th>Kontekst rozmowy i przebieg dialogu</th>
                 </tr>
               </thead>
               <tbody id="sent-items-tbody"></tbody>

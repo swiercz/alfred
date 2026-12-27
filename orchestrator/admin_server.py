@@ -1421,6 +1421,7 @@ class AlfredAdminContext:
         speaker: str = "",
         label: str = "",
         q: str = "",
+        view: str = "threads",
         limit: int = 60,
     ) -> dict[str, Any]:
         include_vaults = bool(self.debug_mode)
@@ -1433,6 +1434,7 @@ class AlfredAdminContext:
             speaker=speaker,
             label=label,
             q=q,
+            view=view,
             include_vaults=include_vaults,
             limit=limit,
         )
@@ -1484,8 +1486,17 @@ class AlfredAdminContext:
         ov["descriptive_summary"] = desc
         ov["latest_ai_report"] = ai_rep
         ov["backfill_job"] = self._sentiment_job_snapshot()
-        ov["analyzer_mode"] = "e5+lexicon" if self.sentiment.analyzer.semantic_active else "lexicon"
+        ov["analyzer_mode"] = "e5+lexicon+thread" if self.sentiment.analyzer.semantic_active else "lexicon+thread"
         return ov
+
+    def get_sentiment_thread_turns(self, thread_key: str) -> dict[str, Any]:
+        """Return one conversation thread + all turns inside it with contextual vs standalone scores."""
+        if not hasattr(self.pg, "fetch_sentiment_thread_turns"):
+            raise ValueError("Brak obsługi wątków sentymentu w storage")
+        data = self.pg.fetch_sentiment_thread_turns(thread_key, include_vaults=bool(self.debug_mode))
+        if not data:
+            raise ValueError("Nie znaleziono wątku rozmowy (lub brak dostępu w trybie bez Debug).")
+        return data
 
     def start_sentiment_backfill(
         self,
@@ -1525,10 +1536,17 @@ class AlfredAdminContext:
         def _on_prog(prog: dict[str, Any]) -> None:
             with self._sentiment_lock:
                 self._sentiment_state["progress"] = dict(prog)
-                self._sentiment_state["phase"] = (
-                    f"Analizuję paczkę #{prog.get('batches', 1)}: oceniono {prog.get('scored', 0)} wpisów "
-                    f"(w domu L1: {prog.get('l1_scored', 0)}, czaty: {prog.get('messages_scored', 0)})…"
-                )
+                if prog.get("channels_total"):
+                    self._sentiment_state["phase"] = (
+                        f"Analizuję kanał {prog.get('channels_done', 0)}/{prog.get('channels_total', 0)}: "
+                        f"oceniono {prog.get('threads_scored', 0)} wątków ({prog.get('scored', 0)} wiad., "
+                        f"skorygowano kontekstem: {prog.get('context_adjusted', 0)})…"
+                    )
+                else:
+                    self._sentiment_state["phase"] = (
+                        f"Analizuję paczkę #{prog.get('batches', 1)}: oceniono {prog.get('scored', 0)} wpisów "
+                        f"(w domu L1: {prog.get('l1_scored', 0)}, czaty: {prog.get('messages_scored', 0)})…"
+                    )
 
         def _runner() -> None:
             try:
@@ -1542,10 +1560,17 @@ class AlfredAdminContext:
                 )
                 with self._sentiment_lock:
                     mono = self._sentiment_state.get("started_mono")
+                    th_n = int(res.get("threads_scored") or 0)
+                    phase_txt = (
+                        f"Zakończono: oceniono {th_n} wątków ({res.get('scored', 0)} wiad., "
+                        f"skorygowano kontekstem: {res.get('context_adjusted', 0)})"
+                        if th_n > 0
+                        else f"Zakończono: oceniono {res.get('scored', 0)} wpisów"
+                    )
                     self._sentiment_state.update(
                         {
                             "running": False,
-                            "phase": f"Zakończono: oceniono {res.get('scored', 0)} wpisów",
+                            "phase": phase_txt,
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
                             "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
@@ -1595,6 +1620,7 @@ class AlfredAdminContext:
             speaker=speaker,
             label=label,
             q=q,
+            view="threads",
             limit=30,
         )
         chat_lbl = ""
@@ -7446,9 +7472,13 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             speaker=(qs.get("speaker") or [""])[0],
                             label=(qs.get("label") or [""])[0],
                             q=(qs.get("q") or [""])[0],
+                            view=(qs.get("view") or ["threads"])[0],
                             limit=int((qs.get("limit") or ["60"])[0]),
                         )
                     )
+                elif path == "/api/sentiment/thread":
+                    tkey = (qs.get("thread_key") or [""])[0]
+                    self._send_json(ctx.get_sentiment_thread_turns(tkey))
                 elif path == "/api/sentiment/backfill/status":
                     self._send_json(ctx.get_sentiment_backfill_status())
                 elif path == "/api/persons":

@@ -47,6 +47,7 @@ let dreamingPollTimer = null;
 let backfillPollTimer = null;
 let sentimentPollTimer = null;
 let sentimentActiveCat = "all";
+let sentimentActiveView = "threads";
 let sentimentLastOverview = null;
 let logAutoTailTimer = null;
 let dockerLogsRawCache = "";
@@ -7930,9 +7931,26 @@ function sentMeterHtml(score) {
   </span>`;
 }
 
+function sentArcBadgeHtml(arc, openSc, closeSc, turnCount) {
+  const map = {
+    resolution_positive: ["📉→📈 Napięcie → uspokojenie", "pill-ok"],
+    escalation: ["📈→📉 Eskalacja napięcia", "pill-err"],
+    sustained_positive: ["☀️ Stabilnie ciepły", "pill-ok"],
+    sustained_negative: ["⛈️ Utrzymujące się napięcie", "pill-err"],
+    mixed_dynamic: ["🌊 Zmienna dynamika", "pill-warn"],
+    steady_neutral: ["⚖️ Rzeczowy", "pill-muted"],
+  };
+  const [lbl, cls] = map[arc] || map.steady_neutral;
+  const deltaPart = (Number(turnCount || 1) >= 2 && Math.abs(Number(closeSc || 0) - Number(openSc || 0)) >= 0.14)
+    ? ` (${Number(openSc) >= 0 ? "+" : ""}${Number(openSc).toFixed(2)}→${Number(closeSc) >= 0 ? "+" : ""}${Number(closeSc).toFixed(2)})`
+    : "";
+  return `<span class="pill ${cls}" title="Przebieg emocji w trakcie wątku">${lbl}${deltaPart}</span>`;
+}
+
 function getSentimentQueryParams() {
   return {
     category: sentimentActiveCat || "all",
+    view: sentimentActiveView || "threads",
     days: Number($("#sent-days")?.value ?? 90),
     platform: ($("#sent-platform")?.value || "").trim(),
     chat_id: ($("#sent-chat")?.value || "").trim(),
@@ -8062,10 +8080,13 @@ function renderSentimentBackfillState(data) {
   const box = $("#sent-bf-status");
   if (!box) return;
   if (running) {
-    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Analizuję historię wypowiedzi i czatów…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
+    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Analizuję wątki rozmów i wypowiedzi…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
   } else if (job.status === "done" && job.result) {
     const r = job.result;
-    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono backfill sentymentu (${esc(job.elapsed_s ?? 0)} s): oceniono <strong>${r.scored ?? 0}</strong> wpisów (w domu L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong> • silnik: <code>${esc(r.analyzer || "e5+lexicon")}</code>).</div>`;
+    const thPart = r.threads_scored ? `<strong>${r.threads_scored}</strong> wątków rozmów (` : "";
+    const adjPart = r.context_adjusted ? `, skorygowano kontekstem: <strong>${r.context_adjusted}</strong>` : "";
+    const endParen = r.threads_scored ? ")" : "";
+    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono analizę wątków (${esc(job.elapsed_s ?? 0)} s): oceniono ${thPart}<strong>${r.scored ?? 0}</strong> wpisów — dom L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong>${adjPart}${endParen} • silnik: <code>${esc(r.analyzer || "e5+lexicon+thread")}</code>.</div>`;
   } else if (job.status === "error") {
     box.innerHTML = `<div class="alert alert-err">❌ Błąd backfillu sentymentu: ${esc(job.error || job.phase)}</div>`;
   } else {
@@ -8140,6 +8161,48 @@ async function runSentimentAiSummary() {
   }
 }
 
+async function toggleSentimentThreadTurns(btn, threadKey) {
+  const box = document.querySelector(`[data-sent-turns-box="${CSS.escape(threadKey)}"]`);
+  if (!box) return;
+  if (!box.classList.contains("hidden")) {
+    box.classList.add("hidden");
+    if (btn) btn.textContent = btn.dataset.closedLabel || "▸ Rozwiń wiadomości wątku";
+    return;
+  }
+  box.classList.remove("hidden");
+  if (btn) btn.textContent = "▾ Zwiń wiadomości wątku";
+  if (box.dataset.loaded === "1") return;
+  box.innerHTML = '<div class="muted-note">⏳ Ładuję wiadomości wątku z oceną kontekstową vs solo…</div>';
+  try {
+    const data = await apiJson(`/api/sentiment/thread?thread_key=${encodeURIComponent(threadKey)}`);
+    const turns = data.turns || [];
+    if (!turns.length) {
+      box.innerHTML = '<div class="muted-note">Brak pojedynczych wpisów w tym wątku.</div>';
+      box.dataset.loaded = "1";
+      return;
+    }
+    box.innerHTML = turns.map((t) => {
+      const spHtml = t.speaker_id
+        ? personLinkPillHtml(t.speaker_id, { label: t.speaker_name })
+        : `<strong>${esc(t.speaker_name)}</strong>`;
+      const scStr = `${Number(t.score) >= 0 ? "+" : ""}${Number(t.score).toFixed(2)}`;
+      const rawStr = t.raw_score != null ? `${Number(t.raw_score) >= 0 ? "+" : ""}${Number(t.raw_score).toFixed(2)}` : null;
+      const adjHtml = t.context_adjusted && rawStr !== null
+        ? `<span class="sent-ctx-badge" title="Bez kontekstu wątku pojedyncza wiadomość miała wynik ${rawStr}; kontekst rozmowy skorygował ją do ${scStr}">🎯 kontekst: ${scStr} (solo: ${rawStr})</span>`
+        : `<span class="pill ${t.label === "positive" ? "pill-ok" : (t.label === "negative" ? "pill-err" : "pill-muted")}" style="font-size:11px;padding:1px 6px">${scStr}</span>`;
+      return `<div class="sent-turn-row ${t.context_adjusted ? "is-adjusted" : ""}">
+        <span class="muted-note" style="font-size:11px;white-space:nowrap">${fmtTime(t.occurred_at)}</span>
+        ${spHtml}
+        ${adjHtml}
+        <span style="flex:1;min-width:180px">${renderTextWithKnownPersonsHtml(t.excerpt)}</span>
+      </div>`;
+    }).join("");
+    box.dataset.loaded = "1";
+  } catch (err) {
+    box.innerHTML = `<div class="alert alert-err">Błąd ładowania wątku: ${esc(err.message)}</div>`;
+  }
+}
+
 async function loadSentimentTab() {
   if (!personsCache.length) await loadPersonsDirectorySilent();
   const params = getSentimentQueryParams();
@@ -8151,9 +8214,14 @@ async function loadSentimentTab() {
   sentimentLastOverview = data;
   if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
 
-  // Highlight active category pill
+  const effectiveView = data.view || "threads";
+
+  // Highlight active category & view pills
   $$("#sent-cat-pills [data-sent-cat]").forEach((b) => {
     b.classList.toggle("btn-primary", (b.getAttribute("data-sent-cat") || "all") === sentimentActiveCat);
+  });
+  $$("#sent-view-pills [data-sent-view]").forEach((b) => {
+    b.classList.toggle("btn-primary", (b.getAttribute("data-sent-view") || "threads") === sentimentActiveView);
   });
 
   // Coverage & Analyzer pills
@@ -8161,12 +8229,13 @@ async function loadSentimentTab() {
   const covPill = $("#sent-coverage-pill");
   if (covPill) {
     const pend = cov.pending_total ?? 0;
-    covPill.textContent = `Pokrycie: ${cov.total_scored ?? 0} / ${cov.total_sources ?? 0} (${cov.pct_covered ?? 0}%)${pend > 0 ? ` • czeka: ${pend}` : ""}`;
+    const thTot = cov.threads_total ?? 0;
+    covPill.textContent = `Pokrycie: ${thTot} wątków / ${cov.total_scored ?? 0} z ${cov.total_sources ?? 0} wiad. (${cov.pct_covered ?? 0}%)${pend > 0 ? ` • czeka: ${pend}` : ""}`;
     covPill.className = `pill ${pend > 0 ? "pill-warn" : "pill-ok"}`;
   }
   const anPill = $("#sent-analyzer-pill");
   if (anPill) {
-    anPill.textContent = `Silnik: ${data.analyzer_mode === "e5+lexicon" ? "E5 1024-dim + leksykon PL" : "leksykon PL"}`;
+    anPill.textContent = `Silnik: ${String(data.analyzer_mode || "").includes("e5") ? "E5 1024-dim + Kontekst wątku" : "leksykon PL + Kontekst wątku"}`;
   }
 
   // Backfill state
@@ -8204,7 +8273,7 @@ async function loadSentimentTab() {
     if (Array.from(spSel.options).some((o) => o.value === prevS)) spSel.value = prevS;
   }
 
-  // Descriptive narrative card (prefer latest saved Gemma AI report for this exact filter when sample count matches closely, else instant summary)
+  // Descriptive narrative card
   const aiRep = data.latest_ai_report;
   const instRep = data.descriptive_summary;
   if (aiRep && aiRep.narrative && Math.abs((aiRep.sample_count || 0) - (data.summary?.total || 0)) <= Math.max(5, Math.round((data.summary?.total || 0) * 0.15))) {
@@ -8221,9 +8290,17 @@ async function loadSentimentTab() {
   const trendBadge = td != null
     ? `<span class="pill ${td >= 0.04 ? "pill-ok" : (td <= -0.04 ? "pill-err" : "pill-muted")}">${td >= 0 ? "↑ +" : "↓ "}${Number(td).toFixed(2)} vs poprz. okres</span>`
     : '<span class="pill pill-muted">brak poprz. okresu</span>';
+  const ctxBadge = (s.context_adjusted_count || 0) > 0
+    ? `<span class="pill pill-blue" title="Liczba pojedynczych wiadomości, których wynik lub etykieta zostały skorygowane po uwzględnieniu całego wątku rozmowy">🎯 Korekta kontekstem: ${s.context_adjusted_count} (${s.context_adjusted_pct ?? 0}%)</span>`
+    : "";
   const emoChips = (s.top_emotions || []).slice(0, 4)
     .map((e) => `<span class="pill pill-blue">${esc(e.emotion)} (${e.count})</span>`)
     .join(" ") || '<span class="muted-note">—</span>';
+  const arcs = s.arc_counts || {};
+  const arcMini = [
+    arcs.resolution_positive ? `<span class="pill pill-ok" title="Wątki, w których początkowe napięcie zostało rozładowane">📉→📈 Rozładowane: ${arcs.resolution_positive}</span>` : "",
+    arcs.escalation ? `<span class="pill pill-err" title="Wątki z eskalacją napięcia">📈→📉 Eskalacje: ${arcs.escalation}</span>` : "",
+  ].filter(Boolean).join(" ");
   const catMap = {};
   for (const c of (data.by_category || [])) catMap[c.category] = c;
   const catCompareHtml = [
@@ -8237,29 +8314,34 @@ async function loadSentimentTab() {
     return `<button type="button" class="chip" style="padding:3px 8px;font-size:11.5px" data-sent-jump-cat="${ck}">${lbl}: <strong style="color:${col}">${vTxt}</strong></button>`;
   }).join(" ");
 
+  const unitBadge = effectiveView === "threads"
+    ? `${s.threads_total ?? s.total ?? 0} wątków / ${s.messages_total ?? 0} wiad.`
+    : `${s.total ?? 0} wiad. (${s.threads_total ?? 0} wątków)`;
+
   const kpiGrid = $("#sent-kpi-grid");
   if (kpiGrid) {
     kpiGrid.innerHTML = `
       <div class="kpi-card">
-        <div class="kpi-title">Indeks nastroju (0–100)</div>
+        <div class="kpi-title">Indeks nastroju ${effectiveView === "threads" ? "wątków" : "wiad."} (0–100)</div>
         <div class="kpi-value" style="color:${sentScoreColor(avg)}">${moodIdx} <span style="font-size:14px;color:var(--text-muted)">(${avg >= 0 ? "+" : ""}${avg.toFixed(2)})</span></div>
-        <div class="kpi-sub mt-4">${trendBadge}</div>
+        <div class="dbg-pills mt-4">${trendBadge} ${ctxBadge}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-title">Rozkład polaryzacji (${s.total ?? 0})</div>
+        <div class="kpi-title">Rozkład polaryzacji (${unitBadge})</div>
         <div class="kpi-sub mt-4">😊 ${s.positive_pct ?? 0}% (${s.positive_cnt ?? 0}) • ⚖️ ${s.neutral_pct ?? 0}% (${s.neutral_cnt ?? 0}) • ⚡ ${s.negative_pct ?? 0}% (${s.negative_cnt ?? 0})</div>
         <div class="sent-split-bar" title="Pozytywne / Neutralne / Napięte">
           <div class="sent-split-pos" style="width:${s.positive_pct ?? 0}%"></div>
           <div class="sent-split-neu" style="width:${s.neutral_pct ?? 0}%"></div>
           <div class="sent-split-neg" style="width:${s.negative_pct ?? 0}%"></div>
         </div>
+        ${arcMini ? `<div class="dbg-pills mt-4">${arcMini}</div>` : ""}
       </div>
       <div class="kpi-card">
         <div class="kpi-title">Dominujące emocje i tony</div>
         <div class="dbg-pills mt-4">${emoChips}</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-title">Porównanie kategorii</div>
+        <div class="kpi-title">Porównanie kategorii (${effectiveView === "threads" ? "wg wątków" : "wg wiad."})</div>
         <div class="quick-prompts mt-4">${catCompareHtml}</div>
       </div>`;
   }
@@ -8276,10 +8358,11 @@ async function loadSentimentTab() {
       const pHtml = sp.speaker_id
         ? personLinkPillHtml(sp.speaker_id, { label: sp.speaker_name })
         : `<strong>${esc(sp.speaker_name)}</strong>`;
+      const thPart = sp.threads_cnt != null ? `<strong>${sp.threads_cnt}</strong> w. / ` : "";
       return `<tr class="sent-row-clickable" data-sent-pick-speaker="${esc(pVal)}" title="Kliknij, aby filtrować analizę dla tej osoby">
         <td>${pHtml}</td>
         <td>${sentMeterHtml(sp.avg_score)}</td>
-        <td class="muted-note"><strong>${sp.total}</strong> (😊${sp.positive_cnt} / ⚖️${sp.neutral_cnt} / ⚡${sp.negative_cnt})</td>
+        <td class="muted-note">${thPart}<strong>${sp.total}</strong> (😊${sp.positive_cnt} / ⚖️${sp.neutral_cnt} / ⚡${sp.negative_cnt})</td>
       </tr>`;
     }).join("") || '<tr><td colspan="3" class="muted-note">Brak danych wg osób</td></tr>';
   }
@@ -8290,37 +8373,103 @@ async function loadSentimentTab() {
     const chs = data.by_chat || [];
     chTbody.innerHTML = chs.map((ch) => {
       const thrBtn = ch.platform !== "voice"
-        ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(ch.platform)}" data-chat-id="${esc(ch.chat_id)}" data-chat-name="${esc(ch.chat_name)}" title="Otwórz wątek czatu">💬</button>`
+        ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(ch.platform)}" data-chat-id="${esc(ch.chat_id)}" data-chat-name="${esc(ch.chat_name)}" title="Otwórz pełny wątek czatu">💬</button>`
         : "";
+      const cntTxt = ch.threads_cnt != null && ch.messages_cnt != null
+        ? `<strong>${ch.threads_cnt}</strong> w. / ${ch.messages_cnt} wiad. (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})`
+        : `<strong>${ch.total}</strong> (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})`;
       return `<tr class="sent-row-clickable" data-sent-pick-chat="${esc(ch.chat_id)}" title="Kliknij, aby filtrować analizę dla tego czatu / strefy">
         <td><strong>${esc(ch.chat_name)}</strong>${thrBtn}<div class="mt-4">${sentCatBadgeHtml(ch.category)} <span class="pill pill-muted">${esc(ch.platform)}</span></div></td>
         <td>${sentMeterHtml(ch.avg_score)}</td>
-        <td class="muted-note"><strong>${ch.total}</strong> (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})</td>
+        <td class="muted-note">${cntTxt}</td>
       </tr>`;
     }).join("") || '<tr><td colspan="3" class="muted-note">Brak danych wg czatów / stref</td></tr>';
   }
 
-  // Scored items drilldown table
-  const items = data.items || [];
-  if ($("#sent-items-pill")) $("#sent-items-pill").textContent = `${items.length} z ${s.total ?? 0} wpisów`;
+  // Drilldown table: Thread-first (default) OR Contextual Messages
+  const dTitle = $("#sent-drilldown-title");
+  const dSub = $("#sent-drilldown-sub");
+  const theadRow = $("#sent-items-thead-row");
   const itTbody = $("#sent-items-tbody");
-  if (itTbody) {
-    itTbody.innerHTML = items.map((it) => {
-      const spHtml = it.speaker_id
-        ? personLinkPillHtml(it.speaker_id, { label: it.speaker_name })
-        : `<strong>${esc(it.speaker_name)}</strong>`;
-      const emosHtml = (it.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
-      const thrBtn = it.source_kind === "message"
-        ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(it.platform)}" data-chat-id="${esc(it.chat_id)}" data-chat-name="${esc(it.chat_name)}" title="Podgląd wątku">💬</button>`
-        : "";
-      return `<tr>
-        <td class="col-time">${fmtTime(it.occurred_at)}</td>
-        <td>${sentCatBadgeHtml(it.category)}<div class="muted-note mt-4"><strong>${esc(it.chat_name || it.platform)}</strong>${thrBtn}</div></td>
-        <td>${spHtml}</td>
-        <td>${sentLabelBadgeHtml(it.label, it.score)}<div class="dbg-pills mt-4">${emosHtml}</div></td>
-        <td>${renderTextWithKnownPersonsHtml(it.excerpt)}</td>
-      </tr>`;
-    }).join("") || '<tr><td colspan="5" class="muted-note">Brak ocenionych wypowiedzi / wiadomości dla wybranych filtrów. Kliknij „📥 Uruchom Backfill sentymentu” powyżej.</td></tr>';
+
+  if (effectiveView === "threads" && (data.threads || []).length > 0) {
+    const threads = data.threads || [];
+    if (dTitle) dTitle.textContent = "🧵 Ocenione wątki rozmów (analiza kontekstowa)";
+    if (dSub) dSub.innerHTML = "Każdy wątek oceniany jest jako spójny dialog (z łączeniem wypowiedzi i przebiegiem emocji od początku do końca). Kliknij <strong>Rozwiń wiadomości</strong>, aby zobaczyć ocenę kontekstową vs solo.";
+    if (theadRow) {
+      theadRow.innerHTML = "<th>Czas / Skala</th><th>Źródło / Kategoria</th><th>Uczestnicy</th><th>Sentyment wątku &amp; Przebieg</th><th>Kontekst rozmowy i przebieg dialogu</th>";
+    }
+    if ($("#sent-items-pill")) $("#sent-items-pill").textContent = `${threads.length} z ${s.threads_total ?? threads.length} wątków`;
+    if (itTbody) {
+      itTbody.innerHTML = threads.map((th) => {
+        const parts = (th.participants || []).slice(0, 3).map((p) =>
+          p.speaker_id
+            ? personLinkPillHtml(p.speaker_id, { label: p.speaker_name })
+            : `<span class="pill pill-muted">${esc(p.speaker_name)}</span>`
+        ).join(" ");
+        const extraP = (th.participants || []).length > 3
+          ? ` <span class="muted-note">+${th.participants.length - 3}</span>`
+          : "";
+        const emosHtml = (th.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+        const thrBtn = th.source_kind === "message"
+          ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(th.platform)}" data-chat-id="${esc(th.chat_id)}" data-chat-name="${esc(th.chat_name)}" title="Otwórz cały czat">💬</button>`
+          : "";
+        const l2Badge = th.l2_session_id ? ' <span class="pill pill-purple" title="Powiązany z wątkiem pamięci L2">L2</span>' : "";
+        const expLabel = `▸ Rozwiń wiadomości (${th.message_count})`;
+        return `<tr>
+          <td class="col-time">
+            <div>${fmtTime(th.ended_at)}</div>
+            <div class="dbg-pills mt-4"><span class="pill pill-blue">${th.message_count} wiad.</span>${l2Badge}</div>
+          </td>
+          <td>${sentCatBadgeHtml(th.category)}<div class="muted-note mt-4"><strong>${esc(th.chat_name || th.platform)}</strong>${thrBtn}</div></td>
+          <td><div class="dbg-pills">${parts}${extraP}</div></td>
+          <td>
+            ${sentLabelBadgeHtml(th.label, th.score)}
+            <div class="dbg-pills mt-4">${sentArcBadgeHtml(th.arc, th.opening_score, th.closing_score, th.turn_count)}</div>
+            <div class="dbg-pills mt-4">${emosHtml}</div>
+          </td>
+          <td>
+            <div class="sent-thread-topic">${renderTextWithKnownPersonsHtml(th.topic || "Wątek rozmowy")}</div>
+            <div class="sent-thread-dialogue">${renderTextWithKnownPersonsHtml(th.dialogue_preview || "")}</div>
+            <div class="sent-thread-note">${esc(th.context_note || "")}</div>
+            <div class="mt-4">
+              <button type="button" class="btn btn-secondary btn-xs" data-sent-expand-thread="${esc(th.thread_key)}" data-closed-label="${esc(expLabel)}">${esc(expLabel)}</button>
+            </div>
+            <div class="sent-turns-box hidden" data-sent-turns-box="${esc(th.thread_key)}"></div>
+          </td>
+        </tr>`;
+      }).join("");
+    }
+  } else {
+    const items = data.items || [];
+    if (dTitle) dTitle.textContent = "💬 Ocenione wypowiedzi i wiadomości (z korektą kontekstu wątku)";
+    if (dSub) dSub.innerHTML = "Pojedyncze wypowiedzi/wiadomości wraz z porównaniem oceny w kontekście wątku vs oceny w izolacji (<code>solo</code>).";
+    if (theadRow) {
+      theadRow.innerHTML = "<th>Data</th><th>Źródło / Kategoria</th><th>Osoba</th><th>Sentyment (kontekst vs solo)</th><th>Fragment wypowiedzi / wiadomości</th>";
+    }
+    if ($("#sent-items-pill")) $("#sent-items-pill").textContent = `${items.length} z ${s.messages_total ?? s.total ?? 0} wpisów`;
+    if (itTbody) {
+      itTbody.innerHTML = items.map((it) => {
+        const spHtml = it.speaker_id
+          ? personLinkPillHtml(it.speaker_id, { label: it.speaker_name })
+          : `<strong>${esc(it.speaker_name)}</strong>`;
+        const emosHtml = (it.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+        const thrBtn = it.source_kind === "message"
+          ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(it.platform)}" data-chat-id="${esc(it.chat_id)}" data-chat-name="${esc(it.chat_name)}" title="Podgląd czatu">💬</button>`
+          : "";
+        const rawStr = it.raw_score != null ? `${Number(it.raw_score) >= 0 ? "+" : ""}${Number(it.raw_score).toFixed(2)}` : null;
+        const adjBadge = it.context_adjusted && rawStr !== null
+          ? `<div class="mt-4"><span class="sent-ctx-badge" title="Bez kontekstu rozmowy ta pojedyncza wiadomość miała wynik ${rawStr}">🎯 skorygowano kontekstem (solo: ${rawStr})</span></div>`
+          : "";
+        return `<tr>
+          <td class="col-time">${fmtTime(it.occurred_at)}</td>
+          <td>${sentCatBadgeHtml(it.category)}<div class="muted-note mt-4"><strong>${esc(it.chat_name || it.platform)}</strong>${thrBtn}</div></td>
+          <td>${spHtml}</td>
+          <td>${sentLabelBadgeHtml(it.label, it.score)}${adjBadge}<div class="dbg-pills mt-4">${emosHtml}</div></td>
+          <td>${renderTextWithKnownPersonsHtml(it.excerpt)}</td>
+        </tr>`;
+      }).join("") || '<tr><td colspan="5" class="muted-note">Brak ocenionych wątków/wiadomości dla wybranych filtrów. Kliknij „📥 Uruchom Backfill sentymentu” powyżej.</td></tr>';
+    }
   }
 }
 
@@ -10381,6 +10530,18 @@ document.addEventListener("DOMContentLoaded", () => {
     sentimentActiveCat = btn.getAttribute("data-sent-cat") || "all";
     if ($("#sent-chat")) $("#sent-chat").value = "";
     loadSentimentTab().catch((err) => showToast(err.message, true));
+  });
+  $("#sent-view-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sent-view]");
+    if (!btn) return;
+    sentimentActiveView = btn.getAttribute("data-sent-view") || "threads";
+    loadSentimentTab().catch((err) => showToast(err.message, true));
+  });
+  $("#sent-items-tbody")?.addEventListener("click", (e) => {
+    const expBtn = e.target.closest("[data-sent-expand-thread]");
+    if (!expBtn) return;
+    const tkey = expBtn.getAttribute("data-sent-expand-thread") || "";
+    if (tkey) toggleSentimentThreadTurns(expBtn, tkey).catch((err) => showToast(err.message, true));
   });
   ["#sent-days", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label"].forEach((sel) => {
     $(sel)?.addEventListener("change", () => loadSentimentTab().catch((err) => showToast(err.message, true)));

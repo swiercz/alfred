@@ -475,12 +475,14 @@ def run_daemon(
         while not stop.is_set():
             try:
                 res = sentiment_engine.score_pending(limit=80, include_vaults=True)
-                if res.get("scored"):
+                if res.get("scored") or res.get("threads_scored"):
                     log.info(
-                        "Live sentiment scored %d new item(s) (L1=%d, chats=%d, analyzer=%s)",
-                        res["scored"],
+                        "Live sentiment scored %d thread(s) / %d item(s) (L1=%d, chats=%d, ctx_adj=%d, analyzer=%s)",
+                        res.get("threads_scored", 0),
+                        res.get("scored", 0),
                         res.get("l1_scored", 0),
                         res.get("messages_scored", 0),
+                        res.get("context_adjusted", 0),
                         res.get("analyzer"),
                     )
             except Exception as exc:
