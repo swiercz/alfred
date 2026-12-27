@@ -1560,15 +1560,15 @@
         return;
       }
 
-      const ignBtn = t.closest?.("[data-inbox-ignore-a]");
-      if (ignBtn) {
+      const dupIgnBtn = t.closest?.("[data-inbox-ignore-a]");
+      if (dupIgnBtn) {
         try {
           await apiJson("/api/kg/duplicates/ignore", {
             method: "POST",
             body: JSON.stringify({
-              entity_a_id: Number(ignBtn.dataset.inboxIgnoreA),
-              entity_b_id: Number(ignBtn.dataset.inboxIgnoreB),
-              reason: String(ignBtn.dataset.inboxIgnoreReason || ""),
+              entity_a_id: Number(dupIgnBtn.dataset.inboxIgnoreA),
+              entity_b_id: Number(dupIgnBtn.dataset.inboxIgnoreB),
+              reason: String(dupIgnBtn.dataset.inboxIgnoreReason || ""),
             }),
           });
           showToast("🙈 Zignorowano parę — nie będzie już sugerowana jako duplikat");
@@ -1619,17 +1619,17 @@
         return;
       }
 
-      const ignBtn = t.closest?.("[data-thread-ignore-id]");
-      if (ignBtn) {
+      const threadIgnBtn = t.closest?.("[data-thread-ignore-id]");
+      if (threadIgnBtn) {
         try {
           await apiJson("/api/memory/messages/ignore", {
             method: "POST",
             body: JSON.stringify({
-              msg_ids: [Number(ignBtn.dataset.threadIgnoreId)],
-              ignore: ignBtn.dataset.threadIgnoreVal === "1",
+              msg_ids: [Number(threadIgnBtn.dataset.threadIgnoreId)],
+              ignore: threadIgnBtn.dataset.threadIgnoreVal === "1",
             }),
           });
-          showToast(ignBtn.dataset.threadIgnoreVal === "1" ? "Wiadomość wykluczona z L2/L3" : "Przywrócono wiadomość do L2/L3");
+          showToast(threadIgnBtn.dataset.threadIgnoreVal === "1" ? "Wiadomość wykluczona z L2/L3" : "Przywrócono wiadomość do L2/L3");
           if (currentThreadCtx) ext.openChatThread(currentThreadCtx);
         } catch (err) {
           showToast(err.message, true);

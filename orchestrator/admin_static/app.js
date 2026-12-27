@@ -683,7 +683,16 @@ async function refreshActiveTab() {
     if (activeTab !== "overview" && activeTab !== "chat" && activeTab !== "home") {
       pingHeaderStatus({ silent: true });
     }
-    if (activeTab === "home") await window.AlfredExt?.loadHomeTab?.();
+    if (activeTab === "home") {
+      if (window.AlfredExt?.loadHomeTab) {
+        await window.AlfredExt.loadHomeTab();
+      } else {
+        const kpiWrap = $("#home-kpi-cards");
+        if (kpiWrap) {
+          kpiWrap.innerHTML = `<div class="alert alert-err" style="grid-column:1 / -1">Nie udało się zainicjować modułu Pulpitu (<code>extensions.js</code>). Odśwież stronę (<code>Ctrl+Shift+R</code>) lub sprawdź konsolę przeglądarki.</div>`;
+        }
+      }
+    }
     else if (activeTab === "overview") await loadOverview();
     else if (activeTab === "proactive") await loadProactiveTab(false);
     else if (activeTab === "memory") await loadMemory();
