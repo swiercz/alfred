@@ -111,6 +111,7 @@ from .privacy import (
     filter_l3_facts,
 )
 from .proactive import NotificationBroker, ProactiveAlert, ProactiveMonitor, TravelTimeEstimator
+from .sentiment import SentimentEngine, build_descriptive_summary, generate_gemma_narrative_summary
 from .router import (
     RouteTarget,
     agenda_horizon_days,
@@ -1233,6 +1234,23 @@ class AlfredAdminContext:
             "result": None,
             "error": None,
         }
+        self._sentiment_lock = threading.Lock()
+        self._sentiment_state: dict[str, Any] = {
+            "running": False,
+            "job_id": None,
+            "phase": "idle",
+            "status": "idle",
+            "category": "all",
+            "days": 0,
+            "force_recompute": False,
+            "progress": {},
+            "started_at": None,
+            "finished_at": None,
+            "started_mono": None,
+            "elapsed_s": 0.0,
+            "result": None,
+            "error": None,
+        }
         self.pg = pg or PostgresStore()
         self.redis_host = redis_host or os.environ.get("ALFRED_REDIS_HOST", "127.0.0.1")
         self.redis_port = int(redis_port or os.environ.get("ALFRED_REDIS_PORT", "6379"))
@@ -1346,9 +1364,285 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.warning("Admin startup: could not attach semantic embedder to past-L2 detector: %s", exc)
 
+        self.sentiment = SentimentEngine(pg=self.pg, embedder=self.embedder)
+        if self.sentiment.analyzer.semantic_active:
+            log.info("Admin startup: attached %s semantic index to PolishSentimentAnalyzer", type(self.embedder).__name__)
+
         from orchestrator.admin_extensions import AdminExtensions  # noqa: PLC0415
 
         self.ext = AdminExtensions(self)
+
+    # ------------------------------------------------------------------
+    # Sentiment Analysis (100% Local: Ongoing + Backfill + Summaries)
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _sentiment_filter_key(
+        *,
+        category: str,
+        days: int,
+        platform: str,
+        chat_id: str,
+        zone: str,
+        speaker: str,
+        include_vaults: bool,
+    ) -> str:
+        return "|".join(
+            [
+                (category or "all").strip().lower(),
+                str(int(days or 0)),
+                (platform or "").strip().lower(),
+                (chat_id or "").strip(),
+                (zone or "").strip().lower(),
+                (speaker or "").strip().lower(),
+                "dbg" if include_vaults else "pub",
+            ]
+        )
+
+    def _sentiment_job_snapshot(self) -> dict[str, Any]:
+        with self._sentiment_lock:
+            st = dict(self._sentiment_state)
+            if st.get("running") and st.get("started_mono"):
+                st["elapsed_s"] = round(max(0.0, time.monotonic() - float(st["started_mono"])), 1)
+            st.pop("started_mono", None)
+            return st
+
+    def get_sentiment_backfill_status(self) -> dict[str, Any]:
+        return {"job": self._sentiment_job_snapshot()}
+
+    def get_sentiment_overview(
+        self,
+        *,
+        category: str = "all",
+        days: int = 30,
+        platform: str = "",
+        chat_id: str = "",
+        zone: str = "",
+        speaker: str = "",
+        label: str = "",
+        q: str = "",
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        include_vaults = bool(self.debug_mode)
+        ov = self.pg.query_sentiment_overview(
+            category=category,
+            days=days,
+            platform=platform,
+            chat_id=chat_id,
+            zone=zone,
+            speaker=speaker,
+            label=label,
+            q=q,
+            include_vaults=include_vaults,
+            limit=limit,
+        )
+        chat_lbl = ""
+        if chat_id:
+            for c in (ov.get("filters_meta") or {}).get("chats") or []:
+                if c.get("chat_id") == chat_id:
+                    chat_lbl = str(c.get("chat_name") or chat_id)
+                    break
+            if not chat_lbl:
+                chat_lbl = chat_id
+        elif zone:
+            chat_lbl = f"Dom: {zone}"
+        sp_lbl = ""
+        if speaker:
+            for s in (ov.get("filters_meta") or {}).get("speakers") or []:
+                if (s.get("speaker_id") or "").lower() == speaker.lower() or (s.get("key") or "").lower() == speaker.lower():
+                    sp_lbl = str(s.get("speaker_name") or speaker)
+                    break
+            if not sp_lbl:
+                sp_lbl = speaker
+
+        desc = build_descriptive_summary(
+            category=ov["filters"]["category"],
+            days=ov["filters"]["days"],
+            summary=ov["summary"],
+            by_category=ov["by_category"],
+            by_speaker=ov["by_speaker"],
+            by_chat=ov["by_chat"],
+            timeline=ov["timeline"],
+            chat_filter_label=chat_lbl,
+            speaker_filter_label=sp_lbl,
+        )
+        fkey = self._sentiment_filter_key(
+            category=ov["filters"]["category"],
+            days=ov["filters"]["days"],
+            platform=ov["filters"]["platform"],
+            chat_id=ov["filters"]["chat_id"],
+            zone=ov["filters"]["zone"],
+            speaker=ov["filters"]["speaker"],
+            include_vaults=include_vaults,
+        )
+        ai_rep = None
+        if hasattr(self.pg, "load_latest_sentiment_report"):
+            try:
+                ai_rep = self.pg.load_latest_sentiment_report(fkey)
+            except Exception:
+                ai_rep = None
+        ov["descriptive_summary"] = desc
+        ov["latest_ai_report"] = ai_rep
+        ov["backfill_job"] = self._sentiment_job_snapshot()
+        ov["analyzer_mode"] = "e5+lexicon" if self.sentiment.analyzer.semantic_active else "lexicon"
+        return ov
+
+    def start_sentiment_backfill(
+        self,
+        *,
+        days: int | None = None,
+        category: str = "all",
+        force_recompute: bool = False,
+        sync: bool = False,
+    ) -> dict[str, Any]:
+        eff_days = 0 if (days is None or int(days) <= 0) else min(int(days), 3650)
+        cat = (category or "all").strip().lower()
+        if cat not in ("all", "residents_dm", "home_voice", "group_chats", "other_dm"):
+            cat = "all"
+        include_vaults = bool(self.debug_mode)
+
+        with self._sentiment_lock:
+            if self._sentiment_state.get("running"):
+                raise RuntimeError("Backfill analizy sentymentu już działa — poczekaj na zakończenie.")
+            job_id = f"sent-{uuid.uuid4().hex[:8]}"
+            self._sentiment_state = {
+                "running": True,
+                "job_id": job_id,
+                "phase": "Uruchamianie analizy sentymentu (100% lokalnie)…",
+                "status": "running",
+                "category": cat,
+                "days": eff_days,
+                "force_recompute": bool(force_recompute),
+                "progress": {},
+                "started_at": dt.datetime.now().astimezone().isoformat(),
+                "finished_at": None,
+                "started_mono": time.monotonic(),
+                "elapsed_s": 0.0,
+                "result": None,
+                "error": None,
+            }
+
+        def _on_prog(prog: dict[str, Any]) -> None:
+            with self._sentiment_lock:
+                self._sentiment_state["progress"] = dict(prog)
+                self._sentiment_state["phase"] = (
+                    f"Analizuję paczkę #{prog.get('batches', 1)}: oceniono {prog.get('scored', 0)} wpisów "
+                    f"(w domu L1: {prog.get('l1_scored', 0)}, czaty: {prog.get('messages_scored', 0)})…"
+                )
+
+        def _runner() -> None:
+            try:
+                res = self.sentiment.run_backfill(
+                    days=eff_days if eff_days > 0 else None,
+                    category=cat,
+                    force_recompute=bool(force_recompute),
+                    include_vaults=include_vaults,
+                    batch_size=80,
+                    progress_cb=_on_prog,
+                )
+                with self._sentiment_lock:
+                    mono = self._sentiment_state.get("started_mono")
+                    self._sentiment_state.update(
+                        {
+                            "running": False,
+                            "phase": f"Zakończono: oceniono {res.get('scored', 0)} wpisów",
+                            "status": "done",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "result": res,
+                            "error": None,
+                        }
+                    )
+            except Exception as exc:
+                log.exception("Sentiment backfill job %s failed", job_id)
+                with self._sentiment_lock:
+                    mono = self._sentiment_state.get("started_mono")
+                    self._sentiment_state.update(
+                        {
+                            "running": False,
+                            "phase": f"Błąd: {exc}",
+                            "status": "error",
+                            "finished_at": dt.datetime.now().astimezone().isoformat(),
+                            "elapsed_s": round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0,
+                            "error": str(exc),
+                        }
+                    )
+
+        if sync:
+            _runner()
+        else:
+            threading.Thread(target=_runner, name=f"sentiment-bf-{job_id}", daemon=True).start()
+        return self.get_sentiment_backfill_status()
+
+    def generate_sentiment_narrative(
+        self,
+        *,
+        category: str = "all",
+        days: int = 30,
+        platform: str = "",
+        chat_id: str = "",
+        zone: str = "",
+        speaker: str = "",
+        label: str = "",
+        q: str = "",
+    ) -> dict[str, Any]:
+        ov = self.get_sentiment_overview(
+            category=category,
+            days=days,
+            platform=platform,
+            chat_id=chat_id,
+            zone=zone,
+            speaker=speaker,
+            label=label,
+            q=q,
+            limit=30,
+        )
+        chat_lbl = ""
+        if chat_id:
+            for c in (ov.get("filters_meta") or {}).get("chats") or []:
+                if c.get("chat_id") == chat_id:
+                    chat_lbl = str(c.get("chat_name") or chat_id)
+                    break
+        elif zone:
+            chat_lbl = f"Dom: {zone}"
+        sp_lbl = ""
+        if speaker:
+            for s in (ov.get("filters_meta") or {}).get("speakers") or []:
+                if (s.get("speaker_id") or "").lower() == speaker.lower() or (s.get("key") or "").lower() == speaker.lower():
+                    sp_lbl = str(s.get("speaker_name") or speaker)
+                    break
+
+        report = generate_gemma_narrative_summary(
+            llm=self.llm,
+            category=ov["filters"]["category"],
+            days=ov["filters"]["days"],
+            overview=ov,
+            chat_filter_label=chat_lbl,
+            speaker_filter_label=sp_lbl,
+        )
+        fkey = self._sentiment_filter_key(
+            category=ov["filters"]["category"],
+            days=ov["filters"]["days"],
+            platform=ov["filters"]["platform"],
+            chat_id=ov["filters"]["chat_id"],
+            zone=ov["filters"]["zone"],
+            speaker=ov["filters"]["speaker"],
+            include_vaults=bool(self.debug_mode),
+        )
+        saved = report
+        if hasattr(self.pg, "save_sentiment_report") and int(report.get("sample_count") or 0) > 0:
+            saved = self.pg.save_sentiment_report(
+                filter_key=fkey,
+                category=ov["filters"]["category"],
+                platform=ov["filters"]["platform"] or None,
+                chat_id=ov["filters"]["chat_id"] or None,
+                speaker_id=ov["filters"]["speaker"] or None,
+                days=ov["filters"]["days"],
+                scope="PRIVATE:przemek" if self.debug_mode and ov["filters"]["category"] == "other_dm" else "HOUSEHOLD",
+                avg_score=float((ov.get("summary") or {}).get("avg_score") or 0.0),
+                report=report,
+            )
+        return {"ok": True, "report": saved}
 
     def _build_turn_handler(self) -> TurnHandler:
         ha = HomeAssistantClient(safety=self.safety, on_house_mode=self.privacy_store.set_house_mode)
@@ -7141,6 +7435,22 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/proactive/overview":
                     refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
                     self._send_json(ctx.proactive_overview(force_refresh_calendar=refresh))
+                elif path == "/api/sentiment/overview":
+                    self._send_json(
+                        ctx.get_sentiment_overview(
+                            category=(qs.get("category") or ["all"])[0],
+                            days=int((qs.get("days") or ["30"])[0]),
+                            platform=(qs.get("platform") or [""])[0],
+                            chat_id=(qs.get("chat_id") or [""])[0],
+                            zone=(qs.get("zone") or [""])[0],
+                            speaker=(qs.get("speaker") or [""])[0],
+                            label=(qs.get("label") or [""])[0],
+                            q=(qs.get("q") or [""])[0],
+                            limit=int((qs.get("limit") or ["60"])[0]),
+                        )
+                    )
+                elif path == "/api/sentiment/backfill/status":
+                    self._send_json(ctx.get_sentiment_backfill_status())
                 elif path == "/api/persons":
                     self._send_json(ctx.list_persons_overview())
                 elif path == "/api/persons/contacts":
@@ -8144,6 +8454,32 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     )
                 elif path == "/api/memory/backfill-embeddings":
                     self._send_json(ctx.ext.backfill_missing_embeddings(limit=int(body.get("limit") or 50)))
+                elif path == "/api/sentiment/backfill":
+                    raw_days = body.get("days")
+                    d_val = int(raw_days) if raw_days is not None and str(raw_days).strip() != "" else None
+                    try:
+                        st = ctx.start_sentiment_backfill(
+                            days=d_val,
+                            category=str(body.get("category") or "all"),
+                            force_recompute=bool(body.get("force_recompute", False)),
+                            sync=bool(body.get("sync", False)),
+                        )
+                        self._send_json(st, status=200 if body.get("sync") else 202)
+                    except RuntimeError as conflict_exc:
+                        self._send_json({"error": str(conflict_exc), **ctx.get_sentiment_backfill_status()}, status=409)
+                elif path == "/api/sentiment/summary":
+                    self._send_json(
+                        ctx.generate_sentiment_narrative(
+                            category=str(body.get("category") or "all"),
+                            days=int(body.get("days") if body.get("days") is not None else 30),
+                            platform=str(body.get("platform") or ""),
+                            chat_id=str(body.get("chat_id") or ""),
+                            zone=str(body.get("zone") or ""),
+                            speaker=str(body.get("speaker") or ""),
+                            label=str(body.get("label") or ""),
+                            q=str(body.get("q") or ""),
+                        )
+                    )
                 elif path == "/api/memory/rag-test":
                     self._send_json(
                         ctx.ext.rag_playground_search(

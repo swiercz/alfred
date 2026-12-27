@@ -44,6 +44,7 @@ GEMMA_SKILLS = frozenset({
     "message-digest",
     "needs-action-today",
     "voice-note",
+    "sentiment-summary",
 })
 
 log = logging.getLogger("alfred.llm_client")
@@ -257,6 +258,7 @@ class LocalLLMClient:
         image_data_url: str | None = None,
         tools: list[dict[str, Any]] | None = None,
         extra_body: Mapping[str, Any] | None = None,
+        slot_override: str | None = None,
     ) -> dict[str, Any]:
         """Send a skill request to the appropriate local llama-server endpoint.
 
@@ -271,6 +273,8 @@ class LocalLLMClient:
             tools=tools,
             extra_body=extra_body,
         )
+        if slot_override and slot_override in self.urls:
+            slot = slot_override
         if skill_name == "weekly-dreaming" and self.weekly_url:
             try:
                 return self._post_chat(self.weekly_url, body, lock_key="weekly")

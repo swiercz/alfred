@@ -1,0 +1,46 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "headline",
+    "atmosphere_label",
+    "summary_narrative",
+    "highlights_positive",
+    "tension_sources",
+    "communication_dynamics",
+    "recommendations"
+  ],
+  "properties": {
+    "headline": {
+      "type": "string",
+      "description": "Jednozdaniowy nagłówek podsumowujący ogólny ton komunikacji."
+    },
+    "atmosphere_label": {
+      "type": "string",
+      "description": "Krótka etykieta nastroju (2-5 słów), np. 'Pogodny i wspierający', 'Rzeczowy z chwilami zmęczenia'."
+    },
+    "summary_narrative": {
+      "type": "string",
+      "description": "Główny zbiorczy opis analizy sentymentu (3-6 zdań po polsku) łączący nastrój, trend i główne wątki."
+    },
+    "highlights_positive": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Lista 1-4 konkretnych czynników/tematów budujących pozytywną atmosferę."
+    },
+    "tension_sources": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Lista 0-4 konkretnych źródeł stresu, zmęczenia lub napięcia (pusta jeśli brak)."
+    },
+    "communication_dynamics": {
+      "type": "string",
+      "description": "1-3 zdania o dynamice między uczestnikami/kanałami (np. proporcja logistyki vs ciepła, balans mówców)."
+    },
+    "recommendations": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "1-3 krótkie, praktyczne obserwacje lub sugestie na kolejny okres."
+    }
+  }
+}

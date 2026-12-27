@@ -43,6 +43,7 @@ from .message_bridges import (
 )
 from .proactive import NotificationBroker, ProactiveMonitor, TravelTimeEstimator
 from .router import RouteTarget, get_default_classifier, get_default_past_l2_detector
+from .sentiment import SentimentEngine
 from .signal_worker import SignalChatWorker
 from .storage import PostgresStore, RedisL1Buffer, RedisL1Stream, RedisPrivacyStore, RedisTtsBus
 from .streaming import GeminiClient, GeminiModelRouter
@@ -204,6 +205,7 @@ def run_daemon(
     except Exception as exc:
         log.warning("Could not attach semantic embedder to NeedsPastL2Detector: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
+    sentiment_engine = SentimentEngine(pg=pg, embedder=embedder)
     signal_conn = SignalConnector()
     if signal_conn.base_url:
         try:
@@ -467,6 +469,24 @@ def run_daemon(
             return
         signal_worker.run_forever(stop)
 
+    def _sentiment_loop() -> None:
+        # Continuously score newly arrived L1 utterances & chat messages 100% locally (E5+lexicon, ~15ms/item)
+        stop.wait(10.0)
+        while not stop.is_set():
+            try:
+                res = sentiment_engine.score_pending(limit=80, include_vaults=True)
+                if res.get("scored"):
+                    log.info(
+                        "Live sentiment scored %d new item(s) (L1=%d, chats=%d, analyzer=%s)",
+                        res["scored"],
+                        res.get("l1_scored", 0),
+                        res.get("messages_scored", 0),
+                        res.get("analyzer"),
+                    )
+            except Exception as exc:
+                log.debug("Live sentiment loop tick skipped: %s", exc)
+            stop.wait(45.0)
+
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
         threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
@@ -475,6 +495,7 @@ def run_daemon(
         threading.Thread(target=_bridges_loop, name="bridges-ro-worker", daemon=True),
         threading.Thread(target=_proactive_loop, name="proactive-monitor", daemon=True),
         threading.Thread(target=_signal_loop, name="signal-chat-worker", daemon=True),
+        threading.Thread(target=_sentiment_loop, name="sentiment-worker", daemon=True),
     ]
     for t in threads:
         t.start()

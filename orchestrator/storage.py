@@ -1893,6 +1893,54 @@ class PostgresStore:
                 ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS source_occurred_at TIMESTAMPTZ;
                 CREATE INDEX IF NOT EXISTS idx_memory_l3_fact_date
                     ON memory_l3 (fact_date DESC NULLS LAST, created_at DESC);
+                CREATE TABLE IF NOT EXISTS sentiment_records (
+                    sentiment_id BIGSERIAL PRIMARY KEY,
+                    source_kind TEXT NOT NULL CHECK (source_kind IN ('l1', 'message')),
+                    source_id BIGINT NOT NULL,
+                    category TEXT NOT NULL CHECK (category IN ('residents_dm', 'home_voice', 'group_chats', 'other_dm')),
+                    platform TEXT NOT NULL DEFAULT 'voice',
+                    chat_id TEXT NOT NULL DEFAULT '',
+                    chat_name TEXT NOT NULL DEFAULT '',
+                    is_group BOOLEAN NOT NULL DEFAULT FALSE,
+                    speaker_id TEXT,
+                    speaker_name TEXT NOT NULL DEFAULT '?',
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+                        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                    occurred_at TIMESTAMPTZ NOT NULL,
+                    score DOUBLE PRECISION NOT NULL,
+                    label TEXT NOT NULL CHECK (label IN ('positive', 'neutral', 'negative')),
+                    confidence DOUBLE PRECISION NOT NULL DEFAULT 0.65,
+                    emotions TEXT[] NOT NULL DEFAULT '{}',
+                    excerpt TEXT NOT NULL DEFAULT '',
+                    analyzer TEXT NOT NULL DEFAULT 'e5+lexicon',
+                    analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    UNIQUE (source_kind, source_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_sentiment_occurred ON sentiment_records (occurred_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_sentiment_cat_occ ON sentiment_records (category, occurred_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_sentiment_scope ON sentiment_records (scope, occurred_at DESC);
+                CREATE TABLE IF NOT EXISTS sentiment_reports (
+                    report_id BIGSERIAL PRIMARY KEY,
+                    filter_key TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'all',
+                    platform TEXT,
+                    chat_id TEXT,
+                    speaker_id TEXT,
+                    days INTEGER NOT NULL DEFAULT 30,
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    sample_count INTEGER NOT NULL DEFAULT 0,
+                    avg_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+                    headline TEXT NOT NULL DEFAULT '',
+                    atmosphere_label TEXT NOT NULL DEFAULT '',
+                    narrative TEXT NOT NULL DEFAULT '',
+                    highlights_pos JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    tension_sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    dynamics TEXT NOT NULL DEFAULT '',
+                    recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    model_used TEXT NOT NULL DEFAULT 'gemma-4-12b',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_sentiment_reports_key ON sentiment_reports (filter_key, created_at DESC);
                 """
             )
 
@@ -7283,6 +7331,8 @@ class PostgresStore:
             counts["kb_jobs"] = _count_or_delete(cur, "kb_jobs")
             counts["reminders"] = _count_or_delete(cur, "proactive_reminders", "scope NOT LIKE 'PRIVATE:%%'")
             counts["notifications"] = _count_or_delete(cur, "notifications", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["sentiment_records"] = _count_or_delete(cur, "sentiment_records", "scope NOT LIKE 'PRIVATE:%%'")
+            counts["sentiment_reports"] = _count_or_delete(cur, "sentiment_reports", "scope NOT LIKE 'PRIVATE:%%'")
             if include_vaults and not dry_run:
                 cur.execute("DELETE FROM vault_access_log")
 
@@ -7434,6 +7484,8 @@ class PostgresStore:
             "chat_scope_overrides",
             "proactive_reminders",
             "notifications",
+            "sentiment_records",
+            "sentiment_reports",
             "router_training_queue",
             "router_training_examples",
             "kb_jobs",
@@ -8989,8 +9041,11 @@ class PostgresStore:
                 int_ids = [int(x) for x in ids_raw]
                 cur.execute(f"SELECT DISTINCT session_id FROM memory_l1 WHERE utterance_id = ANY(%s) AND session_id IS NOT NULL{vault_guard}", (int_ids,))
                 sids = [str(r[0]) for r in cur.fetchall() if r[0]]
-                cur.execute(f"DELETE FROM memory_l1 WHERE utterance_id = ANY(%s){vault_guard}", (int_ids,))
-                n = int(cur.rowcount)
+                cur.execute(f"DELETE FROM memory_l1 WHERE utterance_id = ANY(%s){vault_guard} RETURNING utterance_id", (int_ids,))
+                del_ids = [int(r[0]) for r in cur.fetchall()]
+                n = len(del_ids)
+                if del_ids:
+                    cur.execute("DELETE FROM sentiment_records WHERE source_kind = 'l1' AND source_id = ANY(%s)", (del_ids,))
                 if sids:
                     cur.execute("UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = ANY(%s)", (sids,))
                 return {"deleted": n, "layer": "l1"}
@@ -9013,8 +9068,11 @@ class PostgresStore:
                 return {"deleted": int(cur.rowcount), "layer": "l3"}
             if lay == "messages":
                 int_ids = [int(x) for x in ids_raw]
-                cur.execute(f"DELETE FROM messages_archive WHERE msg_id = ANY(%s){vault_guard}", (int_ids,))
-                return {"deleted": int(cur.rowcount), "layer": "messages"}
+                cur.execute(f"DELETE FROM messages_archive WHERE msg_id = ANY(%s){vault_guard} RETURNING msg_id", (int_ids,))
+                del_ids = [int(r[0]) for r in cur.fetchall()]
+                if del_ids:
+                    cur.execute("DELETE FROM sentiment_records WHERE source_kind = 'message' AND source_id = ANY(%s)", (del_ids,))
+                return {"deleted": len(del_ids), "layer": "messages"}
             if lay == "digests":
                 int_ids = [int(x) for x in ids_raw]
                 cur.execute(f"DELETE FROM message_digests WHERE digest_id = ANY(%s){vault_guard}", (int_ids,))
@@ -9029,6 +9087,708 @@ class PostgresStore:
                 return {"deleted": int(cur.rowcount), "layer": "router"}
 
         raise ValueError(f"Usuwanie pojedynczych wpisów nie jest obsługiwane dla warstwy: {layer!r}")
+
+    # ------------------------------------------------------------------
+    # Sentiment Analysis Storage & Aggregation (100% Local)
+    # ------------------------------------------------------------------
+
+    def fetch_sentiment_candidates(
+        self,
+        *,
+        limit: int = 80,
+        days: int | None = None,
+        force_recompute: bool = False,
+        include_vaults: bool = True,
+        after_cursor: tuple[str, int] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch unscored (or all when `force_recompute=True`) L1 utterances and chat messages for sentiment scoring."""
+        lim = max(1, min(int(limit), 250))
+        cutoff: dt.datetime | None = (
+            dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(days))
+            if (days is not None and int(days) > 0)
+            else None
+        )
+        out: list[dict[str, Any]] = []
+        cur_kind, cur_id = after_cursor if after_cursor else ("", 0)
+
+        with self._tx() as cur:
+            # 1. Home voice utterances (`memory_l1`)
+            if cur_kind in ("", "l1") and len(out) < lim:
+                l1_where = ["COALESCE(NULLIF(BTRIM(u.text_refined), ''), BTRIM(u.text)) <> ''"]
+                l1_params: list[Any] = []
+                if not include_vaults:
+                    l1_where.append("u.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(u.flags))")
+                if cutoff is not None:
+                    l1_where.append("u.ts >= %s")
+                    l1_params.append(cutoff)
+                if cur_kind == "l1":
+                    l1_where.append("u.utterance_id > %s")
+                    l1_params.append(int(cur_id))
+                if not force_recompute:
+                    l1_where.append(
+                        "NOT EXISTS (SELECT 1 FROM sentiment_records sr WHERE sr.source_kind = 'l1' AND sr.source_id = u.utterance_id)"
+                    )
+                l1_params.append(lim - len(out))
+                cur.execute(
+                    f"""
+                    SELECT u.utterance_id,
+                           u.zone,
+                           u.speaker,
+                           COALESCE(p.display_name, u.speaker) AS speaker_name,
+                           COALESCE(NULLIF(BTRIM(u.text_refined), ''), u.text) AS eff_text,
+                           u.scope,
+                           u.ts
+                    FROM memory_l1 u
+                    LEFT JOIN persons p ON LOWER(p.person_id) = LOWER(u.speaker)
+                    WHERE {' AND '.join(l1_where)}
+                    ORDER BY u.utterance_id ASC
+                    LIMIT %s
+                    """,
+                    tuple(l1_params),
+                )
+                for r in cur.fetchall():
+                    out.append(
+                        {
+                            "source_kind": "l1",
+                            "source_id": int(r[0]),
+                            "platform": "voice",
+                            "chat_id": str(r[1] or "salon"),
+                            "canonical_chat_id": f"voice:{r[1] or 'salon'}",
+                            "chat_name": f"Dom: {r[1] or 'salon'}",
+                            "is_group": False,
+                            "owner_user_id": str(r[2] or "przemek"),
+                            "speaker_id": str(r[2] or "unknown"),
+                            "speaker_name": str(r[3] or r[2] or "?"),
+                            "text": str(r[4] or ""),
+                            "scope": str(r[5] or "HOUSEHOLD"),
+                            "occurred_at": r[6],
+                        }
+                    )
+
+            # 2. Archived chat messages (`messages_archive`)
+            if len(out) < lim:
+                ma_where = ["BTRIM(ma.content) <> ''"]
+                ma_params: list[Any] = []
+                if not include_vaults:
+                    ma_where.append("ma.scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(ma.flags))")
+                if cutoff is not None:
+                    ma_where.append("ma.sent_at >= %s")
+                    ma_params.append(cutoff)
+                if cur_kind == "message":
+                    ma_where.append("ma.msg_id > %s")
+                    ma_params.append(int(cur_id))
+                if not force_recompute:
+                    ma_where.append(
+                        "NOT EXISTS (SELECT 1 FROM sentiment_records sr WHERE sr.source_kind = 'message' AND sr.source_id = ma.msg_id)"
+                    )
+                ma_params.append(lim - len(out))
+                cur.execute(
+                    f"""
+                    SELECT ma.msg_id,
+                           ma.platform,
+                           ma.chat_id,
+                           COALESCE(ma.canonical_chat_id, ma.chat_id) AS canon_id,
+                           ma.chat_name,
+                           ma.is_group,
+                           ma.owner_user_id,
+                           ma.sender_person_id,
+                           COALESCE(p.display_name, ma.sender_name, ma.sender_person_id, '?') AS sender_disp,
+                           ma.content,
+                           ma.scope,
+                           ma.sent_at
+                    FROM messages_archive ma
+                    LEFT JOIN persons p ON LOWER(p.person_id) = LOWER(ma.sender_person_id)
+                    WHERE {' AND '.join(ma_where)}
+                    ORDER BY ma.msg_id ASC
+                    LIMIT %s
+                    """,
+                    tuple(ma_params),
+                )
+                for r in cur.fetchall():
+                    out.append(
+                        {
+                            "source_kind": "message",
+                            "source_id": int(r[0]),
+                            "platform": str(r[1] or "whatsapp"),
+                            "chat_id": str(r[2] or ""),
+                            "canonical_chat_id": str(r[3] or ""),
+                            "chat_name": str(r[4] or r[2] or ""),
+                            "is_group": bool(r[5]),
+                            "owner_user_id": str(r[6] or "przemek"),
+                            "speaker_id": str(r[7]) if r[7] else None,
+                            "speaker_name": str(r[8] or "?"),
+                            "text": str(r[9] or ""),
+                            "scope": str(r[10] or "HOUSEHOLD"),
+                            "occurred_at": r[11],
+                        }
+                    )
+        return out
+
+    def upsert_sentiment_records(self, records: Sequence[Mapping[str, Any]]) -> int:
+        """Persist scored sentiment rows idempotently (`ON CONFLICT (source_kind, source_id) DO UPDATE`)."""
+        if not records:
+            return 0
+        saved = 0
+        with self._tx() as cur:
+            for rec in records:
+                occ = rec.get("occurred_at")
+                if isinstance(occ, str):
+                    occ = coerce_utc_datetime(occ)
+                if occ is None:
+                    occ = dt.datetime.now(dt.timezone.utc)
+                cur.execute(
+                    """
+                    INSERT INTO sentiment_records (
+                        source_kind, source_id, category, platform, chat_id, chat_name,
+                        is_group, speaker_id, speaker_name, scope, occurred_at,
+                        score, label, confidence, emotions, excerpt, analyzer, analyzed_at
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s,
+                        %s, %s, %s, %s, %s, %s, NOW()
+                    )
+                    ON CONFLICT (source_kind, source_id) DO UPDATE SET
+                        category = EXCLUDED.category,
+                        platform = EXCLUDED.platform,
+                        chat_id = EXCLUDED.chat_id,
+                        chat_name = EXCLUDED.chat_name,
+                        is_group = EXCLUDED.is_group,
+                        speaker_id = EXCLUDED.speaker_id,
+                        speaker_name = EXCLUDED.speaker_name,
+                        scope = EXCLUDED.scope,
+                        occurred_at = EXCLUDED.occurred_at,
+                        score = EXCLUDED.score,
+                        label = EXCLUDED.label,
+                        confidence = EXCLUDED.confidence,
+                        emotions = EXCLUDED.emotions,
+                        excerpt = EXCLUDED.excerpt,
+                        analyzer = EXCLUDED.analyzer,
+                        analyzed_at = NOW()
+                    """,
+                    (
+                        str(rec["source_kind"]),
+                        int(rec["source_id"]),
+                        str(rec["category"]),
+                        str(rec.get("platform") or "voice"),
+                        str(rec.get("chat_id") or ""),
+                        str(rec.get("chat_name") or ""),
+                        bool(rec.get("is_group", False)),
+                        rec.get("speaker_id"),
+                        str(rec.get("speaker_name") or "?"),
+                        str(rec.get("scope") or "HOUSEHOLD"),
+                        occ,
+                        float(rec["score"]),
+                        str(rec["label"]),
+                        float(rec.get("confidence", 0.65)),
+                        list(rec.get("emotions") or []),
+                        str(rec.get("excerpt") or "")[:220],
+                        str(rec.get("analyzer") or "e5+lexicon"),
+                    ),
+                )
+                saved += 1
+        return saved
+
+    def query_sentiment_overview(
+        self,
+        *,
+        category: str = "all",
+        days: int = 30,
+        platform: str = "",
+        chat_id: str = "",
+        zone: str = "",
+        speaker: str = "",
+        label: str = "",
+        q: str = "",
+        include_vaults: bool = False,
+        limit: int = 60,
+    ) -> dict[str, Any]:
+        """Compute full sentiment dashboard analytics, trend series, breakdowns, and samples for active filters."""
+        cat = (category or "all").strip().lower()
+        if cat not in ("all", "residents_dm", "home_voice", "group_chats", "other_dm"):
+            cat = "all"
+        d_int = max(0, min(int(days if days is not None else 30), 3650))
+        plat_f = (platform or "").strip().lower()
+        cid_f = (chat_id or "").strip()
+        zone_f = (zone or "").strip().lower()
+        sp_f = (speaker or "").strip().lower()
+        lbl_f = (label or "").strip().lower()
+        q_f = (q or "").strip()
+        lim = max(10, min(int(limit), 200))
+
+        now_utc = dt.datetime.now(dt.timezone.utc)
+        cutoff = (now_utc - dt.timedelta(days=d_int)) if d_int > 0 else None
+        prev_start = (now_utc - dt.timedelta(days=d_int * 2)) if d_int > 0 else None
+
+        scope_sql = "TRUE" if include_vaults else "sr.scope NOT LIKE 'PRIVATE:%%'"
+        l1_scope_sql = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+        ma_scope_sql = "TRUE" if include_vaults else "scope NOT LIKE 'PRIVATE:%%' AND NOT ('SECRET' = ANY(flags))"
+
+        def _build_where(*, include_time: bool = True, include_category: bool = True, include_label: bool = True) -> tuple[str, list[Any]]:
+            clauses = [scope_sql]
+            params: list[Any] = []
+            if include_time and cutoff is not None:
+                clauses.append("sr.occurred_at >= %s")
+                params.append(cutoff)
+            if include_category and cat != "all":
+                clauses.append("sr.category = %s")
+                params.append(cat)
+            if plat_f:
+                clauses.append("sr.platform = %s")
+                params.append(plat_f)
+            if cid_f:
+                clauses.append("sr.chat_id = %s")
+                params.append(cid_f)
+            if zone_f:
+                clauses.append("sr.source_kind = 'l1' AND LOWER(sr.chat_id) = %s")
+                params.append(zone_f)
+            if sp_f:
+                clauses.append("(LOWER(COALESCE(sr.speaker_id, '')) = %s OR LOWER(sr.speaker_name) LIKE %s)")
+                params.extend([sp_f, f"%{sp_f}%"])
+            if include_label and lbl_f in ("positive", "neutral", "negative"):
+                clauses.append("sr.label = %s")
+                params.append(lbl_f)
+            if q_f:
+                clauses.append("(sr.excerpt ILIKE %s OR sr.chat_name ILIKE %s OR sr.speaker_name ILIKE %s)")
+                pat = f"%{q_f}%"
+                params.extend([pat, pat, pat])
+            return " AND ".join(clauses), params
+
+        with self._tx() as cur:
+            # 1. Coverage stats (total vs scored across L1 & messages_archive)
+            cur.execute(f"SELECT COUNT(*) FROM memory_l1 WHERE {l1_scope_sql}")
+            total_l1 = int(cur.fetchone()[0] or 0)
+            cur.execute(f"SELECT COUNT(*) FROM messages_archive WHERE {ma_scope_sql}")
+            total_msgs = int(cur.fetchone()[0] or 0)
+            cur.execute(
+                f"""
+                SELECT source_kind, COUNT(*)
+                FROM sentiment_records sr
+                WHERE {scope_sql}
+                GROUP BY source_kind
+                """
+            )
+            scored_map = {str(r[0]): int(r[1] or 0) for r in cur.fetchall()}
+            scored_l1 = scored_map.get("l1", 0)
+            scored_msgs = scored_map.get("message", 0)
+            total_src = total_l1 + total_msgs
+            total_sc = scored_l1 + scored_msgs
+            coverage = {
+                "total_l1": total_l1,
+                "scored_l1": min(scored_l1, total_l1) if total_l1 else scored_l1,
+                "pending_l1": max(0, total_l1 - scored_l1),
+                "total_messages": total_msgs,
+                "scored_messages": min(scored_msgs, total_msgs) if total_msgs else scored_msgs,
+                "pending_messages": max(0, total_msgs - scored_msgs),
+                "total_sources": total_src,
+                "total_scored": total_sc,
+                "pending_total": max(0, total_l1 - scored_l1) + max(0, total_msgs - scored_msgs),
+                "pct_covered": round(100.0 * min(total_sc, total_src) / total_src, 1) if total_src > 0 else 100.0,
+            }
+
+            where_main, params_main = _build_where()
+
+            # 2. Aggregate summary metrics
+            cur.execute(
+                f"""
+                SELECT COUNT(*),
+                       COALESCE(AVG(sr.score), 0.0),
+                       COUNT(*) FILTER (WHERE sr.label = 'positive'),
+                       COUNT(*) FILTER (WHERE sr.label = 'neutral'),
+                       COUNT(*) FILTER (WHERE sr.label = 'negative')
+                FROM sentiment_records sr
+                WHERE {where_main}
+                """,
+                tuple(params_main),
+            )
+            sr_row = cur.fetchone() or (0, 0.0, 0, 0, 0)
+            tot = int(sr_row[0] or 0)
+            avg_sc = round(float(sr_row[1] or 0.0), 3)
+            pos_c = int(sr_row[2] or 0)
+            neu_c = int(sr_row[3] or 0)
+            neg_c = int(sr_row[4] or 0)
+
+            # Previous equal window trend comparison
+            prev_avg: float | None = None
+            trend_delta: float | None = None
+            if cutoff is not None and prev_start is not None:
+                where_nt, params_nt = _build_where(include_time=False)
+                cur.execute(
+                    f"""
+                    SELECT COUNT(*), AVG(sr.score)
+                    FROM sentiment_records sr
+                    WHERE {where_nt} AND sr.occurred_at >= %s AND sr.occurred_at < %s
+                    """,
+                    tuple(params_nt + [prev_start, cutoff]),
+                )
+                pr = cur.fetchone()
+                if pr and int(pr[0] or 0) >= 2 and pr[1] is not None:
+                    prev_avg = round(float(pr[1]), 3)
+                    trend_delta = round(avg_sc - prev_avg, 3)
+
+            # Top emotions
+            cur.execute(
+                f"""
+                SELECT em, COUNT(*) AS cnt
+                FROM sentiment_records sr, LATERAL unnest(sr.emotions) AS em
+                WHERE {where_main}
+                GROUP BY em
+                ORDER BY cnt DESC
+                LIMIT 8
+                """,
+                tuple(params_main),
+            )
+            top_emotions = [{"emotion": str(r[0]), "count": int(r[1])} for r in cur.fetchall()]
+
+            summary = {
+                "total": tot,
+                "avg_score": avg_sc,
+                "mood_index_0_100": int(round((max(-1.0, min(1.0, avg_sc)) + 1.0) * 50.0)),
+                "prev_avg_score": prev_avg,
+                "trend_delta": trend_delta,
+                "positive_cnt": pos_c,
+                "neutral_cnt": neu_c,
+                "negative_cnt": neg_c,
+                "positive_pct": round(100.0 * pos_c / tot, 1) if tot else 0.0,
+                "neutral_pct": round(100.0 * neu_c / tot, 1) if tot else 0.0,
+                "negative_pct": round(100.0 * neg_c / tot, 1) if tot else 0.0,
+                "top_emotions": top_emotions,
+            }
+
+            # 3. Category breakdown (always across all categories for the active time window!)
+            where_cat, params_cat = _build_where(include_category=False, include_label=False)
+            cur.execute(
+                f"""
+                SELECT sr.category,
+                       COUNT(*),
+                       COALESCE(AVG(sr.score), 0.0),
+                       COUNT(*) FILTER (WHERE sr.label = 'positive'),
+                       COUNT(*) FILTER (WHERE sr.label = 'neutral'),
+                       COUNT(*) FILTER (WHERE sr.label = 'negative')
+                FROM sentiment_records sr
+                WHERE {where_cat}
+                GROUP BY sr.category
+                ORDER BY COUNT(*) DESC
+                """,
+                tuple(params_cat),
+            )
+            by_category = [
+                {
+                    "category": str(r[0]),
+                    "total": int(r[1] or 0),
+                    "avg_score": round(float(r[2] or 0.0), 3),
+                    "mood_index_0_100": int(round((max(-1.0, min(1.0, float(r[2] or 0.0))) + 1.0) * 50.0)),
+                    "positive_cnt": int(r[3] or 0),
+                    "neutral_cnt": int(r[4] or 0),
+                    "negative_cnt": int(r[5] or 0),
+                }
+                for r in cur.fetchall()
+            ]
+
+            # 4. Speaker / Person breakdown
+            cur.execute(
+                f"""
+                SELECT COALESCE(sr.speaker_id, LOWER(sr.speaker_name)) AS sp_key,
+                       MAX(sr.speaker_id) AS speaker_id,
+                       MAX(sr.speaker_name) AS speaker_name,
+                       COUNT(*) AS total,
+                       COALESCE(AVG(sr.score), 0.0) AS avg_sc,
+                       COUNT(*) FILTER (WHERE sr.label = 'positive') AS pos_c,
+                       COUNT(*) FILTER (WHERE sr.label = 'neutral') AS neu_c,
+                       COUNT(*) FILTER (WHERE sr.label = 'negative') AS neg_c
+                FROM sentiment_records sr
+                WHERE {where_main}
+                GROUP BY COALESCE(sr.speaker_id, LOWER(sr.speaker_name))
+                ORDER BY total DESC
+                LIMIT 20
+                """,
+                tuple(params_main),
+            )
+            by_speaker = [
+                {
+                    "speaker_key": str(r[0] or ""),
+                    "speaker_id": str(r[1]) if r[1] else None,
+                    "speaker_name": str(r[2] or r[0] or "?"),
+                    "total": int(r[3] or 0),
+                    "avg_score": round(float(r[4] or 0.0), 3),
+                    "positive_cnt": int(r[5] or 0),
+                    "neutral_cnt": int(r[6] or 0),
+                    "negative_cnt": int(r[7] or 0),
+                }
+                for r in cur.fetchall()
+            ]
+
+            # 5. Chat / Home Zone breakdown
+            cur.execute(
+                f"""
+                SELECT sr.category,
+                       sr.platform,
+                       sr.chat_id,
+                       MAX(sr.chat_name) AS chat_name,
+                       BOOL_OR(sr.is_group) AS is_group,
+                       COUNT(*) AS total,
+                       COALESCE(AVG(sr.score), 0.0) AS avg_sc,
+                       COUNT(*) FILTER (WHERE sr.label = 'positive') AS pos_c,
+                       COUNT(*) FILTER (WHERE sr.label = 'neutral') AS neu_c,
+                       COUNT(*) FILTER (WHERE sr.label = 'negative') AS neg_c,
+                       MAX(sr.occurred_at) AS latest_at
+                FROM sentiment_records sr
+                WHERE {where_main}
+                GROUP BY sr.category, sr.platform, sr.chat_id
+                ORDER BY total DESC
+                LIMIT 35
+                """,
+                tuple(params_main),
+            )
+            by_chat = [
+                {
+                    "category": str(r[0]),
+                    "platform": str(r[1]),
+                    "chat_id": str(r[2] or ""),
+                    "chat_name": str(r[3] or r[2] or "?"),
+                    "is_group": bool(r[4]),
+                    "total": int(r[5] or 0),
+                    "avg_score": round(float(r[6] or 0.0), 3),
+                    "positive_cnt": int(r[7] or 0),
+                    "neutral_cnt": int(r[8] or 0),
+                    "negative_cnt": int(r[9] or 0),
+                    "latest_at": r[10].isoformat() if r[10] else None,
+                }
+                for r in cur.fetchall()
+            ]
+
+            # 6. Daily timeline buckets (up to 90 most recent active days)
+            cur.execute(
+                f"""
+                SELECT day_bucket, avg_sc, pos_c, neu_c, neg_c, tot
+                FROM (
+                    SELECT TO_CHAR(sr.occurred_at AT TIME ZONE 'Europe/Warsaw', 'YYYY-MM-DD') AS day_bucket,
+                           COALESCE(AVG(sr.score), 0.0) AS avg_sc,
+                           COUNT(*) FILTER (WHERE sr.label = 'positive') AS pos_c,
+                           COUNT(*) FILTER (WHERE sr.label = 'neutral') AS neu_c,
+                           COUNT(*) FILTER (WHERE sr.label = 'negative') AS neg_c,
+                           COUNT(*) AS tot
+                    FROM sentiment_records sr
+                    WHERE {where_main}
+                    GROUP BY day_bucket
+                    ORDER BY day_bucket DESC
+                    LIMIT 90
+                ) sub
+                ORDER BY day_bucket ASC
+                """,
+                tuple(params_main),
+            )
+            timeline = [
+                {
+                    "day": str(r[0]),
+                    "avg_score": round(float(r[1] or 0.0), 3),
+                    "pos": int(r[2] or 0),
+                    "neu": int(r[3] or 0),
+                    "neg": int(r[4] or 0),
+                    "total": int(r[5] or 0),
+                }
+                for r in cur.fetchall()
+            ]
+
+            def _row_to_item(r: Any) -> dict[str, Any]:
+                return {
+                    "sentiment_id": int(r[0]),
+                    "source_kind": str(r[1]),
+                    "source_id": int(r[2]),
+                    "category": str(r[3]),
+                    "platform": str(r[4]),
+                    "chat_id": str(r[5] or ""),
+                    "chat_name": str(r[6] or ""),
+                    "is_group": bool(r[7]),
+                    "speaker_id": str(r[8]) if r[8] else None,
+                    "speaker_name": str(r[9] or "?"),
+                    "scope": str(r[10] or "HOUSEHOLD"),
+                    "occurred_at": r[11].isoformat() if r[11] else None,
+                    "score": round(float(r[12] or 0.0), 3),
+                    "label": str(r[13]),
+                    "confidence": round(float(r[14] or 0.0), 2),
+                    "emotions": list(r[15] or []),
+                    "excerpt": str(r[16] or ""),
+                    "analyzer": str(r[17] or "e5+lexicon"),
+                }
+
+            sel_cols = """
+                sr.sentiment_id, sr.source_kind, sr.source_id, sr.category, sr.platform,
+                sr.chat_id, sr.chat_name, sr.is_group, sr.speaker_id, sr.speaker_name,
+                sr.scope, sr.occurred_at, sr.score, sr.label, sr.confidence,
+                sr.emotions, sr.excerpt, sr.analyzer
+            """
+
+            # 7. Recent items for drilldown browser
+            cur.execute(
+                f"SELECT {sel_cols} FROM sentiment_records sr WHERE {where_main} ORDER BY sr.occurred_at DESC LIMIT %s",
+                tuple(params_main + [lim]),
+            )
+            items = [_row_to_item(r) for r in cur.fetchall()]
+
+            # 8. Representative positive/negative excerpts for local Gemma descriptive summary
+            cur.execute(
+                f"SELECT {sel_cols} FROM sentiment_records sr WHERE {where_main} AND sr.label = 'positive' ORDER BY sr.score DESC, sr.occurred_at DESC LIMIT 6",
+                tuple(params_main),
+            )
+            pos_samples = [_row_to_item(r) for r in cur.fetchall()]
+            cur.execute(
+                f"SELECT {sel_cols} FROM sentiment_records sr WHERE {where_main} AND sr.label = 'negative' ORDER BY sr.score ASC, sr.occurred_at DESC LIMIT 6",
+                tuple(params_main),
+            )
+            neg_samples = [_row_to_item(r) for r in cur.fetchall()]
+
+            # 9. Filter dropdown options (unconstrained by chat_id/speaker/label so user can switch smoothly)
+            cur.execute(
+                f"""
+                SELECT DISTINCT sr.category, sr.platform, sr.chat_id, sr.chat_name, sr.is_group
+                FROM sentiment_records sr
+                WHERE {scope_sql}
+                ORDER BY sr.chat_name ASC
+                LIMIT 120
+                """
+            )
+            avail_chats = [
+                {
+                    "category": str(r[0]),
+                    "platform": str(r[1]),
+                    "chat_id": str(r[2] or ""),
+                    "chat_name": str(r[3] or r[2] or "?"),
+                    "is_group": bool(r[4]),
+                }
+                for r in cur.fetchall()
+            ]
+            cur.execute(
+                f"""
+                SELECT COALESCE(sr.speaker_id, LOWER(sr.speaker_name)) AS sp_key,
+                       MAX(sr.speaker_id) AS sid,
+                       MAX(sr.speaker_name) AS sname,
+                       COUNT(*) AS cnt
+                FROM sentiment_records sr
+                WHERE {scope_sql}
+                GROUP BY COALESCE(sr.speaker_id, LOWER(sr.speaker_name))
+                ORDER BY cnt DESC
+                LIMIT 40
+                """
+            )
+            avail_speakers = [
+                {"key": str(r[0]), "speaker_id": str(r[1]) if r[1] else None, "speaker_name": str(r[2] or r[0]), "count": int(r[3])}
+                for r in cur.fetchall()
+            ]
+
+        return {
+            "debug_mode": include_vaults,
+            "filters": {
+                "category": cat,
+                "days": d_int,
+                "platform": plat_f,
+                "chat_id": cid_f,
+                "zone": zone_f,
+                "speaker": sp_f,
+                "label": lbl_f,
+                "q": q_f,
+            },
+            "coverage": coverage,
+            "summary": summary,
+            "by_category": by_category,
+            "by_speaker": by_speaker,
+            "by_chat": by_chat,
+            "timeline": timeline,
+            "items": items,
+            "samples_for_report": {
+                "positive": pos_samples,
+                "negative": neg_samples,
+                "recent": items[:6],
+            },
+            "filters_meta": {
+                "chats": avail_chats,
+                "speakers": avail_speakers,
+            },
+        }
+
+    def save_sentiment_report(
+        self,
+        *,
+        filter_key: str,
+        category: str,
+        platform: str | None,
+        chat_id: str | None,
+        speaker_id: str | None,
+        days: int,
+        scope: str,
+        avg_score: float,
+        report: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        with self._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO sentiment_reports (
+                    filter_key, category, platform, chat_id, speaker_id, days, scope,
+                    sample_count, avg_score, headline, atmosphere_label, narrative,
+                    highlights_pos, tension_sources, dynamics, recommendations, model_used
+                ) VALUES (
+                    %s, %s, %s, %s, %s, %s, %s,
+                    %s, %s, %s, %s, %s,
+                    %s::jsonb, %s::jsonb, %s, %s::jsonb, %s
+                )
+                RETURNING report_id, created_at
+                """,
+                (
+                    str(filter_key),
+                    str(category or "all"),
+                    platform or None,
+                    chat_id or None,
+                    speaker_id or None,
+                    int(days or 0),
+                    str(scope or "HOUSEHOLD"),
+                    int(report.get("sample_count") or 0),
+                    float(avg_score or 0.0),
+                    str(report.get("headline") or ""),
+                    str(report.get("atmosphere_label") or ""),
+                    str(report.get("narrative") or ""),
+                    json.dumps(list(report.get("highlights_positive") or []), ensure_ascii=False),
+                    json.dumps(list(report.get("tension_sources") or []), ensure_ascii=False),
+                    str(report.get("dynamics") or ""),
+                    json.dumps(list(report.get("recommendations") or []), ensure_ascii=False),
+                    str(report.get("model_used") or "gemma-4-12b"),
+                ),
+            )
+            rid, created_at = cur.fetchone()
+        return {
+            **dict(report),
+            "report_id": int(rid),
+            "created_at": created_at.isoformat() if created_at else None,
+        }
+
+    def load_latest_sentiment_report(self, filter_key: str) -> dict[str, Any] | None:
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT report_id, sample_count, avg_score, headline, atmosphere_label, narrative,
+                       highlights_pos, tension_sources, dynamics, recommendations, model_used, created_at
+                FROM sentiment_reports
+                WHERE filter_key = %s
+                ORDER BY created_at DESC
+                LIMIT 1
+                """,
+                (str(filter_key),),
+            )
+            r = cur.fetchone()
+        if not r:
+            return None
+        return {
+            "report_id": int(r[0]),
+            "sample_count": int(r[1] or 0),
+            "avg_score": round(float(r[2] or 0.0), 3),
+            "headline": str(r[3] or ""),
+            "atmosphere_label": str(r[4] or ""),
+            "narrative": str(r[5] or ""),
+            "highlights_positive": list(r[6] or []),
+            "tension_sources": list(r[7] or []),
+            "dynamics": str(r[8] or ""),
+            "recommendations": list(r[9] or []),
+            "model_used": str(r[10] or "gemma-4-12b"),
+            "created_at": r[11].isoformat() if r[11] else None,
+        }
 
 
 class RedisL1Stream:

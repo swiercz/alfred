@@ -448,6 +448,26 @@ class AdminExtensions:
         except Exception:
             pass
 
+        # Sentiment backfill
+        try:
+            with self.ctx._sentiment_lock:
+                sj = dict(self.ctx._sentiment_state)
+            if sj.get("running"):
+                elapsed = round(time.monotonic() - float(sj["started_mono"]), 1) if sj.get("started_mono") else float(sj.get("elapsed_s") or 0)
+                jobs.append(
+                    {
+                        "id": "sentiment-backfill",
+                        "kind": "sentiment",
+                        "label": "Backfill analizy sentymentu",
+                        "detail": f"{sj.get('phase') or 'analiza'} ({elapsed} s)",
+                        "tab": "sentiment",
+                        "subtab": None,
+                        "severity": "blue",
+                    }
+                )
+        except Exception:
+            pass
+
         # Gemma / Bocian / Qwen busy
         if llms:
             for k, lbl in (("gemma", "Gemma-4-12B"), ("qwen-flash", "Qwen3.8-Flash"), ("bocian", "Bocian S")):

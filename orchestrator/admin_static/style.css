@@ -2481,3 +2481,95 @@ tr.row-highlight {
   max-height: calc(100vh - 300px);
   min-height: 360px;
 }
+
+/* Sentiment Analysis Dashboard */
+.sent-backfill-bar {
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+.sent-narrative-card {
+  border-color: rgba(56, 189, 248, 0.35);
+  background: linear-gradient(135deg, rgba(17, 24, 39, 0.96), rgba(15, 32, 46, 0.88));
+}
+.sent-headline {
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+.sent-narrative-text {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: #e2e8f0;
+}
+.sent-insight-pos {
+  border-left: 3px solid #22c55e;
+}
+.sent-insight-neg {
+  border-left: 3px solid #f43f5e;
+}
+.sent-list {
+  margin: 6px 0 0 18px;
+  padding: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: #cbd5e1;
+}
+.sent-list li {
+  margin-bottom: 4px;
+}
+.sent-split-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.16);
+  margin-top: 8px;
+}
+.sent-split-pos { background: #22c55e; }
+.sent-split-neu { background: #64748b; }
+.sent-split-neg { background: #f43f5e; }
+.sent-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 130px;
+}
+.sent-meter-track {
+  position: relative;
+  width: 72px;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.18);
+  overflow: hidden;
+}
+.sent-meter-mid {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: rgba(226, 232, 240, 0.45);
+}
+.sent-meter-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 999px;
+}
+.sent-chart-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.sent-chart-svg {
+  width: 100%;
+  min-width: 480px;
+  height: 210px;
+  display: block;
+}
+.sent-row-clickable {
+  cursor: pointer;
+}
+.sent-row-clickable:hover {
+  background: rgba(56, 189, 248, 0.08);
+}

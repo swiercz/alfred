@@ -12,6 +12,7 @@ const TAB_TITLES = {
   kg: "Graf Wiedzy (KG) — Przegląd, Edycja i Kasowanie",
   persons: "Katalog Osób — Telefony (WhatsApp / Signal) i Mapowanie Messenger",
   biometrics: "Biometria Głosu — Wzorce, Próbki WAV i Przypisywanie Post Factum",
+  sentiment: "Analiza Sentymentu — Dom (L1), Czaty 1:1 Domowników & Grupy",
   bridges: "Komunikatory — WhatsApp, Messenger, Signal, Zakresy & Backfill",
   overview: "System i Telemetria — Modele, Zasoby, Strefy, Kontenery & Testy",
   config: "Konfiguracja i Backup — Głos TTS, .env & Snapshoty",
@@ -44,6 +45,9 @@ let sigPollTimer = null;
 let pairModalState = null; // { platform: 'whatsapp'|'messenger'|'signal', user: 'przemek'|'marta', mode: 'qr'|'phone'|'cookies', initialSigCount: 0 }
 let dreamingPollTimer = null;
 let backfillPollTimer = null;
+let sentimentPollTimer = null;
+let sentimentActiveCat = "all";
+let sentimentLastOverview = null;
 let logAutoTailTimer = null;
 let dockerLogsRawCache = "";
 let browseSelectedIds = new Set();
@@ -402,6 +406,8 @@ function setDebugModeUI(enabled) {
   if (auditVaultCard) auditVaultCard.classList.toggle("hidden", !debugModeEnabled);
   const delChatVaultsWrap = $("#del-chat-vaults-wrap");
   if (delChatVaultsWrap) delChatVaultsWrap.classList.toggle("hidden", !debugModeEnabled);
+  const sentOtherDmBtn = $("#sent-cat-other-dm");
+  if (sentOtherDmBtn) sentOtherDmBtn.classList.toggle("hidden", !debugModeEnabled);
 }
 
 function updateChatContextSummary() {
@@ -663,6 +669,7 @@ function stopBridgePolling() {
   if (sigPollTimer) { clearInterval(sigPollTimer); sigPollTimer = null; }
   if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
   if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
+  if (sentimentPollTimer) { clearInterval(sentimentPollTimer); sentimentPollTimer = null; }
   if (logAutoTailTimer) {
     clearInterval(logAutoTailTimer);
     logAutoTailTimer = null;
@@ -683,6 +690,7 @@ async function refreshActiveTab() {
     else if (activeTab === "kg") await loadKG();
     else if (activeTab === "persons") await loadPersonsTab();
     else if (activeTab === "biometrics") await loadBiometricsTab();
+    else if (activeTab === "sentiment") await loadSentimentTab();
     else if (activeTab === "bridges") await loadBridgesTab();
     else if (activeTab === "cleanup") await loadCleanupTab();
     else if (activeTab === "config") await loadConfig();
@@ -7780,6 +7788,7 @@ function buildCommandPaletteItems(query) {
     { icon: "🕸️", title: "Graf Wiedzy (KG)", sub: "Wiedza i osoby • Interaktywna Baza Wiedzy", run: () => switchTab("kg") },
     { icon: "👥", title: "Katalog osób i kontaktów", sub: "Wiedza i osoby • Telefony WA/Signal, Messenger", run: () => switchTab("persons") },
     { icon: "🧬", title: "Biometria głosu", sub: "Wiedza i osoby • Wzorce, WAV, Osoba#, post factum", run: () => switchTab("biometrics", "profiles") },
+    { icon: "💚", title: "Analiza sentymentu", sub: "Wiedza i osoby • Dom (L1), 1:1 domowników, grupy i raport opisowy", run: () => switchTab("sentiment") },
     { icon: "📱", title: "Komunikatory — Konta i Parowanie", sub: "Integracje • WhatsApp, Messenger, Signal", run: () => switchTab("bridges", "accounts") },
     { icon: "🔐", title: "Komunikatory — Zakresy (Sejf / Dom)", sub: "Integracje • PRIVATE:* vs HOUSEHOLD", run: () => switchTab("bridges", "scopes") },
     { icon: "💬", title: "Komunikatory — Signal Bot (1:1 i Grupy)", sub: "Integracje • Ustawienia i grupy Signal", run: () => switchTab("bridges", "signal") },
@@ -7869,6 +7878,441 @@ function openCommandPalette() {
 
 function closeCommandPalette() {
   $("#cmd-palette")?.classList.add("hidden");
+}
+
+// ---------------------------------------------------------------------------
+// TAB 12: SENTIMENT ANALYSIS (100% LOCAL: HOME VOICE L1 + CHAT ARCHIVES)
+// ---------------------------------------------------------------------------
+
+function sentScoreColor(score) {
+  const s = Number(score || 0);
+  if (s >= 0.18) return "#22c55e";
+  if (s <= -0.18) return "#f43f5e";
+  return "#94a3b8";
+}
+
+function sentLabelBadgeHtml(label, score) {
+  const s = Number(score || 0);
+  const sTxt = `${s >= 0 ? "+" : ""}${s.toFixed(2)}`;
+  if (label === "positive") return `<span class="pill pill-ok">😊 Pozytywny (${sTxt})</span>`;
+  if (label === "negative") return `<span class="pill pill-err">⚡ Napięty (${sTxt})</span>`;
+  return `<span class="pill pill-muted">⚖️ Neutralny (${sTxt})</span>`;
+}
+
+function sentCatBadgeHtml(cat) {
+  if (cat === "residents_dm") return '<span class="pill pill-ok">💑 1:1 domowników</span>';
+  if (cat === "home_voice") return '<span class="pill pill-blue">🏠 W domu (L1)</span>';
+  if (cat === "group_chats") return '<span class="pill pill-purple">👥 Grupowy</span>';
+  return '<span class="pill pill-muted">👤 Inny 1:1</span>';
+}
+
+function sentMeterHtml(score) {
+  const s = Math.max(-1, Math.min(1, Number(score || 0)));
+  const col = sentScoreColor(s);
+  const wPct = Math.round(Math.abs(s) * 50);
+  const leftPct = s >= 0 ? 50 : 50 - wPct;
+  const sTxt = `${s >= 0 ? "+" : ""}${s.toFixed(2)}`;
+  return `<span class="sent-meter">
+    <span class="sent-meter-track">
+      <span class="sent-meter-mid"></span>
+      <span class="sent-meter-fill" style="left:${leftPct}%;width:${Math.max(2, wPct)}%;background:${col}"></span>
+    </span>
+    <strong style="color:${col};font-size:12px">${sTxt}</strong>
+  </span>`;
+}
+
+function getSentimentQueryParams() {
+  return {
+    category: sentimentActiveCat || "all",
+    days: Number($("#sent-days")?.value ?? 90),
+    platform: ($("#sent-platform")?.value || "").trim(),
+    chat_id: ($("#sent-chat")?.value || "").trim(),
+    speaker: ($("#sent-speaker")?.value || "").trim(),
+    label: ($("#sent-label")?.value || "").trim(),
+    q: ($("#sent-q")?.value || "").trim(),
+  };
+}
+
+function renderSentimentNarrative(rep, isAi = false) {
+  if (!rep) return;
+  const headEl = $("#sent-narrative-headline");
+  const bodyEl = $("#sent-narrative-body");
+  const atmPill = $("#sent-atm-pill");
+  const modPill = $("#sent-model-pill");
+  const metaEl = $("#sent-narrative-meta");
+  const posUl = $("#sent-highlights-pos");
+  const negUl = $("#sent-tension-src");
+  const dynEl = $("#sent-dynamics-text");
+  const recUl = $("#sent-recommendations");
+
+  if (headEl) headEl.textContent = rep.headline || "Zbiorcza analiza sentymentu";
+  if (bodyEl) bodyEl.textContent = rep.narrative || "";
+  if (atmPill) {
+    atmPill.textContent = `${rep.atmosphere_emoji || "🎭"} ${rep.atmosphere_label || "—"}`;
+    const avg = Number(sentimentLastOverview?.summary?.avg_score || 0);
+    atmPill.className = `pill ${avg >= 0.15 ? "pill-ok" : (avg <= -0.12 ? "pill-err" : "pill-blue")}`;
+  }
+  if (modPill) {
+    modPill.textContent = isAi ? `🧠 ${rep.model_used || "gemma-4-12b"}` : `⚡ ${rep.model_used || "instant"}`;
+    modPill.className = `pill ${isAi ? "pill-purple" : "pill-muted"}`;
+  }
+  if (metaEl) {
+    metaEl.textContent = isAi && rep.created_at
+      ? `Wygenerowano lokalnie (${rep.model_used || "LLM"}): ${fmtTime(rep.created_at)} (próba: ${rep.sample_count ?? 0} wpisów, 0 chmury).`
+      : `Opis aktualizowany automatycznie dla aktywnych filtrów (próba: ${rep.sample_count ?? 0} wpisów). Kliknij „Raport opisowy AI (lokalnie)” dla pogłębionej syntezy.`;
+  }
+  const posList = Array.isArray(rep.highlights_positive) ? rep.highlights_positive : [];
+  if (posUl) {
+    posUl.innerHTML = posList.length
+      ? posList.map((x) => `<li>${esc(x)}</li>`).join("")
+      : '<li class="muted-note">Brak wyraźnych wyróżników pozytywnych w tym filtrze.</li>';
+  }
+  const negList = Array.isArray(rep.tension_sources) ? rep.tension_sources : [];
+  if (negUl) {
+    negUl.innerHTML = negList.length
+      ? negList.map((x) => `<li>${esc(x)}</li>`).join("")
+      : '<li class="muted-note">✅ Brak wyraźnych źródeł napięć w tym okresie.</li>';
+  }
+  if (dynEl) dynEl.textContent = rep.dynamics || "";
+  const recList = Array.isArray(rep.recommendations) ? rep.recommendations : [];
+  if (recUl) {
+    recUl.innerHTML = recList.map((x) => `<li>💡 ${esc(x)}</li>`).join("");
+  }
+}
+
+function renderSentimentTrendSvg(timeline) {
+  const wrap = $("#sent-trend-chart");
+  const pill = $("#sent-trend-pill");
+  if (!wrap) return;
+  const pts = Array.isArray(timeline) ? timeline : [];
+  if (pill) pill.textContent = `${pts.length} dni z aktywnością`;
+  if (!pts.length) {
+    wrap.innerHTML = '<div class="muted-note" style="padding:18px 0">Brak punktów dziennych dla wybranego filtra — uruchom Backfill sentymentu lub rozszerz zakres dni.</div>';
+    return;
+  }
+
+  const W = 820;
+  const H = 205;
+  const padL = 44;
+  const padR = 18;
+  const padT = 18;
+  const padB = 30;
+  const innerW = W - padL - padR;
+  const innerH = H - padT - padB;
+  const yOf = (val) => padT + ((1 - Math.max(-1, Math.min(1, Number(val || 0)))) / 2) * innerH;
+  const xOf = (i) => pts.length === 1 ? padL + innerW / 2 : padL + (i / (pts.length - 1)) * innerW;
+  const yZero = yOf(0);
+
+  const coords = pts.map((p, i) => ({ x: xOf(i), y: yOf(p.avg_score), ...p }));
+  const linePath = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+  const areaPath = coords.length >= 2
+    ? `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${yZero.toFixed(1)} L${coords[0].x.toFixed(1)},${yZero.toFixed(1)} Z`
+    : "";
+
+  const labelStep = Math.max(1, Math.ceil(coords.length / 8));
+  const xLabels = coords
+    .filter((_, i) => i === 0 || i === coords.length - 1 || i % labelStep === 0)
+    .map((c) => `<text x="${c.x.toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#94a3b8" font-size="10">${esc(fmtDateOnly(c.day))}</text>`)
+    .join("");
+
+  const dots = coords.map((c) => {
+    const col = sentScoreColor(c.avg_score);
+    const r = Math.min(6.5, 3 + Math.log2(1 + (c.total || 1)));
+    const tip = `${fmtDateOnly(c.day)}: średnia ${c.avg_score >= 0 ? "+" : ""}${Number(c.avg_score).toFixed(2)} (${c.total} wpisów • 😊 ${c.pos} / ⚖️ ${c.neu} / ⚡ ${c.neg})`;
+    return `<circle cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${r.toFixed(1)}" fill="${col}" stroke="#0f172a" stroke-width="1.5"><title>${esc(tip)}</title></circle>`;
+  }).join("");
+
+  wrap.innerHTML = `<svg class="sent-chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+    <defs>
+      <linearGradient id="sentAreaGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#22c55e" stop-opacity="0.28"/>
+        <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.08"/>
+        <stop offset="100%" stop-color="#f43f5e" stop-opacity="0.24"/>
+      </linearGradient>
+    </defs>
+    <line x1="${padL}" y1="${yOf(1)}" x2="${W - padR}" y2="${yOf(1)}" stroke="rgba(148,163,184,0.12)" />
+    <line x1="${padL}" y1="${yOf(0.5)}" x2="${W - padR}" y2="${yOf(0.5)}" stroke="rgba(34,197,94,0.14)" stroke-dasharray="3 4" />
+    <line x1="${padL}" y1="${yZero}" x2="${W - padR}" y2="${yZero}" stroke="rgba(226,232,240,0.4)" stroke-dasharray="5 4" />
+    <line x1="${padL}" y1="${yOf(-0.5)}" x2="${W - padR}" y2="${yOf(-0.5)}" stroke="rgba(244,63,94,0.14)" stroke-dasharray="3 4" />
+    <line x1="${padL}" y1="${yOf(-1)}" x2="${W - padR}" y2="${yOf(-1)}" stroke="rgba(148,163,184,0.12)" />
+    <text x="${padL - 6}" y="${yOf(1) + 4}" text-anchor="end" fill="#22c55e" font-size="10">+1.0</text>
+    <text x="${padL - 6}" y="${yZero + 4}" text-anchor="end" fill="#94a3b8" font-size="10">0.0</text>
+    <text x="${padL - 6}" y="${yOf(-1) + 4}" text-anchor="end" fill="#f43f5e" font-size="10">-1.0</text>
+    ${areaPath ? `<path d="${areaPath}" fill="url(#sentAreaGrad)" />` : ""}
+    ${coords.length >= 2 ? `<path d="${linePath}" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />` : ""}
+    ${dots}
+    ${xLabels}
+  </svg>`;
+}
+
+function renderSentimentBackfillState(data) {
+  const job = data?.job || data || {};
+  const running = !!job.running;
+  const btn = $("#btn-sent-backfill");
+  if (btn) btn.disabled = running;
+  const box = $("#sent-bf-status");
+  if (!box) return;
+  if (running) {
+    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Analizuję historię wypowiedzi i czatów…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
+  } else if (job.status === "done" && job.result) {
+    const r = job.result;
+    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono backfill sentymentu (${esc(job.elapsed_s ?? 0)} s): oceniono <strong>${r.scored ?? 0}</strong> wpisów (w domu L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong> • silnik: <code>${esc(r.analyzer || "e5+lexicon")}</code>).</div>`;
+  } else if (job.status === "error") {
+    box.innerHTML = `<div class="alert alert-err">❌ Błąd backfillu sentymentu: ${esc(job.error || job.phase)}</div>`;
+  } else {
+    box.innerHTML = "";
+  }
+}
+
+async function loadSentimentBackfillStatus() {
+  try {
+    const data = await apiJson("/api/sentiment/backfill/status");
+    const wasRunning = !!sentimentPollTimer;
+    renderSentimentBackfillState(data);
+    if (data.job?.running) {
+      if (!sentimentPollTimer) {
+        sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
+      }
+    } else if (wasRunning) {
+      clearInterval(sentimentPollTimer);
+      sentimentPollTimer = null;
+      if (data.job?.status === "done") {
+        showToast(`Backfill sentymentu gotowy: oceniono ${data.job.result?.scored ?? 0} wpisów`);
+        if (activeTab === "sentiment") await loadSentimentTab();
+      } else if (data.job?.status === "error") {
+        showToast(`Błąd backfillu sentymentu: ${data.job.error}`, true);
+      }
+    }
+  } catch {
+    if (sentimentPollTimer) { clearInterval(sentimentPollTimer); sentimentPollTimer = null; }
+  }
+}
+
+async function runSentimentBackfill() {
+  const days = Number($("#sent-bf-days")?.value ?? 0);
+  const forceRecompute = !!$("#sent-bf-force")?.checked;
+  const data = await apiJson("/api/sentiment/backfill", {
+    method: "POST",
+    body: JSON.stringify({
+      days,
+      category: "all",
+      force_recompute: forceRecompute,
+    }),
+  });
+  renderSentimentBackfillState(data);
+  if (data.job?.running && !sentimentPollTimer) {
+    sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
+  }
+  showToast("Uruchomiono lokalny backfill analizy sentymentu");
+}
+
+async function runSentimentAiSummary() {
+  const btn = $("#btn-sent-ai-summary");
+  const prevTxt = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Lokalny LLM pisze raport…";
+  }
+  try {
+    const params = getSentimentQueryParams();
+    const res = await apiJson("/api/sentiment/summary", {
+      method: "POST",
+      body: JSON.stringify(params),
+    });
+    if (res.report) {
+      renderSentimentNarrative(res.report, true);
+      showToast(`Wygenerowano raport opisowy (${res.report.model_used || "lokalny LLM"})`);
+    }
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevTxt || "🧠 Raport opisowy AI (lokalnie)";
+    }
+  }
+}
+
+async function loadSentimentTab() {
+  if (!personsCache.length) await loadPersonsDirectorySilent();
+  const params = getSentimentQueryParams();
+  const qs = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== "" && v !== null && v !== undefined) qs.set(k, String(v));
+  }
+  const data = await apiJson(`/api/sentiment/overview?${qs.toString()}`);
+  sentimentLastOverview = data;
+  if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
+
+  // Highlight active category pill
+  $$("#sent-cat-pills [data-sent-cat]").forEach((b) => {
+    b.classList.toggle("btn-primary", (b.getAttribute("data-sent-cat") || "all") === sentimentActiveCat);
+  });
+
+  // Coverage & Analyzer pills
+  const cov = data.coverage || {};
+  const covPill = $("#sent-coverage-pill");
+  if (covPill) {
+    const pend = cov.pending_total ?? 0;
+    covPill.textContent = `Pokrycie: ${cov.total_scored ?? 0} / ${cov.total_sources ?? 0} (${cov.pct_covered ?? 0}%)${pend > 0 ? ` • czeka: ${pend}` : ""}`;
+    covPill.className = `pill ${pend > 0 ? "pill-warn" : "pill-ok"}`;
+  }
+  const anPill = $("#sent-analyzer-pill");
+  if (anPill) {
+    anPill.textContent = `Silnik: ${data.analyzer_mode === "e5+lexicon" ? "E5 1024-dim + leksykon PL" : "leksykon PL"}`;
+  }
+
+  // Backfill state
+  if (data.backfill_job) {
+    renderSentimentBackfillState({ job: data.backfill_job });
+    if (data.backfill_job.running && !sentimentPollTimer) {
+      sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
+    }
+  }
+
+  // Populate Chat / Zone and Speaker filter dropdowns cleanly while preserving active values
+  const meta = data.filters_meta || {};
+  const chatSel = $("#sent-chat");
+  if (chatSel) {
+    const prevC = chatSel.value || "";
+    const chats = (meta.chats || []).filter((c) => sentimentActiveCat === "all" || c.category === sentimentActiveCat);
+    const opts = [`<option value="">💬 Wszystkie czaty / strefy (${chats.length})…</option>`];
+    for (const c of chats) {
+      const icon = c.platform === "voice" ? "🏠" : (c.is_group ? "👥" : "👤");
+      opts.push(`<option value="${esc(c.chat_id)}">${icon} ${esc(c.chat_name)} (${esc(c.platform)})</option>`);
+    }
+    chatSel.innerHTML = opts.join("");
+    if (Array.from(chatSel.options).some((o) => o.value === prevC)) chatSel.value = prevC;
+  }
+  const spSel = $("#sent-speaker");
+  if (spSel) {
+    const prevS = spSel.value || "";
+    const sps = meta.speakers || [];
+    const opts = [`<option value="">👤 Wszystkie osoby (${sps.length})…</option>`];
+    for (const s of sps) {
+      const val = s.speaker_id || s.key;
+      opts.push(`<option value="${esc(val)}">${esc(s.speaker_name)} (${s.count})</option>`);
+    }
+    spSel.innerHTML = opts.join("");
+    if (Array.from(spSel.options).some((o) => o.value === prevS)) spSel.value = prevS;
+  }
+
+  // Descriptive narrative card (prefer latest saved Gemma AI report for this exact filter when sample count matches closely, else instant summary)
+  const aiRep = data.latest_ai_report;
+  const instRep = data.descriptive_summary;
+  if (aiRep && aiRep.narrative && Math.abs((aiRep.sample_count || 0) - (data.summary?.total || 0)) <= Math.max(5, Math.round((data.summary?.total || 0) * 0.15))) {
+    renderSentimentNarrative(aiRep, true);
+  } else {
+    renderSentimentNarrative(instRep, false);
+  }
+
+  // 4 KPI Cards
+  const s = data.summary || {};
+  const avg = Number(s.avg_score || 0);
+  const moodIdx = s.mood_index_0_100 ?? 50;
+  const td = s.trend_delta;
+  const trendBadge = td != null
+    ? `<span class="pill ${td >= 0.04 ? "pill-ok" : (td <= -0.04 ? "pill-err" : "pill-muted")}">${td >= 0 ? "↑ +" : "↓ "}${Number(td).toFixed(2)} vs poprz. okres</span>`
+    : '<span class="pill pill-muted">brak poprz. okresu</span>';
+  const emoChips = (s.top_emotions || []).slice(0, 4)
+    .map((e) => `<span class="pill pill-blue">${esc(e.emotion)} (${e.count})</span>`)
+    .join(" ") || '<span class="muted-note">—</span>';
+  const catMap = {};
+  for (const c of (data.by_category || [])) catMap[c.category] = c;
+  const catCompareHtml = [
+    ["residents_dm", "💑 1:1 domowników"],
+    ["home_voice", "🏠 W domu (L1)"],
+    ["group_chats", "👥 Grupy"],
+  ].map(([ck, lbl]) => {
+    const it = catMap[ck];
+    const vTxt = it ? `${it.avg_score >= 0 ? "+" : ""}${Number(it.avg_score).toFixed(2)} (${it.total})` : "brak";
+    const col = it ? sentScoreColor(it.avg_score) : "#64748b";
+    return `<button type="button" class="chip" style="padding:3px 8px;font-size:11.5px" data-sent-jump-cat="${ck}">${lbl}: <strong style="color:${col}">${vTxt}</strong></button>`;
+  }).join(" ");
+
+  const kpiGrid = $("#sent-kpi-grid");
+  if (kpiGrid) {
+    kpiGrid.innerHTML = `
+      <div class="kpi-card">
+        <div class="kpi-title">Indeks nastroju (0–100)</div>
+        <div class="kpi-value" style="color:${sentScoreColor(avg)}">${moodIdx} <span style="font-size:14px;color:var(--text-muted)">(${avg >= 0 ? "+" : ""}${avg.toFixed(2)})</span></div>
+        <div class="kpi-sub mt-4">${trendBadge}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-title">Rozkład polaryzacji (${s.total ?? 0})</div>
+        <div class="kpi-sub mt-4">😊 ${s.positive_pct ?? 0}% (${s.positive_cnt ?? 0}) • ⚖️ ${s.neutral_pct ?? 0}% (${s.neutral_cnt ?? 0}) • ⚡ ${s.negative_pct ?? 0}% (${s.negative_cnt ?? 0})</div>
+        <div class="sent-split-bar" title="Pozytywne / Neutralne / Napięte">
+          <div class="sent-split-pos" style="width:${s.positive_pct ?? 0}%"></div>
+          <div class="sent-split-neu" style="width:${s.neutral_pct ?? 0}%"></div>
+          <div class="sent-split-neg" style="width:${s.negative_pct ?? 0}%"></div>
+        </div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-title">Dominujące emocje i tony</div>
+        <div class="dbg-pills mt-4">${emoChips}</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-title">Porównanie kategorii</div>
+        <div class="quick-prompts mt-4">${catCompareHtml}</div>
+      </div>`;
+  }
+
+  // Daily SVG trend chart
+  renderSentimentTrendSvg(data.timeline || []);
+
+  // By Speaker table
+  const spTbody = $("#sent-speakers-tbody");
+  if (spTbody) {
+    const sps = data.by_speaker || [];
+    spTbody.innerHTML = sps.map((sp) => {
+      const pVal = sp.speaker_id || sp.speaker_key;
+      const pHtml = sp.speaker_id
+        ? personLinkPillHtml(sp.speaker_id, { label: sp.speaker_name })
+        : `<strong>${esc(sp.speaker_name)}</strong>`;
+      return `<tr class="sent-row-clickable" data-sent-pick-speaker="${esc(pVal)}" title="Kliknij, aby filtrować analizę dla tej osoby">
+        <td>${pHtml}</td>
+        <td>${sentMeterHtml(sp.avg_score)}</td>
+        <td class="muted-note"><strong>${sp.total}</strong> (😊${sp.positive_cnt} / ⚖️${sp.neutral_cnt} / ⚡${sp.negative_cnt})</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="3" class="muted-note">Brak danych wg osób</td></tr>';
+  }
+
+  // By Chat / Zone table
+  const chTbody = $("#sent-chats-tbody");
+  if (chTbody) {
+    const chs = data.by_chat || [];
+    chTbody.innerHTML = chs.map((ch) => {
+      const thrBtn = ch.platform !== "voice"
+        ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(ch.platform)}" data-chat-id="${esc(ch.chat_id)}" data-chat-name="${esc(ch.chat_name)}" title="Otwórz wątek czatu">💬</button>`
+        : "";
+      return `<tr class="sent-row-clickable" data-sent-pick-chat="${esc(ch.chat_id)}" title="Kliknij, aby filtrować analizę dla tego czatu / strefy">
+        <td><strong>${esc(ch.chat_name)}</strong>${thrBtn}<div class="mt-4">${sentCatBadgeHtml(ch.category)} <span class="pill pill-muted">${esc(ch.platform)}</span></div></td>
+        <td>${sentMeterHtml(ch.avg_score)}</td>
+        <td class="muted-note"><strong>${ch.total}</strong> (😊${ch.positive_cnt} / ⚡${ch.negative_cnt})</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="3" class="muted-note">Brak danych wg czatów / stref</td></tr>';
+  }
+
+  // Scored items drilldown table
+  const items = data.items || [];
+  if ($("#sent-items-pill")) $("#sent-items-pill").textContent = `${items.length} z ${s.total ?? 0} wpisów`;
+  const itTbody = $("#sent-items-tbody");
+  if (itTbody) {
+    itTbody.innerHTML = items.map((it) => {
+      const spHtml = it.speaker_id
+        ? personLinkPillHtml(it.speaker_id, { label: it.speaker_name })
+        : `<strong>${esc(it.speaker_name)}</strong>`;
+      const emosHtml = (it.emotions || []).map((em) => `<span class="pill pill-muted">${esc(em)}</span>`).join(" ");
+      const thrBtn = it.source_kind === "message"
+        ? ` <button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(it.platform)}" data-chat-id="${esc(it.chat_id)}" data-chat-name="${esc(it.chat_name)}" title="Podgląd wątku">💬</button>`
+        : "";
+      return `<tr>
+        <td class="col-time">${fmtTime(it.occurred_at)}</td>
+        <td>${sentCatBadgeHtml(it.category)}<div class="muted-note mt-4"><strong>${esc(it.chat_name || it.platform)}</strong>${thrBtn}</div></td>
+        <td>${spHtml}</td>
+        <td>${sentLabelBadgeHtml(it.label, it.score)}<div class="dbg-pills mt-4">${emosHtml}</div></td>
+        <td>${renderTextWithKnownPersonsHtml(it.excerpt)}</td>
+      </tr>`;
+    }).join("") || '<tr><td colspan="5" class="muted-note">Brak ocenionych wypowiedzi / wiadomości dla wybranych filtrów. Kliknij „📥 Uruchom Backfill sentymentu” powyżej.</td></tr>';
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -9919,6 +10363,54 @@ document.addEventListener("DOMContentLoaded", () => {
     await apiJson("/api/docker/restart", { method: "POST", body: JSON.stringify({ service: "orchestrator" }) });
     await apiJson("/api/docker/restart", { method: "POST", body: JSON.stringify({ service: "audio-gateway" }) });
     showToast("Zrestartowano orchestrator i audio-gateway");
+  });
+
+  // Sentiment Analysis Tab
+  $("#sent-cat-pills")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sent-cat]");
+    if (!btn) return;
+    sentimentActiveCat = btn.getAttribute("data-sent-cat") || "all";
+    if ($("#sent-chat")) $("#sent-chat").value = "";
+    loadSentimentTab().catch((err) => showToast(err.message, true));
+  });
+  ["#sent-days", "#sent-platform", "#sent-chat", "#sent-speaker", "#sent-label"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => loadSentimentTab().catch((err) => showToast(err.message, true)));
+  });
+  let sentQTimer = null;
+  $("#sent-q")?.addEventListener("input", () => {
+    clearTimeout(sentQTimer);
+    sentQTimer = setTimeout(() => loadSentimentTab().catch(() => {}), 260);
+  });
+  $("#btn-sent-refresh")?.addEventListener("click", () => loadSentimentTab().catch((err) => showToast(err.message, true)));
+  $("#btn-sent-backfill")?.addEventListener("click", () => runSentimentBackfill().catch((err) => showToast(err.message, true)));
+  $("#btn-sent-ai-summary")?.addEventListener("click", () => runSentimentAiSummary().catch((err) => showToast(err.message, true)));
+
+  $("#sent-speakers-tbody")?.addEventListener("click", (e) => {
+    const tr = e.target.closest("[data-sent-pick-speaker]");
+    if (!tr || e.target.closest("[data-open-person]")) return;
+    const sp = tr.getAttribute("data-sent-pick-speaker") || "";
+    const sel = $("#sent-speaker");
+    if (sel) {
+      sel.value = sel.value === sp ? "" : sp;
+      loadSentimentTab().catch((err) => showToast(err.message, true));
+    }
+  });
+  $("#sent-chats-tbody")?.addEventListener("click", (e) => {
+    const tr = e.target.closest("[data-sent-pick-chat]");
+    if (!tr || e.target.closest("[data-open-chat-thread]")) return;
+    const cid = tr.getAttribute("data-sent-pick-chat") || "";
+    const sel = $("#sent-chat");
+    if (sel) {
+      sel.value = sel.value === cid ? "" : cid;
+      loadSentimentTab().catch((err) => showToast(err.message, true));
+    }
+  });
+  $("#sent-kpi-grid")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-sent-jump-cat]");
+    if (!btn) return;
+    sentimentActiveCat = btn.getAttribute("data-sent-jump-cat") || "all";
+    if ($("#sent-chat")) $("#sent-chat").value = "";
+    loadSentimentTab().catch((err) => showToast(err.message, true));
   });
 
   // Logs (filter + tail size + auto-tail)

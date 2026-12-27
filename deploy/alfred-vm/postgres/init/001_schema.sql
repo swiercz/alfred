@@ -425,3 +425,57 @@ CREATE TABLE IF NOT EXISTS proactive_reminders (
     notified_at TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_proactive_reminders_due ON proactive_reminders (status, due_at ASC);
+
+-- ============================================================================
+-- 10. Sentiment Analysis (100% Local: Home Voice L1 + Chat Archives + Reports)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS sentiment_records (
+    sentiment_id BIGSERIAL PRIMARY KEY,
+    source_kind TEXT NOT NULL CHECK (source_kind IN ('l1', 'message')),
+    source_id BIGINT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('residents_dm', 'home_voice', 'group_chats', 'other_dm')),
+    platform TEXT NOT NULL DEFAULT 'voice',
+    chat_id TEXT NOT NULL DEFAULT '',
+    chat_name TEXT NOT NULL DEFAULT '',
+    is_group BOOLEAN NOT NULL DEFAULT FALSE,
+    speaker_id TEXT,
+    speaker_name TEXT NOT NULL DEFAULT '?',
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
+        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+    occurred_at TIMESTAMPTZ NOT NULL,
+    score DOUBLE PRECISION NOT NULL,
+    label TEXT NOT NULL CHECK (label IN ('positive', 'neutral', 'negative')),
+    confidence DOUBLE PRECISION NOT NULL DEFAULT 0.65,
+    emotions TEXT[] NOT NULL DEFAULT '{}',
+    excerpt TEXT NOT NULL DEFAULT '',
+    analyzer TEXT NOT NULL DEFAULT 'e5+lexicon',
+    analyzed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (source_kind, source_id)
+);
+CREATE INDEX IF NOT EXISTS idx_sentiment_occurred ON sentiment_records (occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_cat_occ ON sentiment_records (category, occurred_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sentiment_scope ON sentiment_records (scope, occurred_at DESC);
+
+CREATE TABLE IF NOT EXISTS sentiment_reports (
+    report_id BIGSERIAL PRIMARY KEY,
+    filter_key TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'all',
+    platform TEXT,
+    chat_id TEXT,
+    speaker_id TEXT,
+    days INTEGER NOT NULL DEFAULT 30,
+    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+    sample_count INTEGER NOT NULL DEFAULT 0,
+    avg_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+    headline TEXT NOT NULL DEFAULT '',
+    atmosphere_label TEXT NOT NULL DEFAULT '',
+    narrative TEXT NOT NULL DEFAULT '',
+    highlights_pos JSONB NOT NULL DEFAULT '[]'::jsonb,
+    tension_sources JSONB NOT NULL DEFAULT '[]'::jsonb,
+    dynamics TEXT NOT NULL DEFAULT '',
+    recommendations JSONB NOT NULL DEFAULT '[]'::jsonb,
+    model_used TEXT NOT NULL DEFAULT 'gemma-4-12b',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_sentiment_reports_key ON sentiment_reports (filter_key, created_at DESC);
