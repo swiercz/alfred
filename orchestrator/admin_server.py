@@ -1695,6 +1695,9 @@ class AlfredAdminContext:
             "containers_total": len(containers),
             "llms": llms,
             "active_jobs": self.ext.get_active_jobs(llms=llms) if hasattr(self, "ext") else {"count": 0, "items": []},
+            "sidebar_badges": (
+                self.ext.get_sidebar_badges(containers=containers) if hasattr(self, "ext") else {}
+            ),
         }
         self._header_status_cache = (now, payload)
         return payload

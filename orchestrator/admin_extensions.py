@@ -124,6 +124,7 @@ class AdminExtensions:
         self.ctx = ctx
         self._telemetry_cache: tuple[float, dict[str, Any]] | None = None
         self._gw_status_cache: tuple[float, dict[str, Any]] | None = None
+        self._sidebar_badges_cache: tuple[float, dict[str, int]] | None = None
 
     # ------------------------------------------------------------------
     # Telemetry Recording Hook (lightweight Redis ring buffer, max 400)
@@ -199,6 +200,7 @@ class AdminExtensions:
                         "label": f"Dreaming: {dj.get('action') or 'przetwarzanie'}",
                         "detail": f"{dj.get('phase') or ''} ({elapsed} s)",
                         "tab": "memory",
+                        "subtab": "dreaming",
                         "severity": "warn",
                     }
                 )
@@ -219,6 +221,7 @@ class AdminExtensions:
                         "label": f"Backfill czatów ({plats or 'all'})",
                         "detail": f"{bj.get('phase') or 'synchronizacja'} ({elapsed} s)",
                         "tab": "bridges",
+                        "subtab": "backfill",
                         "severity": "blue",
                     }
                 )
@@ -236,6 +239,7 @@ class AdminExtensions:
                             "label": f"{lbl} pracuje",
                             "detail": f"sloty zajęte: {(llms.get(k) or {}).get('slots_processing', 1)}",
                             "tab": "overview",
+                            "subtab": "models",
                             "severity": "blue",
                         }
                     )
@@ -266,11 +270,77 @@ class AdminExtensions:
                     "label": f"Nadpisanie obecności: {ov['mode']}",
                     "detail": f"pozostało ~{rem_m} min",
                     "tab": "proactive",
+                    "subtab": "today",
                     "severity": "warn",
                 }
             )
 
         return {"count": len(jobs), "items": jobs}
+
+    def get_sidebar_badges(self, *, containers: list[dict[str, Any]] | None = None) -> dict[str, int]:
+        """Lightweight cached (10s) badge counters for the grouped sidebar navigation."""
+        now = time.monotonic()
+        if self._sidebar_badges_cache is not None and (now - self._sidebar_badges_cache[0]) < 10.0:
+            return dict(self._sidebar_badges_cache[1])
+
+        badges = {
+            "proactive": 0,
+            "memory": 0,
+            "biometrics": 0,
+            "bridges_down": 0,
+        }
+
+        if hasattr(self.ctx.pg, "_tx"):
+            scope_clause = "" if self.ctx.debug_mode else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
+            simple_scope = "" if self.ctx.debug_mode else "AND scope = 'HOUSEHOLD'"
+            try:
+                with self.ctx.pg._tx() as cur:
+                    cur.execute(f"SELECT COUNT(*) FROM memory_l3 WHERE confirmed = FALSE {scope_clause}")
+                    badges["memory"] = int((cur.fetchone() or (0,))[0] or 0)
+                    cur.execute(
+                        f"""
+                        SELECT COUNT(*) FROM message_digests
+                        WHERE (action_today = TRUE OR (status IN ('active', 'snoozed') AND deadline IS NOT NULL))
+                          AND status IN ('active', 'snoozed')
+                          AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW())
+                          {simple_scope}
+                        """
+                    )
+                    dig_cnt = int((cur.fetchone() or (0,))[0] or 0)
+                    cur.execute(
+                        f"""
+                        SELECT COUNT(*) FROM proactive_reminders
+                        WHERE status IN ('pending', 'prep_sent')
+                          AND (snoozed_until IS NULL OR snoozed_until <= NOW())
+                          AND due_at >= NOW() - INTERVAL '30 minutes'
+                          AND due_at <= NOW() + INTERVAL '24 hours'
+                          {simple_scope}
+                        """
+                    )
+                    rem_cnt = int((cur.fetchone() or (0,))[0] or 0)
+                    badges["proactive"] = dig_cnt + rem_cnt
+            except Exception:
+                pass
+
+        try:
+            bio_sum = self.ctx.biometrics_storage_summary() or {}
+            badges["biometrics"] = int(bio_sum.get("unknown_clusters") or 0) + int(
+                bio_sum.get("unassigned_inbox_clips") or 0
+            )
+        except Exception:
+            pass
+
+        if containers:
+            bridge_svcs = {"mautrix-whatsapp", "mautrix-meta", "signal-api"}
+            badges["bridges_down"] = sum(
+                1
+                for c in containers
+                if c.get("service") in bridge_svcs
+                and (c.get("state") != "running" or c.get("health") == "unhealthy")
+            )
+
+        self._sidebar_badges_cache = (now, dict(badges))
+        return badges
 
     # ------------------------------------------------------------------
     # 2. Knowledge Inbox, Manual Permanent L3 Fact & Embedding Backfill
@@ -2512,6 +2582,7 @@ class AdminExtensions:
                     "title": jb.get("label"),
                     "detail": jb.get("detail"),
                     "tab": jb.get("tab") or "overview",
+                    "subtab": jb.get("subtab") or "",
                     "action": "Podgląd",
                 }
             )
@@ -2522,8 +2593,9 @@ class AdminExtensions:
                     "severity": "err",
                     "icon": "📡",
                     "title": f"Nieaktywne mostki: {', '.join(down_bridges)}",
-                    "detail": "Sprawdź połączenie w zakładce Integracje Czatów",
+                    "detail": "Sprawdź połączenie w zakładce Komunikatory",
                     "tab": "bridges",
+                    "subtab": "accounts",
                     "action": "Sprawdź",
                 }
             )
@@ -2561,6 +2633,7 @@ class AdminExtensions:
                     "title": f"Fakty L3 do zatwierdzenia: {inbox_counts['unconfirmed_l3']}",
                     "detail": "Zweryfikuj nowe kandydatury w Skrzynce wiedzy",
                     "tab": "memory",
+                    "subtab": "inbox",
                     "action": "Zweryfikuj",
                 }
             )
@@ -2571,8 +2644,9 @@ class AdminExtensions:
                     "severity": "blue",
                     "icon": "🧲",
                     "title": f"Brakujące wektory pgvector: {miss_vec}",
-                    "detail": f"L2: {inbox_counts['missing_l2_emb']} • L3: {inbox_counts['missing_l3_emb']} — kliknij Dogeneruj w Pamięci",
+                    "detail": f"L2: {inbox_counts['missing_l2_emb']} • L3: {inbox_counts['missing_l3_emb']} — kliknij Dogeneruj w Skrzynce wiedzy",
                     "tab": "memory",
+                    "subtab": "inbox",
                     "action": "Uzupełnij",
                 }
             )
@@ -2584,6 +2658,7 @@ class AdminExtensions:
                     "title": f"Wiadomości czatów czekające na L2: {inbox_counts['uncompressed_chats']}",
                     "detail": "Możesz uruchomić ręczną kompresję L1 → L2 (Gemma-4-12B)",
                     "tab": "memory",
+                    "subtab": "dreaming",
                     "action": "Kompresuj",
                 }
             )
@@ -2596,15 +2671,24 @@ class AdminExtensions:
                     "title": f"Aktywny cooldown Gemini: {', '.join(cd_models)}",
                     "detail": "Router automatycznie korzysta z modeli zapasowych",
                     "tab": "overview",
+                    "subtab": "models",
                     "action": "Status",
                 }
             )
+
+        sidebar_badges = {
+            "proactive": len(pro_ov.get("upcoming") or []) + len(pro_ov.get("action_digests") or []),
+            "memory": int(inbox_counts["unconfirmed_l3"]),
+            "biometrics": cl_cnt + inb_clips,
+            "bridges_down": len(down_bridges),
+        }
 
         return {
             "timestamp": now.isoformat(),
             "elapsed_ms": round((time.monotonic() - t0) * 1000, 1),
             "debug_mode": self.ctx.debug_mode,
             "header": header,
+            "sidebar_badges": sidebar_badges,
             "presence": presence,
             "tts": {
                 "engine": tts_cfg.get("engine"),

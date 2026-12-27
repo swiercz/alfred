@@ -27,18 +27,27 @@
       </div>
 
       <nav class="nav">
-        <button class="nav-btn active" data-tab="home">🏠 Pulpit</button>
-        <button class="nav-btn" data-tab="chat">💬 Czat (Pełny Flow)</button>
-        <button class="nav-btn" data-tab="overview">📊 Status i System</button>
-        <button class="nav-btn" data-tab="proactive">🔔 Proaktywność</button>
-        <button class="nav-btn" data-tab="memory">🧠 Pamięć &amp; Dreaming</button>
-        <button class="nav-btn" data-tab="kg">🕸️ Graf Wiedzy (KG)</button>
-        <button class="nav-btn" data-tab="persons">👥 Katalog osób</button>
-        <button class="nav-btn" data-tab="biometrics">🧬 Biometria głosu</button>
-        <button class="nav-btn" data-tab="bridges">📱 Integracje Czatów</button>
-        <button class="nav-btn nav-btn-danger" data-tab="cleanup">🗑️ Usuwanie danych</button>
-        <button class="nav-btn" data-tab="config">🔑 Tokeny i Konfiguracja</button>
-        <button class="nav-btn" data-tab="audit">📜 Audyt i Logi</button>
+        <div class="nav-group-label">Codzienne</div>
+        <button class="nav-btn active" data-tab="home"><span class="nav-lbl">🏠 Pulpit</span></button>
+        <button class="nav-btn" data-tab="chat"><span class="nav-lbl">💬 Czat i Nasłuch</span></button>
+        <button class="nav-btn" data-tab="proactive"><span class="nav-lbl">🔔 Dzień i Proaktywność</span><span class="nav-badge hidden" id="nav-badge-proactive">0</span></button>
+
+        <div class="nav-group-label">Wiedza i osoby</div>
+        <button class="nav-btn" data-tab="memory"><span class="nav-lbl">🧠 Pamięć i Dreaming</span><span class="nav-badge nav-badge-warn hidden" id="nav-badge-memory">0</span></button>
+        <button class="nav-btn" data-tab="kg"><span class="nav-lbl">🕸️ Graf Wiedzy (KG)</span></button>
+        <button class="nav-btn" data-tab="persons"><span class="nav-lbl">👥 Katalog osób</span><span class="nav-badge hidden" id="nav-badge-persons">0</span></button>
+        <button class="nav-btn" data-tab="biometrics"><span class="nav-lbl">🧬 Biometria głosu</span><span class="nav-badge nav-badge-warn hidden" id="nav-badge-biometrics">0</span></button>
+
+        <div class="nav-group-label">Integracje</div>
+        <button class="nav-btn" data-tab="bridges"><span class="nav-lbl">📱 Komunikatory</span><span class="nav-badge nav-badge-err hidden" id="nav-badge-bridges">!</span></button>
+
+        <div class="nav-group-label">System i administracja</div>
+        <button class="nav-btn" data-tab="overview"><span class="nav-lbl">📊 System i Telemetria</span></button>
+        <button class="nav-btn" data-tab="config"><span class="nav-lbl">🔑 Konfiguracja i Backup</span></button>
+        <button class="nav-btn" data-tab="audit"><span class="nav-lbl">📜 Audyt i Logi</span></button>
+
+        <div class="nav-divider"></div>
+        <button class="nav-btn nav-btn-danger" data-tab="cleanup"><span class="nav-lbl">🗑️ Usuwanie danych</span></button>
       </nav>
 
       <div class="sidebar-footer">
@@ -109,7 +118,7 @@
                 <h2>📅 Dzisiaj, spotkania (+Dojazd) i sprawy z czatów</h2>
                 <div class="muted-note mt-4">Szybkie przełączanie trybu domu / obecności oraz najbliższe terminy i aktywne zadania.</div>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="proactive">Proaktywność →</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="proactive/today">Proaktywność →</button>
             </div>
             <div class="quick-prompts mt-4" id="home-mode-chips">
               <button type="button" class="chip" data-home-ha-mode="day">☀️ Dzień</button>
@@ -130,7 +139,7 @@
                 <h2>⚡ Wymaga uwagi, kolejki i limity</h2>
                 <div class="muted-note mt-4">Aktywne zadania w tle, niepotwierdzone fakty, nieznani mówcy <code>Osoba#</code>, mostki oraz użycie Gemini 24 h.</div>
               </div>
-              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="overview">Status i System →</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-home-nav="overview/models">System i Telemetria →</button>
             </div>
             <div id="home-attention-list" class="kv-list mt-4"></div>
             <div id="home-quota-strip" class="mt-12"></div>
@@ -159,14 +168,14 @@
               </div>
             </div>
             <div class="home-launchpad mt-4">
-              <button type="button" class="launch-tile" data-home-nav="chat"><strong>💬 Czat &amp; Nasłuch</strong><span>Pełny flow, głos TTS/STT, biometria Auto</span></button>
-              <button type="button" class="launch-tile" data-home-nav="memory"><strong>🧠 Pamięć &amp; Dreaming</strong><span>L1/L2/L3, Skrzynka wiedzy, RAG Playground</span></button>
+              <button type="button" class="launch-tile" data-home-nav="chat"><strong>💬 Czat i Nasłuch</strong><span>Pełny flow, głos TTS/STT, biometria Auto</span></button>
+              <button type="button" class="launch-tile" data-home-nav="memory"><strong>🧠 Pamięć i Dreaming</strong><span>L1/L2/L3, Skrzynka wiedzy, RAG Playground</span></button>
               <button type="button" class="launch-tile" data-home-nav="kg"><strong>🕸️ Graf Wiedzy (KG)</strong><span>Interaktywny graf encji, relacji i ścieżek</span></button>
               <button type="button" class="launch-tile" data-home-nav="persons"><strong>👥 Katalog osób</strong><span>Telefony, Messenger, sugestie, Oś czasu</span></button>
               <button type="button" class="launch-tile" data-home-nav="biometrics"><strong>🧬 Biometria głosu</strong><span>Wzorce WAV, Osoba#, post factum, macierz</span></button>
-              <button type="button" class="launch-tile" data-home-nav="bridges"><strong>📱 Integracje Czatów</strong><span>WhatsApp, Messenger, Signal 1:1/Grupy, Backfill</span></button>
-              <button type="button" class="launch-tile" data-home-nav="config"><strong>🔑 Konfiguracja &amp; Backup</strong><span>Globalny TTS, .env, Snapshot JSON i pg_dump</span></button>
-              <button type="button" class="launch-tile" data-home-nav="audit"><strong>📜 Audyt &amp; Logi</strong><span>Logi kolorowane, PII Scrubbing, egress</span></button>
+              <button type="button" class="launch-tile" data-home-nav="bridges/accounts"><strong>📱 Komunikatory</strong><span>WhatsApp, Messenger, Signal 1:1/Grupy, Backfill</span></button>
+              <button type="button" class="launch-tile" data-home-nav="config/tts"><strong>🔑 Konfiguracja i Backup</strong><span>Globalny TTS, .env, Snapshot JSON i pg_dump</span></button>
+              <button type="button" class="launch-tile" data-home-nav="audit/logs"><strong>📜 Audyt i Logi</strong><span>Logi kolorowane, PII Scrubbing, egress</span></button>
             </div>
           </div>
         </div>
@@ -218,6 +227,9 @@
 
           <details id="chat-opts-drawer" class="chat-opts-drawer">
             <summary class="drawer-summary">⚙️ Opcje symulacji domu, prywatności i szybkie testy flow</summary>
+            <div class="alert alert-info mt-8" style="padding:7px 10px;font-size:12px">
+              🧪 <strong>Symulacja (tylko ten czat):</strong> Wybrany wyżej tryb domu (<code>SOLO</code> / <code>FAMILY</code> / <code>GUESTS</code>) i poniższe flagi służą wyłącznie do testów w tym oknie i <strong>nie zmieniają</strong> rzeczywistego stanu domu. Realny tryb domu (HA / HPS) przełączysz na <button type="button" class="btn btn-secondary btn-xs" data-goto-tab="home">🏠 Pulpicie</button> lub w <button type="button" class="btn btn-secondary btn-xs" data-goto-tab="proactive/today">🔔 Dzień i Proaktywność</button>.
+            </div>
             <div class="controls-grid mt-8">
               <label>
                 Strefa
@@ -333,167 +345,116 @@
       </section>
 
       <!-- =================================================================
-           TAB 2: OVERVIEW & SYSTEM STATUS
+           TAB 2: SYSTEM & TELEMETRY (4 SUBTABS)
            ================================================================= -->
       <section id="tab-overview" class="tab-panel">
-        <div class="grid-3" id="llm-cards"></div>
+        <div class="subtab-bar section-subtabs" data-subtab-group="overview">
+          <button type="button" class="subtab-btn active" data-subtab="models">📈 Modele i Zasoby</button>
+          <button type="button" class="subtab-btn" data-subtab="zones">🎙️ Strefy i Audio</button>
+          <button type="button" class="subtab-btn" data-subtab="containers">🐳 Kontenery <span id="container-count-tab" class="pill pill-muted" style="margin-left:4px">0</span></button>
+          <button type="button" class="subtab-btn" data-subtab="smoke">🧪 Testy dymne</button>
+        </div>
 
-        <!-- Hardware Telemetry (CPU/RAM/NUMA + 24h Latencies) & Gemini Free Tier Quota -->
-        <div class="grid-2">
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>📈 Telemetria Newtona (CPU / NUMA / RAM &amp; Latencje 24 h)</h2>
-                <div class="muted-note mt-4">Zużycie zasobów kontenerów w podziale na węzły NUMA oraz średnie/p95 czasy odpowiedzi (Bocian, Gemini, STT, TTS).</div>
-              </div>
-              <button type="button" id="btn-telemetry-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
-            </div>
-            <div id="telemetry-latencies-bar" class="dbg-pills mt-4"></div>
-            <div id="telemetry-containers-list" class="kv-list mt-8"></div>
-          </div>
+        <!-- SUBTAB 1: Models, Hardware Telemetry & Unified Gemini Router/Quota -->
+        <div id="subpanel-overview-models" class="subpanel active">
+          <div class="grid-3" id="llm-cards"></div>
 
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>🎯 Limity Free Tier Gemini (RPD / RPM / TPM)</h2>
-                <div class="muted-note mt-4">Lokalny licznik użycia na podstawie <code>egress_log</code> zestawiony z limitami Google AI Studio oraz aktywnymi cooldownami.</div>
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>📈 Telemetria Newtona (CPU / NUMA / RAM &amp; Latencje 24 h)</h2>
+                  <div class="muted-note mt-4">Zużycie zasobów kontenerów w podziale na węzły NUMA oraz średnie/p95 czasy odpowiedzi (Bocian, Gemini, STT, TTS).</div>
+                </div>
+                <button type="button" id="btn-telemetry-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
               </div>
-              <span id="gemini-quota-total-pill" class="pill pill-blue">0 / 24h</span>
+              <div id="telemetry-latencies-bar" class="dbg-pills mt-4"></div>
+              <div id="telemetry-containers-list" class="kv-list mt-8"></div>
             </div>
-            <div id="gemini-quota-list" class="kv-list mt-8"></div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>☁️ Gemini: Router, Limity Free Tier i Cooldowny</h2>
+                  <div class="muted-note mt-4">Lokalny licznik użycia (<code>egress_log</code>) zestawiony z limitami Google AI Studio, łańcuchem modeli i circuit breakerem.</div>
+                </div>
+                <div class="btn-row">
+                  <span id="gemini-quota-total-pill" class="pill pill-blue">0 / 24h</span>
+                  <button id="btn-reset-cooldowns" class="btn btn-secondary btn-sm">Resetuj cooldowny</button>
+                </div>
+              </div>
+              <div id="gemini-quota-list" class="kv-list mt-8"></div>
+              <div class="subcard mt-12">
+                <div class="dbg-sec-title">🧭 Konfiguracja routera (Warstwa 2)</div>
+                <div id="gemini-router-box" class="kv-list mt-4"></div>
+              </div>
+            </div>
           </div>
         </div>
 
-        <!-- HPS Presence Timed Override & Audio Zones / Satellites Map (Dell Wyse) -->
-        <div class="grid-2">
+        <!-- SUBTAB 2: Unified Audio Zones, Wyse Satellites, Privacy Toggles & IPC -->
+        <div id="subpanel-overview-zones" class="subpanel">
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>🏠 Obecność domu (HPS) i tymczasowe nadpisanie</h2>
-                <div class="muted-note mt-4">Bieżący <code>HouseMode</code> i szybkie nadpisanie z timerem (automatyczny powrót po wygaśnięciu TTL w Redis).</div>
-              </div>
-              <span id="hps-live-mode-pill" class="pill pill-blue">ładowanie…</span>
-            </div>
-            <div id="hps-override-status" class="mt-4"></div>
-            <div class="quick-prompts mt-8">
-              <button type="button" class="chip" data-hps-preset="GUESTS" data-hps-mins="180" data-hps-reason="Wizyta gości">🥂 Goście (3 h)</button>
-              <button type="button" class="chip" data-hps-preset="FAMILY" data-hps-mins="60" data-hps-remote="1" data-hps-reason="Spotkanie online">📞 Spotkanie online (1 h)</button>
-              <button type="button" class="chip" data-hps-preset="FAMILY" data-hps-mins="60" data-hps-private="1" data-hps-reason="Tryb prywatny">🔕 Prywatny (1 h)</button>
-              <button type="button" class="chip" data-hps-preset="SOLO_PRZEMEK" data-hps-mins="120" data-hps-reason="Praca solo">👤 Solo Przemek (2 h)</button>
-              <button type="button" class="chip" data-hps-clear="1">↩️ Powrót do Auto</button>
-            </div>
-            <div class="inline-controls mt-8">
-              <select id="hps-ov-mode" class="select-sm">
-                <option value="GUESTS">🎉 GUESTS (Goście)</option>
-                <option value="RELATIVES">👴 RELATIVES (Rodzina)</option>
-                <option value="CARETAKER">🧸 CARETAKER (Opiekunka)</option>
-                <option value="FAMILY">👨‍👩‍👦 FAMILY</option>
-                <option value="SOLO_PRZEMEK">👤 SOLO_PRZEMEK</option>
-                <option value="SOLO_MARTA">👤 SOLO_MARTA</option>
-                <option value="STRANGERS">🚨 STRANGERS</option>
-                <option value="EMPTY">🚪 EMPTY</option>
-              </select>
-              <select id="hps-ov-mins" class="select-sm">
-                <option value="30">30 min</option>
-                <option value="60" selected>1 godzina</option>
-                <option value="180">3 godziny</option>
-                <option value="360">6 godzin</option>
-              </select>
-              <label class="chk"><input type="checkbox" id="hps-ov-remote" /> 📞 Call</label>
-              <label class="chk"><input type="checkbox" id="hps-ov-private" /> 🔕 Priv</label>
-              <button type="button" id="btn-hps-ov-apply" class="btn btn-primary btn-sm">⏱️ Ustaw</button>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>🎙️ Mapa stref i satelitów audio (Dell Wyse)</h2>
-                <div class="muted-note mt-4">Stan stref, bufor RAM L1, tryb prywatny i szybki test komunikatu głosowego (Redis TTS Bus + przeglądarka).</div>
+                <h2>🎙️ Strefy domu, satelity audio (Dell Wyse) i kolejki IPC</h2>
+                <div class="muted-note mt-4">Stan stref, bufor RAM L1, szybkie wyciszanie prywatne, test komunikatu głosowego (Redis TTS Bus + przeglądarka) oraz kolejki Redis.</div>
               </div>
               <span id="audio-gw-status-pill" class="pill pill-muted">Gateway: …</span>
             </div>
-            <div id="audio-zones-grid" class="grid-2 mt-8" style="gap:8px"></div>
+            <div id="audio-zones-grid" class="grid-2 mt-8" style="gap:10px"></div>
+            <div class="subcard mt-12">
+              <div class="dbg-sec-title">🔕 Przełączniki trybu prywatnego (Redis) &amp; Kolejki strumieniowe IPC</div>
+              <div id="privacy-zones-box" class="mt-8"></div>
+              <div id="redis-streams-box" class="kv-list mt-12"></div>
+            </div>
           </div>
         </div>
 
-        <!-- One-Click Smoke Test / Golden Prompts Suite (0 Gemini quota) -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>🧪 Pakiet testów dymnych (Golden Prompts — 0 zapytań Gemini)</h2>
-              <div class="muted-note mt-4">Szybka diagnostyka 8 krytycznych warstw po zmianach: PG/Redis, Bocian/Gemma/AudioGateway, Resident-Only Wake, Hard Block U19, izolacja sejfów, PII Scrubbing, hybrydowy router E5 oraz TTS.</div>
-            </div>
-            <div class="btn-row">
-              <span id="smoke-summary-pill" class="pill pill-muted">Nie uruchamiano</span>
-              <button type="button" id="btn-run-smoke-tests" class="btn btn-primary btn-sm">▶ Uruchom testy regresji</button>
-            </div>
-          </div>
-          <div id="smoke-results-grid" class="smoke-grid mt-8"></div>
-        </div>
-
-        <div class="grid-2">
+        <!-- SUBTAB 3: Docker Containers -->
+        <div id="subpanel-overview-containers" class="subpanel">
           <div class="card">
             <div class="card-header">
-              <h2>☁️ Router Gemini (Warstwa 2) &amp; Cooldowny</h2>
-              <button id="btn-reset-cooldowns" class="btn btn-secondary btn-sm">Resetuj cooldowny</button>
+              <h2>🐳 Kontenery Docker na Newtonie (VM 107)</h2>
+              <span id="container-count" class="pill pill-muted">0</span>
             </div>
-            <div id="gemini-router-box" class="kv-list"></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Usługa</th>
+                    <th>Kontener</th>
+                    <th>Obraz</th>
+                    <th>Stan</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="containers-tbody"></tbody>
+              </table>
+            </div>
           </div>
+        </div>
 
+        <!-- SUBTAB 4: One-Click Smoke Tests -->
+        <div id="subpanel-overview-smoke" class="subpanel">
           <div class="card">
             <div class="card-header">
-              <h2>🔕 Strefy prywatne (Redis) &amp; Kolejki IPC</h2>
+              <div>
+                <h2>🧪 Pakiet testów dymnych (Golden Prompts — 0 zapytań Gemini)</h2>
+                <div class="muted-note mt-4">Szybka diagnostyka 8 krytycznych warstw po zmianach: PG/Redis, Bocian/Gemma/AudioGateway, Resident-Only Wake, Hard Block U19, izolacja sejfów, PII Scrubbing, hybrydowy router E5 oraz TTS.</div>
+              </div>
+              <div class="btn-row">
+                <span id="smoke-summary-pill" class="pill pill-muted">Nie uruchamiano</span>
+                <button type="button" id="btn-run-smoke-tests" class="btn btn-primary btn-sm">▶ Uruchom testy regresji</button>
+              </div>
             </div>
-            <div id="privacy-zones-box"></div>
-            <div id="redis-streams-box" class="kv-list mt-12"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>👥 Katalog osób — domownicy, telefony (WA/Signal) i Messenger</h2>
-            <div class="btn-row">
-              <button type="button" id="btn-overview-add-person" class="btn btn-primary btn-sm">+ Dodaj osobę</button>
-              <button type="button" id="btn-overview-goto-persons" class="btn btn-secondary btn-sm">Otwórz Katalog osób →</button>
-            </div>
-          </div>
-          <div id="overview-persons-summary" class="dbg-pills mt-4"></div>
-          <div id="overview-persons-chips" class="quick-prompts mt-8"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>📱 Aplikacje czatowe — Statystyki i Archiwum</h2>
-            <button type="button" id="btn-overview-goto-bridges" class="btn btn-secondary btn-sm">Zarządzaj kontami i zakresami →</button>
-          </div>
-          <div class="grid-3" id="overview-chat-apps-cards"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>🐳 Kontenery Docker na Newtonie (VM 107)</h2>
-            <span id="container-count" class="pill pill-muted">0</span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Usługa</th>
-                  <th>Kontener</th>
-                  <th>Obraz</th>
-                  <th>Stan</th>
-                  <th>Akcje</th>
-                </tr>
-              </thead>
-              <tbody id="containers-tbody"></tbody>
-            </table>
+            <div id="smoke-results-grid" class="smoke-grid mt-8"></div>
           </div>
         </div>
       </section>
 
       <!-- =================================================================
-           TAB 3: MEMORY L1/L2/L3, DREAMING, BROWSER & PURGE
+           TAB 3: MEMORY L1/L2/L3, INBOX, DREAMING & RAG PLAYGROUND (4 SUBTABS)
            ================================================================= -->
       <section id="tab-memory" class="tab-panel">
         <div id="memory-vault-alert" class="alert alert-info">
@@ -502,121 +463,227 @@
 
         <div class="grid-4" id="memory-kpi-cards"></div>
 
-        <!-- 1. Manual Dreaming Triggers (L1->L2, L2->L3, Weekly 90d) + Lineage Queue Status -->
-        <div class="card">
-          <div class="card-header">
-            <h2>🌙 Ręczne uruchamianie Dreaming i powiązania L1 → L2 ↔ L3</h2>
-            <div class="btn-row">
-              <span id="dreaming-state-pill" class="pill pill-muted">Bezczynny</span>
-              <button type="button" id="btn-dreaming-refresh" class="btn btn-secondary btn-sm">↻ Status kolejek</button>
-            </div>
-          </div>
-          <div id="dreaming-queues-bar" class="quick-prompts mt-4"></div>
-          <div class="dream-grid mt-12">
-            <div class="kpi-card dream-card">
-              <div class="card-header">
-                <div class="kpi-title">⚡ 1. Kompresja L1 → L2</div>
-                <span class="pill pill-blue">Gemma-4-12B</span>
-              </div>
-              <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Pass 2 STT (Canary <code>refined</code>) i kompresuje czaty do L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
-              <div class="controls-toggles mt-8">
-                <label class="chk"><input type="checkbox" id="dream-l1-chats" checked /> Z czatami WA/Msg/Signal</label>
-              </div>
-              <div class="dream-card-actions">
-                <select id="dream-l1-batches" class="select-sm" title="Maksymalna liczba paczek">
-                  <option value="4" selected>Do 4 paczek</option>
-                  <option value="8">Do 8 paczek</option>
-                  <option value="16">Do 16 paczek</option>
-                </select>
-                <button type="button" id="btn-dream-l1-l2" class="btn btn-primary btn-sm">⚡ Uruchom L1 → L2</button>
-              </div>
-            </div>
-
-            <div class="kpi-card dream-card">
-              <div class="card-header">
-                <div class="kpi-title">🧠 2. Konsolidacja L2 → L3 + KG</div>
-                <span class="pill pill-blue">Gemma-4-12B</span>
-              </div>
-              <div class="kpi-sub">Wydobywa fakty L3 (<code>HOUSEHOLD</code> oraz <code>PRIVATE:*</code> dla wątków sejfowych), encje i relacje KG oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code>.</div>
-              <div class="controls-toggles mt-8">
-                <label class="chk"><input type="checkbox" id="dream-l2-force" /> Wymuś ponownie (także skonsolidowane)</label>
-              </div>
-              <div class="dream-card-actions">
-                <select id="dream-l2-days" class="select-sm" title="Zakres dni wstecz">
-                  <option value="1">Ostatnie 24 h</option>
-                  <option value="7" selected>Ostatnie 7 dni</option>
-                  <option value="30">Ostatnie 30 dni</option>
-                  <option value="90">Ostatnie 90 dni</option>
-                </select>
-                <button type="button" id="btn-dream-l2-l3" class="btn btn-primary btn-sm">🧠 Uruchom L2 → L3</button>
-              </div>
-            </div>
-
-            <div class="kpi-card dream-card">
-              <div class="card-header">
-                <div class="kpi-title">🌙 3. Weekly Dreaming (90 dni)</div>
-                <span class="pill pill-purple">Głębokie łączenie</span>
-              </div>
-              <div class="kpi-sub">Łączy fakty z wielu tygodni, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3 (z ochroną sejfów).</div>
-              <div class="controls-toggles mt-8">
-                <label class="chk"><input type="checkbox" id="dream-weekly-only-pending" /> Tylko nowe/zmienione L2 (szybciej)</label>
-              </div>
-              <div class="dream-card-actions">
-                <select id="dream-weekly-engine" class="select-sm" title="Wybierz model wykonawczy">
-                  <option value="gemma" selected>Gemma-4-12B (od razu, bez pauzy Bociana)</option>
-                  <option value="qwen-flash">Qwen3.8-Flash (swap Bociana ~8 min)</option>
-                </select>
-                <button type="button" id="btn-dream-weekly" class="btn btn-primary btn-sm">🌙 Uruchom Weekly</button>
-              </div>
-            </div>
-          </div>
-          <div id="dreaming-job-status" class="mt-12"></div>
+        <div class="subtab-bar section-subtabs" data-subtab-group="memory">
+          <button type="button" class="subtab-btn active" data-subtab="browser">🔍 Przeglądarka</button>
+          <button type="button" class="subtab-btn" data-subtab="inbox">📬 Skrzynka wiedzy <span id="memory-inbox-tab-badge" class="pill pill-muted" style="margin-left:4px">0</span></button>
+          <button type="button" class="subtab-btn" data-subtab="dreaming">🌙 Dreaming i Statystyki</button>
+          <button type="button" class="subtab-btn" data-subtab="rag">🔎 RAG Playground</button>
         </div>
 
-        <!-- 1B. Knowledge Hygiene Inbox + Permanent L3 Fact + Embedding Backfill -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>📬 Skrzynka weryfikacji wiedzy (L3 / Konflikty / Duplikaty KG / Wektory)</h2>
-              <div class="muted-note mt-4">Zatwierdzaj nowe fakty L3, rozstrzygaj sprzeczności, scalaj duplikaty encji w Grafie Wiedzy, dodawaj stałe fakty ręcznie i uzupełniaj brakujące osadzenia <code>pgvector</code>.</div>
+        <!-- SUBTAB 1: Debug Memory & Vault Browser -->
+        <div id="subpanel-memory-browser" class="subpanel active">
+          <div id="memory-debug-locked" class="card">
+            <div class="card-header">
+              <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 i Sejfów (wymaga trybu Debug)</h2>
+              <span class="pill pill-muted">TRYB NORMALNY</span>
             </div>
-            <div class="btn-row">
-              <button type="button" id="btn-open-manual-l3" class="btn btn-primary btn-sm">➕ Zapamiętaj fakt L3 na stałe</button>
-              <button type="button" id="btn-backfill-embeddings" class="btn btn-secondary btn-sm">🧲 Dogeneruj brakujące wektory</button>
-              <button type="button" id="btn-inbox-refresh" class="btn btn-secondary btn-sm">↻ Odśwież skrzynkę</button>
-            </div>
+            <p class="muted-note">
+              W trybie normalnym panel pokazuje wyłącznie statystyki wspólnej pamięci domowej (<code>HOUSEHOLD</code>) oraz kasowanie z wybranego zakresu dat.
+              Aby włączyć pełny podgląd <strong>L1 (PG + Redis RAM), L2, L3, sejfów <code>PRIVATE:*</code>, Grafu Wiedzy KG i rozszerzonego inspektora czatu</strong>, uruchom panel w trybie debug:
+            </p>
+            <pre class="log-pre mt-8">bash deploy/alfred-vm/tools/admin_debug.sh on
+# powrót do trybu normalnego (zablokowanie podglądu pamięci i sejfów):
+bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           </div>
-          <div id="kb-inbox-pills" class="dbg-pills mt-4"></div>
-          <div class="grid-3 mt-12">
-            <div class="subcard">
-              <div class="card-header">
-                <strong>🆕 Niepotwierdzone fakty L3</strong>
-                <span id="inbox-unconf-cnt" class="pill pill-muted">0</span>
+
+          <div id="memory-debug-browser" class="card hidden">
+            <div class="card-header">
+              <div class="btn-row">
+                <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 &amp; Sejfów (Debug)</h2>
+                <span id="browse-count-pill" class="pill pill-blue">0 wyników</span>
               </div>
-              <div id="inbox-unconf-list" class="kv-list" style="max-height:280px;overflow-y:auto"></div>
             </div>
-            <div class="subcard">
-              <div class="card-header">
-                <strong>⚠️ Potencjalne sprzeczności / duplikaty L3</strong>
-                <span id="inbox-conflicts-cnt" class="pill pill-muted">0</span>
-              </div>
-              <div id="inbox-conflicts-list" class="kv-list" style="max-height:280px;overflow-y:auto"></div>
+            <div class="filter-bar browse-toolbar">
+              <select id="browse-layer">
+                <option value="l1">L1 — Transkrypcje (PostgreSQL)</option>
+                <option value="redis_l1">L1 — Bufor podręczny (Redis RAM)</option>
+                <option value="l2">L2 — Wątki rozmów (PG + pgvector)</option>
+                <option value="l3">L3 — Fakty wspólne i sejfy (PG + pgvector)</option>
+                <option value="kg">KG — Graf Wiedzy (relacje)</option>
+                <option value="router">Router — Przykłady douczania (Gemma)</option>
+                <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
+                <option value="digests">Streszczenia czatów (Gemma)</option>
+              </select>
+              <select id="browse-scope" title="Filtruj zakres lub flagę widoczności (HOUSEHOLD, sejfy, PUBLIC, RELATIVES, CARETAKER)">
+                <option value="">Wszystkie zakresy (HOUSEHOLD + Sejfy)</option>
+                <option value="HOUSEHOLD">🏠 Wspólne domowe (HOUSEHOLD)</option>
+                <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
+                <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
+                <option value="VAULTS">🔐 Tylko sejfy (PRIVATE:* + SECRET)</option>
+                <option value="FLAG:PUBLIC">🌍 Flaga: PUBLIC (goście+)</option>
+                <option value="FLAG:RELATIVES">👴 Flaga: RELATIVES (bliscy)</option>
+                <option value="FLAG:CARETAKER">🧸 Flaga: CARETAKER (opiekunka)</option>
+                <option value="FLAG:HIDE_FROM_CHILDREN">🔞 Flaga: HIDE_FROM_CHILDREN</option>
+                <option value="FLAG:SECRET">🗝️ Flaga: SECRET (tajne)</option>
+              </select>
+              <select id="browse-zone">
+                <option value="">Wszystkie strefy</option>
+                <option value="biuro">biuro</option>
+                <option value="salon">salon</option>
+                <option value="kuchnia">kuchnia</option>
+                <option value="sypialnia">sypialnia</option>
+                <option value="chat:whatsapp">chat:whatsapp</option>
+                <option value="chat:messenger">chat:messenger</option>
+                <option value="chat:signal">chat:signal</option>
+              </select>
+              <input type="text" id="browse-q" placeholder="Szukaj tekstu, nadawcy lub session_id…" />
+              <button id="btn-browse" class="btn btn-primary btn-sm">🔍 Szukaj</button>
             </div>
-            <div class="subcard">
-              <div class="card-header">
-                <strong>🕸️ Duplikaty encji KG (scal 1 klikiem)</strong>
-                <span id="inbox-dups-cnt" class="pill pill-muted">0</span>
-              </div>
-              <div id="inbox-dups-list" class="kv-list" style="max-height:280px;overflow-y:auto"></div>
+            <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
+            <div id="browse-media-chips" class="quick-prompts mt-8 hidden">
+              <span class="muted-note">Szybki filtr czatów:</span>
+              <button type="button" class="chip" data-msg-kind-chip="">💬 Wszystkie</button>
+              <button type="button" class="chip" data-msg-kind-chip="kind:image">🖼️ Tylko zdjęcia</button>
+              <button type="button" class="chip" data-msg-kind-chip="kind:voice">🎙️ Głosówki</button>
+            </div>
+            <div id="browse-batch-bar" class="batch-bar hidden">
+              <span id="browse-batch-count">Zaznaczono: <strong>0</strong></span>
+              <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone</button>
+              <button type="button" id="btn-browse-batch-done" class="btn btn-secondary btn-sm hidden">✓ Oznacz zrobione</button>
+              <button type="button" id="btn-browse-batch-del" class="btn btn-danger btn-sm">🗑️ Usuń zaznaczone</button>
+              <button type="button" id="btn-browse-batch-clear" class="btn btn-secondary btn-sm">Odznacz</button>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead id="browse-thead"></thead>
+                <tbody id="browse-tbody"></tbody>
+              </table>
             </div>
           </div>
         </div>
 
-        <!-- 1C. Semantic RAG Search Playground (0 LLM calls / 0 Gemini quota!) -->
-        <div class="card">
-          <details id="rag-playground-drawer">
-            <summary class="drawer-summary">🔎 Tester wyszukiwania semantycznego (RAG Playground — 0 wywołań LLM, podgląd score pgvector + prywatności)</summary>
-            <div class="filter-bar mt-12">
+        <!-- SUBTAB 2: Knowledge Hygiene Inbox + Permanent L3 Fact + Embedding Backfill -->
+        <div id="subpanel-memory-inbox" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📬 Skrzynka weryfikacji wiedzy (L3 / Konflikty / Duplikaty KG / Wektory)</h2>
+                <div class="muted-note mt-4">Zatwierdzaj nowe fakty L3, rozstrzygaj sprzeczności, scalaj duplikaty encji w Grafie Wiedzy, dodawaj stałe fakty ręcznie i uzupełniaj brakujące osadzenia <code>pgvector</code>.</div>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-open-manual-l3" class="btn btn-primary btn-sm">➕ Zapamiętaj fakt L3 na stałe</button>
+                <button type="button" id="btn-backfill-embeddings" class="btn btn-secondary btn-sm">🧲 Dogeneruj brakujące wektory</button>
+                <button type="button" id="btn-inbox-refresh" class="btn btn-secondary btn-sm">↻ Odśwież skrzynkę</button>
+              </div>
+            </div>
+            <div id="kb-inbox-pills" class="dbg-pills mt-4"></div>
+            <div class="grid-3 mt-12">
+              <div class="subcard">
+                <div class="card-header">
+                  <strong>🆕 Niepotwierdzone fakty L3</strong>
+                  <span id="inbox-unconf-cnt" class="pill pill-muted">0</span>
+                </div>
+                <div id="inbox-unconf-list" class="kv-list" style="max-height:380px;overflow-y:auto"></div>
+              </div>
+              <div class="subcard">
+                <div class="card-header">
+                  <strong>⚠️ Potencjalne sprzeczności / duplikaty L3</strong>
+                  <span id="inbox-conflicts-cnt" class="pill pill-muted">0</span>
+                </div>
+                <div id="inbox-conflicts-list" class="kv-list" style="max-height:380px;overflow-y:auto"></div>
+              </div>
+              <div class="subcard">
+                <div class="card-header">
+                  <strong>🕸️ Duplikaty encji KG (scal 1 klikiem)</strong>
+                  <span id="inbox-dups-cnt" class="pill pill-muted">0</span>
+                </div>
+                <div id="inbox-dups-list" class="kv-list" style="max-height:380px;overflow-y:auto"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Manual Dreaming Triggers & Memory Breakdown -->
+        <div id="subpanel-memory-dreaming" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <h2>🌙 Ręczne uruchamianie Dreaming i powiązania L1 → L2 ↔ L3</h2>
+              <div class="btn-row">
+                <span id="dreaming-state-pill" class="pill pill-muted">Bezczynny</span>
+                <button type="button" id="btn-dreaming-refresh" class="btn btn-secondary btn-sm">↻ Status kolejek</button>
+              </div>
+            </div>
+            <div id="dreaming-queues-bar" class="quick-prompts mt-4"></div>
+            <div class="dream-grid mt-12">
+              <div class="kpi-card dream-card">
+                <div class="card-header">
+                  <div class="kpi-title">⚡ 1. Kompresja L1 → L2</div>
+                  <span class="pill pill-blue">Gemma-4-12B</span>
+                </div>
+                <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Pass 2 STT (Canary <code>refined</code>) i kompresuje czaty do L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
+                <div class="controls-toggles mt-8">
+                  <label class="chk"><input type="checkbox" id="dream-l1-chats" checked /> Z czatami WA/Msg/Signal</label>
+                </div>
+                <div class="dream-card-actions">
+                  <select id="dream-l1-batches" class="select-sm" title="Maksymalna liczba paczek">
+                    <option value="4" selected>Do 4 paczek</option>
+                    <option value="8">Do 8 paczek</option>
+                    <option value="16">Do 16 paczek</option>
+                  </select>
+                  <button type="button" id="btn-dream-l1-l2" class="btn btn-primary btn-sm">⚡ Uruchom L1 → L2</button>
+                </div>
+              </div>
+
+              <div class="kpi-card dream-card">
+                <div class="card-header">
+                  <div class="kpi-title">🧠 2. Konsolidacja L2 → L3 + KG</div>
+                  <span class="pill pill-blue">Gemma-4-12B</span>
+                </div>
+                <div class="kpi-sub">Wydobywa fakty L3 (<code>HOUSEHOLD</code> oraz <code>PRIVATE:*</code> dla wątków sejfowych), encje i relacje KG oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code>.</div>
+                <div class="controls-toggles mt-8">
+                  <label class="chk"><input type="checkbox" id="dream-l2-force" /> Wymuś ponownie (także skonsolidowane)</label>
+                </div>
+                <div class="dream-card-actions">
+                  <select id="dream-l2-days" class="select-sm" title="Zakres dni wstecz">
+                    <option value="1">Ostatnie 24 h</option>
+                    <option value="7" selected>Ostatnie 7 dni</option>
+                    <option value="30">Ostatnie 30 dni</option>
+                    <option value="90">Ostatnie 90 dni</option>
+                  </select>
+                  <button type="button" id="btn-dream-l2-l3" class="btn btn-primary btn-sm">🧠 Uruchom L2 → L3</button>
+                </div>
+              </div>
+
+              <div class="kpi-card dream-card">
+                <div class="card-header">
+                  <div class="kpi-title">🌙 3. Weekly Dreaming (90 dni)</div>
+                  <span class="pill pill-purple">Głębokie łączenie</span>
+                </div>
+                <div class="kpi-sub">Łączy fakty z wielu tygodni, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3 (z ochroną sejfów).</div>
+                <div class="controls-toggles mt-8">
+                  <label class="chk"><input type="checkbox" id="dream-weekly-only-pending" /> Tylko nowe/zmienione L2 (szybciej)</label>
+                </div>
+                <div class="dream-card-actions">
+                  <select id="dream-weekly-engine" class="select-sm" title="Wybierz model wykonawczy">
+                    <option value="gemma" selected>Gemma-4-12B (od razu, bez pauzy Bociana)</option>
+                    <option value="qwen-flash">Qwen3.8-Flash (swap Bociana ~8 min)</option>
+                  </select>
+                  <button type="button" id="btn-dream-weekly" class="btn btn-primary btn-sm">🌙 Uruchom Weekly</button>
+                </div>
+              </div>
+            </div>
+            <div id="dreaming-job-status" class="mt-12"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>📊 Rozkład pamięci (L1 wg stref, L3 wg kategorii, Archiwum czatów)</h2>
+            </div>
+            <div id="memory-breakdown-box"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 4: Semantic RAG Search Playground (Full-Space, 0 LLM calls) -->
+        <div id="subpanel-memory-rag" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔎 Tester wyszukiwania semantycznego (RAG Playground)</h2>
+                <div class="muted-note mt-4">0 wywołań LLM i 0 zużycia limitów Gemini — podgląd wektorów <code>pgvector</code> (L3/L2), decyzji routera E5, bramki archiwalnego L2, maskowania PII i filtra prywatności.</div>
+              </div>
+              <span class="pill pill-ok">0 LLM • 100% lokalnie</span>
+            </div>
+            <div class="filter-bar mt-8">
               <input type="text" id="rag-test-q" placeholder="Wpisz pytanie, np. Na co Romek ma uczulenie? lub Co pisaliśmy o przedszkolu?" />
               <select id="rag-test-speaker" class="select-sm">
                 <option value="przemek" selected>👤 Przemek</option>
@@ -635,114 +702,7 @@
               </select>
               <button type="button" id="btn-rag-test-run" class="btn btn-primary btn-sm">🔎 Testuj RAG</button>
             </div>
-            <div id="rag-test-output" class="mt-8"></div>
-          </details>
-        </div>
-
-        <!-- 2. Debug Memory & Vault Browser (elevated right below Dreaming for ergonomic workflow) -->
-        <div id="memory-debug-locked" class="card">
-          <div class="card-header">
-            <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 i Sejfów (wymaga trybu Debug)</h2>
-            <span class="pill pill-muted">TRYB NORMALNY</span>
-          </div>
-          <p class="muted-note">
-            W trybie normalnym panel pokazuje wyłącznie statystyki wspólnej pamięci domowej (<code>HOUSEHOLD</code>) oraz kasowanie z wybranego zakresu dat.
-            Aby włączyć pełny podgląd <strong>L1 (PG + Redis RAM), L2, L3, sejfów <code>PRIVATE:*</code>, Grafu Wiedzy KG i rozszerzonego inspektora czatu</strong>, uruchom panel w trybie debug:
-          </p>
-          <pre class="log-pre mt-8">bash deploy/alfred-vm/tools/admin_debug.sh on
-# powrót do trybu normalnego (zablokowanie podglądu pamięci i sejfów):
-bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
-        </div>
-
-        <div id="memory-debug-browser" class="card hidden">
-          <div class="card-header">
-            <div class="btn-row">
-              <h2>🐛 Przeglądarka Pamięci L1 / L2 / L3 &amp; Sejfów (Debug)</h2>
-              <span id="browse-count-pill" class="pill pill-blue">0 wyników</span>
-            </div>
-          </div>
-          <div class="filter-bar browse-toolbar">
-            <select id="browse-layer">
-              <option value="l1">L1 — Transkrypcje (PostgreSQL)</option>
-              <option value="redis_l1">L1 — Bufor podręczny (Redis RAM)</option>
-              <option value="l2">L2 — Wątki rozmów (PG + pgvector)</option>
-              <option value="l3">L3 — Fakty wspólne i sejfy (PG + pgvector)</option>
-              <option value="kg">KG — Graf Wiedzy (relacje)</option>
-              <option value="router">Router — Przykłady douczania (Gemma)</option>
-              <option value="messages">Archiwum czatów (WA/Msg/Signal)</option>
-              <option value="digests">Streszczenia czatów (Gemma)</option>
-            </select>
-            <select id="browse-scope" title="Filtruj zakres lub flagę widoczności (HOUSEHOLD, sejfy, PUBLIC, RELATIVES, CARETAKER)">
-              <option value="">Wszystkie zakresy (HOUSEHOLD + Sejfy)</option>
-              <option value="HOUSEHOLD">🏠 Wspólne domowe (HOUSEHOLD)</option>
-              <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
-              <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
-              <option value="VAULTS">🔐 Tylko sejfy (PRIVATE:* + SECRET)</option>
-              <option value="FLAG:PUBLIC">🌍 Flaga: PUBLIC (goście+)</option>
-              <option value="FLAG:RELATIVES">👴 Flaga: RELATIVES (bliscy)</option>
-              <option value="FLAG:CARETAKER">🧸 Flaga: CARETAKER (opiekunka)</option>
-              <option value="FLAG:HIDE_FROM_CHILDREN">🔞 Flaga: HIDE_FROM_CHILDREN</option>
-              <option value="FLAG:SECRET">🗝️ Flaga: SECRET (tajne)</option>
-            </select>
-            <select id="browse-zone">
-              <option value="">Wszystkie strefy</option>
-              <option value="biuro">biuro</option>
-              <option value="salon">salon</option>
-              <option value="kuchnia">kuchnia</option>
-              <option value="sypialnia">sypialnia</option>
-              <option value="chat:whatsapp">chat:whatsapp</option>
-              <option value="chat:messenger">chat:messenger</option>
-              <option value="chat:signal">chat:signal</option>
-            </select>
-            <input type="text" id="browse-q" placeholder="Szukaj tekstu, nadawcy lub session_id…" />
-            <button id="btn-browse" class="btn btn-primary btn-sm">🔍 Szukaj</button>
-          </div>
-          <div id="browse-lineage-banner" class="lineage-banner hidden"></div>
-          <div id="browse-media-chips" class="quick-prompts mt-8 hidden">
-            <span class="muted-note">Szybki filtr czatów:</span>
-            <button type="button" class="chip" data-msg-kind-chip="">💬 Wszystkie</button>
-            <button type="button" class="chip" data-msg-kind-chip="kind:image">🖼️ Tylko zdjęcia</button>
-            <button type="button" class="chip" data-msg-kind-chip="kind:voice">🎙️ Głosówki</button>
-          </div>
-          <div id="browse-batch-bar" class="batch-bar hidden">
-            <span id="browse-batch-count">Zaznaczono: <strong>0</strong></span>
-            <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone</button>
-            <button type="button" id="btn-browse-batch-done" class="btn btn-secondary btn-sm hidden">✓ Oznacz zrobione</button>
-            <button type="button" id="btn-browse-batch-del" class="btn btn-danger btn-sm">🗑️ Usuń zaznaczone</button>
-            <button type="button" id="btn-browse-batch-clear" class="btn btn-secondary btn-sm">Odznacz</button>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead id="browse-thead"></thead>
-              <tbody id="browse-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- 3. Stats & Breakdown -->
-        <div class="card">
-          <div class="card-header">
-            <h2>📱 Statystyki aplikacji czatowych (WhatsApp / Messenger / Signal)</h2>
-            <span class="pill pill-ok">Loginy czatów: ZACHOWANE</span>
-          </div>
-          <div class="grid-3" id="memory-chat-apps-cards"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-header">
-            <h2>📊 Rozkład pamięci (L1 wg stref, L3 wg kategorii, Archiwum czatów)</h2>
-          </div>
-          <div id="memory-breakdown-box"></div>
-        </div>
-
-        <!-- Shortcut to dedicated Data Deletion tab -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>🗑️ Masowe usuwanie danych, czyszczenie zakresów dat i reset pamięci</h2>
-              <div class="muted-note mt-4">Wszystkie narzędzia usuwania (wybrane kategorie, zakres dat, pojedyncze czaty, pełny reset pamięci i wylogowanie mostków) przeniesiono do osobnej sekcji w menu bocznym. Pojedyncze wpisy L1/L2/L3 i czatów możesz usuwać lub edytować bezpośrednio w przeglądarce powyżej.</div>
-            </div>
-            <button type="button" id="btn-memory-goto-cleanup" class="btn btn-danger btn-sm">🗑️ Otwórz „Usuwanie danych” →</button>
+            <div id="rag-test-output" class="mt-12"></div>
           </div>
         </div>
       </section>
@@ -1022,19 +982,6 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <div class="card mt-12">
           <div class="card-header">
             <div>
-              <h2>🧬 Biometria głosu (rozpoznawanie mówcy w trybie „Auto” i w domu)</h2>
-              <div class="muted-note mt-4">Pełne zarządzanie wzorcami, próbkami WAV, progami, przenoszeniem próbek między osobami oraz przypisywaniem nagrań <strong>post factum</strong> znajduje się w dedykowanej zakładce <strong>🧬 Biometria głosu</strong>.</div>
-            </div>
-            <div class="btn-row">
-              <span id="persons-bio-pill" class="pill pill-muted">🧬 ładowanie…</span>
-              <button type="button" id="btn-persons-goto-biometrics" class="btn btn-primary btn-sm">🧬 Otwórz Biometrię głosu →</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card mt-12">
-          <div class="card-header">
-            <div>
               <h2>✨ Inteligentne sugestie mapowania kontaktów i <code>Osoba#</code></h2>
               <div class="muted-note mt-4">Automatyczne dopasowania rozmyte (fuzzy match po imieniu, numerze tel. i aliasach) dla niezmapowanych nadawców z WhatsApp/Messenger oraz wykrytych klastrów głosowych <code>Osoba#</code>.</div>
             </div>
@@ -1279,12 +1226,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       </section>
 
       <!-- =================================================================
-           TAB 4: CHAT INTEGRATIONS (WHATSAPP RO, MESSENGER RO, SIGNAL 1:1)
+           TAB 4: CHAT INTEGRATIONS (4 SUBTABS: ACCOUNTS, SCOPES, BACKFILL, SIGNAL)
            ================================================================= -->
       <section id="tab-bridges" class="tab-panel">
         <div class="card">
           <div class="card-header">
-            <h2>📡 Status mostków, długość backfillu i wymuszona synchronizacja (0 duplikatów)</h2>
+            <h2>📡 Stan mostków komunikatorów (WhatsApp / Messenger / Signal)</h2>
             <div class="btn-row">
               <span id="backfill-state-pill" class="pill pill-muted">Backfill: gotowy</span>
               <button type="button" id="btn-bridges-compress" class="btn btn-secondary btn-sm" title="Skompresuj zarchiwizowane wiadomości czatów przez lokalną Gemmę do wątków L2 i faktów L3 (pgvector)">🧠 Kompresuj czaty → L2/L3</button>
@@ -1292,9 +1239,160 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
           <div class="grid-4" id="bridge-health-cards"></div>
+          <div class="subtab-bar mt-12" data-subtab-group="bridges">
+            <button type="button" class="subtab-btn active" data-subtab="accounts">📡 Konta i Parowanie</button>
+            <button type="button" class="subtab-btn" data-subtab="scopes">🔐 Zakresy (Sejf / Dom)</button>
+            <button type="button" class="subtab-btn" data-subtab="backfill">📥 Backfill i Import</button>
+            <button type="button" class="subtab-btn" data-subtab="signal">💬 Signal Bot (1:1 i Grupy)</button>
+          </div>
+        </div>
 
-          <!-- Configurable On-Demand & Force Backfill Panel (works after pairing too, 0 duplicates!) -->
-          <div class="subcard mt-12">
+        <!-- SUBTAB 1: Paired Accounts & WA/Messenger Pairing Consoles -->
+        <div id="subpanel-bridges-accounts" class="subpanel active">
+          <div class="grid-3" id="paired-accounts-grid"></div>
+
+          <div class="grid-2">
+            <!-- WhatsApp Read-Only -->
+            <div class="card">
+              <div class="card-header">
+                <h2>💚 WhatsApp E2EE (Hard Read-Only)</h2>
+                <select id="wa-user" class="select-sm">
+                  <option value="przemek">@przemek:alfred.local</option>
+                  <option value="marta">@marta:alfred.local</option>
+                </select>
+              </div>
+              <p class="muted-note">Mostek <code>mautrix-whatsapp</code> (synchronizacja historii przy parowaniu QR + głosówki F25). Bramka Caddy <code>:8009</code> blokuje zapis (0 wysyłania, 0 read receipts).</p>
+              <div class="inline-controls mt-8">
+                <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
+                <select id="wa-pair-backfill-days" class="select-sm">
+                  <option value="7">7 dni</option>
+                  <option value="30">30 dni</option>
+                  <option value="90" selected>90 dni</option>
+                  <option value="180">180 dni</option>
+                  <option value="365">1 rok (365 dni)</option>
+                  <option value="1095">3 lata (1095 dni)</option>
+                  <option value="0">Pełna historia</option>
+                </select>
+              </div>
+              <div class="btn-row mt-8">
+                <button class="btn btn-primary btn-sm" data-wa-action="login_qr">📷 Połącz przez QR</button>
+                <button class="btn btn-secondary btn-sm" data-wa-action="login_phone">🔢 Połącz kodem SMS/tel</button>
+                <button class="btn btn-secondary btn-sm" data-wa-action="list">📋 Logowania</button>
+                <button class="btn btn-secondary btn-sm" data-wa-action="cancel">✖ Anuluj</button>
+                <button class="btn btn-danger btn-sm" data-wa-action="logout">Wyloguj</button>
+              </div>
+              <div id="wa-qr-box" class="qr-box hidden"></div>
+              <details id="wa-console-drawer" class="mt-8">
+                <summary class="drawer-summary">📟 Konsola bota <code>@whatsappbot</code> i ręczna odpowiedź</summary>
+                <div class="inline-controls mt-8">
+                  <input id="wa-reply-input" type="text" placeholder="Odpowiedź do @whatsappbot (np. numer +48...)" />
+                  <button id="btn-wa-reply" class="btn btn-secondary btn-sm">Wyślij do bota</button>
+                </div>
+                <div id="wa-console" class="bot-console mt-8">Kliknij „Połącz przez QR” lub „Logowania”.</div>
+              </details>
+            </div>
+
+            <!-- Facebook Messenger E2EE Read-Only -->
+            <div class="card">
+              <div class="card-header">
+                <h2>💙 Facebook Messenger E2EE (Hard Read-Only)</h2>
+                <select id="fb-user" class="select-sm">
+                  <option value="przemek">@przemek:alfred.local</option>
+                  <option value="marta">@marta:alfred.local</option>
+                </select>
+              </div>
+              <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25, wyłącznie odczyt przez Caddy <code>:8009</code>). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code>.</p>
+              <div class="inline-controls mt-8">
+                <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
+                <select id="fb-pair-backfill-days" class="select-sm">
+                  <option value="7">7 dni</option>
+                  <option value="30">30 dni</option>
+                  <option value="90" selected>90 dni</option>
+                  <option value="180">180 dni</option>
+                  <option value="365">1 rok (365 dni)</option>
+                  <option value="0">Pełna historia</option>
+                </select>
+              </div>
+              <div class="btn-row mt-8">
+                <button class="btn btn-primary btn-sm" data-fb-action="login_facebook">🍪 facebook.com (cookies/cURL)</button>
+                <button class="btn btn-secondary btn-sm" data-fb-action="login_messenger">🍪 messenger.com</button>
+                <button class="btn btn-secondary btn-sm" data-fb-action="list">📋 Logowania</button>
+                <button class="btn btn-secondary btn-sm" data-fb-action="cancel">✖ Anuluj</button>
+                <button class="btn btn-danger btn-sm" data-fb-action="logout">Wyloguj</button>
+              </div>
+              <details id="fb-console-drawer" class="mt-8">
+                <summary class="drawer-summary">📟 Konsola bota <code>@facebookbot</code> i wklejanie cookies / cURL</summary>
+                <div class="mt-8">
+                  <textarea id="fb-reply-input" rows="3" placeholder="Wklej JSON cookies lub Copy as cURL (dane sesji są maskowane w logach UI)..."></textarea>
+                  <div class="btn-row mt-4">
+                    <button id="btn-fb-reply" class="btn btn-secondary btn-sm">Wyślij do @facebookbot</button>
+                    <button id="btn-fb-poll" class="btn btn-secondary btn-sm">↻ Odśwież odpowiedź</button>
+                  </div>
+                </div>
+                <div id="fb-console" class="bot-console mt-8">Kliknij „Logowania” lub wybierz sposób logowania.</div>
+              </details>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Per-Chat Vault vs HOUSEHOLD Scope Manager -->
+        <div id="subpanel-bridges-scopes" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔐 Zakresy czatów: Sejfy osobiste (<code>PRIVATE:*</code>) vs Wspólne (<code>HOUSEHOLD</code>)</h2>
+                <div class="muted-note mt-4">Domyślnie czaty trafiają do <strong>sejfu właściciela</strong>. Do wspólnego <code>HOUSEHOLD</code> trafiają tylko rozmowy 1:1 Przemek ↔ Marta, grupy z udziałem obojga oraz wspólne grupy rodzinne/przedszkolne (lub ręcznie nadpisane poniżej).</div>
+              </div>
+              <div class="btn-row">
+                <span id="resident-phones-pill" class="pill pill-blue">Domownicy: ładowanie…</span>
+                <button type="button" id="btn-bridges-goto-persons" class="btn btn-secondary btn-sm" title="Edytuj numery telefonów, ID Messenger i kontakty w Katalogu osób">👥 Katalog osób</button>
+                <button type="button" id="btn-deduplicate-bridges" class="btn btn-secondary btn-sm" title="Uzupełnij kanoniczne ID czatów/wiadomości i scal duplikaty z wielokrotnych parowań Przemka i Marty">🧹 Scal duplikaty z parowań</button>
+                <button type="button" id="btn-reclassify-scopes" class="btn btn-primary btn-sm">🔄 Przeklasyfikuj czaty wg numerów Przemka i Marty</button>
+              </div>
+            </div>
+            <div class="filter-bar mt-8">
+              <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" />
+              <select id="chat-scopes-platform-filter" class="select-sm" title="Filtruj po źródle (komunikatorze)">
+                <option value="">🌐 Wszystkie źródła</option>
+                <option value="whatsapp">💚 WhatsApp</option>
+                <option value="messenger">💙 Messenger</option>
+                <option value="signal">💬 Signal</option>
+              </select>
+              <select id="chat-scopes-owner-filter" class="select-sm" title="Filtruj po osobie, która sparowała konto">
+                <option value="">👤 Wszystkie parowania</option>
+                <option value="przemek">👤 Sparował: Przemek</option>
+                <option value="marta">👤 Sparowała: Marta</option>
+                <option value="shared">👥 Wspólne (oboje)</option>
+              </select>
+              <select id="chat-scopes-scope-filter" class="select-sm" title="Filtruj po zakresie pamięci">
+                <option value="">Wszystkie widoczne zakresy</option>
+                <option value="HOUSEHOLD">🏠 Tylko HOUSEHOLD</option>
+                <option value="PRIVATE:przemek">🔐 Tylko PRIVATE:przemek</option>
+                <option value="PRIVATE:marta">🔐 Tylko PRIVATE:marta</option>
+              </select>
+              <span id="chat-scopes-summary" class="pill pill-muted">0 czatów</span>
+            </div>
+            <div id="chat-scopes-result" class="mt-8"></div>
+            <div class="table-wrap mt-8" style="max-height:520px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Czat</th>
+                    <th>Platforma / Typ</th>
+                    <th>Wiadomości</th>
+                    <th>Ostatnia</th>
+                    <th>Zakres pamięci (1 klik)</th>
+                  </tr>
+                </thead>
+                <tbody id="chat-scopes-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Backfill & WhatsApp Export Import -->
+        <div id="subpanel-bridges-backfill" class="subpanel">
+          <div class="card">
             <div class="card-header">
               <h2>📥 Dociąganie / Wymuszony Backfill historii czatów (także po sparowaniu)</h2>
               <span class="pill pill-ok">Idempotentny • 0 duplikatów (UNIQUE event_id)</span>
@@ -1340,150 +1438,49 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div id="bridges-backfill-result" class="mt-8"></div>
           </div>
-        </div>
 
-        <!-- Visual Paired Accounts Overview (WhatsApp RO, Messenger RO, Signal 1:1) -->
-        <div class="grid-3" id="paired-accounts-grid"></div>
-
-        <!-- Per-Chat Vault vs HOUSEHOLD Scope Manager -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>🔐 Zakresy czatów: Sejfy osobiste (<code>PRIVATE:*</code>) vs Wspólne (<code>HOUSEHOLD</code>)</h2>
-              <div class="muted-note mt-4">Domyślnie czaty trafiają do <strong>sejfu właściciela</strong>. Do wspólnego <code>HOUSEHOLD</code> trafiają tylko rozmowy 1:1 Przemek ↔ Marta, grupy z udziałem obojga oraz wspólne grupy rodzinne/przedszkolne (lub ręcznie nadpisane poniżej).</div>
-            </div>
-            <div class="btn-row">
-              <span id="resident-phones-pill" class="pill pill-blue">Domownicy: ładowanie…</span>
-              <button type="button" id="btn-bridges-goto-persons" class="btn btn-secondary btn-sm" title="Edytuj numery telefonów, ID Messenger i kontakty w Katalogu osób">👥 Katalog osób</button>
-              <button type="button" id="btn-deduplicate-bridges" class="btn btn-secondary btn-sm" title="Uzupełnij kanoniczne ID czatów/wiadomości i scal duplikaty z wielokrotnych parowań Przemka i Marty">🧹 Scal duplikaty z parowań</button>
-              <button type="button" id="btn-reclassify-scopes" class="btn btn-primary btn-sm">🔄 Przeklasyfikuj czaty wg numerów Przemka i Marty</button>
-            </div>
-          </div>
-          <div class="filter-bar mt-8">
-            <input type="text" id="chat-scopes-filter" placeholder="Filtruj nazwę czatu…" />
-            <select id="chat-scopes-platform-filter" class="select-sm" title="Filtruj po źródle (komunikatorze)">
-              <option value="">🌐 Wszystkie źródła</option>
-              <option value="whatsapp">💚 WhatsApp</option>
-              <option value="messenger">💙 Messenger</option>
-              <option value="signal">💬 Signal</option>
-            </select>
-            <select id="chat-scopes-owner-filter" class="select-sm" title="Filtruj po osobie, która sparowała konto">
-              <option value="">👤 Wszystkie parowania</option>
-              <option value="przemek">👤 Sparował: Przemek</option>
-              <option value="marta">👤 Sparowała: Marta</option>
-              <option value="shared">👥 Wspólne (oboje)</option>
-            </select>
-            <select id="chat-scopes-scope-filter" class="select-sm" title="Filtruj po zakresie pamięci">
-              <option value="">Wszystkie widoczne zakresy</option>
-              <option value="HOUSEHOLD">🏠 Tylko HOUSEHOLD</option>
-              <option value="PRIVATE:przemek">🔐 Tylko PRIVATE:przemek</option>
-              <option value="PRIVATE:marta">🔐 Tylko PRIVATE:marta</option>
-            </select>
-            <span id="chat-scopes-summary" class="pill pill-muted">0 czatów</span>
-          </div>
-          <div id="chat-scopes-result" class="mt-8"></div>
-          <div class="table-wrap mt-8" style="max-height:360px;overflow-y:auto">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Czat</th>
-                  <th>Platforma / Typ</th>
-                  <th>Wiadomości</th>
-                  <th>Ostatnia</th>
-                  <th>Zakres pamięci (1 klik)</th>
-                </tr>
-              </thead>
-              <tbody id="chat-scopes-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- WhatsApp & Messenger Pairing Consoles + Controls -->
-        <div class="grid-2">
-          <!-- WhatsApp Read-Only -->
           <div class="card">
             <div class="card-header">
-              <h2>💚 WhatsApp E2EE (Hard Read-Only)</h2>
-              <select id="wa-user" class="select-sm">
-                <option value="przemek">@przemek:alfred.local</option>
-                <option value="marta">@marta:alfred.local</option>
-              </select>
+              <h2>📂 Importuj archiwum czatu WhatsApp (.txt / .zip)</h2>
+              <span class="pill pill-blue">Bez ponownego parowania</span>
             </div>
-            <p class="muted-note">Mostek <code>mautrix-whatsapp</code> (synchronizacja historii przy parowaniu QR + głosówki F25). Bramka Caddy <code>:8009</code> blokuje zapis (0 wysyłania, 0 read receipts).</p>
-            <div class="inline-controls mt-8">
-              <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
-              <select id="wa-pair-backfill-days" class="select-sm">
-                <option value="7">7 dni</option>
-                <option value="30">30 dni</option>
-                <option value="90" selected>90 dni</option>
-                <option value="180">180 dni</option>
-                <option value="365">1 rok (365 dni)</option>
-                <option value="1095">3 lata (1095 dni)</option>
-                <option value="0">Pełna historia</option>
-              </select>
-            </div>
-            <div class="btn-row mt-8">
-              <button class="btn btn-primary btn-sm" data-wa-action="login_qr">📷 Połącz przez QR</button>
-              <button class="btn btn-secondary btn-sm" data-wa-action="login_phone">🔢 Połącz kodem SMS/tel</button>
-              <button class="btn btn-secondary btn-sm" data-wa-action="list">📋 Logowania</button>
-              <button class="btn btn-secondary btn-sm" data-wa-action="cancel">✖ Anuluj</button>
-              <button class="btn btn-danger btn-sm" data-wa-action="logout">Wyloguj</button>
-            </div>
-            <div id="wa-qr-box" class="qr-box hidden"></div>
-            <details id="wa-console-drawer" class="mt-8">
-              <summary class="drawer-summary">📟 Konsola bota <code>@whatsappbot</code> i ręczna odpowiedź</summary>
-              <div class="inline-controls mt-8">
-                <input id="wa-reply-input" type="text" placeholder="Odpowiedź do @whatsappbot (np. numer +48...)" />
-                <button id="btn-wa-reply" class="btn btn-secondary btn-sm">Wyślij do bota</button>
+            <p class="muted-note">
+              W telefonie: otwórz czat WhatsApp → <strong>Więcej → Eksportuj czat (Bez multimediów)</strong> i wgraj plik <code>.txt</code> lub <code>.zip</code>. Import jest idempotentny (brak duplikatów) i respektuje wybrany zakres (sejf vs wspólne <code>HOUSEHOLD</code>).
+            </p>
+            <form id="wa-import-form" class="mt-12">
+              <div class="controls-grid">
+                <label>Plik eksportu (.txt lub .zip)
+                  <input type="file" id="wa-import-file" accept=".txt,.zip" required />
+                </label>
+                <label>Właściciel czatu
+                  <select id="wa-import-owner">
+                    <option value="przemek" selected>przemek</option>
+                    <option value="marta">marta</option>
+                  </select>
+                </label>
+                <label>Zakres pamięci
+                  <select id="wa-import-scope">
+                    <option value="" selected>Auto (sejf właściciela / wspólne grupy)</option>
+                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
+                    <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
+                    <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
+                  </select>
+                </label>
               </div>
-              <div id="wa-console" class="bot-console mt-8">Kliknij „Połącz przez QR” lub „Logowania”.</div>
-            </details>
-          </div>
-
-          <!-- Facebook Messenger E2EE Read-Only -->
-          <div class="card">
-            <div class="card-header">
-              <h2>💙 Facebook Messenger E2EE (Hard Read-Only)</h2>
-              <select id="fb-user" class="select-sm">
-                <option value="przemek">@przemek:alfred.local</option>
-                <option value="marta">@marta:alfred.local</option>
-              </select>
-            </div>
-            <p class="muted-note">Mostek <code>mautrix-meta</code> (E2EE + głosówki F25, wyłącznie odczyt przez Caddy <code>:8009</code>). Po kliknięciu wklej JSON z cookies lub <code>Copy as cURL</code>.</p>
-            <div class="inline-controls mt-8">
-              <span class="muted-note">📅 Długość backfillu przy parowaniu:</span>
-              <select id="fb-pair-backfill-days" class="select-sm">
-                <option value="7">7 dni</option>
-                <option value="30">30 dni</option>
-                <option value="90" selected>90 dni</option>
-                <option value="180">180 dni</option>
-                <option value="365">1 rok (365 dni)</option>
-                <option value="0">Pełna historia</option>
-              </select>
-            </div>
-            <div class="btn-row mt-8">
-              <button class="btn btn-primary btn-sm" data-fb-action="login_facebook">🍪 facebook.com (cookies/cURL)</button>
-              <button class="btn btn-secondary btn-sm" data-fb-action="login_messenger">🍪 messenger.com</button>
-              <button class="btn btn-secondary btn-sm" data-fb-action="list">📋 Logowania</button>
-              <button class="btn btn-secondary btn-sm" data-fb-action="cancel">✖ Anuluj</button>
-              <button class="btn btn-danger btn-sm" data-fb-action="logout">Wyloguj</button>
-            </div>
-            <details id="fb-console-drawer" class="mt-8">
-              <summary class="drawer-summary">📟 Konsola bota <code>@facebookbot</code> i wklejanie cookies / cURL</summary>
-              <div class="mt-8">
-                <textarea id="fb-reply-input" rows="3" placeholder="Wklej JSON cookies lub Copy as cURL (dane sesji są maskowane w logach UI)..."></textarea>
-                <div class="btn-row mt-4">
-                  <button id="btn-fb-reply" class="btn btn-secondary btn-sm">Wyślij do @facebookbot</button>
-                  <button id="btn-fb-poll" class="btn btn-secondary btn-sm">↻ Odśwież odpowiedź</button>
-                </div>
+              <label class="mt-8" style="display:block;font-size:11.5px;color:var(--text-muted);font-weight:600">
+                Nazwa czatu / grupy (opcjonalnie — domyślnie z nazwy pliku)
+                <input type="text" id="wa-import-chat-name" placeholder="np. Rodzina, Przedszkole Romka, Tomek" />
+              </label>
+              <div class="btn-row mt-12">
+                <button type="submit" id="btn-wa-import" class="btn btn-primary btn-sm">📥 Importuj eksport WhatsApp</button>
               </div>
-              <div id="fb-console" class="bot-console mt-8">Kliknij „Logowania” lub wybierz sposób logowania.</div>
-            </details>
+            </form>
+            <div id="wa-import-result" class="mt-8"></div>
           </div>
         </div>
 
-        <div class="grid-2">
-          <!-- Signal 1:1 & Group Chat (Primary Two-Way Chat with Alfred) -->
+        <!-- SUBTAB 4: Signal 1:1 & Group Chat (Full Width) -->
+        <div id="subpanel-bridges-signal" class="subpanel">
           <div class="card">
             <div class="card-header">
               <div>
@@ -1518,7 +1515,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <span id="sig-groups-count-pill" class="pill pill-blue">0 grup</span>
               </div>
               <div class="muted-note mt-4">Domyślnie wszystkie istniejące grupy znajomych są <strong>wyłączone (🚫)</strong>, więc Alfred nigdy nikomu nie napisze niechcący. Włącz Alfreda w wybranej grupie albo utwórz dedykowaną grupę rodzinną <strong>„Dom (Alfred)”</strong> poniżej.</div>
-              <div class="table-wrap mt-8" style="max-height:240px;overflow-y:auto">
+              <div class="table-wrap mt-8" style="max-height:280px;overflow-y:auto">
                 <table class="data-table">
                   <thead>
                     <tr>
@@ -1587,57 +1584,6 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
               <div id="signal-test-result" class="mt-8"></div>
             </details>
-          </div>
-
-          <!-- WhatsApp .txt / .zip Historical Archive Importer -->
-          <div class="card">
-            <div class="card-header">
-              <h2>📂 Importuj archiwum czatu WhatsApp (.txt / .zip)</h2>
-              <span class="pill pill-blue">Bez ponownego parowania</span>
-            </div>
-            <p class="muted-note">
-              W telefonie: otwórz czat WhatsApp → <strong>Więcej → Eksportuj czat (Bez multimediów)</strong> i wgraj plik <code>.txt</code> lub <code>.zip</code>. Import jest idempotentny (brak duplikatów) i respektuje wybrany zakres (sejf vs wspólne <code>HOUSEHOLD</code>).
-            </p>
-            <form id="wa-import-form" class="mt-12">
-              <div class="controls-grid">
-                <label>Plik eksportu (.txt lub .zip)
-                  <input type="file" id="wa-import-file" accept=".txt,.zip" required />
-                </label>
-                <label>Właściciel czatu
-                  <select id="wa-import-owner">
-                    <option value="przemek" selected>przemek</option>
-                    <option value="marta">marta</option>
-                  </select>
-                </label>
-                <label>Zakres pamięci
-                  <select id="wa-import-scope">
-                    <option value="" selected>Auto (sejf właściciela / wspólne grupy)</option>
-                    <option value="HOUSEHOLD">🏠 Wspólne (HOUSEHOLD)</option>
-                    <option value="PRIVATE:przemek">🔐 Sejf Przemka (PRIVATE:przemek)</option>
-                    <option value="PRIVATE:marta">🔐 Sejf Marty (PRIVATE:marta)</option>
-                  </select>
-                </label>
-              </div>
-              <label class="mt-8" style="display:block;font-size:11.5px;color:var(--text-muted);font-weight:600">
-                Nazwa czatu / grupy (opcjonalnie — domyślnie z nazwy pliku)
-                <input type="text" id="wa-import-chat-name" placeholder="np. Rodzina, Przedszkole Romka, Tomek" />
-              </label>
-              <div class="btn-row mt-12">
-                <button type="submit" id="btn-wa-import" class="btn btn-primary btn-sm">📥 Importuj eksport WhatsApp</button>
-              </div>
-            </form>
-            <div id="wa-import-result" class="mt-8"></div>
-          </div>
-        </div>
-
-        <!-- Shortcut to Logins Cleanup inside Usuwanie danych -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>🔓 Wylogowanie i usuwanie sesji aplikacji czatowych</h2>
-              <div class="muted-note mt-4">Zarządzanie masowym wylogowaniem mostków WhatsApp / Messenger / Signal i czyszczeniem tokenów synchronizacji znajdziesz w sekcji <strong>🗑️ Usuwanie danych → 🔓 Loginy</strong>.</div>
-            </div>
-            <button type="button" id="btn-bridges-goto-logins" class="btn btn-danger btn-sm">🔓 Usuwanie loginów →</button>
           </div>
         </div>
       </section>
@@ -1914,14 +1860,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       </section>
 
       <!-- =================================================================
-           TAB 2B: PROACTIVE ALERTS, MEETINGS (+TRAVEL) & VOICE->SIGNAL FALLBACK
+           TAB 2B: DAY, HOUSE PRESENCE & PROACTIVE ALERTS (3 SUBTABS)
            ================================================================= -->
       <section id="tab-proactive" class="tab-panel">
         <div class="card">
           <div class="card-header">
             <div>
-              <h2>🔔 Proaktywne powiadomienia: Głos w mieszkaniu vs automatyczny fallback na Signal</h2>
-              <div class="muted-note mt-4">Alfred pilnuje spotkań (z czasem dojazdu i godziną wyjścia), pilnych przypomnień, ważnych wiadomości z komunikatorów (<code>action_today</code>) i awarii mostków. Gdy tryb mieszkania, rozmowa online, cisza nocna, kino lub sejf blokują głos — komunikat idzie automatycznie na <strong>Signal 1:1</strong>.</div>
+              <h2>🔔 Dzień, Obecność Domu i Proaktywne Powiadomienia</h2>
+              <div class="muted-note mt-4">Alfred pilnuje spotkań (+dojazd), pilnych przypomnień i spraw z czatów (<code>action_today</code>). Gdy tryb domu, call, cisza nocna, kino lub sejf blokują głos — komunikat idzie automatycznie na <strong>Signal 1:1</strong>.</div>
             </div>
             <div class="btn-row">
               <button type="button" id="btn-proactive-briefing" class="btn btn-secondary btn-sm" title="Wygeneruj i opcjonalnie odsłuchaj poranny briefing Alfreda">☀️ Poranny briefing</button>
@@ -1934,17 +1880,69 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div id="proactive-briefing-box" class="mt-8 hidden"></div>
           <div id="proactive-policy-banner" class="mt-8"></div>
 
-          <div class="inline-controls mt-12">
-            <span class="muted-note">🏠 Aktywny tryb domu (HA / Redis):</span>
-            <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="day">☀️ Dzień (głos OK)</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="movie">🎬 Kino (→ Signal)</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="night">🌙 Noc (→ Signal)</button>
-            <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="away">🚪 Wyjście (→ Signal)</button>
-            <span id="proactive-travel-pill" class="pill pill-muted">Dojazd: —</span>
+          <div class="subtab-bar mt-12" data-subtab-group="proactive">
+            <button type="button" class="subtab-btn active" data-subtab="today">📅 Dzisiaj, Tryb Domu i Spotkania</button>
+            <button type="button" class="subtab-btn" data-subtab="places">📍 Miejsca i Kalendarze</button>
+            <button type="button" class="subtab-btn" data-subtab="sim">🧪 Symulator i Dziennik</button>
           </div>
         </div>
 
-        <div class="grid-2 mt-12">
+        <!-- SUBTAB 1: Unified HA + HPS House Mode, Upcoming Meetings & Action-Today Tasks -->
+        <div id="subpanel-proactive-today" class="subpanel active">
+          <!-- Unified Real House State (HA Mode + HPS Presence Timed Override) -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🏠 Realny tryb domu i Obecność (HA + HPS z timerem)</h2>
+                <div class="muted-note mt-4">Jedno miejsce sterowania prawdziwym stanem mieszkania: tryb Home Assistant oraz tymczasowe nadpisanie <code>HouseMode</code> (automatyczny powrót po wygaśnięciu TTL w Redis).</div>
+              </div>
+              <div class="btn-row">
+                <span id="hps-live-mode-pill" class="pill pill-blue">ładowanie…</span>
+                <span id="proactive-travel-pill" class="pill pill-muted">Dojazd: —</span>
+              </div>
+            </div>
+
+            <div class="inline-controls mt-8">
+              <span class="muted-note">🏠 Tryb domu (HA / Redis):</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="day">☀️ Dzień (głos OK)</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="movie">🎬 Kino (→ Signal)</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="night">🌙 Noc (→ Signal)</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-ha-mode="away">🚪 Wyjście (→ Signal)</button>
+            </div>
+
+            <div class="subcard mt-12">
+              <div id="hps-override-status"></div>
+              <div class="quick-prompts mt-8">
+                <button type="button" class="chip" data-hps-preset="GUESTS" data-hps-mins="180" data-hps-reason="Wizyta gości">🥂 Goście (3 h)</button>
+                <button type="button" class="chip" data-hps-preset="FAMILY" data-hps-mins="60" data-hps-remote="1" data-hps-reason="Spotkanie online">📞 Spotkanie online (1 h)</button>
+                <button type="button" class="chip" data-hps-preset="FAMILY" data-hps-mins="60" data-hps-private="1" data-hps-reason="Tryb prywatny">🔕 Prywatny (1 h)</button>
+                <button type="button" class="chip" data-hps-preset="SOLO_PRZEMEK" data-hps-mins="120" data-hps-reason="Praca solo">👤 Solo Przemek (2 h)</button>
+                <button type="button" class="chip" data-hps-clear="1">↩️ Powrót do Auto</button>
+              </div>
+              <div class="inline-controls mt-8">
+                <select id="hps-ov-mode" class="select-sm">
+                  <option value="GUESTS">🎉 GUESTS (Goście)</option>
+                  <option value="RELATIVES">👴 RELATIVES (Rodzina)</option>
+                  <option value="CARETAKER">🧸 CARETAKER (Opiekunka)</option>
+                  <option value="FAMILY">👨‍👩‍👦 FAMILY</option>
+                  <option value="SOLO_PRZEMEK">👤 SOLO_PRZEMEK</option>
+                  <option value="SOLO_MARTA">👤 SOLO_MARTA</option>
+                  <option value="STRANGERS">🚨 STRANGERS</option>
+                  <option value="EMPTY">🚪 EMPTY</option>
+                </select>
+                <select id="hps-ov-mins" class="select-sm">
+                  <option value="30">30 min</option>
+                  <option value="60" selected>1 godzina</option>
+                  <option value="180">3 godziny</option>
+                  <option value="360">6 godzin</option>
+                </select>
+                <label class="chk"><input type="checkbox" id="hps-ov-remote" /> 📞 Call</label>
+                <label class="chk"><input type="checkbox" id="hps-ov-private" /> 🔕 Priv</label>
+                <button type="button" id="btn-hps-ov-apply" class="btn btn-primary btn-sm">⏱️ Ustaw nadpisanie</button>
+              </div>
+            </div>
+          </div>
+
           <!-- Upcoming Meetings & Reminders (+Dojazd) -->
           <div class="card">
             <div class="card-header">
@@ -1994,7 +1992,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <button type="submit" class="btn btn-primary btn-sm">+ Dodaj</button>
               </div>
             </form>
-            <div class="table-wrap mt-12" style="max-height:340px;overflow-y:auto">
+            <div class="table-wrap mt-12" style="max-height:360px;overflow-y:auto">
               <table class="data-table">
                 <thead>
                   <tr>
@@ -2010,7 +2008,80 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
 
-          <!-- Live Channel Policy Simulator & Test Dispatcher -->
+          <!-- Active Action-Today Chat Tasks -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>✅ Sprawy na dziś i aktywne zadania z czatów (auto-wygasające)</h2>
+                <div class="muted-note mt-4">Zadania z wiadomości starszych niż 36 h lub z minionym terminem wygasają automatycznie (nie zaśmiecają widoku po backfillu). Możesz oznaczyć sprawę jako zrobioną, uśpić na 24 h albo zamienić w zadanie cykliczne.</div>
+              </div>
+              <span id="proactive-digests-count" class="pill pill-blue">0 aktywnych</span>
+            </div>
+            <div class="table-wrap mt-8" style="max-height:320px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Czat / Źródło</th>
+                    <th>Sprawa / Streszczenie</th>
+                    <th>Termin / Wygasanie</th>
+                    <th>Cykl</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="proactive-digests-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Known Places (+Travel) & iCal Calendar Feeds -->
+        <div id="subpanel-proactive-places" class="subpanel">
+          <div class="grid-2">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>📍 Znane miejsca i czasy dojazdu</h2>
+                  <div class="muted-note mt-4">Edytuj wygodnie <code>ALFRED_KNOWN_PLACES_TRAVEL</code>, domyślny czas dojazdu i zapas wyjścia (zapisuje do <code>.env</code> i przeładowuje estymator na żywo).</div>
+                </div>
+                <button type="button" id="btn-places-add-row" class="btn btn-secondary btn-sm">+ Dodaj miejsce</button>
+              </div>
+              <div id="places-rows-wrap" class="mt-8"></div>
+              <div class="controls-grid mt-8">
+                <label>Domyślny dojazd (min)<input type="number" id="places-default-min" min="0" max="360" value="20" /></label>
+                <label>Zapas wyjścia / parking (min)<input type="number" id="places-buffer-min" min="0" max="120" value="10" /></label>
+                <label>Silnik dojazdu
+                  <select id="places-provider">
+                    <option value="static">static (znane miejsca + domyślny)</option>
+                    <option value="auto">auto (znane + OSRM)</option>
+                    <option value="osrm">osrm</option>
+                  </select>
+                </label>
+              </div>
+              <div class="btn-row mt-12">
+                <button type="button" id="btn-places-save" class="btn btn-primary btn-sm">💾 Zapisz znane miejsca i dojazd</button>
+              </div>
+              <div id="places-save-status" class="mt-8"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2>📅 Podpięte kalendarze iCal / ICS</h2>
+                  <div class="muted-note mt-4">Zarządzaj feedami <code>.ics</code> (wspólny, osobisty lub <code>work_busy</code> do wyciszania podczas pracy) i testuj parsowanie na żywo.</div>
+                </div>
+                <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj kalendarz</button>
+              </div>
+              <div id="calendars-rows-wrap" class="mt-8"></div>
+              <div class="btn-row mt-12">
+                <button type="button" id="btn-cal-save" class="btn btn-primary btn-sm">💾 Zapisz kalendarze ICS</button>
+              </div>
+              <div id="calendars-test-output" class="mt-8"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Channel Policy Simulator & Notifications History -->
+        <div id="subpanel-proactive-sim" class="subpanel">
           <div class="card">
             <div class="card-header">
               <h2>🧪 Symulator decyzji: Głos vs Signal (+Dojazd)</h2>
@@ -2077,273 +2148,237 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div id="pro-sim-result" class="mt-8"></div>
           </div>
-        </div>
 
-        <!-- Active Action-Today Chat Tasks with Auto-Expiration & Recurrence -->
-        <div class="card mt-12">
-          <div class="card-header">
-            <div>
-              <h2>✅ Sprawy na dziś i aktywne zadania z czatów (auto-wygasające)</h2>
-              <div class="muted-note mt-4">Zadania z wiadomości starszych niż 36 h lub z minionym terminem wygasają automatycznie (nie zaśmiecają widoku po backfillu). Możesz oznaczyć sprawę jako zrobioną, uśpić na 24 h albo zamienić w zadanie cykliczne.</div>
-            </div>
-            <span id="proactive-digests-count" class="pill pill-blue">0 aktywnych</span>
-          </div>
-          <div class="table-wrap mt-8" style="max-height:300px;overflow-y:auto">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Czat / Źródło</th>
-                  <th>Sprawa / Streszczenie</th>
-                  <th>Termin / Wygasanie</th>
-                  <th>Cykl</th>
-                  <th>Akcje</th>
-                </tr>
-              </thead>
-              <tbody id="proactive-digests-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <!-- Visual Editor for Known Places (+Travel) & iCal Calendar Feeds -->
-        <div class="grid-2 mt-12">
           <div class="card">
             <div class="card-header">
-              <div>
-                <h2>📍 Znane miejsca i czasy dojazdu</h2>
-                <div class="muted-note mt-4">Edytuj wygodnie <code>ALFRED_KNOWN_PLACES_TRAVEL</code>, domyślny czas dojazdu i zapas wyjścia (zapisuje do <code>.env</code> i przeładowuje estymator na żywo).</div>
-              </div>
-              <button type="button" id="btn-places-add-row" class="btn btn-secondary btn-sm">+ Dodaj miejsce</button>
+              <h2>📜 Dziennik proaktywnych powiadomień (<code>notifications</code>)</h2>
+              <span id="proactive-log-count" class="pill pill-muted">0</span>
             </div>
-            <div id="places-rows-wrap" class="mt-8"></div>
-            <div class="controls-grid mt-8">
-              <label>Domyślny dojazd (min)<input type="number" id="places-default-min" min="0" max="360" value="20" /></label>
-              <label>Zapas wyjścia / parking (min)<input type="number" id="places-buffer-min" min="0" max="120" value="10" /></label>
-              <label>Silnik dojazdu
-                <select id="places-provider">
-                  <option value="static">static (znane miejsca + domyślny)</option>
-                  <option value="auto">auto (znane + OSRM)</option>
-                  <option value="osrm">osrm</option>
+            <div class="table-wrap mt-8" style="max-height:420px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Czas</th>
+                    <th>Źródło</th>
+                    <th>Tytuł i treść</th>
+                    <th>Odbiorca / Zakres</th>
+                    <th>Kanał / Powód fallbacku</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="proactive-log-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 5: CONFIGURATION, TTS & BACKUP (3 SUBTABS)
+           ================================================================= -->
+      <section id="tab-config" class="tab-panel">
+        <div class="subtab-bar section-subtabs" data-subtab-group="config">
+          <button type="button" class="subtab-btn active" data-subtab="tts">🔊 Głos Alfreda (TTS)</button>
+          <button type="button" class="subtab-btn" data-subtab="env">⚙️ Ustawienia (.env)</button>
+          <button type="button" class="subtab-btn" data-subtab="backup">💾 Backup i Snapshoty</button>
+        </div>
+
+        <!-- SUBTAB 1: Global TTS Engine & Voice Configurator -->
+        <div id="subpanel-config-tts" class="subpanel active">
+          <div class="card" id="tts-global-card">
+            <div class="card-header">
+              <div>
+                <h2>🔊 Globalny syntezator mowy (TTS) Alfreda</h2>
+                <div class="muted-note mt-4">Wybór silnika i głosu obowiązuje <strong>globalnie</strong> dla całego systemu — głośników w mieszkaniu (<code>orchestrator</code> + wypełniacze), powiadomień proaktywnych oraz czatu głosowego w tym panelu. Wszystkie 4 silniki działają w 100% lokalnie offline na CPU Newtona.</div>
+              </div>
+              <span id="tts-global-active-pill" class="pill pill-ok">Aktywny: ładowanie…</span>
+            </div>
+            <div class="grid-2 mt-12" id="tts-engine-cards" style="gap:10px"></div>
+            <div class="controls-grid mt-12">
+              <label>
+                Silnik TTS
+                <select id="tts-global-engine">
+                  <option value="piper">Piper VITS (ONNX, 22 kHz)</option>
+                  <option value="wilga">Wilga (lion-ai ONNX, 24 kHz)</option>
+                  <option value="supertonic-3">Supertonic-3 (Supertone ONNX, 44.1 kHz)</option>
+                  <option value="pokka">Pokka 1.0 Q8 (bgub Rust SIMD, 24 kHz)</option>
                 </select>
+              </label>
+              <label>
+                Głos
+                <select id="tts-global-voice"></select>
+              </label>
+              <label>
+                <span style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                  <span>Szybkość mówienia (bez zmiany barwy)</span>
+                  <strong id="tts-global-speed-label" class="pill pill-blue" style="font-variant-numeric:tabular-nums">1.00×</strong>
+                </span>
+                <input type="range" id="tts-global-speed" min="0.60" max="1.60" step="0.05" value="1.00" style="width:100%;margin-top:6px" />
+                <span class="btn-row mt-4" style="gap:4px">
+                  <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="0.85">0.85× wolniej</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="1.00">1.00× normalnie</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="1.15">1.15× żywo</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="1.30">1.30× szybko</button>
+                </span>
+              </label>
+              <label id="tts-supertonic-steps-wrap" class="hidden">
+                Supertonic-3: kroki dyfuzji (2–20; mniej = szybciej, więcej = czyściej)
+                <input type="number" id="tts-supertonic-steps" min="2" max="20" value="8" />
+              </label>
+            </div>
+            <div class="controls-grid mt-8">
+              <label style="grid-column:1 / -1">
+                Tekst testowy (do odsłuchu porównawczego przed zapisem)
+                <input type="text" id="tts-test-text" value="Dzień dobry! Spotkanie zaplanowano na czternastą trzydzieści, a światło w biurze jest już włączone." />
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <label class="chk">
+                <input type="checkbox" id="tts-restart-orch" checked /> 🔄 Zrestartuj <code>orchestrator</code> po zapisie (natychmiastowa zmiana głosu w mieszkaniu i przeładowanie wypełniaczy)
               </label>
             </div>
             <div class="btn-row mt-12">
-              <button type="button" id="btn-places-save" class="btn btn-primary btn-sm">💾 Zapisz znane miejsca i dojazd</button>
+              <button type="button" id="btn-tts-test" class="btn btn-secondary btn-sm">▶ Odsłuchaj próbkę (bez zapisu)</button>
+              <button type="button" id="btn-tts-save-global" class="btn btn-primary btn-sm">💾 Zapisz jako globalny model TTS Alfreda</button>
             </div>
-            <div id="places-save-status" class="mt-8"></div>
+            <div id="tts-global-result" class="mt-8"></div>
           </div>
+        </div>
 
+        <!-- SUBTAB 2: .env Tokens & Settings -->
+        <div id="subpanel-config-env" class="subpanel">
+          <div class="alert alert-info" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+            <span>🔐 Sekrety (<code>GEMINI_API_KEY</code>, <code>HA_TOKEN</code>, <code>MATRIX_SYNC_ACCOUNTS</code>) są zawsze maskowane po odczycie. Numery telefonów domowników i mapowania Messenger/Signal zarządzaj wygodnie w <strong>👥 Katalogu osób</strong> (ma priorytet nad <code>ALFRED_RESIDENT_PHONES</code>).</span>
+            <button type="button" id="btn-config-goto-persons" class="btn btn-secondary btn-sm">👥 Katalog osób →</button>
+          </div>
+          <div id="config-groups" class="grid-2"></div>
+          <div class="card">
+            <div class="btn-row">
+              <button id="btn-save-config" class="btn btn-primary">💾 Zapisz konfigurację do .env</button>
+              <button id="btn-test-ha" class="btn btn-secondary">🏠 Testuj połączenie Home Assistant</button>
+              <button id="btn-apply-restart" class="btn btn-secondary">🔄 Zastosuj (restart orchestrator + audio-gateway)</button>
+            </div>
+            <div id="config-status" class="mt-8"></div>
+          </div>
+        </div>
+
+        <!-- SUBTAB 3: Backup & Restore Snapshots -->
+        <div id="subpanel-config-backup" class="subpanel">
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>📅 Podpięte kalendarze iCal / ICS</h2>
-                <div class="muted-note mt-4">Zarządzaj feedami <code>.ics</code> (wspólny, osobisty lub <code>work_busy</code> do wyciszania podczas pracy) i testuj parsowanie na żywo.</div>
+                <h2>💾 Backup i odtwarzanie konfiguracji (Snapshoty)</h2>
+                <div class="muted-note mt-4">Eksportuj lub przywróć <strong>Katalog osób</strong>, <strong>zakresy czatów</strong> i niepoufne ustawienia <code>.env</code> (nigdy nie eksportuje kluczy API ani tokenów), albo pobierz pełny dump SQL bazy PostgreSQL.</div>
               </div>
-              <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj kalendarz</button>
+              <span id="backup-status-pill" class="pill pill-muted">Sprawdzanie…</span>
             </div>
-            <div id="calendars-rows-wrap" class="mt-8"></div>
+            <div id="backup-stats-bar" class="dbg-pills mt-4"></div>
             <div class="btn-row mt-12">
-              <button type="button" id="btn-cal-save" class="btn btn-primary btn-sm">💾 Zapisz kalendarze ICS</button>
+              <a href="/api/backup/export" class="btn btn-primary btn-sm" download>⬇️ Pobierz snapshot JSON (bez sekretów)</a>
+              <a href="/api/backup/pg-dump" class="btn btn-secondary btn-sm" download>🐘 Pobierz pełny dump PostgreSQL (.sql)</a>
+              <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
+                ⬆️ Wczytaj snapshot JSON (Podgląd / Import)
+                <input type="file" id="backup-import-file" accept=".json,application/json" style="display:none" />
+              </label>
             </div>
-            <div id="calendars-test-output" class="mt-8"></div>
-          </div>
-        </div>
-
-        <div class="card mt-12">
-          <div class="card-header">
-            <h2>📜 Dziennik proaktywnych powiadomień (<code>notifications</code>)</h2>
-            <span id="proactive-log-count" class="pill pill-muted">0</span>
-          </div>
-          <div class="table-wrap mt-8" style="max-height:360px;overflow-y:auto">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Czas</th>
-                  <th>Źródło</th>
-                  <th>Tytuł i treść</th>
-                  <th>Odbiorca / Zakres</th>
-                  <th>Kanał / Powód fallbacku</th>
-                  <th>Status</th>
-                </tr>
-              </thead>
-              <tbody id="proactive-log-tbody"></tbody>
-            </table>
+            <div id="backup-import-preview" class="mt-8"></div>
           </div>
         </div>
       </section>
 
       <!-- =================================================================
-           TAB 5: TOKENS & CONFIG (.env)
-           ================================================================= -->
-      <section id="tab-config" class="tab-panel">
-        <!-- Global TTS Engine & Voice Configurator (Piper / Wilga / Supertonic-3 / Pokka) -->
-        <div class="card" id="tts-global-card">
-          <div class="card-header">
-            <div>
-              <h2>🔊 Globalny syntezator mowy (TTS) Alfreda</h2>
-              <div class="muted-note mt-4">Wybór silnika i głosu obowiązuje <strong>globalnie</strong> dla całego systemu — głośników w mieszkaniu (<code>orchestrator</code> + wypełniacze), powiadomień proaktywnych oraz czatu głosowego w tym panelu. Wszystkie 4 silniki działają w 100% lokalnie offline na CPU Newtona.</div>
-            </div>
-            <span id="tts-global-active-pill" class="pill pill-ok">Aktywny: ładowanie…</span>
-          </div>
-          <div class="grid-2 mt-12" id="tts-engine-cards" style="gap:10px"></div>
-          <div class="controls-grid mt-12">
-            <label>
-              Silnik TTS
-              <select id="tts-global-engine">
-                <option value="piper">Piper VITS (ONNX, 22 kHz)</option>
-                <option value="wilga">Wilga (lion-ai ONNX, 24 kHz)</option>
-                <option value="supertonic-3">Supertonic-3 (Supertone ONNX, 44.1 kHz)</option>
-                <option value="pokka">Pokka 1.0 Q8 (bgub Rust SIMD, 24 kHz)</option>
-              </select>
-            </label>
-            <label>
-              Głos
-              <select id="tts-global-voice"></select>
-            </label>
-            <label>
-              <span style="display:flex;justify-content:space-between;align-items:center;gap:8px">
-                <span>Szybkość mówienia (bez zmiany barwy)</span>
-                <strong id="tts-global-speed-label" class="pill pill-blue" style="font-variant-numeric:tabular-nums">1.00×</strong>
-              </span>
-              <input type="range" id="tts-global-speed" min="0.60" max="1.60" step="0.05" value="1.00" style="width:100%;margin-top:6px" />
-              <span class="btn-row mt-4" style="gap:4px">
-                <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="0.85">0.85× wolniej</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="1.00">1.00× normalnie</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="1.15">1.15× żywo</button>
-                <button type="button" class="btn btn-secondary btn-xs" data-tts-speed="1.30">1.30× szybko</button>
-              </span>
-            </label>
-            <label id="tts-supertonic-steps-wrap" class="hidden">
-              Supertonic-3: kroki dyfuzji (2–20; mniej = szybciej, więcej = czyściej)
-              <input type="number" id="tts-supertonic-steps" min="2" max="20" value="8" />
-            </label>
-          </div>
-          <div class="controls-grid mt-8">
-            <label style="grid-column:1 / -1">
-              Tekst testowy (do odsłuchu porównawczego przed zapisem)
-              <input type="text" id="tts-test-text" value="Dzień dobry! Spotkanie zaplanowano na czternastą trzydzieści, a światło w biurze jest już włączone." />
-            </label>
-          </div>
-          <div class="controls-toggles mt-8">
-            <label class="chk">
-              <input type="checkbox" id="tts-restart-orch" checked /> 🔄 Zrestartuj <code>orchestrator</code> po zapisie (natychmiastowa zmiana głosu w mieszkaniu i przeładowanie wypełniaczy)
-            </label>
-          </div>
-          <div class="btn-row mt-12">
-            <button type="button" id="btn-tts-test" class="btn btn-secondary btn-sm">▶ Odsłuchaj próbkę (bez zapisu)</button>
-            <button type="button" id="btn-tts-save-global" class="btn btn-primary btn-sm">💾 Zapisz jako globalny model TTS Alfreda</button>
-          </div>
-          <div id="tts-global-result" class="mt-8"></div>
-        </div>
-
-        <div class="alert alert-info mt-12" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
-          <span>🔐 Sekrety (<code>GEMINI_API_KEY</code>, <code>HA_TOKEN</code>, <code>MATRIX_SYNC_ACCOUNTS</code>) są zawsze maskowane po odczycie. Numery telefonów domowników i mapowania Messenger/Signal zarządzaj wygodnie w <strong>👥 Katalogu osób</strong> (ma priorytet nad <code>ALFRED_RESIDENT_PHONES</code>).</span>
-          <button type="button" id="btn-config-goto-persons" class="btn btn-secondary btn-sm">👥 Katalog osób →</button>
-        </div>
-        <div id="config-groups" class="grid-2 mt-12"></div>
-        <div class="card mt-12">
-          <div class="btn-row">
-            <button id="btn-save-config" class="btn btn-primary">💾 Zapisz konfigurację do .env</button>
-            <button id="btn-test-ha" class="btn btn-secondary">🏠 Testuj połączenie Home Assistant</button>
-            <button id="btn-apply-restart" class="btn btn-secondary">🔄 Zastosuj (restart orchestrator + audio-gateway)</button>
-          </div>
-          <div id="config-status" class="mt-8"></div>
-        </div>
-
-        <!-- Backup & Restore Snapshots (Secret-free Config/Persons JSON + Live PG Dump) -->
-        <div class="card mt-12">
-          <div class="card-header">
-            <div>
-              <h2>💾 Backup i odtwarzanie konfiguracji (Snapshoty)</h2>
-              <div class="muted-note mt-4">Eksportuj lub przywróć <strong>Katalog osób</strong>, <strong>zakresy czatów</strong> i niepoufne ustawienia <code>.env</code> (nigdy nie eksportuje kluczy API ani tokenów), albo pobierz pełny dump SQL bazy PostgreSQL.</div>
-            </div>
-            <span id="backup-status-pill" class="pill pill-muted">Sprawdzanie…</span>
-          </div>
-          <div id="backup-stats-bar" class="dbg-pills mt-4"></div>
-          <div class="btn-row mt-12">
-            <a href="/api/backup/export" class="btn btn-primary btn-sm" download>⬇️ Pobierz snapshot JSON (bez sekretów)</a>
-            <a href="/api/backup/pg-dump" class="btn btn-secondary btn-sm" download>🐘 Pobierz pełny dump PostgreSQL (.sql)</a>
-            <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
-              ⬆️ Wczytaj snapshot JSON (Podgląd / Import)
-              <input type="file" id="backup-import-file" accept=".json,application/json" style="display:none" />
-            </label>
-          </div>
-          <div id="backup-import-preview" class="mt-8"></div>
-        </div>
-      </section>
-
-      <!-- =================================================================
-           TAB 6: AUDIT & CONTAINER LOGS
+           TAB 6: AUDIT & CONTAINER LOGS (3 SUBTABS)
            ================================================================= -->
       <section id="tab-audit" class="tab-panel">
-        <div class="card">
-          <div class="card-header">
-            <div class="btn-row">
-              <h2>📟 Podgląd logów kontenera Docker</h2>
-              <span id="log-line-count" class="pill pill-muted">0 linii</span>
-            </div>
-          </div>
-          <div class="filter-bar">
-            <select id="log-service" class="select-sm">
-              <option value="orchestrator">orchestrator</option>
-              <option value="audio-gateway">audio-gateway</option>
-              <option value="l1-archiver">l1-archiver</option>
-              <option value="mautrix-whatsapp">mautrix-whatsapp</option>
-              <option value="mautrix-meta">mautrix-meta</option>
-              <option value="matrix-synapse">matrix-synapse</option>
-              <option value="signal-api">signal-api</option>
-              <option value="bocian">bocian</option>
-              <option value="gemma">gemma</option>
-              <option value="weekly-scheduler">weekly-scheduler</option>
-              <option value="admin-ui">admin-ui</option>
-            </select>
-            <select id="log-tail" class="select-sm" title="Liczba ostatnich linii">
-              <option value="100" selected>100 linii</option>
-              <option value="300">300 linii</option>
-              <option value="500">500 linii</option>
-            </select>
-            <input type="text" id="log-filter" placeholder="Filtruj logi (np. ERROR, backfill)…" />
-            <label class="chk" title="Automatycznie odświeżaj logi co 3 sekundy">
-              <input type="checkbox" id="log-autotail" /> 🔄 Auto-tail
-            </label>
-            <button id="btn-load-logs" class="btn btn-primary btn-sm">Pobierz logi</button>
-            <button type="button" id="btn-copy-logs" class="btn btn-secondary btn-sm" title="Kopiuj aktualnie przefiltrowane logi do schowka">📋 Kopiuj</button>
-            <button type="button" id="btn-download-logs" class="btn btn-secondary btn-sm" title="Pobierz przefiltrowane logi jako plik .log">⬇️ .log</button>
-          </div>
-          <pre id="docker-logs-pre" class="log-pre">Wybierz usługę i kliknij „Pobierz logi”.</pre>
+        <div class="subtab-bar section-subtabs" data-subtab-group="audit">
+          <button type="button" class="subtab-btn active" data-subtab="logs">📟 Logi kontenerów</button>
+          <button type="button" class="subtab-btn" data-subtab="privacy">🛡️ Prywatność i PII</button>
+          <button type="button" class="subtab-btn" data-subtab="actions">🏠 Akcje HA i Dreaming</button>
         </div>
 
-        <!-- Privacy Local-vs-Cloud Summary & Interactive PII Scrubber Before/After Tester -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h2>🛡️ Prywatność: Lokalnie vs Chmura &amp; Tester PII Scrubbing (Przed / Po)</h2>
-              <div class="muted-note mt-4">Proporcje zapytań obsłużonych w 100% lokalnie vs wysłanych do Gemini oraz symulator anonimizacji PII przed wysłaniem do chmury.</div>
-            </div>
-            <div id="audit-summary-pills" class="dbg-pills"></div>
-          </div>
-          <div class="filter-bar mt-8">
-            <input type="text" id="pii-test-input" placeholder="Wpisz zdanie z telefonem, mailem, PESEL-em, adresem… np. Zadzwoń na +48 601-234-567" />
-            <button type="button" id="btn-pii-test-run" class="btn btn-primary btn-sm">🕶️ Testuj maskowanie PII</button>
-          </div>
-          <div id="pii-test-output" class="mt-8"></div>
-        </div>
-
-        <div id="audit-vault-card" class="card hidden">
-          <div class="card-header">
-            <h2>🔐 Audyt dostępu do sejfów (<code>vault_access_log</code> — tryb Debug)</h2>
-            <span class="pill pill-vault">TRYB DEBUG</span>
-          </div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>Czas</th><th>Kto (accessor)</th><th>Sejf (owner)</th><th>Typ / Rekord</th><th>Kanał</th><th>Cel (purpose)</th></tr></thead>
-              <tbody id="audit-vault-tbody"></tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="grid-2">
+        <!-- SUBTAB 1: Full-Height Container Logs -->
+        <div id="subpanel-audit-logs" class="subpanel active">
           <div class="card">
-            <div class="card-header"><h2>☁️ Audyt wyjść do chmury (egress_log)</h2></div>
+            <div class="card-header">
+              <div class="btn-row">
+                <h2>📟 Podgląd logów kontenera Docker</h2>
+                <span id="log-line-count" class="pill pill-muted">0 linii</span>
+              </div>
+            </div>
+            <div class="log-svc-chips" id="log-svc-chips">
+              <span class="muted-note">Szybki wybór:</span>
+              <button type="button" class="chip log-svc-chip active" data-quick-log-svc="orchestrator">orchestrator</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="audio-gateway">audio-gateway</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="bocian">bocian</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="gemma">gemma</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="mautrix-whatsapp">mautrix-whatsapp</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="mautrix-meta">mautrix-meta</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="signal-api">signal-api</button>
+              <button type="button" class="chip log-svc-chip" data-quick-log-svc="admin-ui">admin-ui</button>
+            </div>
+            <div class="filter-bar">
+              <select id="log-service" class="select-sm">
+                <option value="orchestrator">orchestrator</option>
+                <option value="audio-gateway">audio-gateway</option>
+                <option value="l1-archiver">l1-archiver</option>
+                <option value="mautrix-whatsapp">mautrix-whatsapp</option>
+                <option value="mautrix-meta">mautrix-meta</option>
+                <option value="matrix-synapse">matrix-synapse</option>
+                <option value="signal-api">signal-api</option>
+                <option value="bocian">bocian</option>
+                <option value="gemma">gemma</option>
+                <option value="weekly-scheduler">weekly-scheduler</option>
+                <option value="admin-ui">admin-ui</option>
+              </select>
+              <select id="log-tail" class="select-sm" title="Liczba ostatnich linii">
+                <option value="100" selected>100 linii</option>
+                <option value="300">300 linii</option>
+                <option value="500">500 linii</option>
+              </select>
+              <input type="text" id="log-filter" placeholder="Filtruj logi (np. ERROR, backfill)…" />
+              <label class="chk" title="Automatycznie odświeżaj logi co 3 sekundy">
+                <input type="checkbox" id="log-autotail" /> 🔄 Auto-tail
+              </label>
+              <button id="btn-load-logs" class="btn btn-primary btn-sm">Pobierz logi</button>
+              <button type="button" id="btn-copy-logs" class="btn btn-secondary btn-sm" title="Kopiuj aktualnie przefiltrowane logi do schowka">📋 Kopiuj</button>
+              <button type="button" id="btn-download-logs" class="btn btn-secondary btn-sm" title="Pobierz przefiltrowane logi jako plik .log">⬇️ .log</button>
+            </div>
+            <pre id="docker-logs-pre" class="log-pre log-pre-tall">Wybierz usługę i kliknij „Pobierz logi”.</pre>
+          </div>
+        </div>
+
+        <!-- SUBTAB 2: Privacy, PII Scrubber, Vault Access & Egress -->
+        <div id="subpanel-audit-privacy" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🛡️ Prywatność: Lokalnie vs Chmura &amp; Tester PII Scrubbing (Przed / Po)</h2>
+                <div class="muted-note mt-4">Proporcje zapytań obsłużonych w 100% lokalnie vs wysłanych do Gemini oraz symulator anonimizacji PII przed wysłaniem do chmury.</div>
+              </div>
+              <div id="audit-summary-pills" class="dbg-pills"></div>
+            </div>
+            <div class="filter-bar mt-8">
+              <input type="text" id="pii-test-input" placeholder="Wpisz zdanie z telefonem, mailem, PESEL-em, adresem… np. Zadzwoń na +48 601-234-567" />
+              <button type="button" id="btn-pii-test-run" class="btn btn-primary btn-sm">🕶️ Testuj maskowanie PII</button>
+            </div>
+            <div id="pii-test-output" class="mt-8"></div>
+          </div>
+
+          <div id="audit-vault-card" class="card hidden">
+            <div class="card-header">
+              <h2>🔐 Audyt dostępu do sejfów (<code>vault_access_log</code> — tryb Debug)</h2>
+              <span class="pill pill-vault">TRYB DEBUG</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>Czas</th><th>Kto (accessor)</th><th>Sejf (owner)</th><th>Typ / Rekord</th><th>Kanał</th><th>Cel (purpose)</th></tr></thead>
+                <tbody id="audit-vault-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2>☁️ Audyt wyjść do chmury (<code>egress_log</code>)</h2></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Czas</th><th>Cel / Model</th><th>Cel (purpose)</th><th>Bajty</th><th>Status</th></tr></thead>
@@ -2351,8 +2386,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </table>
             </div>
           </div>
+        </div>
+
+        <!-- SUBTAB 3: Home Assistant Actions (U19) & Dreaming History -->
+        <div id="subpanel-audit-actions" class="subpanel">
           <div class="card">
-            <div class="card-header"><h2>🏠 Audyt akcji HA i blokad U19 (actions_log)</h2></div>
+            <div class="card-header"><h2>🏠 Audyt akcji HA i blokad U19 (<code>actions_log</code>)</h2></div>
             <div class="table-wrap">
               <table class="data-table">
                 <thead><tr><th>Czas</th><th>Kto</th><th>Narzędzie</th><th>Wynik</th><th>Status</th></tr></thead>
@@ -2360,15 +2399,15 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </table>
             </div>
           </div>
-        </div>
 
-        <div class="card">
-          <div class="card-header"><h2>🌙 Historia zadań Dreaming (kb_jobs)</h2></div>
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead><tr><th>ID</th><th>Typ</th><th>Start</th><th>Koniec</th><th>Zakres (dni)</th><th>Status</th><th>Statystyki</th></tr></thead>
-              <tbody id="audit-jobs-tbody"></tbody>
-            </table>
+          <div class="card">
+            <div class="card-header"><h2>🌙 Historia zadań Dreaming (<code>kb_jobs</code>)</h2></div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead><tr><th>ID</th><th>Typ</th><th>Start</th><th>Koniec</th><th>Zakres (dni)</th><th>Status</th><th>Statystyki</th></tr></thead>
+                <tbody id="audit-jobs-tbody"></tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>

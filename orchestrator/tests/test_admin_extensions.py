@@ -415,6 +415,17 @@ class TestAdminExtensions(unittest.TestCase):
             titles = " ".join(a["title"] for a in home["attention"])
             self.assertIn("Gemma", titles)
             self.assertIn("signal", titles)
+            self.assertEqual(home["sidebar_badges"]["bridges_down"], 1)
+
+            # Sidebar badges should detect down bridge container cleanly
+            badges = ext.get_sidebar_badges(
+                containers=[
+                    {"service": "mautrix-whatsapp", "state": "running", "health": "healthy"},
+                    {"service": "mautrix-meta", "state": "exited", "health": ""},
+                    {"service": "signal-api", "state": "running", "health": "unhealthy"},
+                ]
+            )
+            self.assertEqual(badges["bridges_down"], 2)
 
 
 if __name__ == "__main__":

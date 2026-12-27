@@ -15,6 +15,29 @@
   let matchSuggestionsCache = [];
 
   // -------------------------------------------------------------------------
+  // 0A. Live Sidebar Badges (grouped sidebar counters)
+  // -------------------------------------------------------------------------
+  ext.renderSidebarBadges = function renderSidebarBadges(badges) {
+    if (!badges || typeof badges !== "object") return;
+    const setBadge = (id, count, { alertText = null } = {}) => {
+      const el = $(id);
+      if (!el) return;
+      const n = Number(count || 0);
+      if (n > 0) {
+        el.textContent = alertText ? alertText(n) : (n > 99 ? "99+" : String(n));
+        el.classList.remove("hidden");
+      } else {
+        el.classList.add("hidden");
+      }
+    };
+    if ("proactive" in badges) setBadge("#nav-badge-proactive", badges.proactive);
+    if ("memory" in badges) setBadge("#nav-badge-memory", badges.memory);
+    if ("biometrics" in badges) setBadge("#nav-badge-biometrics", badges.biometrics);
+    if ("persons" in badges) setBadge("#nav-badge-persons", badges.persons);
+    if ("bridges_down" in badges) setBadge("#nav-badge-bridges", badges.bridges_down, { alertText: (n) => `!${n}` });
+  };
+
+  // -------------------------------------------------------------------------
   // 0. Executive Homepage / Pulpit (Default View + Logo Click)
   // -------------------------------------------------------------------------
   ext.loadHomeTab = async function loadHomeTab() {
@@ -23,6 +46,7 @@
     try {
       const d = await apiJson("/api/home");
       if (d.header) updateLiveStatusPill(d.header);
+      if (d.sidebar_badges) ext.renderSidebarBadges(d.sidebar_badges);
       if (typeof d.debug_mode === "boolean") setDebugModeUI(d.debug_mode);
 
       // Greeting + live context strip
@@ -61,26 +85,26 @@
 
       kpiWrap.innerHTML = [
         {
-          tab: "overview",
-          title: "🤖 System & Modele LLM",
+          tab: "overview/models",
+          title: "🤖 System i Modele LLM",
           val: `${hdr.containers_running ?? 0}/${hdr.containers_total ?? 0}`,
           meta: [`Bocian: <strong>${bLbl}</strong>`, `Gemma: <strong>${gLbl}</strong>`, `AudioGW: <strong>${d.gateway_ok ? "OK" : "OFF"}</strong>`],
         },
         {
           tab: "memory",
-          title: "🧠 Pamięć & Wiedza",
+          title: "🧠 Pamięć i Wiedza",
           val: `${mem.l3_total ?? 0} <span class="kpi-unit">L3</span> • ${mem.l2_total ?? 0} <span class="kpi-unit">L2</span>`,
           meta: [`L1: <strong>${mem.l1_total ?? 0}</strong>`, `KG: <strong>${mem.kg_entities ?? 0}/${mem.kg_relations ?? 0}</strong>`, inb.unconfirmed_l3 ? `Do zatw.: <strong>${inb.unconfirmed_l3}</strong>` : ""],
         },
         {
-          tab: "bridges",
-          title: "📱 Komunikatory & Czaty",
+          tab: "bridges/accounts",
+          title: "📱 Komunikatory i Czaty",
           val: `${(mem.messages_total ?? 0).toLocaleString("pl-PL")} <span class="kpi-unit">wiad.</span>`,
           meta: [`Mostki: <strong>${brUp}/${brTot} OK</strong>`, `Czeka L2: <strong>${inb.uncompressed_chats ?? 0}</strong>`, `Streszcz.: <strong>${mem.digests_total ?? 0}</strong>`],
         },
         {
-          tab: "biometrics",
-          title: "🧬 Biometria & Mówcy",
+          tab: "biometrics/profiles",
+          title: "🧬 Biometria i Mówcy",
           val: `${bio.enrolled_count ?? 0} <span class="kpi-unit">wzorc.</span>`,
           meta: [`Próbki WAV: <strong>${bio.wav_samples ?? 0}</strong>`, `Osoba#: <strong>${bio.unknown_clusters ?? 0}</strong>`, `Post factum: <strong>${bio.unassigned_inbox_clips ?? 0}</strong>`],
         },
@@ -210,7 +234,7 @@
                 const icon = a.kind === "l2" ? "🧵" : "💬";
                 const btn = a.kind === "message"
                   ? `<button type="button" class="btn btn-secondary btn-xs" data-open-chat-thread="${esc(a.platform)}" data-chat-id="${esc(a.chat_id || "")}" data-chat-name="${esc(a.chat_name || "")}">💬 Wątek</button>`
-                  : `<button type="button" class="btn btn-secondary btn-xs" data-home-nav="memory">🧠 L2</button>`;
+                  : `<button type="button" class="btn btn-secondary btn-xs" data-home-nav="memory/browser">🧠 L2</button>`;
                 return `<div class="home-att-row">
                   <div style="flex:1;min-width:170px">
                     <span>${icon} ${esc(a.title)}</span>
@@ -242,7 +266,7 @@
       pop.innerHTML = items
         .map((j) => {
           const sevCls = j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
-          return `<button type="button" class="jobs-tray-item" data-job-jump-tab="${esc(j.tab || "overview")}">
+          return `<button type="button" class="jobs-tray-item" data-job-jump-tab="${esc(j.tab || "overview")}" data-job-jump-subtab="${esc(j.subtab || "")}">
             <div>
               <strong>${esc(j.label)}</strong>
               <div class="muted-note">${esc(j.detail || "")}</div>
@@ -501,6 +525,13 @@
       if ($("#inbox-unconf-cnt")) $("#inbox-unconf-cnt").textContent = String(unconf.length);
       if ($("#inbox-conflicts-cnt")) $("#inbox-conflicts-cnt").textContent = String(confs.length);
       if ($("#inbox-dups-cnt")) $("#inbox-dups-cnt").textContent = String(dups.length);
+      const inbBadge = $("#memory-inbox-tab-badge");
+      if (inbBadge) {
+        const tot = unconf.length + confs.length + dups.length;
+        inbBadge.textContent = String(tot);
+        inbBadge.className = `pill ${tot > 0 ? "pill-warn" : "pill-muted"}`;
+      }
+      ext.renderSidebarBadges({ memory: unconf.length });
 
       const missTotal = (emb.l2_missing || 0) + (emb.l3_missing || 0);
       if (pills) {
@@ -829,6 +860,7 @@
       const data = await apiJson("/api/persons/match-suggestions?limit=30");
       matchSuggestionsCache = data.suggestions || [];
       const highCnt = matchSuggestionsCache.filter((s) => s.confidence >= 0.85).length;
+      ext.renderSidebarBadges({ persons: highCnt });
       if (pill) {
         pill.textContent = `${matchSuggestionsCache.length} sugestii • ${data.unknown_clusters_count || 0} Osoba#`;
         pill.className = `pill ${matchSuggestionsCache.length > 0 ? "pill-blue" : "pill-muted"}`;
@@ -1032,20 +1064,20 @@
   // -------------------------------------------------------------------------
   ext.extraPaletteItems = function extraPaletteItems() {
     return [
-      { icon: "🧠", title: "Uruchom Dreaming: L2 → L3 + KG", sub: "Pamięć • Gemma-4-12B", run: () => { switchTab("memory"); $("#btn-dream-l2-l3")?.click(); } },
-      { icon: "➕", title: "Zapamiętaj stały fakt L3", sub: "Pamięć • Ręczne dodanie + pgvector", run: () => { switchTab("memory"); ext.openManualL3Modal(); } },
-      { icon: "🔎", title: "Otwórz RAG Playground (test wyszukiwania)", sub: "Pamięć • 0 zapytań LLM", run: () => { switchTab("memory"); const d = $("#rag-playground-drawer"); if (d) d.open = true; setTimeout(() => $("#rag-test-q")?.focus(), 80); } },
-      { icon: "🧪", title: "Uruchom testy dymne (Golden Prompts)", sub: "Status i System • 8 sprawdzeń, 0 Gemini", run: () => { switchTab("overview"); setTimeout(() => runSmokeTestsUI(), 120); } },
-      { icon: "☀️", title: "Wygeneruj Poranny briefing", sub: "Proaktywność • Co dzisiaj mamy?", run: () => { switchTab("proactive"); setTimeout(() => runMorningBriefing(false), 120); } },
-      { icon: "🎬", title: "Tryb domu HA: Kino (fallback Signal)", sub: "Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "movie" }) }).then(() => showToast("Ustawiono tryb domu: movie (Kino)")) },
-      { icon: "☀️", title: "Tryb domu HA: Dzień (głos OK)", sub: "Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "day" }) }).then(() => showToast("Ustawiono tryb domu: day (Dzień)")) },
+      { icon: "🧠", title: "Uruchom Dreaming: L2 → L3 + KG", sub: "Pamięć → Dreaming • Gemma-4-12B", run: () => { switchTab("memory", "dreaming"); $("#btn-dream-l2-l3")?.click(); } },
+      { icon: "➕", title: "Zapamiętaj stały fakt L3", sub: "Pamięć → Skrzynka wiedzy • pgvector", run: () => { switchTab("memory", "inbox"); ext.openManualL3Modal(); } },
+      { icon: "🔎", title: "Otwórz RAG Playground (test wyszukiwania)", sub: "Pamięć → RAG • 0 zapytań LLM", run: () => { switchTab("memory", "rag"); setTimeout(() => $("#rag-test-q")?.focus(), 80); } },
+      { icon: "🧪", title: "Uruchom testy dymne (Golden Prompts)", sub: "System → Testy dymne • 8 sprawdzeń, 0 Gemini", run: () => { switchTab("overview", "smoke"); setTimeout(() => runSmokeTestsUI(), 120); } },
+      { icon: "☀️", title: "Wygeneruj Poranny briefing", sub: "Dzień i Proaktywność • Co dzisiaj mamy?", run: () => { switchTab("proactive", "today"); setTimeout(() => runMorningBriefing(false), 120); } },
+      { icon: "🎬", title: "Tryb domu HA: Kino (fallback Signal)", sub: "Dzień i Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "movie" }) }).then(() => showToast("Ustawiono tryb domu: movie (Kino)")) },
+      { icon: "☀️", title: "Tryb domu HA: Dzień (głos OK)", sub: "Dzień i Proaktywność", run: () => apiJson("/api/proactive/house-mode", { method: "POST", body: JSON.stringify({ mode: "day" }) }).then(() => showToast("Ustawiono tryb domu: day (Dzień)")) },
       { icon: "🥂", title: "Obecność HPS: Goście na 3 h", sub: "Tymczasowe nadpisanie TTL", run: () => applyPresenceOverride({ mode: "GUESTS", duration_minutes: 180, reason: "Ctrl+K Goście" }) },
       { icon: "🔕", title: "Przełącz strefę prywatną: biuro", sub: "Redis • 0 nagrywania i chmury", run: () => apiJson("/api/privacy/zone", { method: "POST", body: JSON.stringify({ zone: "biuro", enabled: true }) }).then(() => showToast("Włączono tryb prywatny w strefie: biuro")) },
-      { icon: "📊", title: "Biometria: Macierz podobieństwa głosów", sub: "Biometria • Wykrywanie outlierów WAV", run: () => { switchTab("biometrics"); setTimeout(() => switchBioSubtab("matrix"), 120); } },
-      { icon: "📟", title: "Logi kontenera: orchestrator", sub: "Audyt i Logi", run: () => { switchTab("audit"); setTimeout(() => loadDockerLogs("orchestrator"), 100); } },
-      { icon: "📟", title: "Logi kontenera: audio-gateway", sub: "Audyt i Logi", run: () => { switchTab("audit"); setTimeout(() => loadDockerLogs("audio-gateway"), 100); } },
-      { icon: "📟", title: "Logi kontenera: mautrix-meta (Messenger)", sub: "Audyt i Logi", run: () => { switchTab("audit"); setTimeout(() => loadDockerLogs("mautrix-meta"), 100); } },
-      { icon: "💾", title: "Pobierz snapshot konfiguracji JSON", sub: "Backup • Bez sekretów", run: () => { window.location.href = "/api/backup/export"; } },
+      { icon: "📊", title: "Biometria: Macierz podobieństwa głosów", sub: "Biometria → Macierz • Outliery WAV", run: () => switchTab("biometrics", "matrix") },
+      { icon: "📟", title: "Logi kontenera: orchestrator", sub: "Audyt i Logi → Logi", run: () => { switchTab("audit", "logs"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("orchestrator"), 80); } },
+      { icon: "📟", title: "Logi kontenera: audio-gateway", sub: "Audyt i Logi → Logi", run: () => { switchTab("audit", "logs"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("audio-gateway"), 80); } },
+      { icon: "📟", title: "Logi kontenera: mautrix-meta (Messenger)", sub: "Audyt i Logi → Logi", run: () => { switchTab("audit", "logs"); dockerLogsRawCache = ""; setTimeout(() => loadDockerLogs("mautrix-meta"), 80); } },
+      { icon: "💾", title: "Pobierz snapshot konfiguracji JSON", sub: "Konfiguracja → Backup • Bez sekretów", run: () => { window.location.href = "/api/backup/export"; } },
     ];
   };
 
@@ -1055,13 +1087,13 @@
   ext.onTabLoad = function onTabLoad(tab) {
     if (tab === "overview") {
       ext.loadSystemTelemetry();
-      ext.loadPresenceStatus();
       ext.loadAudioZones();
     } else if (tab === "memory") {
       ext.loadKnowledgeInbox();
     } else if (tab === "persons") {
       ext.loadPersonMatchSuggestions();
     } else if (tab === "proactive") {
+      ext.loadPresenceStatus();
       ext.loadPlacesAndCalendars();
     } else if (tab === "config") {
       ext.loadBackupStatus();
@@ -1107,13 +1139,12 @@
     $("#btn-home-briefing-speak")?.addEventListener("click", () => runHomeBriefing(true));
     $("#btn-home-add-l3")?.addEventListener("click", () => ext.openManualL3Modal());
     $("#btn-home-smoke")?.addEventListener("click", () => {
-      switchTab("overview");
+      switchTab("overview", "smoke");
       setTimeout(() => runSmokeTestsUI(), 140);
     });
 
     $("#btn-telemetry-refresh")?.addEventListener("click", () => {
       ext.loadSystemTelemetry();
-      ext.loadPresenceStatus();
       ext.loadAudioZones();
     });
     $("#btn-run-smoke-tests")?.addEventListener("click", () => runSmokeTestsUI());
@@ -1316,9 +1347,25 @@
       setTimeout(() => URL.revokeObjectURL(url), 1500);
     });
 
-    // Delegated click handlers across dynamically rendered extension cards
+    // Delegated click handlers across dynamically rendered extension cards & generic section subtabs
     document.addEventListener("click", async (e) => {
       const t = e.target;
+
+      const subBtn = t.closest?.("[data-subtab-group] .subtab-btn[data-subtab]");
+      if (subBtn) {
+        const grp = subBtn.closest("[data-subtab-group]")?.dataset?.subtabGroup;
+        if (grp && typeof switchSectionSubtab === "function") {
+          switchSectionSubtab(grp, subBtn.dataset.subtab);
+        }
+        return;
+      }
+
+      const logChip = t.closest?.("[data-quick-log-svc]");
+      if (logChip) {
+        dockerLogsRawCache = "";
+        loadDockerLogs(logChip.dataset.quickLogSvc).catch((err) => showToast(err.message, true));
+        return;
+      }
 
       const homeNav = t.closest?.("[data-home-nav]");
       if (homeNav) {
@@ -1328,9 +1375,8 @@
       const homeAtt = t.closest?.("[data-home-att-tab]");
       if (homeAtt) {
         const tab = homeAtt.dataset.homeAttTab;
-        const sub = homeAtt.dataset.homeAttSubtab;
-        switchTab(tab);
-        if (tab === "biometrics" && sub) setTimeout(() => switchBioSubtab(sub), 120);
+        const sub = homeAtt.dataset.homeAttSubtab || null;
+        switchTab(tab, sub);
         return;
       }
       const homeHa = t.closest?.("[data-home-ha-mode]");
@@ -1363,7 +1409,7 @@
       if (jobBtn) {
         const dt = $("#jobs-tray");
         if (dt) dt.open = false;
-        switchTab(jobBtn.dataset.jobJumpTab);
+        switchTab(jobBtn.dataset.jobJumpTab, jobBtn.dataset.jobJumpSubtab || null);
         return;
       }
 
@@ -1542,8 +1588,7 @@
 
       const clJump = t.closest?.("[data-goto-bio-cluster]");
       if (clJump) {
-        switchTab("biometrics");
-        setTimeout(() => switchBioSubtab("clusters"), 120);
+        switchTab("biometrics", "clusters");
         return;
       }
 
