@@ -113,7 +113,17 @@ from .privacy import (
     filter_l3_facts,
 )
 from .proactive import NotificationBroker, ProactiveAlert, ProactiveMonitor, TravelTimeEstimator
-from .sentiment import SentimentEngine, build_descriptive_summary, generate_gemma_narrative_summary
+from .priority_guard import get_priority_guard
+from .sentiment import (
+    SENTIMENT_CONFIG_REDIS_KEY,
+    SENTIMENT_MODEL_CATALOG,
+    SentimentEngine,
+    build_descriptive_summary,
+    generate_gemma_narrative_summary,
+    load_sentiment_model_config,
+    normalize_sentiment_model_config,
+    resolve_sentiment_model_chain,
+)
 from .router import (
     RouteTarget,
     agenda_horizon_days,
@@ -1450,7 +1460,16 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.warning("Admin startup: could not attach semantic embedder to past-L2 detector: %s", exc)
 
-        self.sentiment = SentimentEngine(pg=self.pg, embedder=self.embedder)
+        get_priority_guard().attach_redis(self.privacy_store._r, source="admin-ui")
+        self._sentiment_cancel_event = threading.Event()
+        self.sentiment = SentimentEngine(
+            pg=self.pg,
+            embedder=self.embedder,
+            llm=self.llm,
+            priority_guard=get_priority_guard(),
+            redis_client=self.privacy_store._r,
+            model_config_provider=self.get_effective_sentiment_config,
+        )
         if self.sentiment.analyzer.semantic_active:
             log.info("Admin startup: attached %s semantic index to PolishSentimentAnalyzer", type(self.embedder).__name__)
 
@@ -1603,6 +1622,8 @@ class AlfredAdminContext:
         ov["latest_ai_report"] = ai_rep
         ov["backfill_job"] = self._sentiment_job_snapshot()
         ov["analyzer_mode"] = "e5+lexicon+thread" if self.sentiment.analyzer.semantic_active else "lexicon+thread"
+        ov["model_config"] = self.get_effective_sentiment_config()
+        ov["preemption"] = get_priority_guard().status().to_dict()
         try:
             ov.setdefault("filters_meta", {})["backfill_targets"] = self.sentiment.list_backfill_targets(
                 include_vaults=include_vaults
@@ -1761,6 +1782,96 @@ class AlfredAdminContext:
             raise ValueError("Nie znaleziono wątku rozmowy (lub brak dostępu w trybie bez Debug).")
         return data
 
+    def get_effective_sentiment_config(self) -> dict[str, Any]:
+        """Return effective sentiment model & preemption config (Redis live -> .env -> defaults)."""
+        raw_env = self.env_mgr._read_raw_map() if hasattr(self, "env_mgr") else {}
+        env_seeded = {
+            "primary_model": raw_env.get("ALFRED_SENTIMENT_PRIMARY_MODEL") or os.environ.get("ALFRED_SENTIMENT_PRIMARY_MODEL"),
+            "fallback_model": raw_env.get("ALFRED_SENTIMENT_FALLBACK_MODEL") or os.environ.get("ALFRED_SENTIMENT_FALLBACK_MODEL"),
+            "model_policy": raw_env.get("ALFRED_SENTIMENT_MODEL_POLICY") or os.environ.get("ALFRED_SENTIMENT_MODEL_POLICY"),
+            "llm_scope": raw_env.get("ALFRED_SENTIMENT_LLM_SCOPE") or os.environ.get("ALFRED_SENTIMENT_LLM_SCOPE"),
+            "preempt_on_critical": raw_env.get("ALFRED_SENTIMENT_PREEMPT_CRITICAL") if "ALFRED_SENTIMENT_PREEMPT_CRITICAL" in raw_env else os.environ.get("ALFRED_SENTIMENT_PREEMPT_CRITICAL"),
+            "preempt_on_dreaming": raw_env.get("ALFRED_SENTIMENT_PREEMPT_DREAMING") if "ALFRED_SENTIMENT_PREEMPT_DREAMING" in raw_env else os.environ.get("ALFRED_SENTIMENT_PREEMPT_DREAMING"),
+            "preempt_action": raw_env.get("ALFRED_SENTIMENT_PREEMPT_ACTION") or os.environ.get("ALFRED_SENTIMENT_PREEMPT_ACTION"),
+        }
+        # Redis live config takes precedence if saved from UI
+        r_client = getattr(self.privacy_store, "_r", None) if hasattr(self, "privacy_store") else None
+        if r_client is not None:
+            try:
+                raw_r = r_client.get(SENTIMENT_CONFIG_REDIS_KEY)
+                if raw_r:
+                    txt = raw_r.decode("utf-8") if isinstance(raw_r, bytes) else str(raw_r)
+                    parsed = json.loads(txt)
+                    if isinstance(parsed, dict):
+                        return normalize_sentiment_model_config(parsed)
+            except Exception:
+                pass
+        return normalize_sentiment_model_config(env_seeded)
+
+    def get_sentiment_config_overview(self) -> dict[str, Any]:
+        cfg = self.get_effective_sentiment_config()
+        llms = self.probe_llms() if hasattr(self, "probe_llms") else {}
+        models_out: list[dict[str, Any]] = []
+        for mid, meta in SENTIMENT_MODEL_CATALOG.items():
+            if mid == "e5_lexicon":
+                avail = True
+                busy = False
+                detail = "Zawsze gotowy (CPU, 0 obciążenia LLM)"
+            else:
+                info = llms.get(mid) or {}
+                avail = bool(info.get("ok"))
+                busy = bool(info.get("busy"))
+                detail = "Gotowy" if (avail and not busy) else ("Zajęty" if busy else "Offline / profil night")
+            models_out.append({**meta, "available": avail, "busy": busy, "status_detail": detail})
+        return {
+            "config": cfg,
+            "effective_chain": resolve_sentiment_model_chain(cfg),
+            "models": models_out,
+            "preemption": get_priority_guard().status().to_dict(),
+        }
+
+    def save_sentiment_config(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        cur = self.get_effective_sentiment_config()
+        merged = {**cur, **{k: v for k, v in dict(body or {}).items() if v is not None}}
+        cfg = normalize_sentiment_model_config(merged)
+        updates = {
+            "ALFRED_SENTIMENT_PRIMARY_MODEL": cfg["primary_model"],
+            "ALFRED_SENTIMENT_FALLBACK_MODEL": cfg["fallback_model"],
+            "ALFRED_SENTIMENT_MODEL_POLICY": cfg["model_policy"],
+            "ALFRED_SENTIMENT_LLM_SCOPE": cfg["llm_scope"],
+            "ALFRED_SENTIMENT_PREEMPT_CRITICAL": "1" if cfg["preempt_on_critical"] else "0",
+            "ALFRED_SENTIMENT_PREEMPT_DREAMING": "1" if cfg["preempt_on_dreaming"] else "0",
+            "ALFRED_SENTIMENT_PREEMPT_ACTION": cfg["preempt_action"],
+        }
+        for k, v in updates.items():
+            os.environ[k] = v
+        if hasattr(self, "env_mgr"):
+            try:
+                self.env_mgr.update(updates)
+            except Exception as exc:
+                log.warning("Could not persist sentiment config to .env: %s", exc)
+        r_client = getattr(self.privacy_store, "_r", None) if hasattr(self, "privacy_store") else None
+        if r_client is not None:
+            try:
+                r_client.set(SENTIMENT_CONFIG_REDIS_KEY, json.dumps(cfg, ensure_ascii=False))
+            except Exception as exc:
+                log.warning("Could not publish sentiment config to Redis: %s", exc)
+        return {"ok": True, **self.get_sentiment_config_overview()}
+
+    def _get_sentiment_cancel_event(self) -> threading.Event:
+        ev = getattr(self, "_sentiment_cancel_event", None)
+        if ev is None:
+            ev = threading.Event()
+            self._sentiment_cancel_event = ev
+        return ev
+
+    def cancel_sentiment_backfill(self) -> dict[str, Any]:
+        self._get_sentiment_cancel_event().set()
+        with self._sentiment_lock:
+            if self._sentiment_state.get("running"):
+                self._sentiment_state["phase"] = "Przerywanie backfillu sentymentu…"
+        return {"ok": True, **self.get_sentiment_backfill_status()}
+
     def get_sentiment_backfill_targets(self) -> dict[str, Any]:
         return {
             "debug_mode": bool(self.debug_mode),
@@ -1837,6 +1948,8 @@ class AlfredAdminContext:
         with self._sentiment_lock:
             if self._sentiment_state.get("running"):
                 raise RuntimeError("Backfill analizy sentymentu już działa — poczekaj na zakończenie.")
+            cancel_ev = self._get_sentiment_cancel_event()
+            cancel_ev.clear()
             job_id = f"sent-{uuid.uuid4().hex[:8]}"
             self._sentiment_state = {
                 "running": True,
@@ -1866,7 +1979,13 @@ class AlfredAdminContext:
         def _on_prog(prog: dict[str, Any]) -> None:
             with self._sentiment_lock:
                 self._sentiment_state["progress"] = dict(prog)
-                if prog.get("channels_total"):
+                if prog.get("paused_by"):
+                    rsn = prog.get("paused_reason_pl") or prog.get("paused_by")
+                    self._sentiment_state["phase"] = (
+                        f"⏸️ Wstrzymano (ustępuje priorytetu: {rsn}, {prog.get('paused_s', 0)} s) — "
+                        f"wznowi automatycznie po zakończeniu…"
+                    )
+                elif prog.get("channels_total"):
                     cur_ch = f" ({prog['current_channel']})" if prog.get("current_channel") else ""
                     self._sentiment_state["phase"] = (
                         f"Analizuję kanał {prog.get('channels_done', 0)}/{prog.get('channels_total', 0)}{cur_ch}: "
@@ -1895,23 +2014,39 @@ class AlfredAdminContext:
                     include_vaults=include_vaults,
                     batch_size=80,
                     progress_cb=_on_prog,
+                    cancel_event=self._get_sentiment_cancel_event(),
+                    model_config=self.get_effective_sentiment_config(),
                 )
                 res["scope_label"] = scope_label
                 with self._sentiment_lock:
                     mono = self._sentiment_state.get("started_mono")
                     th_n = int(res.get("threads_scored") or 0)
-                    phase_txt = (
-                        f"Zakończono [{scope_label}]: oceniono {th_n} wątków ({res.get('scored', 0)} wiad., "
-                        f"skorygowano kontekstem: {res.get('context_adjusted', 0)})"
-                        if th_n > 0
-                        else f"Zakończono [{scope_label}]: oceniono {res.get('scored', 0)} wpisów"
-                    )
+                    was_cancelled = bool(res.get("cancelled"))
+                    was_preempted = bool(res.get("preempted"))
+                    if was_cancelled:
+                        phase_txt = f"Przerwano ręcznie [{scope_label}]: zapisano dotychczas {th_n} wątków ({res.get('scored', 0)} wiad.)"
+                        st_final = "cancelled"
+                    elif was_preempted:
+                        phase_txt = (
+                            f"Przerwano przez priorytet ({res.get('preempted_by')}) [{scope_label}]: "
+                            f"zapisano dotychczas {th_n} wątków ({res.get('scored', 0)} wiad.)"
+                        )
+                        st_final = "preempted"
+                    else:
+                        pause_note = f", wstrzymań dla priorytetu: {res['preempt_pauses']}" if res.get("preempt_pauses") else ""
+                        phase_txt = (
+                            f"Zakończono [{scope_label}]: oceniono {th_n} wątków ({res.get('scored', 0)} wiad., "
+                            f"skorygowano kontekstem: {res.get('context_adjusted', 0)}{pause_note})"
+                            if th_n > 0
+                            else f"Zakończono [{scope_label}]: oceniono {res.get('scored', 0)} wpisów{pause_note}"
+                        )
+                        st_final = "done"
                     el_s = round(max(0.0, time.monotonic() - float(mono)), 1) if mono else 0.0
                     self._sentiment_state.update(
                         {
                             "running": False,
                             "phase": phase_txt,
-                            "status": "done",
+                            "status": st_final,
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
                             "elapsed_s": el_s,
                             "result": res,
@@ -2028,7 +2163,9 @@ class AlfredAdminContext:
 
             scope_disp = chat_lbl or sp_lbl or (ov["filters"]["category"] if ov["filters"]["category"] != "all" else "wszystkie rozmowy")
             n_threads = int((ov.get("summary") or {}).get("threads_total") or (ov.get("summary") or {}).get("total") or 0)
-            jh.update(f"Lokalny LLM analizuje: {scope_disp} ({n_threads} wątków)…")
+            sent_cfg = self.get_effective_sentiment_config()
+            chain_str = " → ".join(resolve_sentiment_model_chain(sent_cfg))
+            jh.update(f"Model ({chain_str}) analizuje: {scope_disp} ({n_threads} wątków)…")
 
             report = generate_gemma_narrative_summary(
                 llm=self.llm,
@@ -2037,6 +2174,9 @@ class AlfredAdminContext:
                 overview=ov,
                 chat_filter_label=chat_lbl,
                 speaker_filter_label=sp_lbl,
+                model_config=sent_cfg,
+                priority_guard=get_priority_guard(),
+                redis_client=getattr(getattr(self, "privacy_store", None), "_r", None),
             )
             fkey = self._sentiment_filter_key(
                 category=ov["filters"]["category"],
@@ -2600,6 +2740,164 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.debug("Auto scope reclassify after person save failed: %s", exc)
         return {"person": prof.to_dict(), "remap": remap_res, "scopes": scopes_res}
+
+    def merge_persons(
+        self,
+        *,
+        source_person_id: str,
+        target_person_id: str,
+        dry_run: bool = False,
+        merge_voiceprints: bool = True,
+        merge_kg: bool = True,
+        remap_messages: bool = True,
+    ) -> dict[str, Any]:
+        """Manually merge `source_person_id` into `target_person_id` across PostgreSQL, KG, Redis L1, and Voiceprints."""
+        src_id = (source_person_id or "").strip().lower()
+        dst_id = (target_person_id or "").strip().lower()
+        if not hasattr(self.pg, "merge_persons"):
+            raise RuntimeError("Baza danych nie obsługuje scalania kontaktów")
+
+        # Count voiceprint samples & profile presence for preview or actual merge
+        samples_root = self._voiceprint_samples_root()
+        src_wav_dir = (samples_root / src_id) if samples_root is not None else None
+        dst_wav_dir = (samples_root / dst_id) if samples_root is not None else None
+        src_wavs = sorted(src_wav_dir.glob("*.wav")) if (src_wav_dir is not None and src_wav_dir.is_dir()) else []
+        dst_wavs = sorted(dst_wav_dir.glob("*.wav")) if (dst_wav_dir is not None and dst_wav_dir.is_dir()) else []
+
+        sid = self._get_speaker_identifier() if hasattr(self, "_get_speaker_identifier") else None
+        src_has_vp = bool(sid is not None and src_id in getattr(sid, "profiles", {}))
+        dst_has_vp = bool(sid is not None and dst_id in getattr(sid, "profiles", {}))
+
+        if dry_run:
+            prev = self.pg.merge_persons(
+                source_person_id=src_id,
+                target_person_id=dst_id,
+                dry_run=True,
+                merge_kg=bool(merge_kg),
+                allow_vaults=bool(self.debug_mode),
+            )
+            prev["counts"]["voiceprint_wavs_source"] = len(src_wavs)
+            prev["counts"]["voiceprint_wavs_target"] = len(dst_wavs)
+            prev["counts"]["voiceprint_profile_source"] = src_has_vp
+            prev["counts"]["voiceprint_profile_target"] = dst_has_vp
+            return prev
+
+        with self._job_tracker().track(
+            kind="persons_merge",
+            label=f"Scalanie kontaktów ({src_id} → {dst_id})",
+            detail="Przepinanie danych i identyfikatorów…",
+            tab="persons",
+            severity="blue",
+        ) as jh:
+            res = self.pg.merge_persons(
+                source_person_id=src_id,
+                target_person_id=dst_id,
+                dry_run=False,
+                merge_kg=bool(merge_kg),
+                allow_vaults=bool(self.debug_mode),
+            )
+
+            # Transfer & rebuild local voiceprints (WAVs + centroid)
+            vp_moved = 0
+            vp_merged = False
+            if merge_voiceprints and (src_wavs or src_has_vp):
+                try:
+                    if src_wavs and dst_wav_dir is not None:
+                        dst_wav_dir.mkdir(parents=True, exist_ok=True)
+                        for wf in src_wavs:
+                            target_wf = dst_wav_dir / wf.name
+                            if target_wf.exists():
+                                target_wf = dst_wav_dir / f"{wf.stem}_{uuid.uuid4().hex[:4]}.wav"
+                            target_wf.write_bytes(wf.read_bytes())
+                            try:
+                                os.chmod(target_wf, 0o600)
+                            except OSError:
+                                pass
+                            # Copy companion JSON metadata if present
+                            meta_src = wf.with_suffix(".json")
+                            if meta_src.is_file():
+                                meta_dst = target_wf.with_suffix(".json")
+                                try:
+                                    m_obj = json.loads(meta_src.read_text(encoding="utf-8"))
+                                    if isinstance(m_obj, dict):
+                                        m_obj["person_id"] = dst_id
+                                        m_obj["merged_from_person_id"] = src_id
+                                        meta_dst.write_text(json.dumps(m_obj, ensure_ascii=False), encoding="utf-8")
+                                except Exception:
+                                    pass
+                            vp_moved += 1
+                        shutil.rmtree(src_wav_dir, ignore_errors=True)
+                    if sid is not None:
+                        if dst_wav_dir is not None and dst_wav_dir.is_dir() and list(dst_wav_dir.glob("*.wav")):
+                            pcms = [
+                                decode_audio_bytes_to_pcm16(wf.read_bytes(), timeout_s=15.0)
+                                for wf in sorted(dst_wav_dir.glob("*.wav"))
+                            ]
+                            sid.rebuild_profile_from_pcms(dst_id, [p for p in pcms if p])
+                            vp_merged = True
+                        elif src_has_vp:
+                            src_vec = list(sid.profiles.get(src_id) or [])
+                            src_w = int(getattr(sid, "sample_counts", {}).get(src_id, 1))
+                            if src_vec:
+                                sid.merge_embedding(dst_id, src_vec, weight=src_w)
+                                vp_merged = True
+                        if src_id in sid.profiles:
+                            sid.profiles.pop(src_id, None)
+                            if hasattr(sid, "sample_counts"):
+                                sid.sample_counts.pop(src_id, None)
+                            if hasattr(sid, "updated_at"):
+                                sid.updated_at.pop(src_id, None)
+                        if sid.profiles_path is not None:
+                            sid.save_profiles()
+                        self._bump_biometrics_version()
+                except Exception as exc:
+                    log.warning("Voiceprints merge %s -> %s skipped: %s", src_id, dst_id, exc)
+
+            # Retroactive Redis L1 + biometrics inbox rewrite
+            redis_l1_upd = 0
+            if hasattr(self.redis_l1, "rename_speaker"):
+                try:
+                    redis_l1_upd = int(self.redis_l1.rename_speaker(src_id, dst_id))
+                except Exception:
+                    pass
+            inbox_upd = 0
+            if hasattr(self, "_rewrite_inbox_cluster_speaker"):
+                try:
+                    inbox_upd = int(self._rewrite_inbox_cluster_speaker(src_id, dst_id, mark_assigned=False))
+                except Exception:
+                    pass
+
+            # Refresh in-memory person registry & optional archive remap / scope reclassify
+            try:
+                self.hps.registry = self.pg.load_persons()
+            except Exception:
+                pass
+            remap_res = None
+            if remap_messages and hasattr(self.pg, "remap_archived_messages_to_persons"):
+                try:
+                    remap_res = self.pg.remap_archived_messages_to_persons()
+                except Exception as exc:
+                    log.debug("Remap after person merge failed: %s", exc)
+            scopes_res = None
+            if dst_id in ("przemek", "marta") and hasattr(self.pg, "reclassify_archived_chat_scopes"):
+                try:
+                    scopes_res = self.pg.reclassify_archived_chat_scopes(self._resident_phones())
+                except Exception:
+                    pass
+            try:
+                self.hot_cache.invalidate_all()
+            except Exception:
+                pass
+            if hasattr(self, "ext"):
+                self.ext._sidebar_badges_cache = None
+
+            res["voiceprints"] = {"wavs_moved": vp_moved, "profile_merged": vp_merged}
+            res["redis_l1_updated"] = redis_l1_upd
+            res["biometrics_inbox_updated"] = inbox_upd
+            res["remap"] = remap_res
+            res["scopes"] = scopes_res
+            jh.finish_detail = f"Scalono „{res.get('source_display_name')}” → „{res.get('target_display_name')}”"
+            return res
 
     def overview(self) -> dict[str, Any]:
         persons_ov = self.list_persons_overview()
@@ -8041,6 +8339,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.get_sentiment_backfill_status())
                 elif path == "/api/sentiment/backfill/targets":
                     self._send_json(ctx.get_sentiment_backfill_targets())
+                elif path == "/api/sentiment/config":
+                    self._send_json(ctx.get_sentiment_config_overview())
                 elif path == "/api/persons":
                     self._send_json(ctx.list_persons_overview())
                 elif path == "/api/persons/contacts":
@@ -8056,7 +8356,21 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json({"contacts": contacts})
                 elif path == "/api/memory/inbox":
                     lim = int((qs.get("limit") or ["50"])[0])
-                    self._send_json(ctx.ext.get_knowledge_inbox(limit=lim))
+                    min_c_raw = (qs.get("min_confidence") or [""])[0].strip()
+                    max_c_raw = (qs.get("max_confidence") or [""])[0].strip()
+                    self._send_json(
+                        ctx.ext.get_knowledge_inbox(
+                            limit=lim,
+                            fact_date_from=(qs.get("fact_date_from") or [""])[0],
+                            fact_date_to=(qs.get("fact_date_to") or [""])[0],
+                            scope=(qs.get("scope") or [""])[0],
+                            category=(qs.get("category") or [""])[0],
+                            date_source=(qs.get("date_source") or [""])[0],
+                            min_confidence=float(min_c_raw) if min_c_raw else None,
+                            max_confidence=float(max_c_raw) if max_c_raw else None,
+                            q=(qs.get("q") or [""])[0],
+                        )
+                    )
                 elif path == "/api/timeline":
                     pid_q = (qs.get("person_id") or [""])[0]
                     q_s = (qs.get("q") or [""])[0]
@@ -8851,6 +9165,17 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.simulate_or_send_proactive_test(body))
                 elif path == "/api/persons/save":
                     self._send_json(ctx.save_person_from_payload(body))
+                elif path == "/api/persons/merge":
+                    self._send_json(
+                        ctx.merge_persons(
+                            source_person_id=str(body.get("source_person_id") or ""),
+                            target_person_id=str(body.get("target_person_id") or ""),
+                            dry_run=bool(body.get("dry_run", False)),
+                            merge_voiceprints=bool(body.get("merge_voiceprints", True)),
+                            merge_kg=bool(body.get("merge_kg", True)),
+                            remap_messages=bool(body.get("remap_messages", True)),
+                        )
+                    )
                 elif path == "/api/persons/delete":
                     pid = str(body.get("person_id") or "").strip().lower()
                     if not pid:
@@ -9186,6 +9511,18 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             str(body.get("action") or "confirm"),
                         )
                     )
+                elif path == "/api/memory/inbox/bulk-facts":
+                    raw_ids = body.get("fact_ids")
+                    ids_arg = [int(x) for x in raw_ids] if isinstance(raw_ids, list) else None
+                    raw_flt = body.get("filters") if isinstance(body.get("filters"), dict) else {}
+                    self._send_json(
+                        ctx.ext.bulk_inbox_facts_action(
+                            action=str(body.get("action") or "confirm"),
+                            dry_run=bool(body.get("dry_run", False)),
+                            fact_ids=ids_arg,
+                            filters=raw_flt,
+                        )
+                    )
                 elif path == "/api/memory/l3/create":
                     raw_flags = body.get("flags") if isinstance(body.get("flags"), list) else []
                     raw_hid = body.get("hidden_from")
@@ -9230,6 +9567,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json(st, status=200 if body.get("sync") else 202)
                     except RuntimeError as conflict_exc:
                         self._send_json({"error": str(conflict_exc), **ctx.get_sentiment_backfill_status()}, status=409)
+                elif path == "/api/sentiment/backfill/cancel":
+                    self._send_json(ctx.cancel_sentiment_backfill())
+                elif path == "/api/sentiment/config":
+                    self._send_json(ctx.save_sentiment_config(body))
                 elif path == "/api/sentiment/summary":
                     self._send_json(
                         ctx.generate_sentiment_narrative(

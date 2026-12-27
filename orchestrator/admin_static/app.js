@@ -3628,6 +3628,8 @@ function updateBrowseBatchBar() {
   cnt.innerHTML = `Zaznaczono: <strong>${n}</strong>`;
   const reclBtn = $("#btn-browse-batch-recl");
   if (reclBtn) reclBtn.classList.toggle("hidden", !["l1", "l2", "l3", "messages", "kg"].includes(layer));
+  const confBtn = $("#btn-browse-batch-confirm");
+  if (confBtn) confBtn.classList.toggle("hidden", layer !== "l3");
   const doneBtn = $("#btn-browse-batch-done");
   if (doneBtn) doneBtn.classList.toggle("hidden", layer !== "digests");
 }
@@ -5164,6 +5166,7 @@ function renderPersonsTable() {
             <button type="button" class="btn btn-secondary btn-sm" data-open-timeline-person="${esc(p.person_id)}" data-open-timeline-name="${esc(p.display_name)}" title="Chronologiczna oś czasu tej osoby (L1/L2/L3/Czaty/KG)">🕒 Oś czasu</button>
             <button type="button" class="btn btn-secondary btn-sm" data-vp-open="${esc(p.person_id)}" data-vp-name="${esc(p.display_name)}" title="Nagraj / zarządzaj biometrią głosu tej osoby">🧬 Głos</button>
             <button type="button" class="btn btn-secondary btn-sm" data-person-edit="${esc(p.person_id)}" title="Edytuj profil osoby">✏️ Edytuj</button>
+            <button type="button" class="btn btn-secondary btn-sm" data-person-merge="${esc(p.person_id)}" title="${isOwner ? "Scal inny duplikat DO tego domownika" : "Scal ten kontakt z inną osobą w katalogu"}">🔀</button>
             <button type="button" class="btn btn-secondary btn-sm" data-chat-as-person="${esc(p.person_id)}" title="Testuj czat Alfreda jako ta osoba">💬</button>
             ${!isOwner ? `<button type="button" class="btn btn-danger btn-sm" data-person-del="${esc(p.person_id)}" data-person-name="${esc(p.display_name)}" title="Usuń z katalogu">🗑️</button>` : ""}
           </div></td>
@@ -6211,6 +6214,164 @@ async function savePersonForm(e) {
   showToast(`Zapisano ${res.person.display_name} • zmapowanych wiad.: ${rm.mapped ?? 0}`);
   if (activeTab === "persons") await loadPersonsTab();
   else await refreshActiveTab();
+}
+
+function closePersonMergeModal() {
+  $("#person-merge-modal")?.classList.add("hidden");
+}
+
+function openPersonMergeModal(preselectPid = null) {
+  const modal = $("#person-merge-modal");
+  if (!modal) return;
+  const srcSel = $("#pm-source");
+  const dstSel = $("#pm-target");
+  if (!srcSel || !dstSel) return;
+
+  const list = [...(personsCache || [])].sort((a, b) =>
+    String(a.display_name || "").localeCompare(String(b.display_name || ""), "pl")
+  );
+  const nonOwners = list.filter((p) => p.person_id !== "przemek" && p.person_id !== "marta");
+  if (list.length < 2 || nonOwners.length < 1) {
+    showToast("Potrzeba co najmniej jednego kontaktu poza Przemkiem/Martą, aby scalić duplikaty.", true);
+    return;
+  }
+
+  const fmtOpt = (p) => {
+    const mc = (p.message_counts || {}).total || 0;
+    const ph = p.phone_number ? ` • ${p.phone_number}` : "";
+    return `${p.display_name} (${p.person_id}${ph}${mc ? ` • ${mc} wiad.` : ""})`;
+  };
+  srcSel.innerHTML = nonOwners.map((p) => `<option value="${esc(p.person_id)}">${esc(fmtOpt(p))}</option>`).join("");
+  dstSel.innerHTML = list.map((p) => `<option value="${esc(p.person_id)}">${esc(fmtOpt(p))}</option>`).join("");
+
+  const isOwnerPre = preselectPid === "przemek" || preselectPid === "marta";
+  if (preselectPid && !isOwnerPre && nonOwners.some((p) => p.person_id === preselectPid)) {
+    srcSel.value = preselectPid;
+    const alt = list.find((p) => p.person_id !== preselectPid);
+    if (alt) dstSel.value = alt.person_id;
+  } else if (preselectPid && isOwnerPre) {
+    dstSel.value = preselectPid;
+    srcSel.value = nonOwners[0].person_id;
+  } else {
+    srcSel.value = nonOwners[0].person_id;
+    const alt = list.find((p) => p.person_id !== srcSel.value);
+    if (alt) dstSel.value = alt.person_id;
+  }
+
+  modal.classList.remove("hidden");
+  previewPersonMerge().catch((err) => {
+    if ($("#pm-preview-box")) $("#pm-preview-box").innerHTML = `⚠️ ${esc(err.message)}`;
+  });
+}
+
+async function previewPersonMerge() {
+  const srcId = $("#pm-source")?.value || "";
+  const dstId = $("#pm-target")?.value || "";
+  const box = $("#pm-preview-box");
+  const btn = $("#btn-person-merge-confirm");
+  const swapBtn = $("#btn-pm-swap");
+  if (swapBtn) {
+    const canSwap = !!srcId && !!dstId && dstId !== "przemek" && dstId !== "marta";
+    swapBtn.disabled = !canSwap;
+  }
+  if (!srcId || !dstId || srcId === dstId) {
+    if (box) {
+      box.className = "alert alert-warn mt-12";
+      box.textContent = "Wybierz dwa różne kontakty (źródłowy ≠ docelowy).";
+    }
+    if (btn) btn.disabled = true;
+    return;
+  }
+  if (box) {
+    box.className = "alert alert-info mt-12";
+    box.textContent = "⏳ Obliczam podgląd scalenia…";
+  }
+  if (btn) btn.disabled = true;
+  try {
+    const data = await apiJson("/api/persons/merge", {
+      method: "POST",
+      body: JSON.stringify({
+        source_person_id: srcId,
+        target_person_id: dstId,
+        dry_run: true,
+        merge_voiceprints: !!$("#pm-merge-vp")?.checked,
+        merge_kg: !!$("#pm-merge-kg")?.checked,
+      }),
+    });
+    const c = data.counts || {};
+    const m = data.merged_preview || {};
+    const kgInfo = c.kg_merge_pair
+      ? `🕸️ KG: <strong>${esc(c.kg_merge_pair.source_name)}</strong> → <strong>${esc(c.kg_merge_pair.target_name)}</strong>`
+      : "🕸️ KG: brak zduplikowanej encji";
+    const vpInfo = (c.voiceprint_wavs_source || c.voiceprint_profile_source)
+      ? `🧬 Próbki głosu WAV do przeniesienia: <strong>${c.voiceprint_wavs_source || 0}</strong>`
+      : "🧬 Próbki głosu: brak w źródle";
+    const mergedIds = [
+      ...(m.phone_numbers || []).map((x) => `📱 ${x}`),
+      ...(m.messenger_names || []).map((x) => `💙 ${x}`),
+      ...(m.aliases || []).map((x) => `alias: ${x}`),
+    ];
+    if (box) {
+      box.className = "alert alert-warn mt-12";
+      box.innerHTML = `
+        <div><strong>Podgląd:</strong> <code>${esc(data.source?.display_name || srcId)}</code> (<code>${esc(srcId)}</code>) ➔ <strong>${esc(data.target?.display_name || dstId)}</strong> (<code>${esc(dstId)}</code>)</div>
+        <div class="dbg-pills mt-4">
+          <span class="pill pill-blue">💬 Wiadomości: ${c.messages_archive ?? 0}</span>
+          <span class="pill pill-muted">🎙️ L1: ${c.memory_l1 ?? 0}</span>
+          <span class="pill pill-muted">🧵 L2: ${c.memory_l2 ?? 0}</span>
+          <span class="pill pill-muted">🧠 L3: ${c.memory_l3 ?? 0}</span>
+          <span class="pill pill-purple">💚 Sentyment: ${c.sentiment_records ?? 0} wiad. / ${c.sentiment_threads ?? 0} wątk.</span>
+        </div>
+        <div class="muted-note mt-4">${vpInfo} • ${kgInfo}</div>
+        ${mergedIds.length ? `<div class="muted-note mt-4"><strong>Połączone identyfikatory docelowe:</strong> ${mergedIds.slice(0, 10).map((x) => `<code>${esc(x)}</code>`).join(" ")}${mergedIds.length > 10 ? ` (+${mergedIds.length - 10})` : ""}</div>` : ""}
+      `;
+    }
+    if (btn) btn.disabled = false;
+  } catch (err) {
+    if (box) {
+      box.className = "alert alert-err mt-12";
+      box.textContent = `❌ ${err.message}`;
+    }
+    if (btn) btn.disabled = true;
+  }
+}
+
+async function submitPersonMerge() {
+  const srcId = $("#pm-source")?.value || "";
+  const dstId = $("#pm-target")?.value || "";
+  if (!srcId || !dstId || srcId === dstId) return;
+  const srcObj = personsCache.find((p) => p.person_id === srcId);
+  const dstObj = personsCache.find((p) => p.person_id === dstId);
+  const srcLbl = srcObj ? `${srcObj.display_name} (${srcId})` : srcId;
+  const dstLbl = dstObj ? `${dstObj.display_name} (${dstId})` : dstId;
+  if (!confirm(`Scalić kontakt „${srcLbl}” do „${dstLbl}” i usunąć duplikat „${srcLbl}”?`)) return;
+
+  const btn = $("#btn-person-merge-confirm");
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ Scalanie…"; }
+  try {
+    const res = await apiJson("/api/persons/merge", {
+      method: "POST",
+      body: JSON.stringify({
+        source_person_id: srcId,
+        target_person_id: dstId,
+        dry_run: false,
+        merge_voiceprints: !!$("#pm-merge-vp")?.checked,
+        merge_kg: !!$("#pm-merge-kg")?.checked,
+        remap_messages: !!$("#pm-remap")?.checked,
+      }),
+    });
+    closePersonMergeModal();
+    const u = res.updated || {};
+    const vp = res.voiceprints || {};
+    const summary = `Scalono „${res.source_display_name}” → „${res.target_display_name}” (wiad.: ${u.messages_archive ?? 0}, L1: ${u.memory_l1 ?? 0}, L3: ${u.memory_l3 ?? 0}, sentyment: ${u.sentiment_records ?? 0}${vp.wavs_moved ? `, WAV: ${vp.wavs_moved}` : ""})`;
+    if ($("#persons-action-result")) {
+      $("#persons-action-result").innerHTML = `<div class="alert alert-ok">✅ ${esc(summary)}</div>`;
+    }
+    showToast(summary);
+    await loadPersonsTab();
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "🔀 Scal kontakty"; }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -8685,26 +8846,119 @@ function renderSentimentBackfillState(data) {
   const running = !!job.running;
   const btn = $("#btn-sent-backfill");
   if (btn) btn.disabled = running;
+  const cancelBtn = $("#btn-sent-backfill-cancel");
+  if (cancelBtn) cancelBtn.classList.toggle("hidden", !running);
   const box = $("#sent-bf-status");
   if (!box) return;
   const scopeTag = job.scope_label || job.result?.scope_label || "";
   const scopeBadge = scopeTag ? ` <span class="pill pill-blue">${esc(scopeTag)}</span>` : "";
   if (running) {
-    box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Analizuję wątki rozmów i wypowiedzi…")}</strong>${scopeBadge} (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
+    const isPaused = String(job.phase || "").includes("Wstrzymano");
+    box.innerHTML = `<div class="alert ${isPaused ? "alert-warn" : "alert-info"}">${isPaused ? "⏸️" : "⏳"} <strong>${esc(job.phase || "Analizuję wątki rozmów i wypowiedzi…")}</strong>${scopeBadge} (czas: ${esc(job.elapsed_s ?? 0)} s)</div>`;
+  } else if ((job.status === "cancelled" || job.status === "preempted") && job.result) {
+    const r = job.result;
+    const icon = job.status === "cancelled" ? "⏹️" : "🛡️";
+    box.innerHTML = `<div class="alert alert-warn">${icon} ${esc(job.phase || "Przerwano backfill")}${scopeBadge} (zapisano dotychczas: <strong>${r.threads_scored ?? 0}</strong> wątków / <strong>${r.scored ?? 0}</strong> wpisów, czas: ${esc(job.elapsed_s ?? 0)} s).</div>`;
   } else if (job.status === "done" && job.result) {
     const r = job.result;
     const thPart = r.threads_scored ? `<strong>${r.threads_scored}</strong> wątków rozmów (` : "";
     const adjPart = r.context_adjusted ? `, skorygowano kontekstem: <strong>${r.context_adjusted}</strong>` : "";
+    const pausePart = r.preempt_pauses ? `, wstrzymań dla priorytetu: <strong>${r.preempt_pauses}</strong>` : "";
     const endParen = r.threads_scored ? ")" : "";
     const zeroHint = Number(r.scored ?? 0) === 0 && !r.force_recompute
       ? ' <span class="muted-note">— wszystkie wpisy w tym zakresie są już ocenione (zaznacz 🔁 Przelicz ponownie, aby przeliczyć od nowa).</span>'
       : "";
-    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono analizę wątków (${esc(job.elapsed_s ?? 0)} s)${scopeBadge}: oceniono ${thPart}<strong>${r.scored ?? 0}</strong> wpisów — dom L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong>${adjPart}${endParen} • silnik: <code>${esc(r.analyzer || "e5+lexicon+thread")}</code>.${zeroHint}</div>`;
+    box.innerHTML = `<div class="alert alert-ok">✅ Zakończono analizę wątków (${esc(job.elapsed_s ?? 0)} s)${scopeBadge}: oceniono ${thPart}<strong>${r.scored ?? 0}</strong> wpisów — dom L1: <strong>${r.l1_scored ?? 0}</strong>, czaty: <strong>${r.messages_scored ?? 0}</strong>${adjPart}${pausePart}${endParen} • silnik: <code>${esc(r.analyzer || "e5+lexicon+thread")}</code>.${zeroHint}</div>`;
   } else if (job.status === "error") {
     box.innerHTML = `<div class="alert alert-err">❌ Błąd backfillu sentymentu: ${esc(job.error || job.phase)}</div>`;
   } else {
     box.innerHTML = "";
   }
+}
+
+function renderSentimentModelConfigUI(cfg, models = null, preemption = null) {
+  if (!cfg) return;
+  const setVal = (sel, v) => {
+    const el = $(sel);
+    if (el && v !== undefined && v !== null) el.value = String(v);
+  };
+  setVal("#sent-cfg-policy", cfg.model_policy || "primary_with_fallback");
+  setVal("#sent-cfg-primary", cfg.primary_model || "gemma");
+  setVal("#sent-cfg-fallback", cfg.fallback_model || "bocian");
+  setVal("#sent-cfg-scope", cfg.llm_scope || "summary_only");
+  setVal("#sent-cfg-preempt-act", cfg.preempt_action || "yield_and_resume");
+  if ($("#sent-cfg-preempt-crit")) $("#sent-cfg-preempt-crit").checked = cfg.preempt_on_critical !== false;
+  if ($("#sent-cfg-preempt-drm")) $("#sent-cfg-preempt-drm").checked = cfg.preempt_on_dreaming !== false;
+
+  const modelShort = { gemma: "Gemma", bocian: "Bocian", "qwen-flash": "Qwen", e5_lexicon: "E5+PL", none: "brak" };
+  let chainTxt = "";
+  if (cfg.model_policy === "primary_only") chainTxt = `${modelShort[cfg.primary_model] || cfg.primary_model} (tylko podst.)`;
+  else if (cfg.model_policy === "fallback_only") chainTxt = `${modelShort[cfg.fallback_model] || cfg.fallback_model} (zapasowy)`;
+  else {
+    const p = modelShort[cfg.primary_model] || cfg.primary_model;
+    const f = modelShort[cfg.fallback_model] || cfg.fallback_model;
+    chainTxt = cfg.fallback_model && cfg.fallback_model !== "none" && cfg.fallback_model !== cfg.primary_model ? `${p} → ${f}` : p;
+  }
+  const pill = $("#sent-model-cfg-pill");
+  if (pill) {
+    const preOn = preemption && preemption.preempted;
+    const shield = (cfg.preempt_on_critical || cfg.preempt_on_dreaming) ? " • 🛡️ priorytet" : "";
+    pill.textContent = preOn
+      ? `⏸️ Ustępuje (${preemption.reason === "critical_path" ? "Głos/Czat" : "Dreaming"}) • ${chainTxt}`
+      : `🤖 Model: ${chainTxt}${shield}`;
+    pill.className = `pill ${preOn ? "pill-warn" : "pill-purple"}`;
+  }
+  const stEl = $("#sent-cfg-models-status");
+  if (stEl && Array.isArray(models)) {
+    const pills = models.map((m) => {
+      const cls = m.busy ? "pill-warn" : (m.available ? "pill-ok" : "pill-muted");
+      return `<span class="pill ${cls}" title="${esc(m.label)}">${esc(modelShort[m.id] || m.id)}: ${esc(m.status_detail || (m.available ? "OK" : "offline"))}</span>`;
+    });
+    if (preemption && preemption.preempted) {
+      pills.unshift(`<span class="pill pill-warn">⚡ Aktywne ważniejsze zadanie: ${esc(preemption.reason)}</span>`);
+    }
+    stEl.innerHTML = pills.join(" ");
+  }
+}
+
+async function loadSentimentModelConfig() {
+  try {
+    const data = await apiJson("/api/sentiment/config");
+    renderSentimentModelConfigUI(data.config, data.models, data.preemption);
+  } catch {}
+}
+
+async function saveSentimentModelConfig() {
+  const btn = $("#btn-sent-cfg-save");
+  if (btn) btn.disabled = true;
+  try {
+    const payload = {
+      model_policy: $("#sent-cfg-policy")?.value || "primary_with_fallback",
+      primary_model: $("#sent-cfg-primary")?.value || "gemma",
+      fallback_model: $("#sent-cfg-fallback")?.value || "bocian",
+      llm_scope: $("#sent-cfg-scope")?.value || "summary_only",
+      preempt_action: $("#sent-cfg-preempt-act")?.value || "yield_and_resume",
+      preempt_on_critical: !!$("#sent-cfg-preempt-crit")?.checked,
+      preempt_on_dreaming: !!$("#sent-cfg-preempt-drm")?.checked,
+    };
+    const data = await apiJson("/api/sentiment/config", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    renderSentimentModelConfigUI(data.config, data.models, data.preemption);
+    showToast(`💾 Zapisano model analizy sentymentu (${(data.effective_chain || []).join(" → ")})`);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function cancelSentimentBackfill() {
+  const data = await apiJson("/api/sentiment/backfill/cancel", {
+    method: "POST",
+    body: JSON.stringify({}),
+  });
+  renderSentimentBackfillState(data);
+  showToast("⏹️ Wysłano sygnał przerwania backfillu sentymentu");
 }
 
 function getSentimentBackfillPayload() {
@@ -8992,6 +9246,10 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   if (anPill) {
     anPill.textContent = `Silnik: ${String(data.analyzer_mode || "").includes("e5") ? "E5 1024-dim + Kontekst wątku" : "leksykon PL + Kontekst wątku"}`;
   }
+  if (data.model_config) {
+    renderSentimentModelConfigUI(data.model_config, null, data.preemption || null);
+  }
+  loadSentimentModelConfig();
 
   // Backfill state
   if (data.backfill_job) {
@@ -9359,6 +9617,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!$("#pair-modal")?.classList.contains("hidden")) { closePairModal(); return; }
       if (!$("#media-lightbox-modal")?.classList.contains("hidden")) { closeMediaLightbox(); return; }
       if (!$("#person-modal")?.classList.contains("hidden")) { closePersonModal(); return; }
+      if (!$("#person-merge-modal")?.classList.contains("hidden")) { closePersonMergeModal(); return; }
       if (!$("#voiceprint-modal")?.classList.contains("hidden")) { closeVoiceprintModal(); return; }
       if (!$("#quick-link-person-modal")?.classList.contains("hidden")) { closeQuickLinkModal(); return; }
       if (!$("#edit-item-modal")?.classList.contains("hidden")) { closeEditItemModal(); return; }
@@ -10064,6 +10323,9 @@ document.addEventListener("DOMContentLoaded", () => {
     } else if (t.closest && t.closest("[data-open-person-edit]")) {
       const pid = t.closest("[data-open-person-edit]").getAttribute("data-open-person-edit");
       await openPersonInDirectory(pid, { edit: true });
+    } else if (t.closest && t.closest("[data-person-merge]")) {
+      const pid = t.closest("[data-person-merge]").getAttribute("data-person-merge");
+      openPersonMergeModal(pid);
     } else if (t.closest && t.closest("[data-open-person-memory]")) {
       const pid = t.closest("[data-open-person-memory]").getAttribute("data-open-person-memory");
       await openPersonMemory(pid, "messages");
@@ -10469,6 +10731,20 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!ids.length) return;
     await deleteMemoryItems($("#browse-layer").value, ids);
   });
+  $("#btn-browse-batch-confirm")?.addEventListener("click", async () => {
+    const ids = Array.from(browseSelectedIds).map((x) => Number(x)).filter((n) => Number.isFinite(n) && n > 0);
+    if (!ids.length) return;
+    if (!confirm(`Zatwierdzić ${ids.length} zaznaczonych faktów L3?`)) return;
+    const r = await apiJson("/api/memory/inbox/bulk-facts", {
+      method: "POST",
+      body: JSON.stringify({ action: "confirm", dry_run: false, fact_ids: ids }),
+    });
+    showToast(`✅ Zatwierdzono ${r.affected_count ?? ids.length} faktów L3`);
+    browseSelectedIds.clear();
+    updateBrowseBatchBar();
+    await loadMemoryBrowse();
+    if (window.AlfredExt?.loadKnowledgeInbox) window.AlfredExt.loadKnowledgeInbox().catch(() => {});
+  });
   $("#btn-browse-batch-done")?.addEventListener("click", async () => {
     const ids = Array.from(browseSelectedIds);
     if (!ids.length) return;
@@ -10481,6 +10757,26 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Persons Directory, Search/Filter, Quick-Link & Contact Mapping Modal controls
   $("#btn-person-add")?.addEventListener("click", () => openPersonModal(null));
+  $("#btn-persons-merge-open")?.addEventListener("click", () => openPersonMergeModal(null));
+  $("#btn-person-merge-close")?.addEventListener("click", closePersonMergeModal);
+  $("#btn-person-merge-cancel")?.addEventListener("click", closePersonMergeModal);
+  $("#person-merge-modal")?.addEventListener("click", (e) => {
+    if (e.target === $("#person-merge-modal")) closePersonMergeModal();
+  });
+  $("#pm-source")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
+  $("#pm-target")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
+  $("#pm-merge-vp")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
+  $("#pm-merge-kg")?.addEventListener("change", () => previewPersonMerge().catch(() => {}));
+  $("#btn-pm-swap")?.addEventListener("click", () => {
+    const s = $("#pm-source");
+    const d = $("#pm-target");
+    if (!s || !d || !d.value || d.value === "przemek" || d.value === "marta") return;
+    const prevS = s.value;
+    s.value = d.value;
+    d.value = prevS;
+    previewPersonMerge().catch(() => {});
+  });
+  $("#btn-person-merge-confirm")?.addEventListener("click", () => submitPersonMerge().catch((err) => showToast(err.message, true)));
   $("#persons-search")?.addEventListener("input", renderPersonsTable);
   $("#persons-relation-filter")?.addEventListener("change", renderPersonsTable);
   $("#btn-person-modal-close")?.addEventListener("click", closePersonModal);
@@ -11445,6 +11741,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   $("#btn-sent-refresh")?.addEventListener("click", () => triggerSentimentFilterUpdate());
   $("#btn-sent-backfill")?.addEventListener("click", () => runSentimentBackfill().catch((err) => showToast(err.message, true)));
+  $("#btn-sent-backfill-cancel")?.addEventListener("click", () => cancelSentimentBackfill().catch((err) => showToast(err.message, true)));
+  $("#btn-sent-cfg-save")?.addEventListener("click", () => saveSentimentModelConfig().catch((err) => showToast(err.message, true)));
+  $("#sent-model-cfg-drawer")?.addEventListener("toggle", (e) => {
+    if (e.target.open) loadSentimentModelConfig();
+  });
   $("#btn-sent-bf-from-filters")?.addEventListener("click", () => copyActiveFiltersToSentimentBackfill());
   $("#btn-sent-bf-reset")?.addEventListener("click", () => resetSentimentBackfillScope());
   $("#sent-bf-category")?.addEventListener("change", () => populateSentimentBackfillTargetDropdown());

@@ -32,6 +32,7 @@ import loader as prompt_loader  # noqa: E402
 from .egress import sanitize_untrusted
 from .llm_client import LocalLLMClient
 from .privacy import L3Fact, PrivacyState, filter_l3_facts
+from .priority_guard import get_priority_guard
 from .router import RouteDecision, RouteTarget, classify_query
 from .safety import REFUSAL_TEXT, DeviceState, SafetyPolicy, SecurityViolationError
 from .storage import PostgresStore
@@ -282,6 +283,60 @@ class TurnHandler:
                 self.on_private_mode(zone, False)
             sents, has_more = self._emit_text("Tryb prywatny wyłączony.", on_sentence)
             return TurnResult(route=RouteTarget.LOCAL_PRIVATE, backend="system_command", sentences=sents, has_more=has_more)
+
+        # Acquire critical-path priority lease so any low-priority sentiment job yields immediately
+        with get_priority_guard().critical_lease(f"{channel}:{zone}"):
+            return self._handle_turn_body(
+                question=question,
+                requester_id=requester_id,
+                speaker_name=speaker_name,
+                zone=zone,
+                channel=channel,
+                privacy=privacy,
+                voice_access=voice_access,
+                now_label=now_label,
+                presence_label=presence_label,
+                l3_candidates=l3_candidates,
+                l2_summary=l2_summary,
+                historical_l2=historical_l2,
+                chat_messages=chat_messages,
+                message_digests=message_digests,
+                agenda_items=agenda_items,
+                kg_relations=kg_relations,
+                daily_agenda_query=daily_agenda_query,
+                household_roster=household_roster,
+                pre_decision=pre_decision,
+                device_state=device_state,
+                query_embedding=query_embedding,
+                on_sentence=on_sentence,
+            )
+
+    def _handle_turn_body(
+        self,
+        *,
+        question: str,
+        requester_id: str,
+        speaker_name: str,
+        zone: str,
+        channel: str,
+        privacy: PrivacyState,
+        voice_access: str = "full",
+        now_label: str = "",
+        presence_label: str = "",
+        l3_candidates: Iterable[L3Fact] = (),
+        l2_summary: str = "",
+        historical_l2: Sequence[Mapping[str, Any]] = (),
+        chat_messages: Sequence[Mapping[str, Any]] = (),
+        message_digests: Sequence[Mapping[str, Any]] = (),
+        agenda_items: Sequence[Mapping[str, Any]] = (),
+        kg_relations: Sequence[Mapping[str, Any]] = (),
+        daily_agenda_query: bool = False,
+        household_roster: str = "",
+        pre_decision: RouteDecision | None = None,
+        device_state: DeviceState | None = None,
+        query_embedding: Sequence[float] | None = None,
+        on_sentence: Callable[[str], None] | None = None,
+    ) -> TurnResult:
 
         cloud_ok = self.gemini is not None and bool(self.gemini.api_key)
         decision = (

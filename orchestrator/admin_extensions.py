@@ -626,18 +626,156 @@ class AdminExtensions:
     # 2. Knowledge Inbox, Manual Permanent L3 Fact & Embedding Backfill
     # ------------------------------------------------------------------
 
-    def get_knowledge_inbox(self, *, limit: int = 50) -> dict[str, Any]:
+    _EFF_FACT_DATE_SQL = """COALESCE(
+        f.fact_date,
+        f.source_occurred_at::date,
+        (
+            SELECT MAX(m.updated_at)::date
+            FROM memory_l3_sources s
+            JOIN memory_l2 m ON m.session_id = s.l2_session_id
+            WHERE s.fact_id = f.fact_id
+        ),
+        f.created_at::date
+    )"""
+
+    def _build_l3_filter_clauses(
+        self,
+        *,
+        include_vaults: bool,
+        confirmed: str = "unconfirmed",
+        fact_date_from: str = "",
+        fact_date_to: str = "",
+        scope: str = "",
+        category: str = "",
+        date_source: str = "",
+        min_confidence: float | None = None,
+        max_confidence: float | None = None,
+        q: str = "",
+        fact_ids: list[int] | None = None,
+    ) -> tuple[str, list[Any], dict[str, Any]]:
+        """Build safe parameterized SQL WHERE clauses for L3 facts (using effective bi-temporal `eff_fact_date`)."""
+        clauses: list[str] = []
+        params: list[Any] = []
+        norm_filters: dict[str, Any] = {}
+
+        if not include_vaults:
+            clauses.append("f.scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(f.flags))")
+
+        conf_mode = (confirmed or "unconfirmed").strip().lower()
+        if conf_mode == "unconfirmed":
+            clauses.append("f.confirmed = FALSE")
+        elif conf_mode == "confirmed":
+            clauses.append("f.confirmed = TRUE")
+        norm_filters["confirmed"] = conf_mode
+
+        if fact_ids is not None:
+            clean_ids = sorted({int(x) for x in fact_ids if str(x).strip()})
+            if not clean_ids:
+                clauses.append("FALSE")
+            else:
+                clauses.append("f.fact_id = ANY(%s)")
+                params.append(clean_ids)
+            norm_filters["fact_ids_count"] = len(clean_ids)
+        else:
+            sc = (scope or "").strip()
+            if sc in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+                if sc != "HOUSEHOLD" and not include_vaults:
+                    clauses.append("FALSE")
+                else:
+                    clauses.append("f.scope = %s")
+                    params.append(sc)
+                norm_filters["scope"] = sc
+            elif sc == "VAULTS":
+                if not include_vaults:
+                    clauses.append("FALSE")
+                else:
+                    clauses.append("(f.scope LIKE 'PRIVATE:%%' OR 'SECRET' = ANY(f.flags))")
+                norm_filters["scope"] = sc
+
+            cat = (category or "").strip().lower()
+            if cat:
+                clauses.append("LOWER(f.category) = %s")
+                params.append(cat)
+                norm_filters["category"] = cat
+
+            ds = (date_source or "").strip().lower()
+            if ds in ("semantic", "source", "manual", "created"):
+                clauses.append("LOWER(COALESCE(f.fact_date_source, 'created')) = %s")
+                params.append(ds)
+                norm_filters["date_source"] = ds
+
+            df_raw = (fact_date_from or "").strip()[:10]
+            if df_raw:
+                try:
+                    d_from = dt.date.fromisoformat(df_raw)
+                    clauses.append(f"({self._EFF_FACT_DATE_SQL}) >= %s")
+                    params.append(d_from)
+                    norm_filters["fact_date_from"] = d_from.isoformat()
+                except ValueError as exc:
+                    raise ValueError(f"Nieprawidłowa data początkowa (YYYY-MM-DD): {fact_date_from!r}") from exc
+
+            dt_raw = (fact_date_to or "").strip()[:10]
+            if dt_raw:
+                try:
+                    d_to = dt.date.fromisoformat(dt_raw)
+                    clauses.append(f"({self._EFF_FACT_DATE_SQL}) <= %s")
+                    params.append(d_to)
+                    norm_filters["fact_date_to"] = d_to.isoformat()
+                except ValueError as exc:
+                    raise ValueError(f"Nieprawidłowa data końcowa (YYYY-MM-DD): {fact_date_to!r}") from exc
+
+            if min_confidence is not None:
+                mc = max(0.0, min(1.0, float(min_confidence)))
+                clauses.append("f.confidence >= %s")
+                params.append(mc)
+                norm_filters["min_confidence"] = mc
+            if max_confidence is not None:
+                xc = max(0.0, min(1.0, float(max_confidence)))
+                clauses.append("f.confidence <= %s")
+                params.append(xc)
+                norm_filters["max_confidence"] = xc
+
+            q_s = (q or "").strip()
+            if q_s:
+                like = f"%{q_s}%"
+                clauses.append("(f.content ILIKE %s OR f.source ILIKE %s OR f.category ILIKE %s)")
+                params.extend([like, like, like])
+                norm_filters["q"] = q_s
+
+        where_sql = " AND ".join(clauses) if clauses else "TRUE"
+        return where_sql, params, norm_filters
+
+    def get_knowledge_inbox(
+        self,
+        *,
+        limit: int = 50,
+        fact_date_from: str = "",
+        fact_date_to: str = "",
+        scope: str = "",
+        category: str = "",
+        date_source: str = "",
+        min_confidence: float | None = None,
+        max_confidence: float | None = None,
+        q: str = "",
+    ) -> dict[str, Any]:
         include_vaults = bool(self.ctx.debug_mode)
         lim = max(5, min(200, int(limit)))
         unconfirmed: list[dict[str, Any]] = []
         conflicts: list[dict[str, Any]] = []
         dup_entities: list[dict[str, Any]] = []
         emb_stats = {"l2_missing": 0, "l2_total": 0, "l3_missing": 0, "l3_total": 0}
+        unconfirmed_total_all = 0
+        unconfirmed_total_matching = 0
+        available_categories: list[str] = []
 
         if not hasattr(self.ctx.pg, "_tx"):
             return {
                 "debug_mode": include_vaults,
                 "unconfirmed_l3": [],
+                "unconfirmed_total_all": 0,
+                "unconfirmed_total_matching": 0,
+                "available_categories": [],
+                "active_filters": {},
                 "potential_conflicts": [],
                 "duplicate_entities": [],
                 "ignored_duplicate_entities": [],
@@ -646,6 +784,18 @@ class AdminExtensions:
 
         scope_clause = "" if include_vaults else "AND scope = 'HOUSEHOLD' AND NOT ('SECRET' = ANY(flags))"
         ent_scope_clause = "" if include_vaults else "WHERE scope = 'HOUSEHOLD'"
+        where_sql, where_params, norm_filters = self._build_l3_filter_clauses(
+            include_vaults=include_vaults,
+            confirmed="unconfirmed",
+            fact_date_from=fact_date_from,
+            fact_date_to=fact_date_to,
+            scope=scope,
+            category=category,
+            date_source=date_source,
+            min_confidence=min_confidence,
+            max_confidence=max_confidence,
+            q=q,
+        )
 
         # Load persisted ignored duplicate pairs outside the main transaction (avoids nested connections)
         ignored_pairs: set[tuple[int, int]] = set()
@@ -661,30 +811,32 @@ class AdminExtensions:
                 log.debug("Could not load kg_duplicate_ignores: %s", exc)
 
         with self.ctx.pg._tx() as cur:
-            # 1. Unconfirmed L3 candidates (ordered by original event/source date)
+            # 1a. Total unconfirmed & distinct categories for dropdown
+            cur.execute(f"SELECT COUNT(*) FROM memory_l3 WHERE confirmed = FALSE {scope_clause}")
+            unconfirmed_total_all = int((cur.fetchone() or (0,))[0] or 0)
+            cur.execute(
+                f"SELECT DISTINCT LOWER(category) FROM memory_l3 WHERE confirmed = FALSE {scope_clause} ORDER BY 1"
+            )
+            available_categories = [str(r[0]) for r in cur.fetchall() if r and r[0]]
+
+            # 1b. Filtered count across ENTIRE DB (not capped by display LIMIT)
+            cur.execute(f"SELECT COUNT(*) FROM memory_l3 f WHERE {where_sql}", tuple(where_params))
+            unconfirmed_total_matching = int((cur.fetchone() or (0,))[0] or 0)
+
+            # 1c. Filtered unconfirmed L3 candidates (ordered by effective bi-temporal fact date)
             cur.execute(
                 f"""
                 SELECT f.fact_id, f.scope, f.flags, f.owner_id, f.category, f.content, f.source,
                        f.confidence, f.created_at, (f.embedding IS NOT NULL) AS has_emb,
-                       COALESCE(
-                           f.fact_date,
-                           f.source_occurred_at::date,
-                           (
-                               SELECT MAX(m.updated_at)::date
-                               FROM memory_l3_sources s
-                               JOIN memory_l2 m ON m.session_id = s.l2_session_id
-                               WHERE s.fact_id = f.fact_id
-                           ),
-                           f.created_at::date
-                       ) AS eff_fact_date,
+                       {self._EFF_FACT_DATE_SQL} AS eff_fact_date,
                        f.fact_date_source,
                        f.source_occurred_at
                 FROM memory_l3 f
-                WHERE f.confirmed = FALSE {scope_clause}
+                WHERE {where_sql}
                 ORDER BY eff_fact_date DESC, f.created_at DESC
                 LIMIT %s
                 """,
-                (lim,),
+                tuple(where_params) + (lim,),
             )
             for row in cur.fetchall():
                 unconfirmed.append(
@@ -841,6 +993,10 @@ class AdminExtensions:
         return {
             "debug_mode": include_vaults,
             "unconfirmed_l3": unconfirmed,
+            "unconfirmed_total_all": unconfirmed_total_all,
+            "unconfirmed_total_matching": unconfirmed_total_matching,
+            "available_categories": available_categories,
+            "active_filters": norm_filters,
             "potential_conflicts": conflicts,
             "duplicate_entities": dup_entities,
             "ignored_duplicate_entities": ignored_dups,
@@ -910,6 +1066,133 @@ class AdminExtensions:
         self._sidebar_badges_cache = None
         self._invalidate_caches("l3")
         return {"ok": True, "action": "confirm", "fact_id": fid}
+
+    def bulk_inbox_facts_action(
+        self,
+        *,
+        action: str,
+        dry_run: bool = False,
+        fact_ids: list[int] | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Bulk-approve (`confirm`) or bulk-reject (`delete`) L3 facts by explicit IDs or rich filters (incl. effective fact date)."""
+        act = (action or "").strip().lower()
+        if act not in ("confirm", "delete"):
+            raise ValueError("Dozwolone akcje masowe: confirm | delete")
+        allow_vaults = bool(self.ctx.debug_mode)
+        flt = dict(filters or {})
+
+        def _opt_float(key: str) -> float | None:
+            raw = flt.get(key)
+            if raw is None or str(raw).strip() == "":
+                return None
+            return float(raw)
+
+        where_sql, where_params, norm_filters = self._build_l3_filter_clauses(
+            include_vaults=allow_vaults,
+            confirmed=str(flt.get("confirmed") or ("unconfirmed" if fact_ids is None else "all")),
+            fact_date_from=str(flt.get("fact_date_from") or ""),
+            fact_date_to=str(flt.get("fact_date_to") or ""),
+            scope=str(flt.get("scope") or ""),
+            category=str(flt.get("category") or ""),
+            date_source=str(flt.get("date_source") or ""),
+            min_confidence=_opt_float("min_confidence"),
+            max_confidence=_opt_float("max_confidence"),
+            q=str(flt.get("q") or ""),
+            fact_ids=fact_ids,
+        )
+
+        with self.ctx.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT f.fact_id, f.scope, f.category, f.confidence, f.content,
+                       {self._EFF_FACT_DATE_SQL} AS eff_fact_date,
+                       f.fact_date_source
+                FROM memory_l3 f
+                WHERE {where_sql}
+                ORDER BY eff_fact_date DESC, f.created_at DESC
+                """,
+                tuple(where_params),
+            )
+            matched = cur.fetchall()
+            matched_ids = [int(r[0]) for r in matched]
+            scope_bd: dict[str, int] = {}
+            cat_bd: dict[str, int] = {}
+            dates = [r[5] for r in matched if r[5] is not None]
+            for r in matched:
+                sc_k = str(r[1] or "HOUSEHOLD")
+                scope_bd[sc_k] = scope_bd.get(sc_k, 0) + 1
+                ct_k = str(r[2] or "fact")
+                cat_bd[ct_k] = cat_bd.get(ct_k, 0) + 1
+
+            sample_facts = [
+                {
+                    "fact_id": int(r[0]),
+                    "scope": str(r[1]),
+                    "category": str(r[2]),
+                    "confidence": round(float(r[3] or 0.0), 2),
+                    "content": str(r[4] or "")[:180],
+                    "fact_date": r[5].isoformat() if r[5] else None,
+                    "fact_date_source": str(r[6] or "created"),
+                }
+                for r in matched[:8]
+            ]
+
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "action": act,
+                    "matched_count": len(matched_ids),
+                    "date_min": min(dates).isoformat() if dates else None,
+                    "date_max": max(dates).isoformat() if dates else None,
+                    "scope_breakdown": scope_bd,
+                    "category_breakdown": cat_bd,
+                    "filters": norm_filters,
+                    "sample_facts": sample_facts,
+                }
+
+            affected = 0
+            if matched_ids:
+                if act == "confirm":
+                    cur.execute(
+                        """
+                        UPDATE memory_l3
+                        SET confirmed = TRUE, confidence = GREATEST(confidence, 0.95)
+                        WHERE fact_id = ANY(%s)
+                        """,
+                        (matched_ids,),
+                    )
+                    affected = int(cur.rowcount)
+                else:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s)", (matched_ids,))
+                    affected = int(cur.rowcount)
+
+        self._sidebar_badges_cache = None
+        self._invalidate_caches("l3", "kg")
+        if hasattr(self.ctx, "_job_tracker") and affected > 0:
+            try:
+                verb = "Zatwierdzono" if act == "confirm" else "Odrzucono/usunięto"
+                self.ctx._job_tracker().record_completed(
+                    kind="inbox_bulk_facts",
+                    label=f"Masowa akcja L3 ({verb})",
+                    detail=f"{verb} {affected} faktów L3",
+                    tab="memory",
+                    subtab="inbox",
+                    status="done",
+                )
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "dry_run": False,
+            "action": act,
+            "matched_count": len(matched_ids),
+            "affected_count": affected,
+            "scope_breakdown": scope_bd,
+            "filters": norm_filters,
+        }
 
     def create_permanent_l3_fact(
         self,

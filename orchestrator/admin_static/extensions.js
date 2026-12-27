@@ -544,37 +544,209 @@
   };
 
   // -------------------------------------------------------------------------
-  // 7. Knowledge Inbox, Permanent L3 Fact Modal & Embedding Backfill
+  // 7. Knowledge Inbox, Filtered Bulk Approve/Reject, Manual L3 & Embeddings
   // -------------------------------------------------------------------------
+  const inboxSelectedFactIds = new Set();
+  let inboxTotalMatching = 0;
+  let inboxVisibleFactIds = [];
+  let inboxSearchTimer = null;
+  let inboxPendingBulk = null; // { action, payload, dryRes }
+
+  function getInboxFilterPayload() {
+    const df = ($("#inbox-f-date-from")?.value || "").trim();
+    const dt = ($("#inbox-f-date-to")?.value || "").trim();
+    const sc = ($("#inbox-f-scope")?.value || "").trim();
+    const cat = ($("#inbox-f-category")?.value || "").trim();
+    const ds = ($("#inbox-f-date-src")?.value || "").trim();
+    const confRaw = ($("#inbox-f-conf")?.value || "").trim();
+    const q = ($("#inbox-f-q")?.value || "").trim();
+    const out = {};
+    if (df) out.fact_date_from = df;
+    if (dt) out.fact_date_to = dt;
+    if (sc) out.scope = sc;
+    if (cat) out.category = cat;
+    if (ds) out.date_source = ds;
+    if (confRaw.startsWith("ge:")) out.min_confidence = Number(confRaw.slice(3));
+    if (confRaw.startsWith("le:")) out.max_confidence = Number(confRaw.slice(3));
+    if (q) out.q = q;
+    return out;
+  }
+
+  function updateInboxBulkControls() {
+    const selCnt = inboxSelectedFactIds.size;
+    const sumEl = $("#inbox-bulk-summary");
+    const cBtn = $("#btn-inbox-bulk-confirm");
+    const dBtn = $("#btn-inbox-bulk-delete");
+    const selAll = $("#inbox-select-all");
+    const resetBtn = $("#btn-inbox-filter-reset");
+    const hasFilter = Object.keys(getInboxFilterPayload()).length > 0;
+    if (resetBtn) resetBtn.classList.toggle("hidden", !hasFilter);
+
+    const effCount = selCnt > 0 ? selCnt : inboxTotalMatching;
+    const modeLbl = selCnt > 0 ? "zaznaczone" : "pasujące";
+    if (sumEl) {
+      sumEl.innerHTML = selCnt > 0
+        ? `Zaznaczono: <strong>${selCnt}</strong> (dopasowano w bazie: ${inboxTotalMatching})`
+        : `Dopasowano w bazie: <strong>${inboxTotalMatching}</strong> (wyświetlono: ${inboxVisibleFactIds.length})`;
+    }
+    if (cBtn) {
+      cBtn.disabled = effCount <= 0;
+      cBtn.textContent = `✅ Zatwierdź ${modeLbl} (${effCount})`;
+    }
+    if (dBtn) {
+      dBtn.disabled = effCount <= 0;
+      dBtn.textContent = `🗑️ Odrzuć ${modeLbl} (${effCount})`;
+    }
+    if (selAll) {
+      selAll.checked = inboxVisibleFactIds.length > 0 && inboxVisibleFactIds.every((id) => inboxSelectedFactIds.has(id));
+      selAll.indeterminate = selCnt > 0 && !selAll.checked;
+    }
+  }
+
+  function hideInboxBulkPreview() {
+    inboxPendingBulk = null;
+    const box = $("#inbox-bulk-preview");
+    if (box) { box.classList.add("hidden"); box.innerHTML = ""; }
+  }
+
+  async function previewInboxBulkAction(action) {
+    const selIds = Array.from(inboxSelectedFactIds);
+    const flt = getInboxFilterPayload();
+    const payload = selIds.length > 0
+      ? { action, dry_run: true, fact_ids: selIds }
+      : { action, dry_run: true, filters: { confirmed: "unconfirmed", ...flt } };
+    const box = $("#inbox-bulk-preview");
+    if (box) {
+      box.classList.remove("hidden");
+      box.className = "alert alert-info mt-8";
+      box.textContent = "⏳ Przygotowuję podgląd masowej operacji…";
+    }
+    try {
+      const res = await apiJson("/api/memory/inbox/bulk-facts", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      const n = Number(res.matched_count || 0);
+      if (n <= 0) {
+        if (box) {
+          box.className = "alert alert-warn mt-8";
+          box.textContent = "Brak faktów L3 spełniających wybrane kryteria.";
+        }
+        inboxPendingBulk = null;
+        return;
+      }
+      inboxPendingBulk = { action, payload: { ...payload, dry_run: false }, dryRes: res };
+      const isDel = action === "delete";
+      const verb = isDel ? "ODRZUCIĆ (trwale usunąć)" : "ZATWIERDZIĆ";
+      const scopesStr = Object.entries(res.scope_breakdown || {}).map(([k, v]) => `${k}: ${v}`).join(" • ");
+      const dateSpan = res.date_min && res.date_max
+        ? (res.date_min === res.date_max ? res.date_min : `${res.date_min} → ${res.date_max}`)
+        : "—";
+      const samplesHtml = (res.sample_facts || [])
+        .map((f) => `<div class="muted-note" style="font-size:12px">• <strong>#${f.fact_id}</strong> [${esc(f.fact_date || "—")} • ${esc(f.category)} • conf ${f.confidence}] ${esc(f.content)}</div>`)
+        .join("");
+      if (box) {
+        box.className = `alert ${isDel ? "alert-err" : "alert-warn"} mt-8`;
+        box.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+            <div>
+              <strong>Podgląd operacji masowej:</strong> czy na pewno chcesz <strong>${verb}</strong> <strong>${n}</strong> fakt(ów) L3?
+              <div class="muted-note mt-4">Zakres dat efektywnych: <code>${esc(dateSpan)}</code>${scopesStr ? ` • Zakresy: <code>${esc(scopesStr)}</code>` : ""}${selIds.length > 0 ? " • tryb: wybrane checkboxy" : " • tryb: wszystkie pasujące do filtrów w bazie"}</div>
+            </div>
+            <div class="btn-row">
+              <button type="button" id="btn-inbox-bulk-exec" class="btn ${isDel ? "btn-danger" : "btn-primary"} btn-sm">${isDel ? `🗑️ Tak, odrzuć (${n})` : `✅ Tak, zatwierdź (${n})`}</button>
+              <button type="button" id="btn-inbox-bulk-cancel" class="btn btn-secondary btn-sm">Anuluj</button>
+            </div>
+          </div>
+          ${samplesHtml ? `<div class="mt-8" style="border-top:1px solid rgba(255,255,255,0.08);padding-top:6px"><div class="muted-note" style="font-size:11.5px;margin-bottom:3px">Przykładowe dopasowane fakty (pierwsze ${Math.min(n, (res.sample_facts || []).length)} z ${n}):</div>${samplesHtml}</div>` : ""}
+        `;
+      }
+    } catch (err) {
+      hideInboxBulkPreview();
+      showToast(err.message, true);
+    }
+  }
+
+  async function executeInboxBulkAction() {
+    if (!inboxPendingBulk) return;
+    const { action, payload } = inboxPendingBulk;
+    const btn = $("#btn-inbox-bulk-exec");
+    if (btn) { btn.disabled = true; btn.textContent = "⏳ Wykonywanie…"; }
+    try {
+      const res = await apiJson("/api/memory/inbox/bulk-facts", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      hideInboxBulkPreview();
+      inboxSelectedFactIds.clear();
+      const verb = action === "delete" ? "Odrzucono" : "Zatwierdzono";
+      showToast(`${action === "delete" ? "🗑️" : "✅"} ${verb} ${res.affected_count ?? 0} faktów L3`);
+      await ext.loadKnowledgeInbox();
+      if (activeTab === "memory") loadMemory().catch(() => {});
+    } catch (err) {
+      showToast(err.message, true);
+      if (btn) btn.disabled = false;
+    }
+  }
+
   ext.loadKnowledgeInbox = async function loadKnowledgeInbox() {
     const pills = $("#kb-inbox-pills");
     const uList = $("#inbox-unconf-list");
     const cList = $("#inbox-conflicts-list");
     const dList = $("#inbox-dups-list");
     if (!uList) return;
+    hideInboxBulkPreview();
     try {
-      const data = await apiJson("/api/memory/inbox?limit=40");
+      const flt = getInboxFilterPayload();
+      const qs = new URLSearchParams({ limit: "60" });
+      for (const [k, v] of Object.entries(flt)) {
+        if (v !== undefined && v !== null && String(v) !== "") qs.set(k, String(v));
+      }
+      const data = await apiJson(`/api/memory/inbox?${qs.toString()}`);
       const emb = data.embeddings || {};
       const unconf = data.unconfirmed_l3 || [];
       const confs = data.potential_conflicts || [];
       const dups = data.duplicate_entities || [];
       const ignoredDups = data.ignored_duplicate_entities || [];
+      const totalAll = Number(data.unconfirmed_total_all ?? unconf.length);
+      inboxTotalMatching = Number(data.unconfirmed_total_matching ?? unconf.length);
+      inboxVisibleFactIds = unconf.map((f) => Number(f.fact_id));
+      // Prune selections no longer visible in current filter
+      const visSet = new Set(inboxVisibleFactIds);
+      for (const id of Array.from(inboxSelectedFactIds)) {
+        if (!visSet.has(id)) inboxSelectedFactIds.delete(id);
+      }
 
-      if ($("#inbox-unconf-cnt")) $("#inbox-unconf-cnt").textContent = String(unconf.length);
+      // Populate dynamic category filter while preserving selection
+      const catSel = $("#inbox-f-category");
+      if (catSel && Array.isArray(data.available_categories)) {
+        const prevCat = catSel.value || "";
+        const cats = Array.from(new Set([...data.available_categories, ...(prevCat ? [prevCat] : [])])).sort();
+        catSel.innerHTML = ['<option value="">Wszystkie kategorie</option>']
+          .concat(cats.map((c) => `<option value="${esc(c)}">${esc(c)}</option>`))
+          .join("");
+        catSel.value = prevCat;
+      }
+
+      if ($("#inbox-unconf-cnt")) {
+        $("#inbox-unconf-cnt").textContent = inboxTotalMatching === totalAll
+          ? String(totalAll)
+          : `${inboxTotalMatching} / ${totalAll}`;
+      }
       if ($("#inbox-conflicts-cnt")) $("#inbox-conflicts-cnt").textContent = String(confs.length);
       if ($("#inbox-dups-cnt")) $("#inbox-dups-cnt").textContent = String(dups.length);
       const inbBadge = $("#memory-inbox-tab-badge");
       if (inbBadge) {
-        const tot = unconf.length + confs.length + dups.length;
+        const tot = totalAll + confs.length + dups.length;
         inbBadge.textContent = String(tot);
         inbBadge.className = `pill ${tot > 0 ? "pill-warn" : "pill-muted"}`;
       }
-      ext.renderSidebarBadges({ memory: unconf.length });
+      ext.renderSidebarBadges({ memory: totalAll });
 
       const missTotal = (emb.l2_missing || 0) + (emb.l3_missing || 0);
       if (pills) {
         pills.innerHTML = [
-          `<span class="pill ${unconf.length ? "pill-warn" : "pill-ok"}">Niepotwierdzone L3: ${unconf.length}</span>`,
+          `<span class="pill ${totalAll ? "pill-warn" : "pill-ok"}">Niepotwierdzone L3: ${totalAll}</span>`,
           `<span class="pill ${confs.length ? "pill-warn" : "pill-ok"}">Potencjalne konflikty L3: ${confs.length}</span>`,
           `<span class="pill ${dups.length ? "pill-purple" : "pill-ok"}">Duplikaty encji KG: ${dups.length}</span>`,
           `<span class="pill ${missTotal > 0 ? "pill-warn" : "pill-ok"}">Brakujące wektory pgvector: L2=${emb.l2_missing ?? 0} / L3=${emb.l3_missing ?? 0}</span>`,
@@ -590,8 +762,16 @@
                 f.source_occurred_at ? `rozmowa: ${fmtTime(f.source_occurred_at)}` : "",
                 f.created_at ? `dodano: ${fmtDateOnly(f.created_at)}` : "",
               ].filter(Boolean).join(" • ");
+              const chk = inboxSelectedFactIds.has(Number(f.fact_id)) ? "checked" : "";
               return `<div class="inbox-item">
-                <div class="dbg-pills">${scopePillHtml(f.scope, f.flags)} <span class="pill pill-blue">${esc(f.category)}</span> <span class="pill pill-muted" title="${esc(dtTip)}">📅 ${esc(dtStr)}</span> ${factDateBadgeHtml(f.fact_date_source)} <span class="muted-note">conf ${f.confidence}</span></div>
+                <div class="dbg-pills">
+                  <label class="chk" style="margin:0;gap:4px"><input type="checkbox" class="inbox-fact-chk" data-inbox-chk-id="${f.fact_id}" ${chk} /> <span class="muted-note">#${f.fact_id}</span></label>
+                  ${scopePillHtml(f.scope, f.flags)}
+                  <span class="pill pill-blue">${esc(f.category)}</span>
+                  <span class="pill pill-muted" title="${esc(dtTip)}">📅 ${esc(dtStr)}</span>
+                  ${factDateBadgeHtml(f.fact_date_source)}
+                  <span class="muted-note">conf ${f.confidence}</span>
+                </div>
                 <div>${esc(f.content)}</div>
                 <div class="btn-row">
                   <button type="button" class="btn btn-primary btn-xs" data-inbox-fact-act="confirm" data-inbox-fact-id="${f.fact_id}">✅ Zatwierdź</button>
@@ -600,7 +780,9 @@
               </div>`;
             })
             .join("")
-        : '<div class="muted-note">✅ Brak niepotwierdzonych faktów L3.</div>';
+        : `<div class="muted-note">${Object.keys(flt).length ? "Brak niepotwierdzonych faktów L3 spełniających wybrane filtry." : "✅ Brak niepotwierdzonych faktów L3."}</div>`;
+
+      updateInboxBulkControls();
 
       cList.innerHTML = confs.length
         ? confs
@@ -1233,8 +1415,44 @@
       }).catch((e) => showToast(e.message, true))
     );
 
-    // Knowledge Inbox & Manual L3 Fact
+    // Knowledge Inbox, Filtered Bulk Actions & Manual L3 Fact
     $("#btn-inbox-refresh")?.addEventListener("click", () => ext.loadKnowledgeInbox());
+    $("#btn-inbox-filter-apply")?.addEventListener("click", () => ext.loadKnowledgeInbox());
+    ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => ext.loadKnowledgeInbox());
+    });
+    $("#inbox-f-q")?.addEventListener("input", () => {
+      clearTimeout(inboxSearchTimer);
+      inboxSearchTimer = setTimeout(() => ext.loadKnowledgeInbox(), 280);
+    });
+    $("#btn-inbox-filter-reset")?.addEventListener("click", () => {
+      ["#inbox-f-date-from", "#inbox-f-date-to", "#inbox-f-scope", "#inbox-f-category", "#inbox-f-date-src", "#inbox-f-conf", "#inbox-f-q"].forEach((sel) => {
+        if ($(sel)) $(sel).value = "";
+      });
+      inboxSelectedFactIds.clear();
+      ext.loadKnowledgeInbox();
+    });
+    $("#inbox-select-all")?.addEventListener("change", (e) => {
+      const checked = !!e.target.checked;
+      for (const id of inboxVisibleFactIds) {
+        if (checked) inboxSelectedFactIds.add(id);
+        else inboxSelectedFactIds.delete(id);
+      }
+      $$(".inbox-fact-chk").forEach((cb) => { cb.checked = checked; });
+      hideInboxBulkPreview();
+      updateInboxBulkControls();
+    });
+    $("#btn-inbox-bulk-confirm")?.addEventListener("click", () => previewInboxBulkAction("confirm"));
+    $("#btn-inbox-bulk-delete")?.addEventListener("click", () => previewInboxBulkAction("delete"));
+    document.addEventListener("change", (e) => {
+      const cb = e.target?.closest?.(".inbox-fact-chk");
+      if (!cb) return;
+      const fid = Number(cb.dataset.inboxChkId);
+      if (cb.checked) inboxSelectedFactIds.add(fid);
+      else inboxSelectedFactIds.delete(fid);
+      hideInboxBulkPreview();
+      updateInboxBulkControls();
+    });
     $("#btn-open-manual-l3")?.addEventListener("click", () => ext.openManualL3Modal());
     $("#btn-manual-l3-close")?.addEventListener("click", () => $("#manual-l3-modal")?.classList.add("hidden"));
     $("#btn-manual-l3-cancel")?.addEventListener("click", () => $("#manual-l3-modal")?.classList.add("hidden"));
@@ -1551,6 +1769,35 @@
         } finally {
           rfb.disabled = false;
         }
+        return;
+      }
+
+      if (t.id === "btn-inbox-bulk-exec" || t.closest?.("#btn-inbox-bulk-exec")) {
+        executeInboxBulkAction();
+        return;
+      }
+      if (t.id === "btn-inbox-bulk-cancel" || t.closest?.("#btn-inbox-bulk-cancel")) {
+        hideInboxBulkPreview();
+        return;
+      }
+      const inbDatePreset = t.closest?.("[data-inbox-date-preset]");
+      if (inbDatePreset) {
+        const p = inbDatePreset.dataset.inboxDatePreset;
+        const isoDaysAgo = (d) => new Date(Date.now() - d * 86400 * 1000).toISOString().slice(0, 10);
+        if (p === "older_90") {
+          if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = "";
+          if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = isoDaysAgo(90);
+        } else if (p === "older_30") {
+          if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = "";
+          if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = isoDaysAgo(30);
+        } else if (p === "last_7") {
+          if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = isoDaysAgo(7);
+          if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = "";
+        } else if (p === "last_30") {
+          if ($("#inbox-f-date-from")) $("#inbox-f-date-from").value = isoDaysAgo(30);
+          if ($("#inbox-f-date-to")) $("#inbox-f-date-to").value = "";
+        }
+        ext.loadKnowledgeInbox();
         return;
       }
 

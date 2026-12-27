@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import functools
 import hashlib
 import inspect
 import json
@@ -25,11 +26,26 @@ from .classifier import AdaptiveQueryClassifier
 from .egress import sanitize_untrusted
 from .embeddings import Embedder, HashingPolishEmbedder
 from .llm_client import LocalLLMClient
+from .priority_guard import get_priority_guard
 from .privacy import L3Fact
 from .storage import PostgresStore, l2_embedding_text
 from .temporal import coerce_utc_datetime, resolve_l3_fact_dates
 
 log = logging.getLogger("alfred.dreaming")
+
+
+def _with_dreaming_lease(label: str):
+    """Decorator acquiring a cross-container Dreaming priority lease so Sentiment yields immediately."""
+
+    def _dec(fn):
+        @functools.wraps(fn)
+        def _wrapped(*args, **kwargs):
+            with get_priority_guard().dreaming_lease(label):
+                return fn(*args, **kwargs)
+
+        return _wrapped
+
+    return _dec
 
 _VAULT_OWNERS = frozenset({"przemek", "marta"})
 _TRIVIAL_MEDIA_RE = re.compile(
@@ -255,6 +271,7 @@ class DreamingJob:
                 log.debug("link_l3_to_l2_sources failed for fact %s: %s", fact_id, exc)
         return 0
 
+    @_with_dreaming_lease("compress_l1_to_l2")
     def compress_l1_to_l2(
         self,
         *,
@@ -446,6 +463,7 @@ class DreamingJob:
             )
         return stats
 
+    @_with_dreaming_lease("compress_chats_to_l2")
     def compress_chat_messages_to_l2(
         self,
         *,
@@ -644,6 +662,7 @@ class DreamingJob:
             self.pg.mark_router_sample_processed(sample_id)
         return labeled
 
+    @_with_dreaming_lease("consolidation_l2_l3")
     def run_consolidation(
         self,
         *,
@@ -897,6 +916,7 @@ class DreamingJob:
         self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="done")
         return stats
 
+    @_with_dreaming_lease("hourly_l3")
     def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
         """Hourly daytime job on Gemma-4-12B: compress unlinked L1 + chats -> L2, then extract L3 in safe resumable chunks."""
         l1_l2 = self.compress_l1_to_l2(max_batches=8, include_chats=True, max_chat_batches=8)
@@ -912,6 +932,7 @@ class DreamingJob:
         )
         return {"l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
+    @_with_dreaming_lease("nightly_dreaming")
     def run_nightly(self) -> dict[str, Any]:
         """Nightly dreaming: train router classifier, compress pending L1 + chats -> L2, consolidate pending L2 -> L3 in batches."""
         labeled = self.train_classifier_from_queue()
@@ -926,6 +947,7 @@ class DreamingJob:
         )
         return {"router_labeled": labeled, "l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
+    @_with_dreaming_lease("weekly_deep_dreaming")
     def run_weekly_deep(
         self,
         *,

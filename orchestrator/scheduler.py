@@ -43,6 +43,7 @@ from .message_bridges import (
     parse_resident_phones,
 )
 from .proactive import NotificationBroker, ProactiveMonitor, TravelTimeEstimator
+from .priority_guard import get_priority_guard
 from .router import RouteTarget, get_default_classifier, get_default_past_l2_detector
 from .sentiment import SentimentEngine
 from .signal_worker import SignalChatWorker
@@ -130,6 +131,10 @@ def _load_env_file_overrides() -> None:
         "ALFRED_KNOWN_PLACES_TRAVEL", "ALFRED_DEFAULT_TRAVEL_MINUTES",
         "ALFRED_DEPARTURE_BUFFER_MINUTES", "ALFRED_TRAVEL_PROVIDER", "ALFRED_OSRM_URL",
         "ALFRED_HA_HOUSE_MODE_ENTITY",
+        "ALFRED_SENTIMENT_PRIMARY_MODEL", "ALFRED_SENTIMENT_FALLBACK_MODEL",
+        "ALFRED_SENTIMENT_MODEL_POLICY", "ALFRED_SENTIMENT_LLM_SCOPE",
+        "ALFRED_SENTIMENT_PREEMPT_CRITICAL", "ALFRED_SENTIMENT_PREEMPT_DREAMING",
+        "ALFRED_SENTIMENT_PREEMPT_ACTION",
     }
     try:
         with open(env_file, encoding="utf-8") as fh:
@@ -184,6 +189,8 @@ def run_daemon(
         hps.apply_presence_event({"zones": saved_zones})
     redis_l1 = RedisL1Buffer(host=redis_l1_host, port=redis_l1_port)
     tts_bus = RedisTtsBus(host=redis_host, port=redis_port)
+    priority_guard = get_priority_guard()
+    priority_guard.attach_redis(tts_bus._r, source="orchestrator")
     gemini_router = GeminiModelRouter(redis_client=tts_bus._r)
     gemini = GeminiClient(egress=egress, router=gemini_router)
     classifier = get_default_classifier()
@@ -206,7 +213,13 @@ def run_daemon(
     except Exception as exc:
         log.warning("Could not attach semantic embedder to NeedsPastL2Detector: %s", exc)
     dreaming = DreamingJob(pg=pg, llm=llm, classifier=classifier, embedder=embedder)
-    sentiment_engine = SentimentEngine(pg=pg, embedder=embedder)
+    sentiment_engine = SentimentEngine(
+        pg=pg,
+        embedder=embedder,
+        llm=llm,
+        priority_guard=priority_guard,
+        redis_client=tts_bus._r,
+    )
     signal_conn = SignalConnector()
     if signal_conn.base_url:
         try:
@@ -530,7 +543,14 @@ def run_daemon(
                     record_recent=False,
                 ) as jh:
                     res = sentiment_engine.score_pending(limit=80, include_vaults=True)
-                    if res.get("scored") or res.get("threads_scored"):
+                    if res.get("preempted"):
+                        jh.finish_detail = f"Ustąpiło priorytetu ({res.get('preempted_by')})"
+                        log.debug(
+                            "Live sentiment tick yielded to higher priority (%s) after %d scored",
+                            res.get("preempted_by"),
+                            res.get("scored", 0),
+                        )
+                    elif res.get("scored") or res.get("threads_scored"):
                         jh.record_recent = True
                         jh.finish_detail = f"Oceniono {res.get('threads_scored', 0)} wątków / {res.get('scored', 0)} wiad."
                         log.info(

@@ -26,7 +26,176 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from .priority_guard import PreemptionStatus, PriorityGuard, SentimentPreemptedError, get_priority_guard
+
 log = logging.getLogger("alfred.sentiment")
+
+SENTIMENT_CONFIG_REDIS_KEY = "alfred:config:sentiment"
+
+SENTIMENT_MODEL_CATALOG: dict[str, dict[str, str]] = {
+    "gemma": {
+        "id": "gemma",
+        "label": "Gemma-4-12B (lokalny, Node 0)",
+        "slot": "night",
+        "kind": "llm",
+        "display_model": "gemma-4-12b (100% lokalnie)",
+    },
+    "bocian": {
+        "id": "bocian",
+        "label": "Bocian S 1.01 (lokalny, Node 1 — szybki)",
+        "slot": "continuous",
+        "kind": "llm",
+        "display_model": "bocian-s-1.01 (100% lokalnie)",
+    },
+    "qwen-flash": {
+        "id": "qwen-flash",
+        "label": "Qwen3.8-Flash (lokalny, profil night)",
+        "slot": "weekly",
+        "kind": "llm",
+        "display_model": "qwen3.8-flash (100% lokalnie)",
+    },
+    "e5_lexicon": {
+        "id": "e5_lexicon",
+        "label": "E5-Large + Leksykon PL (lokalny CPU, bez LLM)",
+        "slot": "cpu",
+        "kind": "heuristic",
+        "display_model": "e5+lexicon+thread (instant)",
+    },
+}
+
+VALID_SENTIMENT_PRIMARY_MODELS: tuple[str, ...] = tuple(SENTIMENT_MODEL_CATALOG.keys())
+VALID_SENTIMENT_FALLBACK_MODELS: tuple[str, ...] = (*SENTIMENT_MODEL_CATALOG.keys(), "none")
+VALID_SENTIMENT_POLICIES: tuple[str, ...] = ("primary_with_fallback", "primary_only", "fallback_only")
+VALID_SENTIMENT_LLM_SCOPES: tuple[str, ...] = ("summary_only", "summary_and_uncertain", "summary_and_all_threads")
+VALID_SENTIMENT_PREEMPT_ACTIONS: tuple[str, ...] = ("yield_and_resume", "fallback_model", "abort")
+
+
+def _parse_bool_env(val: Any, default: bool = True) -> bool:
+    if isinstance(val, bool):
+        return val
+    if val is None or str(val).strip() == "":
+        return default
+    return str(val).strip().lower() not in ("0", "false", "off", "no", "nie")
+
+
+def normalize_sentiment_model_config(raw: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Validate & normalize Sentiment model & preemption configuration with safe local-only defaults."""
+    src = dict(raw or {})
+    primary = str(src.get("primary_model") or os.environ.get("ALFRED_SENTIMENT_PRIMARY_MODEL") or "gemma").strip().lower()
+    if primary not in VALID_SENTIMENT_PRIMARY_MODELS:
+        primary = "gemma"
+    fallback = str(src.get("fallback_model") or os.environ.get("ALFRED_SENTIMENT_FALLBACK_MODEL") or "bocian").strip().lower()
+    if fallback not in VALID_SENTIMENT_FALLBACK_MODELS:
+        fallback = "e5_lexicon"
+    policy = str(src.get("model_policy") or os.environ.get("ALFRED_SENTIMENT_MODEL_POLICY") or "primary_with_fallback").strip().lower()
+    if policy not in VALID_SENTIMENT_POLICIES:
+        policy = "primary_with_fallback"
+    llm_scope = str(src.get("llm_scope") or os.environ.get("ALFRED_SENTIMENT_LLM_SCOPE") or "summary_only").strip().lower()
+    if llm_scope not in VALID_SENTIMENT_LLM_SCOPES:
+        llm_scope = "summary_only"
+    p_crit = _parse_bool_env(
+        src.get("preempt_on_critical") if "preempt_on_critical" in src else os.environ.get("ALFRED_SENTIMENT_PREEMPT_CRITICAL"),
+        default=True,
+    )
+    p_drm = _parse_bool_env(
+        src.get("preempt_on_dreaming") if "preempt_on_dreaming" in src else os.environ.get("ALFRED_SENTIMENT_PREEMPT_DREAMING"),
+        default=True,
+    )
+    p_act = str(src.get("preempt_action") or os.environ.get("ALFRED_SENTIMENT_PREEMPT_ACTION") or "yield_and_resume").strip().lower()
+    if p_act not in VALID_SENTIMENT_PREEMPT_ACTIONS:
+        p_act = "yield_and_resume"
+    return {
+        "primary_model": primary,
+        "fallback_model": fallback,
+        "model_policy": policy,
+        "llm_scope": llm_scope,
+        "preempt_on_critical": p_crit,
+        "preempt_on_dreaming": p_drm,
+        "preempt_action": p_act,
+    }
+
+
+def load_sentiment_model_config(redis_client: Any = None) -> dict[str, Any]:
+    """Read live Sentiment model config from Redis (shared cross-container) with env fallback."""
+    if redis_client is not None:
+        try:
+            raw = redis_client.get(SENTIMENT_CONFIG_REDIS_KEY)
+            if raw:
+                txt = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
+                parsed = json.loads(txt)
+                if isinstance(parsed, Mapping):
+                    return normalize_sentiment_model_config(parsed)
+        except Exception:
+            pass
+    return normalize_sentiment_model_config(None)
+
+
+def resolve_sentiment_model_chain(cfg: Mapping[str, Any]) -> list[str]:
+    """Return ordered list of candidate models according to `model_policy` (primary / fallback / both)."""
+    norm = normalize_sentiment_model_config(cfg)
+    pol = norm["model_policy"]
+    prim = norm["primary_model"]
+    fb = norm["fallback_model"]
+    if pol == "primary_only":
+        return [prim]
+    if pol == "fallback_only":
+        return [fb] if fb != "none" else ["e5_lexicon"]
+    chain = [prim]
+    if fb != "none" and fb != prim:
+        chain.append(fb)
+    return chain
+
+
+def model_blocked_by_preemption(
+    model_id: str,
+    st: PreemptionStatus,
+    cfg: Mapping[str, Any],
+) -> bool:
+    """Return True if `model_id` must yield under the active `PreemptionStatus` & config."""
+    meta = SENTIMENT_MODEL_CATALOG.get(model_id)
+    if not meta or meta["kind"] == "heuristic":
+        return False
+    slot = meta["slot"]
+    norm = normalize_sentiment_model_config(cfg)
+    crit = bool(st.critical_active and norm["preempt_on_critical"])
+    drm = bool(st.dreaming_active and norm["preempt_on_dreaming"])
+    if not crit and not drm:
+        return False
+    # Direct slot collision always yields (Bocian <-> critical voice/chat, Gemma/Qwen <-> dreaming)
+    if slot in st.blocking_slots:
+        return True
+    # Under `yield_and_resume` or `abort`, ANY local LLM yields during critical/dreaming to preserve NUMA/RAM bandwidth
+    if norm["preempt_action"] in ("yield_and_resume", "abort"):
+        return True
+    return False
+
+
+def _probe_local_llm_slot_ready(llm: Any, slot: str) -> bool:
+    """Quick non-blocking health probe for a local llama-server slot (`continuous` / `night` / `weekly`)."""
+    urls = getattr(llm, "urls", None)
+    if slot == "weekly":
+        base = getattr(llm, "weekly_url", None)
+    elif isinstance(urls, Mapping):
+        base = urls.get(slot)
+    else:
+        return True  # Minimal mock LLM in unit tests
+    if not base:
+        return False
+    try:
+        import ssl  # noqa: PLC0415
+        import urllib.request  # noqa: PLC0415
+
+        url_s = f"{str(base).rstrip('/')}/health"
+        ctx = None
+        if url_s.startswith("https://"):
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+        with urllib.request.urlopen(url_s, timeout=1.5, context=ctx) as hr:
+            data = json.loads(hr.read().decode("utf-8"))
+        return isinstance(data, dict) and data.get("status") == "ok" and int(data.get("slots_idle", 1)) > 0
+    except Exception:
+        return False
 
 VALID_SENTIMENT_CATEGORIES: tuple[str, ...] = (
     "residents_dm",
@@ -1577,10 +1746,17 @@ def generate_gemma_narrative_summary(
     overview: Mapping[str, Any],
     chat_filter_label: str = "",
     speaker_filter_label: str = "",
+    model_config: Mapping[str, Any] | None = None,
+    priority_guard: PriorityGuard | None = None,
+    redis_client: Any = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Generate a rich Polish descriptive sentiment report 100% locally on Gemma-4-12B (`sentiment-summary`)."""
+    """Generate a rich Polish descriptive sentiment report using configured local primary/fallback model with preemption."""
     summary = overview.get("summary") or {}
     total = int(summary.get("total") or 0)
+    cfg = normalize_sentiment_model_config(model_config) if model_config is not None else load_sentiment_model_config(redis_client)
+    guard = priority_guard or get_priority_guard()
+
     fallback = build_descriptive_summary(
         category=category,
         days=days,
@@ -1592,7 +1768,7 @@ def generate_gemma_narrative_summary(
         chat_filter_label=chat_filter_label,
         speaker_filter_label=speaker_filter_label,
     )
-    if total == 0 or llm is None:
+    if total == 0:
         return fallback
 
     scope_desc = CATEGORY_LABELS_PL.get(category, CATEGORY_LABELS_PL["all"])
@@ -1691,30 +1867,109 @@ def generate_gemma_narrative_summary(
         "recent_samples": rec_s,
     }
 
-    # Interactive on-demand UI report: run 100% locally on Bocian S 1.01 (NUMA Node 1, 14 phys cores, ~10s)
-    # when available & idle, falling back to Gemma-4-12B (Node 0, 5 cores) so the user never waits 2+ minutes.
-    use_bocian = False
-    model_label = "gemma-4-12b (100% lokalnie)"
-    urls = getattr(llm, "urls", None)
-    if isinstance(urls, Mapping) and urls.get("continuous"):
-        try:
-            import urllib.request  # noqa: PLC0415
+    chain = resolve_sentiment_model_chain(cfg)
+    attempted: list[dict[str, Any]] = []
+    preempted_by: str | None = None
+    resp: dict[str, Any] | None = None
+    chosen_model_id: str | None = None
+    fallback_used = False
 
-            with urllib.request.urlopen(f"{str(urls['continuous']).rstrip('/')}/health", timeout=1.5) as hr:
-                h_data = json.loads(hr.read().decode("utf-8"))
-            if isinstance(h_data, dict) and h_data.get("status") == "ok" and int(h_data.get("slots_idle", 1)) > 0:
-                use_bocian = True
-                model_label = "bocian-s-1.01 (100% lokalnie)"
-        except Exception:
-            pass
+    for idx, mid in enumerate(chain):
+        meta = SENTIMENT_MODEL_CATALOG.get(mid)
+        if not meta:
+            continue
+        if meta["kind"] == "heuristic":
+            chosen_model_id = mid
+            fallback_used = idx > 0
+            attempted.append({"model": mid, "status": "ok_heuristic"})
+            break
+        if llm is None:
+            attempted.append({"model": mid, "status": "unavailable_no_llm"})
+            continue
 
-    if use_bocian:
+        st = guard.status(
+            check_critical=bool(cfg["preempt_on_critical"]),
+            check_dreaming=bool(cfg["preempt_on_dreaming"]),
+        )
+        if model_blocked_by_preemption(mid, st, cfg):
+            preempted_by = st.reason or "higher_priority"
+            attempted.append({"model": mid, "status": "preempted_before_start", "reason": preempted_by})
+            log.info("Sentiment narrative skipped %s due to preemption (%s)", mid, preempted_by)
+            continue
+
+        slot = meta["slot"]
+        # When running against real llama-server URLs, avoid hitting an offline/busy model when a fallback exists
+        if isinstance(getattr(llm, "urls", None), Mapping) and (idx + 1 < len(chain) or slot == "weekly"):
+            if not _probe_local_llm_slot_ready(llm, slot):
+                attempted.append({"model": mid, "status": "busy_or_offline"})
+                continue
+
+        def _should_abort(_mid: str = mid) -> bool:
+            if cancel_event is not None and cancel_event.is_set():
+                return True
+            cur_st = guard.status(
+                check_critical=bool(cfg["preempt_on_critical"]),
+                check_dreaming=bool(cfg["preempt_on_dreaming"]),
+            )
+            return model_blocked_by_preemption(_mid, cur_st, cfg)
+
+        def _abort_reason() -> tuple[str, str]:
+            if cancel_event is not None and cancel_event.is_set():
+                return ("cancelled", "anulowano ręcznie")
+            cur_st = guard.status(
+                check_critical=bool(cfg["preempt_on_critical"]),
+                check_dreaming=bool(cfg["preempt_on_dreaming"]),
+            )
+            return (cur_st.reason or "higher_priority", cur_st.human_reason_pl())
+
         try:
-            resp = llm.run_skill("sentiment-summary", skill_inputs, slot_override="continuous")
-        except TypeError:
-            resp = llm.run_skill("sentiment-summary", skill_inputs)
-    else:
-        resp = llm.run_skill("sentiment-summary", skill_inputs)
+            if hasattr(llm, "run_skill_interruptible"):
+                resp = llm.run_skill_interruptible(
+                    "sentiment-summary",
+                    skill_inputs,
+                    slot_override=slot,
+                    should_abort=_should_abort,
+                    abort_reason_fn=_abort_reason,
+                )
+            else:
+                try:
+                    resp = llm.run_skill("sentiment-summary", skill_inputs, slot_override=slot)
+                except TypeError:
+                    resp = llm.run_skill("sentiment-summary", skill_inputs)
+            chosen_model_id = mid
+            fallback_used = idx > 0
+            attempted.append({"model": mid, "status": "ok"})
+            break
+        except SentimentPreemptedError as pexc:
+            preempted_by = pexc.reason
+            attempted.append({"model": mid, "status": "preempted_mid_flight", "reason": pexc.reason})
+            log.info("Sentiment narrative preempted mid-flight on %s by %s — trying fallback", mid, pexc.reason)
+            continue
+        except Exception as exc:
+            attempted.append({"model": mid, "status": "error", "error": str(exc)[:140]})
+            log.warning("Sentiment narrative failed on %s (%s) — trying fallback", mid, exc)
+            continue
+
+    if resp is None or chosen_model_id == "e5_lexicon":
+        out_fb = dict(fallback)
+        if preempted_by:
+            out_fb["model_used"] = f"e5+lexicon+thread (przerwano przez {preempted_by} — tryb natychmiastowy)"
+        elif chosen_model_id == "e5_lexicon":
+            out_fb["model_used"] = "e5+lexicon+thread (skonfigurowany bez LLM)"
+        else:
+            out_fb["model_used"] = "e5+lexicon+thread (fallback — LLM niedostępny)"
+        out_fb["preempted"] = bool(preempted_by)
+        out_fb["preempted_by"] = preempted_by
+        out_fb["fallback_used"] = bool(fallback_used or (chosen_model_id != chain[0] if chain else False))
+        out_fb["attempted_models"] = attempted
+        out_fb["model_config"] = cfg
+        return out_fb
+
+    model_label = SENTIMENT_MODEL_CATALOG[chosen_model_id]["display_model"]
+    if fallback_used:
+        model_label = f"{model_label} [zapasowy]"
+    if preempted_by:
+        model_label = f"{model_label} (po ustąpieniu: {preempted_by})"
 
     raw = resp["choices"][0]["message"]["content"]
     if isinstance(raw, str):
@@ -1752,6 +2007,12 @@ def generate_gemma_narrative_summary(
         "dynamics": str(parsed.get("communication_dynamics") or fallback["dynamics"]).strip(),
         "recommendations": [str(x).strip() for x in (parsed.get("recommendations") or []) if str(x).strip()][:4],
         "model_used": model_label,
+        "model_id": chosen_model_id,
+        "fallback_used": fallback_used,
+        "preempted": bool(preempted_by),
+        "preempted_by": preempted_by,
+        "attempted_models": attempted,
+        "model_config": cfg,
         "sample_count": total,
     }
 
@@ -1761,7 +2022,11 @@ def generate_gemma_narrative_summary(
 # ---------------------------------------------------------------------------
 
 class SentimentEngine:
-    """Runs incremental live scoring and on-demand backfill for L1 utterances & chat messages."""
+    """Runs incremental live scoring and on-demand backfill for L1 utterances & chat messages.
+
+    Always cooperative with `PriorityGuard`: yields or aborts cleanly whenever a higher-priority
+    workload (critical voice/chat path or Dreaming) becomes active.
+    """
 
     def __init__(
         self,
@@ -1769,9 +2034,164 @@ class SentimentEngine:
         pg: Any,
         embedder: Any = None,
         analyzer: PolishSentimentAnalyzer | None = None,
+        llm: Any = None,
+        priority_guard: PriorityGuard | None = None,
+        redis_client: Any = None,
+        model_config_provider: Callable[[], Mapping[str, Any]] | None = None,
     ) -> None:
         self.pg = pg
         self.analyzer = analyzer or PolishSentimentAnalyzer(embedder=embedder)
+        self.llm = llm
+        self.priority_guard = priority_guard or get_priority_guard()
+        self.redis_client = redis_client
+        self._model_config_provider = model_config_provider
+
+    def active_model_config(self) -> dict[str, Any]:
+        if self._model_config_provider is not None:
+            try:
+                return normalize_sentiment_model_config(self._model_config_provider())
+            except Exception:
+                pass
+        return load_sentiment_model_config(self.redis_client)
+
+    def _preemption_status(self, cfg: Mapping[str, Any]) -> PreemptionStatus:
+        return self.priority_guard.status(
+            check_critical=bool(cfg.get("preempt_on_critical", True)),
+            check_dreaming=bool(cfg.get("preempt_on_dreaming", True)),
+        )
+
+    def _refine_thread_with_llm(
+        self,
+        th_res: dict[str, Any],
+        *,
+        cfg: Mapping[str, Any],
+        cancel_event: threading.Event | None = None,
+    ) -> tuple[dict[str, Any], str | None]:
+        """Optional interruptible local LLM refinement for uncertain/tense (or all) threads."""
+        if self.llm is None:
+            return th_res, None
+        scope_mode = str(cfg.get("llm_scope") or "summary_only")
+        if scope_mode == "summary_only":
+            return th_res, None
+        if scope_mode == "summary_and_uncertain":
+            conf = float(th_res.get("confidence") or 1.0)
+            arc = str(th_res.get("arc") or "")
+            lbl = str(th_res.get("label") or "neutral")
+            if conf >= 0.68 and lbl != "negative" and arc not in ("escalation", "mixed_dynamic", "resolution_positive"):
+                return th_res, None
+
+        chain = resolve_sentiment_model_chain(cfg)
+        dlg = str(th_res.get("dialogue_preview") or "").strip()[:900]
+        if not dlg:
+            return th_res, None
+
+        body = {
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Jesteś lokalnym analitykiem sentymentu rozmów po polsku. "
+                        "Oceń CAŁY wątek rozmowy w kontekście (nie pojedyncze słowo). "
+                        "Zwróć wyłącznie JSON: {\"score\": float -1..1, \"label\": \"positive|neutral|negative\", "
+                        "\"arc\": \"resolution_positive|escalation|sustained_positive|sustained_negative|mixed_dynamic|steady_neutral\", "
+                        "\"context_note\": \"krótkie 1 zdanie po polsku\"}."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Wątek rozmowy ({th_res.get('message_count', 1)} wiad.):\n{dlg}",
+                },
+            ],
+            "max_tokens": 180,
+            "temperature": 0.1,
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "sentiment_thread_refine",
+                    "strict": True,
+                    "schema": {
+                        "type": "object",
+                        "properties": {
+                            "score": {"type": "number"},
+                            "label": {"type": "string", "enum": ["positive", "neutral", "negative"]},
+                            "arc": {
+                                "type": "string",
+                                "enum": [
+                                    "resolution_positive",
+                                    "escalation",
+                                    "sustained_positive",
+                                    "sustained_negative",
+                                    "mixed_dynamic",
+                                    "steady_neutral",
+                                ],
+                            },
+                            "context_note": {"type": "string"},
+                        },
+                        "required": ["score", "label", "arc", "context_note"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+        }
+
+        for mid in chain:
+            meta = SENTIMENT_MODEL_CATALOG.get(mid)
+            if not meta or meta["kind"] != "llm":
+                return th_res, None
+            st = self._preemption_status(cfg)
+            if model_blocked_by_preemption(mid, st, cfg):
+                continue
+            slot = meta["slot"]
+            url_target = getattr(self.llm, "weekly_url", None) if slot == "weekly" else (getattr(self.llm, "urls", {}) or {}).get(slot)
+            if not url_target:
+                continue
+
+            def _should_abort(_mid: str = mid) -> bool:
+                if cancel_event is not None and cancel_event.is_set():
+                    return True
+                return model_blocked_by_preemption(_mid, self._preemption_status(cfg), cfg)
+
+            def _abort_reason() -> tuple[str, str]:
+                if cancel_event is not None and cancel_event.is_set():
+                    return ("cancelled", "anulowano ręcznie")
+                cur_st = self._preemption_status(cfg)
+                return (cur_st.reason or "higher_priority", cur_st.human_reason_pl())
+
+            try:
+                if hasattr(self.llm, "post_chat_interruptible"):
+                    resp = self.llm.post_chat_interruptible(
+                        url_target,
+                        body,
+                        should_abort=_should_abort,
+                        abort_reason_fn=_abort_reason,
+                        timeout=45,
+                    )
+                else:
+                    continue
+                raw = resp["choices"][0]["message"]["content"]
+                parsed = json.loads(raw) if isinstance(raw, str) else dict(raw)
+                sc = max(-1.0, min(1.0, float(parsed.get("score", th_res["score"]))))
+                lbl = str(parsed.get("label") or th_res["label"])
+                if lbl not in ("positive", "neutral", "negative"):
+                    lbl = th_res["label"]
+                arc = str(parsed.get("arc") or th_res["arc"])
+                if arc not in ARC_LABELS_PL:
+                    arc = th_res["arc"]
+                note = str(parsed.get("context_note") or th_res.get("context_note") or "").strip()[:240]
+                updated = dict(th_res)
+                updated["score"] = round(sc, 3)
+                updated["label"] = lbl
+                updated["arc"] = arc
+                updated["context_note"] = note
+                updated["confidence"] = round(max(float(th_res.get("confidence") or 0.7), 0.84), 3)
+                updated["analyzer"] = f"{th_res.get('analyzer', 'e5+lexicon+thread')}+{mid}"
+                return updated, mid
+            except SentimentPreemptedError:
+                raise
+            except Exception as exc:
+                log.debug("LLM thread sentiment refinement failed on %s: %s", mid, exc)
+                continue
+        return th_res, None
 
     def _resident_names_map(self) -> dict[str, list[str]]:
         out: dict[str, list[str]] = {"przemek": ["przemek", "przemysław"], "marta": ["marta"]}
@@ -1803,10 +2223,14 @@ class SentimentEngine:
         category_filter: str = "all",
         reuse_existing_keys: bool = True,
         on_chunk: Callable[[int, int], None] | None = None,
+        cfg: Mapping[str, Any] | None = None,
+        cancel_event: threading.Event | None = None,
+        yield_fn: Callable[[], None] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int, int, int]:
         """Segment ONE channel's items into threads, score them in full dialogue context, and build DB payloads."""
         if not items:
             return [], [], 0, 0, 0
+        eff_cfg = normalize_sentiment_model_config(cfg) if cfg is not None else self.active_model_config()
 
         # Determine unified channel category (e.g. residents_dm if ANY turn/header identifies Przemek <-> Marta!)
         sample_first = items[0]
@@ -1849,11 +2273,37 @@ class SentimentEngine:
             l2_summary = next((str(x.get("l2_summary") or "").strip() for x in th_items if x.get("l2_summary")), "")
             thread_specs.append({"items": th_items, "l2_topic": l2_topic, "l2_summary": l2_summary})
 
-        # Process large mega-chats in bounded chunks of 16 threads so RAM stays flat and progress updates smoothly
+        # Process large mega-chats in bounded chunks of 16 threads so RAM stays flat,
+        # preemption checkpoints fire frequently, and progress updates smoothly
         scored_threads: list[dict[str, Any]] = []
         chunk_sz = 16
+        use_llm_refine = (
+            self.llm is not None
+            and eff_cfg.get("llm_scope") in ("summary_and_uncertain", "summary_and_all_threads")
+        )
         for c_start in range(0, len(thread_specs), chunk_sz):
-            scored_threads.extend(self.analyzer.score_threads_batch(thread_specs[c_start : c_start + chunk_sz]))
+            if cancel_event is not None and cancel_event.is_set():
+                raise SentimentPreemptedError("cancelled", "anulowano ręcznie")
+            if yield_fn is not None:
+                yield_fn()
+            chunk_res = self.analyzer.score_threads_batch(thread_specs[c_start : c_start + chunk_sz])
+            if use_llm_refine:
+                refined_chunk: list[dict[str, Any]] = []
+                for tr in chunk_res:
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise SentimentPreemptedError("cancelled", "anulowano ręcznie")
+                    if yield_fn is not None:
+                        yield_fn()
+                    try:
+                        tr_upd, _used_mid = self._refine_thread_with_llm(tr, cfg=eff_cfg, cancel_event=cancel_event)
+                        refined_chunk.append(tr_upd)
+                    except SentimentPreemptedError:
+                        if eff_cfg.get("preempt_action") == "fallback_model":
+                            refined_chunk.append(tr)
+                        else:
+                            raise
+                chunk_res = refined_chunk
+            scored_threads.extend(chunk_res)
             if on_chunk is not None:
                 try:
                     on_chunk(len(scored_threads), len(thread_specs))
@@ -1970,6 +2420,28 @@ class SentimentEngine:
         """Incrementally score newly arrived L1 utterances & chat messages inside their live conversation threads."""
         cat_f = (category or "all").strip().lower()
         res_names = self._resident_names_map()
+        cfg = self.active_model_config()
+
+        # Immediate preemption check BEFORE touching DB/E5/LLM — live background ticks always yield cleanly
+        pre_st = self._preemption_status(cfg)
+        if pre_st.preempted:
+            log.debug("Live sentiment score_pending yielded before start (%s)", pre_st.reason)
+            return {
+                "scored": 0,
+                "threads_scored": 0,
+                "l1_scored": 0,
+                "messages_scored": 0,
+                "context_adjusted": 0,
+                "batches": 0,
+                "preempted": True,
+                "preempted_by": pre_st.reason,
+                "preempted_reason_pl": pre_st.human_reason_pl(),
+            }
+
+        def _live_yield_check() -> None:
+            st_now = self._preemption_status(cfg)
+            if st_now.preempted:
+                raise SentimentPreemptedError(st_now.reason or "higher_priority", st_now.human_reason_pl())
 
         if self._supports_thread_storage():
             channels = self.pg.fetch_pending_sentiment_channels(
@@ -1987,8 +2459,14 @@ class SentimentEngine:
             msg_scored = 0
             adj_total = 0
             ch_done = 0
+            preempted_by: str | None = None
 
             for ch in channels:
+                st_loop = self._preemption_status(cfg)
+                if st_loop.preempted:
+                    preempted_by = st_loop.reason or "higher_priority"
+                    log.info("Live sentiment score_pending preempted mid-batch by %s after %d channel(s)", preempted_by, ch_done)
+                    break
                 min_ts = ch.get("min_ts")
                 # Pull 6-hour context lookback around the earliest pending message so active threads stay intact!
                 since_dt = (_as_utc_dt(min_ts) - dt.timedelta(hours=6)) if (min_ts and not force_recompute) else None
@@ -2002,12 +2480,19 @@ class SentimentEngine:
                 )
                 if not items:
                     continue
-                th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
-                    items,
-                    res_names=res_names,
-                    category_filter=cat_f,
-                    reuse_existing_keys=not force_recompute,
-                )
+                try:
+                    th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
+                        items,
+                        res_names=res_names,
+                        category_filter=cat_f,
+                        reuse_existing_keys=not force_recompute,
+                        cfg=cfg,
+                        yield_fn=_live_yield_check,
+                    )
+                except SentimentPreemptedError as pexc:
+                    preempted_by = pexc.reason
+                    log.info("Live sentiment score_pending yielded inside channel by %s", preempted_by)
+                    break
                 if th_rows:
                     total_threads += self.pg.upsert_sentiment_threads(
                         th_rows,
@@ -2043,6 +2528,8 @@ class SentimentEngine:
                 "messages_scored": msg_scored,
                 "context_adjusted": adj_total,
                 "batches": ch_done,
+                "preempted": bool(preempted_by),
+                "preempted_by": preempted_by,
                 "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
             }
 
@@ -2143,8 +2630,14 @@ class SentimentEngine:
         batch_size: int = 80,
         max_items: int = 10000,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        cancel_event: threading.Event | None = None,
+        model_config: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Idempotent thread-first backfill across all channels or a chosen scope (chat, platform, category, person, dates)."""
+        """Idempotent thread-first backfill across all channels or a chosen scope (chat, platform, category, person, dates).
+
+        Cooperatively yields/resumes or aborts immediately whenever a higher-priority critical path or Dreaming job starts.
+        """
+        eff_cfg = normalize_sentiment_model_config(model_config) if model_config is not None else self.active_model_config()
         cat_f = (category or "all").strip().lower()
         plat_f = (platform or "").strip().lower()
         cid_f = (chat_id or "").strip()
@@ -2234,12 +2727,91 @@ class SentimentEngine:
             msg_scored = 0
             adj_total = 0
             ch_done = 0
+            preempt_pauses = 0
+            preempted_by: str | None = None
+            cancelled = False
             cap = max(200, int(max_items))
+
+            def _bf_yield_check(_cur_label: str = "") -> None:
+                nonlocal preempt_pauses, preempted_by, cancelled
+                if cancel_event is not None and cancel_event.is_set():
+                    cancelled = True
+                    raise SentimentPreemptedError("cancelled", "anulowano ręcznie")
+                st_now = self._preemption_status(eff_cfg)
+                if not st_now.preempted:
+                    return
+                act = str(eff_cfg.get("preempt_action") or "yield_and_resume")
+                if act == "abort":
+                    preempted_by = st_now.reason or "higher_priority"
+                    raise SentimentPreemptedError(preempted_by, st_now.human_reason_pl())
+                if act == "fallback_model":
+                    # Stay fast on E5+lexicon (non-blocking), unless critical path requires yielding CPU
+                    if st_now.critical_active and eff_cfg.get("preempt_on_critical"):
+                        preempt_pauses += 1
+                        ok = self.priority_guard.wait_until_clear(
+                            check_critical=True,
+                            check_dreaming=False,
+                            cancel_event=cancel_event,
+                            max_wait_s=120.0,
+                            on_wait=lambda s, el: progress_cb(
+                                {
+                                    "channels_done": ch_done,
+                                    "channels_total": len(channels),
+                                    "current_channel": _cur_label,
+                                    "threads_scored": total_threads,
+                                    "scored": total_scored,
+                                    "paused_by": s.reason,
+                                    "paused_reason_pl": s.human_reason_pl(),
+                                    "paused_s": round(el, 1),
+                                }
+                            )
+                            if progress_cb is not None
+                            else None,
+                        )
+                        if not ok:
+                            cancelled = bool(cancel_event is not None and cancel_event.is_set())
+                            preempted_by = "cancelled" if cancelled else (st_now.reason or "critical_path")
+                            raise SentimentPreemptedError(preempted_by, st_now.human_reason_pl())
+                    return
+                # Default: yield_and_resume — pause cleanly until critical/dreaming finishes, then resume!
+                preempt_pauses += 1
+                ok = self.priority_guard.wait_until_clear(
+                    check_critical=bool(eff_cfg.get("preempt_on_critical", True)),
+                    check_dreaming=bool(eff_cfg.get("preempt_on_dreaming", True)),
+                    cancel_event=cancel_event,
+                    max_wait_s=600.0,
+                    on_wait=lambda s, el: progress_cb(
+                        {
+                            "channels_done": ch_done,
+                            "channels_total": len(channels),
+                            "current_channel": _cur_label,
+                            "threads_scored": total_threads,
+                            "scored": total_scored,
+                            "paused_by": s.reason,
+                            "paused_reason_pl": s.human_reason_pl(),
+                            "paused_s": round(el, 1),
+                        }
+                    )
+                    if progress_cb is not None
+                    else None,
+                )
+                if not ok:
+                    cancelled = bool(cancel_event is not None and cancel_event.is_set())
+                    preempted_by = "cancelled" if cancelled else (st_now.reason or "higher_priority")
+                    raise SentimentPreemptedError(preempted_by, st_now.human_reason_pl())
 
             for ch in channels:
                 if total_scanned >= cap:
                     break
                 ch_label = str(ch.get("chat_name") or ch.get("channel_key") or "")
+                try:
+                    _bf_yield_check(ch_label)
+                except SentimentPreemptedError as pexc:
+                    if pexc.reason == "cancelled":
+                        cancelled = True
+                    else:
+                        preempted_by = pexc.reason
+                    break
                 items = self.pg.fetch_sentiment_channel_items(
                     source_kind=ch["source_kind"],
                     platform=ch["platform"],
@@ -2253,7 +2825,6 @@ class SentimentEngine:
                     limit=min(4000, cap - total_scanned),
                 )
                 total_scanned += len(items)
-                ch_done += 1
                 if items:
                     def _on_sub(done_th: int, tot_th: int, _lbl: str = ch_label) -> None:
                         if progress_cb is not None and tot_th > 16:
@@ -2272,13 +2843,23 @@ class SentimentEngine:
                                 }
                             )
 
-                    th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
-                        items,
-                        res_names=res_names,
-                        category_filter=cat_f,
-                        reuse_existing_keys=False,
-                        on_chunk=_on_sub,
-                    )
+                    try:
+                        th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
+                            items,
+                            res_names=res_names,
+                            category_filter=cat_f,
+                            reuse_existing_keys=False,
+                            on_chunk=_on_sub,
+                            cfg=eff_cfg,
+                            cancel_event=cancel_event,
+                            yield_fn=lambda _lbl=ch_label: _bf_yield_check(_lbl),
+                        )
+                    except SentimentPreemptedError as pexc:
+                        if pexc.reason == "cancelled":
+                            cancelled = True
+                        else:
+                            preempted_by = pexc.reason
+                        break
                     if th_rows:
                         # Cleanly replace obsolete splits ONLY when recomputing full channel history (never wipe outside-window threads!)
                         rep_ch = (
@@ -2292,6 +2873,7 @@ class SentimentEngine:
                         l1_scored += n_l1
                         msg_scored += n_msg
                         adj_total += n_adj
+                ch_done += 1
 
                 if progress_cb is not None:
                     try:
@@ -2307,6 +2889,7 @@ class SentimentEngine:
                                 "messages_scored": msg_scored,
                                 "context_adjusted": adj_total,
                                 "batches": ch_done,
+                                "preempt_pauses": preempt_pauses,
                             }
                         )
                     except Exception:
@@ -2332,6 +2915,11 @@ class SentimentEngine:
                 "zone": zone_f,
                 "speaker": sp_f,
                 "force_recompute": bool(force_recompute),
+                "preempted": bool(preempted_by and not cancelled),
+                "preempted_by": preempted_by,
+                "preempt_pauses": preempt_pauses,
+                "cancelled": cancelled,
+                "model_config": eff_cfg,
                 "analyzer": "e5+lexicon+thread" if self.analyzer.semantic_active else "lexicon+thread",
             }
 

@@ -544,6 +544,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div id="browse-batch-bar" class="batch-bar hidden">
               <span id="browse-batch-count">Zaznaczono: <strong>0</strong></span>
+              <button type="button" id="btn-browse-batch-confirm" class="btn btn-primary btn-sm hidden">✅ Zatwierdź L3</button>
               <button type="button" id="btn-browse-batch-recl" class="btn btn-primary btn-sm">🏷️ Przekwalifikuj zaznaczone</button>
               <button type="button" id="btn-browse-batch-done" class="btn btn-secondary btn-sm hidden">✓ Oznacz zrobione</button>
               <button type="button" id="btn-browse-batch-del" class="btn btn-danger btn-sm">🗑️ Usuń zaznaczone</button>
@@ -573,27 +574,79 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
             </div>
             <div id="kb-inbox-pills" class="dbg-pills mt-4"></div>
-            <div class="grid-3 mt-12">
-              <div class="subcard">
-                <div class="card-header">
-                  <strong>🆕 Niepotwierdzone fakty L3</strong>
-                  <span id="inbox-unconf-cnt" class="pill pill-muted">0</span>
+            <div class="subcard mt-12">
+              <div class="card-header">
+                <div>
+                  <strong>🆕 Niepotwierdzone fakty L3 — filtrowanie i masowe akcje</strong>
+                  <div class="muted-note mt-4">Filtruj po <strong>efektywnej dacie faktu</strong> (data wydarzenia / źródła), zakresie, kategorii, pewności lub treści, a następnie masowo zatwierdź lub odrzuć zaznaczone albo wszystkie pasujące w bazie.</div>
                 </div>
-                <div id="inbox-unconf-list" class="kv-list" style="max-height:380px;overflow-y:auto"></div>
+                <span id="inbox-unconf-cnt" class="pill pill-muted">0</span>
               </div>
+              <div class="filter-bar mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+                <label class="sent-date-lbl" title="Efektywna data faktu od (włącznie)"><span>📅 Od:</span><input type="date" id="inbox-f-date-from" class="select-sm" /></label>
+                <label class="sent-date-lbl" title="Efektywna data faktu do (włącznie)"><span>Do:</span><input type="date" id="inbox-f-date-to" class="select-sm" /></label>
+                <select id="inbox-f-scope" class="select-sm" title="Zakres prywatności faktu">
+                  <option value="">Wszystkie zakresy</option>
+                  <option value="HOUSEHOLD">🏠 HOUSEHOLD</option>
+                  <option value="PRIVATE:przemek">🔐 PRIVATE:przemek</option>
+                  <option value="PRIVATE:marta">🔐 PRIVATE:marta</option>
+                  <option value="VAULTS">🔐 Tylko sejfy</option>
+                </select>
+                <select id="inbox-f-category" class="select-sm" title="Kategoria faktu L3">
+                  <option value="">Wszystkie kategorie</option>
+                </select>
+                <select id="inbox-f-date-src" class="select-sm" title="Źródło daty faktu">
+                  <option value="">Dowolne źródło daty</option>
+                  <option value="semantic">🧠 Z treści (semantyczna)</option>
+                  <option value="source">💬 Data rozmowy / czatu</option>
+                  <option value="manual">✍️ Ręczna</option>
+                  <option value="created">🕒 Data dodania</option>
+                </select>
+                <select id="inbox-f-conf" class="select-sm" title="Filtr pewności (confidence)">
+                  <option value="">Dowolna pewność</option>
+                  <option value="ge:0.85">Pewność ≥ 0.85 (wysoka)</option>
+                  <option value="ge:0.70">Pewność ≥ 0.70</option>
+                  <option value="le:0.65">Pewność ≤ 0.65 (niska)</option>
+                  <option value="le:0.50">Pewność ≤ 0.50 (bardzo niska)</option>
+                </select>
+                <input type="search" id="inbox-f-q" placeholder="🔎 Szukaj w treści faktu…" style="min-width:170px;flex:1" />
+                <button type="button" id="btn-inbox-filter-apply" class="btn btn-secondary btn-sm">Filtruj</button>
+                <button type="button" id="btn-inbox-filter-reset" class="btn btn-ghost btn-sm hidden">✖ Reset</button>
+              </div>
+              <div class="quick-prompts mt-4" style="align-items:center">
+                <span class="muted-note" style="font-size:11.5px">Szybkie daty:</span>
+                <button type="button" class="chip" data-inbox-date-preset="older_90">⌛ Starsze niż 90 dni</button>
+                <button type="button" class="chip" data-inbox-date-preset="older_30">⌛ Starsze niż 30 dni</button>
+                <button type="button" class="chip" data-inbox-date-preset="last_7">🆕 Ostatnie 7 dni</button>
+                <button type="button" class="chip" data-inbox-date-preset="last_30">📆 Ostatnie 30 dni</button>
+              </div>
+              <div class="batch-bar mt-8" id="inbox-bulk-bar" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between">
+                <div class="btn-row" style="align-items:center;gap:8px">
+                  <label class="chk" style="margin:0"><input type="checkbox" id="inbox-select-all" /> Zaznacz widoczne</label>
+                  <span id="inbox-bulk-summary" class="muted-note">Dopasowano: 0</span>
+                </div>
+                <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                  <button type="button" id="btn-inbox-bulk-confirm" class="btn btn-primary btn-xs" disabled>✅ Zatwierdź pasujące (0)</button>
+                  <button type="button" id="btn-inbox-bulk-delete" class="btn btn-danger btn-xs" disabled>🗑️ Odrzuć pasujące (0)</button>
+                </div>
+              </div>
+              <div id="inbox-bulk-preview" class="hidden mt-8"></div>
+              <div id="inbox-unconf-list" class="kv-list mt-8" style="max-height:420px;overflow-y:auto"></div>
+            </div>
+            <div class="grid-2 mt-12">
               <div class="subcard">
                 <div class="card-header">
                   <strong>⚠️ Potencjalne sprzeczności / duplikaty L3</strong>
                   <span id="inbox-conflicts-cnt" class="pill pill-muted">0</span>
                 </div>
-                <div id="inbox-conflicts-list" class="kv-list" style="max-height:380px;overflow-y:auto"></div>
+                <div id="inbox-conflicts-list" class="kv-list" style="max-height:360px;overflow-y:auto"></div>
               </div>
               <div class="subcard">
                 <div class="card-header">
                   <strong>🕸️ Duplikaty encji KG (scal 1 klikiem)</strong>
                   <span id="inbox-dups-cnt" class="pill pill-muted">0</span>
                 </div>
-                <div id="inbox-dups-list" class="kv-list" style="max-height:380px;overflow-y:auto"></div>
+                <div id="inbox-dups-list" class="kv-list" style="max-height:360px;overflow-y:auto"></div>
               </div>
             </div>
           </div>
@@ -947,6 +1000,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
             <div class="btn-row">
               <button type="button" id="btn-person-add" class="btn btn-primary btn-sm">+ Dodaj osobę</button>
+              <button type="button" id="btn-persons-merge-open" class="btn btn-secondary btn-sm" title="Ręcznie scal dwa zduplikowane profile kontaktów w jeden (przenosi telefony, Messenger, wiadomości, sentyment, L1–L3, KG i próbki głosu)">🔀 Scal kontakty</button>
               <button type="button" id="btn-persons-remap" class="btn btn-secondary btn-sm" title="Przelicz przypisanie wszystkich wiadomości WhatsApp/Signal/Messenger oraz zakresów HOUSEHOLD/Sejf">🔄 Przelicz mapowanie i zakresy</button>
               <button type="button" id="btn-persons-goto-kg" class="btn btn-secondary btn-sm">🕸️ Graf Wiedzy</button>
               <button type="button" id="btn-persons-goto-bridges" class="btn btn-secondary btn-sm">📱 Integracje</button>
@@ -2596,6 +2650,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="btn-row">
               <span id="sent-coverage-pill" class="pill pill-muted">Pokrycie: ładowanie…</span>
               <span id="sent-analyzer-pill" class="pill pill-blue">Silnik: lokalny</span>
+              <span id="sent-model-cfg-pill" class="pill pill-purple" title="Skonfigurowany model analizy sentymentu i ochrona priorytetu (przerywanie dla ścieżki krytycznej i Dreamingu)">🤖 Model: …</span>
             </div>
           </div>
 
@@ -2742,10 +2797,70 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <input type="checkbox" id="sent-bf-force" /> 🔁 Przelicz ponownie już ocenione <span class="muted-note">(chroni korekty ✍️)</span>
               </label>
               <button type="button" id="btn-sent-backfill" class="btn btn-primary btn-sm">📥 Uruchom Backfill sentymentu</button>
+              <button type="button" id="btn-sent-backfill-cancel" class="btn btn-danger btn-sm hidden" title="Natychmiast przerwij bieżący backfill (dotychczasowe kanały zostaną zachowane)">⏹️ Przerwij</button>
               <button type="button" id="btn-sent-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
             </div>
             <div id="sent-bf-status" class="mt-8"></div>
           </div>
+
+          <!-- Sentiment Model & Priority / Preemption Configuration -->
+          <details id="sent-model-cfg-drawer" class="chat-opts-drawer mt-8">
+            <summary class="drawer-summary">⚙️ Model analizy sentymentu (podstawowy / zapasowy) i przerywanie przez ważniejsze zadania</summary>
+            <div class="muted-note mt-8">Wybierz, który lokalny model ma realizować analizę sentymentu (podstawowy, zapasowy lub oba z automatycznym fallbackiem). Analiza sentymentu ma zawsze <strong>najniższy priorytet</strong> i natychmiast ustępuje ścieżce krytycznej (głos / czat) oraz Dreamingowi (przerywa połączenie LLM w locie).</div>
+            <div class="controls-grid mt-8">
+              <label>
+                Tryb wyboru modelu
+                <select id="sent-cfg-policy">
+                  <option value="primary_with_fallback">🔄 Podstawowy + zapasowy (auto fallback)</option>
+                  <option value="primary_only">🎯 Tylko podstawowy</option>
+                  <option value="fallback_only">🛟 Tylko zapasowy</option>
+                </select>
+              </label>
+              <label>
+                Model podstawowy
+                <select id="sent-cfg-primary">
+                  <option value="gemma">🧠 Gemma-4-12B (lokalny, Node 0)</option>
+                  <option value="bocian">⚡ Bocian S 1.01 (lokalny, Node 1 — szybki)</option>
+                  <option value="qwen-flash">🌙 Qwen3.8-Flash (lokalny, profil night)</option>
+                  <option value="e5_lexicon">📊 E5-Large + Leksykon PL (bez LLM)</option>
+                </select>
+              </label>
+              <label>
+                Model zapasowy (fallback)
+                <select id="sent-cfg-fallback">
+                  <option value="bocian">⚡ Bocian S 1.01 (lokalny, Node 1)</option>
+                  <option value="gemma">🧠 Gemma-4-12B (lokalny, Node 0)</option>
+                  <option value="e5_lexicon">📊 E5-Large + Leksykon PL (bez LLM — zawsze gotowy)</option>
+                  <option value="qwen-flash">🌙 Qwen3.8-Flash (lokalny, profil night)</option>
+                  <option value="none">🚫 Brak zapasowego</option>
+                </select>
+              </label>
+              <label>
+                Zakres użycia LLM
+                <select id="sent-cfg-scope">
+                  <option value="summary_only">📝 Tylko raport opisowy AI (najszybszy backfill E5)</option>
+                  <option value="summary_and_uncertain">🎯 Raport AI + wątki niepewne / napięte</option>
+                  <option value="summary_and_all_threads">🔬 Raport AI + wszystkie wątki (głębsza analiza)</option>
+                </select>
+              </label>
+              <label>
+                Zachowanie przy przerwaniu (priorytet)
+                <select id="sent-cfg-preempt-act">
+                  <option value="yield_and_resume">⏸️ Wstrzymaj i wznów po zakończeniu ważniejszego zadania</option>
+                  <option value="fallback_model">🔄 Przełącz natychmiast na niekolizyjny model zapasowy</option>
+                  <option value="abort">⏹️ Natychmiast przerwij (zapisz dotychczasowe)</option>
+                </select>
+              </label>
+            </div>
+            <div class="controls-toggles mt-8">
+              <label class="chk"><input type="checkbox" id="sent-cfg-preempt-crit" checked /> 🛡️ Przerywaj dla ścieżki krytycznej (głos / czat / Signal)</label>
+              <label class="chk"><input type="checkbox" id="sent-cfg-preempt-drm" checked /> 🌙 Przerywaj dla Dreamingu (L1→L2→L3 / Weekly)</label>
+            </div>
+            <div class="btn-row mt-8" style="align-items:center;justify-content:space-between;flex-wrap:wrap">
+              <div id="sent-cfg-models-status" class="dbg-pills"></div>
+              <button type="button" id="btn-sent-cfg-save" class="btn btn-primary btn-sm">💾 Zapisz konfigurację modelu</button>
+            </div>
+          </details>
         </div>
 
         <!-- ZBIORCZY OPISOWY WYNIK ANALIZY SENTYMENTU (Hero Narrative Card) -->
@@ -3171,6 +3286,46 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <button type="submit" id="btn-person-modal-save" class="btn btn-primary">💾 Zapisz osobę</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- Modal: Manual Merge Two Contacts in Persons Directory -->
+  <div id="person-merge-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" style="max-width:640px">
+      <div class="card-header">
+        <div>
+          <h2>🔀 Scal dwa kontakty w Katalogu osób</h2>
+          <div class="muted-note mt-4">Przenosi wszystkie telefony, ID WhatsApp/Messenger/Signal, aliasy, wiadomości, wypowiedzi L1/L2/L3, sentyment, próbki głosu i encję KG z kontaktu źródłowego do docelowego, a następnie usuwa duplikat.</div>
+        </div>
+        <button type="button" id="btn-person-merge-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+      </div>
+      <div class="grid-2 mt-12" style="gap:10px;align-items:end">
+        <div class="edit-field-row" style="margin:0">
+          <label for="pm-source">Kontakt źródłowy <span class="muted-note">(zostanie scalony i usunięty)</span></label>
+          <select id="pm-source"></select>
+        </div>
+        <div class="edit-field-row" style="margin:0">
+          <label for="pm-target">Kontakt docelowy <span class="muted-note">(zostanie zachowany)</span></label>
+          <select id="pm-target"></select>
+        </div>
+      </div>
+      <div class="btn-row mt-8" style="justify-content:space-between;align-items:center">
+        <button type="button" id="btn-pm-swap" class="btn btn-secondary btn-xs" title="Zamień kontakt źródłowy z docelowym">⇄ Zamień kierunek</button>
+        <span class="muted-note" style="font-size:11.5px">Główni domownicy (Przemek / Marta) mogą być wyłącznie celem scalenia.</span>
+      </div>
+
+      <div id="pm-preview-box" class="alert alert-info mt-12">Wybierz dwa różne kontakty, aby zobaczyć podgląd scalenia.</div>
+
+      <div class="controls-toggles mt-8">
+        <label class="chk"><input type="checkbox" id="pm-merge-vp" checked /> 🧬 Scal również próbki i wzorzec głosu (biometria)</label>
+        <label class="chk"><input type="checkbox" id="pm-merge-kg" checked /> 🕸️ Scal pasującą encję w Grafie Wiedzy (KG)</label>
+        <label class="chk"><input type="checkbox" id="pm-remap" checked /> 💬 Przelicz mapowanie wiadomości po scaleniu</label>
+      </div>
+
+      <div class="btn-row mt-12" style="justify-content:flex-end">
+        <button type="button" id="btn-person-merge-cancel" class="btn btn-secondary">Anuluj</button>
+        <button type="button" id="btn-person-merge-confirm" class="btn btn-danger" disabled>🔀 Scal kontakty</button>
+      </div>
     </div>
   </div>
 

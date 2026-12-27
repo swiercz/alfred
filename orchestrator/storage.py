@@ -12,6 +12,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from .egress import EgressRecord
@@ -477,6 +478,378 @@ class PostgresStore:
         with self._tx() as cur:
             cur.execute("DELETE FROM persons WHERE person_id = %s", (pid,))
             return cur.rowcount > 0
+
+    def merge_persons(
+        self,
+        *,
+        source_person_id: str,
+        target_person_id: str,
+        dry_run: bool = False,
+        merge_kg: bool = True,
+        allow_vaults: bool = True,
+    ) -> dict[str, Any]:
+        """Manually merge `source_person_id` into `target_person_id` across `persons` and all memory/chat/sentiment tables.
+
+        Invariants:
+        - Protected primary owners (`przemek`, `marta`) CANNOT be the deleted source (they may be the target).
+        - All phones, WhatsApp IDs, Messenger IDs/names, Signal ID, and aliases (including source's display name)
+          are combined losslessly onto the target profile.
+        - All historical references (`messages_archive`, `memory_l1`, `memory_l2`, `memory_l3`, `sentiment_records`,
+          `sentiment_threads`, and optionally matching `kg_entities`) are rewritten atomically before deleting source.
+        """
+        src_id = (source_person_id or "").strip().lower()
+        dst_id = (target_person_id or "").strip().lower()
+        if not src_id or not dst_id:
+            raise ValueError("Wybierz kontakt źródłowy i docelowy do scalenia")
+        if src_id == dst_id:
+            raise ValueError("Kontakt źródłowy i docelowy muszą być różne")
+        if src_id in ("przemek", "marta"):
+            raise PermissionError(
+                f"Nie można usunąć głównego domownika ({src_id}) jako źródła scalania. "
+                "Możesz natomiast scalić duplikat DO profilu Przemka lub Marty."
+            )
+
+        reg = self.load_persons()
+        src = reg.get(src_id)
+        dst = reg.get(dst_id)
+        if src is None:
+            raise ValueError(f"Nie znaleziono kontaktu źródłowego: {src_id!r}")
+        if dst is None:
+            raise ValueError(f"Nie znaleziono kontaktu docelowego: {dst_id!r}")
+
+        def _fold_p(val: str) -> str:
+            s = (val or "").strip().lower().replace("ł", "l")
+            s = "".join(ch for ch in unicodedata.normalize("NFKD", s) if not unicodedata.combining(ch))
+            return " ".join(s.split())
+
+        # Combine identifiers losslessly (PersonProfile.__post_init__ deduplicates & normalizes E.164 / IDs)
+        merged_phones = tuple(list(dst.phone_numbers) + list(src.phone_numbers))
+        merged_primary_phone = dst.phone_number or src.phone_number
+        merged_signal = dst.signal_id or src.signal_id or merged_primary_phone
+        merged_wa = tuple(list(dst.whatsapp_ids) + list(src.whatsapp_ids))
+        merged_fb_ids = tuple(list(dst.messenger_ids) + list(src.messenger_ids))
+        merged_fb_names = tuple(list(dst.messenger_names) + list(src.messenger_names))
+
+        extra_aliases = list(dst.aliases) + list(src.aliases)
+        if src.display_name and _fold_p(src.display_name) != _fold_p(dst.display_name):
+            extra_aliases.append(src.display_name)
+        merged_aliases = tuple(extra_aliases)
+
+        merged_notes = dst.notes.strip()
+        if src.notes.strip() and src.notes.strip().lower() not in merged_notes.lower():
+            merged_notes = f"{merged_notes} | {src.notes.strip()}" if merged_notes else src.notes.strip()
+        merged_notes = merged_notes[:500]
+
+        merged_name_forms = dict(dst.name_forms or {})
+        if _fold_p(src.display_name.split()[0] if src.display_name else "") == _fold_p(
+            dst.display_name.split()[0] if dst.display_name else ""
+        ):
+            for k, v in (src.name_forms or {}).items():
+                if k not in merged_name_forms and v:
+                    merged_name_forms[k] = v
+
+        merged_profile = PersonProfile(
+            person_id=dst.person_id,
+            display_name=dst.display_name,
+            voice_access=dst.voice_access,
+            relation=dst.relation,
+            grammatical_gender=dst.grammatical_gender,
+            name_forms=merged_name_forms,
+            address_form=dst.address_form,
+            greet_by_name=dst.greet_by_name,
+            notify_service=dst.notify_service or src.notify_service,
+            phone_number=merged_primary_phone,
+            phone_numbers=merged_phones,
+            signal_id=merged_signal,
+            whatsapp_ids=merged_wa,
+            messenger_ids=merged_fb_ids,
+            messenger_names=merged_fb_names,
+            aliases=merged_aliases,
+            notes=merged_notes,
+        )
+
+        # Look up matching KG person entities (optional merge)
+        kg_src_entity: tuple[int, str] | None = None
+        kg_dst_entity: tuple[int, str] | None = None
+        with self._tx() as cur:
+            cur.execute("SELECT COUNT(*) FROM messages_archive WHERE sender_person_id = %s", (src_id,))
+            msgs_cnt = int((cur.fetchone() or (0,))[0] or 0)
+
+            cur.execute("SELECT COUNT(*) FROM memory_l1 WHERE LOWER(speaker) = %s", (src_id,))
+            l1_cnt = int((cur.fetchone() or (0,))[0] or 0)
+
+            cur.execute(
+                """
+                SELECT COUNT(*) FROM memory_l2
+                WHERE EXISTS (
+                    SELECT 1 FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(participants) = 'array' THEN participants ELSE '[]'::jsonb END
+                    ) elem
+                    WHERE LOWER(elem) = %s
+                )
+                """,
+                (src_id,),
+            )
+            l2_cnt = int((cur.fetchone() or (0,))[0] or 0)
+
+            cur.execute(
+                """
+                SELECT COUNT(*) FROM memory_l3
+                WHERE LOWER(owner_id) = %s OR %s = ANY(known_to) OR %s = ANY(hidden_from)
+                """,
+                (src_id, src_id, src_id),
+            )
+            l3_cnt = int((cur.fetchone() or (0,))[0] or 0)
+
+            cur.execute(
+                "SELECT COUNT(*) FROM sentiment_records WHERE LOWER(COALESCE(speaker_id, '')) = %s",
+                (src_id,),
+            )
+            sent_rec_cnt = int((cur.fetchone() or (0,))[0] or 0)
+
+            cur.execute(
+                "SELECT COUNT(*) FROM sentiment_threads WHERE %s = ANY(participant_ids)",
+                (src_id,),
+            )
+            sent_th_cnt = int((cur.fetchone() or (0,))[0] or 0)
+
+            if merge_kg:
+                cur.execute(
+                    """
+                    SELECT entity_id, name FROM kg_entities
+                    WHERE kind = 'person' AND (LOWER(name) = LOWER(%s) OR LOWER(%s) = ANY(SELECT LOWER(a) FROM unnest(aliases) a))
+                    ORDER BY CASE WHEN LOWER(name) = LOWER(%s) THEN 0 ELSE 1 END, entity_id ASC
+                    LIMIT 1
+                    """,
+                    (src.display_name, src.display_name, src.display_name),
+                )
+                r_ks = cur.fetchone()
+                if r_ks:
+                    kg_src_entity = (int(r_ks[0]), str(r_ks[1]))
+                cur.execute(
+                    """
+                    SELECT entity_id, name FROM kg_entities
+                    WHERE kind = 'person' AND (LOWER(name) = LOWER(%s) OR LOWER(%s) = ANY(SELECT LOWER(a) FROM unnest(aliases) a))
+                    ORDER BY CASE WHEN LOWER(name) = LOWER(%s) THEN 0 ELSE 1 END, entity_id ASC
+                    LIMIT 1
+                    """,
+                    (dst.display_name, dst.display_name, dst.display_name),
+                )
+                r_kd = cur.fetchone()
+                if r_kd:
+                    kg_dst_entity = (int(r_kd[0]), str(r_kd[1]))
+
+            if dry_run:
+                return {
+                    "ok": True,
+                    "dry_run": True,
+                    "source": src.to_dict(),
+                    "target": dst.to_dict(),
+                    "merged_preview": merged_profile.to_dict(),
+                    "counts": {
+                        "messages_archive": msgs_cnt,
+                        "memory_l1": l1_cnt,
+                        "memory_l2": l2_cnt,
+                        "memory_l3": l3_cnt,
+                        "sentiment_records": sent_rec_cnt,
+                        "sentiment_threads": sent_th_cnt,
+                        "kg_merge_pair": (
+                            {"source_id": kg_src_entity[0], "source_name": kg_src_entity[1], "target_id": kg_dst_entity[0], "target_name": kg_dst_entity[1]}
+                            if (kg_src_entity and kg_dst_entity and kg_src_entity[0] != kg_dst_entity[0])
+                            else None
+                        ),
+                    },
+                }
+
+            # --- Execute atomic merge in PostgreSQL ---
+            # 1. Upsert merged target profile FIRST so FK references stay valid
+            cur.execute(
+                """
+                UPDATE persons SET
+                    notify_service = %s,
+                    name_forms = %s::jsonb,
+                    phone_number = %s,
+                    phone_numbers = %s,
+                    signal_id = %s,
+                    whatsapp_ids = %s,
+                    messenger_ids = %s,
+                    messenger_names = %s,
+                    aliases = %s,
+                    notes = %s
+                WHERE person_id = %s
+                """,
+                (
+                    merged_profile.notify_service,
+                    json.dumps(merged_profile.name_forms, ensure_ascii=False),
+                    merged_profile.phone_number,
+                    list(merged_profile.phone_numbers),
+                    merged_profile.signal_id,
+                    list(merged_profile.whatsapp_ids),
+                    list(merged_profile.messenger_ids),
+                    list(merged_profile.messenger_names),
+                    list(merged_profile.aliases),
+                    merged_profile.notes,
+                    dst_id,
+                ),
+            )
+
+            # 2. Repoint messages_archive
+            cur.execute(
+                """
+                UPDATE messages_archive
+                SET sender_person_id = %s,
+                    sender_name = CASE
+                        WHEN LOWER(TRIM(sender_name)) IN (LOWER(%s), LOWER(%s)) THEN %s
+                        ELSE sender_name
+                    END
+                WHERE sender_person_id = %s
+                """,
+                (dst_id, src.display_name, src_id, dst.display_name, src_id),
+            )
+            msgs_updated = int(cur.rowcount)
+
+            # 3. Repoint memory_l1 & flag parent L2 for recompress
+            cur.execute(
+                "UPDATE memory_l1 SET speaker = %s WHERE LOWER(speaker) = %s RETURNING session_id",
+                (dst_id, src_id),
+            )
+            l1_rows = cur.fetchall()
+            l1_updated = len(l1_rows)
+            l2_recomp = sorted({str(r[0]) for r in l1_rows if r[0]})
+            if l2_recomp:
+                cur.execute("UPDATE memory_l2 SET needs_recompress = TRUE WHERE session_id = ANY(%s)", (l2_recomp,))
+
+            # 4. Repoint memory_l2 participants JSONB
+            cur.execute(
+                """
+                SELECT session_id, participants FROM memory_l2
+                WHERE EXISTS (
+                    SELECT 1 FROM jsonb_array_elements_text(
+                        CASE WHEN jsonb_typeof(participants) = 'array' THEN participants ELSE '[]'::jsonb END
+                    ) elem
+                    WHERE LOWER(elem) = %s
+                )
+                """,
+                (src_id,),
+            )
+            l2_updated = 0
+            for sid, parts in cur.fetchall():
+                if not isinstance(parts, list):
+                    continue
+                new_parts: list[str] = []
+                for p_item in parts:
+                    p_str = str(p_item)
+                    rep = dst_id if p_str.strip().lower() == src_id else p_str
+                    if rep not in new_parts:
+                        new_parts.append(rep)
+                cur.execute(
+                    "UPDATE memory_l2 SET participants = %s::jsonb WHERE session_id = %s",
+                    (json.dumps(new_parts, ensure_ascii=False), sid),
+                )
+                l2_updated += 1
+
+            # 5. Repoint memory_l3 owner_id / known_to / hidden_from
+            cur.execute(
+                """
+                SELECT fact_id, owner_id, known_to, hidden_from FROM memory_l3
+                WHERE LOWER(owner_id) = %s OR %s = ANY(known_to) OR %s = ANY(hidden_from)
+                """,
+                (src_id, src_id, src_id),
+            )
+            l3_updated = 0
+            for fid, oid, kto, hfr in cur.fetchall():
+                new_oid = dst_id if str(oid or "").strip().lower() == src_id else str(oid or "")
+                new_kto = list(dict.fromkeys([dst_id if str(x).lower() == src_id else str(x) for x in (kto or [])]))
+                new_hfr = list(dict.fromkeys([dst_id if str(x).lower() == src_id else str(x) for x in (hfr or [])]))
+                cur.execute(
+                    "UPDATE memory_l3 SET owner_id = %s, known_to = %s, hidden_from = %s WHERE fact_id = %s",
+                    (new_oid, new_kto, new_hfr, int(fid)),
+                )
+                l3_updated += 1
+
+            # 6. Repoint sentiment_records & sentiment_threads
+            cur.execute(
+                """
+                UPDATE sentiment_records
+                SET speaker_id = %s, speaker_name = %s
+                WHERE LOWER(COALESCE(speaker_id, '')) = %s
+                """,
+                (dst_id, dst.display_name, src_id),
+            )
+            sent_rec_updated = int(cur.rowcount)
+
+            cur.execute(
+                "SELECT thread_id, participant_ids, participants FROM sentiment_threads WHERE %s = ANY(participant_ids)",
+                (src_id,),
+            )
+            sent_th_updated = 0
+            for tid, pids, pnames in cur.fetchall():
+                new_pids = list(dict.fromkeys([dst_id if str(x).lower() == src_id else str(x) for x in (pids or [])]))
+                new_pnames = list(
+                    dict.fromkeys(
+                        [
+                            dst.display_name
+                            if _fold_p(str(x)) in (_fold_p(src.display_name), src_id)
+                            else str(x)
+                            for x in (pnames or [])
+                        ]
+                    )
+                )
+                cur.execute(
+                    "UPDATE sentiment_threads SET participant_ids = %s, participants = %s WHERE thread_id = %s",
+                    (new_pids, new_pnames, int(tid)),
+                )
+                sent_th_updated += 1
+
+            # 7. Delete obsolete source person
+            cur.execute("DELETE FROM persons WHERE person_id = %s", (src_id,))
+
+        # 8. Optional KG person entity merge (outside main TX to reuse admin_kg_merge_entities cleanly)
+        kg_merge_res = None
+        if merge_kg and kg_src_entity is not None:
+            try:
+                if kg_dst_entity is not None and kg_src_entity[0] != kg_dst_entity[0]:
+                    kg_merge_res = self.admin_kg_merge_entities(
+                        source_entity_id=kg_src_entity[0],
+                        target_entity_id=kg_dst_entity[0],
+                        allow_vaults=allow_vaults,
+                    )
+                elif kg_dst_entity is None:
+                    # Target doesn't have a KG entity yet: upsert target with merged aliases and merge source into it
+                    dst_kg = self.upsert_kg_entity(
+                        kind="person",
+                        name=merged_profile.display_name,
+                        aliases=list(dict.fromkeys([*merged_profile.aliases, *merged_profile.messenger_names])),
+                        scope="HOUSEHOLD",
+                    )
+                    if dst_kg and int(dst_kg) != kg_src_entity[0]:
+                        kg_merge_res = self.admin_kg_merge_entities(
+                            source_entity_id=kg_src_entity[0],
+                            target_entity_id=int(dst_kg),
+                            allow_vaults=allow_vaults,
+                        )
+            except Exception as exc:
+                log.warning("KG entity merge during person merge %s -> %s skipped: %s", src_id, dst_id, exc)
+                kg_merge_res = {"skipped": True, "reason": str(exc)}
+
+        return {
+            "ok": True,
+            "dry_run": False,
+            "source_person_id": src_id,
+            "source_display_name": src.display_name,
+            "target_person_id": dst_id,
+            "target_display_name": dst.display_name,
+            "person": merged_profile.to_dict(),
+            "updated": {
+                "messages_archive": msgs_updated,
+                "memory_l1": l1_updated,
+                "memory_l2": l2_updated,
+                "memory_l3": l3_updated,
+                "sentiment_records": sent_rec_updated,
+                "sentiment_threads": sent_th_updated,
+            },
+            "kg_merge": kg_merge_res,
+        }
 
     def load_whatsapp_lid_map(self) -> dict[str, str]:
         """Return `{lid: pn, 'lid-<lid>': pn}` from `mautrix_whatsapp.whatsmeow_lid_map` (read-only)."""

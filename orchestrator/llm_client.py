@@ -12,16 +12,21 @@ and enforces the invariants discovered during skill testing:
 from __future__ import annotations
 
 import base64
+import http.client
 import json
 import logging
 import os
 import re
+import socket
 import ssl
 import sys
 import threading
+import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
+
+from .priority_guard import SentimentPreemptedError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "prompts") not in sys.path:
@@ -166,6 +171,7 @@ class LocalLLMClient:
                 timeout = 360
         self.timeout = max(30, int(timeout))
         self._locks = {"continuous": threading.Lock(), "night": threading.Lock(), "weekly": threading.Lock()}
+        self._bg_lock = threading.Lock()
 
     def _ssl_context(self, url: str) -> ssl.SSLContext | None:
         if not url.startswith("https://"):
@@ -281,6 +287,145 @@ class LocalLLMClient:
             except Exception as exc:
                 log.warning("Weekly model (%s) unavailable (%s); falling back to Gemma (%s)", self.weekly_url, exc, self.urls["night"])
         return self._post_chat(self.urls[slot], body, lock_key=slot)
+
+    def post_chat_interruptible(
+        self,
+        url: str,
+        body: Mapping[str, Any],
+        *,
+        should_abort: Callable[[], bool] | None = None,
+        abort_reason_fn: Callable[[], tuple[str, str]] | None = None,
+        poll_interval: float = 0.15,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
+        """Send an OpenAI-compatible chat request that aborts immediately mid-generation if `should_abort()` fires.
+
+        Closes the underlying TCP socket from a lightweight watchdog thread so `llama-server`
+        cancels slot inference immediately and frees CPU/RAM for higher-priority critical/dreaming jobs.
+        Uses `_bg_lock` (never critical `_locks`) so voice/chat turns are never blocked by Python locks.
+        """
+        if should_abort is not None and should_abort():
+            r_code, r_det = abort_reason_fn() if abort_reason_fn is not None else ("higher_priority", "")
+            raise SentimentPreemptedError(r_code, r_det)
+
+        parsed = urllib.parse.urlparse(f"{url.rstrip('/')}/v1/chat/completions")
+        is_https = parsed.scheme.lower() == "https"
+        host = parsed.hostname or "127.0.0.1"
+        port = parsed.port or (443 if is_https else 80)
+        path = parsed.path or "/v1/chat/completions"
+        if parsed.query:
+            path = f"{path}?{parsed.query}"
+        payload_bytes = json.dumps(body).encode("utf-8")
+        eff_timeout = max(10, int(timeout if timeout is not None else self.timeout))
+
+        done_ev = threading.Event()
+        aborted_flag = threading.Event()
+        conn_holder: list[http.client.HTTPConnection | None] = [None]
+        conn_lock = threading.Lock()
+
+        def _force_close() -> None:
+            with conn_lock:
+                c = conn_holder[0]
+            if c is None:
+                return
+            try:
+                sock = getattr(c, "sock", None)
+                if sock is not None:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                c.close()
+            except Exception:
+                pass
+
+        def _watchdog() -> None:
+            if should_abort is None:
+                return
+            while not done_ev.wait(max(0.05, float(poll_interval))):
+                try:
+                    if should_abort():
+                        aborted_flag.set()
+                        _force_close()
+                        return
+                except Exception:
+                    return
+
+        with self._bg_lock:
+            if should_abort is not None and should_abort():
+                r_code, r_det = abort_reason_fn() if abort_reason_fn is not None else ("higher_priority", "")
+                raise SentimentPreemptedError(r_code, r_det)
+
+            if is_https:
+                conn: http.client.HTTPConnection = http.client.HTTPSConnection(
+                    host, port, timeout=eff_timeout, context=self._ssl_context(url)
+                )
+            else:
+                conn = http.client.HTTPConnection(host, port, timeout=eff_timeout)
+            with conn_lock:
+                conn_holder[0] = conn
+
+            wd_thread: threading.Thread | None = None
+            if should_abort is not None:
+                wd_thread = threading.Thread(target=_watchdog, name="llm-preempt-wd", daemon=True)
+                wd_thread.start()
+
+            try:
+                conn.request("POST", path, body=payload_bytes, headers={"Content-Type": "application/json"})
+                resp = conn.getresponse()
+                raw = resp.read()
+                if aborted_flag.is_set() or (should_abort is not None and should_abort()):
+                    r_code, r_det = abort_reason_fn() if abort_reason_fn is not None else ("higher_priority", "")
+                    raise SentimentPreemptedError(r_code, r_det)
+                if resp.status >= 400:
+                    raise RuntimeError(f"LLM HTTP {resp.status}: {raw.decode('utf-8', 'replace')[:220]}")
+                return json.loads(raw.decode("utf-8"))
+            except SentimentPreemptedError:
+                raise
+            except Exception as exc:
+                if aborted_flag.is_set() or (should_abort is not None and should_abort()):
+                    r_code, r_det = abort_reason_fn() if abort_reason_fn is not None else ("higher_priority", "")
+                    raise SentimentPreemptedError(r_code, r_det) from exc
+                raise
+            finally:
+                done_ev.set()
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                if wd_thread is not None:
+                    wd_thread.join(timeout=0.5)
+
+    def run_skill_interruptible(
+        self,
+        skill_name: str,
+        inputs: Mapping[str, Any],
+        *,
+        slot_override: str | None = None,
+        url_override: str | None = None,
+        extra_body: Mapping[str, Any] | None = None,
+        should_abort: Callable[[], bool] | None = None,
+        abort_reason_fn: Callable[[], tuple[str, str]] | None = None,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
+        """Run a prompt skill interruptibly against a chosen local LLM slot (`night` / `continuous` / `weekly`)."""
+        slot, body = self.build_skill_request(skill_name, inputs, extra_body=extra_body)
+        if url_override:
+            target_url = str(url_override).rstrip("/")
+        elif slot_override == "weekly":
+            if not self.weekly_url:
+                raise RuntimeError("Model Qwen3.8-Flash (weekly_url) nie jest skonfigurowany")
+            target_url = self.weekly_url
+        else:
+            eff_slot = slot_override if (slot_override and slot_override in self.urls) else slot
+            target_url = self.urls[eff_slot]
+        return self.post_chat_interruptible(
+            target_url,
+            body,
+            should_abort=should_abort,
+            abort_reason_fn=abort_reason_fn,
+            timeout=timeout,
+        )
 
     def warmup_bocian_kv_cache(self, *, tools_schema: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Warm Bocian's KV cache for BOTH interactive prefixes used by TurnHandler:
