@@ -495,10 +495,17 @@ class PostgresStore:
             )
 
     def delete_person(self, person_id: str) -> bool:
+        from .household import get_household_config  # noqa: PLC0415
+
         pid = (person_id or "").strip().lower()
-        if pid in ("przemek", "marta"):
-            raise PermissionError("Nie można usunąć głównych domowników (przemek / marta)")
+        hh = get_household_config()
+        if pid in hh.adult_ids:
+            raise PermissionError(f"Nie można usunąć głównego domownika ({hh.display_name(pid)})")
         with self._tx() as cur:
+            cur.execute("SELECT voice_access FROM persons WHERE person_id = %s", (pid,))
+            row = cur.fetchone()
+            if row and str(row[0] or "").lower() == "full":
+                raise PermissionError(f"Nie można usunąć domownika z pełnym dostępem głosowym ({pid})")
             cur.execute("DELETE FROM persons WHERE person_id = %s", (pid,))
             return cur.rowcount > 0
 
@@ -514,22 +521,25 @@ class PostgresStore:
         """Manually merge `source_person_id` into `target_person_id` across `persons` and all memory/chat/sentiment tables.
 
         Invariants:
-        - Protected primary owners (`przemek`, `marta`) CANNOT be the deleted source (they may be the target).
+        - Protected adult household owners (`voice_access='full'`) CANNOT be the deleted source (they may be the target).
         - All phones, WhatsApp IDs, Messenger IDs/names, Signal ID, and aliases (including source's display name)
           are combined losslessly onto the target profile.
         - All historical references (`messages_archive`, `memory_l1`, `memory_l2`, `memory_l3`, `sentiment_records`,
           `sentiment_threads`, and optionally matching `kg_entities`) are rewritten atomically before deleting source.
         """
+        from .household import get_household_config  # noqa: PLC0415
+
         src_id = (source_person_id or "").strip().lower()
         dst_id = (target_person_id or "").strip().lower()
         if not src_id or not dst_id:
             raise ValueError("Wybierz kontakt źródłowy i docelowy do scalenia")
         if src_id == dst_id:
             raise ValueError("Kontakt źródłowy i docelowy muszą być różne")
-        if src_id in ("przemek", "marta"):
+        hh = get_household_config()
+        if src_id in hh.adult_ids:
             raise PermissionError(
-                f"Nie można usunąć głównego domownika ({src_id}) jako źródła scalania. "
-                "Możesz natomiast scalić duplikat DO profilu Przemka lub Marty."
+                f"Nie można usunąć głównego domownika ({hh.display_name(src_id)}) jako źródła scalania. "
+                "Możesz natomiast scalić duplikat DO profilu domownika."
             )
 
         reg = self.load_persons()
@@ -537,6 +547,8 @@ class PostgresStore:
         dst = reg.get(dst_id)
         if src is None:
             raise ValueError(f"Nie znaleziono kontaktu źródłowego: {src_id!r}")
+        if src.voice_access == "full":
+            raise PermissionError(f"Nie można usunąć domownika z pełnym dostępem ({src.display_name}) jako źródła scalania.")
         if dst is None:
             raise ValueError(f"Nie znaleziono kontaktu docelowego: {dst_id!r}")
 
@@ -2386,7 +2398,7 @@ class PostgresStore:
                     target_type TEXT NOT NULL CHECK (target_type IN ('l3', 'l2')),
                     target_id TEXT NOT NULL,
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
-                        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                        CHECK (scope = 'HOUSEHOLD' OR scope ~ '^PRIVATE:[a-z0-9_]+$'),
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     PRIMARY KEY (entity_id, target_type, target_id)
                 );
@@ -2470,7 +2482,7 @@ class PostgresStore:
                     is_group BOOLEAN NOT NULL DEFAULT FALSE,
                     l2_session_id TEXT,
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
-                        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                        CHECK (scope = 'HOUSEHOLD' OR scope ~ '^PRIVATE:[a-z0-9_]+$'),
                     started_at TIMESTAMPTZ NOT NULL,
                     ended_at TIMESTAMPTZ NOT NULL,
                     turn_count INTEGER NOT NULL DEFAULT 1,
@@ -2516,7 +2528,7 @@ class PostgresStore:
                     speaker_id TEXT,
                     speaker_name TEXT NOT NULL DEFAULT '?',
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD'
-                        CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                        CHECK (scope = 'HOUSEHOLD' OR scope ~ '^PRIVATE:[a-z0-9_]+$'),
                     occurred_at TIMESTAMPTZ NOT NULL,
                     score DOUBLE PRECISION NOT NULL,
                     raw_score DOUBLE PRECISION,
@@ -2558,7 +2570,7 @@ class PostgresStore:
                     provider TEXT NOT NULL DEFAULT 'google' CHECK (provider IN ('google')),
                     auth_type TEXT NOT NULL DEFAULT 'oauth2' CHECK (auth_type IN ('oauth2', 'service_account')),
                     label TEXT NOT NULL,
-                    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id IN ('household', 'przemek', 'marta')),
+                    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id <> ''),
                     email TEXT NOT NULL DEFAULT '',
                     credentials_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'connected', 'error')),
@@ -2572,8 +2584,8 @@ class PostgresStore:
                     name TEXT NOT NULL,
                     source_type TEXT NOT NULL CHECK (source_type IN ('ics', 'google')),
                     category TEXT NOT NULL DEFAULT 'shared' CHECK (category IN ('shared', 'private', 'work', 'family')),
-                    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id IN ('household', 'przemek', 'marta')),
-                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                    owner_id TEXT NOT NULL DEFAULT 'household' CHECK (owner_id <> ''),
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (scope = 'HOUSEHOLD' OR scope ~ '^PRIVATE:[a-z0-9_]+$'),
                     access_mode TEXT NOT NULL DEFAULT 'read_only' CHECK (access_mode IN ('read_only', 'read_write')),
                     is_work_busy BOOLEAN NOT NULL DEFAULT FALSE,
                     is_default_write BOOLEAN NOT NULL DEFAULT FALSE,
@@ -2704,13 +2716,47 @@ class PostgresStore:
                     ON expenses (external_receipt_key)
                     WHERE external_receipt_key IS NOT NULL;
 
+                -- Relax legacy hardcoded przemek/marta CHECK constraints so any household works without schema edits
+                DO $$
+                DECLARE
+                    rec RECORD;
+                BEGIN
+                    FOR rec IN
+                        SELECT conrelid::regclass AS tbl, conname, pg_get_constraintdef(oid) AS def
+                        FROM pg_constraint
+                        WHERE contype = 'c'
+                          AND connamespace = 'public'::regnamespace
+                          AND pg_get_constraintdef(oid) ILIKE '%przemek%'
+                    LOOP
+                        EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', rec.tbl, rec.conname);
+                        IF rec.def ILIKE '%PRIVATE:przemek%' THEN
+                            IF rec.def ILIKE '%default_scope%' THEN
+                                EXECUTE format(
+                                    'ALTER TABLE %s ADD CONSTRAINT %I CHECK (default_scope = ''HOUSEHOLD'' OR default_scope ~ ''^PRIVATE:[a-z0-9_]+$'')',
+                                    rec.tbl, rec.conname
+                                );
+                            ELSE
+                                EXECUTE format(
+                                    'ALTER TABLE %s ADD CONSTRAINT %I CHECK (scope = ''HOUSEHOLD'' OR scope ~ ''^PRIVATE:[a-z0-9_]+$'')',
+                                    rec.tbl, rec.conname
+                                );
+                            END IF;
+                        ELSIF rec.def ILIKE '%voice_access%' THEN
+                            EXECUTE format(
+                                'ALTER TABLE %s ADD CONSTRAINT %I CHECK (voice_access <> ''full'' OR LOWER(relation) IN (''domownik'', ''właściciel'', ''wlasciciel'', ''partner'', ''mąż'', ''maz'', ''żona'', ''zona'', ''owner'', ''adult'', ''parent'') OR person_id IN (''przemek'', ''marta''))',
+                                rec.tbl, rec.conname
+                            );
+                        END IF;
+                    END LOOP;
+                END $$;
+
                 -- E-Receipts Provider Accounts (Lidl Plus / Moja Biedronka: OAuth2 PKCE, Bearer/Refresh Token, or IMAP Email)
                 CREATE TABLE IF NOT EXISTS receipt_provider_accounts (
                     account_id SERIAL PRIMARY KEY,
                     provider TEXT NOT NULL CHECK (provider IN ('lidl', 'biedronka')),
                     label TEXT NOT NULL,
-                    owner_id TEXT NOT NULL DEFAULT 'przemek' CHECK (owner_id IN ('przemek', 'marta')),
-                    default_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (default_scope IN ('HOUSEHOLD', 'PRIVATE:przemek', 'PRIVATE:marta')),
+                    owner_id TEXT NOT NULL DEFAULT 'przemek' CHECK (owner_id <> ''),
+                    default_scope TEXT NOT NULL DEFAULT 'HOUSEHOLD' CHECK (default_scope = 'HOUSEHOLD' OR default_scope ~ '^PRIVATE:[a-z0-9_]+$'),
                     default_beneficiary TEXT NOT NULL DEFAULT 'wspolne',
                     country TEXT NOT NULL DEFAULT 'PL',
                     language TEXT NOT NULL DEFAULT 'pl',
@@ -6170,6 +6216,26 @@ class PostgresStore:
                 """
             )
             l3_tot, l3_conf, l3_emb, l3_min, l3_max, l3_hh, l3_vp, l3_vm = cur.fetchone()
+            l3_vaults_by_owner: dict[str, int] = {}
+            if include_vaults:
+                cur.execute(
+                    f"""
+                    SELECT CASE
+                             WHEN scope LIKE 'PRIVATE:%%' THEN SUBSTRING(scope FROM 9)
+                             WHEN owner_id IS NOT NULL AND owner_id <> '' THEN LOWER(owner_id)
+                             ELSE 'other'
+                           END AS v_owner,
+                           COUNT(*)
+                    FROM memory_l3
+                    WHERE {l3_where}
+                      AND (scope LIKE 'PRIVATE:%%' OR 'SECRET' = ANY(flags))
+                    GROUP BY v_owner
+                    """
+                )
+                for vo, vcnt in cur.fetchall():
+                    if vo:
+                        l3_vaults_by_owner[str(vo).lower()] = int(vcnt or 0)
+
             cur.execute(
                 f"""
                 SELECT category, COUNT(*)
@@ -6229,6 +6295,16 @@ class PostgresStore:
             "by_category": l3_cats,
         }
         if include_vaults:
+            from .household import get_household_config  # noqa: PLC0415
+
+            hh = get_household_config()
+            ordered_vaults: dict[str, int] = {}
+            for aid in hh.adult_ids:
+                ordered_vaults[aid] = int(l3_vaults_by_owner.get(aid, 0))
+            for k_vo, v_vo in l3_vaults_by_owner.items():
+                if k_vo not in ordered_vaults:
+                    ordered_vaults[k_vo] = int(v_vo)
+            l3_out["vaults_by_owner"] = ordered_vaults
             l3_out["vault_przemek"] = int(l3_vp or 0)
             l3_out["vault_marta"] = int(l3_vm or 0)
             l3_out["vault_total"] = int((l3_tot or 0) - (l3_hh or 0))

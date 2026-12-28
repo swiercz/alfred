@@ -363,18 +363,23 @@ def _parse_json_object(raw: str) -> dict[str, Any]:
 
 def _enforce_dreaming_scope(nf: dict[str, Any]) -> tuple[str, str]:
     """Resolve `(scope, owner_id)` with Fail-Safe Private whenever `secret_cue` is present."""
+    from .household import get_household_config  # noqa: PLC0415
+
+    hh = get_household_config()
+    vault_owners = set(hh.adult_ids) | set(_VAULT_OWNERS)
+    primary = hh.primary_adult_id
     scope = str(nf.get("scope") or "HOUSEHOLD")
     about = str(nf.get("about") or "").strip().lower()
     if ":" in scope:
-        owner = scope.split(":", 1)[1].strip().lower() or "przemek"
-    elif about in _VAULT_OWNERS:
+        owner = scope.split(":", 1)[1].strip().lower() or primary
+    elif about in vault_owners:
         owner = about
     else:
-        owner = "przemek"
+        owner = primary
 
     if nf.get("secret_cue") is not None and not scope.startswith("PRIVATE:"):
         # Fail-Safe Private (DESIGN.md 3.3.B): any secret fact MUST land in a private vault
-        vault_owner = owner if owner in _VAULT_OWNERS else "przemek"
+        vault_owner = owner if owner in vault_owners else primary
         scope = f"PRIVATE:{vault_owner}"
         owner = vault_owner
     return scope, owner
@@ -846,8 +851,10 @@ class DreamingJob:
             chat_name = sanitize_untrusted(str(batch.get("chat_name") or chat_id or plat))[:80]
             if person_reg is not None:
                 chat_name = person_reg.replace_known_phones_in_text(chat_name)[:80]
+            from .household import is_valid_scope_syntax  # noqa: PLC0415
+
             batch_scope = str(batch.get("scope") or "HOUSEHOLD")
-            if batch_scope not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            if not is_valid_scope_syntax(batch_scope):
                 batch_scope = "HOUSEHOLD"
             msg_ids = [int(m["msg_id"]) for m in msgs]
 

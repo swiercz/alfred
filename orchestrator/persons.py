@@ -8,12 +8,19 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Literal, Mapping, Sequence
 
+from .household import ADULT_RESIDENT_RELATIONS, get_household_config
+
 VoiceAccess = Literal["none", "basic", "full"]
 GrammaticalGender = Literal["m", "f"]
 AddressForm = Literal["ty", "pan", "pani"]
 
 # Only primary adult household owners may hold voice_access='full' (DESIGN.md 4.2)
 FULL_ACCESS_OWNERS = frozenset({"przemek", "marta"})
+
+
+def get_full_access_owners() -> frozenset[str]:
+    """Return dynamic set of adult household owner IDs permitted to hold `voice_access='full'`."""
+    return frozenset(get_household_config().adult_ids)
 
 _BRIDGE_SUFFIX_RE = re.compile(r"\s*\((?:WA|FB|Messenger|Signal|WhatsApp)\)\s*$", re.IGNORECASE)
 _PHONE_LIKE_RE = re.compile(r"(?:\+|00)?\d[\d\s\-().]{6,18}\d")
@@ -135,9 +142,11 @@ class PersonProfile:
     notes: str = ""
 
     def __post_init__(self) -> None:
-        if self.voice_access == "full" and self.person_id not in FULL_ACCESS_OWNERS:
+        allowed_owners = get_full_access_owners()
+        rel_low = (self.relation or "").strip().lower()
+        if self.voice_access == "full" and self.person_id not in allowed_owners and rel_low not in ADULT_RESIDENT_RELATIONS:
             raise ValueError(
-                f"voice_access='full' is restricted to {sorted(FULL_ACCESS_OWNERS)}, got {self.person_id!r}"
+                f"voice_access='full' is restricted to adult household owners ({sorted(allowed_owners)}), got {self.person_id!r}"
             )
         if self.voice_access not in ("none", "basic", "full"):
             raise ValueError(f"invalid voice_access: {self.voice_access!r}")
@@ -430,15 +439,16 @@ class PersonRegistry:
         """
         household_rels = {"domownik", "właściciel", "żona", "mąż", "partner", "partnerka", "syn", "córka", "dziecko"}
         entries: list[str] = []
+        owners = get_full_access_owners()
         ordered = sorted(
             self._profiles.values(),
             key=lambda p: (
-                0 if p.person_id in FULL_ACCESS_OWNERS else (1 if p.relation.lower() in household_rels else 2),
+                0 if p.person_id in owners else (1 if p.relation.lower() in household_rels else 2),
                 p.display_name.lower(),
             ),
         )
         for p in ordered:
-            if p.person_id not in FULL_ACCESS_OWNERS and p.relation.lower() not in household_rels:
+            if p.person_id not in owners and p.relation.lower() not in household_rels:
                 continue
             g_lbl = "rodzaj męski" if p.grammatical_gender == "m" else "rodzaj żeński"
             rel = (p.relation or "domownik").strip()
@@ -452,42 +462,43 @@ class PersonRegistry:
 
 
 def default_household_registry() -> PersonRegistry:
-    """Default synthetic/household profiles matching DESIGN.md 4.2."""
+    """Build default household profiles dynamically from `ALFRED_HOUSEHOLD_MEMBERS`."""
+    hh = get_household_config()
     reg = PersonRegistry()
-    reg.add(
-        PersonProfile(
-            person_id="przemek",
-            display_name="Przemek",
-            voice_access="full",
-            relation="domownik",
-            grammatical_gender="m",
-            name_forms={"D": "Przemka", "C": "Przemkowi", "B": "Przemka", "N": "Przemkiem", "Ms": "Przemku", "W": "Przemku"},
-            notify_service="signal:przemek",
-            phone_number="+48665763670",
-            signal_id="+48665763670",
+    # Optional Polish declension & phone hints only applied if those IDs are configured
+    known_forms: dict[str, dict[str, Any]] = {
+        "przemek": {
+            "gender": "m",
+            "forms": {"D": "Przemka", "C": "Przemkowi", "B": "Przemka", "N": "Przemkiem", "Ms": "Przemku", "W": "Przemku"},
+            "phone": "+48665763670",
+        },
+        "marta": {
+            "gender": "f",
+            "forms": {"D": "Marty", "C": "Marcie", "B": "Martę", "N": "Martą", "Ms": "Marcie", "W": "Marto"},
+            "phone": "+48517459221",
+        },
+        "romek": {
+            "gender": "m",
+            "relation": "syn",
+            "forms": {"D": "Romka", "C": "Romkowi", "B": "Romka", "N": "Romkiem", "Ms": "Romku", "W": "Romku"},
+        },
+    }
+    for m in hh.members:
+        hint = known_forms.get(m.member_id, {})
+        gender = hint.get("gender") or ("f" if m.display_name.lower().endswith("a") else "m")
+        rel = hint.get("relation") or ("domownik" if m.is_adult else "dziecko")
+        phone = hint.get("phone") if m.is_adult else None
+        reg.add(
+            PersonProfile(
+                person_id=m.member_id,
+                display_name=m.display_name,
+                voice_access="full" if m.is_adult else "none",
+                relation=rel,
+                grammatical_gender=gender,  # type: ignore[arg-type]
+                name_forms=dict(hint.get("forms") or {}),
+                notify_service=f"signal:{m.member_id}" if m.is_adult else None,
+                phone_number=phone,
+                signal_id=phone,
+            )
         )
-    )
-    reg.add(
-        PersonProfile(
-            person_id="marta",
-            display_name="Marta",
-            voice_access="full",
-            relation="domownik",
-            grammatical_gender="f",
-            name_forms={"D": "Marty", "C": "Marcie", "B": "Martę", "N": "Martą", "Ms": "Marcie", "W": "Marto"},
-            notify_service="signal:marta",
-            phone_number="+48517459221",
-            signal_id="+48517459221",
-        )
-    )
-    reg.add(
-        PersonProfile(
-            person_id="romek",
-            display_name="Romek",
-            voice_access="none",
-            relation="syn",
-            grammatical_gender="m",
-            name_forms={"D": "Romka", "C": "Romkowi", "B": "Romka", "N": "Romkiem", "Ms": "Romku", "W": "Romku"},
-        )
-    )
     return reg

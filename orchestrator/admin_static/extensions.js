@@ -52,11 +52,14 @@
       if (d.sidebar_badges) ext.renderSidebarBadges(d.sidebar_badges);
       if (typeof d.debug_mode === "boolean") setDebugModeUI(d.debug_mode);
 
-      // Greeting + live context strip
+      // Greeting + live context strip (personalized for logged-in resident)
       const hr = new Date().getHours();
-      const greet = hr < 12 ? "Dzień dobry" : (hr < 18 ? "Dzień dobry" : "Dobry wieczór");
+      const greet = hr < 12 ? "Dzień dobry" : (hr < 18 ? "Cześć" : "Dobry wieczór");
+      const curName = window.AlfredAuth?.getCurrentUserName?.() || "";
       const dateStr = new Date().toLocaleDateString("pl-PL", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-      if ($("#home-greeting")) $("#home-greeting").textContent = `${greet}! Dziś jest ${dateStr}`;
+      if ($("#home-greeting")) {
+        $("#home-greeting").textContent = `${greet}${curName ? ", " + curName : ""}! Dziś jest ${dateStr}`;
+      }
 
       const pres = d.presence || {};
       const tts = d.tts || {};
@@ -705,7 +708,10 @@
         </div>`
       : "";
 
-    pop.innerHTML = `${headHtml}<div class="jobs-pop-body">${slotsHtml}${activeHtml}${recentHtml}</div>${footHtml}`;
+    const nextHtml = `${headHtml}<div class="jobs-pop-body">${slotsHtml}${activeHtml}${recentHtml}</div>${footHtml}`;
+    if (pop._lastJobsHtml === nextHtml && !forceRender) return;
+    pop._lastJobsHtml = nextHtml;
+    pop.innerHTML = nextHtml;
     const nextBody = pop.querySelector(".jobs-pop-body");
     if (nextBody && prevScrollTop > 0) {
       nextBody.scrollTop = prevScrollTop;
@@ -1252,8 +1258,8 @@
         method: "POST",
         body: JSON.stringify({
           question: q,
-          speaker: $("#rag-test-speaker")?.value || "przemek",
-          house_mode: $("#rag-test-mode")?.value || "SOLO_PRZEMEK",
+          speaker: $("#rag-test-speaker")?.value || window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek",
+          house_mode: $("#rag-test-mode")?.value || window.AlfredHousehold?.primarySoloMode?.() || "SOLO_PRZEMEK",
           channel: $("#rag-test-channel")?.value || "public",
         }),
       });
@@ -1392,7 +1398,9 @@
       stage.innerHTML = msgs.length
         ? msgs
             .map((m) => {
-              const isRes = ["przemek", "marta"].includes(String(m.sender_person_id || "").toLowerCase());
+              const isRes = window.AlfredHousehold
+                ? window.AlfredHousehold.isAdult(m.sender_person_id)
+                : ["przemek", "marta"].includes(String(m.sender_person_id || "").toLowerCase());
               const kindTag = m.kind === "voice" ? '<span class="pill pill-warn">🎙️ Głosówka F25</span>' : (m.kind === "image" ? '<span class="pill pill-blue">🖼️ Zdjęcie</span>' : (m.kind === "video" ? '<span class="pill pill-purple">🎬 Wideo</span>' : (m.kind === "file" ? '<span class="pill pill-muted">📎 Plik</span>' : "")));
               const thumb = m.has_media
                 ? `<img class="chat-msg-thumb mt-4" src="/api/media/message/${m.msg_id}?thumb=1&w=260&h=220" data-lightbox-msg="${m.msg_id}" alt="Zdjęcie" loading="lazy" />`
@@ -1565,13 +1573,16 @@
   function addCalendarRow(url = "", owner = "", isWorkBusy = false) {
     const wrap = $("#calendars-rows-wrap");
     if (!wrap) return;
+    const adults = window.AlfredHousehold?.adults?.() || [{ id: "przemek", display_name: "Przemek" }, { id: "marta", display_name: "Marta" }];
+    const adultOpts = adults
+      .map((m) => `<option value="${esc(m.id)}" ${owner === m.id && !isWorkBusy ? "selected" : ""}>🔐 ${esc(m.display_name)}</option>`)
+      .join("");
     const row = document.createElement("div");
     row.className = "kv-edit-row";
     row.innerHTML = `
       <select class="select-sm cal-owner-in" style="width:130px">
         <option value="" ${!owner && !isWorkBusy ? "selected" : ""}>🏠 Wspólny</option>
-        <option value="przemek" ${owner === "przemek" && !isWorkBusy ? "selected" : ""}>🔐 Przemek</option>
-        <option value="marta" ${owner === "marta" && !isWorkBusy ? "selected" : ""}>🔐 Marta</option>
+        ${adultOpts}
         <option value="work_busy" ${isWorkBusy ? "selected" : ""}>💼 Praca (busy)</option>
       </select>
       <input type="text" class="cal-url-in" value="${esc(url)}" placeholder="https://…/calendar.ics" />
@@ -1613,7 +1624,7 @@
     try {
       const res = await apiJson("/api/proactive/briefing", {
         method: "POST",
-        body: JSON.stringify({ speaker: "przemek", speak: !!speak }),
+        body: JSON.stringify({ speaker: window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek", speak: !!speak }),
       });
       if (res.wav_b64) {
         audioQueue.unlock();
@@ -1955,7 +1966,7 @@
       try {
         const res = await apiJson("/api/proactive/briefing", {
           method: "POST",
-          body: JSON.stringify({ speaker: "przemek", speak: !!speak }),
+          body: JSON.stringify({ speaker: window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek", speak: !!speak }),
         });
         if (res.wav_b64) { audioQueue.unlock(); audioQueue.stop(); audioQueue.enqueueBase64Wav(res.wav_b64); }
         box.innerHTML = `<div class="alert alert-ok"><strong>☀️ Poranny briefing:</strong><div class="mt-4" style="white-space:pre-wrap">${esc(res.text)}</div></div>`;

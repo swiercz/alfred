@@ -54,6 +54,11 @@ from orchestrator.connectors import (
     parse_ics_events,
     save_receipt_ocr_config,
 )
+from orchestrator.household import (
+    get_household_config,
+    is_valid_scope_syntax,
+    parse_solo_mode_owner,
+)
 from orchestrator.household_ledger import (
     BENEFICIARY_LABELS,
     EXPENSE_BENEFICIARIES,
@@ -1164,7 +1169,7 @@ class AdminExtensions:
             norm_filters["fact_ids_count"] = len(clean_ids)
         else:
             sc = (scope or "").strip()
-            if sc in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+            if is_valid_scope_syntax(sc):
                 if sc != "HOUSEHOLD" and not include_vaults:
                     clauses.append("FALSE")
                 else:
@@ -1741,9 +1746,9 @@ class AdminExtensions:
         if cat not in VALID_L3_CATEGORIES:
             cat = "fact"
         sc = (scope or "HOUSEHOLD").strip()
-        if sc not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+        if not is_valid_scope_syntax(sc):
             raise ValueError(f"Nieprawidłowy zakres scope: {sc!r}")
-        owner = (owner_id or "przemek").strip().lower()
+        owner = (owner_id or get_household_config().primary_adult_id).strip().lower()
         if sc.startswith("PRIVATE:"):
             owner = sc.split(":", 1)[1].strip().lower()
         clean_flags = [f.strip().upper() for f in (flags or []) if f.strip().upper() in VALID_PRIVACY_FLAGS]
@@ -2186,19 +2191,22 @@ class AdminExtensions:
             raise ValueError("Wpisz zapytanie testowe")
         t0 = time.monotonic()
 
+        hh = get_household_config()
+        raw_hm = str(house_mode or "").strip().upper()
+        solo_owner = parse_solo_mode_owner(raw_hm)
         try:
-            mode_enum = HouseMode(house_mode)
+            mode_enum = HouseMode(raw_hm)
         except ValueError:
-            mode_enum = HouseMode.SOLO_PRZEMEK
+            mode_enum = HouseMode.SOLO if solo_owner else HouseMode.SOLO_PRZEMEK
 
-        sp = (speaker or "przemek").strip().lower()
-        present = {sp}
+        sp = (speaker or hh.primary_adult_id).strip().lower()
+        present = {solo_owner} if solo_owner else {sp}
         if mode_enum == HouseMode.FAMILY:
-            present = {"przemek", "marta"}
+            present = set(hh.adult_ids)
         elif mode_enum in (HouseMode.GUESTS, HouseMode.RELATIVES, HouseMode.STRANGERS):
             present = {sp, "guest"}
         if children_present:
-            present.add("romek")
+            present.update(hh.child_ids or ("child",))
 
         privacy = PrivacyState(
             mode=mode_enum,
@@ -2206,6 +2214,7 @@ class AdminExtensions:
             children_present=bool(children_present),
             remote_audience=bool(remote_audience),
             private_mode=bool(private_mode),
+            solo_owner_id=solo_owner,
         )
         ch = "private" if str(channel).strip().lower() == "private" else "public"
 
@@ -3137,7 +3146,7 @@ class AdminExtensions:
             is_wb = bool(c.get("is_work_busy", False))
             if is_wb:
                 specs.append(f"work_busy:{url}")
-            elif owner in ("przemek", "marta"):
+            elif owner in get_household_config().adult_ids:
                 specs.append(f"{owner}:{url}")
             else:
                 specs.append(url)
@@ -3196,8 +3205,9 @@ class AdminExtensions:
                 return out
         return self._generate_morning_briefing_impl(speaker=speaker, speak=speak)
 
-    def _generate_morning_briefing_impl(self, *, speaker: str = "przemek", speak: bool = False) -> dict[str, Any]:
-        sp = (speaker or "przemek").strip().lower()
+    def _generate_morning_briefing_impl(self, *, speaker: str = "", speak: bool = False) -> dict[str, Any]:
+        hh = get_household_config()
+        sp = (speaker or hh.primary_adult_id).strip().lower()
         try:
             ov = self.ctx.proactive_overview(days=7, force_refresh_calendar=False)
         except TypeError:
@@ -3205,7 +3215,21 @@ class AdminExtensions:
         now = dt.datetime.now().astimezone()
         days_pl = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
         day_name = days_pl[now.weekday()]
-        greet_name = "Przemku" if sp == "przemek" else ("Marto" if sp == "marta" else "")
+        greet_name = ""
+        try:
+            reg = self.ctx.pg.load_persons() if hasattr(self.ctx.pg, "load_persons") else None
+            prof = reg.get(sp) if reg is not None else None
+            if prof is not None:
+                greet_name = (prof.name_forms or {}).get("W") or prof.display_name or ""
+        except Exception:
+            pass
+        if not greet_name and sp:
+            if sp == "przemek":
+                greet_name = "Przemku"
+            elif sp == "marta":
+                greet_name = "Marto"
+            else:
+                greet_name = hh.display_name(sp)
         greet = f"Dzień dobry{', ' + greet_name if greet_name else ''}! Dziś jest {day_name}, {now.strftime('%d.%m.%Y')}."
 
         upcoming = ov.get("upcoming") or []
@@ -3821,7 +3845,7 @@ class AdminExtensions:
                 plat = str(ov.get("platform") or "").strip().lower()
                 cid = str(ov.get("chat_id") or "").strip()
                 sc = str(ov.get("scope") or "").strip()
-                if plat in ("whatsapp", "messenger", "signal") and cid and sc in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+                if plat in ("whatsapp", "messenger", "signal") and cid and is_valid_scope_syntax(sc):
                     self.ctx.pg.set_chat_scope_override(platform=plat, chat_id=cid, scope=sc)
                     overrides_applied += 1
 
@@ -4528,11 +4552,19 @@ class AdminExtensions:
         board, hh = self._signal_board()
         exp_board = next((b for b in board.list_boards() if str(b.get("board_key") or "").startswith("household:expenses:")), None)
 
-        # Build payer & beneficiary catalogs dynamically from persons directory + built-in defaults
+        # Build payer & beneficiary catalogs dynamically from HouseholdConfig + persons directory
+        hh_cfg = get_household_config()
+        hh_api = hh_cfg.to_api_dict()
         payers: list[dict[str, str]] = []
         seen_p: set[str] = set()
-        extra_bens: list[dict[str, str]] = []
-        seen_b: set[str] = set(EXPENSE_BENEFICIARIES)
+        beneficiaries: list[dict[str, str]] = [
+            {"id": str(b["id"]), "label": str(b["label"])}
+            for b in hh_api["beneficiaries"]
+        ]
+        seen_b: set[str] = {b["id"] for b in beneficiaries}
+        for m in hh_cfg.adults:
+            seen_p.add(m.member_id)
+            payers.append({"id": m.member_id, "label": m.display_name})
         try:
             reg = self.ctx.pg.load_persons() if hasattr(self.ctx.pg, "load_persons") else None
             if reg is not None:
@@ -4545,15 +4577,9 @@ class AdminExtensions:
                         payers.append({"id": pid, "label": p.display_name or pid.capitalize()})
                     if pid not in seen_b and getattr(p, "relation", "") in ("resident", "child", "family", "relative"):
                         seen_b.add(pid)
-                        extra_bens.append({"id": pid, "label": p.display_name or pid.capitalize()})
+                        beneficiaries.append({"id": pid, "label": p.display_name or pid.capitalize()})
         except Exception:
             pass
-        for fallback_p in RESIDENT_PAYERS:
-            if fallback_p not in seen_p:
-                seen_p.add(fallback_p)
-                payers.append({"id": fallback_p, "label": fallback_p.capitalize()})
-
-        beneficiaries = [{"id": b, "label": BENEFICIARY_LABELS.get(b, b.capitalize())} for b in EXPENSE_BENEFICIARIES] + extra_bens
         redis_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
         ocr_cfg = load_receipt_ocr_config(redis_cli)
         gem_cli = getattr(self.ctx, "gemini", None)
@@ -4566,6 +4592,7 @@ class AdminExtensions:
             "cadences": list(RECURRING_CADENCES),
             "payers": payers,
             "beneficiaries": beneficiaries,
+            "household": hh_cfg.to_api_dict(),
             "receipt_ocr_config": ocr_cfg,
             "receipt_ocr_engines": list(VALID_RECEIPT_OCR_ENGINES),
             "gemini_available": gem_ready,

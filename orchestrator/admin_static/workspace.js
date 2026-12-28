@@ -563,6 +563,7 @@
   let _adminJobsLivePaused = false;
   let _adminJobsPollInFlight = false;
   let _adminJobsLastPayload = null;
+  let _adminJobsLastSig = "";
 
   function _renderPriorityBanner(prio) {
     const banner = $("#schedule-priority-banner");
@@ -583,6 +584,11 @@
   ws.renderAdminJobsDashboard = function renderAdminJobsDashboard(aj) {
     if (!aj) return;
     _adminJobsLastPayload = aj;
+    const stF = $("#admin-jobs-hist-filter")?.value || "all";
+    const mF = $("#admin-jobs-hist-model")?.value || "all";
+    const sig = JSON.stringify([stF, mF, aj.count, aj.items, aj.models, aj.priority, (aj.recent || []).slice(0, 40)]);
+    if (sig === _adminJobsLastSig) return;
+    _adminJobsLastSig = sig;
     const ext = window.AlfredExt || {};
     const fmtElapsed = ext._jobsFmtElapsed || ((s) => `${Number(s || 0).toFixed(1)} s`);
     const fmtRate = ext._jobsFmtRate || ((r, u) => (r ? `${Number(r).toFixed(2)} ${u || "elem."}/s` : ""));
@@ -742,6 +748,10 @@
     }
   }
 
+  ws.isAdminJobsPaused = function isAdminJobsPaused() {
+    return !!_adminJobsLivePaused;
+  };
+
   ws.stopScheduleLivePolling = function stopScheduleLivePolling() {
     if (_adminJobsLiveTimer) {
       clearInterval(_adminJobsLiveTimer);
@@ -751,18 +761,11 @@
 
   ws.syncScheduleLivePolling = function syncScheduleLivePolling(tab, sub) {
     const onJobsView = tab === "system" && sub === "jobs";
-    if (!onJobsView || _adminJobsLivePaused) {
-      ws.stopScheduleLivePolling();
-      _updateAdminLivePill();
-      return;
-    }
+    ws.stopScheduleLivePolling();
     _updateAdminLivePill();
-    if (!_adminJobsLiveTimer) {
-      _adminJobsLiveTimer = setInterval(() => {
-        if (!document.hidden && !_adminJobsLivePaused) {
-          _pollAdminJobsLiveOnce();
-        }
-      }, 2500);
+    // Single unified poller lives in app.js (syncJobsFastPolling) — zero duplicate /api/jobs/active requests!
+    if (typeof syncJobsFastPolling === "function") {
+      syncJobsFastPolling(onJobsView && !_adminJobsLivePaused ? 1 : Number(window.AlfredExt?._lastActiveJobs?.count || 0));
     }
   };
 
@@ -1651,14 +1654,16 @@
       if (scSel) scSel.value = "HOUSEHOLD";
       if (wbChk) wbChk.checked = false;
     } else if (cat === "work") {
-      if (ownSel && ownSel.value === "household") ownSel.value = "przemek";
-      const o = ownSel?.value || "przemek";
-      if (scSel) scSel.value = o === "marta" ? "PRIVATE:marta" : "PRIVATE:przemek";
+      const defUid = window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek";
+      if (ownSel && ownSel.value === "household") ownSel.value = defUid;
+      const o = ownSel?.value || defUid;
+      if (scSel) scSel.value = `PRIVATE:${o}`;
       if (wbChk && !$("#cal-src-id")?.value) wbChk.checked = true;
     } else if (cat === "private") {
-      if (ownSel && ownSel.value === "household") ownSel.value = "przemek";
-      const o = ownSel?.value || "przemek";
-      if (scSel) scSel.value = o === "marta" ? "PRIVATE:marta" : "PRIVATE:przemek";
+      const defUid = window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek";
+      if (ownSel && ownSel.value === "household") ownSel.value = defUid;
+      const o = ownSel?.value || defUid;
+      if (scSel) scSel.value = `PRIVATE:${o}`;
     }
   }
 
@@ -1903,9 +1908,16 @@
 
     let cls = "pill-muted";
     let ico = "🏠";
-    if (list.length === 1 && list[0] === "przemek") { cls = "pill-blue"; ico = "👨"; }
-    else if (list.length === 1 && list[0] === "marta") { cls = "pill-purple"; ico = "👩"; }
-    else if (list.length === 1 && list[0] === "romek") { cls = "pill-ok"; ico = "🧒"; }
+    if (list.length === 1) {
+      const hh = window.AlfredHousehold;
+      const who = String(list[0] || "").toLowerCase();
+      if (hh?.isChild?.(who)) { cls = "pill-ok"; ico = "🧒"; }
+      else {
+        const aIdx = (hh?.adultIds?.() || []).indexOf(who);
+        cls = aIdx === 1 ? "pill-purple" : "pill-blue";
+        ico = aIdx === 1 ? "👩" : "👤";
+      }
+    }
     else if (list.length >= 3) { cls = "pill-warn"; ico = "👨‍👩‍👦"; }
     else if (list.length === 2) { cls = "pill-blue"; ico = "👥"; }
 
@@ -2549,10 +2561,11 @@
         const mode = qaBtn.dataset.calQuickAttach || "read_write";
         const nm = qaBtn.dataset.name || "Kalendarz Google";
         const low = nm.toLowerCase();
-        const isShared = low.includes("marta") || low.includes("wspól") || low.includes("wspol") || low.includes("dom") || low.includes("rodzin");
-        const isWork = low.includes("prac") || low.includes("work") || low.includes("służb") || low.includes("sluzb");
         const acc = (calOverviewCache?.accounts || []).find((a) => String(a.account_id) === String(qaBtn.dataset.acc));
-        const own = isShared ? "household" : (acc?.owner_id || "przemek");
+        const otherAdults = (window.AlfredHousehold?.adultIds?.() || []).filter((id) => id !== (acc?.owner_id || ""));
+        const isShared = otherAdults.some((id) => low.includes(id)) || low.includes("wspól") || low.includes("wspol") || low.includes("dom") || low.includes("rodzin");
+        const isWork = low.includes("prac") || low.includes("work") || low.includes("służb") || low.includes("sluzb");
+        const own = isShared ? "household" : (acc?.owner_id || window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek");
         const cat = isWork ? "work" : (isShared ? "shared" : (own === "household" ? "shared" : "private"));
         const sc = cat === "shared" || own === "household" ? "HOUSEHOLD" : `PRIVATE:${own}`;
         qaBtn.disabled = true;

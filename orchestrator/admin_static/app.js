@@ -341,7 +341,23 @@ function fmtTime(iso) {
 }
 
 function showToast(msg, isErr = false) {
+  const stack = $("#toast-stack");
+  if (stack) {
+    const item = document.createElement("div");
+    item.className = `toast-item ${isErr ? "toast-err" : "toast-ok"}`;
+    item.innerHTML = `<span class="toast-msg">${esc(msg)}</span><button type="button" class="toast-close" aria-label="Zamknij powiadomienie">✕</button>`;
+    const remove = () => {
+      item.classList.add("toast-leaving");
+      setTimeout(() => item.remove(), 180);
+    };
+    item.querySelector(".toast-close")?.addEventListener("click", remove);
+    stack.appendChild(item);
+    while (stack.children.length > 4) stack.firstElementChild?.remove();
+    setTimeout(remove, isErr ? 5200 : 3400);
+    return;
+  }
   const el = $("#toast");
+  if (!el) return;
   el.textContent = msg;
   el.style.borderColor = isErr ? "#f43f5e" : "#38bdf8";
   el.classList.remove("hidden");
@@ -357,12 +373,17 @@ function _isTrackedJobRequest(url, opts) {
 }
 
 async function pollActiveJobsNow({ forceSlots = false } = {}) {
+  if (window.AlfredAuth && !window.AlfredAuth.isAuthenticated()) return;
   if (jobsPollInFlight) return;
   jobsPollInFlight = true;
   try {
     const onAdminJobs = activeTab === "system" && activeSubtabs.system === "jobs";
     const qs = `?recent_limit=${onAdminJobs ? 40 : 20}${forceSlots ? "&force_slots=1" : ""}`;
     const res = await fetch(`/api/jobs/active${qs}`, { headers: { Accept: "application/json" } });
+    if (res.status === 401) {
+      window.AlfredAuth?.handleUnauthorized?.();
+      return;
+    }
     if (!res.ok) return;
     const aj = await res.json();
     window.AlfredExt?.renderJobsTray?.(aj);
@@ -376,11 +397,14 @@ async function pollActiveJobsNow({ forceSlots = false } = {}) {
 
 function syncJobsFastPolling(activeCount) {
   const modalOpen = !!$("#jobs-tray")?.open;
-  if (activeCount > 0 || modalOpen) {
+  const onAdminJobs = activeTab === "system" && activeSubtabs.system === "jobs" && !window.AlfredWorkspace?.isAdminJobsPaused?.();
+  if (activeCount > 0 || modalOpen || onAdminJobs) {
     if (!jobsFastPollTimer) {
       jobsFastPollTimer = setInterval(() => {
-        if (!document.hidden && !jobsPollInFlight) pollActiveJobsNow();
-      }, 3500);
+        if (!document.hidden && !jobsPollInFlight && (!window.AlfredAuth || window.AlfredAuth.isAuthenticated())) {
+          pollActiveJobsNow();
+        }
+      }, 3000);
     }
   } else if (jobsFastPollTimer) {
     clearInterval(jobsFastPollTimer);
@@ -394,6 +418,33 @@ function boostJobsPolling() {
 }
 
 const _inFlightGetRequests = new Map();
+const _apiGetCache = new Map(); // url -> { ts, data }
+const _API_GET_TTL_MS = 12000;
+const _API_NO_CACHE_PREFIXES = [
+  "/api/auth/",
+  "/api/jobs/",
+  "/api/header-status",
+  "/api/dreaming/status",
+  "/api/bridges/backfill/status",
+  "/api/sentiment/backfill/status",
+  "/api/docker/logs",
+  "/api/audio/stt/refine/",
+];
+
+function _canCacheGet(url) {
+  const u = String(url || "");
+  return !_API_NO_CACHE_PREFIXES.some((p) => u.startsWith(p));
+}
+
+window.AlfredInvalidateApiCache = function invalidateApiCache(prefix = "") {
+  if (!prefix) {
+    _apiGetCache.clear();
+    return;
+  }
+  for (const k of Array.from(_apiGetCache.keys())) {
+    if (k.startsWith(prefix)) _apiGetCache.delete(k);
+  }
+};
 
 function _debounce(fn, delayMs = 180) {
   let timer = null;
@@ -408,6 +459,16 @@ function _debounce(fn, delayMs = 180) {
 
 async function apiJson(url, opts = {}) {
   const method = String(opts.method || "GET").toUpperCase();
+  if (method !== "GET") {
+    _apiGetCache.clear();
+  }
+  const canCache = method === "GET" && !opts.signal && !opts.noCache && !opts.noDedup && _canCacheGet(url);
+  if (canCache) {
+    const hit = _apiGetCache.get(url);
+    if (hit && (Date.now() - hit.ts) < _API_GET_TTL_MS) {
+      return hit.data;
+    }
+  }
   const canDedup = method === "GET" && !opts.signal && !opts.noDedup;
   if (canDedup && _inFlightGetRequests.has(url)) {
     return _inFlightGetRequests.get(url);
@@ -421,8 +482,19 @@ async function apiJson(url, opts = {}) {
         ...opts,
       });
       const data = await res.json().catch(() => ({}));
+      if (res.status === 401 && data && data.auth_required) {
+        window.AlfredAuth?.handleUnauthorized?.();
+        throw new Error(data.error || "Wymagane logowanie PIN");
+      }
       if (!res.ok) {
         throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      if (canCache) {
+        _apiGetCache.set(url, { ts: Date.now(), data });
+        if (_apiGetCache.size > 60) {
+          const oldest = _apiGetCache.keys().next().value;
+          if (oldest) _apiGetCache.delete(oldest);
+        }
       }
       return data;
     } finally {
@@ -445,11 +517,49 @@ function initHeaderLinks() {
   $("#link-qwen").href = `https://${host}:8447`;
 }
 
-function _syncUrlHash(tab, sub = null) {
+function _syncUrlHash(tab, sub = null, { push = false } = {}) {
   const targetHash = sub ? `#${tab}/${sub}` : `#${tab}`;
   if (window.location.hash !== targetHash) {
-    history.replaceState(null, "", targetHash);
+    if (push) history.pushState({ tab, sub }, "", targetHash);
+    else history.replaceState({ tab, sub }, "", targetHash);
   }
+  _renderTopbarBreadcrumb(tab, sub);
+}
+
+function _renderTopbarBreadcrumb(tab, sub = null) {
+  const el = $("#topbar-breadcrumb");
+  if (!el) return;
+  if (!tab || tab === "home") {
+    el.classList.add("hidden");
+    el.innerHTML = "";
+    return;
+  }
+  const navBtn = document.querySelector(`.nav-btn[data-tab="${CSS.escape(tab)}"] .nav-lbl`);
+  const secLabel = navBtn ? navBtn.textContent.trim() : tab;
+  const subBtn = sub ? document.querySelector(`[data-subtab-group="${CSS.escape(tab)}"] .subtab-btn[data-subtab="${CSS.escape(sub)}"]`) : null;
+  const subLabel = subBtn ? subBtn.textContent.trim() : "";
+  el.classList.remove("hidden");
+  el.innerHTML = `<button type="button" class="bc-link" data-bc-nav="home">Pulpit</button><span class="bc-sep">›</span><button type="button" class="bc-link" data-bc-nav="${esc(tab)}">${esc(secLabel)}</button>${subLabel ? `<span class="bc-sep">›</span><span class="bc-cur">${esc(subLabel)}</span>` : ""}`;
+}
+
+function _closeMobileSidebar() {
+  const shell = $(".app-shell");
+  if (shell) shell.classList.remove("mobile-sidebar-open");
+  $("#mobile-sidebar-backdrop")?.classList.add("hidden");
+  document.body.classList.remove("mobile-drawer-open");
+}
+
+function _openMobileSidebar() {
+  const shell = $(".app-shell");
+  if (shell) shell.classList.add("mobile-sidebar-open");
+  $("#mobile-sidebar-backdrop")?.classList.remove("hidden");
+  document.body.classList.add("mobile-drawer-open");
+}
+
+function _syncMobileBottomNav(tab) {
+  $$("#mobile-bottom-nav .mbn-btn[data-mbn-tab]").forEach((b) => {
+    b.classList.toggle("active", b.dataset.mbnTab === tab);
+  });
 }
 
 function _resolveDefaultSubtab(tab) {
@@ -474,7 +584,10 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
   $$(`#tab-${tab} > .subpanel`).forEach((p) =>
     p.classList.toggle("active", p.id === `subpanel-${tab}-${resolved}`)
   );
-  if (syncHash && activeTab === tab) _syncUrlHash(tab, resolved);
+  if (tab === "sentiment") {
+    $("#sentiment-filters-wrap")?.classList.toggle("hidden", resolved === "settings");
+  }
+  if (syncHash && activeTab === tab) _syncUrlHash(tab, resolved, { push: true });
   if (!loadData) return resolved;
 
   // Lazy loaders per unified subtab (only run on direct subtab clicks; switchTab delegates initial load to refreshActiveTab)
@@ -554,20 +667,24 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
   return resolved;
 }
 
-function switchTab(tabSpec, explicitSub = null) {
+function switchTab(tabSpec, explicitSub = null, { pushHistory = true } = {}) {
   const raw = String(tabSpec || "home").replace(/^#/, "").trim();
   const [rawTab, hashSub] = raw.split("/");
   const [tab, reqSub] = resolveTabAlias(rawTab, explicitSub || hashSub || null);
+  const changed = tab !== activeTab;
   activeTab = tab;
   $$(".nav-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
   $("#page-title").textContent = TAB_TITLES[tab] || tab;
+  _syncMobileBottomNav(tab);
+  _closeMobileSidebar();
   stopBridgePolling();
   window.AlfredWorkspace?.syncScheduleLivePolling?.(tab, activeSubtabs.system);
   const chosenSub = SECTION_SUBTABS[tab]
     ? switchSectionSubtab(tab, reqSub, { syncHash: false, loadData: false })
     : null;
-  _syncUrlHash(tab, chosenSub);
+  _syncUrlHash(tab, chosenSub, { push: pushHistory && changed });
+  syncJobsFastPolling(Number(window.AlfredExt?._lastActiveJobs?.count || 0));
   refreshActiveTab();
 }
 
@@ -588,6 +705,9 @@ function scopePillHtml(scope, flags = []) {
 
 function setDebugModeUI(enabled) {
   debugModeEnabled = !!enabled;
+  const hh = window.AlfredHousehold;
+  const vaultsShort = hh ? hh.vaultsShortSummary() : "PRIVATE:*";
+  const vaultsCode = hh ? hh.vaultsCodeHtml() : "<code>PRIVATE:*</code>";
   const badge = $("#debug-badge");
   if (badge) badge.classList.toggle("hidden", !debugModeEnabled);
   const shield = $("#vault-shield");
@@ -595,7 +715,7 @@ function setDebugModeUI(enabled) {
     shield.classList.toggle("vault-unlocked", debugModeEnabled);
     shield.innerHTML = debugModeEnabled
       ? `🔓 Sejfy: <strong>WIDOCZNE (DEBUG)</strong>
-         <div class="vault-shield-sub">HOUSEHOLD + PRIVATE:przemek / marta</div>`
+         <div class="vault-shield-sub">HOUSEHOLD + ${esc(vaultsShort)}</div>`
       : `🔒 Sejfy: <strong>ZABLOKOWANE</strong>
          <div class="vault-shield-sub">Tylko HOUSEHOLD • Czat: SOLO / 1:1</div>`;
   }
@@ -603,8 +723,8 @@ function setDebugModeUI(enabled) {
   if (memAlert) {
     memAlert.className = debugModeEnabled ? "alert alert-warn" : "alert alert-info";
     memAlert.innerHTML = debugModeEnabled
-      ? `🔓 <strong>TRYB DEBUG AKTYWNY:</strong> Masz pełny podgląd zarówno <strong>wspólnej pamięci domowej (<code>HOUSEHOLD</code>)</strong>, jak i <strong>sejfów osobistych (<code>PRIVATE:przemek</code>, <code>PRIVATE:marta</code>, <code>SECRET</code>)</strong>. Użyj filtra zakresu w przeglądarce poniżej. Wyłącz tryb debug (<code>admin_debug.sh off</code>), aby ponownie zablokować sejfy.`
-      : `🔒 <strong>Izolacja sejfów aktywna (Tryb normalny):</strong> Panel pokazuje wyłącznie <strong>wspólną pamięć domową (<code>HOUSEHOLD</code>)</strong> — nadal w 100% lokalną i prywatną dla domowników. Osobiste sejfy <code>PRIVATE:przemek</code>, <code>PRIVATE:marta</code> oraz flaga <code>SECRET</code> są ukryte i chronione przed kasowaniem.`;
+      ? `🔓 <strong>TRYB DEBUG AKTYWNY:</strong> Masz pełny podgląd zarówno <strong>wspólnej pamięci domowej (<code>HOUSEHOLD</code>)</strong>, jak i <strong>sejfów osobistych (${vaultsCode}, <code>SECRET</code>)</strong>. Użyj filtra zakresu w przeglądarce poniżej. Wyłącz tryb debug (<code>admin_debug.sh off</code>), aby ponownie zablokować sejfy.`
+      : `🔒 <strong>Izolacja sejfów aktywna (Tryb normalny):</strong> Panel pokazuje wyłącznie <strong>wspólną pamięć domową (<code>HOUSEHOLD</code>)</strong> — nadal w 100% lokalną i prywatną dla domowników. Osobiste sejfy ${vaultsCode} oraz flaga <code>SECRET</code> są ukryte i chronione przed kasowaniem.`;
   }
   const locked = $("#memory-debug-locked");
   const browser = $("#memory-debug-browser");
@@ -625,8 +745,12 @@ function setDebugModeUI(enabled) {
 function updateChatContextSummary() {
   const el = $("#chat-ctx-summary");
   if (!el) return;
-  const speaker = $("#chat-speaker")?.value || "przemek";
-  const hm = $("#chat-house-mode")?.value || "SOLO_PRZEMEK";
+  const hh = window.AlfredHousehold;
+  const defaultUid = window.AlfredAuth?.getCurrentUserId?.() || hh?.primaryAdultId?.() || "przemek";
+  const speaker = $("#chat-speaker")?.value || defaultUid;
+  const hm = $("#chat-house-mode")?.value || (hh ? hh.soloModeFor(defaultUid) : "SOLO_PRZEMEK");
+  const soloOwner = hh ? hh.parseSoloModeOwner(hm) : (hm.startsWith("SOLO_") ? hm.slice(5).toLowerCase() : "");
+  const isAdultSp = hh ? hh.isAdult(speaker) : ["przemek", "marta"].includes(speaker);
   const zone = $("#chat-zone")?.value || "biuro";
   const chVal = $("#chat-channel")?.value || "public";
   const ch = chVal === "private" ? "🔒 1:1" : "🔊 głos";
@@ -658,15 +782,15 @@ function updateChatContextSummary() {
         vPill.className = "pill pill-blue";
         vPill.title = "Kliknij, aby zarządzać, nagrywać lub pobierać próbki głosu w zakładce 👥 Osoby";
       }
-    } else if (!["przemek", "marta"].includes(speaker)) {
+    } else if (!isAdultSp) {
       vPill.textContent = "🚫 Blokada wake (nie-domownik)";
       vPill.className = "pill pill-err";
     } else if (remote && chVal !== "private") {
       vPill.textContent = "📞 REMOTE_AUDIENCE (0 pamięci głośno)";
       vPill.className = "pill pill-warn";
-    } else if (chVal === "private" || (hm === "SOLO_PRZEMEK" && speaker === "przemek") || (hm === "SOLO_MARTA" && speaker === "marta")) {
-      const who = speaker === "marta" ? "Marty" : "Przemka";
-      vPill.textContent = `🔐 Sejf ${who}: AKTYWNY (lokalnie)`;
+    } else if (chVal === "private" || (soloOwner && soloOwner === speaker)) {
+      const who = hh ? hh.vaultLabel(speaker) : `Sejf: ${speaker}`;
+      vPill.textContent = `🔐 ${who}: AKTYWNY (lokalnie)`;
       vPill.className = "pill pill-vault";
     } else if (hm === "FAMILY") {
       vPill.textContent = "🏠 Tylko HOUSEHOLD (sejfy wstrzymane)";
@@ -1068,11 +1192,31 @@ function loadChatHistory() {
   }
 }
 
+let _chatHistSaveTimer = null;
+let _chatHistPending = null;
+
 function saveChatHistory(entries) {
-  try {
-    localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(entries.slice(-CHAT_HISTORY_LIMIT)));
-  } catch {
-    // Ignore storage quota errors
+  _chatHistPending = Array.isArray(entries) ? entries.slice(-CHAT_HISTORY_LIMIT) : [];
+  if (_chatHistSaveTimer) return;
+  _chatHistSaveTimer = setTimeout(() => {
+    _chatHistSaveTimer = null;
+    if (!_chatHistPending) return;
+    try {
+      localStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(_chatHistPending));
+    } catch {
+      // Ignore storage quota errors
+    }
+    _chatHistPending = null;
+  }, 350);
+}
+
+function _trimChatDom(maxNodes = 150) {
+  const wrap = $("#chat-messages");
+  if (!wrap) return;
+  const rows = wrap.querySelectorAll(".msg-row");
+  if (rows.length > maxNodes) {
+    const excess = rows.length - maxNodes;
+    for (let i = 0; i < excess; i++) rows[i]?.remove();
   }
 }
 
@@ -1194,10 +1338,8 @@ function formatClusterLabel(speakerId) {
 
 function speakerAccentColor(speakerId) {
   const sid = String(speakerId || "unknown").trim().toLowerCase();
-  if (sid === "przemek") return "#38bdf8";
-  if (sid === "marta") return "#c084fc";
-  if (sid === "romek") return "#f59e0b";
   if (!sid || sid === "unknown" || sid === "guest" || sid === "gosc") return "#94a3b8";
+  if (window.AlfredHousehold?.isMember?.(sid)) return window.AlfredHousehold.memberColor(sid);
   const clNum = unknownClusterNumber(sid);
   if (clNum != null) {
     const clPalette = ["#2dd4bf", "#fb7185", "#a3e635", "#fb923c", "#60a5fa", "#f472b6", "#34d399", "#facc15"];
@@ -1547,6 +1689,7 @@ function appendUserBubble(text, ctxLabel, { skipScroll = false } = {}) {
   row.dataset.userQuestion = text;
   row.innerHTML = `<div class="msg-bubble">${esc(text)}</div><div class="msg-meta"><span class="pill pill-muted">${esc(ctxLabel)}</span><button type="button" class="btn-speak-msg" data-chat-replay-q="${esc(text)}" title="Uruchom to pytanie ponownie z obecnymi ustawieniami i porównaj wynik (Before/After Diff)">🔁 Replay</button></div>`;
   wrap.appendChild(row);
+  _trimChatDom();
   if (!skipScroll) wrap.scrollTop = wrap.scrollHeight;
 }
 
@@ -1560,6 +1703,7 @@ function createAlfredBubble({ skipScroll = false } = {}) {
     <div class="msg-extra"></div>
   `;
   wrap.appendChild(row);
+  _trimChatDom();
   if (!skipScroll) wrap.scrollTop = wrap.scrollHeight;
   return row;
 }
@@ -3060,43 +3204,11 @@ async function loadOverview() {
     ["stream:wake_commands", `${streams["stream:wake_commands"] ?? 0} zdarzeń`],
   ].map(([k, v]) => `<div class="kv-row"><span class="kv-key">${k}</span><span class="kv-val">${v}</span></div>`).join("");
 
-  // Persons Directory summary card in Overview
-  const pov = ov.persons || {};
-  const ps = pov.summary || {};
-  const pSumEl = $("#overview-persons-summary");
-  if (pSumEl) {
-    pSumEl.innerHTML = [
-      `<span class="pill pill-blue pill-link" data-goto-tab="persons">👥 Osób: ${ps.total ?? 0}</span>`,
-      `<span class="pill pill-ok">📱 Z telefonem (WA/Signal): ${ps.with_phone ?? 0}</span>`,
-      `<span class="pill pill-purple">💙 Zmapowane Messenger: ${ps.with_messenger ?? 0}</span>`,
-      `<span class="pill pill-muted">💬 Zmapowane wiad.: ${ps.mapped_messages ?? 0}</span>`,
-    ].join("");
-  }
-  const pChipsEl = $("#overview-persons-chips");
-  if (pChipsEl) {
-    const pItems = pov.items || [];
-    pChipsEl.innerHTML = pItems.length
-      ? pItems.map((p) => {
-          const tags = [
-            p.has_phone ? "📱" : "",
-            p.has_messenger ? "💙" : "",
-            p.msg_total > 0 ? `${p.msg_total} wiad.` : "",
-          ].filter(Boolean).join(" ");
-          return `<button type="button" class="person-link-pill" data-open-person="${esc(p.person_id)}" title="Otwórz „${esc(p.display_name)}” (${esc(p.relation)}) w Katalogu osób">
-            👤 ${esc(p.display_name)}${tags ? ` <span style="opacity:.78;font-weight:400">(${esc(tags)})</span>` : ""}
-          </button>`;
-        }).join("")
-      : '<span class="muted-note">Brak osób w katalogu.</span>';
-  }
-
-  // Chat Apps Stats cards in Overview
-  renderChatAppsStatCards("#overview-chat-apps-cards", ov.chat_apps || {}, ov.bridges || {}, false);
-
   // Containers table
+  if (ov.household && window.AlfredHousehold) window.AlfredHousehold.set(ov.household);
   const containers = ov.containers || [];
   const up = containers.filter((c) => c.state === "running").length;
   if ($("#container-count")) $("#container-count").textContent = `${up}/${containers.length} działa`;
-  if ($("#container-count-tab")) $("#container-count-tab").textContent = `${up}/${containers.length}`;
   $("#containers-tbody").innerHTML = containers.map((c) => {
     const stClass = c.state === "running"
       ? (c.health === "unhealthy" ? "pill-err" : "pill-ok")
@@ -3168,7 +3280,17 @@ function buildMemoryKpiCardsHtml(st) {
         `Potwierdzone: <strong>${esc(st.l3.confirmed)}</strong>`,
         `pgvector: <strong>${esc(st.l3.with_embeddings)}</strong>`,
         st.debug_mode ? `🏠 Wspólne: <strong>${esc(st.l3.total_household ?? st.l3.total_public)}</strong>` : "",
-        st.debug_mode ? `🔐 Sejfy: <strong>P:${esc(st.l3.vault_przemek ?? 0)} / M:${esc(st.l3.vault_marta ?? 0)}</strong>` : "",
+        st.debug_mode ? `🔐 Sejfy: <strong>${(() => {
+          const vmap = st.l3.vaults_by_owner || {};
+          const adults = window.AlfredHousehold?.adults?.() || [];
+          if (adults.length) {
+            return adults.map((m) => {
+              const cnt = vmap[m.id] ?? st.l3[`vault_${m.id}`] ?? 0;
+              return `${esc(m.display_name.charAt(0).toUpperCase())}:${esc(cnt)}`;
+            }).join(" / ");
+          }
+          return `P:${esc(st.l3.vault_przemek ?? 0)} / M:${esc(st.l3.vault_marta ?? 0)}`;
+        })()}</strong>` : "",
       ]),
     ],
     [
@@ -3212,7 +3334,6 @@ async function loadMemory({ subtab = null } = {}) {
   `;
 
   if (!$("#purge-start").value) setPresetRange(60);
-  renderChatAppsStatCards("#memory-chat-apps-cards", st.chat_apps || {}, {}, true);
   if (effSub === "dreaming") {
     await loadDreamingStatus();
   }
@@ -4770,7 +4891,7 @@ async function openReclassifyModal({ layer, itemId = null, itemIds = null, label
   // KG only supports scope (HOUSEHOLD / PRIVATE:*), hide L3-specific presets softly or keep clear
   const isKg = layer === "kg_entity" || layer === "kg_relation";
   const listToShow = isKg
-    ? presets.filter((p) => ["family", "private_przemek", "private_marta"].includes(p.id))
+    ? presets.filter((p) => p.id === "family" || String(p.id || "").startsWith("private_"))
     : presets;
 
   $("#recl-presets-grid").innerHTML = listToShow.map((p) => {
@@ -4813,11 +4934,15 @@ function renderKgLegend() {
   if (!wrap) return;
   const colorMode = kgExplorer ? kgExplorer.settings.colorMode : "kind";
   if (colorMode === "scope") {
-    wrap.innerHTML = [
+    const hhAdults = window.AlfredHousehold?.adults?.() || [];
+    const vaultCols = ["#f43f5e", "#c084fc", "#f59e0b", "#38bdf8", "#f472b6"];
+    const items = [
       ["#10b981", "🏠 HOUSEHOLD"],
-      ["#f43f5e", "🔐 PRIVATE:przemek"],
-      ["#c084fc", "🔐 PRIVATE:marta"],
-    ].map(([col, lbl]) => `<span class="kg-legend-pill" style="color:${col};border-color:${col}66;cursor:default"><span class="kg-legend-dot" style="background:${col}"></span>${lbl}</span>`).join("");
+      ...(hhAdults.length
+        ? hhAdults.map((m, idx) => [vaultCols[idx % vaultCols.length], `🔐 PRIVATE:${m.id}`])
+        : [["#f43f5e", "🔐 PRIVATE:przemek"], ["#c084fc", "🔐 PRIVATE:marta"]]),
+    ];
+    wrap.innerHTML = items.map(([col, lbl]) => `<span class="kg-legend-pill" style="color:${col};border-color:${col}66;cursor:default"><span class="kg-legend-dot" style="background:${col}"></span>${esc(lbl)}</span>`).join("");
     return;
   }
   if (colorMode === "community") {
@@ -7351,7 +7476,12 @@ function renderSignalChatPanel(chat) {
       </div>`;
     } else if (chat.topology === "linked_device") {
       const ownerName = esc(chat.owner_display_name || chat.owner_person_id || "Domownik");
-      const martaNum = esc(chat.resident_phones?.marta || "+48517459221");
+      const ownerId = String(chat.owner_person_id || "").toLowerCase();
+      const phonesMap = chat.resident_phones || {};
+      const otherPhones = Object.entries(phonesMap)
+        .filter(([uid, ph]) => uid.toLowerCase() !== ownerId && String(ph || "").trim())
+        .map(([, ph]) => String(ph).trim());
+      const adultsLabel = esc(window.AlfredHousehold?.adultsLabelPlus?.() || "Domownicy");
       howto.innerHTML = `<div class="signal-howto-grid">
         <div class="signal-howto-box">
           <strong>📝 Rozmowa 1:1 z Alfredem (Twój sejf):</strong><br/>
@@ -7360,15 +7490,15 @@ function renderSignalChatPanel(chat) {
           <em>W zakładce „Konta i Parowanie” (lub poniżej) możesz również sparować telefon drugiego domownika, aby miał własną prywatną „Notatkę dla siebie” i osobisty sejf!</em>
         </div>
         <div class="signal-howto-box">
-          <strong>👥 Czat grupowy (Przemek + Marta + Alfred):</strong><br/>
+          <strong>👥 Czat grupowy (${adultsLabel} + Alfred):</strong><br/>
           Kliknij poniżej <strong>„➕ Utwórz grupę Dom (Alfred)”</strong> (lub włącz Alfreda w istniejącej grupie w tabeli).<br/>
-          • W dedykowanej grupie (tryb <strong>Zawsze</strong>) oboje piszecie naturalnie do Alfreda.<br/>
+          • W dedykowanej grupie (tryb <strong>Zawsze</strong>) domownicy piszą naturalnie do Alfreda.<br/>
           • W istniejących grupach tryb <strong>Na hasło „Alfred,”</strong> reaguje tylko na wywołanie.<br/>
           • Grupy znajomych są <strong>domyślnie wyłączone (🚫)</strong>. Sejfy nigdy nie wyciekają na grupę!
         </div>
       </div>`;
       const memInp = $("#sig-new-grp-members");
-      if (memInp && !memInp.value.trim()) memInp.value = martaNum;
+      if (memInp && !memInp.value.trim() && otherPhones.length) memInp.value = otherPhones.join(", ");
     } else {
       howto.innerHTML = `<div class="signal-howto-grid">
         <div class="signal-howto-box">
@@ -9805,6 +9935,10 @@ async function runSentimentAsyncSearch({ append = false } = {}) {
     );
     const view = data.view || params.view || "threads";
     const rows = view === "threads" ? (data.threads || []) : (data.items || []);
+    if (!append) {
+      sentimentRowCache.threads.clear();
+      sentimentRowCache.records.clear();
+    }
     renderSentimentSearchResults({
       view,
       rows,
@@ -10718,16 +10852,43 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
 document.addEventListener("DOMContentLoaded", () => {
   initHeaderLinks();
   restoreChatPrefsAndHistory();
-  const rawHashBoot = (window.location.hash || "").replace(/^#/, "").trim();
-  const [bootTab] = rawHashBoot.split("/");
-  const effBootTab = bootTab && TAB_TITLES[bootTab] ? bootTab : "home";
-  // Defer secondary metadata fetches so the initial active tab (especially #home) renders first without contention
-  const metaDelayMs = effBootTab === "chat" ? 120 : 900;
-  setTimeout(() => {
-    if (!personsCache.length) loadPersonsDirectorySilent();
-    if (!biometricsCache) loadBiometricsStatus({ silent: true });
-    if (!globalTtsConfig) loadGlobalTtsConfig({ silent: true });
-  }, metaDelayMs);
+
+  // Boot protected dashboard only after resident PIN auth passes (or when PIN auth is disabled)
+  const startAppAfterAuth = () => {
+    const rawHashBoot = (window.location.hash || "").replace(/^#/, "").trim();
+    const [bootTab, bootSub] = rawHashBoot.split("/");
+    const effBootTab = bootTab && TAB_TITLES[bootTab] ? bootTab : "home";
+    const metaDelayMs = effBootTab === "chat" ? 120 : 900;
+    setTimeout(() => {
+      if (window.AlfredAuth && !window.AlfredAuth.isAuthenticated()) return;
+      if (!personsCache.length) loadPersonsDirectorySilent();
+      if (!biometricsCache) loadBiometricsStatus({ silent: true });
+      if (!globalTtsConfig) loadGlobalTtsConfig({ silent: true });
+    }, metaDelayMs);
+
+    if (effBootTab !== "home" && effBootTab !== "system") {
+      pingHeaderStatus();
+    }
+    if (!window._alfredHeaderPingTimer) {
+      window._alfredHeaderPingTimer = setInterval(() => {
+        if (!document.hidden && (!window.AlfredAuth || window.AlfredAuth.isAuthenticated())) {
+          pingHeaderStatus({ silent: true, force: true });
+        }
+      }, 30000);
+    }
+
+    if (bootTab && TAB_TITLES[bootTab]) {
+      switchTab(bootTab, bootSub || null, { pushHistory: false });
+    } else {
+      switchTab("home", null, { pushHistory: false });
+    }
+  };
+
+  if (window.AlfredAuth?.bootstrap) {
+    window.AlfredAuth.bootstrap(startAppAfterAuth);
+  } else {
+    startAppAfterAuth();
+  }
 
   // Lazy-hydrate Debug Inspector <details> only when user actually expands one (avoids 100x JSON.stringify on load)
   $("#chat-messages")?.addEventListener("toggle", (e) => {
@@ -10746,14 +10907,6 @@ document.addEventListener("DOMContentLoaded", () => {
       det.replaceWith(fresh);
     }
   }, true);
-
-  // Skip redundant initial header ping on #home / #system (their main API already embeds `header`!)
-  if (effBootTab !== "home" && effBootTab !== "system") {
-    pingHeaderStatus();
-  }
-  setInterval(() => {
-    if (!document.hidden) pingHeaderStatus({ silent: true, force: true });
-  }, 30000);
 
   // Restore persisted Audit Log & Memory Browse filter preferences in sessionStorage
   try {
@@ -10774,25 +10927,43 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   } catch {}
 
-  const rawHash = (window.location.hash || "").replace(/^#/, "").trim();
-  const [initialTab, initialSub] = rawHash.split("/");
-  if (initialTab && TAB_TITLES[initialTab]) {
-    switchTab(initialTab, initialSub || null);
-  } else {
-    switchTab("home");
-  }
-  window.addEventListener("hashchange", () => {
+  const handleRouteSync = () => {
+    if (window.AlfredAuth && !window.AlfredAuth.isAuthenticated()) return;
     const h = (window.location.hash || "").replace(/^#/, "").trim();
     const [ht, hs] = h.split("/");
     if (ht && TAB_TITLES[ht] && (ht !== activeTab || (hs && hs !== activeSubtabs[ht]))) {
-      switchTab(ht, hs || null);
+      switchTab(ht, hs || null, { pushHistory: false });
+    } else if (!ht && activeTab !== "home") {
+      switchTab("home", null, { pushHistory: false });
     }
-  });
+  };
+  window.addEventListener("hashchange", handleRouteSync);
+  window.addEventListener("popstate", handleRouteSync);
 
   $("#brand-home-link")?.addEventListener("click", () => switchTab("home"));
   $$(".nav-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
-  $("#btn-refresh").addEventListener("click", refreshActiveTab);
+  $("#btn-refresh").addEventListener("click", () => {
+    window.AlfredInvalidateApiCache?.();
+    refreshActiveTab();
+  });
   $("#btn-ui-update-pill")?.addEventListener("click", () => window.location.reload());
+  $("#topbar-breadcrumb")?.addEventListener("click", (e) => {
+    const btn = e.target.closest?.("[data-bc-nav]");
+    if (btn) switchTab(btn.getAttribute("data-bc-nav"));
+  });
+  $("#mobile-bottom-nav")?.addEventListener("click", (e) => {
+    const btn = e.target.closest?.(".mbn-btn");
+    if (!btn) return;
+    if (btn.dataset.mbnAction === "menu") {
+      const shell = $(".app-shell");
+      if (shell?.classList.contains("mobile-sidebar-open")) _closeMobileSidebar();
+      else _openMobileSidebar();
+      return;
+    }
+    if (btn.dataset.mbnTab) switchTab(btn.dataset.mbnTab);
+  });
+  $("#mobile-sidebar-backdrop")?.addEventListener("click", _closeMobileSidebar);
+  $("#btn-close-mobile-sidebar")?.addEventListener("click", _closeMobileSidebar);
   $("#jobs-tray")?.addEventListener("toggle", (e) => {
     if (e.target?.open) {
       if (window.AlfredExt?._lastActiveJobs) {
@@ -10816,23 +10987,55 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Collapsible Sidebar (persisted) & Command Palette (Ctrl+K / Ctrl+B / Esc / KG shortcuts)
+  // Collapsible Sidebar (desktop) & Off-Canvas Drawer (mobile <= 768px)
   const toggleSidebar = () => {
     const shell = $(".app-shell");
     if (!shell) return;
+    if (window.innerWidth <= 768) {
+      if (shell.classList.contains("mobile-sidebar-open")) _closeMobileSidebar();
+      else _openMobileSidebar();
+      return;
+    }
     const collapsed = shell.classList.toggle("sidebar-collapsed");
     try { localStorage.setItem("alfred_sidebar_collapsed", collapsed ? "1" : "0"); } catch {}
     setTimeout(() => kgExplorer?.resize(), 180);
   };
   try {
-    if (localStorage.getItem("alfred_sidebar_collapsed") === "1") $(".app-shell")?.classList.add("sidebar-collapsed");
+    if (window.innerWidth > 768 && localStorage.getItem("alfred_sidebar_collapsed") === "1") {
+      $(".app-shell")?.classList.add("sidebar-collapsed");
+    }
   } catch {}
   $("#btn-toggle-sidebar")?.addEventListener("click", toggleSidebar);
   $("#btn-cmd-palette")?.addEventListener("click", openCommandPalette);
   $("#cmd-palette")?.addEventListener("click", (e) => {
     if (e.target === $("#cmd-palette")) closeCommandPalette();
   });
-  $("#cmd-input")?.addEventListener("input", () => { cmdPaletteIdx = 0; renderCommandPalette(); });
+  $("#cmd-input")?.addEventListener("input", _debounce(() => { cmdPaletteIdx = 0; renderCommandPalette(); }, 90));
+
+  // Global ESC key closes topmost modal/drawer (never closes locked PIN auth gate)
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    const authGate = $("#auth-gate-overlay");
+    if (authGate && !authGate.classList.contains("hidden")) return;
+    if ($(".app-shell")?.classList.contains("mobile-sidebar-open")) {
+      _closeMobileSidebar();
+      return;
+    }
+    const openModals = $$(".modal-backdrop:not(.hidden), #person-360-backdrop:not(.hidden)");
+    if (!openModals.length) return;
+    const top = openModals[openModals.length - 1];
+    if (top.id === "person-360-backdrop") {
+      window.AlfredWorkspace?.closePerson360?.();
+    } else if (top.id === "cmd-palette") {
+      closeCommandPalette();
+    } else if (top.id === "reclassify-modal") {
+      closeReclassifyModal();
+    } else if (top.id === "sent-edit-modal") {
+      closeSentimentEditModal();
+    } else {
+      top.classList.add("hidden");
+    }
+  });
   $("#cmd-input")?.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown") { e.preventDefault(); cmdPaletteIdx = (cmdPaletteIdx + 1) % Math.max(1, cmdPaletteItems.length); renderCommandPalette(); }
     else if (e.key === "ArrowUp") { e.preventDefault(); cmdPaletteIdx = (cmdPaletteIdx - 1 + Math.max(1, cmdPaletteItems.length)) % Math.max(1, cmdPaletteItems.length); renderCommandPalette(); }
@@ -11074,7 +11277,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (f) await runBiometricsVerifyFile(f);
   });
   $("#bio-samples-person-filter")?.addEventListener("change", renderBiometricsSamplesTable);
-  $("#bio-samples-search")?.addEventListener("input", renderBiometricsSamplesTable);
+  $("#bio-samples-search")?.addEventListener("input", _debounce(renderBiometricsSamplesTable, 160));
   $("#bio-inbox-show-recognized")?.addEventListener("change", () => loadBiometricsInbox());
   $("#bio-inbox-show-assigned")?.addEventListener("change", () => loadBiometricsInbox());
   $("#btn-bio-inbox-refresh")?.addEventListener("click", () => loadBiometricsInbox());
@@ -12526,8 +12729,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.addEventListener("fullscreenchange", () => {
     setTimeout(() => kgExplorer?.resize(), 80);
   });
-  // Live jump-to-node autocomplete dropdown on #kg-filter-q
-  $("#kg-filter-q").addEventListener("input", () => {
+  // Live jump-to-node autocomplete dropdown on #kg-filter-q (debounced)
+  $("#kg-filter-q").addEventListener("input", _debounce(() => {
     const dd = $("#kg-jump-dropdown");
     if (!dd || !kgExplorer) return;
     const q = ($("#kg-filter-q").value || "").trim().toLowerCase();
@@ -12545,7 +12748,7 @@ document.addEventListener("DOMContentLoaded", () => {
       </button>`;
     }).join("");
     dd.classList.remove("hidden");
-  });
+  }, 130));
   document.addEventListener("click", (e) => {
     if (!e.target.closest?.(".kg-search-wrap")) $("#kg-jump-dropdown")?.classList.add("hidden");
     const insideDd = e.target.closest?.("details.archive-dd");
@@ -13476,13 +13679,15 @@ window.AlfredBridge = {
     if (p) openPersonModal(p);
   },
   getChatRequestContext: (question) => {
-    const rawSpeaker = $("#chat-speaker")?.value || "przemek";
-    const speaker = rawSpeaker === "auto" ? (lastBiometricSpeaker || "przemek") : rawSpeaker;
+    const uid = window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek";
+    const rawSpeaker = $("#chat-speaker")?.value || uid;
+    const speaker = rawSpeaker === "auto" ? (lastBiometricSpeaker || uid) : rawSpeaker;
+    const defMode = window.AlfredHousehold?.soloModeFor?.(speaker) || "SOLO_PRZEMEK";
     return {
       question,
       speaker,
       zone: $("#chat-zone")?.value || "biuro",
-      house_mode: $("#chat-house-mode")?.value || "SOLO_PRZEMEK",
+      house_mode: $("#chat-house-mode")?.value || defMode,
       channel: $("#chat-channel")?.value || "public",
       chat_mode: $("#chat-mode")?.value || "auto",
       children_present: !!$("#chat-children")?.checked,

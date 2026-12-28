@@ -23,6 +23,7 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, Sequence
 
+from .household import get_household_config, is_valid_scope_syntax, parse_private_scope_owner
 from .purchase_categories import (
     PURCHASE_ITEM_CATEGORIES,
     build_receipt_items_analytics,
@@ -183,18 +184,34 @@ def parse_optional_decimal_amount(raw: Any) -> Decimal | None:
     return parse_decimal_amount(raw)
 
 
-def normalize_payer(raw: Any, *, fallback: str = "przemek") -> str:
-    """Normalize payer (domownik) slug cleanly; maps Polish aliases to canonical resident ID."""
+def _matches_member_alias(folded_input: str, member_id: str, display_name: str) -> bool:
+    mf = _fold(member_id)
+    df = _fold(display_name)
+    s = folded_input
+    if s in (mf, df, f"dla {mf}", f"dla {df}") or s.startswith(mf + " ") or s.startswith(df + " "):
+        return True
+    # Match common Polish full-name / inflected forms only against configured household members
+    stem = mf[:-2] if mf.endswith("ek") and len(mf) >= 5 else (mf[:-1] if mf.endswith(("a", "o")) and len(mf) >= 4 else mf)
+    if len(stem) >= 4 and (s.startswith(stem) or s.startswith(f"dla {stem}")):
+        return True
+    if mf == "romek" and (s.startswith("romk") or s.startswith("roman") or s.startswith("dla rom")):
+        return True
+    return False
+
+
+def normalize_payer(raw: Any, *, fallback: str = "") -> str:
+    """Normalize payer (domownik) slug cleanly using dynamic HouseholdConfig."""
+    hh = get_household_config()
+    eff_fb = (fallback or "").strip().lower() or hh.primary_adult_id
     s = _fold(str(raw or "")).strip()
     if not s:
-        return fallback
-    if s in ("przemek", "przemyslaw", "przemek swiercz", "przemyslaw swiercz"):
-        return "przemek"
-    if s in ("marta", "marta swiercz", "martusia"):
-        return "marta"
+        return eff_fb
+    for m in hh.adults:
+        if _matches_member_alias(s, m.member_id, m.display_name):
+            return m.member_id
     if s in ("household", "wspolne", "wspolne konto", "dom"):
-        return fallback
-    return re.sub(r"[^a-z0-9_.-]+", "_", s)[:40] or fallback
+        return eff_fb
+    return re.sub(r"[^a-z0-9_.-]+", "_", s)[:40] or eff_fb
 
 
 def normalize_beneficiary(
@@ -205,29 +222,30 @@ def normalize_beneficiary(
     title: str = "",
     merchant: str = "",
 ) -> str:
-    """Normalize who/what an expense concerns (`wspolne`, `dom`, `przemek`, `marta`, `romek`, or person slug)."""
+    """Normalize who/what an expense concerns (`wspolne`, `dom`, `<member_id>`, or person slug)."""
+    hh = get_household_config()
     s = _fold(str(raw or "")).strip()
     if s:
         if s in ("wspolne", "wspolny", "wspolna", "oboje", "razem", "rodzina", "rodzinne", "household", "shared", "both"):
             return "wspolne"
         if s in ("dom", "mieszkanie", "oplaty", "rachunki", "home", "house"):
             return "dom"
-        if s in ("przemek", "przemyslaw", "dla przemka"):
-            return "przemek"
-        if s in ("marta", "martusia", "dla marty"):
-            return "marta"
-        if s in ("romek", "roman", "romus", "dziecko", "synek", "przedszkole", "dla romka"):
-            return "romek"
+        for m in hh.members:
+            if _matches_member_alias(s, m.member_id, m.display_name):
+                return m.member_id
+        if s in ("dziecko", "synek", "corka", "przedszkole") and hh.child_ids:
+            return hh.child_ids[0]
         return re.sub(r"[^a-z0-9_.-]+", "_", s)[:40] or "wspolne"
 
     # Smart auto-inference when omitted
-    if scope == "PRIVATE:przemek":
-        return "przemek"
-    if scope == "PRIVATE:marta":
-        return "marta"
+    priv_owner = parse_private_scope_owner(scope)
+    if priv_owner:
+        return priv_owner
     hay = _fold(f"{category} {title} {merchant}")
-    if category == "przedszkole i dziecko" or any(k in hay for k in ("romek", "romka", "romk", "przedszkol", "maple bear", "smyk")):
-        return "romek"
+    if hh.child_ids:
+        first_child = hh.child_ids[0]
+        if category == "przedszkole i dziecko" or any(k in hay for k in (_fold(first_child), "przedszkol", "maple bear", "smyk")):
+            return first_child
     if category == "dom i rachunki" or any(k in hay for k in ("czynsz", "prad", "gaz", "woda", "internet", "swiatlowod", "ubezpieczen", "kredyt", "hipotek", "remont")):
         return "dom"
     return "wspolne"
@@ -235,7 +253,10 @@ def normalize_beneficiary(
 
 def beneficiary_label(val: str) -> str:
     v = (val or "wspolne").strip().lower()
-    return BENEFICIARY_LABELS.get(v, v.capitalize())
+    hh_labels = get_household_config().beneficiary_labels()
+    if v in hh_labels:
+        return hh_labels[v]
+    return BENEFICIARY_LABELS.get(v, v[:1].upper() + v[1:] if v else "Wspólne")
 
 
 def parse_date_safe(raw: Any, default: dt.date | None = None) -> dt.date:
@@ -255,13 +276,14 @@ def parse_date_safe(raw: Any, default: dt.date | None = None) -> dt.date:
     return default or dt.date.today()
 
 
-def normalize_scope(scope: str | None, *, private: bool = False, requester_id: str = "przemek") -> str:
+def normalize_scope(scope: str | None, *, private: bool = False, requester_id: str = "") -> str:
+    hh = get_household_config()
     sc = (scope or "").strip()
-    if sc in VALID_SCOPES:
+    if sc in hh.valid_scopes or is_valid_scope_syntax(sc):
         return sc
     if private:
-        req = (requester_id or "przemek").strip().lower()
-        return f"PRIVATE:{req}" if req in ("przemek", "marta") else "PRIVATE:przemek"
+        req = (requester_id or "").strip().lower()
+        return f"PRIVATE:{req}" if req in hh.adult_ids else f"PRIVATE:{hh.primary_adult_id}"
     return "HOUSEHOLD"
 
 
@@ -1900,10 +1922,12 @@ class ExpenseManager:
         by_ben: dict[str, dict[str, Any]] = {}
         by_merch: dict[str, dict[str, Any]] = {}
 
-        # Household settlement calculation between Przemek & Marta (shared wspolne/dom/romek + cross-payments)
-        shared_paid = {"przemek": 0.0, "marta": 0.0}
-        przemek_for_marta = 0.0
-        marta_for_przemek = 0.0
+        # Dynamic household settlement across adult residents (shared wspolne/dom/<children> + cross-payments)
+        hh = get_household_config()
+        adult_ids = list(hh.adult_ids) or ["przemek", "marta"]
+        shared_ben_set = {"wspolne", "dom", *hh.child_ids}
+        shared_paid: dict[str, float] = {aid: 0.0 for aid in adult_ids}
+        cross_paid: dict[tuple[str, str], float] = {}
 
         for x in month_items:
             amt = float(x["amount"])
@@ -1912,7 +1936,7 @@ class ExpenseManager:
             entry["amount"] = round(entry["amount"] + amt, 2)
             entry["count"] += 1
 
-            pb = (x["paid_by"] or "przemek").lower()
+            pb = (x["paid_by"] or hh.primary_adult_id).lower()
             by_payer[pb] = round(by_payer.get(pb, 0.0) + amt, 2)
 
             bn = (x.get("beneficiary") or "wspolne").lower()
@@ -1927,13 +1951,11 @@ class ExpenseManager:
                 me["amount"] = round(me["amount"] + amt, 2)
                 me["count"] += 1
 
-            if x.get("scope") == "HOUSEHOLD" and pb in ("przemek", "marta"):
-                if bn in ("wspolne", "dom", "romek"):
+            if x.get("scope") == "HOUSEHOLD" and pb in shared_paid:
+                if bn in shared_ben_set:
                     shared_paid[pb] = round(shared_paid[pb] + amt, 2)
-                elif pb == "przemek" and bn == "marta":
-                    przemek_for_marta = round(przemek_for_marta + amt, 2)
-                elif pb == "marta" and bn == "przemek":
-                    marta_for_przemek = round(marta_for_przemek + amt, 2)
+                elif bn in shared_paid and bn != pb:
+                    cross_paid[(pb, bn)] = round(cross_paid.get((pb, bn), 0.0) + amt, 2)
 
         cat_list = sorted(by_cat.values(), key=lambda z: z["amount"], reverse=True)
         for c in cat_list:
@@ -1945,26 +1967,65 @@ class ExpenseManager:
 
         top_merchants = sorted(by_merch.values(), key=lambda z: z["amount"], reverse=True)[:6]
 
-        # Positive net_przemek_credit means Marta owes Przemek to equalize 50/50 shared + cross-payments
-        shared_total = round(shared_paid["przemek"] + shared_paid["marta"], 2)
-        net_przemek_credit = round(((shared_paid["przemek"] - shared_paid["marta"]) / 2.0) + przemek_for_marta - marta_for_przemek, 2)
-        if abs(net_przemek_credit) < 0.05:
-            settle_from, settle_to, settle_amt = None, None, 0.0
-        elif net_przemek_credit > 0:
-            settle_from, settle_to, settle_amt = "marta", "przemek", net_przemek_credit
-        else:
-            settle_from, settle_to, settle_amt = "przemek", "marta", abs(net_przemek_credit)
+        # Compute fair equal-split settlement across adult household members
+        shared_total = round(sum(shared_paid.values()), 2)
+        n_adults = max(1, len(adult_ids))
+        equal_share = shared_total / n_adults
+        balances: dict[str, float] = {aid: round(shared_paid[aid] - equal_share, 2) for aid in adult_ids}
+        for (payer_i, target_i), c_amt in cross_paid.items():
+            balances[payer_i] = round(balances[payer_i] + c_amt, 2)
+            balances[target_i] = round(balances[target_i] - c_amt, 2)
 
-        settlement = {
+        creditors = sorted([(aid, b) for aid, b in balances.items() if b >= 0.05], key=lambda kv: kv[1], reverse=True)
+        debtors = sorted([(aid, -b) for aid, b in balances.items() if b <= -0.05], key=lambda kv: kv[1], reverse=True)
+        transfers: list[dict[str, Any]] = []
+        ci = di = 0
+        while ci < len(creditors) and di < len(debtors):
+            c_id, c_val = creditors[ci]
+            d_id, d_val = debtors[di]
+            t_v = round(min(c_val, d_val), 2)
+            if t_v >= 0.05:
+                transfers.append(
+                    {
+                        "from": d_id,
+                        "from_label": hh.display_name(d_id),
+                        "to": c_id,
+                        "to_label": hh.display_name(c_id),
+                        "amount_pln": t_v,
+                    }
+                )
+            creditors[ci] = (c_id, round(c_val - t_v, 2))
+            debtors[di] = (d_id, round(d_val - t_v, 2))
+            if creditors[ci][1] < 0.05:
+                ci += 1
+            if debtors[di][1] < 0.05:
+                di += 1
+
+        settle_from = transfers[0]["from"] if transfers else None
+        settle_to = transfers[0]["to"] if transfers else None
+        settle_amt = transfers[0]["amount_pln"] if transfers else 0.0
+
+        shared_ben_labels = ["Wspólne", "Dom", *(hh.display_name(cid) for cid in hh.child_ids)]
+        settlement: dict[str, Any] = {
             "shared_total_pln": shared_total,
-            "shared_paid_przemek_pln": shared_paid["przemek"],
-            "shared_paid_marta_pln": shared_paid["marta"],
-            "przemek_for_marta_pln": przemek_for_marta,
-            "marta_for_przemek_pln": marta_for_przemek,
+            "shared_label": " + ".join(shared_ben_labels),
+            "shared_paid_by_payer": dict(shared_paid),
+            "payers_breakdown": [
+                {"id": aid, "label": hh.display_name(aid), "amount_pln": shared_paid[aid]}
+                for aid in adult_ids
+            ],
+            "transfers": transfers,
             "transfer_from": settle_from,
             "transfer_to": settle_to,
             "transfer_amount_pln": round(settle_amt, 2),
         }
+        # Backward-compatible keys for existing tests / consumers when przemek & marta are present
+        if "przemek" in shared_paid:
+            settlement["shared_paid_przemek_pln"] = shared_paid["przemek"]
+            settlement["przemek_for_marta_pln"] = cross_paid.get(("przemek", "marta"), 0.0)
+        if "marta" in shared_paid:
+            settlement["shared_paid_marta_pln"] = shared_paid["marta"]
+            settlement["marta_for_przemek_pln"] = cross_paid.get(("marta", "przemek"), 0.0)
 
         # Active recurring commitment (normalized monthly equivalent) + variable estimate + upcoming 14 days
         recs = self.list_recurring(

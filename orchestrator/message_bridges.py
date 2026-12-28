@@ -120,16 +120,22 @@ def normalize_phone_digits(phone: str) -> str:
 
 
 def parse_resident_phones(raw: str | None = None) -> dict[str, str]:
-    """Parse `ALFRED_RESIDENT_PHONES` formatted as `przemek:+48665763670,marta:+48517459221`."""
+    """Parse `ALFRED_RESIDENT_PHONES` formatted as `<resident>:<phone>,...` for configured adult residents."""
+    from .household import get_household_config  # noqa: PLC0415
+
+    hh = get_household_config()
     src = raw if raw is not None else os.environ.get("ALFRED_RESIDENT_PHONES", "")
-    out = dict(DEFAULT_RESIDENT_PHONES)
+    out: dict[str, str] = {}
+    for aid in hh.adult_ids:
+        if aid in DEFAULT_RESIDENT_PHONES:
+            out[aid] = DEFAULT_RESIDENT_PHONES[aid]
     for item in (src or "").split(","):
         item = item.strip()
         if not item or ":" not in item:
             continue
         k, v = item.split(":", 1)
         k, v = k.strip().lower(), v.strip()
-        if k in ("przemek", "marta") and normalize_phone_digits(v):
+        if k and normalize_phone_digits(v) and (k in hh.adult_ids or k in DEFAULT_RESIDENT_PHONES):
             out[k] = v
     return out
 
@@ -143,9 +149,13 @@ def parse_household_chat_keywords(raw: str | None = None) -> tuple[str, ...]:
 
 
 def _default_resident_identifiers(resident_phones: dict[str, str] | None = None) -> dict[str, set[str]]:
+    from .household import get_household_config  # noqa: PLC0415
+
+    hh = get_household_config()
     phones = resident_phones or parse_resident_phones()
-    out: dict[str, set[str]] = {"przemek": set(), "marta": set()}
-    for owner in ("przemek", "marta"):
+    owners = list(dict.fromkeys([*hh.adult_ids, *phones.keys()]))
+    out: dict[str, set[str]] = {owner: set() for owner in owners}
+    for owner in owners:
         out[owner].add(f"@{owner}:")
         digits = normalize_phone_digits(phones.get(owner, ""))
         if digits:
@@ -169,16 +179,19 @@ def resolve_chat_scope(
 
     Default is strictly personal vault (`PRIVATE:<owner>`). A chat is `HOUSEHOLD` only when:
     1. Explicitly overridden to `HOUSEHOLD` in `chat_scope_overrides`, OR
-    2. Both Przemek and Marta are participants (their 1:1 chat OR any shared group chat,
-       matched via Matrix user IDs, configured resident phone numbers, or WhatsApp LID mappings), OR
-    3. It is a group chat matching shared family/child keywords (e.g. preschool / PreK / Romek).
+    2. At least two adult household residents are participants (1:1 or shared group chat), OR
+    3. It is a group chat matching shared family/child keywords.
     """
-    owner = (owner_user_id or "przemek").strip().lower()
-    if owner not in ("przemek", "marta"):
-        owner = "przemek"
+    from .household import get_household_config, is_valid_scope_syntax  # noqa: PLC0415
+
+    hh = get_household_config()
+    allowed_owners = set(hh.adult_ids) | {"przemek", "marta"}
+    owner = (owner_user_id or hh.primary_adult_id).strip().lower()
+    if owner not in allowed_owners:
+        owner = hh.primary_adult_id
     default_vault = f"PRIVATE:{owner}"
 
-    if override_scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+    if override_scope and is_valid_scope_syntax(override_scope):
         return override_scope
 
     ids_map = resident_identifiers or _default_resident_identifiers()
@@ -192,7 +205,6 @@ def resolve_chat_scope(
             for tok in tokens:
                 if tok and tok.lower() in m:
                     return True
-        # Also match 1:1 chat name containing the spouse's phone digits or mapped Messenger display name
         if cname_digits:
             for tok in tokens:
                 if tok.isdigit() and len(tok) >= 9 and tok in cname_digits:
@@ -205,9 +217,9 @@ def resolve_chat_scope(
                     return True
         return False
 
-    has_przemek = (owner == "przemek") or _has_resident("przemek")
-    has_marta = (owner == "marta") or _has_resident("marta")
-    if has_przemek and has_marta:
+    adult_keys = list(dict.fromkeys([*hh.adult_ids, *ids_map.keys()]))
+    present_adults = [rk for rk in adult_keys if (rk == owner) or _has_resident(rk)]
+    if len(present_adults) >= 2:
         return "HOUSEHOLD"
 
     if is_group and cname_low:

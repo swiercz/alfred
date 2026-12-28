@@ -436,17 +436,20 @@
     syncOverviewPeriodControls();
     const dateInp = $("#exp-add-date");
     if (dateInp && !dateInp.value) dateInp.value = todayIso();
+    const effSub = subtab || (typeof activeSubtabs === "object" ? activeSubtabs.expenses : null) || "overview";
 
-    if (subtab === "ereceipts") {
+    if (effSub === "ereceipts") {
       loadEReceiptsPanel().catch(() => {});
+      return;
     }
     const qs = buildExpensesFilterQuery();
     try {
       const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
       expensesCache = data;
-      renderExpensesOverview(data);
-      renderSingleExpensesTable(data);
-      renderRecurringExpensesTable(data);
+      if (data.household && window.AlfredHousehold) window.AlfredHousehold.set(data.household);
+      if (effSub === "overview" || !subtab) renderExpensesOverview(data);
+      if (effSub === "single" || !subtab) renderSingleExpensesTable(data);
+      if (effSub === "recurring" || !subtab) renderRecurringExpensesTable(data);
     } catch (err) {
       const kpi = $("#exp-kpi-cards");
       if (kpi) kpi.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania wydatków: ${esc(err.message)}</div>`;
@@ -563,15 +566,23 @@
       const st = an.settlement || {};
       const sharedTot = Number(st.shared_total_pln || 0);
       const tAmt = Number(st.transfer_amount_pln || 0);
+      const hh = window.AlfredHousehold;
+      const childPart = (hh?.children?.() || []).map((c) => c.display_name).join(" + ");
+      const sharedLabel = childPart ? `Wspólne + Dom + ${childPart}` : "Wspólne + Dom";
       if (sharedTot <= 0 && tAmt <= 0) {
-        settleBox.innerHTML = `<div class="muted-note" style="font-size:12px">Brak wspólnych wydatków (Wspólne / Dom / Romek) do rozliczenia w wybranym okresie.</div>`;
+        settleBox.innerHTML = `<div class="muted-note" style="font-size:12px">Brak wspólnych wydatków (${esc(sharedLabel)}) do rozliczenia w wybranym okresie.</div>`;
       } else {
-        const balanceLine =
-          tAmt > 0 && st.transfer_from && st.transfer_to
-            ? `<div class="mt-4"><strong>Wyrównanie 50/50:</strong> <span class="pill pill-warn">${esc(payerLbl(st.transfer_from))} → ${esc(payerLbl(st.transfer_to))}: <strong>${fmtPln(tAmt)}</strong></span></div>`
-            : `<div class="mt-4"><span class="pill pill-ok">✅ Wspólne wydatki rozliczone po równo</span></div>`;
+        const breakdown = Array.isArray(st.payers_breakdown) && st.payers_breakdown.length
+          ? st.payers_breakdown.map((pb) => `${esc(pb.label || payerLbl(pb.payer_id))}: ${fmtPln(pb.paid_pln || 0)}`).join(", ")
+          : (hh?.adults?.() || []).map((m) => `${esc(m.display_name)}: ${fmtPln((st.shared_paid_by_payer || {})[m.id] ?? st[`shared_paid_${m.id}_pln`] ?? 0)}`).join(", ");
+        const transfers = Array.isArray(st.transfers) && st.transfers.length
+          ? st.transfers
+          : (tAmt > 0 && st.transfer_from && st.transfer_to ? [{ from: st.transfer_from, to: st.transfer_to, amount_pln: tAmt }] : []);
+        const balanceLine = transfers.length
+          ? `<div class="mt-4"><strong>Wyrównanie:</strong> ${transfers.map((tr) => `<span class="pill pill-warn">${esc(payerLbl(tr.from))} → ${esc(payerLbl(tr.to))}: <strong>${fmtPln(tr.amount_pln)}</strong></span>`).join(" ")}</div>`
+          : `<div class="mt-4"><span class="pill pill-ok">✅ Wspólne wydatki rozliczone po równo</span></div>`;
         settleBox.innerHTML = `<div class="alert alert-info" style="margin:0;padding:10px 12px;font-size:12.5px">
-          <div>Wspólne + Dom + Romek: <strong>${fmtPln(sharedTot)}</strong> (Przemek: ${fmtPln(st.shared_paid_przemek_pln || 0)}, Marta: ${fmtPln(st.shared_paid_marta_pln || 0)})</div>
+          <div>${esc(sharedLabel)}: <strong>${fmtPln(sharedTot)}</strong> (${breakdown})</div>
           ${balanceLine}
         </div>`;
       }
@@ -1062,7 +1073,7 @@
   async function handleReceiptFileUpload(file) {
     if (!file) return;
     const statusBox = $("#exp-receipt-upload-status");
-    const payer = $("#exp-receipt-payer")?.value || "przemek";
+    const payer = $("#exp-receipt-payer")?.value || window.AlfredAuth?.getCurrentUserId?.() || window.AlfredHousehold?.primaryAdultId?.() || "przemek";
     const ben = $("#exp-receipt-ben")?.value || "";
     const scope = $("#exp-receipt-scope")?.value || "HOUSEHOLD";
     const autoSave = !!$("#exp-receipt-autosave")?.checked;
@@ -1246,15 +1257,15 @@
         const disc = obj.discount ? obj.discount : "";
         const amt = obj.amount != null ? obj.amount : (obj.price != null ? obj.price : "");
         const itemCat = obj.item_category || "";
-        return `<div class="exp-edit-item-row" style="display:grid;grid-template-columns:1.5fr 1.15fr 0.6fr 0.62fr 0.65fr 0.58fr 0.65fr auto;gap:4px;align-items:center;margin-bottom:5px">
-          <input type="text" class="exp-it-name" placeholder="Produkt" value="${esc(nm)}" style="font-size:12px;padding:4px 6px" />
-          <select class="exp-it-cat" title="Kategoria produktu (Auto = wykrywanie automatyczne)" style="font-size:11px;padding:4px 3px">${purchaseCatOptionsHtml(itemCat, true)}</select>
-          <input type="text" class="exp-it-qty" placeholder="Ilość" value="${esc(qVal)}" title="Liczba sztuk lub waga (np. 2, 12, 0.664)" style="font-size:12px;padding:4px 6px" />
-          <select class="exp-it-unit" style="font-size:12px;padding:4px 4px">${unitOpts(unit)}</select>
-          <input type="text" class="exp-it-up" placeholder="Cena j." value="${esc(up)}" title="Cena jednostkowa" style="font-size:12px;padding:4px 6px" />
-          <input type="text" class="exp-it-disc" placeholder="Rabat" value="${esc(disc)}" title="Rabat (zł)" style="font-size:12px;padding:4px 6px" />
-          <input type="text" class="exp-it-amt" placeholder="Kwota" value="${esc(amt)}" title="Kwota końcowa po rabacie" style="font-size:12px;padding:4px 6px" />
-          <button type="button" class="btn btn-danger btn-xs exp-it-del" title="Usuń pozycję">✕</button>
+        return `<div class="exp-edit-item-row">
+          <input type="text" class="exp-it-name" placeholder="Produkt" value="${esc(nm)}" />
+          <select class="exp-it-cat" title="Kategoria produktu (Auto = wykrywanie automatyczne)">${purchaseCatOptionsHtml(itemCat, true)}</select>
+          <input type="text" class="exp-it-qty" placeholder="Ilość" value="${esc(qVal)}" title="Liczba sztuk lub waga (np. 2, 12, 0.664)" />
+          <select class="exp-it-unit">${unitOpts(unit)}</select>
+          <input type="text" class="exp-it-up" placeholder="Cena j." value="${esc(up)}" title="Cena jednostkowa" />
+          <input type="text" class="exp-it-disc" placeholder="Rabat" value="${esc(disc)}" title="Rabat (zł)" />
+          <input type="text" class="exp-it-amt" placeholder="Kwota" value="${esc(amt)}" title="Kwota końcowa po rabacie" />
+          <button type="button" class="btn btn-danger btn-xs exp-it-del" aria-label="Usuń pozycję" title="Usuń pozycję">✕</button>
         </div>`;
       })
       .join("");
@@ -2706,7 +2717,8 @@
       }
     });
     $("#pantry-filter-urgency")?.addEventListener("change", _renderPantryTable);
-    $("#pantry-filter-q")?.addEventListener("input", _renderPantryTable);
+    const _debouncedRenderPantry = typeof _debounce === "function" ? _debounce(_renderPantryTable, 160) : _renderPantryTable;
+    $("#pantry-filter-q")?.addEventListener("input", _debouncedRenderPantry);
 
     $("#pantry-proposals-box")?.addEventListener("click", async (e) => {
       const btn = e.target.closest("[data-pan-prop-id]");

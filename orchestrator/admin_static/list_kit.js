@@ -1599,8 +1599,9 @@
         if (!pid) return null;
         const delBtn = tr.querySelector("[data-person-del]");
         const pname = (delBtn && delBtn.dataset.personName) || (tr.cells[0] ? tr.cells[0].textContent.trim().split("\n")[0] : pid);
-        const deletable = !!delBtn && pid !== "przemek" && pid !== "marta";
-        return { id: pid, person_id: pid, display_name: pname, deletable };
+        const isProtected = window.AlfredHousehold ? window.AlfredHousehold.isAdult(pid) : (pid === "przemek" || pid === "marta");
+        const deletable = !!delBtn && !isProtected;
+        return { id: pid, person_id: pid, display_name: pname, deletable, isProtected };
       },
       actions: [
         {
@@ -1610,15 +1611,15 @@
           minItems: 2,
           confirm: (items) => {
             const dst = items[0];
-            const srcs = items.slice(1).filter((x) => x.person_id !== "przemek" && x.person_id !== "marta");
+            const srcs = items.slice(1).filter((x) => !x.isProtected);
             if (!srcs.length) return "";
             return `Scalić ${srcs.length} osób (${srcs.map((s) => s.display_name).join(", ")}) do docelowej osoby „${dst.display_name}” (wraz z wiadomościami, L1/L3, sentymentem, KG i wzorcami głosu)?`;
           },
           run: async (items, ctx) => {
             const dst = items[0];
-            const srcs = items.slice(1).filter((x) => x.person_id !== "przemek" && x.person_id !== "marta");
+            const srcs = items.slice(1).filter((x) => !x.isProtected);
             if (!srcs.length) {
-              _toast("Główni domownicy (Przemek/Marta) nie mogą być źródłem scalenia — zaznacz ich jako pierwszych (cel)", true);
+              _toast("Główni domownicy nie mogą być źródłem scalenia — zaznacz ich jako pierwszych (cel)", true);
               return;
             }
             const res = await ctx.runBatch(srcs, (src) =>
@@ -1645,12 +1646,12 @@
           confirm: (items) => {
             const dels = items.filter((x) => x.deletable);
             if (!dels.length) return "";
-            return `Usunąć ${dels.length} zaznaczonych osób z katalogu? (Domownicy Przemek i Marta są chronieni)`;
+            return `Usunąć ${dels.length} zaznaczonych osób z katalogu? (Dorośli domownicy są chronieni)`;
           },
           run: async (items, ctx) => {
             const dels = items.filter((x) => x.deletable);
             if (!dels.length) {
-              _toast("Zaznaczone osoby to chronieni domownicy (Przemek/Marta) — brak pozycji do usunięcia", true);
+              _toast("Zaznaczone osoby to chronieni domownicy — brak pozycji do usunięcia", true);
               return;
             }
             const res = await ctx.runBatch(dels, (p) =>
@@ -1967,32 +1968,19 @@
             await refreshFn();
           },
         },
-        {
-          key: "chats_scope_p",
-          label: "🔐 PRIVATE:przemek",
+        ...((window.AlfredHousehold?.adults?.() || [{ id: "przemek", display_name: "Przemek" }, { id: "marta", display_name: "Marta" }]).map((m) => ({
+          key: `chats_scope_${m.id}`,
+          label: `🔐 PRIVATE:${m.id}`,
           variant: "btn-secondary",
           run: async (items) => {
             const r = await _apiJson("/api/bridges/chats/bulk-action", {
               method: "POST",
-              body: JSON.stringify({ action: "set_scope", scope: "PRIVATE:przemek", chats: items }),
+              body: JSON.stringify({ action: "set_scope", scope: `PRIVATE:${m.id}`, chats: items }),
             });
-            _toast(`🔐 Przeniesiono do sejfu Przemka: ${r.affected ?? items.length} czatów`);
+            _toast(`🔐 Przeniesiono do sejfu ${m.display_name}: ${r.affected ?? items.length} czatów`);
             await refreshFn();
           },
-        },
-        {
-          key: "chats_scope_m",
-          label: "🔐 PRIVATE:marta",
-          variant: "btn-secondary",
-          run: async (items) => {
-            const r = await _apiJson("/api/bridges/chats/bulk-action", {
-              method: "POST",
-              body: JSON.stringify({ action: "set_scope", scope: "PRIVATE:marta", chats: items }),
-            });
-            _toast(`🔐 Przeniesiono do sejfu Marty: ${r.affected ?? items.length} czatów`);
-            await refreshFn();
-          },
-        },
+        }))),
         {
           key: "chats_ignore_keep",
           label: "🚫 Ignoruj (zachowaj bazę)",
@@ -2464,7 +2452,9 @@
           label: "👤 Płatnik",
           variant: "btn-secondary",
           run: async (items) => {
-            const payer = window.prompt("Nowy płatnik (przemek / marta):", "przemek");
+            const adults = window.AlfredHousehold?.adultIds?.() || ["przemek", "marta"];
+            const defPayer = window.AlfredAuth?.getCurrentUserId?.() || adults[0] || "przemek";
+            const payer = window.prompt(`Nowy płatnik (${adults.join(" / ")}):`, defPayer);
             if (!payer) return;
             await _apiJson("/api/expenses/bulk", {
               method: "POST",
@@ -2479,7 +2469,8 @@
           label: "🎯 Dotyczy",
           variant: "btn-secondary",
           run: async (items) => {
-            const ben = window.prompt("Kogo/czego dotyczy (wspolne / dom / romek / przemek / marta):", "wspolne");
+            const bens = ["wspolne", "dom", ...(window.AlfredHousehold?.allIds?.() || ["przemek", "marta", "romek"])];
+            const ben = window.prompt(`Kogo/czego dotyczy (${bens.join(" / ")}):`, "wspolne");
             if (!ben) return;
             await _apiJson("/api/expenses/bulk", {
               method: "POST",

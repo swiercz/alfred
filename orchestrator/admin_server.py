@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import gzip
 import html
 import http.client
 import io
@@ -84,6 +85,7 @@ from audio.tts import (
     resolve_tts_models_dir,
 )
 
+from .admin_auth import AdminAuthManager
 from .apartment import build_default_safety_policy
 from .asset_store import LOCAL_URI_PREFIX, LocalAssetStore, get_default_asset_store
 from .connectors import CalendarConnector, SignalConnector, describe_event_timing, normalize_signal_accounts_list
@@ -97,6 +99,13 @@ from .egress import EgressGuard
 from .embeddings import create_default_embedder
 from .fast_retrieval import FastMemoryRetriever
 from .ha_client import DEFAULT_HA_TOOLS_SCHEMA, HomeAssistantClient
+from .household import (
+    HouseholdConfig,
+    get_household_config,
+    invalidate_household_cache,
+    is_valid_scope_syntax,
+    parse_solo_mode_owner,
+)
 from .hps_bridge import HpsPresenceBridge
 from .job_tracker import BackgroundJobTracker
 from .llm_client import LocalLLMClient
@@ -131,6 +140,7 @@ from .privacy import (
     PrivacyState,
     allowed_scopes_for_turn,
     filter_l3_facts,
+    get_visibility_presets,
 )
 from .proactive import NotificationBroker, ProactiveAlert, ProactiveMonitor, TravelTimeEstimator
 from .priority_guard import get_priority_guard
@@ -176,8 +186,9 @@ from .turn_handler import (
 log = logging.getLogger("alfred.admin")
 
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
-_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "list_kit.js", "app.js", "extensions.js", "workspace.js", "ledger.js")
+_VERSIONED_STATIC_ASSETS = ("style.css", "household_auth.js", "kg_graph.js", "list_kit.js", "app.js", "extensions.js", "workspace.js", "ledger.js")
 _STATIC_FILE_CACHE: dict[str, tuple[int, int, str, bytes]] = {}
+_STATIC_GZIP_CACHE: dict[str, tuple[str, bytes]] = {}
 
 
 def _static_asset_version() -> str:
@@ -219,6 +230,10 @@ LOGGABLE_SERVICES = RESTARTABLE_SERVICES | frozenset({"bocian", "gemma", "qwen-f
 
 # Whitelisted config keys displayed/managed in the Admin UI
 CONFIG_SCHEMA: list[dict[str, Any]] = [
+    {"key": "ALFRED_HOUSEHOLD_MEMBERS", "group": "admin", "label": "Domownicy (id:adult|child, np. przemek:adult,marta:adult,romek:child)", "secret": False, "editable": True},
+    {"key": "ALFRED_ADMIN_AUTH_ENABLED", "group": "admin", "label": "Logowanie domowników PIN-em (1/0)", "secret": False, "editable": True},
+    {"key": "ALFRED_ADMIN_PINS", "group": "admin", "label": "PIN-y domowników (id:pin, przecinki — np. przemek:1234,marta:5678)", "secret": True, "editable": True},
+    {"key": "ALFRED_ADMIN_SESSION_DAYS", "group": "admin", "label": "Czas zapamiętania sesji logowania (dni, domyślnie 7)", "secret": False, "editable": True},
     {"key": "GEMINI_API_KEY", "group": "gemini", "label": "Gemini API Key", "secret": True, "editable": True},
     {"key": "GEMINI_MODEL", "group": "gemini", "label": "Domyślny model Gemini", "secret": False, "editable": True},
     {"key": "GEMINI_FALLBACK_MODEL", "group": "gemini", "label": "Model zapasowy Gemini", "secret": False, "editable": True},
@@ -883,8 +898,9 @@ class BridgePairingController:
 
     def _token_for(self, user: str) -> str:
         u = user.strip().lower()
-        if u not in ("przemek", "marta"):
-            raise ValueError("Allowed users: przemek, marta")
+        allowed = get_household_config().adult_ids
+        if u not in allowed:
+            raise ValueError(f"Allowed users: {', '.join(allowed)}")
         tok = self._tokens().get(u)
         if not tok:
             raise RuntimeError(f"Brak tokenu Matrix dla użytkownika {u!r} (uruchom bootstrap_matrix_bridges.sh)")
@@ -1212,9 +1228,10 @@ class BridgePairingController:
         if not selected:
             raise ValueError("Wybierz przynajmniej jedną platformę: whatsapp, messenger, signal")
 
-        target_users = [u.strip().lower() for u in (users or ["przemek", "marta"]) if u.strip().lower() in ("przemek", "marta")]
+        hh_adults = list(get_household_config().adult_ids)
+        target_users = [u.strip().lower() for u in (users or hh_adults) if u.strip().lower() in hh_adults]
         if not target_users:
-            target_users = ["przemek", "marta"]
+            target_users = hh_adults
 
         results: dict[str, Any] = {}
         tokens = self._tokens()
@@ -1421,6 +1438,7 @@ class AlfredAdminContext:
         self.env_mgr = EnvConfigManager(
             env_path or Path(os.environ.get("ALFRED_ENV_FILE", "/config/.env"))
         )
+        self.auth = AdminAuthManager(env_file=self.env_mgr.env_path)
         self.docker = docker or DockerUnixClient()
 
         self.llm = llm or LocalLLMClient()
@@ -2869,24 +2887,25 @@ class AlfredAdminContext:
         return self.hps.snapshot_zones()
 
     def _live_privacy_state_for(self, zone: str | None = None) -> PrivacyState:
+        hh = self.get_household()
         ov = self.ext.get_presence_override() if hasattr(self, "ext") else None
         priv_zones = self.privacy_store.list_private_zones()
         if ov is not None:
+            raw_ov_mode = str(ov.get("mode") or "FAMILY").strip().upper()
+            solo_owner = parse_solo_mode_owner(raw_ov_mode)
             try:
-                ov_mode = HouseMode(str(ov.get("mode") or "FAMILY"))
+                ov_mode = HouseMode(raw_ov_mode)
             except ValueError:
-                ov_mode = HouseMode.FAMILY
-            ov_present: set[str] = {"przemek", "marta"}
-            if ov_mode == HouseMode.SOLO_PRZEMEK:
-                ov_present = {"przemek"}
-            elif ov_mode == HouseMode.SOLO_MARTA:
-                ov_present = {"marta"}
+                ov_mode = HouseMode.SOLO if solo_owner else HouseMode.FAMILY
+            ov_present: set[str] = set(hh.adult_ids)
+            if solo_owner:
+                ov_present = {solo_owner}
             elif ov_mode == HouseMode.EMPTY:
                 ov_present = set()
             elif ov_mode in (HouseMode.GUESTS, HouseMode.RELATIVES, HouseMode.STRANGERS):
-                ov_present = {"przemek", "marta", "guest"}
+                ov_present = set(hh.adult_ids) | {"guest"}
             if ov.get("children_present"):
-                ov_present.add("romek")
+                ov_present.update(hh.child_ids or ("child",))
             zone_priv = bool(ov.get("private_mode")) or (bool(priv_zones) if zone is None else (zone in priv_zones))
             return PrivacyState(
                 mode=ov_mode,
@@ -2894,6 +2913,7 @@ class AlfredAdminContext:
                 children_present=bool(ov.get("children_present")),
                 remote_audience=bool(ov.get("remote_audience")),
                 private_mode=zone_priv,
+                solo_owner_id=solo_owner,
             )
         snap = self.privacy_store.get_presence_snapshot()
         if snap:
@@ -2904,7 +2924,7 @@ class AlfredAdminContext:
             # Fallback when HPS hasn't published a presence snapshot yet: FAMILY during day
             return PrivacyState(
                 mode=HouseMode.FAMILY,
-                present_ids=frozenset({"przemek", "marta"}),
+                present_ids=frozenset(hh.adult_ids),
                 children_present=False,
                 remote_audience=False,
                 private_mode=bool(priv_zones) if zone is None else (zone in priv_zones),
@@ -3437,9 +3457,11 @@ class AlfredAdminContext:
 
     def create_calendar_event_api(self, body: Mapping[str, Any]) -> dict[str, Any]:
         cal = self._refresh_calendar_connector()
+        hh = self.get_household()
         cid_raw = body.get("calendar_id")
         cid = int(cid_raw) if cid_raw not in (None, "", 0, "0") else None
-        allowed = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") if self.debug_mode else ("HOUSEHOLD", "PRIVATE:przemek")
+        req_id = str(body.get("requester_id") or hh.primary_adult_id).strip().lower()
+        allowed = hh.valid_scopes if self.debug_mode else ("HOUSEHOLD", f"PRIVATE:{req_id}")
         raw_att = body.get("attendees")
         att_list = (
             [str(x).strip() for x in raw_att if str(x).strip()]
@@ -3457,7 +3479,7 @@ class AlfredAdminContext:
             attendees=att_list,
             calendar_id=cid,
             target_calendar=str(body.get("target_calendar") or body.get("calendar") or "").strip(),
-            requester_id=str(body.get("requester_id") or "przemek").strip().lower(),
+            requester_id=req_id,
             allowed_scopes=allowed,
         )
         self._invalidate_calendar_caches()
@@ -3465,9 +3487,11 @@ class AlfredAdminContext:
 
     def delete_calendar_event_api(self, body: Mapping[str, Any]) -> dict[str, Any]:
         cal = self._refresh_calendar_connector()
+        hh = self.get_household()
         cid = int(body.get("calendar_id") or 0)
         gev_id = str(body.get("google_event_id") or "").strip()
-        allowed = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") if self.debug_mode else ("HOUSEHOLD", "PRIVATE:przemek")
+        req_id = str(body.get("requester_id") or hh.primary_adult_id).strip().lower()
+        allowed = hh.valid_scopes if self.debug_mode else ("HOUSEHOLD", f"PRIVATE:{req_id}")
         res = cal.delete_event(calendar_id=cid, google_event_id=gev_id, allowed_scopes=allowed)
         self._invalidate_calendar_caches()
         return res
@@ -3497,23 +3521,30 @@ class AlfredAdminContext:
         raw_hm = str(body.get("house_mode") or "LIVE").strip().upper()
         privacy_override: PrivacyState | None = None
         if raw_hm != "LIVE":
-            hm = HouseMode(raw_hm)
+            hh = self.get_household()
+            solo_owner = parse_solo_mode_owner(raw_hm)
+            try:
+                hm = HouseMode(raw_hm)
+            except ValueError:
+                hm = HouseMode.SOLO if solo_owner else HouseMode.FAMILY
+            adults_fs = frozenset(hh.adult_ids)
+            children_fs = frozenset(hh.child_ids or ("child",))
             present_map = {
                 HouseMode.EMPTY: frozenset(),
-                HouseMode.SOLO_PRZEMEK: frozenset({"przemek"}),
-                HouseMode.SOLO_MARTA: frozenset({"marta"}),
-                HouseMode.FAMILY: frozenset({"przemek", "marta"}),
-                HouseMode.RELATIVES: frozenset({"przemek", "marta", "relative_1"}),
-                HouseMode.CARETAKER: frozenset({"romek", "caretaker_1"}),
-                HouseMode.GUESTS: frozenset({"przemek", "marta", "guest_1"}),
+                HouseMode.FAMILY: adults_fs,
+                HouseMode.RELATIVES: adults_fs | {"relative_1"},
+                HouseMode.CARETAKER: children_fs | {"caretaker_1"},
+                HouseMode.GUESTS: adults_fs | {"guest_1"},
                 HouseMode.STRANGERS: frozenset({"stranger_1"}),
             }
+            present_ids = frozenset({solo_owner}) if solo_owner else present_map.get(hm, frozenset())
             privacy_override = PrivacyState(
                 mode=hm,
-                present_ids=present_map.get(hm, frozenset()),
+                present_ids=present_ids,
                 children_present=bool(body.get("children_present", False)),
                 remote_audience=bool(body.get("remote_audience", False)),
                 private_mode=bool(body.get("private_mode", False)),
+                solo_owner_id=solo_owner,
             )
 
         raw_ha_mode = str(body.get("ha_house_mode") or "LIVE").strip().lower()
@@ -4047,7 +4078,7 @@ class AlfredAdminContext:
         if hasattr(self.pg, "load_persons"):
             try:
                 reg = self.pg.load_persons()
-                for owner in ("przemek", "marta"):
+                for owner in self.get_household().adult_ids:
                     p = reg.get(owner)
                     if p is not None and p.phone_number:
                         merged[owner] = p.phone_number
@@ -4091,8 +4122,9 @@ class AlfredAdminContext:
         if not raw_pid or not re.match(r"^[a-z0-9][a-z0-9_-]{0,47}$", raw_pid):
             raise ValueError("Nieprawidłowy identyfikator person_id (dozwolone: małe litery, cyfry, _ i -)")
 
-        voice_access = str(body.get("voice_access") or ("full" if raw_pid in ("przemek", "marta") else "none")).strip().lower()
-        if raw_pid not in ("przemek", "marta") and voice_access == "full":
+        hh_adults = set(self.get_household().adult_ids)
+        voice_access = str(body.get("voice_access") or ("full" if raw_pid in hh_adults else "none")).strip().lower()
+        if raw_pid not in hh_adults and voice_access == "full":
             voice_access = "basic"
         relation = str(body.get("relation") or "znajomy").strip()
         gender = str(body.get("grammatical_gender") or "m").strip().lower()
@@ -4117,7 +4149,7 @@ class AlfredAdminContext:
         fb_names = self._split_csv_list(body.get("messenger_names"))
         aliases = self._split_csv_list(body.get("aliases"))
         sig_id = str(body.get("signal_id") or "").strip() or prim_phone
-        notify_svc = str(body.get("notify_service") or "").strip() or (f"signal:{raw_pid}" if raw_pid in ("przemek", "marta") else None)
+        notify_svc = str(body.get("notify_service") or "").strip() or (f"signal:{raw_pid}" if raw_pid in hh_adults else None)
 
         prof = PersonProfile(
             person_id=raw_pid,
@@ -4157,7 +4189,7 @@ class AlfredAdminContext:
             except Exception as exc:
                 log.debug("Auto remap after person save failed: %s", exc)
         scopes_res = None
-        if bool(body.get("reclassify_scopes", raw_pid in ("przemek", "marta"))) and hasattr(
+        if bool(body.get("reclassify_scopes", raw_pid in hh_adults)) and hasattr(
             self.pg, "reclassify_archived_chat_scopes"
         ):
             try:
@@ -4329,7 +4361,7 @@ class AlfredAdminContext:
                 except Exception as exc:
                     log.debug("Remap after person merge failed: %s", exc)
             scopes_res = None
-            if dst_id in ("przemek", "marta") and hasattr(self.pg, "reclassify_archived_chat_scopes"):
+            if dst_id in self.get_household().adult_ids and hasattr(self.pg, "reclassify_archived_chat_scopes"):
                 try:
                     scopes_res = self.pg.reclassify_archived_chat_scopes(self._resident_phones())
                 except Exception:
@@ -4386,6 +4418,7 @@ class AlfredAdminContext:
             "timestamp": ts_iso,
             "vaults_accessible": bool(self.debug_mode),
             "debug_mode": self.debug_mode,
+            "household": self.get_household().to_api_dict(),
             "containers": containers,
             "llms": llms,
             "active_jobs": active_jobs,
@@ -4696,11 +4729,31 @@ class AlfredAdminContext:
             pass
         return reg
 
+    def record_audit(self, action: str, details: dict[str, Any] | None = None) -> None:
+        """Record an admin security/auth event to structured logs (never raises)."""
+        try:
+            log.info("ADMIN_AUDIT action=%s details=%s", action, json.dumps(details or {}, ensure_ascii=False))
+        except Exception:
+            pass
+
+    def get_household(self) -> HouseholdConfig:
+        """Return dynamic `HouseholdConfig` loaded from `.env` + enriched with persisted DB residents."""
+        persons_all: list[Any] | None = None
+        try:
+            if hasattr(self.pg, "load_persons"):
+                db_reg = self.pg.load_persons()
+                if db_reg and db_reg.all():
+                    persons_all = list(db_reg.all())
+        except Exception:
+            persons_all = None
+        return get_household_config(env_file=self.env_mgr.env_path, persons=persons_all)
+
     def _household_residents_for_bridges(self) -> list[dict[str, Any]]:
-        """Return ordered adult household residents (`przemek`, `marta`, + any extra `domownik`/`voice_access=full`)."""
+        """Return ordered adult household residents from dynamic `HouseholdConfig` + `persons`."""
         reg = self._effective_person_registry()
         res_phones = self._resident_phones()
-        ordered_ids: list[str] = ["przemek", "marta"]
+        hh = self.get_household()
+        ordered_ids: list[str] = list(hh.adult_ids)
         for p in reg.all():
             pid = str(p.person_id or "").strip().lower()
             if not pid or pid in ordered_ids:
@@ -4723,7 +4776,7 @@ class AlfredAdminContext:
             out.append(
                 {
                     "owner": pid,
-                    "display_name": (prof.display_name if prof and prof.display_name else pid.capitalize()),
+                    "display_name": hh.display_name(pid),
                     "phone_number": primary_ph,
                     "all_phones": all_ph,
                 }
@@ -5210,7 +5263,7 @@ class AlfredAdminContext:
             raise ValueError(f"Nieznana akcja zbiorcza na czatach: {action!r}")
 
         scope_val = str(body.get("scope") or "").strip()
-        if action == "set_scope" and scope_val not in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"):
+        if action == "set_scope" and not is_valid_scope_syntax(scope_val):
             raise ValueError(f"Nieprawidłowy zakres: {scope_val!r}")
         delete_db = bool(body.get("delete_db", False))
         delete_memory = bool(body.get("delete_memory", False))
@@ -10288,28 +10341,32 @@ print(json.dumps(tokens))
             }
 
         # 2. Construct PrivacyState (also respects live Redis private_mode for the zone)
+        hh = self.get_household()
+        raw_hm_str = str(house_mode or "").strip().upper()
+        solo_owner = parse_solo_mode_owner(raw_hm_str)
         try:
-            mode_enum = HouseMode(house_mode)
+            mode_enum = HouseMode(raw_hm_str)
         except ValueError:
-            mode_enum = HouseMode.SOLO_PRZEMEK
+            mode_enum = HouseMode.SOLO if solo_owner else HouseMode.SOLO_PRZEMEK
+            if not solo_owner:
+                solo_owner = requester_id if requester_id in hh.adult_ids else hh.primary_adult_id
         zone_priv = private_mode or self.privacy_store.is_private(zone)
         present = {requester_id}
-        if mode_enum == HouseMode.SOLO_PRZEMEK:
-            present = {"przemek"}
-        elif mode_enum == HouseMode.SOLO_MARTA:
-            present = {"marta"}
+        if solo_owner:
+            present = {solo_owner}
         elif mode_enum == HouseMode.FAMILY:
-            present = {"przemek", "marta"}
+            present = set(hh.adult_ids)
         elif mode_enum in (HouseMode.GUESTS, HouseMode.RELATIVES, HouseMode.STRANGERS):
             present = {requester_id, "guest"}
         if children_present:
-            present.add("romek")
+            present.update(hh.child_ids or ("child",))
         privacy = PrivacyState(
             mode=mode_enum,
             present_ids=frozenset(present),
             children_present=bool(children_present),
             remote_audience=bool(remote_audience),
             private_mode=bool(zone_priv),
+            solo_owner_id=solo_owner,
         )
 
         # 3. Hierarchical fast memory retrieval: T0 Pre-Gate -> T1 Redis/RAM KG -> T2 RAM L3/Agenda -> T3 L2 -> T4 Archive
@@ -10778,12 +10835,66 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
         def log_message(self, fmt: str, *args: Any) -> None:
             log.info("%s - %s", self.address_string(), fmt % args)
 
-        def _send_json(self, payload: Any, status: int = 200) -> None:
+        def _accepts_gzip(self) -> bool:
+            ae = (self.headers.get("Accept-Encoding") or "").lower()
+            return "gzip" in ae
+
+        def _is_https_request(self) -> bool:
+            proto = (self.headers.get("X-Forwarded-Proto") or "").strip().lower()
+            return proto == "https"
+
+        def _current_session_user(self) -> dict[str, Any] | None:
+            if not ctx.auth.is_enabled():
+                hh = ctx.get_household()
+                prim = hh.get_member(hh.primary_adult_id)
+                return prim.to_dict() if prim else None
+            tok = ctx.auth.extract_cookie_token(self.headers.get("Cookie"))
+            return ctx.auth.verify_session_token(tok, household=ctx.get_household())
+
+        def _check_api_auth(self, path: str, *, drain_body: bool = False) -> dict[str, Any] | None:
+            """Verify resident PIN session for protected `/api/*` endpoints. Returns user dict or sends 401 and returns None."""
+            if not path.startswith("/api/"):
+                return {"id": "static"}
+            if path in ("/api/auth/status", "/api/auth/login", "/api/auth/logout"):
+                return {"id": "public"}
+            if not ctx.auth.is_enabled():
+                return self._current_session_user() or {"id": ctx.get_household().primary_adult_id}
+            user = self._current_session_user()
+            if user is not None:
+                return user
+            if drain_body:
+                try:
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if 0 < length <= 2 * 1024 * 1024:
+                        self.rfile.read(length)
+                except Exception:
+                    pass
+            self._send_json(
+                {"error": "Wymagane logowanie domownika (PIN)", "auth_required": True},
+                status=401,
+            )
+            return None
+
+        def _send_json(
+            self,
+            payload: Any,
+            status: int = 200,
+            *,
+            extra_headers: list[tuple[str, str]] | None = None,
+        ) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            use_gz = self._accepts_gzip() and len(body) >= 1024
+            if use_gz:
+                body = gzip.compress(body, compresslevel=5)
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            for hk, hv in extra_headers or ():
+                self.send_header(hk, hv)
             self.end_headers()
             self.wfile.write(body)
 
@@ -10834,14 +10945,28 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 self.end_headers()
                 return
 
+            compressible = (ctype or "").startswith(("text/", "application/javascript", "application/json", "image/svg")) or clean.endswith((".js", ".css", ".html", ".svg"))
+            use_gz = compressible and self._accepts_gzip() and len(data) >= 1024
+            payload = data
+            if use_gz:
+                gz_hit = _STATIC_GZIP_CACHE.get(cache_key)
+                if gz_hit and gz_hit[0] == etag:
+                    payload = gz_hit[1]
+                else:
+                    payload = gzip.compress(data, compresslevel=6)
+                    _STATIC_GZIP_CACHE[cache_key] = (etag, payload)
+
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
-            self.send_header("Content-Length", str(len(data)))
+            if use_gz:
+                self.send_header("Content-Encoding", "gzip")
+                self.send_header("Vary", "Accept-Encoding")
+            self.send_header("Content-Length", str(len(payload)))
             self.send_header("ETag", etag)
             self.send_header("Cache-Control", cache_hdr)
             self.end_headers()
             if not head_only:
-                self.wfile.write(data)
+                self.wfile.write(payload)
 
         def do_HEAD(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
@@ -10867,6 +10992,19 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             try:
                 if path == "/health":
                     self._send_json({"status": "ok", "vaults_accessible": bool(ctx.debug_mode), "debug_mode": ctx.debug_mode})
+                    return
+                if path == "/api/auth/status":
+                    self._send_json(
+                        ctx.auth.status_payload(
+                            cookie_header=self.headers.get("Cookie"),
+                            household=ctx.get_household(),
+                        )
+                    )
+                    return
+                if self._check_api_auth(path, drain_body=False) is None:
+                    return
+                if path == "/api/household":
+                    self._send_json(ctx.get_household().to_api_dict())
                 elif path == "/mcp":
                     ok_auth, auth_msg = ctx.mcp_server.check_auth(dict(self.headers.items()))
                     if not ok_auth:
@@ -10993,9 +11131,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/memory/visibility-presets":
                     self._send_json(
                         {
-                            "presets": list(VISIBILITY_PRESETS.values()),
+                            "presets": list(get_visibility_presets().values()),
                             "flags": sorted(ALLOWED_PRIVACY_FLAGS),
                             "debug_mode": ctx.debug_mode,
+                            "household": ctx.get_household().to_api_dict(),
                         }
                     )
                 elif path == "/api/kg":
@@ -11560,6 +11699,59 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
             parsed = urllib.parse.urlparse(self.path)
             path = parsed.path
             try:
+                if path == "/api/auth/login":
+                    body = self._read_json(max_bytes=16 * 1024)
+                    rid = str(body.get("resident_id") or body.get("user") or "").strip().lower()
+                    pin = str(body.get("pin") or "")
+                    remember = bool(body.get("remember", True))
+                    ip = str(self.headers.get("X-Forwarded-For") or self.client_address[0] or "local").split(",")[0].strip()
+                    hh = ctx.get_household()
+                    try:
+                        user, token, max_age = ctx.auth.authenticate(
+                            rid,
+                            pin,
+                            client_ip=ip,
+                            remember=remember,
+                            household=hh,
+                        )
+                    except PermissionError as auth_err:
+                        ctx.record_audit("admin_login_failed", {"resident_id": rid, "ip": ip, "reason": str(auth_err)})
+                        self._send_json({"error": str(auth_err), "authenticated": False}, status=401)
+                        return
+                    cookie_hdr = ctx.auth.build_set_cookie_header(
+                        token, max_age=max_age, secure=self._is_https_request()
+                    )
+                    ctx.record_audit("admin_login", {"resident_id": user["id"], "remember": remember, "ip": ip})
+                    self._send_json(
+                        {
+                            "ok": True,
+                            "authenticated": True,
+                            "user": user,
+                            "session_days": ctx.auth.session_days(),
+                            "household": hh.to_api_dict(),
+                        },
+                        status=200,
+                        extra_headers=[("Set-Cookie", cookie_hdr)],
+                    )
+                    return
+
+                if path == "/api/auth/logout":
+                    _ = self._read_json(max_bytes=4096)
+                    cur_u = self._current_session_user()
+                    if cur_u:
+                        ctx.record_audit("admin_logout", {"resident_id": cur_u.get("id")})
+                    clr_hdr = ctx.auth.build_clear_cookie_header(secure=self._is_https_request())
+                    self._send_json(
+                        {"ok": True, "authenticated": False},
+                        status=200,
+                        extra_headers=[("Set-Cookie", clr_hdr)],
+                    )
+                    return
+
+                if path != "/mcp":
+                    if self._check_api_auth(path, drain_body=True) is None:
+                        return
+
                 if path == "/mcp":
                     # Always drain the request body first so HTTP/1.1 keep-alive via Caddy never desyncs on 401
                     length = int(self.headers.get("Content-Length", "0") or 0)
@@ -12334,7 +12526,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if not body.get("confirm") or str(body.get("confirm_phrase") or "").strip().upper() != "WYLOGUJ":
                         raise ValueError("Wymagane potwierdzenie confirm=true oraz wpisanie frazy 'WYLOGUJ'")
                     platforms = list(body.get("platforms") or ["whatsapp", "messenger", "signal"])
-                    users = list(body.get("users") or ["przemek", "marta"])
+                    users = list(body.get("users") or ctx.get_household().adult_ids)
                     clear_sync = bool(body.get("clear_sync_tokens", True))
                     self._send_json(
                         ctx.bridges.purge_chat_logins(
@@ -12346,6 +12538,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     )
                 elif path == "/api/config":
                     updated = ctx.env_mgr.update(body.get("updates") or {})
+                    if "ALFRED_HOUSEHOLD_MEMBERS" in updated:
+                        invalidate_household_cache()
                     # Reload Gemini client if API key / router models changed
                     ctx.gemini_router = GeminiModelRouter(redis_client=ctx.privacy_store._r)
                     ctx.gemini = GeminiClient(egress=ctx.egress, router=ctx.gemini_router)
@@ -12353,7 +12547,13 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         ctx.reset_stt_backend()
                     if any(k in updated for k in ("ALFRED_TTS_ENGINE", "ALFRED_TTS_VOICE", "ALFRED_TTS_SPEED", "ALFRED_SUPERTONIC_STEPS", "ALFRED_PIPER_VOICE")):
                         ctx.reset_tts_cache()
-                    self._send_json({"updated": updated, "items": ctx.env_mgr.get_public_view()})
+                    self._send_json(
+                        {
+                            "updated": updated,
+                            "items": ctx.env_mgr.get_public_view(),
+                            "household": ctx.get_household().to_api_dict(),
+                        }
+                    )
                 elif path == "/api/config/test-ha":
                     ha_url = str(body.get("ha_url") or os.environ.get("HA_URL", "")).rstrip("/")
                     ha_tok = str(body.get("ha_token") or os.environ.get("HA_TOKEN", ""))

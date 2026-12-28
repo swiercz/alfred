@@ -149,6 +149,20 @@ def load_skill(name):
     if len(blocks) != 1:
         raise ValueError(f"{skill_name}: the '## Prompt' section needs exactly one ```text block")
     schema = json.loads((skill_dir / meta["schema"]).read_text(encoding="utf-8")) if meta.get("schema") else None
+    if isinstance(schema, dict) and skill_name in ("l3-facts", "knowledge-consolidation", "weekly-dreaming"):
+        try:
+            from orchestrator.household import get_household_config  # noqa: PLC0415
+
+            dyn_scopes = list(get_household_config().valid_scopes)
+            props = schema.get("properties") or {}
+            for list_key in ("new_facts", "facts"):
+                arr = props.get(list_key)
+                if isinstance(arr, dict):
+                    sc_prop = ((arr.get("items") or {}).get("properties") or {}).get("scope")
+                    if isinstance(sc_prop, dict) and "enum" in sc_prop:
+                        sc_prop["enum"] = dyn_scopes
+        except Exception:
+            pass
     grammar = (skill_dir / meta["grammar"]).read_text(encoding="utf-8") if meta.get("grammar") else None
     return Skill(skill_name, fields.get("description", ""), meta, blocks[0], schema, grammar, skill_dir, agent=agent_name)
 

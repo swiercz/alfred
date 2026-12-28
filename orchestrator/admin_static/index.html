@@ -2,20 +2,25 @@
 <html lang="pl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b0f19" />
   <title>Alfred — Panel Administracyjny i Czat</title>
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
   <div class="app-shell">
-    <aside class="sidebar">
-      <button type="button" id="brand-home-link" class="brand brand-btn" title="Przejdź do strony głównej (Pulpit)">
-        <div class="brand-logo">A</div>
-        <div>
-          <div class="brand-title">ALFRED</div>
-          <div class="brand-sub">Newton VM 107 • 100% Docker</div>
-        </div>
-      </button>
+    <div id="mobile-sidebar-backdrop" class="mobile-sidebar-backdrop hidden" aria-hidden="true"></div>
+    <aside class="sidebar" id="app-sidebar" aria-label="Nawigacja główna">
+      <div class="sidebar-brand-row">
+        <button type="button" id="brand-home-link" class="brand brand-btn" title="Przejdź do strony głównej (Pulpit)">
+          <div class="brand-logo">A</div>
+          <div>
+            <div class="brand-title">ALFRED</div>
+            <div class="brand-sub">Newton VM 107 • 100% Docker</div>
+          </div>
+        </button>
+        <button type="button" id="btn-close-mobile-sidebar" class="btn btn-ghost btn-sm mobile-only-btn" aria-label="Zamknij menu">✕</button>
+      </div>
 
       <div id="vault-shield" class="vault-shield" title="W trybie normalnym przeglądanie, statystyki, KG i kasowanie wykluczają sejfy PRIVATE:* i flagę SECRET. W trybie DEBUG podgląd sejfów jest odblokowany w panelu. Czat zawsze respektuje tryb SOLO / kanał 1:1 i kieruje sejfy wyłącznie do lokalnego Bociana.">
         🔒 Sejfy: <strong>ZABLOKOWANE</strong>
@@ -60,8 +65,11 @@
     <main class="main">
       <header class="topbar">
         <div class="topbar-left">
-          <button type="button" id="btn-toggle-sidebar" class="btn btn-secondary btn-sm" title="Zwiń / rozwiń pasek boczny (⌘B)">◧</button>
-          <h1 id="page-title">Pulpit Alfreda — Najważniejsze informacje</h1>
+          <button type="button" id="btn-toggle-sidebar" class="btn btn-secondary btn-sm" aria-label="Zwiń lub otwórz menu nawigacyjne" title="Zwiń / rozwiń pasek boczny (⌘B)">◧</button>
+          <div class="topbar-title-block">
+            <h1 id="page-title">Pulpit Alfreda — Najważniejsze informacje</h1>
+            <nav id="topbar-breadcrumb" class="topbar-breadcrumb hidden" aria-label="Ścieżka nawigacji"></nav>
+          </div>
           <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
           <details id="jobs-tray" class="jobs-tray">
             <summary id="jobs-tray-pill" class="pill pill-muted" title="Aktywne zadania w tle, przypisanie do modeli LLM i wizualna zajętość slotów">⚙️ 0 w tle</summary>
@@ -73,8 +81,9 @@
           <button type="button" id="btn-ui-update-pill" class="pill pill-warn hidden" style="cursor:pointer" title="Dostępna jest zaktualizowana wersja panelu — kliknij, aby odświeżyć kartę">🔄 Odśwież panel</button>
         </div>
         <div class="topbar-right btn-row">
-          <button type="button" id="btn-cmd-palette" class="btn btn-secondary btn-sm cmd-trigger" title="Szybka nawigacja, wyszukiwanie encji KG i akcje (Ctrl+K)">🔍 Szukaj / Akcje <kbd>Ctrl+K</kbd></button>
-          <button id="btn-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+          <button type="button" id="btn-cmd-palette" class="btn btn-secondary btn-sm cmd-trigger" aria-label="Szukaj lub uruchom akcję (Ctrl+K)" title="Szybka nawigacja, wyszukiwanie encji KG i akcje (Ctrl+K)">🔍 <span class="hide-xs">Szukaj / Akcje</span> <kbd>Ctrl+K</kbd></button>
+          <button type="button" id="btn-refresh" class="btn btn-secondary btn-sm" aria-label="Odśwież bieżący widok" title="Odśwież bieżący widok">↻ <span class="hide-sm">Odśwież</span></button>
+          <div id="user-session-chip" class="user-session-chip hidden"></div>
         </div>
       </header>
 
@@ -589,18 +598,21 @@
               <div class="card-header">
                 <div>
                   <h2>📅 Podpięte kalendarze (ICS &amp; Google R/W)</h2>
-                  <div class="muted-note mt-4">Zarządzaj wieloma kalendarzami (prywatne, służbowy, wspólny z Martą — zarówno <code>.ics</code>, jak i <strong>Google Calendar API R/W</strong> do dodawania wydarzeń) w sekcji <strong>Źródła i Integracje → Kalendarze</strong>, albo szybko edytuj legacy feedy <code>.ics</code> poniżej.</div>
+                  <div class="muted-note mt-4">Zarządzaj wszystkimi kalendarzami domowników (wspólny, prywatne, służbowy — <code>.ics</code> oraz <strong>Google Calendar API R/W</strong>) w dedykowanej sekcji <strong>Źródła i Integracje → Kalendarze</strong>.</div>
                 </div>
                 <div class="btn-row">
-                  <button type="button" class="btn btn-primary btn-sm" data-goto-tab="calendars/sources">📅 Pełne zarządzanie (Google R/W + ICS) →</button>
-                  <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj .ics</button>
+                  <button type="button" class="btn btn-primary btn-sm" data-goto-tab="calendars/sources">📅 Otwórz Kalendarze (Google R/W + ICS) →</button>
                 </div>
               </div>
-              <div id="calendars-rows-wrap" class="mt-8"></div>
-              <div class="btn-row mt-12">
-                <button type="button" id="btn-cal-save" class="btn btn-primary btn-sm">💾 Zapisz kalendarze ICS</button>
-              </div>
-              <div id="calendars-test-output" class="mt-8"></div>
+              <details class="mt-12">
+                <summary class="drawer-summary">⚙️ Legacy: szybka edycja feedów <code>.ics</code> w pliku <code>.env</code></summary>
+                <div class="btn-row mt-8">
+                  <button type="button" id="btn-cal-add-row" class="btn btn-secondary btn-sm">+ Dodaj .ics</button>
+                  <button type="button" id="btn-cal-save" class="btn btn-primary btn-sm">💾 Zapisz kalendarze ICS</button>
+                </div>
+                <div id="calendars-rows-wrap" class="mt-8"></div>
+                <div id="calendars-test-output" class="mt-8"></div>
+              </details>
             </div>
           </div>
         </div>
@@ -2508,11 +2520,12 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </div>
           </div>
 
+          <div id="sentiment-filters-wrap">
           <!-- Primary Category Filter Pills + Granularity Toggle -->
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px" class="mt-8">
             <div id="sent-cat-pills" class="quick-prompts">
               <button type="button" class="chip btn-primary" data-sent-cat="all">🌐 Wszystkie źródła</button>
-              <button type="button" class="chip" data-sent-cat="residents_dm">💑 Czaty 1:1 domowników (Przemek ↔ Marta)</button>
+              <button type="button" class="chip" data-sent-cat="residents_dm">💑 Czaty 1:1 domowników</button>
               <button type="button" class="chip" data-sent-cat="home_voice">🏠 Wypowiedzi w domu (L1)</button>
               <button type="button" class="chip" data-sent-cat="group_chats">👥 Czaty grupowe</button>
               <button type="button" class="chip hidden" id="sent-cat-other-dm" data-sent-cat="other_dm">👤 Pozostałe czaty 1:1</button>
@@ -2562,6 +2575,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             </select>
           </div>
           <div id="sent-date-presets" class="mt-4"></div>
+          </div>
           <div class="subtab-bar mt-12" data-subtab-group="sentiment">
             <button type="button" class="subtab-btn active" data-subtab="dashboard">📊 Podsumowanie i Trendy</button>
             <button type="button" class="subtab-btn" data-subtab="threads">🧵 Wątki i Korekta</button>
@@ -3461,13 +3475,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
 
               <details class="mt-8">
-                <summary class="drawer-summary">➕ Utwórz nową grupę czatu z Alfredem (np. „Dom (Alfred)” dla Przemka i Marty)</summary>
+                <summary class="drawer-summary">➕ Utwórz nową grupę czatu z Alfredem (np. „Dom (Alfred)” dla domowników)</summary>
                 <div class="controls-grid mt-8">
                   <label>Nazwa grupy
                     <input type="text" id="sig-new-grp-name" value="Dom (Alfred)" />
                   </label>
                   <label>Członkowie (numery +48..., po przecinku)
-                    <input type="text" id="sig-new-grp-members" placeholder="+48517459221" />
+                    <input type="text" id="sig-new-grp-members" placeholder="+48..." />
                   </label>
                   <label>Tryb w nowej grupie
                     <select id="sig-new-grp-mode" class="select-sm">
@@ -3514,7 +3528,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   </select>
                 </label>
                 <label>Cel (wybierz lub wpisz +48… / group.…)
-                  <input id="signal-test-to" type="text" list="signal-test-targets" placeholder="+48665763670 lub group...." />
+                  <input id="signal-test-to" type="text" list="signal-test-targets" placeholder="+48... lub group...." />
                   <datalist id="signal-test-targets"></datalist>
                 </label>
                 <label>Wiadomość
@@ -3539,7 +3553,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="card-header">
             <div>
               <h2>📅 Integracje z kalendarzami (Google Calendar R/W + iCal / ICS)</h2>
-              <div class="muted-note mt-4">Podłącz wiele kalendarzy naraz: <strong>wspólny z Martą (<code>HOUSEHOLD</code>)</strong>, <strong>prywatne sejfy (<code>PRIVATE:przemek</code> / <code>PRIVATE:marta</code>)</strong> oraz <strong>służbowy (<code>work_busy</code>)</strong>. Kalendarze Google w trybie <strong>R/W</strong> pozwalają Alfredowi głosowo, na czacie, przez Signal i MCP <strong>dodawać nowe wydarzenia</strong>.</div>
+              <div class="muted-note mt-4">Podłącz wiele kalendarzy naraz: <strong>wspólny domowy (<code>HOUSEHOLD</code>)</strong>, <strong>prywatne sejfy (<code>PRIVATE:*</code>)</strong> oraz <strong>służbowy (<code>work_busy</code>)</strong>. Kalendarze Google w trybie <strong>R/W</strong> pozwalają Alfredowi głosowo, na czacie, przez Signal i MCP <strong>dodawać nowe wydarzenia</strong>.</div>
             </div>
             <div class="btn-row">
               <span id="cal-header-pill" class="pill pill-muted">Ładowanie…</span>
@@ -3600,7 +3614,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="controls-grid mt-8">
               <label>
                 Nazwa kalendarza
-                <input type="text" id="cal-src-name" placeholder="np. Wspólny z Martą / Prywatny Przemek / Służbowy" />
+                <input type="text" id="cal-src-name" placeholder="np. Wspólny domowy / Prywatny / Służbowy" />
               </label>
               <label>
                 Typ źródła
@@ -3929,7 +3943,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
       <section id="tab-system" class="tab-panel">
         <div class="subtab-bar section-subtabs" data-subtab-group="system">
           <button type="button" class="subtab-btn active" data-subtab="telemetry">📈 Telemetria i Kontenery</button>
-          <button type="button" class="subtab-btn" data-subtab="models">🤖 Modele AI, STT, TTS, Router i MCP</button>
+          <button type="button" class="subtab-btn" data-subtab="models">🎛️ Modele AI, STT, TTS, Router i MCP</button>
           <button type="button" class="subtab-btn" data-subtab="jobs">🤖 Agenci, Kolejki i Harmonogram</button>
           <button type="button" class="subtab-btn" data-subtab="config">⚙️ Konfiguracja i Backup</button>
           <button type="button" class="subtab-btn" data-subtab="audit">📜 Audyt i Logi</button>
@@ -5869,9 +5883,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </div>
   </div>
 
-  <div id="toast" class="toast hidden"></div>
-  <script src="/static/kg_graph.js"></script>
-  <script src="/static/app.js"></script>
+  <!-- Mobile Bottom Quick Navigation (shown on screens <= 768px) -->
+  <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Szybka nawigacja mobilna">
+    <button type="button" class="mbn-btn active" data-mbn-tab="home"><span class="mbn-ico">🏠</span><span class="mbn-lbl">Pulpit</span></button>
+    <button type="button" class="mbn-btn" data-mbn-tab="chat"><span class="mbn-ico">💬</span><span class="mbn-lbl">Czat</span></button>
+    <button type="button" class="mbn-btn" data-mbn-tab="shopping"><span class="mbn-ico">🛒</span><span class="mbn-lbl">Zakupy</span></button>
+    <button type="button" class="mbn-btn" data-mbn-tab="expenses"><span class="mbn-ico">💰</span><span class="mbn-lbl">Wydatki</span></button>
+    <button type="button" class="mbn-btn" data-mbn-action="menu"><span class="mbn-ico">☰</span><span class="mbn-lbl">Menu</span></button>
+  </nav>
 
   <!-- Global Slide-Over Drawer: Person 360° Unified Card -->
   <div id="person-360-backdrop" class="drawer-backdrop hidden" role="dialog" aria-modal="true">
@@ -5883,7 +5902,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         </div>
         <div class="btn-row">
           <button type="button" id="btn-p360-edit" class="btn btn-secondary btn-xs">✏️ Edytuj</button>
-          <button type="button" id="btn-p360-close" class="btn btn-secondary btn-sm">✖ Zamknij</button>
+          <button type="button" id="btn-p360-close" class="btn btn-secondary btn-sm" aria-label="Zamknij kartę 360">✖ Zamknij</button>
         </div>
       </div>
       <div class="subtab-bar mt-8" id="p360-tabs">
@@ -5897,6 +5916,66 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
     </aside>
   </div>
 
+  <!-- Resident PIN Authentication Gate Overlay -->
+  <div id="auth-gate-overlay" class="auth-gate-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-gate-title">
+    <div class="auth-gate-card">
+      <div class="auth-gate-brand">
+        <div class="brand-logo auth-brand-logo">A</div>
+        <div>
+          <h2 id="auth-gate-title">Alfred — Logowanie domownika</h2>
+          <div class="muted-note">Wybierz profil domownika i podaj kod PIN</div>
+        </div>
+      </div>
+
+      <div id="auth-resident-grid" class="auth-resident-grid"></div>
+
+      <form id="auth-pin-form" class="auth-pin-form" autocomplete="off">
+        <div id="auth-pin-dots" class="auth-pin-dots" aria-hidden="true"></div>
+        <input
+          type="password"
+          id="auth-pin-input"
+          class="auth-pin-input"
+          inputmode="numeric"
+          pattern="[0-9]*"
+          maxlength="8"
+          placeholder="Wpisz PIN (4–8 cyfr)"
+          aria-label="Kod PIN domownika"
+          autocomplete="current-password"
+        />
+        <div id="auth-gate-error" class="alert alert-err hidden" role="alert"></div>
+
+        <div class="auth-keypad" role="group" aria-label="Klawiatura PIN">
+          <button type="button" class="auth-key" data-pin-key="1">1</button>
+          <button type="button" class="auth-key" data-pin-key="2">2</button>
+          <button type="button" class="auth-key" data-pin-key="3">3</button>
+          <button type="button" class="auth-key" data-pin-key="4">4</button>
+          <button type="button" class="auth-key" data-pin-key="5">5</button>
+          <button type="button" class="auth-key" data-pin-key="6">6</button>
+          <button type="button" class="auth-key" data-pin-key="7">7</button>
+          <button type="button" class="auth-key" data-pin-key="8">8</button>
+          <button type="button" class="auth-key" data-pin-key="9">9</button>
+          <button type="button" class="auth-key auth-key-fn" data-pin-key="clear" aria-label="Wyczyść PIN">C</button>
+          <button type="button" class="auth-key" data-pin-key="0">0</button>
+          <button type="button" class="auth-key auth-key-fn" data-pin-key="back" aria-label="Usuń ostatnią cyfrę">⌫</button>
+        </div>
+
+        <div class="auth-gate-footer">
+          <label class="chk">
+            <input type="checkbox" id="auth-remember-chk" checked />
+            <span>Zapamiętaj mnie na <strong id="auth-remember-days">7</strong> dni</span>
+          </label>
+          <button type="submit" id="btn-auth-submit" class="btn btn-primary auth-submit-btn" disabled>🔓 Zaloguj się</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/static/household_auth.js"></script>
+  <script src="/static/kg_graph.js"></script>
+  <script src="/static/app.js"></script>
   <script src="/static/extensions.js"></script>
   <script src="/static/workspace.js"></script>
   <script src="/static/ledger.js"></script>

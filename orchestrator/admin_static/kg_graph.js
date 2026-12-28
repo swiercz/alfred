@@ -248,8 +248,14 @@
 
     _nodeColor(n) {
       if (this.settings.colorMode === "scope") {
-        if (n.scope === "PRIVATE:przemek") return "#f43f5e";
-        if (n.scope === "PRIVATE:marta") return "#c084fc";
+        const sc = String(n.scope || "");
+        if (sc.startsWith("PRIVATE:")) {
+          const owner = sc.slice(8).toLowerCase();
+          const adults = window.AlfredHousehold?.adultIds?.() || ["przemek", "marta"];
+          const vaultCols = ["#f43f5e", "#c084fc", "#f59e0b", "#38bdf8", "#f472b6"];
+          const idx = adults.indexOf(owner);
+          return vaultCols[(idx >= 0 ? idx : 0) % vaultCols.length];
+        }
         return "#10b981";
       }
       if (this.settings.colorMode === "community") {

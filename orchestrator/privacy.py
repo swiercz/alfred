@@ -6,9 +6,17 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Callable, Iterable, Sequence
 
+from .household import (
+    get_household_config,
+    is_valid_scope_syntax,
+    parse_private_scope_owner,
+    parse_solo_mode_owner,
+)
+
 
 class HouseMode(str, Enum):
     EMPTY = "EMPTY"
+    SOLO = "SOLO"
     SOLO_PRZEMEK = "SOLO_PRZEMEK"
     SOLO_MARTA = "SOLO_MARTA"
     FAMILY = "FAMILY"
@@ -48,6 +56,18 @@ class PrivacyState:
     children_present: bool = False
     remote_audience: bool = False
     private_mode: bool = False
+    solo_owner_id: str | None = None
+
+    @property
+    def effective_solo_owner(self) -> str | None:
+        if self.solo_owner_id:
+            return self.solo_owner_id.strip().lower()
+        parsed = parse_solo_mode_owner(self.mode.value if isinstance(self.mode, HouseMode) else str(self.mode))
+        if parsed:
+            return parsed
+        if self.mode == HouseMode.SOLO and len(self.present_ids) == 1:
+            return next(iter(self.present_ids)).strip().lower()
+        return None
 
     @property
     def allow_recording(self) -> bool:
@@ -111,6 +131,8 @@ def resolve_privacy_state(
     children_present = any(p.is_child or p.category == "child" for p in present)
     remote_audience = detect_remote_audience(present, call_signals or CallSignals(), zone=active_zone)
 
+    hh = get_household_config()
+    solo_owner: str | None = None
     if not present:
         mode = HouseMode.EMPTY
     elif "stranger" in cats:
@@ -121,10 +143,14 @@ def resolve_privacy_state(
         mode = HouseMode.CARETAKER
     elif "relative" in cats:
         mode = HouseMode.RELATIVES
-    elif ids == {"przemek"}:
-        mode = HouseMode.SOLO_PRZEMEK
-    elif ids == {"marta"}:
-        mode = HouseMode.SOLO_MARTA
+    elif len(ids) == 1 and next(iter(ids)).lower() in hh.adult_ids:
+        solo_owner = next(iter(ids)).lower()
+        if solo_owner == "przemek":
+            mode = HouseMode.SOLO_PRZEMEK
+        elif solo_owner == "marta":
+            mode = HouseMode.SOLO_MARTA
+        else:
+            mode = HouseMode.SOLO
     else:
         mode = HouseMode.FAMILY
 
@@ -134,6 +160,7 @@ def resolve_privacy_state(
         children_present=children_present,
         remote_audience=remote_audience,
         private_mode=private_mode,
+        solo_owner_id=solo_owner,
     )
 
 
@@ -177,10 +204,9 @@ def filter_l3_facts(
             withheld = True
             continue
 
-        if state.mode == HouseMode.SOLO_PRZEMEK:
-            ok = fact.scope in ("HOUSEHOLD", "PRIVATE:przemek")
-        elif state.mode == HouseMode.SOLO_MARTA:
-            ok = fact.scope in ("HOUSEHOLD", "PRIVATE:marta")
+        solo_owner = state.effective_solo_owner
+        if solo_owner:
+            ok = fact.scope in ("HOUSEHOLD", f"PRIVATE:{solo_owner}")
         elif state.mode == HouseMode.FAMILY:
             ok = fact.scope == "HOUSEHOLD" and "SECRET" not in fact.flags
         elif state.mode == HouseMode.RELATIVES:
@@ -226,16 +252,16 @@ def allowed_scopes_for_turn(
       * `FAMILY` -> `['HOUSEHOLD']` only (neither personal vault!).
     """
     req = (requester_id or "").strip().lower()
+    hh = get_household_config()
     if channel == "private":
-        if req in ("przemek", "marta"):
+        if req in hh.adult_ids:
             return ["HOUSEHOLD", f"PRIVATE:{req}"]
         return []
     if state.remote_audience:
         return []
-    if state.mode == HouseMode.SOLO_PRZEMEK:
-        return ["HOUSEHOLD", "PRIVATE:przemek"]
-    if state.mode == HouseMode.SOLO_MARTA:
-        return ["HOUSEHOLD", "PRIVATE:marta"]
+    solo_owner = state.effective_solo_owner
+    if solo_owner:
+        return ["HOUSEHOLD", f"PRIVATE:{solo_owner}"]
     if state.mode == HouseMode.FAMILY:
         return ["HOUSEHOLD"]
     return []
@@ -330,6 +356,48 @@ VISIBILITY_PRESETS: dict[str, dict[str, object]] = {
 }
 
 
+def get_visibility_presets() -> dict[str, dict[str, object]]:
+    """Build visibility presets dynamically for the configured household members."""
+    hh = get_household_config()
+    children_list = list(hh.child_ids)
+    adults_disp = hh.adults_label_amp
+    presets: dict[str, dict[str, object]] = {
+        "public": dict(VISIBILITY_PRESETS["public"]),
+        "relatives": dict(VISIBILITY_PRESETS["relatives"]),
+        "caretaker": dict(VISIBILITY_PRESETS["caretaker"]),
+        "family": {
+            **VISIBILITY_PRESETS["family"],
+            "description": f"Standardowe fakty wspólne dla domowników ({adults_disp}); ukryte przy bliskich i gościach.",
+        },
+        "family_adults": {
+            **VISIBILITY_PRESETS["family_adults"],
+            "hidden_from": children_list,
+            "description": f"Wspólne dla dorosłych ({adults_disp}), ale wstrzymywane przy obecności dzieci.",
+        },
+    }
+    for m in hh.adults:
+        others = [x.member_id for x in hh.members if x.member_id != m.member_id]
+        presets[f"private_{m.member_id}"] = {
+            "id": f"private_{m.member_id}",
+            "label": f"🔐 Sejf: {m.display_name} (PRIVATE:{m.member_id})",
+            "scope": f"PRIVATE:{m.member_id}",
+            "owner_id": m.member_id,
+            "flags": [],
+            "hidden_from": others,
+            "description": f"Dostępny tylko dla {m.display_name} w trybie Solo lub na prywatnym kanale Signal 1:1 (0 chmury).",
+        }
+        presets[f"secret_{m.member_id}"] = {
+            "id": f"secret_{m.member_id}",
+            "label": f"🗝️ Tajny Sejf: {m.display_name} (PRIVATE:{m.member_id} + SECRET)",
+            "scope": f"PRIVATE:{m.member_id}",
+            "owner_id": m.member_id,
+            "flags": ["SECRET", "HIDE_FROM_CHILDREN"],
+            "hidden_from": others,
+            "description": f"Ściśle tajny wpis w sejfie {m.display_name} z flagą SECRET (0 chmury, ukryty poza trybem Debug).",
+        }
+    return presets
+
+
 def resolve_visibility_spec(
     *,
     preset: str | None = None,
@@ -339,11 +407,13 @@ def resolve_visibility_spec(
     known_to: Sequence[str] | None = None,
 ) -> dict[str, object]:
     """Validate and normalize a reclassification target from a preset and/or explicit scope/flags."""
+    hh = get_household_config()
+    dyn_presets = get_visibility_presets()
     p_key = (preset or "").strip().lower()
     if p_key:
-        if p_key not in VISIBILITY_PRESETS:
+        if p_key not in dyn_presets:
             raise ValueError(f"Nieznany poziom prywatności: {preset!r}")
-        base = VISIBILITY_PRESETS[p_key]
+        base = dyn_presets[p_key]
         eff_scope = str(base["scope"])
         eff_owner = base["owner_id"]
         eff_flags = list(base["flags"])  # type: ignore[arg-type]
@@ -351,16 +421,17 @@ def resolve_visibility_spec(
         eff_known: list[str] = []
     else:
         eff_scope = (scope or "HOUSEHOLD").strip()
-        eff_owner = eff_scope.split(":", 1)[1] if eff_scope.startswith("PRIVATE:") else None
+        eff_owner = parse_private_scope_owner(eff_scope)
         eff_flags = []
         eff_hidden = []
         eff_known = []
 
     if scope is not None and scope.strip():
         eff_scope = scope.strip()
-        eff_owner = eff_scope.split(":", 1)[1] if eff_scope.startswith("PRIVATE:") else None
-    if eff_scope not in ALLOWED_MEMORY_SCOPES:
-        raise ValueError(f"Nieprawidłowy zakres: {eff_scope!r} (dozwolone: {', '.join(sorted(ALLOWED_MEMORY_SCOPES))})")
+        eff_owner = parse_private_scope_owner(eff_scope)
+    allowed_scopes = set(hh.valid_scopes) | set(ALLOWED_MEMORY_SCOPES)
+    if eff_scope not in allowed_scopes and not is_valid_scope_syntax(eff_scope):
+        raise ValueError(f"Nieprawidłowy zakres: {eff_scope!r} (dozwolone: {', '.join(sorted(allowed_scopes))})")
 
     if flags is not None:
         eff_flags = sorted({str(f).strip().upper() for f in flags if str(f).strip().upper() in ALLOWED_PRIVACY_FLAGS})
@@ -375,17 +446,13 @@ def resolve_visibility_spec(
     if known_to is not None:
         eff_known = sorted({str(x).strip().lower() for x in known_to if str(x).strip()})
 
-    # Enforce consistency for personal vaults
-    if eff_scope == "PRIVATE:przemek":
-        eff_owner = "przemek"
+    # Enforce consistency for any personal vault `PRIVATE:<owner>`
+    priv_owner = parse_private_scope_owner(eff_scope)
+    if priv_owner:
+        eff_owner = priv_owner
         eff_flags = [f for f in eff_flags if f not in ("PUBLIC", "RELATIVES", "CARETAKER")]
-        if "marta" not in eff_hidden:
-            eff_hidden = sorted(set(eff_hidden) | {"marta"})
-    elif eff_scope == "PRIVATE:marta":
-        eff_owner = "marta"
-        eff_flags = [f for f in eff_flags if f not in ("PUBLIC", "RELATIVES", "CARETAKER")]
-        if "przemek" not in eff_hidden:
-            eff_hidden = sorted(set(eff_hidden) | {"przemek"})
+        other_adults = {aid for aid in hh.adult_ids if aid != priv_owner}
+        eff_hidden = sorted(set(eff_hidden) | other_adults)
 
     return {
         "preset": p_key or None,
@@ -401,10 +468,11 @@ def visibility_label_for(scope: str, flags: Sequence[str] = ()) -> str:
     """Human-readable Polish visibility badge label for UI rendering."""
     sc = (scope or "HOUSEHOLD").strip()
     fl = {str(f).upper() for f in (flags or ())}
-    if sc == "PRIVATE:przemek":
-        return "🗝️ Tajny Sejf Przemka" if "SECRET" in fl else "🔐 Sejf Przemka"
-    if sc == "PRIVATE:marta":
-        return "🗝️ Tajny Sejf Marty" if "SECRET" in fl else "🔐 Sejf Marty"
+    priv_owner = parse_private_scope_owner(sc)
+    if priv_owner:
+        hh = get_household_config()
+        disp = hh.display_name(priv_owner)
+        return f"🗝️ Tajny Sejf: {disp}" if "SECRET" in fl else f"🔐 Sejf: {disp}"
     if "SECRET" in fl:
         return "🗝️ Tajne (SECRET)"
     if "PUBLIC" in fl:
