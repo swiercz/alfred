@@ -2036,7 +2036,7 @@
     if (help) {
       help.innerHTML = prov === "lidl"
         ? "Wygeneruj link logowania <strong>Lidl Plus</strong>, zaloguj się w swojej przeglądarce (przejdź ew. SMS) i wklej końcowy adres <code>com.lidlplus.app://callback?code=…</code> albo gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>)."
-        : "Wygeneruj link logowania <strong>Moja Biedronka (Keycloak)</strong>, zaloguj się kodem SMS i wklej adres <code>app://cma20.biedronka.pl?code=…</code> albo gotowy <code>refresh_token</code>. Jeśli Biedronka blokuje API chmurowe (Cloudflare), wybierz tryb <strong>IMAP</strong> lub szybki import JSON poniżej.";
+        : "Wygeneruj link logowania <strong>Moja Biedronka (API v8)</strong>, otwórz go w przeglądarce, wpisz numer telefonu i rozwiąż captchę. <strong>Przed wpisaniem kodu SMS</strong> otwórz Narzędzia deweloperskie (<code>F12</code> → Konsola lub Sieć). Po kodzie SMS skopiuj adres <code>app://cma20.biedronka.pl?code=…</code> (lub cały komunikat <code>Failed to launch…</code> / nagłówek <code>Location:</code>) i wklej poniżej w ciągu ~60 s. Alternatywnie użyj trybu <strong>IMAP</strong> lub importu plików JSON.";
     }
     const lblInp = $("#er-label");
     if (lblInp && !$("#er-acc-id")?.value && !lblInp.value.trim()) {

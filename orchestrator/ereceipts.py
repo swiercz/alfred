@@ -73,12 +73,14 @@ LIDL_REDIRECT_URI = "com.lidlplus.app://callback"
 LIDL_TICKETS_BASE = "https://tickets.lidlplus.com"
 LIDL_DEFAULT_APP_VERSION = "17.20.1"
 
-# Moja Biedronka Keycloak OIDC & cloud API defaults
+# Moja Biedronka Keycloak OIDC & v8 REST API defaults (modeled on home-assistant-mojabiedronka)
 BIEDRONKA_AUTH_URL = "https://konto.biedronka.pl/realms/loyalty/protocol/openid-connect/auth"
 BIEDRONKA_TOKEN_URL = "https://konto.biedronka.pl/realms/loyalty/protocol/openid-connect/token"
 BIEDRONKA_CLIENT_ID = "cma20"
 BIEDRONKA_REDIRECT_URI = "app://cma20.biedronka.pl"
-BIEDRONKA_API_BASE = "https://api.prod.biedronka.cloud"
+BIEDRONKA_API_BASE = "https://api.prod.biedronka.cloud/api/v8"
+BIEDRONKA_DEFAULT_APP_VERSION = "2.27.0"
+BIEDRONKA_MIN_VERSION_HEADER = "min-supported-version-android"
 
 PROVIDER_DISPLAY: dict[str, dict[str, str]] = {
     "lidl": {
@@ -853,19 +855,17 @@ def parse_lidl_ticket(
 
 
 def build_biedronka_pkce_auth(*, client_id: str = BIEDRONKA_CLIENT_ID) -> dict[str, str]:
-    """Build Moja Biedronka Keycloak OIDC PKCE authorization URL."""
+    """Build Moja Biedronka Keycloak OIDC PKCE authorization URL (user completes captcha & SMS in their browser)."""
     cid = (client_id or BIEDRONKA_CLIENT_ID).strip()
     verifier, challenge = _generate_pkce_pair()
     state = secrets.token_urlsafe(16)
     qs = urllib.parse.urlencode(
         {
+            "response_type": "code",
             "client_id": cid,
             "redirect_uri": BIEDRONKA_REDIRECT_URI,
-            "response_type": "code",
-            "scope": "openid offline_access",
             "code_challenge": challenge,
             "code_challenge_method": "S256",
-            "state": state,
         }
     )
     return {
@@ -878,11 +878,26 @@ def build_biedronka_pkce_auth(*, client_id: str = BIEDRONKA_CLIENT_ID) -> dict[s
     }
 
 
+def _biedronka_jwt_exp(token: str) -> int | None:
+    """Read `exp` claim from a JWT access token without verifying signature."""
+    parts = (token or "").split(".")
+    if len(parts) < 2:
+        return None
+    padded = parts[1] + "=" * (-len(parts[1]) % 4)
+    try:
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        exp = payload.get("exp")
+        return int(exp) if isinstance(exp, (int, float)) else None
+    except Exception:
+        return None
+
+
 def exchange_biedronka_code(
     code_or_url: str,
     *,
     code_verifier: str,
     client_id: str = BIEDRONKA_CLIENT_ID,
+    app_version: str = BIEDRONKA_DEFAULT_APP_VERSION,
 ) -> dict[str, Any]:
     code = extract_oauth_code(code_or_url)
     form = urllib.parse.urlencode(
@@ -894,23 +909,38 @@ def exchange_biedronka_code(
             "code_verifier": code_verifier,
         }
     ).encode("utf-8")
+    ver = (app_version or BIEDRONKA_DEFAULT_APP_VERSION).strip()
     _, data, _ = _http_request_json(
         BIEDRONKA_TOKEN_URL,
         method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "Accept-Language": "pl-PL",
+            "User-Agent": f"Android/{ver}",
+        },
         body=form,
     )
     if not isinstance(data, dict) or not data.get("access_token"):
         raise EReceiptAuthError(f"Moja Biedronka nie zwróciła tokenu dostępu: {str(data)[:180]}")
+    access = str(data["access_token"])
+    jwt_exp = _biedronka_jwt_exp(access)
     expires_in = int(data.get("expires_in") or 900)
+    expires_at = (jwt_exp - 60) if jwt_exp else (int(time.time()) + max(60, expires_in - 60))
     return {
-        "access_token": str(data["access_token"]),
+        "access_token": access,
         "refresh_token": str(data.get("refresh_token") or ""),
-        "expires_at": int(time.time()) + max(60, expires_in - 60),
+        "expires_at": expires_at,
+        "app_version": ver,
     }
 
 
-def refresh_biedronka_token(refresh_token: str, *, client_id: str = BIEDRONKA_CLIENT_ID) -> dict[str, Any]:
+def refresh_biedronka_token(
+    refresh_token: str,
+    *,
+    client_id: str = BIEDRONKA_CLIENT_ID,
+    app_version: str = BIEDRONKA_DEFAULT_APP_VERSION,
+) -> dict[str, Any]:
     rt = (refresh_token or "").strip()
     if not rt:
         raise EReceiptAuthError("Brak refresh_token dla konta Moja Biedronka — odnów sesję w panelu")
@@ -918,34 +948,65 @@ def refresh_biedronka_token(refresh_token: str, *, client_id: str = BIEDRONKA_CL
         {
             "grant_type": "refresh_token",
             "client_id": (client_id or BIEDRONKA_CLIENT_ID).strip(),
+            "redirect_uri": BIEDRONKA_REDIRECT_URI,
             "refresh_token": rt,
         }
     ).encode("utf-8")
+    ver = (app_version or BIEDRONKA_DEFAULT_APP_VERSION).strip()
     _, data, _ = _http_request_json(
         BIEDRONKA_TOKEN_URL,
         method="POST",
-        headers={"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"},
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+            "Accept-Language": "pl-PL",
+            "User-Agent": f"Android/{ver}",
+        },
         body=form,
     )
     if not isinstance(data, dict) or not data.get("access_token"):
         raise EReceiptAuthError("Odświeżenie tokenu Moja Biedronka nie powiodło się — zaloguj się ponownie")
+    access = str(data["access_token"])
+    jwt_exp = _biedronka_jwt_exp(access)
     expires_in = int(data.get("expires_in") or 900)
+    expires_at = (jwt_exp - 60) if jwt_exp else (int(time.time()) + max(60, expires_in - 60))
     return {
-        "access_token": str(data["access_token"]),
+        "access_token": access,
         "refresh_token": str(data.get("refresh_token") or rt),
-        "expires_at": int(time.time()) + max(60, expires_in - 60),
+        "expires_at": expires_at,
+        "app_version": ver,
     }
 
 
-class BiedronkaClient:
-    """Pure-stdlib client for Moja Biedronka e-receipts (configurable API base & path)."""
+def _version_tuple(version: str | None) -> tuple[int, ...] | None:
+    s = str(version or "").strip()
+    if not s or not re.fullmatch(r"\d+(?:\.\d+)*", s):
+        return None
+    return tuple(int(p) for p in s.split("."))
 
-    DEFAULT_LIST_PATHS: tuple[str, ...] = (
-        "/api/v2/receipts",
-        "/api/v1/receipts",
-        "/api/v2/transactions",
-        "/api/v1/transactions",
-    )
+
+def _extract_required_android_version(headers: Mapping[str, str] | None, body: str) -> str | None:
+    if headers is not None:
+        for k, v in headers.items():
+            if str(k).lower() == BIEDRONKA_MIN_VERSION_HEADER and _version_tuple(v):
+                return str(v).strip()
+    m = re.search(r"(\d+(?:\.\d+)+)", body or "")
+    if m and _version_tuple(m.group(1)):
+        return m.group(1)
+    return None
+
+
+class BiedronkaClient:
+    """Pure-stdlib client for Moja Biedronka v8 REST API (`api.prod.biedronka.cloud/api/v8`).
+
+    Modeled on `Przemko92/home-assistant-mojabiedronka`:
+    - `GET /transactions/?page=N` for paginated transaction history
+    - `GET /transactions/{id}/e-receipt/` with header `output-format: json` for fiscal e-receipts
+    - Fallback `GET /transactions/{id}/` for transaction details
+    - Automatic HTTP 426 Upgrade Required app-version bump via `min-supported-version-android` header
+    """
+
+    DEFAULT_LIST_PATHS: tuple[str, ...] = ("transactions/",)
 
     def __init__(
         self,
@@ -953,43 +1014,115 @@ class BiedronkaClient:
         api_base: str = BIEDRONKA_API_BASE,
         receipts_path: str = "",
         cookie: str = "",
+        app_version: str = BIEDRONKA_DEFAULT_APP_VERSION,
+        on_app_version_upgraded: Callable[[str], None] | None = None,
         timeout: int = 18,
     ) -> None:
-        self.api_base = (api_base or BIEDRONKA_API_BASE).rstrip("/")
+        raw_base = (api_base or BIEDRONKA_API_BASE).rstrip("/")
+        if raw_base == "https://api.prod.biedronka.cloud":
+            raw_base = BIEDRONKA_API_BASE
+        self.api_base = raw_base
         self.receipts_path = (receipts_path or "").strip()
         self.cookie = (cookie or "").strip()
+        cur_v = (app_version or "").strip()
+        base_t = _version_tuple(BIEDRONKA_DEFAULT_APP_VERSION) or (2, 27, 0)
+        cur_t = _version_tuple(cur_v)
+        self.app_version = cur_v if (cur_t and cur_t >= base_t) else BIEDRONKA_DEFAULT_APP_VERSION
+        self._on_app_version_upgraded = on_app_version_upgraded
         self.timeout = int(timeout)
 
-    def _headers(self, access_token: str) -> dict[str, str]:
+    def _headers(self, access_token: str, extra: Mapping[str, str] | None = None) -> dict[str, str]:
         hdrs = {
             "Accept": "application/json",
-            "Accept-Language": "pl-PL,pl;q=0.9",
-            "User-Agent": "MojaBiedronka/2.25.0 (Android)",
+            "Accept-Language": "pl-PL",
+            "User-Agent": f"Android/{self.app_version}",
         }
         if access_token:
             hdrs["Authorization"] = f"Bearer {access_token}"
         if self.cookie:
             hdrs["Cookie"] = self.cookie
+        if extra:
+            hdrs.update(extra)
         return hdrs
 
-    def list_receipts(self, access_token: str, *, max_pages: int = 2) -> list[dict[str, Any]]:
-        hdrs = self._headers(access_token)
+    def _get_json(
+        self,
+        url: str,
+        access_token: str,
+        *,
+        extra_headers: Mapping[str, str] | None = None,
+        retry_426: bool = True,
+    ) -> tuple[Any, bytes]:
+        hdrs = self._headers(access_token, extra=extra_headers)
+        req = urllib.request.Request(url, method="GET", headers=hdrs)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                raw = resp.read(6 * 1024 * 1024)
+                txt = raw.decode("utf-8", errors="replace").strip()
+                if not txt:
+                    return {}, raw
+                try:
+                    parsed = json.loads(txt)
+                except json.JSONDecodeError:
+                    parsed = {"_raw_text": txt}
+                return parsed, raw
+        except urllib.error.HTTPError as exc:
+            err_raw = b""
+            try:
+                err_raw = exc.read(65536)
+            except Exception:
+                pass
+            err_txt = err_raw.decode("utf-8", errors="replace").strip()
+            if exc.code == 426 and retry_426:
+                new_ver = _extract_required_android_version(exc.headers, err_txt)
+                cur_t = _version_tuple(self.app_version) or ()
+                new_t = _version_tuple(new_ver) or ()
+                if new_ver and new_t > cur_t:
+                    log.info("Biedronka API requested min app version %s (was %s); retrying", new_ver, self.app_version)
+                    self.app_version = new_ver
+                    if self._on_app_version_upgraded is not None:
+                        try:
+                            self._on_app_version_upgraded(new_ver)
+                        except Exception:
+                            pass
+                    return self._get_json(url, access_token, extra_headers=extra_headers, retry_426=False)
+            if exc.code in (401, 403):
+                cf_hint = (
+                    " (ochrona Cloudflare / WAF — odśwież token sesji lub użyj synchronizacji IMAP / importu JSON)"
+                    if ("cloudflare" in err_txt.lower() or "just a moment" in err_txt.lower() or exc.code == 403)
+                    else ""
+                )
+                raise EReceiptAuthError(f"HTTP {exc.code}: brak autoryzacji lub sesja wygasła{cf_hint}") from exc
+            raise EReceiptError(f"HTTP {exc.code} dla {url}: {err_txt[:220]}") from exc
+        except EReceiptError:
+            raise
+        except Exception as exc:
+            raise EReceiptError(f"Błąd połączenia z {url}: {exc}") from exc
+
+    def get_user_profile(self, access_token: str) -> dict[str, Any]:
+        """Fetch basic Moja Biedronka profile & selected store (`GET /users/me/`)."""
+        data, _ = self._get_json(f"{self.api_base}/users/me/?refresh=false", access_token)
+        return data if isinstance(data, dict) else {}
+
+    def list_receipts(self, access_token: str, *, max_pages: int = 3) -> list[dict[str, Any]]:
         paths = (self.receipts_path,) if self.receipts_path else self.DEFAULT_LIST_PATHS
         last_err: Exception | None = None
         for pth in paths:
             base_url = pth if pth.startswith(("http://", "https://")) else f"{self.api_base}/{pth.lstrip('/')}"
             try:
                 out: list[dict[str, Any]] = []
-                for page in range(1, max(1, min(5, int(max_pages or 2))) + 1):
+                seen_ids: set[str] = set()
+                max_p = max(1, min(10, int(max_pages or 3)))
+                for page in range(1, max_p + 1):
                     sep = "&" if "?" in base_url else "?"
-                    url = base_url if page == 1 else f"{base_url}{sep}page={page}"
-                    _, data, _ = _http_request_json(url, headers=hdrs, timeout=self.timeout)
+                    url = f"{base_url}{sep}page={page}"
+                    data, _ = self._get_json(url, access_token)
                     rows = (
                         data
                         if isinstance(data, list)
                         else (
-                            data.get("receipts")
-                            or data.get("transactions")
+                            data.get("transactions")
+                            or data.get("receipts")
                             or data.get("content")
                             or data.get("items")
                             or data.get("data")
@@ -1002,8 +1135,19 @@ class BiedronkaClient:
                         break
                     if not rows:
                         break
-                    out.extend(r for r in rows if isinstance(r, dict))
-                    if len(rows) < 10:
+                    added = 0
+                    for r in rows:
+                        if not isinstance(r, dict):
+                            continue
+                        rid = str(r.get("id") or r.get("transactionId") or r.get("receiptId") or "").strip()
+                        if rid:
+                            if rid in seen_ids:
+                                continue
+                            seen_ids.add(rid)
+                        out.append(r)
+                        added += 1
+                    page_cnt = int(data.get("page_count") or 0) if isinstance(data, dict) else 0
+                    if added == 0 or (page_cnt > 0 and page >= page_cnt):
                         break
                 return out
             except EReceiptAuthError:
@@ -1012,15 +1156,38 @@ class BiedronkaClient:
                 last_err = exc
                 continue
         raise last_err or EReceiptError(
-            "Nie udało się pobrać listy e-paragonów z API Moja Biedronka — sprawdź ścieżkę API lub użyj synchronizacji IMAP / importu JSON."
+            "Nie udało się pobrać listy transakcji z API Moja Biedronka v8 — sprawdź połączenie lub użyj synchronizacji IMAP / importu JSON."
         )
 
-    def get_receipt_detail(self, access_token: str, receipt_id: str, *, base_path: str = "") -> tuple[dict[str, Any], bytes] | None:
-        hdrs = self._headers(access_token)
-        pth = (base_path or self.receipts_path or "/api/v2/receipts").rstrip("/")
-        url = f"{pth if pth.startswith(('http://', 'https://')) else self.api_base + '/' + pth.lstrip('/')}/{urllib.parse.quote(str(receipt_id), safe='')}"
+    def get_e_receipt(self, access_token: str, transaction_id: str) -> tuple[Any, bytes] | None:
+        """Download fiscal e-receipt JSON (`GET /transactions/{id}/e-receipt/` with `output-format: json`)."""
+        tid = urllib.parse.quote(str(transaction_id).strip(), safe="")
+        url = f"{self.api_base}/transactions/{tid}/e-receipt/"
         try:
-            _, data, raw = _http_request_json(url, headers=hdrs, timeout=self.timeout)
+            data, raw = self._get_json(url, access_token, extra_headers={"output-format": "json"})
+            if isinstance(data, dict) and "_raw_text" in data:
+                try:
+                    data = json.loads(str(data["_raw_text"]))
+                except Exception:
+                    pass
+            if data:
+                return data, raw
+        except EReceiptAuthError:
+            raise
+        except Exception:
+            return None
+        return None
+
+    def get_receipt_detail(self, access_token: str, receipt_id: str, *, base_path: str = "") -> tuple[dict[str, Any], bytes] | None:
+        """Fetch transaction details fallback (`GET /transactions/{id}/`)."""
+        tid = urllib.parse.quote(str(receipt_id).strip(), safe="")
+        if base_path or self.receipts_path:
+            pth = (base_path or self.receipts_path).rstrip("/")
+            url = f"{pth if pth.startswith(('http://', 'https://')) else self.api_base + '/' + pth.lstrip('/')}/{tid}/"
+        else:
+            url = f"{self.api_base}/transactions/{tid}/"
+        try:
+            data, raw = self._get_json(url, access_token)
             if isinstance(data, dict) and data:
                 return data, raw
         except EReceiptAuthError:
@@ -1030,11 +1197,55 @@ class BiedronkaClient:
         return None
 
 
-def _parse_mf_eparagon_json(raw_obj: Mapping[str, Any], *, provider_hint: str = "biedronka", raw_bytes: bytes | None = None) -> NormalizedEReceipt | None:
-    """Parse Polish Ministry of Finance (HUB e-Paragony) JSON structure (`header` / `body` / `sellLine` / `summary`)."""
-    header = raw_obj.get("header") if isinstance(raw_obj.get("header"), Mapping) else {}
-    body = raw_obj.get("body") if isinstance(raw_obj.get("body"), list) else []
-    if not header and not body:
+_FISCAL_LINE_KEYS = ("sellLine", "discountLine", "discountSummary", "vatSummary", "sumInCurrency")
+
+
+def _extract_fiscal_lines(payload: Any) -> list[dict[str, Any]]:
+    """Unwrap Polish fiscal e-receipt lines from nested Biedronka v8 / MF e-Paragony JSON payloads."""
+    if isinstance(payload, (bytes, bytearray)):
+        payload = payload.decode("utf-8", errors="ignore")
+    if isinstance(payload, str):
+        s = payload.strip()
+        if not s:
+            return []
+        try:
+            payload = json.loads(s)
+        except json.JSONDecodeError:
+            return []
+    if isinstance(payload, list):
+        if any(isinstance(it, Mapping) and any(k in it for k in _FISCAL_LINE_KEYS) for it in payload):
+            return [dict(it) for it in payload if isinstance(it, Mapping)]
+        for it in payload:
+            found = _extract_fiscal_lines(it)
+            if found:
+                return found
+        return []
+    if not isinstance(payload, Mapping):
+        return []
+    for k in ("body", "lines", "receiptLines"):
+        v = payload.get(k)
+        if isinstance(v, list) and any(isinstance(it, Mapping) and any(fk in it for fk in _FISCAL_LINE_KEYS) for it in v):
+            return [dict(it) for it in v if isinstance(it, Mapping)]
+    for k in ("receipt", "data", "payload", "json"):
+        nested = payload.get(k)
+        if nested is not None:
+            found = _extract_fiscal_lines(nested)
+            if found:
+                return found
+    return []
+
+
+def _parse_mf_eparagon_json(
+    raw_obj: Any,
+    *,
+    provider_hint: str = "biedronka",
+    raw_bytes: bytes | None = None,
+    summary: Mapping[str, Any] | None = None,
+) -> NormalizedEReceipt | None:
+    """Parse Polish Ministry of Finance / Biedronka v8 fiscal e-receipt JSON (`sellLine` / `discountLine` / `sumInCurrency`)."""
+    body = _extract_fiscal_lines(raw_obj)
+    header_raw = raw_obj.get("header") if isinstance(raw_obj, Mapping) else None
+    if not header_raw and not body:
         return None
 
     # Extract header metadata (seller name, address, fiscal date, receipt number)
@@ -1047,10 +1258,11 @@ def _parse_mf_eparagon_json(raw_obj: Mapping[str, Any], *, provider_hint: str = 
     items: list[dict[str, Any]] = []
     discount_sum = Decimal("0.00")
 
-    # Header can be a dict or list of tagged blocks in MF schema
-    header_blocks = [header] if isinstance(header, Mapping) else []
-    if isinstance(raw_obj.get("header"), list):
-        header_blocks = [b for b in raw_obj["header"] if isinstance(b, Mapping)]
+    header_blocks: list[Mapping[str, Any]] = []
+    if isinstance(header_raw, Mapping):
+        header_blocks = [header_raw]
+    elif isinstance(header_raw, list):
+        header_blocks = [b for b in header_raw if isinstance(b, Mapping)]
     for hb in header_blocks:
         hd = hb.get("headerData") if isinstance(hb.get("headerData"), Mapping) else hb
         seller_name = seller_name or str(hd.get("companyName") or hd.get("sellerName") or hd.get("nazwa") or "").strip()
@@ -1058,30 +1270,56 @@ def _parse_mf_eparagon_json(raw_obj: Mapping[str, Any], *, provider_hint: str = 
         raw_date = raw_date or hd.get("date") or hd.get("issueDate") or hd.get("timestamp")
         ext_id = ext_id or str(hd.get("receiptNumber") or hd.get("fiscalNumber") or hd.get("documentId") or "").strip()
 
+    if isinstance(summary, Mapping):
+        seller_addr = seller_addr or str(summary.get("store_name") or summary.get("storeName") or "").strip()
+        raw_date = raw_date or summary.get("date") or summary.get("purchaseDate")
+        ext_id = str(summary.get("id") or summary.get("transactionId") or ext_id or summary.get("receipt_num") or "").strip()
+
     for entry in body:
         if not isinstance(entry, Mapping):
             continue
         if isinstance(entry.get("sellLine"), Mapping):
             sl = entry["sellLine"]
+            if bool(sl.get("isStorno", False)):
+                continue
             nm = str(sl.get("name") or sl.get("description") or "").strip()
             qty = sl.get("quantity")
-            unit = str(sl.get("unit") or sl.get("measure") or "szt").strip().lower()
-            up = sl.get("price") or sl.get("unitPrice")
-            tot = sl.get("total") or sl.get("grossAmount") or sl.get("value")
-            # MF e-Paragon stores amounts in grosze (integers) sometimes when `isInteger` / >10000 or standard decimals
-            it = _normalize_line_item(name=nm, quantity=qty, unit=unit, unit_price=up, price=tot)
+            unit = str(sl.get("unit") or sl.get("measure") or "").strip().lower()
+            if not unit:
+                qf_u = _to_float_opt(qty)
+                unit = "kg" if (qf_u is not None and abs(qf_u - round(qf_u)) > 1e-4) else "szt"
+            up = sl.get("price") if sl.get("price") is not None else sl.get("unitPrice")
+            tot = sl.get("total") if sl.get("total") is not None else (sl.get("grossAmount") if sl.get("grossAmount") is not None else sl.get("value"))
+            it = _normalize_line_item(name=nm, quantity=qty if qty is not None else 1, unit=unit, unit_price=up, price=tot)
             if it:
                 items.append(it)
         elif isinstance(entry.get("discountLine"), Mapping):
-            discount_sum += abs(_to_decimal(entry["discountLine"].get("value") or entry["discountLine"].get("amount"), Decimal("0.00")))
+            dl = entry["discountLine"]
+            if bool(dl.get("isStorno", False)):
+                continue
+            d_val = abs(_to_decimal(dl.get("value") if dl.get("value") is not None else dl.get("amount"), Decimal("0.00")))
+            if d_val > 0 and dl.get("isDiscount", True) is not False:
+                discount_sum += d_val
+                if items and not bool(dl.get("isPercent", False)):
+                    prev_p = _to_decimal(items[-1].get("price"), Decimal("0.00"))
+                    if prev_p >= d_val:
+                        items[-1]["price"] = float((prev_p - d_val).quantize(Decimal("0.01")))
         elif isinstance(entry.get("sumInCurrency"), Mapping):
             sc = entry["sumInCurrency"]
-            total_dec = _to_decimal(sc.get("fiscalTotal") or sc.get("total") or sc.get("grossTotal"), total_dec)
+            total_dec = _to_decimal(
+                sc.get("fiscalTotal")
+                if sc.get("fiscalTotal") is not None
+                else (sc.get("totalWithPacks") if sc.get("totalWithPacks") is not None else (sc.get("total") or sc.get("grossTotal"))),
+                total_dec,
+            )
             currency = str(sc.get("currency") or currency).upper()[:8]
         elif isinstance(entry.get("fiscalFooter"), Mapping):
             ff = entry["fiscalFooter"]
             raw_date = raw_date or ff.get("date") or ff.get("timestamp")
             ext_id = ext_id or str(ff.get("receiptNumber") or ff.get("uniqueNumber") or "").strip()
+
+    if total_dec <= 0 and isinstance(summary, Mapping) and summary.get("total_price") is not None:
+        total_dec = _to_decimal(summary.get("total_price"), Decimal("0.00"))
 
     if total_dec <= 0 and items:
         total_dec = sum((_to_decimal(it.get("price"), Decimal("0.00")) for it in items), Decimal("0.00"))
@@ -1116,20 +1354,23 @@ def _parse_mf_eparagon_json(raw_obj: Mapping[str, Any], *, provider_hint: str = 
 
 
 def parse_biedronka_receipt(
-    raw_obj: Mapping[str, Any],
+    raw_obj: Any,
     *,
     provider_hint: str = "biedronka",
     raw_bytes: bytes | None = None,
+    summary: Mapping[str, Any] | None = None,
 ) -> NormalizedEReceipt | None:
-    """Parse Moja Biedronka JSON e-paragon, MF e-Paragon HUB JSON, or generic Polish store receipt JSON."""
-    if not isinstance(raw_obj, Mapping):
+    """Parse Moja Biedronka v8 e-receipt / transaction details, MF e-Paragon HUB JSON, or generic Polish store receipt JSON."""
+    if raw_obj is None:
         return None
 
-    # 1. Detect MF e-Paragon HUB schema (`header` + `body`)
-    if "body" in raw_obj and isinstance(raw_obj.get("body"), list) and ("header" in raw_obj or any(isinstance(x, Mapping) and "sellLine" in x for x in raw_obj["body"])):
-        mf = _parse_mf_eparagon_json(raw_obj, provider_hint=provider_hint, raw_bytes=raw_bytes)
-        if mf is not None:
-            return mf
+    # 1. Detect MF e-Paragon HUB / Biedronka v8 fiscal schema (`sellLine`, `discountLine`, `sumInCurrency`)
+    mf = _parse_mf_eparagon_json(raw_obj, provider_hint=provider_hint, raw_bytes=raw_bytes, summary=summary)
+    if mf is not None:
+        return mf
+
+    if not isinstance(raw_obj, Mapping):
+        return None
 
     # 2. Detect Lidl Plus schema passed via file upload
     if "itemsLine" in raw_obj or (isinstance(raw_obj.get("ticket"), Mapping) and "itemsLine" in raw_obj["ticket"]):
@@ -1137,10 +1378,14 @@ def parse_biedronka_receipt(
 
     # 3. Standard Moja Biedronka / generic Polish e-paragon JSON
     node = raw_obj.get("receipt") if isinstance(raw_obj.get("receipt"), Mapping) else raw_obj
+    sum_m = summary if isinstance(summary, Mapping) else {}
     ext_id = str(
-        node.get("id")
+        sum_m.get("id")
+        or node.get("id")
         or node.get("receiptId")
         or node.get("receiptNumber")
+        or node.get("receipt_num")
+        or sum_m.get("receipt_num")
         or node.get("fiscalNumber")
         or node.get("transactionId")
         or node.get("numer")
@@ -1151,6 +1396,7 @@ def parse_biedronka_receipt(
         node.get("purchaseDate")
         or node.get("transactionDate")
         or node.get("date")
+        or sum_m.get("date")
         or node.get("issueDate")
         or node.get("createdAt")
         or node.get("data")
@@ -1163,6 +1409,8 @@ def parse_biedronka_receipt(
         store_node.get("address")
         or store_node.get("adres")
         or store_node.get("name")
+        or node.get("store_name")
+        or sum_m.get("store_name")
         or node.get("storeAddress")
         or node.get("storeName")
         or node.get("shopAddress")
@@ -1223,12 +1471,16 @@ def parse_biedronka_receipt(
                 it.get("totalPrice")
                 if it.get("totalPrice") is not None
                 else (
-                    it.get("total")
-                    if it.get("total") is not None
+                    it.get("total_price")
+                    if it.get("total_price") is not None
                     else (
-                        it.get("wartosc")
-                        if it.get("wartosc") is not None
-                        else (it.get("grossAmount") if it.get("grossAmount") is not None else it.get("price"))
+                        it.get("total")
+                        if it.get("total") is not None
+                        else (
+                            it.get("wartosc")
+                            if it.get("wartosc") is not None
+                            else (it.get("grossAmount") if it.get("grossAmount") is not None else it.get("price"))
+                        )
                     )
                 )
             )
@@ -1252,12 +1504,20 @@ def parse_biedronka_receipt(
         node.get("totalAmount")
         if node.get("totalAmount") is not None
         else (
-            node.get("grossTotal")
-            if node.get("grossTotal") is not None
+            node.get("total_price")
+            if node.get("total_price") is not None
             else (
-                node.get("total")
-                if node.get("total") is not None
-                else (node.get("suma") if node.get("suma") is not None else (node.get("kwota") if node.get("kwota") is not None else node.get("amount")))
+                sum_m.get("total_price")
+                if sum_m.get("total_price") is not None
+                else (
+                    node.get("grossTotal")
+                    if node.get("grossTotal") is not None
+                    else (
+                        node.get("total")
+                        if node.get("total") is not None
+                        else (node.get("suma") if node.get("suma") is not None else (node.get("kwota") if node.get("kwota") is not None else node.get("amount")))
+                    )
+                )
             )
         )
     )
@@ -1732,7 +1992,11 @@ class EReceiptSyncService:
         refreshed = (
             refresh_lidl_token(refresh_token)
             if provider == "lidl"
-            else refresh_biedronka_token(refresh_token, client_id=str(creds.get("client_id") or BIEDRONKA_CLIENT_ID))
+            else refresh_biedronka_token(
+                refresh_token,
+                client_id=str(creds.get("client_id") or BIEDRONKA_CLIENT_ID),
+                app_version=str(creds.get("app_version") or BIEDRONKA_DEFAULT_APP_VERSION),
+            )
         )
         new_creds = {**creds, **refreshed}
         if hasattr(self.pg, "update_receipt_provider_account_tokens"):
@@ -1830,26 +2094,66 @@ class EReceiptSyncService:
                         progress_cb({"stage": "Pobieranie paragonów Lidl", "done": idx, "total": tot_s, "unit": "paragonów", "detail": f"Pobrano {idx}/{tot_s} paragonów Lidl Plus"})
                 if not receipts and preflight_skipped == 0 and detail_errors:
                     raise EReceiptError(detail_errors[0])
-            else:  # biedronka API
+            else:  # biedronka v8 API (modeled on home-assistant-mojabiedronka)
                 token, creds = self._ensure_account_access_token(acc)
+
+                def _persist_bied_ver(new_ver: str) -> None:
+                    creds["app_version"] = new_ver
+                    if hasattr(self.pg, "update_receipt_provider_account_tokens"):
+                        self.pg.update_receipt_provider_account_tokens(int(account_id), creds)
+
                 bied = BiedronkaClient(
                     api_base=str(creds.get("api_base_url") or BIEDRONKA_API_BASE),
                     receipts_path=str(creds.get("receipts_endpoint") or ""),
                     cookie=str(creds.get("cookie") or ""),
+                    app_version=str(creds.get("app_version") or BIEDRONKA_DEFAULT_APP_VERSION),
+                    on_app_version_upgraded=_persist_bied_ver,
                 )
                 raw_list = bied.list_receipts(token, max_pages=max_pages)
                 tot_b = len(raw_list)
                 if progress_cb:
-                    progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": 0, "total": tot_b, "unit": "paragonów", "detail": f"Znaleziono {tot_b} wpisów Moja Biedronka…"})
+                    progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": 0, "total": tot_b, "unit": "paragonów", "detail": f"Znaleziono {tot_b} transakcji Moja Biedronka…"})
                 for idx, item in enumerate(raw_list, start=1):
                     check_current_job_cancelled()
-                    rec = parse_biedronka_receipt(item, provider_hint="biedronka")
-                    if rec is None:
-                        rid = str(item.get("id") or item.get("receiptId") or item.get("transactionId") or "").strip()
-                        if rid:
+                    rid = str(item.get("id") or item.get("transactionId") or item.get("receiptId") or "").strip()
+                    p_d, _ = _parse_receipt_date(item.get("date") or item.get("purchaseDate") or item.get("dataZakupu"))
+                    if item.get("date") and p_d < cutoff_date:
+                        continue
+                    if rid and hasattr(self.pg, "_tx"):
+                        ext_probe = f"biedronka:PL:{rid}"
+                        already = False
+                        try:
+                            with self.pg._tx() as cur:
+                                cur.execute("SELECT 1 FROM expenses WHERE external_receipt_key = %s LIMIT 1", (ext_probe,))
+                                already = cur.fetchone() is not None
+                        except Exception:
+                            already = False
+                        if already:
+                            preflight_skipped += 1
+                            if progress_cb:
+                                progress_cb({"stage": "Pobieranie paragonów Biedronka", "done": idx, "total": tot_b, "unit": "paragonów", "detail": f"Transakcja {idx}/{tot_b} już w bazie"})
+                            continue
+
+                    rec: NormalizedEReceipt | None = None
+                    has_embedded_items = isinstance(item.get("items") or item.get("pozycje") or item.get("body"), list) and bool(
+                        item.get("items") or item.get("pozycje") or item.get("body")
+                    )
+                    if has_embedded_items:
+                        rec = parse_biedronka_receipt(item, provider_hint="biedronka")
+                    elif rid:
+                        if item.get("is_e_receipt_available", True):
+                            er = bied.get_e_receipt(token, rid)
+                            if er is not None:
+                                rec = parse_biedronka_receipt(er[0], provider_hint="biedronka", raw_bytes=er[1], summary=item)
+                        if rec is None:
                             det = bied.get_receipt_detail(token, rid)
                             if det is not None:
-                                rec = parse_biedronka_receipt(det[0], provider_hint="biedronka", raw_bytes=det[1])
+                                rec = parse_biedronka_receipt(det[0], provider_hint="biedronka", raw_bytes=det[1], summary=item)
+                        if rec is None:
+                            rec = parse_biedronka_receipt(item, provider_hint="biedronka")
+                    else:
+                        rec = parse_biedronka_receipt(item, provider_hint="biedronka")
+
                     if rec is not None and rec.purchase_date >= cutoff_date:
                         receipts.append(rec)
                     if progress_cb:

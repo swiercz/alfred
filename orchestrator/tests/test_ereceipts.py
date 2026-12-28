@@ -560,6 +560,88 @@ class TestEReceiptsOAuthAndParsers(unittest.TestCase):
                 cli.list_receipts("tok_expired")
             self.assertIn("Cloudflare", str(ctx.exception))
 
+    def test_biedronka_v8_transactions_e_receipt_426_auto_upgrade_and_storno(self) -> None:
+        upgraded_versions: list[str] = []
+        cli = BiedronkaClient(
+            app_version="2.25.0",
+            on_app_version_upgraded=lambda v: upgraded_versions.append(v),
+        )
+        # Bumped to >= default 2.27.0 on init
+        self.assertEqual(cli.app_version, "2.27.0")
+
+        calls: list[tuple[str, str, str | None]] = []
+
+        def _fake_urlopen(req, timeout=18):
+            url = req.full_url
+            ua = req.get_header("User-agent") or ""
+            of = req.get_header("Output-format")
+            calls.append((url, ua, of))
+            # First request triggers HTTP 426 Upgrade Required asking for 2.29.0
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(
+                    url=url,
+                    code=426,
+                    msg="Upgrade Required",
+                    hdrs={"min-supported-version-android": "2.29.0"},  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"detail":"Upgrade app to 2.29.0"}'),
+                )
+            if "/transactions/?page=1" in url:
+                return _FakeHttpResponse(
+                    {
+                        "transactions": [
+                            {
+                                "id": "TX-BIED-801",
+                                "date": "2026-12-27T17:15:00+01:00",
+                                "total_price": 19.45,
+                                "store_name": "Biedronka ul. Legnicka 48, Wrocław",
+                                "receipt_num": "R801",
+                                "is_e_receipt_available": True,
+                            }
+                        ],
+                        "page_count": 1,
+                        "page_number": 1,
+                    }
+                )
+            if "/transactions/TX-BIED-801/e-receipt/" in url:
+                return _FakeHttpResponse(
+                    {
+                        "lines": [
+                            {"sellLine": {"name": "Mleko Prawdziwe 3,2% 1L", "quantity": 3, "price": 3.49, "total": 10.47, "isStorno": False}},
+                            {"discountLine": {"value": 2.00, "isDiscount": True, "isPercent": False, "isStorno": False}},
+                            {"sellLine": {"name": "Pomyłka skanera", "quantity": 1, "price": 9.99, "total": 9.99, "isStorno": True}},
+                            {"sellLine": {"name": "Banany luz", "quantity": 1.568, "price": 6.99, "total": 10.98, "isStorno": False}},
+                            {"sumInCurrency": {"fiscalTotal": 19.45, "currency": "PLN"}},
+                        ]
+                    }
+                )
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            txs = cli.list_receipts("tok_valid", max_pages=2)
+            self.assertEqual(len(txs), 1)
+            self.assertEqual(cli.app_version, "2.29.0")
+            self.assertEqual(upgraded_versions, ["2.29.0"])
+            er = cli.get_e_receipt("tok_valid", "TX-BIED-801")
+            assert er is not None
+            rec = parse_biedronka_receipt(er[0], raw_bytes=er[1], summary=txs[0])
+
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(rec.provider, "biedronka")
+        self.assertEqual(rec.external_key, "biedronka:PL:TX-BIED-801")
+        self.assertEqual(rec.total_amount, Decimal("19.45"))
+        self.assertEqual(rec.discount_total, Decimal("2.00"))
+        self.assertIn("Legnicka 48", rec.merchant)
+        # Storno item MUST be excluded -> only 2 items remain!
+        self.assertEqual(len(rec.items), 2)
+        self.assertEqual(rec.items[0]["quantity"], 3)
+        self.assertAlmostEqual(rec.items[0]["price"], 8.47, places=2)  # 10.47 - 2.00 discount
+        self.assertEqual(rec.items[1]["unit"], "kg")
+        self.assertAlmostEqual(rec.items[1]["quantity"], 1.568, places=3)
+        # Verify v8 e-receipt header was sent with upgraded UA Android/2.29.0
+        self.assertEqual(calls[-1][1], "Android/2.29.0")
+        self.assertEqual(calls[-1][2], "json")
+
 
 class TestEReceiptsImapAndSyncService(unittest.TestCase):
     def test_imap_client_extracts_json_attachment_and_skips_unrelated(self) -> None:
