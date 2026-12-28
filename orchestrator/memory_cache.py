@@ -564,6 +564,9 @@ class HotMemoryCache:
     def invalidate_agenda(self) -> None:
         self.invalidate({"agenda"})
 
+    def invalidate_l3(self) -> None:
+        self.invalidate({"l3"})
+
     def invalidate_all(self) -> None:
         self.invalidate({"kg", "l3", "l2", "agenda", "persons"})
         with self._lock:

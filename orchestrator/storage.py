@@ -2282,6 +2282,27 @@ class PostgresStore:
                 ALTER TABLE memory_l3 ADD COLUMN IF NOT EXISTS source_occurred_at TIMESTAMPTZ;
                 CREATE INDEX IF NOT EXISTS idx_memory_l3_fact_date
                     ON memory_l3 (fact_date DESC NULLS LAST, created_at DESC);
+                ALTER TABLE message_digests ADD COLUMN IF NOT EXISTS is_group BOOLEAN;
+                UPDATE message_digests d
+                SET is_group = COALESCE(
+                    (
+                        SELECT bool_or(ma.is_group)
+                        FROM messages_archive ma
+                        WHERE ma.msg_id = ANY(d.source_msg_ids)
+                    ),
+                    (
+                        SELECT bool_or(ma.is_group)
+                        FROM messages_archive ma
+                        WHERE ma.platform = d.platform
+                          AND (ma.canonical_chat_id = d.chat_id OR ma.chat_id = d.chat_id)
+                    ),
+                    CASE
+                        WHEN d.chat_id LIKE 'dm:%' THEN FALSE
+                        WHEN d.chat_id LIKE '%:group:%' OR d.chat_id LIKE '%@g.us%' OR d.chat_id LIKE 'group.%' THEN TRUE
+                        ELSE NULL
+                    END
+                )
+                WHERE d.is_group IS NULL;
                 CREATE TABLE IF NOT EXISTS sentiment_threads (
                     thread_id BIGSERIAL PRIMARY KEY,
                     thread_key TEXT NOT NULL UNIQUE,
@@ -4329,6 +4350,7 @@ class PostgresStore:
         recurrence: str = "none",
         expires_at: dt.datetime | None = None,
         source_latest_at: dt.datetime | None = None,
+        is_group: bool | None = None,
     ) -> int:
         st = status if status in ("active", "done", "dismissed", "expired", "snoozed") else "active"
         rec = recurrence if recurrence in ("none", "daily", "weekly", "monthly", "yearly") else "none"
@@ -4340,16 +4362,17 @@ class PostgresStore:
             cur.execute(
                 """
                 INSERT INTO message_digests (
-                    platform, chat_id, chat_name, owner_user_id, scope,
+                    platform, chat_id, chat_name, is_group, owner_user_id, scope,
                     action_today, urgency, summary, deadline, source_msg_ids,
                     status, recurrence, expires_at, source_latest_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 RETURNING digest_id
                 """,
                 (
                     platform,
                     chat_id,
                     chat_name,
+                    is_group,
                     owner_user_id,
                     scope,
                     bool(action_today),
@@ -9486,15 +9509,51 @@ class PostgresStore:
         with self._tx() as cur:
             cur.execute(
                 """
-                SELECT digest_id, platform, chat_id, chat_name, owner_user_id, scope,
-                       flags, action_today, urgency, summary, deadline, created_at
-                FROM message_digests
-                WHERE action_today = TRUE
-                  AND status = 'active'
-                  AND (recurrence <> 'none' OR expires_at IS NULL OR expires_at >= NOW())
-                  AND (snoozed_until IS NULL OR snoozed_until <= NOW())
-                  AND COALESCE(source_latest_at, created_at) >= NOW() - (%s || ' hours')::interval
-                ORDER BY COALESCE(source_latest_at, created_at) DESC
+                SELECT d.digest_id, d.platform, d.chat_id, d.chat_name, d.owner_user_id, d.scope,
+                       d.flags, d.action_today, d.urgency, d.summary, d.deadline, d.created_at,
+                       COALESCE(
+                           d.is_group,
+                           (
+                               SELECT bool_or(ma.is_group)
+                               FROM messages_archive ma
+                               WHERE ma.msg_id = ANY(d.source_msg_ids)
+                           ),
+                           (
+                               SELECT bool_or(ma.is_group)
+                               FROM messages_archive ma
+                               WHERE ma.platform = d.platform
+                                 AND (ma.canonical_chat_id = d.chat_id OR ma.chat_id = d.chat_id)
+                           )
+                       ) AS resolved_is_group,
+                       COALESCE(
+                           NULLIF(
+                               (
+                                   SELECT MAX(ma.canonical_chat_id)
+                                   FROM messages_archive ma
+                                   WHERE ma.msg_id = ANY(d.source_msg_ids)
+                                     AND ma.canonical_chat_id IS NOT NULL
+                               ),
+                               ''
+                           ),
+                           NULLIF(
+                               (
+                                   SELECT MAX(ma.canonical_chat_id)
+                                   FROM messages_archive ma
+                                   WHERE ma.platform = d.platform
+                                     AND (ma.canonical_chat_id = d.chat_id OR ma.chat_id = d.chat_id)
+                                     AND ma.canonical_chat_id IS NOT NULL
+                               ),
+                               ''
+                           ),
+                           d.chat_id
+                       ) AS resolved_canonical_chat_id
+                FROM message_digests d
+                WHERE d.action_today = TRUE
+                  AND d.status = 'active'
+                  AND (d.recurrence <> 'none' OR d.expires_at IS NULL OR d.expires_at >= NOW())
+                  AND (d.snoozed_until IS NULL OR d.snoozed_until <= NOW())
+                  AND COALESCE(d.source_latest_at, d.created_at) >= NOW() - (%s || ' hours')::interval
+                ORDER BY COALESCE(d.source_latest_at, d.created_at) DESC
                 LIMIT %s
                 """,
                 (int(max(1, hours)), int(max(1, limit))),
@@ -9513,6 +9572,8 @@ class PostgresStore:
                     "summary": str(r[9]),
                     "deadline": r[10],
                     "created_at": r[11],
+                    "is_group": (bool(r[12]) if r[12] is not None else None),
+                    "canonical_chat_id": str(r[13] or r[2] or ""),
                 }
                 for r in cur.fetchall()
             ]

@@ -17,7 +17,14 @@ from unittest.mock import MagicMock, patch
 from audio.tts import MockTTSBackend, StreamingTTSSynthesizer
 from orchestrator.admin_server import AlfredAdminContext, DockerUnixClient, create_server
 from orchestrator.connectors import CalendarConnector, CalendarEvent, SignalConnector, parse_calendar_feed_spec, parse_ics_events
-from orchestrator.message_bridges import ArchivedChatMessage, MatrixReadOnlyClient, MatrixReadOnlyIngestor, parse_deadline_date
+from orchestrator.message_bridges import (
+    ArchivedChatMessage,
+    MatrixReadOnlyClient,
+    MatrixReadOnlyIngestor,
+    is_resident_1to1_chat,
+    parse_deadline_date,
+)
+from orchestrator.persons import PersonProfile, PersonRegistry
 from orchestrator.privacy import HouseMode, PrivacyState
 from orchestrator.proactive import (
     HOUSEHOLD_GROUP_TARGET,
@@ -896,6 +903,467 @@ class TestProactiveUnit(unittest.TestCase):
             resident_phones={"przemek": "+48665763670", "marta": "+48517459221"},
         )
         self.assertEqual(resolved_cfg, (hh_gid, "Dom (Alfred)", "config"))
+
+    def test_is_resident_1to1_chat_classification_matrix(self) -> None:
+        reg = PersonRegistry()
+        for prof in (
+            PersonProfile(
+                person_id="przemek",
+                display_name="Przemek",
+                voice_access="full",
+                relation="resident",
+                grammatical_gender="m",
+                name_forms={"nom": "Przemek", "voc": "Przemku"},
+                phone_number="+48665763670",
+                messenger_ids=("100000111478409",),
+            ),
+            PersonProfile(
+                person_id="marta",
+                display_name="Marta",
+                voice_access="full",
+                relation="resident",
+                grammatical_gender="f",
+                name_forms={"nom": "Marta", "voc": "Marto"},
+                phone_number="+48517459221",
+                messenger_ids=("100000133249006",),
+            ),
+            PersonProfile(
+                person_id="niania",
+                display_name="Niania Kasia",
+                voice_access="basic",
+                relation="caretaker",
+                grammatical_gender="f",
+                name_forms={"nom": "Kasia", "voc": "Kasiu"},
+                phone_number="+48500111222",
+            ),
+        ):
+            reg.add(prof)
+        phones = {"przemek": "+48665763670", "marta": "+48517459221"}
+
+        # Positive cases: 1:1 chats between household residents (Przemek <-> Marta)
+        self.assertTrue(
+            is_resident_1to1_chat(
+                chat_id="dm:messenger:marta+przemek",
+                chat_name="Marta",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        self.assertTrue(
+            is_resident_1to1_chat(
+                chat_id="dm:whatsapp:marta+przemek",
+                chat_name="Żona",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        self.assertTrue(
+            is_resident_1to1_chat(
+                chat_id="dm:signal:marta+przemek",
+                chat_name="Signal: Marta",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # Pre-canonicalized Messenger DM with Marta's Messenger ID even when scope was PRIVATE:przemek
+        self.assertTrue(
+            is_resident_1to1_chat(
+                chat_id="!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw",
+                canonical_chat_id="dm:messenger:przemek:100000133249006",
+                chat_name="Marta",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # Pre-canonicalized Signal DM with Marta's phone tail9
+        self.assertTrue(
+            is_resident_1to1_chat(
+                chat_id="dm:signal:przemek:517459221",
+                chat_name="Signal: Marta",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # Legacy payload without canonical_chat_id / is_group but HOUSEHOLD + Marta
+        self.assertTrue(
+            is_resident_1to1_chat(
+                chat_name="Marta",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+
+        # Negative cases: MUST still notify normally!
+        # 1) Household group chat (preschool)
+        self.assertFalse(
+            is_resident_1to1_chat(
+                chat_id="whatsapp:group:120363411312965399@g.us",
+                chat_name="Maple Bear - PreK",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                is_group=True,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # 2) Unnamed Messenger group whose display name happens to be a resident's name
+        self.assertFalse(
+            is_resident_1to1_chat(
+                chat_id="messenger:group:23944352588530502",
+                chat_name="Przemysław Świercz",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                is_group=True,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # 3) External 1:1 DM with ANOTHER person named "Marta" (different phone, PRIVATE:przemek)
+        self.assertFalse(
+            is_resident_1to1_chat(
+                chat_id="dm:whatsapp:przemek:48783900612",
+                chat_name="Marta (WA)",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # 4) External 1:1 DM with boss/courier
+        self.assertFalse(
+            is_resident_1to1_chat(
+                chat_id="dm:whatsapp:przemek:48600111222",
+                chat_name="Szef",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # 5) External 1:1 DM with caretaker manually overridden to HOUSEHOLD
+        self.assertFalse(
+            is_resident_1to1_chat(
+                chat_id="dm:whatsapp:przemek:48500111222",
+                chat_name="Niania Kasia",
+                owner_user_id="przemek",
+                scope="HOUSEHOLD",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+        # 6) Note-to-Self
+        self.assertFalse(
+            is_resident_1to1_chat(
+                chat_id="note_to_self:przemek",
+                canonical_chat_id="dm:signal:przemek:self",
+                chat_name="Signal: Notatka dla siebie (przemek)",
+                owner_user_id="przemek",
+                scope="PRIVATE:przemek",
+                is_group=False,
+                person_registry=reg,
+                resident_phones=phones,
+            )
+        )
+
+    def test_resident_1to1_chat_arrangements_never_sent_to_signal_or_chat(self) -> None:
+        pg = _FakeProactivePG()
+        hh_gid = "group.cE00aTRROTcxHOUSEHOLD=="
+
+        class _SigWithGroup:
+            dry_run = False
+
+            def __init__(self) -> None:
+                self.sent: list[tuple[str, str, bool]] = []
+
+            def list_groups(self) -> list[dict[str, Any]]:
+                return [{"id": hh_gid, "internal_id": "HH_INT", "name": "Dom (Alfred)", "members": ["+48665763670", "+48517459221"]}]
+
+            def resolve_send_group_id(self, gid: str) -> str:
+                return gid
+
+            def send_message(self, recipient: str, message: str, *, is_group: bool = False, **_kw: Any) -> dict[str, Any]:
+                self.sent.append((recipient, message, is_group))
+                return {"status": "ok", "http": 201, "timestamp": 1798300000000 + len(self.sent)}
+
+        sig = _SigWithGroup()
+        voiced: list[tuple[str, str]] = []
+        now = dt.datetime(2026, 12, 28, 9, 0)
+
+        # 1. EMPTY + HA:night (exact scenario from production) -> resident 1:1 DM MUST produce ZERO Signal pushes!
+        pg.urgent_digests.extend(
+            [
+                {
+                    "digest_id": 141,
+                    "platform": "messenger",
+                    "chat_id": "dm:messenger:marta+przemek",
+                    "canonical_chat_id": "dm:messenger:marta+przemek",
+                    "chat_name": "Marta",
+                    "is_group": False,
+                    "owner": "przemek",
+                    "scope": "HOUSEHOLD",
+                    "summary": "Marta sugeruje nadanie dostępu do swoich kont.",
+                    "deadline": None,
+                },
+                {
+                    "digest_id": 142,
+                    "platform": "whatsapp",
+                    "chat_id": "whatsapp:group:120363411312965399@g.us",
+                    "canonical_chat_id": "whatsapp:group:120363411312965399@g.us",
+                    "chat_name": "Maple Bear - PreK",
+                    "is_group": True,
+                    "owner": "przemek",
+                    "scope": "HOUSEHOLD",
+                    "summary": "Jutro łączone grupy w przedszkolu.",
+                    "deadline": "2026-12-29",
+                },
+                {
+                    "digest_id": 143,
+                    "platform": "whatsapp",
+                    "chat_id": "dm:whatsapp:przemek:48600111222",
+                    "canonical_chat_id": "dm:whatsapp:przemek:48600111222",
+                    "chat_name": "Kurier DPD",
+                    "is_group": False,
+                    "owner": "przemek",
+                    "scope": "PRIVATE:przemek",
+                    "summary": "Paczka będzie za 15 minut.",
+                    "deadline": "2026-12-28",
+                },
+            ]
+        )
+
+        broker_night = NotificationBroker(
+            pg=pg,
+            signal_connector=sig,  # type: ignore[arg-type]
+            tts=StreamingTTSSynthesizer(MockTTSBackend()),
+            on_voice=lambda z, res: voiced.append((z, res.text)),
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.EMPTY, present_ids=frozenset()),
+            ha_house_mode_provider=lambda: "night",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+            household_group_provider=lambda: (hh_gid, "Dom (Alfred)", "config"),
+        )
+        mon_night = ProactiveMonitor(broker=broker_night, pg=pg)
+        out1 = mon_night.run_once(now=now)
+        # Only group chat (Maple Bear) + external 1:1 (Kurier DPD) are dispatched; Marta 1:1 is suppressed!
+        self.assertEqual(out1["dispatched_count"], 2)
+        self.assertEqual(len(sig.sent), 2)
+        all_sig_txt = " | ".join(m for _r, m, _g in sig.sent)
+        self.assertNotIn("nadanie dostępu", all_sig_txt)
+        self.assertNotIn("Messenger (Marta)", all_sig_txt)
+        self.assertIn("Maple Bear - PreK", all_sig_txt)
+        self.assertIn("Kurier DPD", all_sig_txt)
+        self.assertEqual(broker_night.stats["suppressed"], 1)
+        self.assertEqual(broker_night.stats["errors"], 0)
+
+        # Suppressed entry was recorded in notifications with status='suppressed' & deduped on next run_once()
+        sup_rows = [n for n in pg.notifications if n.get("dedup_key") == "digest:141"]
+        self.assertEqual(len(sup_rows), 1)
+        self.assertEqual(sup_rows[0]["status"], "suppressed")
+        self.assertEqual(sup_rows[0]["channel"], "suppressed")
+        self.assertEqual(sup_rows[0]["fallback_reason"], "resident_1to1_no_chat_push")
+        out2 = mon_night.run_once(now=now)
+        self.assertEqual(out2["dispatched_count"], 0)
+        self.assertEqual(len(sig.sent), 2)
+
+        # 2. SOLO_PRZEMEK daytime (normally HOUSEHOLD does voice+signal!): resident 1:1 MUST NOT touch Signal!
+        sig.sent.clear()
+        voiced.clear()
+        broker_solo = NotificationBroker(
+            pg=_FakeProactivePG(),
+            signal_connector=sig,  # type: ignore[arg-type]
+            tts=StreamingTTSSynthesizer(MockTTSBackend()),
+            on_voice=lambda z, res: voiced.append((z, res.text)),
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.SOLO_PRZEMEK, present_ids=frozenset({"przemek"})),
+            occupied_zones_provider=lambda: {"biuro": {"przemek"}},
+            ha_house_mode_provider=lambda: "day",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+            household_group_provider=lambda: (hh_gid, "Dom (Alfred)", "config"),
+        )
+        mon_solo = ProactiveMonitor(broker=broker_solo, pg=broker_solo.pg)
+        r_solo = mon_solo.notify_urgent_digest(
+            {
+                "digest_id": 201,
+                "platform": "messenger",
+                "chat_id": "dm:messenger:marta+przemek",
+                "chat_name": "Marta",
+                "is_group": False,
+                "owner": "przemek",
+                "scope": "HOUSEHOLD",
+                "summary": "Kup mleko i masło.",
+            },
+            now=dt.datetime(2026, 12, 28, 12, 0),
+        )
+        self.assertEqual(sig.sent, [])
+        self.assertEqual(r_solo.signal_sent_to, [])
+        self.assertEqual(r_solo.channel, "voice")
+
+        # 3. Voice failure on resident 1:1 MUST NOT fall back to Signal!
+        broker_broken_voice = NotificationBroker(
+            pg=_FakeProactivePG(),
+            signal_connector=sig,  # type: ignore[arg-type]
+            tts=StreamingTTSSynthesizer(MockTTSBackend()),
+            on_voice=None,  # triggers voice_sink_or_tts_unavailable
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.FAMILY, present_ids=frozenset({"przemek", "marta"})),
+            ha_house_mode_provider=lambda: "day",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+            household_group_provider=lambda: (hh_gid, "Dom (Alfred)", "config"),
+        )
+        mon_broken = ProactiveMonitor(broker=broker_broken_voice, pg=broker_broken_voice.pg)
+        r_bv = mon_broken.notify_urgent_digest(
+            {
+                "digest_id": 202,
+                "platform": "whatsapp",
+                "chat_id": "dm:whatsapp:marta+przemek",
+                "chat_name": "Marta",
+                "is_group": False,
+                "owner": "przemek",
+                "scope": "HOUSEHOLD",
+                "summary": "Zamówmy pizzę wieczorem?",
+            },
+            now=dt.datetime(2026, 12, 28, 12, 0),
+        )
+        self.assertEqual(sig.sent, [])
+        self.assertFalse(r_bv.delivered)
+        self.assertEqual(r_bv.channel, "suppressed")
+        self.assertEqual(r_bv.status, "suppressed")
+        self.assertEqual(r_bv.fallback_reason, "resident_1to1_no_chat_push")
+
+        # 4. Direct dispatch with desired_channel="signal" for resident 1:1 digest -> STILL blocked!
+        r_direct = broker_night.dispatch(
+            ProactiveAlert(
+                source="message_digest",
+                title="Pilna wiadomość — Messenger (Marta)",
+                spoken_text="Marta proponuje wyjście.",
+                signal_text="💬 Pilne (Messenger (Marta)): Marta proponuje wyjście.",
+                recipient="household",
+                scope="HOUSEHOLD",
+                desired_channel="signal",
+                dedup_key="digest:203",
+                metadata={"chat_id": "dm:messenger:marta+przemek", "chat_name": "Marta", "is_group": False},
+            ),
+            now=now,
+        )
+        self.assertEqual(sig.sent, [])
+        self.assertEqual(r_direct.status, "suppressed")
+        self.assertEqual(r_direct.channel, "suppressed")
+
+        # 5. End-to-end MatrixReadOnlyIngestor -> digest STILL saved in DB, ZERO Signal notifications sent!
+        saved_digests: list[dict[str, Any]] = []
+
+        class _MemStore:
+            def save_message_digest(self, **kw: Any) -> int:
+                saved_digests.append(kw)
+                return 300 + len(saved_digests)
+
+        class _UrgentLLM:
+            def run_skill(self, name: str, _inputs: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+                if name == "needs-action-today":
+                    return {"choices": [{"message": {"content": "TAK"}}]}
+                return {"choices": [{"message": {"content": json.dumps({"summary": "Marta proponuje kino wieczorem.", "due": "2026-12-28"})}}]}
+
+        ing = MatrixReadOnlyIngestor(
+            client=MatrixReadOnlyClient("http://ro.local"),
+            accounts=[("przemek", "tok")],
+            store=_MemStore(),  # type: ignore[arg-type]
+            llm=_UrgentLLM(),  # type: ignore[arg-type]
+            on_urgent_digest=mon_night.notify_urgent_digest,
+        )
+        dm_msg = ArchivedChatMessage(
+            platform="messenger",
+            external_event_id="$dm_marta_1",
+            chat_id="!room_marta_dm",
+            canonical_chat_id="dm:messenger:marta+przemek",
+            chat_name="Marta",
+            is_group=False,
+            sender_name="Marta",
+            owner_user_id="przemek",
+            kind="text",
+            content="Idziemy dziś wieczorem do kina?",
+            sent_at=dt.datetime(2026, 12, 28, 8, 55, tzinfo=dt.timezone.utc),
+            scope="HOUSEHOLD",
+        )
+        ing._triage_and_digest_room_batch(
+            owner="przemek",
+            batch=[(999, dm_msg)],
+            now=dt.datetime(2026, 12, 28, 9, 0, tzinfo=dt.timezone.utc),
+        )
+        self.assertEqual(len(saved_digests), 1)
+        self.assertTrue(saved_digests[0]["action_today"])
+        self.assertIs(saved_digests[0]["is_group"], False)
+        self.assertEqual(sig.sent, [])
+
+    def test_concurrent_dispatch_same_dedup_key_sends_only_once(self) -> None:
+        pg = _FakeProactivePG()
+        barrier = threading.Barrier(2)
+
+        class _SlowSignal:
+            dry_run = False
+
+            def __init__(self) -> None:
+                self.sent: list[tuple[str, str]] = []
+                self._lock = threading.Lock()
+
+            def send_message(self, recipient: str, message: str, **_kw: Any) -> dict[str, Any]:
+                import time as _t
+
+                _t.sleep(0.05)
+                with self._lock:
+                    self.sent.append((recipient, message))
+                return {"status": "ok", "http": 201}
+
+        sig = _SlowSignal()
+        broker = NotificationBroker(
+            pg=pg,
+            signal_connector=sig,  # type: ignore[arg-type]
+            ha_house_mode_provider=lambda: "night",
+            resident_phones_provider=lambda: {"przemek": "+48665763670", "marta": "+48517459221"},
+        )
+        alert = ProactiveAlert(
+            source="message_digest",
+            title="Pilne — Kurier",
+            spoken_text="Kurier jedzie.",
+            signal_text="📦 Kurier jedzie.",
+            recipient="przemek",
+            scope="PRIVATE:przemek",
+            dedup_key="digest:race-1",
+            metadata={"chat_id": "dm:whatsapp:przemek:48600999888", "chat_name": "Kurier", "is_group": False},
+        )
+        results: list[Any] = []
+
+        def _worker() -> None:
+            barrier.wait()
+            results.append(broker.dispatch(alert, now=dt.datetime(2026, 12, 28, 9, 0)))
+
+        t1 = threading.Thread(target=_worker)
+        t2 = threading.Thread(target=_worker)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(sig.sent), 1)
+        self.assertEqual(sum(1 for r in results if r.delivered), 1)
+        self.assertEqual(sum(1 for r in results if r.deduplicated), 1)
 
 
 @unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL proactive tests")

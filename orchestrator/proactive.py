@@ -32,7 +32,7 @@ from audio.tts import StreamingTTSSynthesizer, SynthesisResult
 
 from .connectors import CalendarConnector, CalendarEvent, SignalConnector
 from .household_ledger import ExpenseManager, SignalHouseholdBoard, format_pln
-from .message_bridges import parse_resident_phones
+from .message_bridges import is_resident_1to1_chat, parse_resident_phones
 from .persons import PersonRegistry, default_household_registry
 from .privacy import HouseMode, PrivacyState
 from .signal_worker import load_signal_chat_config, record_signal_outbound_echo, resolve_household_signal_group
@@ -75,6 +75,7 @@ _FALLBACK_LABELS_PL: dict[str, str] = {
     "ha_house_mode:movie": "tryb domu HA: kino (movie)",
     "ha_house_mode:away": "tryb domu HA: wyjście (away)",
     "ha_house_mode:holiday": "tryb domu HA: urlop (holiday)",
+    "resident_1to1_no_chat_push": "czat 1:1 pomiędzy domownikami — bez powiadomień na Signal/czat",
 }
 
 
@@ -669,6 +670,7 @@ class ProactiveAlert:
     desired_channel: str = "auto"  # 'auto' | 'voice' | 'signal'
     dedup_key: str = ""
     dedup_hours: int = 12
+    allow_chat_delivery: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
@@ -746,6 +748,7 @@ class NotificationBroker:
             redis_client=redis_client,
         )
         self._dedup_mem: dict[str, float] = {}
+        self._inflight_dedup: set[str] = set()
         self._lock = threading.Lock()
         self.stats = {
             "dispatched": 0,
@@ -753,6 +756,7 @@ class NotificationBroker:
             "signal_sent": 0,
             "signal_fallbacks": 0,
             "deduplicated": 0,
+            "suppressed": 0,
             "errors": 0,
         }
 
@@ -952,206 +956,269 @@ class NotificationBroker:
     ) -> DeliveryResult:
         """Evaluate privacy/house mode, deliver via Voice or Signal fallback, and record in PostgreSQL."""
         ref = now or dt.datetime.now()
-        if not ignore_dedup and alert.dedup_key and self._is_duplicate(alert.dedup_key, within_hours=alert.dedup_hours):
-            self.stats["deduplicated"] += 1
-            return DeliveryResult(
-                delivered=False,
-                deduplicated=True,
-                channel="suppressed",
-                fallback_reason="deduplicated",
-                fallback_label="duplikat (już wysłano)",
-                house_mode="",
-                target_zone=None,
-                voice_sent=False,
-                signal_sent_to=[],
-                status="suppressed",
-            )
-
-        zones = dict(self.occupied_zones_provider() or {})
-        priv = privacy_override or self.privacy_provider(None)
-        ha_mode = (ha_house_mode_override if ha_house_mode_override is not None else self.ha_house_mode_provider()) or "day"
-        qh = self.quiet_hours_provider()
-        eff_reg = self._effective_registry()
-        topic_text = " ".join(
-            p
-            for p in (
-                alert.title,
-                alert.spoken_text,
-                alert.signal_text,
-                str((alert.metadata or {}).get("chat_name") or ""),
-            )
-            if p
-        )
-
-        decision = evaluate_voice_channel(
-            priv,
-            ha_house_mode=ha_mode,
-            quiet_hours=qh,
-            now=ref,
-            recipient=alert.recipient,
-            scope=alert.scope,
-            flags=alert.flags,
-            severity=alert.severity,
-            desired_channel=alert.desired_channel,
-            occupied_zones=zones,
-            topic_text=topic_text,
-            person_registry=eff_reg,
-        )
-
-        voice_sent = False
-        spoken_audio: SynthesisResult | None = None
-        fallback_reason = decision.fallback_reason
-        signal_targets = list(decision.signal_recipients)
-        signal_sent_to: list[str] = []
-        errors: list[str] = []
-
-        # 1. Voice delivery when allowed by HouseMode + overlays + quiet hours
-        if decision.allow_voice and decision.target_zone:
-            try:
-                spoken_audio = self._synthesize_with_chime(alert.spoken_text, strict_local=True)
-                if dry_run:
-                    voice_sent = True
-                elif spoken_audio is not None and self.on_voice is not None:
-                    self.on_voice(decision.target_zone, spoken_audio)
-                    voice_sent = True
-                    self.stats["voice_sent"] += 1
-                else:
-                    raise RuntimeError("voice_sink_or_tts_unavailable")
-            except Exception as exc:
-                log.warning("Proactive voice delivery failed (%s); falling back to Signal", exc)
-                errors.append(f"voice: {exc}")
-                fallback_reason = "voice_delivery_failed"
-                signal_targets = list(
-                    _default_signal_recipients(
-                        alert.recipient,
-                        alert.scope,
-                        topic_text=topic_text,
-                        flags=alert.flags,
-                        person_registry=eff_reg,
-                    )
+        dk = (alert.dedup_key or "").strip()
+        claimed_inflight = False
+        if not ignore_dedup and dk:
+            if self._is_duplicate(dk, within_hours=alert.dedup_hours):
+                self.stats["deduplicated"] += 1
+                return DeliveryResult(
+                    delivered=False,
+                    deduplicated=True,
+                    channel="suppressed",
+                    fallback_reason="deduplicated",
+                    fallback_label="duplikat (już wysłano)",
+                    house_mode="",
+                    target_zone=None,
+                    voice_sent=False,
+                    signal_sent_to=[],
+                    status="suppressed",
                 )
-
-        # Hard single-chat invariant: NEVER send the same Signal message to multiple Signal chats!
-        if len(signal_targets) > 1:
-            signal_targets = [HOUSEHOLD_GROUP_TARGET]
-
-        # 2. Signal delivery (ALWAYS at most ONE Signal chat: household group OR single 1:1)
-        if signal_targets:
-            sig_msg = alert.signal_text or alert.spoken_text
-            if fallback_reason and fallback_reason != "explicit_signal":
-                self.stats["signal_fallbacks"] += 1
-            logical_target = signal_targets[0]
-            addr, label, is_group = self._resolve_signal_target(logical_target, privacy=priv)
-            if dry_run:
-                signal_sent_to.append(label)
-            elif self.signal_connector is None:
-                errors.append(f"signal({logical_target}): connector not configured")
-            else:
-                try:
-                    canonical_target = (
-                        self.signal_connector.resolve_send_group_id(addr)
-                        if is_group and hasattr(self.signal_connector, "resolve_send_group_id")
-                        else addr
-                    )
-                    # Pre-record anti-loop echo in Redis so SignalChatWorker ignores Linked-Device sync echo on Dom (Alfred)!
-                    record_signal_outbound_echo(self.redis_client, canonical_target, sig_msg, timestamp=None)
-                    if is_group:
-                        sig_cfg = load_signal_chat_config(self.redis_client)
-                        if sig_cfg.get("edit_in_place_enabled", True) and self.signal_board is not None:
-                            self.signal_board.signal = self.signal_connector
-                            res = self.signal_board.post_or_update_household_feed(
-                                target_chat=canonical_target,
-                                text=sig_msg,
-                                entry_key=alert.dedup_key or f"{alert.source}:{alert.title[:30]}",
-                                title=alert.title,
-                                icon="🚨" if alert.severity == "urgent" else "🔔",
-                                is_group=True,
-                            )
-                        else:
-                            try:
-                                res = self.signal_connector.send_message(canonical_target, sig_msg, is_group=True)
-                            except TypeError:
-                                res = self.signal_connector.send_message(canonical_target, sig_msg)
-                    else:
-                        res = self.signal_connector.send_message(canonical_target, sig_msg)
-                    if isinstance(res, dict) and res.get("timestamp") is not None:
-                        record_signal_outbound_echo(
-                            self.redis_client,
-                            canonical_target,
-                            sig_msg,
-                            timestamp=int(res["timestamp"]),
+            if not dry_run:
+                now_ts = time.time()
+                with self._lock:
+                    prev = self._dedup_mem.get(dk)
+                    if dk in self._inflight_dedup or (prev is not None and (now_ts - prev) < alert.dedup_hours * 3600):
+                        self.stats["deduplicated"] += 1
+                        return DeliveryResult(
+                            delivered=False,
+                            deduplicated=True,
+                            channel="suppressed",
+                            fallback_reason="deduplicated",
+                            fallback_label="duplikat (już wysłano)",
+                            house_mode="",
+                            target_zone=None,
+                            voice_sent=False,
+                            signal_sent_to=[],
+                            status="suppressed",
                         )
-                    st_sig = str(res.get("status") or "") if isinstance(res, dict) else ""
-                    signal_sent_to.append(label + (" [dry_run]" if st_sig == "dry_run" else ""))
-                    self.stats["signal_sent"] += 1
-                except Exception as exc:
-                    log.warning("Proactive Signal delivery to %s (%s) failed: %s", logical_target, addr, exc)
-                    errors.append(f"signal({logical_target}): {exc}")
+                    self._inflight_dedup.add(dk)
+                    claimed_inflight = True
 
-        if voice_sent and signal_sent_to:
-            final_channel = "voice+signal"
-        elif voice_sent:
-            final_channel = "voice"
-        elif signal_sent_to:
-            final_channel = "signal"
-        else:
-            final_channel = "suppressed"
-
-        delivered = voice_sent or bool(signal_sent_to)
-        if dry_run:
-            status = "dry_run"
-        elif delivered:
-            status = "sent"
-            self.stats["dispatched"] += 1
-            if alert.dedup_key:
-                self._mark_dedup(alert.dedup_key)
-        else:
-            status = "failed"
-            self.stats["errors"] += 1
-
-        notif_id: int | None = None
-        if self.pg is not None and hasattr(self.pg, "log_notification"):
-            try:
-                notif_id = self.pg.log_notification(
-                    source=alert.source,
-                    severity=alert.severity,
-                    title=alert.title,
-                    message=alert.signal_text if final_channel == "signal" else alert.spoken_text,
-                    recipient_person_id=alert.recipient,
-                    scope=alert.scope,
-                    flags=alert.flags,
-                    desired_channel=alert.desired_channel,
-                    channel=final_channel,
-                    fallback_reason=fallback_reason,
-                    house_mode=f"{priv.mode.value}" + (f" / HA:{ha_mode}" if ha_mode != "day" else ""),
-                    zone=decision.target_zone,
-                    dedup_key=None if dry_run else (alert.dedup_key or None),
-                    status=status,
-                    metadata={
-                        **dict(alert.metadata or {}),
-                        "signal_sent_to": signal_sent_to,
-                        "dry_run": dry_run,
-                        "errors": errors,
-                    },
+        try:
+            zones = dict(self.occupied_zones_provider() or {})
+            priv = privacy_override or self.privacy_provider(None)
+            ha_mode = (ha_house_mode_override if ha_house_mode_override is not None else self.ha_house_mode_provider()) or "day"
+            qh = self.quiet_hours_provider()
+            eff_reg = self._effective_registry()
+            meta = dict(alert.metadata or {})
+            topic_text = " ".join(
+                p
+                for p in (
+                    alert.title,
+                    alert.spoken_text,
+                    alert.signal_text,
+                    str(meta.get("chat_name") or ""),
                 )
-            except Exception as exc:
-                log.warning("Could not log proactive notification to PostgreSQL: %s", exc)
+                if p
+            )
 
-        return DeliveryResult(
-            delivered=delivered,
-            deduplicated=False,
-            channel=final_channel,
-            fallback_reason=fallback_reason,
-            fallback_label=human_fallback_reason(fallback_reason),
-            house_mode=priv.mode.value,
-            target_zone=decision.target_zone if voice_sent else None,
-            voice_sent=voice_sent,
-            signal_sent_to=signal_sent_to,
-            status=status,
-            notification_id=notif_id,
-            spoken_audio=spoken_audio,
-            error="; ".join(errors) if errors else None,
-        )
+            # Defense in depth: NEVER push arrangements/proposals from a 1:1 resident-to-resident chat
+            # onto Signal or any other chat (neither directly nor via voice->Signal fallback or hybrid).
+            is_resident_dm_digest = alert.source == "message_digest" and is_resident_1to1_chat(
+                chat_id=str(meta.get("chat_id") or ""),
+                canonical_chat_id=str(meta.get("canonical_chat_id") or ""),
+                chat_name=str(meta.get("chat_name") or ""),
+                owner_user_id=str(meta.get("owner") or alert.recipient or ""),
+                scope=alert.scope,
+                is_group=(bool(meta["is_group"]) if meta.get("is_group") is not None else None),
+                is_resident_1to1=(bool(meta["is_resident_1to1"]) if meta.get("is_resident_1to1") is not None else None),
+                person_registry=eff_reg,
+                resident_phones=self.resident_phones_provider() or {},
+            )
+            block_chat_delivery = (not alert.allow_chat_delivery) or is_resident_dm_digest
+
+            decision = evaluate_voice_channel(
+                priv,
+                ha_house_mode=ha_mode,
+                quiet_hours=qh,
+                now=ref,
+                recipient=alert.recipient,
+                scope=alert.scope,
+                flags=alert.flags,
+                severity=alert.severity,
+                desired_channel=alert.desired_channel,
+                occupied_zones=zones,
+                topic_text=topic_text,
+                person_registry=eff_reg,
+            )
+
+            voice_sent = False
+            spoken_audio: SynthesisResult | None = None
+            fallback_reason = decision.fallback_reason
+            signal_targets = [] if block_chat_delivery else list(decision.signal_recipients)
+            signal_sent_to: list[str] = []
+            errors: list[str] = []
+
+            # 1. Voice delivery when allowed by HouseMode + overlays + quiet hours
+            if decision.allow_voice and decision.target_zone:
+                try:
+                    spoken_audio = self._synthesize_with_chime(alert.spoken_text, strict_local=True)
+                    if dry_run:
+                        voice_sent = True
+                    elif spoken_audio is not None and self.on_voice is not None:
+                        self.on_voice(decision.target_zone, spoken_audio)
+                        voice_sent = True
+                        self.stats["voice_sent"] += 1
+                    else:
+                        raise RuntimeError("voice_sink_or_tts_unavailable")
+                except Exception as exc:
+                    if block_chat_delivery:
+                        log.info(
+                            "Proactive voice delivery unavailable for chat-suppressed alert (%s); skipping Signal fallback",
+                            exc,
+                        )
+                        errors.append(f"voice: {exc}")
+                        fallback_reason = "resident_1to1_no_chat_push"
+                        signal_targets = []
+                    else:
+                        log.warning("Proactive voice delivery failed (%s); falling back to Signal", exc)
+                        errors.append(f"voice: {exc}")
+                        fallback_reason = "voice_delivery_failed"
+                        signal_targets = list(
+                            _default_signal_recipients(
+                                alert.recipient,
+                                alert.scope,
+                                topic_text=topic_text,
+                                flags=alert.flags,
+                                person_registry=eff_reg,
+                            )
+                        )
+
+            # Hard single-chat invariant: NEVER send the same Signal message to multiple Signal chats!
+            if len(signal_targets) > 1:
+                signal_targets = [HOUSEHOLD_GROUP_TARGET]
+
+            # 2. Signal delivery (ALWAYS at most ONE Signal chat: household group OR single 1:1; strictly skipped when blocked)
+            if signal_targets and not block_chat_delivery:
+                sig_msg = alert.signal_text or alert.spoken_text
+                if fallback_reason and fallback_reason != "explicit_signal":
+                    self.stats["signal_fallbacks"] += 1
+                logical_target = signal_targets[0]
+                addr, label, is_group = self._resolve_signal_target(logical_target, privacy=priv)
+                if dry_run:
+                    signal_sent_to.append(label)
+                elif self.signal_connector is None:
+                    errors.append(f"signal({logical_target}): connector not configured")
+                else:
+                    try:
+                        canonical_target = (
+                            self.signal_connector.resolve_send_group_id(addr)
+                            if is_group and hasattr(self.signal_connector, "resolve_send_group_id")
+                            else addr
+                        )
+                        # Pre-record anti-loop echo in Redis so SignalChatWorker ignores Linked-Device sync echo on Dom (Alfred)!
+                        record_signal_outbound_echo(self.redis_client, canonical_target, sig_msg, timestamp=None)
+                        if is_group:
+                            sig_cfg = load_signal_chat_config(self.redis_client)
+                            if sig_cfg.get("edit_in_place_enabled", True) and self.signal_board is not None:
+                                self.signal_board.signal = self.signal_connector
+                                res = self.signal_board.post_or_update_household_feed(
+                                    target_chat=canonical_target,
+                                    text=sig_msg,
+                                    entry_key=alert.dedup_key or f"{alert.source}:{alert.title[:30]}",
+                                    title=alert.title,
+                                    icon="🚨" if alert.severity == "urgent" else "🔔",
+                                    is_group=True,
+                                )
+                            else:
+                                try:
+                                    res = self.signal_connector.send_message(canonical_target, sig_msg, is_group=True)
+                                except TypeError:
+                                    res = self.signal_connector.send_message(canonical_target, sig_msg)
+                        else:
+                            res = self.signal_connector.send_message(canonical_target, sig_msg)
+                        if isinstance(res, dict) and res.get("timestamp") is not None:
+                            record_signal_outbound_echo(
+                                self.redis_client,
+                                canonical_target,
+                                sig_msg,
+                                timestamp=int(res["timestamp"]),
+                            )
+                        st_sig = str(res.get("status") or "") if isinstance(res, dict) else ""
+                        signal_sent_to.append(label + (" [dry_run]" if st_sig == "dry_run" else ""))
+                        self.stats["signal_sent"] += 1
+                    except Exception as exc:
+                        log.warning("Proactive Signal delivery to %s (%s) failed: %s", logical_target, addr, exc)
+                        errors.append(f"signal({logical_target}): {exc}")
+
+            if voice_sent and signal_sent_to:
+                final_channel = "voice+signal"
+            elif voice_sent:
+                final_channel = "voice"
+            elif signal_sent_to:
+                final_channel = "signal"
+            else:
+                final_channel = "suppressed"
+
+            delivered = voice_sent or bool(signal_sent_to)
+            if dry_run:
+                status = "dry_run"
+                if not delivered and block_chat_delivery:
+                    fallback_reason = "resident_1to1_no_chat_push"
+            elif delivered:
+                status = "sent"
+                self.stats["dispatched"] += 1
+                if dk:
+                    self._mark_dedup(dk)
+            elif block_chat_delivery:
+                status = "suppressed"
+                fallback_reason = "resident_1to1_no_chat_push"
+                self.stats["suppressed"] = int(self.stats.get("suppressed") or 0) + 1
+                if dk:
+                    self._mark_dedup(dk)
+            else:
+                status = "failed"
+                self.stats["errors"] += 1
+
+            notif_id: int | None = None
+            if self.pg is not None and hasattr(self.pg, "log_notification"):
+                try:
+                    notif_id = self.pg.log_notification(
+                        source=alert.source,
+                        severity=alert.severity,
+                        title=alert.title,
+                        message=alert.signal_text if final_channel == "signal" else alert.spoken_text,
+                        recipient_person_id=alert.recipient,
+                        scope=alert.scope,
+                        flags=alert.flags,
+                        desired_channel=alert.desired_channel,
+                        channel=final_channel,
+                        fallback_reason=fallback_reason,
+                        house_mode=f"{priv.mode.value}" + (f" / HA:{ha_mode}" if ha_mode != "day" else ""),
+                        zone=decision.target_zone,
+                        dedup_key=None if dry_run else (dk or None),
+                        status=status,
+                        metadata={
+                            **meta,
+                            "chat_delivery_blocked": block_chat_delivery,
+                            "is_resident_1to1": bool(is_resident_dm_digest or meta.get("is_resident_1to1")),
+                            "signal_sent_to": signal_sent_to,
+                            "dry_run": dry_run,
+                            "errors": errors,
+                        },
+                    )
+                except Exception as exc:
+                    log.warning("Could not log proactive notification to PostgreSQL: %s", exc)
+
+            return DeliveryResult(
+                delivered=delivered,
+                deduplicated=False,
+                channel=final_channel,
+                fallback_reason=fallback_reason,
+                fallback_label=human_fallback_reason(fallback_reason),
+                house_mode=priv.mode.value,
+                target_zone=decision.target_zone if voice_sent else None,
+                voice_sent=voice_sent,
+                signal_sent_to=signal_sent_to,
+                status=status,
+                notification_id=notif_id,
+                spoken_audio=spoken_audio,
+                error="; ".join(errors) if errors else None,
+            )
+        finally:
+            if claimed_inflight:
+                with self._lock:
+                    self._inflight_dedup.discard(dk)
 
 
 # ---------------------------------------------------------------------------
@@ -1307,6 +1374,8 @@ class ProactiveMonitor:
     def notify_urgent_digest(self, payload: Mapping[str, Any], *, now: dt.datetime | None = None) -> DeliveryResult:
         """Callback wired directly into MatrixReadOnlyIngestor.on_urgent_digest for immediate urgent alerts."""
         platform = str(payload.get("platform") or "czat").capitalize()
+        chat_id = str(payload.get("chat_id") or "").strip()
+        canonical_chat_id = str(payload.get("canonical_chat_id") or "").strip()
         chat_name = str(payload.get("chat_name") or "").strip()
         owner = str(payload.get("owner") or "household").strip().lower()
         scope = str(payload.get("scope") or "HOUSEHOLD").strip()
@@ -1314,6 +1383,22 @@ class ProactiveMonitor:
         deadline = str(payload.get("deadline") or "").strip()
         digest_id = payload.get("digest_id")
         flags = tuple(str(f) for f in (payload.get("flags") or ()))
+        raw_is_group = payload.get("is_group")
+        is_group = bool(raw_is_group) if raw_is_group is not None else None
+        raw_res_dm = payload.get("is_resident_1to1")
+        is_res_dm_hint = bool(raw_res_dm) if raw_res_dm is not None else None
+
+        is_resident_dm = is_resident_1to1_chat(
+            chat_id=chat_id,
+            canonical_chat_id=canonical_chat_id,
+            chat_name=chat_name,
+            owner_user_id=owner,
+            scope=scope,
+            is_group=is_group,
+            is_resident_1to1=is_res_dm_hint,
+            person_registry=self.broker._effective_registry(),
+            resident_phones=self.broker.resident_phones_provider() or {},
+        )
 
         recipient = "household" if scope == "HOUSEHOLD" else (owner if owner in ("przemek", "marta") else "household")
         where = f"{platform} ({chat_name})" if chat_name else platform
@@ -1333,7 +1418,17 @@ class ProactiveMonitor:
             severity="urgent",
             dedup_key=dkey,
             dedup_hours=24,
-            metadata={"platform": platform, "chat_name": chat_name, "deadline": deadline or None},
+            allow_chat_delivery=not is_resident_dm,
+            metadata={
+                "platform": platform,
+                "chat_id": chat_id,
+                "canonical_chat_id": canonical_chat_id or chat_id,
+                "chat_name": chat_name,
+                "owner": owner,
+                "is_group": is_group,
+                "is_resident_1to1": is_resident_dm,
+                "deadline": deadline or None,
+            },
         )
         return self.broker.dispatch(alert, now=now)
 
@@ -1553,7 +1648,7 @@ class ProactiveMonitor:
             for d in digests:
                 checked["digests"] += 1
                 res = self.notify_urgent_digest(d, now=ref)
-                if not res.deduplicated:
+                if not res.deduplicated and res.status != "suppressed":
                     dispatched.append({"source": "message_digest", "title": d.get("chat_name", ""), **res.to_dict()})
 
         # 4. Critical bridge/system health alerts (F17)

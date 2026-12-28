@@ -664,7 +664,17 @@ class SignalChatWorker:
                 peer = dest if msg.get("is_sync_sent") and dest else src
                 peer_p = reg.resolve_contact(platform="signal", sender_id=peer, phone=peer)
                 raw_chat_id = peer
-                canonical_chat_id = f"dm:signal:{owner_id}:{_digits_tail9(peer) or peer}"
+                is_spouse_dm = (
+                    peer_p is not None
+                    and peer_p.voice_access == "full"
+                    and peer_p.person_id in ("przemek", "marta")
+                    and peer_p.person_id != owner_id
+                )
+                canonical_chat_id = (
+                    "dm:signal:marta+przemek"
+                    if is_spouse_dm
+                    else f"dm:signal:{owner_id}:{_digits_tail9(peer) or peer}"
+                )
                 chat_label = f"Signal: {peer_p.display_name if peer_p else peer}"
 
             if hasattr(self.pg, "is_chat_ignored") and self.pg.is_chat_ignored(

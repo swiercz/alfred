@@ -218,6 +218,185 @@ def resolve_chat_scope(
     return default_vault
 
 
+_GROUP_CHAT_ID_MARKERS: tuple[str, ...] = (":group:", "@g.us")
+_CHAT_PLATFORM_PREFIX_RE = re.compile(r"^(?:signal|whatsapp|messenger)\s*:\s*", re.IGNORECASE)
+_DEFAULT_RESIDENT_NAME_ALIASES: dict[str, tuple[str, ...]] = {
+    "przemek": ("przemek", "przemyslaw", "przemysław"),
+    "marta": ("marta", "martusia"),
+}
+
+
+def _fold_chat_label(text: str) -> str:
+    raw = (text or "").strip().lower().replace("ł", "l")
+    decomposed = unicodedata.normalize("NFKD", raw)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+
+
+def is_resident_1to1_chat(
+    *,
+    chat_id: str = "",
+    canonical_chat_id: str = "",
+    chat_name: str = "",
+    owner_user_id: str = "",
+    scope: str = "",
+    is_group: bool | None = None,
+    is_resident_1to1: bool | None = None,
+    person_registry: PersonRegistry | None = None,
+    resident_phones: Mapping[str, str] | None = None,
+) -> bool:
+    """Return True iff the chat is a direct 1:1 conversation between adult household residents (Przemek <-> Marta).
+
+    Used to suppress Signal/chat notifications for arrangements and proposals discussed directly in a
+    1:1 conversation between household residents (while group chats and external 1:1 chats continue
+    notifying normally, and digests are still archived in PostgreSQL for memory / 'co na dzisiaj?').
+    """
+    cid_raw = (chat_id or "").strip()
+    canon_raw = (canonical_chat_id or "").strip()
+    cid_low = cid_raw.lower()
+    canon_low = canon_raw.lower()
+    sc = (scope or "").strip()
+    owner_low = (owner_user_id or "").strip().lower()
+
+    # 1. Group chats and note-to-self are NEVER 1:1 resident-to-resident chats.
+    if is_group is True:
+        return False
+    for raw_low in (canon_low, cid_low):
+        if not raw_low:
+            continue
+        if any(marker in raw_low for marker in _GROUP_CHAT_ID_MARKERS) or raw_low.startswith("group."):
+            return False
+        if "note_to_self" in raw_low or raw_low.endswith(":self"):
+            return False
+
+    # 2. Explicit upstream classification (e.g. from MatrixReadOnlyIngestor spouse DM detection).
+    if is_resident_1to1 is True:
+        return True
+
+    # 3. Canonical spouse DM identifier across WhatsApp / Messenger / Signal.
+    for raw_low in (canon_low, cid_low):
+        if "marta+przemek" in raw_low or "przemek+marta" in raw_low:
+            return True
+
+    # 4. Collect deterministic identifiers & names for full-access adult residents.
+    phones = dict(parse_resident_phones())
+    if resident_phones:
+        for k, v in resident_phones.items():
+            kl = str(k or "").strip().lower()
+            if kl and v:
+                phones[kl] = str(v).strip()
+
+    res_ids: dict[str, set[str]] = {}
+    res_names: dict[str, set[str]] = {}
+
+    def _ensure_res(pid: str) -> None:
+        if pid not in res_ids:
+            res_ids[pid] = {f"@{pid}:"}
+            res_names[pid] = {_fold_chat_label(pid)}
+            for alias in _DEFAULT_RESIDENT_NAME_ALIASES.get(pid, ()):
+                res_names[pid].add(_fold_chat_label(alias))
+
+    for default_pid in ("przemek", "marta"):
+        _ensure_res(default_pid)
+
+    if person_registry is not None:
+        try:
+            for prof in person_registry.all():
+                if getattr(prof, "voice_access", "") != "full":
+                    continue
+                pid = str(prof.person_id or "").strip().lower()
+                if not pid:
+                    continue
+                _ensure_res(pid)
+                if prof.phone_number:
+                    phones[pid] = prof.phone_number
+                for extra_ph in getattr(prof, "phone_numbers", ()) or ():
+                    ed = normalize_phone_digits(str(extra_ph or ""))
+                    if ed:
+                        res_ids[pid].add(ed)
+                        if len(ed) >= 9:
+                            res_ids[pid].add(ed[-9:])
+                for wid in getattr(prof, "whatsapp_ids", ()) or ():
+                    ws = str(wid or "").strip().lower()
+                    if ws:
+                        res_ids[pid].add(ws)
+                for mid in getattr(prof, "messenger_ids", ()) or ():
+                    ms = str(mid or "").strip().lower()
+                    if ms:
+                        res_ids[pid].add(ms)
+                for lbl in (
+                    prof.display_name,
+                    *(getattr(prof, "aliases", ()) or ()),
+                    *(getattr(prof, "messenger_names", ()) or ()),
+                ):
+                    fl = _fold_chat_label(str(lbl or ""))
+                    if fl:
+                        res_names[pid].add(fl)
+        except Exception:
+            pass
+
+    for pid, ph in phones.items():
+        if pid not in res_ids:
+            continue
+        digits = normalize_phone_digits(ph)
+        if digits:
+            res_ids[pid].add(digits)
+            if len(digits) >= 9:
+                res_ids[pid].add(digits[-9:])
+
+    other_residents = [p for p in res_ids if p != owner_low] if owner_low in res_ids else list(res_ids.keys())
+
+    # 5. Deterministic DM peer token match (phone / tail9 / messenger_id / matrix handle).
+    # Applies regardless of scope (catches pre-canonicalized `dm:messenger:przemek:100000133249006` or `dm:signal:przemek:517459221`).
+    for raw_id in (canon_raw, cid_raw):
+        if not raw_id:
+            continue
+        low = raw_id.lower()
+        looks_like_dm = low.startswith("dm:") or is_group is False or raw_id.startswith("+") or raw_id.isdigit()
+        if not looks_like_dm:
+            continue
+        peer_tok = low.rsplit(":", 1)[-1].strip() if (low.startswith("dm:") and low.count(":") >= 3) else low
+        if "@" in peer_tok and not peer_tok.startswith("@"):
+            peer_tok = peer_tok.split("@", 1)[0]
+        peer_digits = normalize_phone_digits(peer_tok)
+        peer_tail9 = peer_digits[-9:] if len(peer_digits) >= 9 else ""
+        for pid in other_residents:
+            toks = res_ids[pid]
+            if peer_tok in toks or (peer_digits and peer_digits in toks) or (peer_tail9 and peer_tail9 in toks):
+                return True
+
+    # 6. HOUSEHOLD 1:1 fallback by chat_name (for legacy payloads without canonical_chat_id).
+    # Restricted to scope=='HOUSEHOLD' so a PRIVATE:<owner> DM with an external contact sharing a
+    # first name ("Marta (WA)" with a different phone) is NEVER falsely suppressed.
+    if sc == "HOUSEHOLD" and (chat_name or "").strip():
+        stripped = _CHAT_PLATFORM_PREFIX_RE.sub("", chat_name.strip()).strip()
+        stripped = strip_bridge_suffix(stripped).strip()
+        if person_registry is not None and stripped:
+            try:
+                resolved = person_registry.resolve_contact(display_name=stripped, phone=stripped)
+                if resolved is not None:
+                    r_pid = str(resolved.person_id or "").strip().lower()
+                    if getattr(resolved, "voice_access", "") == "full" and r_pid in other_residents:
+                        return True
+                    if getattr(resolved, "voice_access", "") != "full":
+                        return False
+            except Exception:
+                pass
+        folded = _fold_chat_label(stripped)
+        name_digits = normalize_phone_digits(stripped)
+        name_tail9 = name_digits[-9:] if len(name_digits) >= 9 else ""
+        words = folded.split()
+        first_word = words[0] if words else ""
+        for pid in other_residents:
+            if folded in res_names[pid]:
+                return True
+            if name_digits and (name_digits in res_ids[pid] or (name_tail9 and name_tail9 in res_ids[pid])):
+                return True
+            if first_word and len(words) <= 2 and first_word in res_names[pid]:
+                return True
+
+    return False
+
+
 def _extract_llm_text(resp: Any) -> str:
     """Extract assistant text from a LocalLLMClient OpenAI completion dict (or raw string)."""
     if isinstance(resp, str):
@@ -1628,6 +1807,16 @@ class MatrixReadOnlyIngestor:
             summary_text = reg_d.replace_known_phones_in_text(summary_text)
             eff_chat_name = reg_d.replace_known_phones_in_text(eff_chat_name)
 
+        is_resident_dm = is_resident_1to1_chat(
+            chat_id=first.chat_id,
+            canonical_chat_id=first.canonical_chat_id or "",
+            chat_name=eff_chat_name,
+            owner_user_id=owner,
+            scope=first.scope,
+            is_group=first.is_group,
+            person_registry=reg_d,
+        )
+
         # Deterministic temporal guard: historical messages or past deadlines NEVER stay in "co na dzisiaj"!
         parsed_due = parse_deadline_date(deadline)
         status = "active"
@@ -1663,6 +1852,7 @@ class MatrixReadOnlyIngestor:
             platform=first.platform,
             chat_id=first.canonical_chat_id or first.chat_id,
             chat_name=eff_chat_name,
+            is_group=first.is_group,
             owner_user_id=owner,
             scope=first.scope,
             summary=summary_text,
@@ -1683,7 +1873,11 @@ class MatrixReadOnlyIngestor:
                     {
                         "digest_id": digest_id,
                         "platform": first.platform,
-                        "chat_name": first.chat_name,
+                        "chat_id": first.canonical_chat_id or first.chat_id,
+                        "canonical_chat_id": first.canonical_chat_id or "",
+                        "chat_name": eff_chat_name,
+                        "is_group": first.is_group,
+                        "is_resident_1to1": is_resident_dm,
                         "owner": owner,
                         "scope": first.scope,
                         "summary": summary_text,

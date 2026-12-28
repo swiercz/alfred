@@ -332,6 +332,7 @@ CREATE TABLE IF NOT EXISTS message_digests (
     platform TEXT NOT NULL CHECK (platform IN ('signal', 'whatsapp', 'messenger')),
     chat_id TEXT NOT NULL,
     chat_name TEXT NOT NULL DEFAULT '',
+    is_group BOOLEAN,
     owner_user_id TEXT NOT NULL DEFAULT 'przemek',
     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
     flags TEXT[] NOT NULL DEFAULT '{}',
