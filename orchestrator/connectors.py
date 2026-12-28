@@ -1281,6 +1281,46 @@ def parse_calendar_feed_spec(raw_spec: str) -> tuple[str, str, str, bool]:
     return s, "household", "HOUSEHOLD", False
 
 
+def normalize_ics_url(raw_url: str) -> str:
+    """Normalize pasted ICS URLs (strip whitespace, upgrade `webcal://` -> `https://`)."""
+    u = (raw_url or "").strip()
+    if u.lower().startswith("webcal://"):
+        u = "https://" + u[len("webcal://") :]
+    return u
+
+
+def explain_ics_fetch_error(url: str, exc: Exception) -> str:
+    """Return a clear, actionable Polish error explanation for common ICS feed failures (e.g. Google /public/ 404)."""
+    low = (url or "").strip().lower()
+    err_s = str(exc)
+    is_404 = isinstance(exc, urllib.error.HTTPError) and exc.code == 404
+    if not is_404 and "404" in err_s:
+        is_404 = True
+    if "calendar.google.com/calendar/embed" in low:
+        return (
+            "Wklejono link osadzania HTML (/embed) zamiast pliku .ics. "
+            "W ustawieniach kalendarza Google skopiuj „Tajny adres w formacie iCal” (.../private-.../basic.ics)."
+        )
+    if is_404 and "calendar.google.com/calendar/ical/" in low and "/public/" in low:
+        return (
+            "HTTP 404: Not Found — wklejono „Adres publiczny w formacie iCal” (.../public/basic.ics), "
+            "który działa tylko dla kalendarzy udostępnionych publicznie całemu internetowi. "
+            "Dla prywatnego/wspólnego kalendarza skopiuj z Ustawień kalendarza Google „Tajny adres w formacie iCal” "
+            "(.../private-<token>/basic.ics) albo podepnij konto Google OAuth (R/W)."
+        )
+    return err_s
+
+
+def _fetch_ics_text(url: str, *, timeout: int = 12) -> str:
+    eff = normalize_ics_url(url)
+    req = urllib.request.Request(
+        eff,
+        headers={"User-Agent": "Alfred-Calendar/1.0 (+https://alfred.local)", "Accept": "text/calendar,text/plain,*/*"},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+
+
 @dataclass
 class CalendarConnector:
     """Unified multi-calendar connector: Google Calendar API (R/W & R/O) + DB/ENV iCal (.ics) feeds."""
@@ -1347,13 +1387,12 @@ class CalendarConnector:
                 continue
             stype = str(src.get("source_type") or "ics")
             if stype == "ics":
-                url = str(src.get("ics_url") or "").strip()
+                url = normalize_ics_url(str(src.get("ics_url") or ""))
                 if not url:
                     continue
                 seen_ics_urls.add(url)
                 try:
-                    with urllib.request.urlopen(url, timeout=self.timeout) as resp:
-                        text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+                    text = _fetch_ics_text(url, timeout=self.timeout)
                     parsed = parse_ics_events(
                         text,
                         owner=str(src.get("owner_id") or "household"),
@@ -1371,9 +1410,10 @@ class CalendarConnector:
                     if hasattr(self.pg, "update_calendar_source_sync"):
                         self.pg.update_calendar_source_sync(cid, events_count=len(in_win), last_error="")
                 except Exception as exc:
-                    log.warning("Failed to fetch DB ICS calendar #%d (%s): %s", cid, src.get("name"), exc)
+                    friendly_err = explain_ics_fetch_error(url, exc)
+                    log.warning("Failed to fetch DB ICS calendar #%d (%s): %s", cid, src.get("name"), friendly_err)
                     if hasattr(self.pg, "update_calendar_source_sync"):
-                        self.pg.update_calendar_source_sync(cid, last_error=str(exc))
+                        self.pg.update_calendar_source_sync(cid, last_error=friendly_err)
             elif stype == "google":
                 if str(src.get("account_status") or "") not in ("connected", ""):
                     continue

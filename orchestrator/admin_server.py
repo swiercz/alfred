@@ -2866,7 +2866,11 @@ class AlfredAdminContext:
             is_default_write=bool(body.get("is_default_write", False)),
             enabled=bool(body.get("enabled", True)),
             color=str(body.get("color") or "#3b82f6").strip(),
-            ics_url=str(body.get("ics_url") or "").strip(),
+            ics_url=(
+                ("https://" + str(body.get("ics_url") or "").strip()[9:])
+                if str(body.get("ics_url") or "").strip().lower().startswith("webcal://")
+                else str(body.get("ics_url") or "").strip()
+            ),
             account_id=acc_id,
             google_calendar_id=str(body.get("google_calendar_id") or "").strip(),
             timezone=str(body.get("timezone") or "Europe/Warsaw").strip(),
@@ -2880,7 +2884,7 @@ class AlfredAdminContext:
         return res
 
     def test_calendar_source(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        from .connectors import parse_ics_events  # noqa: PLC0415
+        from .connectors import _fetch_ics_text, explain_ics_fetch_error, normalize_ics_url, parse_ics_events  # noqa: PLC0415
 
         t0 = time.monotonic()
         cal = self._refresh_calendar_connector()
@@ -2891,6 +2895,10 @@ class AlfredAdminContext:
             if src is None:
                 raise ValueError(f"Nie znaleziono kalendarza #{cid}")
             events = cal.upcoming_events(days=30, calendar_ids=[cid], include_vaults=True)
+            refreshed = self.pg.get_calendar_source(cid) or src
+            last_err = str(refreshed.get("last_error") or "").strip()
+            if last_err:
+                raise ValueError(last_err)
             return {
                 "ok": True,
                 "calendar_id": cid,
@@ -2909,11 +2917,13 @@ class AlfredAdminContext:
                     for e in events[:8]
                 ],
             }
-        ics_url = str(body.get("ics_url") or "").strip()
+        ics_url = normalize_ics_url(str(body.get("ics_url") or ""))
         if not (ics_url.startswith("http://") or ics_url.startswith("https://")):
-            raise ValueError("Podaj poprawny URL .ics (http:// lub https://)")
-        with urllib.request.urlopen(ics_url, timeout=12) as resp:
-            raw_text = resp.read(4 * 1024 * 1024).decode("utf-8", errors="replace")
+            raise ValueError("Podaj poprawny URL .ics (http://, https:// lub webcal://)")
+        try:
+            raw_text = _fetch_ics_text(ics_url, timeout=12)
+        except Exception as exc:
+            raise ValueError(explain_ics_fetch_error(ics_url, exc)) from None
         now_naive = dt.datetime.now()
         events = parse_ics_events(
             raw_text,
