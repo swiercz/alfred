@@ -2747,11 +2747,17 @@ class PostgresStore:
                     trip_adjustment_note TEXT NOT NULL DEFAULT '',
                     reasoning TEXT NOT NULL DEFAULT '',
                     confidence REAL NOT NULL DEFAULT 0.35,
+                    purchase_pattern TEXT NOT NULL DEFAULT 'auto',
+                    detected_pattern TEXT NOT NULL DEFAULT 'recurring',
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
                     notes TEXT NOT NULL DEFAULT '',
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+                ALTER TABLE pantry_products
+                    ADD COLUMN IF NOT EXISTS purchase_pattern TEXT NOT NULL DEFAULT 'auto';
+                ALTER TABLE pantry_products
+                    ADD COLUMN IF NOT EXISTS detected_pattern TEXT NOT NULL DEFAULT 'recurring';
                 CREATE INDEX IF NOT EXISTS idx_pantry_products_runout
                     ON pantry_products (track_consumption, days_until_runout ASC NULLS LAST);
 

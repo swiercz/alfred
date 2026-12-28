@@ -453,6 +453,44 @@ class TestEReceiptsOAuthAndParsers(unittest.TestCase):
         self.assertEqual(rec.items[1]["unit"], "kg")
         self.assertAlmostEqual(rec.items[1]["quantity"], 1.25, places=3)
 
+    def test_lidl_headers_use_two_letter_language_and_parse_real_polish_html_spans(self) -> None:
+        cli = LidlPlusClient(country="PL", language="pl")
+        hdrs = cli._headers("tok_abc")
+        # Lidl v3 ticket detail rejects 'pl-PL' with HTTP 400 LanguageCode length <= 2
+        self.assertEqual(hdrs["Accept-Language"], "pl")
+
+        real_html = """<html><body><pre>
+<span class="purchase_list">
+<span id="purchase_list_line_3" class="article" data-art-id="5520030" data-art-quantity="12" data-unit-price="3,99" data-tax-type="C" data-art-description="Mleko Łączka 3,2%">Mleko Łączka 3,2%</span>
+<span id="purchase_list_line_4" class="article" data-art-id="5520030" data-art-quantity="12" data-unit-price="3,99" data-tax-type="C" data-art-description="Mleko Łączka 3,2%">   12 * 3.99   47.88 C</span>
+<span id="purchase_list_line_5" class="discount" data-promotion-id="p1">   Lidl Plus kupon            -24,00</span>
+<span id="purchase_list_line_36" class="article" data-art-id="0080254" data-art-quantity="0,664" data-unit-price="4,49" data-tax-type="C" data-art-description="Jabłka czerwone luz">Jabłka czerwone luz</span>
+<span id="purchase_list_line_37" class="article" data-art-id="0080254" data-art-quantity="0,664" data-unit-price="4,49" data-tax-type="C" data-art-description="Jabłka czerwone luz">   0,664kg x 4.49   2.98 C</span>
+<span id="purchase_list_line_38" class="article" data-art-id="5586025" data-unit-price="3,89" data-tax-type="C" data-art-description="Chleb drwala">Chleb drwala</span>
+<span id="purchase_list_line_39" class="article" data-art-id="5586025" data-unit-price="3,89" data-tax-type="C" data-art-description="Chleb drwala">   1 * 3.89   3.89 C</span>
+</span>
+<span class="purchase_summary"><span class="css_big">Suma PLN</span><span> 30,75</span></span>
+</pre></body></html>"""
+        ticket = {
+            "id": "240011068820261228101507",
+            "date": "2026-12-28T09:11:00",
+            "totalAmount": 30.75,
+            "store": {"address": "ul. Hubska 84-86", "locality": "Wrocław"},
+            "htmlPrintedReceipt": real_html,
+        }
+        rec = parse_lidl_ticket(ticket, country="PL")
+        self.assertIsNotNone(rec)
+        assert rec is not None
+        self.assertEqual(len(rec.items), 3)
+        self.assertEqual(rec.items[0]["name"], "Mleko Łączka 3,2%")
+        self.assertEqual(rec.items[0]["quantity"], 12)
+        self.assertAlmostEqual(rec.items[0]["price"], 23.88, places=2)  # 47.88 - 24.00 kupon!
+        self.assertEqual(rec.items[1]["name"], "Jabłka czerwone luz")
+        self.assertAlmostEqual(rec.items[1]["quantity"], 0.664, places=3)
+        self.assertEqual(rec.items[1]["unit"], "kg")
+        self.assertEqual(rec.items[2]["name"], "Chleb drwala")
+        self.assertEqual(rec.discount_total, Decimal("24.00"))
+
     def test_parse_biedronka_json_with_dict_sklep_and_polish_keys(self) -> None:
         payload = {
             "receiptId": "BIED-9911",

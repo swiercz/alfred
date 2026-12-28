@@ -816,10 +816,12 @@
 
             <div class="btn-row mt-12" style="flex-wrap:wrap;gap:8px">
               <select id="pantry-filter-urgency" class="select-sm">
+                <option value="recurring" selected>🔄 Cykliczne (prognoza)</option>
                 <option value="all">🌐 Wszystkie produkty</option>
                 <option value="urgent">🔴 Kończy się (≤ 2 dni)</option>
                 <option value="this_week">🟣 W tym tygodniu (≤ 7 dni)</option>
-                <option value="tracked">✅ Tylko śledzone</option>
+                <option value="rare">🗓️ Rzadkie / okazjonalne</option>
+                <option value="one_off">🎯 Jednorazowe</option>
                 <option value="paused">🔕 Wyciszone</option>
               </select>
               <input type="text" id="pantry-filter-q" placeholder="🔎 Szukaj produktu, kategorii lub sklepu…" style="flex:1;min-width:190px" />
@@ -875,6 +877,14 @@
                   </label>
                   <label>Ręczny cykl co ile dni (puste = auto)
                     <input type="number" id="pan-prod-cadence" min="1" max="365" placeholder="auto z paragonów" />
+                  </label>
+                  <label>Typ zakupu
+                    <select id="pan-prod-pattern">
+                      <option value="auto" selected>✨ Auto (wykryj z historii)</option>
+                      <option value="recurring">🔄 Cykliczny (prognozuj)</option>
+                      <option value="rare">🗓️ Rzadki / okazjonalny</option>
+                      <option value="one_off">🎯 Jednorazowy (nie prognozuj)</option>
+                    </select>
                   </label>
                   <label>Data ost. zakupu (opcj.)
                     <input type="date" id="pan-prod-last-date" />

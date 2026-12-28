@@ -6671,9 +6671,12 @@ class AdminExtensions:
             aliases = []
 
         tracked = [p for p in prods if p["track_consumption"]]
-        overdue_cnt = sum(1 for p in tracked if p["urgency"] == "overdue")
-        soon_cnt = sum(1 for p in tracked if p["urgency"] == "soon")
-        this_wk_cnt = sum(1 for p in tracked if p["urgency"] == "this_week")
+        recurring = [p for p in tracked if p.get("detected_pattern", "recurring") == "recurring"]
+        rare_cnt = sum(1 for p in prods if p.get("detected_pattern") == "rare")
+        one_off_cnt = sum(1 for p in prods if p.get("detected_pattern") == "one_off")
+        overdue_cnt = sum(1 for p in recurring if p["urgency"] == "overdue")
+        soon_cnt = sum(1 for p in recurring if p["urgency"] == "soon")
+        this_wk_cnt = sum(1 for p in recurring if p["urgency"] == "this_week")
         return {
             "ok": True,
             "debug_mode": bool(self.ctx.debug_mode),
@@ -6685,6 +6688,9 @@ class AdminExtensions:
             "summary": {
                 "total_products": len(prods),
                 "tracked_count": len(tracked),
+                "recurring_count": len(recurring),
+                "rare_count": rare_cnt,
+                "one_off_count": one_off_cnt,
                 "overdue_count": overdue_cnt,
                 "soon_count": soon_cnt,
                 "this_week_count": this_wk_cnt,

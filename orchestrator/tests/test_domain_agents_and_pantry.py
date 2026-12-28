@@ -16,7 +16,7 @@ from orchestrator.domain_agents import (
     extract_chat_shopping_items,
 )
 from orchestrator.mcp_server import AlfredMemoryMCPServer, normalize_mcp_config
-from orchestrator.pantry_agent import canonicalize_grocery_item, forecast_product_runout
+from orchestrator.pantry_agent import canonicalize_grocery_item, classify_purchase_pattern, forecast_product_runout
 from prompts import loader as prompt_loader
 
 
@@ -174,6 +174,102 @@ class PantryCanonicalizerAndForecasterTests(unittest.TestCase):
             today=dt.date(2027, 1, 10),
         )
         self.assertIn("Świeży produkt przed wyjazdem", res["trip_adjustment_note"])
+
+    def test_purchase_pattern_classifies_one_off_rare_and_recurring_items(self) -> None:
+        today = dt.date(2026, 12, 28)
+        # 1. Toys, gifts, tools, board games -> one_off (never forecasted!)
+        for item_name in ("Gra lotti karotti", "Zestaw kosmomobil", "Fabryka dlugopisow clementoni", "Lin pral raspberry", "Elektronarzed", "Parkside wiertarka"):
+            fc = forecast_product_runout(
+                purchases=[{"purchased_at": dt.date(2026, 12, 22), "quantity": 1.0}],
+                display_name=item_name,
+                is_core_staple=False,
+                today=today,
+            )
+            self.assertEqual(fc["detected_pattern"], "one_off", msg=item_name)
+            self.assertIsNone(fc["estimated_runout_date"])
+            self.assertIsNone(fc["days_until_runout"])
+
+        # 1b. Multi-store gap on perishable staple (e.g. bread bought at Lidl 88 days apart!)
+        # Must NOT pretend 1 loaf lasts 88 days or demote fresh bread to 'rare'!
+        fc_bread_gap = forecast_product_runout(
+            purchases=[
+                {"purchased_at": dt.date(2026, 10, 1), "quantity": 1.0},
+                {"purchased_at": dt.date(2026, 12, 28), "quantity": 1.0},
+            ],
+            default_cadence_days=3.0,
+            perishable=True,
+            display_name="Chleb",
+            is_core_staple=True,
+            today=today,
+        )
+        self.assertEqual(fc_bread_gap["detected_pattern"], "recurring")
+        self.assertEqual(fc_bread_gap["estimated_runout_date"], dt.date(2026, 12, 31))
+        self.assertIn("innych sklepach", fc_bread_gap["reasoning"])
+
+        # 2. Single purchase of non-core food (holiday duck, halibut, specialty spice, tonic) -> rare (waits for 2nd buy!)
+        fc_duck = forecast_product_runout(
+            purchases=[{"purchased_at": dt.date(2026, 12, 22), "quantity": 1.0}],
+            display_name="Filet piersi kacz",
+            is_core_staple=False,
+            today=today,
+        )
+        self.assertEqual(fc_duck["detected_pattern"], "rare")
+        self.assertIsNone(fc_duck["estimated_runout_date"])
+
+        # 3. Buying a generic item a 2nd time 10 days later auto-promotes to recurring!
+        fc_kaszka = forecast_product_runout(
+            purchases=[
+                {"purchased_at": dt.date(2026, 12, 18), "quantity": 1.0},
+                {"purchased_at": dt.date(2026, 12, 28), "quantity": 1.0},
+            ],
+            display_name="High protein kaszka",
+            is_core_staple=False,
+            today=today,
+        )
+        self.assertEqual(fc_kaszka["detected_pattern"], "recurring")
+        self.assertEqual(fc_kaszka["estimated_runout_date"], dt.date(2027, 1, 7))
+
+        # 4. Very infrequent purchases (avg interval > 45 days) stay rare!
+        pat_slow, _ = classify_purchase_pattern(
+            display_name="Przyprawy / Posypki",
+            purchases=[
+                {"purchased_at": dt.date(2026, 9, 1), "quantity": 1.0},
+                {"purchased_at": dt.date(2026, 11, 20), "quantity": 1.0},
+            ],
+            is_core_staple=False,
+            today=today,
+        )
+        self.assertEqual(pat_slow, "rare")
+
+        # 5. Dormant item (bought twice 7d apart, then silent for 65 days) demotes to rare!
+        pat_dormant, _ = classify_purchase_pattern(
+            display_name="Kaszka",
+            purchases=[
+                {"purchased_at": dt.date(2026, 10, 15), "quantity": 1.0},
+                {"purchased_at": dt.date(2026, 10, 22), "quantity": 1.0},
+            ],
+            is_core_staple=False,
+            today=today,
+        )
+        self.assertEqual(pat_dormant, "rare")
+
+        # 6. Manual user override always takes precedence
+        pat_ov, _ = classify_purchase_pattern(
+            display_name="Gra lotti karotti",
+            purchases=[{"purchased_at": dt.date(2026, 12, 22), "quantity": 1.0}],
+            override_pattern="recurring",
+            is_core_staple=False,
+            today=today,
+        )
+        self.assertEqual(pat_ov, "recurring")
+
+        # 7. Real Lidl receipt items canonicalization: Radamer -> ser_zolty, Worki60lFlex&Strong -> worki_na_smieci
+        rad = canonicalize_grocery_item("Serenada Ser Radamer", quantity=1, unit="szt")
+        assert rad is not None
+        self.assertEqual(rad["canonical_name"], "ser_zolty")
+        bags = canonicalize_grocery_item("Worki60lFlex&Strong", quantity=1, unit="szt")
+        assert bags is not None
+        self.assertEqual(bags["canonical_name"], "worki_na_smieci")
 
 
 class CalendarPresenceAndCommsIntentTests(unittest.TestCase):

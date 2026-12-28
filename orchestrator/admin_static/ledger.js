@@ -1928,27 +1928,43 @@
   function _renderPantryTable() {
     const tbody = $("#pantry-products-tbody");
     if (!tbody || !pantryOverviewCache) return;
-    const urgF = $("#pantry-filter-urgency")?.value || "all";
+    const urgF = $("#pantry-filter-urgency")?.value || "recurring";
     const qF = ($("#pantry-filter-q")?.value || "").trim().toLowerCase();
     const rows = (pantryOverviewCache.products || []).filter((p) => {
+      const dp = p.detected_pattern || "recurring";
+      if (urgF === "recurring" && !(p.track_consumption && dp === "recurring")) return false;
       if (urgF === "urgent" && !["overdue", "soon"].includes(p.urgency)) return false;
       if (urgF === "this_week" && !["overdue", "soon", "this_week"].includes(p.urgency)) return false;
+      if (urgF === "rare" && dp !== "rare") return false;
+      if (urgF === "one_off" && dp !== "one_off") return false;
       if (urgF === "tracked" && !p.track_consumption) return false;
       if (urgF === "paused" && p.track_consumption) return false;
       if (qF) {
-        const hay = `${p.display_name} ${p.category} ${p.last_store} ${p.reasoning}`.toLowerCase();
+        const hay = `${p.display_name} ${p.category} ${p.last_store} ${p.reasoning} ${dp}`.toLowerCase();
         if (!hay.includes(qF)) return false;
       }
       return true;
     });
 
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak produktów pasujących do filtra. Kliknij <strong>„🔄 Przelicz z paragonów i kalendarza”</strong>, aby zasilić spiżarnię z zapisanych paragonów.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak produktów pasujących do filtra. Zmień filtr na <strong>„🌐 Wszystkie produkty”</strong> lub kliknij <strong>„🔄 Przelicz z paragonów i kalendarza”</strong>.</td></tr>';
       return;
     }
 
+    const patBadge = (p) => {
+      const dp = p.detected_pattern || "recurring";
+      const isMan = p.purchase_pattern && p.purchase_pattern !== "auto";
+      const suffix = isMan ? " (ręcznie)" : "";
+      if (dp === "one_off") return `<span class="pill pill-muted" style="font-size:10px">🎯 Jednorazowy${suffix}</span>`;
+      if (dp === "rare") return `<span class="pill pill-purple" style="font-size:10px">🗓️ Rzadki${suffix}</span>`;
+      return `<span class="pill pill-blue" style="font-size:10px">🔄 Cykliczny${suffix}</span>`;
+    };
+
     const urgBadge = (p) => {
+      const dp = p.detected_pattern || "recurring";
+      if (dp === "one_off") return '<span class="pill pill-muted">🎯 Jednorazowy</span>';
       if (!p.track_consumption) return '<span class="pill pill-muted">🔕 Wyciszony</span>';
+      if (dp === "rare") return '<span class="pill pill-purple">🗓️ Rzadki / okazjonalny</span>';
       const dl = p.days_until_runout;
       if (dl === null || dl === undefined) return '<span class="pill pill-muted">Brak prognozy</span>';
       if (dl < 0) return `<span class="pill pill-err">🔴 Po terminie (${Math.abs(Math.round(dl))} dn.)</span>`;
@@ -1971,10 +1987,20 @@
         const tripHtml = p.trip_adjustment_note
           ? `<div style="font-size:11.5px;color:#fcd34d;margin-bottom:3px">${esc(p.trip_adjustment_note)}</div>`
           : "";
+        const curPat = p.purchase_pattern || "auto";
+        const patOpts = [
+          ["auto", "✨ Auto"],
+          ["recurring", "🔄 Cykliczny"],
+          ["rare", "🗓️ Rzadki"],
+          ["one_off", "🎯 Jednorazowy"],
+        ]
+          .map(([v, lbl]) => `<option value="${v}" ${curPat === v ? "selected" : ""}>${lbl}</option>`)
+          .join("");
         return `<tr>
           <td>
             <strong>${esc(p.display_name)}</strong> ${p.perishable ? '<span title="Produkt świeży">🥬</span>' : ""}
-            <div class="muted-note" style="font-size:11px">${esc(p.category)} • zakupów: ${p.purchase_count || 0}</div>
+            <div class="dbg-pills mt-4">${patBadge(p)}</div>
+            <div class="muted-note mt-4" style="font-size:11px">${esc(p.category)} • zakupów: ${p.purchase_count || 0}</div>
           </td>
           <td style="white-space:nowrap">
             <div>${urgBadge(p)}</div>
@@ -1987,7 +2013,8 @@
             <div class="muted-note">${esc(p.reasoning || "")}</div>
           </td>
           <td>
-            <div class="btn-row" style="gap:4px">
+            <div class="btn-row" style="gap:4px;flex-wrap:wrap">
+              <select class="select-sm" style="width:auto;font-size:11px;padding:2px 6px" data-pan-pattern="${p.product_id}" title="Zmień typ zakupu (Auto / Cykliczny / Rzadki / Jednorazowy)">${patOpts}</select>
               <button type="button" class="btn btn-primary btn-xs" data-pan-to-shop="${p.product_id}" title="Dodaj teraz do Listy zakupów">🛒 +Lista</button>
               <button type="button" class="btn btn-secondary btn-xs" data-pan-edit="${p.product_id}" title="Edytuj cykl / parametry">✏️</button>
               <button type="button" class="btn btn-secondary btn-xs" data-pan-toggle="${p.product_id}" data-pan-next="${p.track_consumption ? "0" : "1"}" title="${p.track_consumption ? "Wycisz śledzenie" : "Wznów śledzenie"}">${p.track_consumption ? "🔕" : "🔔"}</button>
@@ -2008,7 +2035,9 @@
       const pills = $("#pantry-summary-pills");
       if (pills) {
         pills.innerHTML = [
-          `<span class="pill pill-blue">🥫 Śledzone: ${s.tracked_count || 0} / ${s.total_products || 0}</span>`,
+          `<span class="pill pill-blue">🔄 Cykliczne: ${s.recurring_count ?? s.tracked_count ?? 0}</span>`,
+          `<span class="pill pill-purple">🗓️ Rzadkie: ${s.rare_count || 0}</span>`,
+          `<span class="pill pill-muted">🎯 Jednorazowe: ${s.one_off_count || 0}</span>`,
           s.overdue_count ? `<span class="pill pill-err">🔴 Po terminie / dziś: ${s.overdue_count}</span>` : "",
           s.soon_count ? `<span class="pill pill-warn">🟡 Kończy się ≤ 2 dn.: ${s.soon_count}</span>` : "",
           s.this_week_count ? `<span class="pill pill-purple">🟣 W tym tyg.: ${s.this_week_count}</span>` : "",
@@ -2151,6 +2180,7 @@
           if ($("#pan-prod-cat")) $("#pan-prod-cat").value = prod.category || "spiżarnia";
           if ($("#pan-prod-unit")) $("#pan-prod-unit").value = prod.default_unit || "szt";
           if ($("#pan-prod-cadence")) $("#pan-prod-cadence").value = prod.manual_cadence_days || "";
+          if ($("#pan-prod-pattern")) $("#pan-prod-pattern").value = prod.purchase_pattern || "auto";
           if ($("#pan-prod-perishable")) $("#pan-prod-perishable").checked = !!prod.perishable;
           if ($("#pan-prod-auto")) $("#pan-prod-auto").checked = !!prod.auto_suggest_shopping;
           $("#btn-pan-prod-reset")?.classList.remove("hidden");
@@ -2172,6 +2202,24 @@
       }
     });
 
+    $("#pantry-products-tbody")?.addEventListener("change", async (e) => {
+      const sel = e.target.closest("[data-pan-pattern]");
+      if (!sel) return;
+      try {
+        await apiJson("/api/pantry/product/save", {
+          method: "POST",
+          body: JSON.stringify({
+            product_id: Number(sel.dataset.panPattern),
+            purchase_pattern: sel.value,
+          }),
+        });
+        showToast("💾 Zaktualizowano typ zakupu i przeliczono prognozę");
+        await loadPantryPanel();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
     $("#btn-pan-prod-reset")?.addEventListener("click", () => {
       if ($("#pan-prod-id")) $("#pan-prod-id").value = "";
       $("#pantry-product-form")?.reset();
@@ -2189,6 +2237,7 @@
             category: $("#pan-prod-cat")?.value || "spiżarnia",
             default_unit: $("#pan-prod-unit")?.value || "szt",
             manual_cadence_days: $("#pan-prod-cadence")?.value ? Number($("#pan-prod-cadence").value) : null,
+            purchase_pattern: $("#pan-prod-pattern")?.value || "auto",
             last_purchased_at: $("#pan-prod-last-date")?.value || null,
             last_quantity: $("#pan-prod-last-qty")?.value ? Number($("#pan-prod-last-qty").value) : 1,
             perishable: !!$("#pan-prod-perishable")?.checked,

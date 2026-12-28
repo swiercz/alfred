@@ -450,13 +450,16 @@ class LidlPlusClient:
         self.tickets_base = (tickets_base or LIDL_TICKETS_BASE).rstrip("/")
         self.timeout = int(timeout)
 
-    def _headers(self, access_token: str) -> dict[str, str]:
+    def _headers(self, access_token: str, *, locale_full: bool = False) -> dict[str, str]:
+        # Lidl Plus /api/v3/{CC}/tickets/{id} enforces 2-letter ISO LanguageCode (e.g. "pl"),
+        # rejecting "pl-PL" with HTTP 400 ("The length of 'LanguageCode' must be 2 characters or fewer").
+        lang_hdr = f"{self.language}-{self.country}" if locale_full else self.language
         return {
             "Authorization": f"Bearer {access_token}",
             "App-Version": self.app_version,
             "Operating-System": "Android",
             "App": "com.lidl.eci.lidl.plus",
-            "Accept-Language": f"{self.language}-{self.country}",
+            "Accept-Language": lang_hdr,
             "Accept": "application/json",
             "User-Agent": f"LidlPlus/{self.app_version} (Android)",
         }
@@ -511,15 +514,18 @@ class LidlPlusClient:
         return out
 
     def get_ticket_detail(self, access_token: str, ticket_id: str) -> tuple[dict[str, Any], bytes]:
-        hdrs = self._headers(access_token)
+        hdrs_short = self._headers(access_token, locale_full=False)
+        hdrs_full = self._headers(access_token, locale_full=True)
         tid_enc = urllib.parse.quote(str(ticket_id).strip(), safe="")
         candidates = (
-            f"{self.tickets_base}/api/v3/{self.country}/tickets/{tid_enc}",
-            f"{self.tickets_base}/api/v1/{self.country}/tickets/{tid_enc}",
-            f"{self.tickets_base}/api/v2/{self.country}/tickets/{tid_enc}",
+            (f"{self.tickets_base}/api/v3/{self.country}/tickets/{tid_enc}", hdrs_short),
+            (f"{self.tickets_base}/api/v1/{self.country}/tickets/{tid_enc}", hdrs_short),
+            (f"{self.tickets_base}/api/v2/{self.country}/tickets/{tid_enc}", hdrs_short),
+            (f"{self.tickets_base}/api/v3/{self.country}/tickets/{tid_enc}", hdrs_full),
         )
+        first_err: Exception | None = None
         last_err: Exception | None = None
-        for url in candidates:
+        for url, hdrs in candidates:
             try:
                 _, data, raw = _http_request_json(url, headers=hdrs, timeout=self.timeout)
                 if isinstance(data, dict) and data:
@@ -527,29 +533,174 @@ class LidlPlusClient:
             except EReceiptAuthError:
                 raise
             except Exception as exc:
+                if first_err is None:
+                    first_err = exc
                 last_err = exc
                 continue
-        raise last_err or EReceiptError(f"Nie udało się pobrać szczegółów paragonu Lidl #{ticket_id}")
+        raise first_err or last_err or EReceiptError(f"Nie udało się pobrać szczegółów paragonu Lidl #{ticket_id}")
 
 
-def _parse_lidl_html_lines(html_text: str) -> tuple[list[dict[str, Any]], Decimal | None]:
-    """Fallback parser for Lidl Plus `htmlPrintedReceipt` when structured `itemsLine` is missing."""
+_SPAN_ATTR_RE = re.compile(r'([\w-]+)\s*=\s*"([^"]*)"')
+_LIDL_QTY_LINE_RE = re.compile(
+    r"^(?P<qty>\d+(?:[.,]\d{1,3})?)\s*(?P<unit>kg|g|l|ml|szt\.?)?\s*[*xX×]\s*(?P<up>\d+[.,]\d{1,3})\s+(?P<amt>\d+[.,]\d{2})\s*[A-G]?$",
+    re.IGNORECASE,
+)
+
+
+def _parse_lidl_html_lines(html_text: str) -> tuple[list[dict[str, Any]], Decimal | None, Decimal]:
+    """Parser for Lidl Plus `htmlPrintedReceipt` (structured `data-art-*` spans + 1/2-line text fallback).
+
+    Returns `(items, total_amount_or_None, discount_sum)`.
+    """
     if not html_text:
-        return [], None
+        return [], None, Decimal("0.00")
+
+    total: Decimal | None = None
+    discount_sum = Decimal("0.00")
+    items: list[dict[str, Any]] = []
+
+    # 1. Preferred structured parser: real Lidl Plus PL/EU HTML receipts embed exact attributes on <span class="article">
+    #    and <span class="discount"> elements (often 2 consecutive spans per article: title line + qty*price line).
+    if "data-art-description=" in html_text:
+        raw_entries: list[dict[str, Any]] = []
+        span_re = re.compile(r"<span\b([^>]*)>([^<]*)</span>", re.IGNORECASE | re.S)
+        for m in span_re.finditer(html_text):
+            attrs = dict(_SPAN_ATTR_RE.findall(m.group(1)))
+            cls = attrs.get("class", "")
+            inner = re.sub(r"\s+", " ", html.unescape(m.group(2))).strip()
+            if "article" in cls.split():
+                art_id = attrs.get("data-art-id", "").strip()
+                desc = html.unescape(attrs.get("data-art-description", "")).strip() or inner
+                qty_attr = attrs.get("data-art-quantity", "").strip()
+                up_attr = attrs.get("data-unit-price", "").strip()
+                m_qty = _LIDL_QTY_LINE_RE.match(inner)
+                # Merge consecutive spans of the same article when line 2 holds `qty * unit_price  total VAT`
+                if raw_entries and raw_entries[-1]["kind"] == "article":
+                    prev = raw_entries[-1]
+                    same_art = (art_id and prev["art_id"] == art_id) or (desc and prev["desc"] == desc)
+                    if same_art and not prev["has_qty_line"]:
+                        if m_qty:
+                            prev["qty_line"] = m_qty
+                            prev["has_qty_line"] = True
+                            if not prev["qty_attr"] and m_qty.group("qty"):
+                                prev["qty_attr"] = m_qty.group("qty")
+                            if not prev["up_attr"] and m_qty.group("up"):
+                                prev["up_attr"] = m_qty.group("up")
+                            continue
+                        if inner == prev["desc"]:
+                            continue
+                raw_entries.append(
+                    {
+                        "kind": "article",
+                        "art_id": art_id,
+                        "desc": desc,
+                        "qty_attr": qty_attr,
+                        "up_attr": up_attr,
+                        "qty_line": m_qty,
+                        "has_qty_line": bool(m_qty),
+                        "discount": Decimal("0.00"),
+                    }
+                )
+            elif "discount" in cls.split():
+                m_d = re.search(r"(-?\d+[.,]\d{2})\s*$", inner)
+                if m_d:
+                    d_amt = abs(_to_decimal(m_d.group(1), Decimal("0.00")))
+                    if d_amt > 0:
+                        discount_sum += d_amt
+                        if raw_entries and raw_entries[-1]["kind"] == "article":
+                            raw_entries[-1]["discount"] += d_amt
+
+        for ent in raw_entries:
+            desc = ent["desc"]
+            if not desc:
+                continue
+            m_q = ent["qty_line"]
+            qty_s = (m_q.group("qty") if m_q else None) or ent["qty_attr"] or "1"
+            qty_f = _to_float_opt(qty_s)
+            raw_unit = (m_q.group("unit") if m_q and m_q.group("unit") else "").rstrip(".").lower()
+            if not raw_unit:
+                # Fractional quantities without explicit unit on Lidl PL receipts are weight in kg (e.g. 0.664)
+                raw_unit = "kg" if (qty_f is not None and abs(qty_f - round(qty_f)) > 1e-4) else "szt"
+            up_s = (m_q.group("up") if m_q else None) or ent["up_attr"]
+            if m_q:
+                gross_amt = _to_decimal(m_q.group("amt"), Decimal("0.00"))
+            else:
+                gross_amt = (_to_decimal(qty_s, Decimal("1")) * _to_decimal(up_s, Decimal("0.00"))).quantize(Decimal("0.01"))
+            net_amt = max(Decimal("0.00"), gross_amt - ent["discount"]) if gross_amt > 0 else gross_amt
+            it = _normalize_line_item(
+                name=desc,
+                quantity=qty_s,
+                unit=raw_unit,
+                unit_price=up_s,
+                price=net_amt,
+            )
+            if it:
+                items.append(it)
+
+    # 2. Extract summary total & savings from stripped text (and fallback item parsing if structured spans absent)
     txt = html.unescape(re.sub(r"<br\s*/?>", "\n", html_text, flags=re.IGNORECASE))
     txt = re.sub(r"</(?:div|tr|p|li|span)>", "\n", txt, flags=re.IGNORECASE)
     txt = re.sub(r"<[^>]+>", " ", txt)
-    items: list[dict[str, Any]] = []
-    total: Decimal | None = None
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in txt.splitlines() if ln.strip()]
+
     for idx, ln in enumerate(lines):
         m_tot = re.search(r"(?i)(?:SUMA\s*PLN|RAZEM|DO\s+ZAP[ŁL]ATY)\s*[:\-]?\s*(\d+[.,]\d{2})", ln)
         if m_tot:
             total = _to_decimal(m_tot.group(1))
             continue
-        # Typical Polish Lidl receipt line: "Mleko 3,2% 1L  2 x 3,49  6,98 A" or "Banany luz  0,842 kg x 6,99  5,89 A"
+        if re.fullmatch(r"(?i)SUMA(?:\s*PLN)?", ln) and idx + 1 < len(lines):
+            m_next = re.fullmatch(r"(\d+[.,]\d{2})", lines[idx + 1])
+            if m_next:
+                total = _to_decimal(m_next.group(1))
+                continue
+        m_save = re.search(r"(?i)zaoszcz[ęe]dzono.*?(\d+[.,]\d{2})", ln)
+        if m_save:
+            discount_sum = max(discount_sum, _to_decimal(m_save.group(1), Decimal("0.00")))
+
+    if items:
+        return items, total, discount_sum
+
+    # Fallback plain-text parser (1-line and 2-line Lidl receipt formats)
+    in_footer = False
+    pending_name: str | None = None
+    for idx, ln in enumerate(lines):
+        if re.match(r"(?i)^(?:PTU\s+[A-G]|Kwota\s+[A-G]|SUMA\b|RAZEM\b|Opakowania\s+zwrotne|P[łl]atno[śs][ćc])", ln):
+            in_footer = True
+            pending_name = None
+            continue
+        if in_footer:
+            continue
+        # Coupon / discount line for preceding item
+        m_disc = re.search(r"(?i)(?:lidl\s+plus|kupon|rabat|upust).*?(-\d+[.,]\d{2})", ln)
+        if m_disc and items:
+            d_amt = abs(_to_decimal(m_disc.group(1), Decimal("0.00")))
+            discount_sum += d_amt
+            prev_p = _to_decimal(items[-1].get("price"), Decimal("0.00"))
+            items[-1]["price"] = float(max(Decimal("0.00"), prev_p - d_amt))
+            pending_name = None
+            continue
+        # 2-line format: line i-1 was product name, line i is `12 * 3.99 47.88 C` or `0,664kg x 4.49 2.98 C`
+        m_q2 = _LIDL_QTY_LINE_RE.match(ln)
+        if m_q2 and pending_name:
+            qty_s = m_q2.group("qty")
+            qty_f = _to_float_opt(qty_s)
+            raw_unit = (m_q2.group("unit") or "").rstrip(".").lower() or (
+                "kg" if (qty_f is not None and abs(qty_f - round(qty_f)) > 1e-4) else "szt"
+            )
+            it = _normalize_line_item(
+                name=pending_name,
+                quantity=qty_s,
+                unit=raw_unit,
+                unit_price=m_q2.group("up"),
+                price=m_q2.group("amt"),
+            )
+            if it:
+                items.append(it)
+            pending_name = None
+            continue
+        # 1-line format: "Mleko 3,2% 1L  2 x 3,49  6,98 A" or "Banany luz  0,842 kg x 6,99  5,89 A"
         m_full = re.match(
-            r"^(.{2,65}?)\s+(\d+(?:[.,]\d{1,3})?)\s*(kg|g|l|ml|szt\.?)?\s*[xX\*]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[A-G]?$",
+            r"^(.{2,65}?)\s+(\d+(?:[.,]\d{1,3})?)\s*(kg|g|l|ml|szt\.?)?\s*[xX\*×]\s*(\d+[.,]\d{2})\s+(\d+[.,]\d{2})\s*[A-G]?$",
             ln,
         )
         if m_full:
@@ -562,13 +713,21 @@ def _parse_lidl_html_lines(html_text: str) -> tuple[list[dict[str, Any]], Decima
             )
             if it:
                 items.append(it)
+            pending_name = None
             continue
         m_simple = re.match(r"^([A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż0-9][^\t]{2,60}?)\s+(\d+[.,]\d{2})\s*[A-G]$", ln)
         if m_simple and not re.search(r"(?i)(suma|razem|vat|ptu|rabat|karta|got[oó]wka|reszta|sprzeda[żz])", m_simple.group(1)):
             it = _normalize_line_item(name=m_simple.group(1), quantity=1, unit="szt", price=m_simple.group(2))
             if it:
                 items.append(it)
-    return items, total
+            pending_name = None
+            continue
+        # Otherwise candidate product name line if next line matches qty*price
+        if idx + 1 < len(lines) and _LIDL_QTY_LINE_RE.match(lines[idx + 1]):
+            pending_name = ln
+        else:
+            pending_name = None
+    return items, total, discount_sum
 
 
 def parse_lidl_ticket(
@@ -645,7 +804,8 @@ def parse_lidl_ticket(
     html_body = str(ticket_obj.get("htmlPrintedReceipt") or ticket_obj.get("html") or "")
     html_total: Decimal | None = None
     if not items and html_body:
-        items, html_total = _parse_lidl_html_lines(html_body)
+        items, html_total, html_disc = _parse_lidl_html_lines(html_body)
+        discount_sum = max(discount_sum, html_disc)
 
     # Top-level totalAmount (after all Lidl Plus coupons/discounts)
     total_raw = (
@@ -1630,6 +1790,7 @@ class EReceiptSyncService:
                 tot_s = len(summaries)
                 if progress_cb:
                     progress_cb({"stage": "Pobieranie paragonów Lidl", "done": 0, "total": tot_s, "unit": "paragonów", "detail": f"Znaleziono {tot_s} paragonów Lidl Plus…"})
+                detail_errors: list[str] = []
                 for idx, sm in enumerate(summaries, start=1):
                     check_current_job_cancelled()
                     tid = str(sm.get("id") or sm.get("ticketId") or "").strip()
@@ -1652,14 +1813,23 @@ class EReceiptSyncService:
                             progress_cb({"stage": "Pobieranie paragonów Lidl", "done": idx, "total": tot_s, "unit": "paragonów", "detail": f"Paragon {idx}/{tot_s} już w bazie"})
                         continue
                     if tid:
-                        det_obj, det_raw = lidl.get_ticket_detail(token, tid)
-                        rec = parse_lidl_ticket(det_obj, country=lidl.country, raw_bytes=det_raw)
+                        try:
+                            det_obj, det_raw = lidl.get_ticket_detail(token, tid)
+                            rec = parse_lidl_ticket(det_obj, country=lidl.country, raw_bytes=det_raw)
+                        except EReceiptAuthError:
+                            raise
+                        except Exception as det_exc:
+                            log.warning("Failed to fetch Lidl ticket detail %s: %s", tid, det_exc)
+                            detail_errors.append(f"#{tid}: {det_exc}")
+                            rec = None
                     else:
                         rec = parse_lidl_ticket(sm, country=lidl.country)
                     if rec is not None:
                         receipts.append(rec)
                     if progress_cb:
                         progress_cb({"stage": "Pobieranie paragonów Lidl", "done": idx, "total": tot_s, "unit": "paragonów", "detail": f"Pobrano {idx}/{tot_s} paragonów Lidl Plus"})
+                if not receipts and preflight_skipped == 0 and detail_errors:
+                    raise EReceiptError(detail_errors[0])
             else:  # biedronka API
                 token, creds = self._ensure_account_access_token(acc)
                 bied = BiedronkaClient(

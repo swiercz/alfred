@@ -37,6 +37,26 @@ _NON_CONSUMABLE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Clearly one-off / durable / toy / apparel / hardware / kitchenware / gift / seasonal items sold in supermarkets
+_ONE_OFF_ITEM_RE = re.compile(
+    r"\b(?:gra\s+\w+|lotti\s+karotti|planszow\w*|zabawk\w*|klock\w*|lego|puzzl\w*|"
+    r"clementoni|kosmomobil\w*|fabryka\s+dlugopis\w*|zestaw\s+(?:kosmo\w*|kreatyw\w*|dlugopis\w*|malarsk\w*|zabaw\w*|narzedz\w*)|"
+    r"lalk[ai]|pluszak\w*|maskotk\w*|samochodzik\w*|kolorowank\w*|ksiazk\w*|ksiazeczk\w*|"
+    r"skarpet\w*|koszulk\w*|t-shirt\w*|spodni\w*|bluz[ae]\w*|kurtk\w*|czapk\w*|rekawicz\w*|szalik\w*|"
+    r"kapci\w*|buty|klapk\w*|rajstop\w*|bielizn\w*|pizam\w*|posciel\w*|koc\b|poduszk\w*|recznik\s+(?:kapiel|plaz)\w*|"
+    r"patelni\w*|garnek|garnk\w*|kubek|kubk\w*|szklank\w*|talerz\w*|pojemnik\w*|termos\w*|bidon\w*|"
+    r"kabel\w*|ladowark\w*|zarowk\w*|latark\w*|elektronarzed\w*|narzedz\w*|srubokret\w*|wiert\w*|wkretark\w*|szlifierk\w*|"
+    r"parkside|silvercrest|crivit|esmara|livergy|ernesto|livarno|"
+    r"doniczk\w*|kwiat\w*|bukiet\w*|znicz\w*|swieczk\w*|swiec[ae]\s+zapach\w*|"
+    r"bombk\w*|ozdob\w*|dekorac\w*|lampk\w*\s+choink\w*|prezent\w*|kalendarz\s+adwent\w*|"
+    r"plecak\w*|parasol\w*|dlugopis\w*|zeszyt\w*|flamastr\w*|kredk\w*|"
+    r"pral\w*\b|pralin\w*|bombonierk\w*|sliwka\s+naleczowsk\w*|mikolaj\s+czekolad\w*)\b",
+    re.IGNORECASE,
+)
+
+VALID_PURCHASE_PATTERNS: frozenset[str] = frozenset({"auto", "recurring", "rare", "one_off"})
+RARE_INTERVAL_THRESHOLD_DAYS = 45.0
+
 # Noise words stripped when falling back to generic canonicalization
 _GENERIC_NOISE_RE = re.compile(
     r"\b(?:lidl|biedronka|pilos|k-classic|kraina\s+wedlin|pikok|marinero|milbona|"
@@ -80,6 +100,7 @@ class StapleSpec:
     default_cadence_days: float
     pattern: re.Pattern[str]
     typical_qty: float = 1.0  # typical single-cycle household quantity (e.g. 2.0 l milk / 3.5d -> 12l lasts ~21d!)
+    recurring_default: bool = True  # False for slow/occasional staples (spices, honey, flour, specialty fish) until 2nd buy
 
 
 def _fold_pl(text: str) -> str:
@@ -100,16 +121,16 @@ POLISH_STAPLES: tuple[StapleSpec, ...] = (
     StapleSpec("mleko", "Mleko", "nabiał", True, "l", 3.5, _cp(r"\bmlek[oa]\b"), 2.0),
     StapleSpec("maslo", "Masło", "nabiał", True, "kg", 7.0, _cp(r"\bmasl[oa]\b"), 0.2),
     StapleSpec("jajka", "Jajka", "nabiał", True, "szt", 7.0, _cp(r"\b(?:jajk[ai]|jaja)\b"), 10.0),
-    StapleSpec("ser_zolty", "Ser żółty", "nabiał", True, "kg", 7.0, _cp(r"\bser(?:ek)?\s+(?:zolt\w*|gouda|edamsk\w*|cheddar|morski|tylzyck\w*|w\s+plastr)\b|\bgouda\b|\bcheddar\b"), 0.25),
-    StapleSpec("twarog", "Twaróg / Serek", "nabiał", True, "szt", 6.0, _cp(r"\b(?:twarog\w*|twarozek|bieluch\w*|serek(?:\s+\w+)?|almette|philadelphia)\b"), 2.0),
+    StapleSpec("ser_zolty", "Ser żółty", "nabiał", True, "kg", 7.0, _cp(r"\bser(?:ek)?\s+(?:zolt\w*|gouda|edamsk\w*|cheddar|radamer|maasdam|emental\w*|krolewsk\w*|podlask\w*|morski|tylzyck\w*|w\s+plastr)\b|\bgouda\b|\bcheddar\b|\bradamer\b"), 0.25),
+    StapleSpec("twarog", "Twaróg / Serek", "nabiał", True, "szt", 6.0, _cp(r"\b(?:twarog\w*|twarozek|bieluch\w*|serek(?:\s+\w+)?|ser\s+top\w*|hochland|almette|philadelphia)\b"), 2.0),
     StapleSpec("jogurt", "Jogurt", "nabiał", True, "szt", 5.0, _cp(r"\b(?:jogurt\w*|skyr\w*)\b"), 3.0),
     StapleSpec("smietana", "Śmietana", "nabiał", True, "szt", 7.0, _cp(r"\bsmietan\w*\b"), 1.0),
     StapleSpec("kefir", "Kefir / Maślanka", "nabiał", True, "l", 6.0, _cp(r"\b(?:kefir\w*|maslank\w*)\b"), 1.0),
     StapleSpec("mozzarella", "Mozzarella", "nabiał", True, "szt", 7.0, _cp(r"\bmozzarell\w*\b"), 1.0),
     # Pieczywo
-    StapleSpec("chleb", "Chleb", "pieczywo", True, "szt", 3.0, _cp(r"\bchleb\w*\b")),
+    StapleSpec("chleb", "Chleb", "pieczywo", True, "szt", 3.0, _cp(r"\b(?:chleb\w*|bochen\w*)\b")),
     StapleSpec("bulki", "Bułki", "pieczywo", True, "szt", 3.0, _cp(r"\b(?:bulk[ai]|bulki|kajzerk\w*|grahamk\w*|bagietk\w*)\b")),
-    StapleSpec("tortilla", "Tortille", "pieczywo", True, "szt", 14.0, _cp(r"\btortill\w*\b")),
+    StapleSpec("tortilla", "Tortille", "pieczywo", True, "szt", 14.0, _cp(r"\btortill\w*\b"), 1.0, False),
     # Warzywa i owoce
     StapleSpec("banany", "Banany", "warzywa i owoce", True, "kg", 4.0, _cp(r"\bbanan\w*\b")),
     StapleSpec("jablka", "Jabłka", "warzywa i owoce", True, "kg", 6.0, _cp(r"\bjablk\w*\b")),
@@ -129,23 +150,23 @@ POLISH_STAPLES: tuple[StapleSpec, ...] = (
     StapleSpec("wedlina", "Wędlina / Szynka", "mięso i ryby", True, "kg", 5.0, _cp(r"\b(?:szynk\w*|wedlin\w*|poledwic\w*|kielbas\w*|kabanos\w*|salami)\b")),
     StapleSpec("parowki", "Parówki", "mięso i ryby", True, "szt", 7.0, _cp(r"\bparowk\w*\b")),
     StapleSpec("mieso_mielone", "Mięso mielone", "mięso i ryby", True, "kg", 7.0, _cp(r"\bmies\w*\s+mielon\w*\b")),
-    StapleSpec("ryba", "Łosoś / Ryba", "mięso i ryby", True, "kg", 7.0, _cp(r"\b(?:losos\w*|dorsz\w*|pstrag\w*|tunczyk\w*|ryb[ay])\b")),
+    StapleSpec("ryba", "Łosoś / Ryba", "mięso i ryby", True, "kg", 10.0, _cp(r"\b(?:losos\w*|dorsz\w*|pstrag\w*|tunczyk\w*|ryb[ay])\b"), 1.0, False),
     # Spiżarnia
     StapleSpec("kawa", "Kawa", "spiżarnia", False, "kg", 21.0, _cp(r"\bkaw[ay]\b"), 0.5),
-    StapleSpec("przyprawy", "Przyprawy / Posypki", "spiżarnia", False, "szt", 45.0, _cp(r"\b(?:kamis|prymat|przypraw\w*|posypk\w*|pieprz\w*|oregano|bazyli\w*|cynamon\w*|kurkum\w*)\b"), 1.0),
-    StapleSpec("herbata", "Herbata", "spiżarnia", False, "szt", 28.0, _cp(r"\bherbat\w*\b")),
-    StapleSpec("oliwa", "Oliwa / Olej", "spiżarnia", False, "l", 35.0, _cp(r"\b(?:oliw[ay]|olej\w*)\b")),
+    StapleSpec("przyprawy", "Przyprawy / Posypki", "spiżarnia", False, "szt", 60.0, _cp(r"\b(?:kamis|prymat|przypraw\w*|posypk\w*|pieprz\w*|oregano|bazyli\w*|cynamon\w*|kurkum\w*)\b"), 1.0, False),
+    StapleSpec("herbata", "Herbata", "spiżarnia", False, "szt", 28.0, _cp(r"\bherbat\w*\b"), 1.0, False),
+    StapleSpec("oliwa", "Oliwa / Olej", "spiżarnia", False, "l", 35.0, _cp(r"\b(?:oliw[ay]|olej\w*)\b"), 1.0, False),
     StapleSpec("makaron", "Makaron", "spiżarnia", False, "kg", 14.0, _cp(r"\bmakaron\w*\b|\bspaghetti\b|\bpenne\b")),
     StapleSpec("ryz", "Ryż", "spiżarnia", False, "kg", 21.0, _cp(r"\bryz\w*\b")),
-    StapleSpec("maka", "Mąka", "spiżarnia", False, "kg", 30.0, _cp(r"\bmak[ai]\b")),
-    StapleSpec("cukier", "Cukier", "spiżarnia", False, "kg", 35.0, _cp(r"\bcukier\w*\b")),
+    StapleSpec("maka", "Mąka", "spiżarnia", False, "kg", 30.0, _cp(r"\bmak[ai]\b"), 1.0, False),
+    StapleSpec("cukier", "Cukier", "spiżarnia", False, "kg", 35.0, _cp(r"\bcukier\w*\b"), 1.0, False),
     StapleSpec("platki_owsiane", "Płatki owsiane / Śniadaniowe", "spiżarnia", False, "kg", 14.0, _cp(r"\bplatk\w*\b|\bmusli\b|\bgranola\b")),
     StapleSpec("passata", "Passata / Pomidory w puszce", "spiżarnia", False, "szt", 14.0, _cp(r"\b(?:passat\w*|przecier\s+pomidor|pomidor\w*\s+kroj|pulpa\s+pomidor)\b")),
-    StapleSpec("miod", "Miód", "spiżarnia", False, "szt", 35.0, _cp(r"\bmiod\w*\b")),
-    StapleSpec("dzem", "Dżem / Masło orzechowe", "spiżarnia", False, "szt", 21.0, _cp(r"\b(?:dzem\w*|konfitur\w*|maslo\s+orzech\w*)\b")),
+    StapleSpec("miod", "Miód", "spiżarnia", False, "szt", 45.0, _cp(r"\bmiod\w*\b"), 1.0, False),
+    StapleSpec("dzem", "Dżem / Masło orzechowe", "spiżarnia", False, "szt", 28.0, _cp(r"\b(?:dzem\w*|konfitur\w*|maslo\s+orzech\w*)\b"), 1.0, False),
     # Napoje
     StapleSpec("woda", "Woda mineralna", "napoje", False, "l", 7.0, _cp(r"\bwod[ay]\s*(?:miner|zrodl|gaz|niegaz|cisowian|zywiec|muszyn|saguaro|polaris)?\b")),
-    StapleSpec("sok", "Sok", "napoje", False, "l", 6.0, _cp(r"\bsok\w*\b")),
+    StapleSpec("sok", "Sok", "napoje", False, "l", 7.0, _cp(r"\bsok\w*\b"), 1.0, False),
     # Chemia i dom
     StapleSpec("papier_toaletowy", "Papier toaletowy", "chemia i dom", False, "szt", 14.0, _cp(r"\bpapier\w*\s+toalet\w*\b")),
     StapleSpec("recznik_papierowy", "Ręcznik papierowy", "chemia i dom", False, "szt", 14.0, _cp(r"\brecznik\w*\s+papier\w*\b")),
@@ -155,7 +176,7 @@ POLISH_STAPLES: tuple[StapleSpec, ...] = (
     StapleSpec("mydlo", "Mydło / Żel pod prysznic", "chemia i dom", False, "szt", 21.0, _cp(r"\b(?:mydl\w*|zel\s+pod\s+prysznic)\b")),
     StapleSpec("pasta_do_zebow", "Pasta do zębów", "chemia i dom", False, "szt", 30.0, _cp(r"\bpast[ay]\s+do\s+zeb\w*\b")),
     StapleSpec("szampon", "Szampon", "chemia i dom", False, "szt", 30.0, _cp(r"\bszampon\w*\b")),
-    StapleSpec("worki_na_smieci", "Worki na śmieci", "chemia i dom", False, "szt", 28.0, _cp(r"\bwork\w*\s+na\s+smiec\w*\b")),
+    StapleSpec("worki_na_smieci", "Worki na śmieci", "chemia i dom", False, "szt", 28.0, _cp(r"\bwork\w*(?:\s*\d+\s*l)?\s*(?:na\s+smiec\w*|flex|strong|hd\b|ld\b|jan\s+niezbedny)|\bworki\d+l")),
     StapleSpec("chusteczki", "Chusteczki higieniczne", "chemia i dom", False, "szt", 14.0, _cp(r"\bchusteczk\w*\s+(?:higien|w\s+pudel)\b")),
     # Dziecko
     StapleSpec("pieluchy", "Pieluchy", "dziecko", False, "szt", 10.0, _cp(r"\b(?:pieluch\w*|pampers\w*|dada\b|lupilu\s+piel)\b")),
@@ -298,6 +319,110 @@ def canonicalize_grocery_item(
     }
 
 
+def is_likely_one_off_item(name: str, *, category: str = "") -> bool:
+    """Detect toys, games, apparel, hardware, kitchenware, holiday gifts, etc. that are NOT recurring groceries."""
+    folded = _fold_pl(name).replace("_", " ")
+    if not folded:
+        return False
+    return bool(_ONE_OFF_ITEM_RE.search(folded))
+
+
+def classify_purchase_pattern(
+    *,
+    display_name: str,
+    canonical_name: str = "",
+    category: str = "spiżarnia",
+    purchases: Sequence[Mapping[str, Any]] = (),
+    manual_cadence_days: float | None = None,
+    override_pattern: str = "auto",
+    is_core_staple: bool = False,
+    default_cadence_days: float = 14.0,
+    avg_interval_days: float | None = None,
+    today: dt.date | None = None,
+) -> tuple[str, str]:
+    """Classify a pantry item into `('recurring' | 'rare' | 'one_off', explanation)`.
+
+    Prevents toys, gifts, holiday meats, rare spices, and unconfirmed 1-time supermarket purchases
+    from polluting active runout forecasts and shopping-list suggestions!
+    """
+    ref_day = today or dt.date.today()
+    ov = (override_pattern or "auto").strip().lower()
+    if ov in ("recurring", "rare", "one_off"):
+        labels = {
+            "recurring": "oznaczony ręcznie jako cykliczny",
+            "rare": "oznaczony ręcznie jako rzadki / okazjonalny",
+            "one_off": "oznaczony ręcznie jako zakup jednorazowy",
+        }
+        return ov, labels[ov]
+
+    if manual_cadence_days is not None and float(manual_cadence_days) > 0:
+        cad_v = float(manual_cadence_days)
+        if cad_v > RARE_INTERVAL_THRESHOLD_DAYS:
+            return "rare", f"ręczny długi cykl co {cad_v:.0f} dni"
+        return "recurring", f"ręczny cykl co {cad_v:.0f} dni"
+
+    # Extract distinct purchase dates
+    dates: list[dt.date] = []
+    sample_names: list[str] = [display_name, canonical_name.replace("_", " ")]
+    for p in purchases:
+        raw_d = p.get("purchased_at")
+        if isinstance(raw_d, dt.datetime):
+            dates.append(raw_d.date())
+        elif isinstance(raw_d, dt.date):
+            dates.append(raw_d)
+        elif raw_d:
+            try:
+                dates.append(dt.date.fromisoformat(str(raw_d)[:10]))
+            except ValueError:
+                pass
+        if p.get("raw_item_name"):
+            sample_names.append(str(p["raw_item_name"]))
+    distinct_days = sorted(set(dates))
+
+    # Non-grocery / durable / toy / gift / holiday treat detector (unless bought on 3+ separate days!)
+    if len(distinct_days) < 3 and any(is_likely_one_off_item(nm, category=category) for nm in sample_names):
+        return "one_off", "wykryto towar jednorazowy / okazjonalny (np. zabawka, prezent, dom, odzież)"
+
+    if not distinct_days:
+        return ("recurring", "podstawowy produkt domowy") if is_core_staple else ("rare", "brak historii zakupów")
+
+    last_date = distinct_days[-1]
+    days_since = max(0, (ref_day - last_date).days)
+
+    if len(distinct_days) == 1:
+        if is_core_staple:
+            stale_limit = max(21, int(round(max(default_cadence_days, 5.0) * 3.5)))
+            if days_since > stale_limit:
+                return "rare", f"1 zakup sprzed {days_since} dn. bez powtórzeń"
+            return "recurring", "podstawowy produkt cykliczny (śledzony po 1. zakupie)"
+        return "rare", "kupiono dotąd 1 raz — czeka na 2. zakup, by potwierdzić cykliczność"
+
+    # >= 2 distinct shopping days -> inspect actual interval & recency!
+    if avg_interval_days is not None and avg_interval_days > 0:
+        eff_interval = float(avg_interval_days)
+    elif is_core_staple:
+        # When all historical intervals were skipped as multi-store gaps on a core perishable staple
+        # (e.g. bread bought at Lidl 88 days apart because other loaves came from bakery/Biedronka),
+        # keep it recurring if recently purchased!
+        stale_limit = max(21, int(round(max(default_cadence_days, 5.0) * 3.5)))
+        if days_since > stale_limit:
+            return "rare", f"nie kupowano od {days_since} dn."
+        return "recurring", f"podstawowy produkt cykliczny ({len(distinct_days)} zakupy z lukami między sklepami)"
+    else:
+        gaps = [(distinct_days[i + 1] - distinct_days[i]).days for i in range(len(distinct_days) - 1)]
+        eff_interval = sum(gaps) / max(1, len(gaps))
+
+    if eff_interval > RARE_INTERVAL_THRESHOLD_DAYS:
+        return "rare", f"kupowane rzadko (średnio co {eff_interval:.0f} dn. > {int(RARE_INTERVAL_THRESHOLD_DAYS)} dn.)"
+
+    # Dormancy check: if user stopped buying an item for > 3.5x its typical cadence (min 21d), demote to rare!
+    dormant_limit = max(21, int(round(eff_interval * 3.5)))
+    if days_since > dormant_limit:
+        return "rare", f"nie kupowano od {days_since} dn. (ponad 3.5× cykl {eff_interval:.0f} dn.)"
+
+    return "recurring", f"potwierdzony zakup cykliczny ({len(distinct_days)} dni zakupowe, śr. co {eff_interval:.1f} dn.)"
+
+
 def forecast_product_runout(
     *,
     purchases: Sequence[Mapping[str, Any]],
@@ -307,6 +432,11 @@ def forecast_product_runout(
     perishable: bool = False,
     presence_forecast: Mapping[str, Any] | None = None,
     today: dt.date | None = None,
+    display_name: str = "",
+    canonical_name: str = "",
+    category: str = "spiżarnia",
+    override_pattern: str = "auto",
+    is_core_staple: bool = True,
 ) -> dict[str, Any]:
     """Pure deterministic consumption & trip-aware runout forecast for a single pantry product.
 
@@ -348,7 +478,18 @@ def forecast_product_runout(
 
     ordered = sorted(by_day.values(), key=lambda x: x["date"])
     if not ordered:
-        if manual_cadence_days and float(manual_cadence_days) > 0:
+        pat, pat_reason = classify_purchase_pattern(
+            display_name=display_name,
+            canonical_name=canonical_name,
+            category=category,
+            purchases=purchases,
+            manual_cadence_days=manual_cadence_days,
+            override_pattern=override_pattern,
+            is_core_staple=is_core_staple,
+            default_cadence_days=default_cadence_days,
+            today=ref_day,
+        )
+        if manual_cadence_days and float(manual_cadence_days) > 0 and pat != "one_off":
             cad = float(manual_cadence_days)
             return {
                 "avg_interval_days": round(cad, 1),
@@ -359,6 +500,8 @@ def forecast_product_runout(
                 "trip_adjustment_note": "",
                 "reasoning": f"Ustawiony ręcznie cykl co {cad:.0f} dni (brak jeszcze zakupów na paragonach).",
                 "confidence": 0.5,
+                "detected_pattern": pat,
+                "pattern_reason": pat_reason,
             }
         return {
             "avg_interval_days": None,
@@ -367,8 +510,10 @@ def forecast_product_runout(
             "days_until_runout": None,
             "trip_adjustment_days": 0.0,
             "trip_adjustment_note": "",
-            "reasoning": "Brak historii zakupów.",
+            "reasoning": f"Brak historii zakupów ({pat_reason}).",
             "confidence": 0.0,
+            "detected_pattern": pat,
+            "pattern_reason": pat_reason,
         }
 
     last = ordered[-1]
@@ -376,6 +521,7 @@ def forecast_product_runout(
     last_qty: float = max(0.01, float(last["quantity"]))
 
     # Estimate normal full-household daily consumption rate (units / full-household day)
+    has_plausible_rates = False
     if manual_cadence_days and float(manual_cadence_days) > 0:
         avg_interval = float(manual_cadence_days)
         # Scale by typical purchase size if multiple purchases exist, else last_qty
@@ -383,15 +529,26 @@ def forecast_product_runout(
         daily_rate = max(1e-4, median_qty / avg_interval)
         confidence = 0.95
         source_note = f"ręczny cykl co {avg_interval:.0f} dni"
+        has_plausible_rates = True
     elif len(ordered) >= 2:
         rates: list[float] = []
         gaps: list[float] = []
+        skipped_untracked_gaps = 0
         for i in range(len(ordered) - 1):
             d0 = ordered[i]["date"]
             d1 = ordered[i + 1]["date"]
             raw_gap = (d1 - d0).days
             if raw_gap <= 0:
                 continue
+            # Perishable fresh foods physically cannot last 60-90 days from one single loaf/bunch!
+            # Huge gaps on perishable items mean missing receipts from other stores (bakery/Biedronka/market).
+            if perishable:
+                qty_i = float(ordered[i]["quantity"])
+                qty_mult = (qty_i / float(typical_purchase_qty)) if (typical_purchase_qty and float(typical_purchase_qty) > 0) else 1.0
+                max_plausible_gap = max(18.0, float(default_cadence_days) * 3.5 * max(1.0, min(4.0, qty_mult)))
+                if raw_gap > max_plausible_gap:
+                    skipped_untracked_gaps += 1
+                    continue
             # Adjust historical gap by any known presence factors during that period
             eff_gap = 0.0
             for off in range(raw_gap):
@@ -402,6 +559,7 @@ def forecast_product_runout(
             gaps.append(float(raw_gap))
 
         if rates:
+            has_plausible_rates = True
             # Clamp extreme outliers vs median so one party/bulk stockup doesn't skew the forecast
             med_rate = sorted(rates)[len(rates) // 2]
             clamped = [max(med_rate * 0.25, min(med_rate * 4.0, r)) for r in rates]
@@ -418,9 +576,16 @@ def forecast_product_runout(
             source_note = f"średnio co {avg_interval:.1f} dni ({len(ordered)} zakupów)"
         else:
             avg_interval = max(1.0, float(default_cadence_days))
-            daily_rate = max(1e-4, last_qty / avg_interval)
-            confidence = 0.35
-            source_note = f"szacunek bazowy (~{avg_interval:.0f} dni, 1 zakup)"
+            if typical_purchase_qty and float(typical_purchase_qty) > 0 and last_qty > float(typical_purchase_qty) * 1.35:
+                daily_rate = max(1e-4, float(typical_purchase_qty) / avg_interval)
+            else:
+                daily_rate = max(1e-4, last_qty / avg_interval)
+            confidence = 0.4
+            source_note = (
+                f"luki między paragonami (zakupy w innych sklepach) → tempo bazowe ~{avg_interval:.0f} dn."
+                if skipped_untracked_gaps
+                else f"szacunek bazowy (~{avg_interval:.0f} dni)"
+            )
     else:
         avg_interval = max(1.0, float(default_cadence_days))
         # When user buys a bulk stockup on their first tracked receipt (e.g. 12L milk vs typical 2L/3.5d),
@@ -433,6 +598,47 @@ def forecast_product_runout(
             daily_rate = max(1e-4, last_qty / avg_interval)
             source_note = f"szacunek bazowy (~{avg_interval:.0f} dni, 1 zakup)"
         confidence = 0.35
+
+    # Classify purchase pattern (recurring vs rare vs one_off) BEFORE emitting runout urgency!
+    detected_pat, pat_reason = classify_purchase_pattern(
+        display_name=display_name,
+        canonical_name=canonical_name,
+        category=category,
+        purchases=purchases,
+        manual_cadence_days=manual_cadence_days,
+        override_pattern=override_pattern,
+        is_core_staple=is_core_staple,
+        default_cadence_days=default_cadence_days,
+        avg_interval_days=avg_interval if has_plausible_rates else None,
+        today=ref_day,
+    )
+    days_since = (ref_day - last_date).days
+    if detected_pat == "one_off":
+        return {
+            "avg_interval_days": None,
+            "daily_consumption_rate": None,
+            "estimated_runout_date": None,
+            "days_until_runout": None,
+            "trip_adjustment_days": 0.0,
+            "trip_adjustment_note": "",
+            "reasoning": f"Zakup jednorazowy ({pat_reason}). Ostatnio: {last_date.strftime('%d.%m.%Y')} (ilość: {last_qty:g}) — nie generuje prognozy zużycia ani sugestii zakupów.",
+            "confidence": 0.0,
+            "detected_pattern": "one_off",
+            "pattern_reason": pat_reason,
+        }
+    if detected_pat == "rare" and len(ordered) < 2 and not (manual_cadence_days and float(manual_cadence_days) > 0):
+        return {
+            "avg_interval_days": None,
+            "daily_consumption_rate": None,
+            "estimated_runout_date": None,
+            "days_until_runout": None,
+            "trip_adjustment_days": 0.0,
+            "trip_adjustment_note": "",
+            "reasoning": f"Zakup rzadki/okazjonalny ({pat_reason}). Kupiono {days_since} dn. temu ({last_date.strftime('%d.%m.%Y')}, ilość: {last_qty:g}) — bez sugestii dopóki nie powtórzy się na kolejnym paragonie.",
+            "confidence": 0.2,
+            "detected_pattern": "rare",
+            "pattern_reason": pat_reason,
+        }
 
     # 1. Baseline runout date without any trips (constant factor = 1.0)
     base_days_span = max(1, int(round(last_qty / daily_rate)))
@@ -493,9 +699,9 @@ def forecast_product_runout(
                     break
 
     trip_note_str = " ".join(trip_notes).strip()
-    days_since = (ref_day - last_date).days
+    prefix_note = f"Zakup rzadki ({pat_reason}) • " if detected_pat == "rare" else ""
     reasoning = (
-        f"Ostatni zakup {days_since} dn. temu ({last_date.strftime('%d.%m')}, ilość: {last_qty:g}); "
+        f"{prefix_note}Ostatni zakup {days_since} dn. temu ({last_date.strftime('%d.%m')}, ilość: {last_qty:g}); "
         f"{source_note}; prognoza wyczerpania: {adj_runout.strftime('%d.%m.%Y')}."
     )
     if trip_note_str:
@@ -510,6 +716,8 @@ def forecast_product_runout(
         "trip_adjustment_note": trip_note_str,
         "reasoning": reasoning,
         "confidence": confidence,
+        "detected_pattern": detected_pat,
+        "pattern_reason": pat_reason,
     }
 
 
@@ -767,6 +975,7 @@ class PantryForecaster:
         ref_day = today or dt.date.today()
         staple_defaults = {s.canonical: s.default_cadence_days for s in POLISH_STAPLES}
         staple_typical_qty = {s.canonical: s.typical_qty for s in POLISH_STAPLES}
+        core_recurring_staples = {s.canonical for s in POLISH_STAPLES if s.recurring_default}
         updated = 0
         running_out_soon: list[dict[str, Any]] = []
 
@@ -774,7 +983,8 @@ class PantryForecaster:
             cur.execute(
                 """
                 SELECT product_id, canonical_name, display_name, category, perishable, default_unit,
-                       track_consumption, auto_suggest_shopping, manual_cadence_days, scope
+                       track_consumption, auto_suggest_shopping, manual_cadence_days, scope,
+                       COALESCE(purchase_pattern, 'auto')
                 FROM pantry_products
                 ORDER BY product_id ASC
                 """
@@ -791,10 +1001,11 @@ class PantryForecaster:
                 auto_sug = bool(r[7])
                 man_cad = float(r[8]) if r[8] is not None else None
                 scope = str(r[9] or "HOUSEHOLD")
+                pat_ov = str(r[10] or "auto")
 
                 cur.execute(
                     """
-                    SELECT purchased_at, quantity, unit, price, store, household_size_at_purchase
+                    SELECT purchased_at, quantity, unit, price, store, household_size_at_purchase, raw_item_name
                     FROM pantry_purchases
                     WHERE product_id = %s
                     ORDER BY purchased_at ASC, purchase_id ASC
@@ -810,6 +1021,7 @@ class PantryForecaster:
                         "price": float(pr[3]) if pr[3] is not None else None,
                         "store": str(pr[4] or ""),
                         "household_size_at_purchase": float(pr[5] or 3.0),
+                        "raw_item_name": str(pr[6] or ""),
                     }
                     for pr in p_rows
                 ]
@@ -823,7 +1035,13 @@ class PantryForecaster:
                     perishable=perish,
                     presence_forecast=presence_forecast,
                     today=ref_day,
+                    display_name=dname,
+                    canonical_name=cname,
+                    category=cat,
+                    override_pattern=pat_ov,
+                    is_core_staple=(cname in core_recurring_staples),
                 )
+                det_pat = str(fc.get("detected_pattern") or "recurring")
                 last_p = p_dicts[-1] if p_dicts else None
                 cur.execute(
                     """
@@ -842,6 +1060,7 @@ class PantryForecaster:
                         trip_adjustment_note = %s,
                         reasoning = %s,
                         confidence = %s,
+                        detected_pattern = %s,
                         updated_at = NOW()
                     WHERE product_id = %s
                     """,
@@ -860,13 +1079,20 @@ class PantryForecaster:
                         fc["trip_adjustment_note"][:300],
                         fc["reasoning"][:500],
                         fc["confidence"],
+                        det_pat,
                         pid,
                     ),
                 )
                 updated += 1
-                if track and auto_sug and fc["days_until_runout"] is not None and fc["days_until_runout"] <= 2.0:
-                    # Only auto-suggest products with >=2 purchases OR manual cadence OR staple confidence
-                    if len(p_dicts) >= 2 or man_cad is not None or cname in staple_defaults:
+                if (
+                    track
+                    and auto_sug
+                    and det_pat == "recurring"
+                    and fc["days_until_runout"] is not None
+                    and fc["days_until_runout"] <= 2.0
+                ):
+                    # Only auto-suggest confirmed recurring staples (never one-off or rare items!)
+                    if len(p_dicts) >= 2 or man_cad is not None or cname in core_recurring_staples:
                         running_out_soon.append(
                             {
                                 "product_id": pid,
@@ -912,10 +1138,20 @@ class PantryForecaster:
                        track_consumption, auto_suggest_shopping, manual_cadence_days, avg_interval_days,
                        daily_consumption_rate, last_purchased_at, last_quantity, last_unit, last_store,
                        last_price, purchase_count, estimated_runout_date, days_until_runout,
-                       trip_adjustment_days, trip_adjustment_note, reasoning, confidence, scope, notes, updated_at
+                       trip_adjustment_days, trip_adjustment_note, reasoning, confidence, scope, notes, updated_at,
+                       COALESCE(purchase_pattern, 'auto'), COALESCE(detected_pattern, 'recurring')
                 FROM pantry_products
                 {w_sql}
-                ORDER BY track_consumption DESC, days_until_runout ASC NULLS LAST, purchase_count DESC, display_name ASC
+                ORDER BY
+                    CASE COALESCE(detected_pattern, 'recurring')
+                        WHEN 'recurring' THEN 0
+                        WHEN 'rare' THEN 1
+                        ELSE 2
+                    END ASC,
+                    track_consumption DESC,
+                    days_until_runout ASC NULLS LAST,
+                    purchase_count DESC,
+                    display_name ASC
                 LIMIT %s
                 """,
                 tuple(params),
@@ -923,8 +1159,14 @@ class PantryForecaster:
             out: list[dict[str, Any]] = []
             for r in cur.fetchall():
                 d_left = float(r[18]) if r[18] is not None else None
-                if not bool(r[6]):
+                pat_ov = str(r[26] or "auto")
+                det_pat = str(r[27] or "recurring")
+                if det_pat == "one_off":
+                    urgency = "one_off"
+                elif not bool(r[6]):
                     urgency = "paused"
+                elif det_pat == "rare":
+                    urgency = "rare"
                 elif d_left is None:
                     urgency = "unknown"
                 elif d_left <= 0:
@@ -963,13 +1205,15 @@ class PantryForecaster:
                         "scope": str(r[23] or "HOUSEHOLD"),
                         "notes": str(r[24] or ""),
                         "updated_at": r[25].isoformat() if r[25] else None,
+                        "purchase_pattern": pat_ov,
+                        "detected_pattern": det_pat,
                         "urgency": urgency,
                     }
                 )
             return out
 
     def save_product(self, body: Mapping[str, Any]) -> dict[str, Any]:
-        """Create or update a tracked pantry product (e.g. set manual cadence, toggle tracking/auto-suggest)."""
+        """Create or update a tracked pantry product (e.g. set manual cadence, purchase_pattern, toggle tracking)."""
         pid = body.get("product_id")
         display = str(body.get("display_name") or "").strip()
         if not pid and not display:
@@ -978,10 +1222,21 @@ class PantryForecaster:
         man_cad: float | None = None
         if raw_cad not in (None, "", 0, "0"):
             man_cad = max(1.0, min(365.0, float(raw_cad)))
+        raw_pat = str(body.get("purchase_pattern") or "").strip().lower()
+        if raw_pat and raw_pat not in VALID_PURCHASE_PATTERNS:
+            raise ValueError(f"Nieprawidłowy typ zakupu: {raw_pat}")
 
         with self.pg._tx() as cur:
             if pid:
-                cur.execute("SELECT product_id, display_name, category, perishable, default_unit, track_consumption, auto_suggest_shopping, manual_cadence_days, notes FROM pantry_products WHERE product_id = %s", (int(pid),))
+                cur.execute(
+                    """
+                    SELECT product_id, display_name, category, perishable, default_unit,
+                           track_consumption, auto_suggest_shopping, manual_cadence_days, notes,
+                           COALESCE(purchase_pattern, 'auto')
+                    FROM pantry_products WHERE product_id = %s
+                    """,
+                    (int(pid),),
+                )
                 ex = cur.fetchone()
                 if ex is None:
                     raise ValueError(f"Nie znaleziono produktu spiżarni #{pid}")
@@ -989,8 +1244,13 @@ class PantryForecaster:
                 eff_cat = str(body.get("category") or ex[2])
                 eff_perish = bool(body["perishable"]) if "perishable" in body else bool(ex[3])
                 eff_unit = str(body.get("default_unit") or ex[4])
+                eff_pat = raw_pat if raw_pat else str(ex[9] or "auto")
                 eff_track = bool(body["track_consumption"]) if "track_consumption" in body else bool(ex[5])
                 eff_auto = bool(body["auto_suggest_shopping"]) if "auto_suggest_shopping" in body else bool(ex[6])
+                if raw_pat == "one_off" and "auto_suggest_shopping" not in body:
+                    eff_auto = False
+                elif raw_pat == "recurring" and "track_consumption" not in body:
+                    eff_track = True
                 eff_cad = man_cad if "manual_cadence_days" in body else ex[7]
                 eff_notes = str(body["notes"])[:300] if "notes" in body else str(ex[8] or "")
                 cur.execute(
@@ -998,11 +1258,11 @@ class PantryForecaster:
                     UPDATE pantry_products
                     SET display_name = %s, category = %s, perishable = %s, default_unit = %s,
                         track_consumption = %s, auto_suggest_shopping = %s, manual_cadence_days = %s,
-                        notes = %s, updated_at = NOW()
+                        purchase_pattern = %s, notes = %s, updated_at = NOW()
                     WHERE product_id = %s
                     RETURNING product_id
                     """,
-                    (eff_disp, eff_cat, eff_perish, eff_unit, eff_track, eff_auto, eff_cad, eff_notes, int(pid)),
+                    (eff_disp, eff_cat, eff_perish, eff_unit, eff_track, eff_auto, eff_cad, eff_pat, eff_notes, int(pid)),
                 )
                 saved_id = int(cur.fetchone()[0])
             else:
@@ -1010,17 +1270,18 @@ class PantryForecaster:
                 eff_cat = str(body.get("category") or guess_shopping_category(display))
                 eff_perish = bool(body["perishable"]) if "perishable" in body else (eff_cat in _PERISHABLE_CATEGORIES)
                 eff_unit = str(body.get("default_unit") or "szt")[:16]
-                eff_track = bool(body.get("track_consumption", True))
-                eff_auto = bool(body.get("auto_suggest_shopping", True))
+                eff_pat = raw_pat or "auto"
+                eff_track = bool(body.get("track_consumption", eff_pat != "one_off"))
+                eff_auto = bool(body.get("auto_suggest_shopping", eff_pat not in ("one_off", "rare")))
                 eff_scope = normalize_scope(str(body.get("scope") or "HOUSEHOLD"))
                 eff_notes = str(body.get("notes") or "")[:300]
                 cur.execute(
                     """
                     INSERT INTO pantry_products (
                         canonical_name, display_name, category, perishable, default_unit,
-                        track_consumption, auto_suggest_shopping, manual_cadence_days, scope, notes
+                        track_consumption, auto_suggest_shopping, manual_cadence_days, purchase_pattern, scope, notes
                     )
-                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                     ON CONFLICT (canonical_name) DO UPDATE
                         SET display_name = EXCLUDED.display_name,
                             category = EXCLUDED.category,
@@ -1029,11 +1290,12 @@ class PantryForecaster:
                             track_consumption = EXCLUDED.track_consumption,
                             auto_suggest_shopping = EXCLUDED.auto_suggest_shopping,
                             manual_cadence_days = COALESCE(EXCLUDED.manual_cadence_days, pantry_products.manual_cadence_days),
+                            purchase_pattern = EXCLUDED.purchase_pattern,
                             notes = EXCLUDED.notes,
                             updated_at = NOW()
                     RETURNING product_id
                     """,
-                    (folded, display, eff_cat, eff_perish, eff_unit, eff_track, eff_auto, man_cad, eff_scope, eff_notes),
+                    (folded, display, eff_cat, eff_perish, eff_unit, eff_track, eff_auto, man_cad, eff_pat, eff_scope, eff_notes),
                 )
                 saved_id = int(cur.fetchone()[0])
                 # Optionally record initial last_purchased_at if provided
@@ -1105,24 +1367,33 @@ class PantryForecaster:
                 return ""
             return "\n".join(lines)
 
-        urgent = [p for p in prods if p["days_until_runout"] is not None and p["days_until_runout"] <= 4]
+        recurring = [p for p in prods if p.get("detected_pattern", "recurring") == "recurring"]
+        urgent = [p for p in recurring if p["days_until_runout"] is not None and p["days_until_runout"] <= 4]
         matched = [
             p for p in prods
             if q_fold and (_fold_pl(p["display_name"]) in q_fold or p["canonical_name"].replace("_", " ") in q_fold)
         ]
         chosen: list[dict[str, Any]] = []
         seen: set[int] = set()
-        for p in (*matched, *urgent, *prods[:6]):
+        for p in (*matched, *urgent, *recurring[:6]):
             if p["product_id"] not in seen:
                 seen.add(p["product_id"])
                 chosen.append(p)
             if len(chosen) >= 10:
                 break
 
-        lines.append("Prognoza spiżarni i zużycia produktów (na podstawie paragonów + kalendarza wyjazdów):")
+        if not chosen:
+            return "\n".join(lines)
+
+        lines.append("Prognoza spiżarni i zużycia produktów cyklicznych (na podstawie paragonów + kalendarza wyjazdów):")
         for p in chosen:
+            dp = p.get("detected_pattern", "recurring")
             dl = p["days_until_runout"]
-            if dl is None:
+            if dp == "one_off":
+                when_s = "zakup jednorazowy (niecykliczny)"
+            elif dp == "rare":
+                when_s = "zakup rzadki / okazjonalny"
+            elif dl is None:
                 when_s = "brak daty"
             elif dl <= 0:
                 when_s = f"prawdopodobnie skończyło się ({abs(int(dl))} dn. temu)" if dl < 0 else "kończy się dzisiaj"
