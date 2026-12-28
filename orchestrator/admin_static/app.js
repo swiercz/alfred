@@ -20,7 +20,7 @@ const TAB_TITLES = {
 
 const SECTION_SUBTABS = {
   proactive: ["today", "zones", "places", "sim"],
-  shopping: ["list", "pantry"],
+  shopping: ["list", "pantry", "analytics"],
   expenses: ["overview", "single", "recurring", "ereceipts"],
   memory: ["inbox", "browser", "kg", "dreaming", "rag"],
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],

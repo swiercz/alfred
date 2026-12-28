@@ -848,6 +848,16 @@ class SignalConnector:
 
             if not nm and amt_v is None:
                 return None
+            from .purchase_categories import (  # noqa: PLC0415
+                classify_purchase_item,
+                get_purchase_category_meta,
+                normalize_purchase_category,
+            )
+
+            raw_ic = str(it.get("item_category") or it.get("category") or "").strip()
+            manual_ic = normalize_purchase_category(raw_ic)
+            eff_ic = manual_ic or classify_purchase_item(nm or "Pozycja")
+            ic_meta = get_purchase_category_meta(eff_ic)
             return {
                 "name": nm or "Pozycja",
                 "raw_name": nm or "Pozycja",
@@ -859,10 +869,20 @@ class SignalConnector:
                 "amount": amt_v,
                 "price": amt_v,
                 "vat_rate": it.get("vat_rate"),
+                "item_category": manual_ic or None,
+                "effective_category": eff_ic,
+                "category_label": ic_meta["label"],
+                "category_icon": ic_meta["icon"],
+                "category_group": ic_meta["group"],
+                "category_color": ic_meta["color"],
             }
 
         txt = str(it or "").strip()
         if txt:
+            from .purchase_categories import classify_purchase_item, get_purchase_category_meta  # noqa: PLC0415
+
+            eff_ic = classify_purchase_item(txt)
+            ic_meta = get_purchase_category_meta(eff_ic)
             return {
                 "name": txt,
                 "raw_name": txt,
@@ -874,6 +894,12 @@ class SignalConnector:
                 "amount": None,
                 "price": None,
                 "vat_rate": None,
+                "item_category": None,
+                "effective_category": eff_ic,
+                "category_label": ic_meta["label"],
+                "category_icon": ic_meta["icon"],
+                "category_group": ic_meta["group"],
+                "category_color": ic_meta["color"],
             }
         return None
 

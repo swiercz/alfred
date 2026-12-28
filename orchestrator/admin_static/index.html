@@ -705,6 +705,7 @@
         <div class="subtab-bar section-subtabs" data-subtab-group="shopping">
           <button type="button" class="subtab-btn active" data-subtab="list">🛒 Lista zakupów</button>
           <button type="button" class="subtab-btn" data-subtab="pantry">🥫 Prognoza spiżarni i zużycia</button>
+          <button type="button" class="subtab-btn" data-subtab="analytics">📊 Analiza zakupów (Kategorie)</button>
         </div>
 
         <div id="subpanel-shopping-list" class="subpanel active">
@@ -924,6 +925,50 @@
             </div>
           </div>
         </div>
+
+        <div id="subpanel-shopping-analytics" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>📊 Analiza zakupów i paragonów wg kategorii produktów</h2>
+                <div class="muted-note mt-4">Automatyczny rozkład pozycji ze wszystkich paragonów (Lidl, Biedronka, Selgros, OCR) na kategorie spożywcze (warzywa i owoce, mięso i wędliny, ryby, nabiał, pieczywo, słodycze, napoje…) oraz pozaspożywcze (chemia domowa, higiena, zabawki, dom/narzędzia, inne). Kliknij dowolną kategorię, aby zobaczyć pozycje lub poprawić kategorię 1 klikiem.</div>
+              </div>
+              <div class="btn-row" style="flex-wrap:wrap;gap:6px;align-items:center">
+                <select id="shop-an-group" class="select-sm" title="Grupa produktów">
+                  <option value="all" selected>🌐 Wszystkie grupy</option>
+                  <option value="food">🍎 Tylko spożywcze</option>
+                  <option value="non_food">🧴 Tylko pozaspożywcze</option>
+                </select>
+                <select id="shop-an-merchant" class="select-sm" title="Filtruj po sklepie">
+                  <option value="">🏪 Wszystkie sklepy</option>
+                </select>
+                <select id="shop-an-scope" class="select-sm" title="Zakres pamięci">
+                  <option value="">Wszystkie widoczne</option>
+                  <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+                  <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                  <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+                </select>
+                <button type="button" id="btn-shop-an-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+              </div>
+            </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center" id="shop-an-presets">
+              <button type="button" class="btn btn-secondary btn-xs" data-shop-an-preset="cur_month">Bieżący mies.</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-shop-an-preset="prev_month">Poprzedni mies.</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-shop-an-preset="last_30d">30 dni</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-shop-an-preset="last_90d">90 dni</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-shop-an-preset="last_180d">6 miesięcy</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-shop-an-preset="last_365d">12 miesięcy</button>
+              <button type="button" class="btn btn-primary btn-xs" data-shop-an-preset="all">Wszystko</button>
+              <span class="btn-row" style="gap:4px;align-items:center;margin-left:auto">
+                <input type="date" id="shop-an-date-from" class="input-sm" style="width:136px" title="Data od" />
+                <span class="muted-note">–</span>
+                <input type="date" id="shop-an-date-to" class="input-sm" style="width:136px" title="Data do" />
+              </span>
+            </div>
+            <div id="shop-an-period-meta" class="muted-note mt-6" style="font-size:12px"></div>
+            <div id="shop-an-content" class="mt-12"><div class="muted-note">Ładowanie analizy kategorii zakupów…</div></div>
+          </div>
+        </div>
       </section>
 
       <!-- =================================================================
@@ -1005,6 +1050,26 @@
               <h3 class="mt-12">🏪 Najczęstsze sklepy / odbiorcy</h3>
               <div id="exp-merchants-box" class="kv-list mt-4"></div>
             </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h3>🧺 Analiza koszyka z paragonów — kategorie spożywcze, chemia, zabawki, inne</h3>
+                <div class="muted-note mt-4">Szczegółowy podział pozycji wewnątrz paragonów w wybranym wyżej okresie. Rozwiń kategorię, aby podejrzeć konkretne produkty lub skorygować kategorię.</div>
+              </div>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <select id="exp-basket-group" class="select-sm" title="Filtruj grupę kategorii">
+                  <option value="all" selected>🌐 Wszystkie</option>
+                  <option value="food">🍎 Spożywcze</option>
+                  <option value="non_food">🧴 Pozaspożywcze</option>
+                </select>
+                <select id="exp-basket-merchant" class="select-sm" title="Filtruj po sklepie">
+                  <option value="">🏪 Wszystkie sklepy</option>
+                </select>
+              </div>
+            </div>
+            <div id="exp-basket-analytics-box" class="mt-8"></div>
           </div>
 
           <div class="grid-2 mt-12">

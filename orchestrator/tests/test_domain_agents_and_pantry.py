@@ -424,7 +424,9 @@ class CalendarPresenceAndCommsIntentTests(unittest.TestCase):
         led_js = (base / "ledger.js").read_text(encoding="utf-8")
         app_js = (base / "app.js").read_text(encoding="utf-8")
 
-        self.assertIn('shopping: ["list", "pantry"]', app_js)
+        self.assertIn('shopping: ["list", "pantry", "analytics"]', app_js)
+        self.assertIn("subpanel-shopping-analytics", html)
+        self.assertIn("exp-basket-analytics-box", html)
         for dom_id in (
             "domain-agents-grid",
             "agent-cross-workflows-box",

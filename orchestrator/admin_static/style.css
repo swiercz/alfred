@@ -380,6 +380,128 @@ html, body {
 .dream-custom-dates #btn-dream-full { margin-left: auto; }
 .dream-card-range-hint { flex: 1 1 auto; }
 
+/* Purchase & receipt basket category analytics */
+.basket-split-wrap {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid rgba(51, 65, 85, 0.8);
+  border-radius: 10px;
+  padding: 12px 14px;
+}
+.basket-split-bar {
+  display: flex;
+  height: 12px;
+  border-radius: 6px;
+  overflow: hidden;
+  background: rgba(148, 163, 184, 0.16);
+  margin: 8px 0 6px;
+}
+.basket-split-seg {
+  height: 100%;
+  transition: width 0.2s ease;
+}
+.basket-groups-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+@media (max-width: 1080px) {
+  .basket-groups-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.basket-group-col {
+  background: rgba(15, 23, 42, 0.42);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  min-width: 0;
+}
+.basket-group-col-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(51, 65, 85, 0.7);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.basket-cat-details {
+  border-radius: 8px;
+  margin-bottom: 8px;
+  padding: 6px 8px;
+  background: rgba(30, 41, 59, 0.42);
+  border: 1px solid rgba(51, 65, 85, 0.55);
+}
+.basket-cat-details[open] {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(15, 23, 42, 0.72);
+}
+.basket-cat-details summary {
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.basket-cat-details summary::-webkit-details-marker { display: none; }
+.basket-cat-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+.basket-cat-bar-bg {
+  height: 6px;
+  background: rgba(148, 163, 184, 0.16);
+  border-radius: 4px;
+  overflow: hidden;
+  margin-top: 5px;
+}
+.basket-cat-bar-fill {
+  height: 100%;
+  border-radius: 4px;
+}
+.basket-items-list {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(71, 85, 105, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.basket-item-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 3px 4px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.45);
+}
+.basket-item-cat-sel {
+  font-size: 11px;
+  padding: 2px 4px;
+  max-width: 148px;
+}
+.receipt-cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+.receipt-cat-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(30, 41, 59, 0.78);
+  border: 1px solid rgba(71, 85, 105, 0.7);
+}
+
 .dream-card {
   background: rgba(15, 23, 42, 0.52);
   border-color: rgba(56, 189, 248, 0.22);

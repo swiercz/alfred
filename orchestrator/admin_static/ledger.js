@@ -103,6 +103,59 @@
   let shoppingCache = null;
   let expensesCache = null;
   let pendingReceiptItems = [];
+  let purchaseCategoriesCatalog = [];
+  let shoppingAnalyticsState = {
+    preset: "all",
+    period_mode: "all",
+    month: "",
+    year: "",
+    date_from: "",
+    date_to: "",
+    group: "all",
+    merchant: "",
+    scope: "",
+  };
+  let shoppingAnalyticsCache = null;
+
+  const DEFAULT_PURCHASE_CATEGORIES = [
+    { id: "warzywa_owoce", label: "Warzywa i owoce", icon: "🥬", group: "food", color: "#22c55e" },
+    { id: "mieso_wedliny", label: "Mięso i wędliny", icon: "🥩", group: "food", color: "#ef4444" },
+    { id: "ryby_owoce_morza", label: "Ryby i owoce morza", icon: "🐟", group: "food", color: "#06b6d4" },
+    { id: "nabial_jaja", label: "Nabiał i jaja", icon: "🥛", group: "food", color: "#38bdf8" },
+    { id: "pieczywo", label: "Pieczywo", icon: "🥖", group: "food", color: "#f59e0b" },
+    { id: "spizarnia_sypkie", label: "Spiżarnia, sypkie i przetwory", icon: "🍝", group: "food", color: "#eab308" },
+    { id: "slodycze_przekaski", label: "Słodycze i przekąski", icon: "🍫", group: "food", color: "#ec4899" },
+    { id: "napoje", label: "Napoje", icon: "🥤", group: "food", color: "#3b82f6" },
+    { id: "dania_gotowe", label: "Dania gotowe i mrożonki", icon: "🍱", group: "food", color: "#fb923c" },
+    { id: "alkohol", label: "Alkohol", icon: "🍷", group: "food", color: "#a855f7" },
+    { id: "chemia_domowa", label: "Chemia domowa", icon: "🧹", group: "non_food", color: "#14b8a6" },
+    { id: "higiena_kosmetyki", label: "Higiena i kosmetyki", icon: "🧴", group: "non_food", color: "#2dd4bf" },
+    { id: "zabawki_gry", label: "Zabawki i gry", icon: "🧸", group: "non_food", color: "#f472b6" },
+    { id: "dziecko_niemowle", label: "Dziecko i szkoła", icon: "👶", group: "non_food", color: "#c084fc" },
+    { id: "dom_narzedzia_agd", label: "Dom, narzędzia i AGD", icon: "🔧", group: "non_food", color: "#f97316" },
+    { id: "ubrania_obuwie", label: "Ubrania i obuwie", icon: "👕", group: "non_food", color: "#6366f1" },
+    { id: "apteka_zdrowie", label: "Apteka i zdrowie", icon: "💊", group: "non_food", color: "#10b981" },
+    { id: "kaucje_opakowania", label: "Opakowania, torby i kaucje", icon: "♻️", group: "non_food", color: "#64748b" },
+    { id: "inne", label: "Inne", icon: "📦", group: "non_food", color: "#94a3b8" },
+  ];
+
+  function getPurchaseCategoriesCatalog() {
+    return purchaseCategoriesCatalog.length ? purchaseCategoriesCatalog : DEFAULT_PURCHASE_CATEGORIES;
+  }
+
+  function purchaseCatOptionsHtml(selectedId, includeAuto = true) {
+    const cats = getPurchaseCategoriesCatalog();
+    const cur = String(selectedId || "").trim().toLowerCase();
+    const foodOpts = cats
+      .filter((c) => c.group === "food")
+      .map((c) => `<option value="${esc(c.id)}"${c.id === cur ? " selected" : ""}>${c.icon} ${esc(c.label)}</option>`)
+      .join("");
+    const nonFoodOpts = cats
+      .filter((c) => c.group !== "food")
+      .map((c) => `<option value="${esc(c.id)}"${c.id === cur ? " selected" : ""}>${c.icon} ${esc(c.label)}</option>`)
+      .join("");
+    return `${includeAuto ? `<option value=""${!cur ? " selected" : ""}>🤖 Auto</option>` : ""}<optgroup label="🍎 Spożywcze">${foodOpts}</optgroup><optgroup label="🧴 Pozaspożywcze">${nonFoodOpts}</optgroup>`;
+  }
 
   // =========================================================================
   // 1. SHOPPING LIST TAB (#tab-shopping)
@@ -111,6 +164,10 @@
   async function loadShoppingTab(subtab = null) {
     if (subtab === "pantry") {
       await loadPantryPanel();
+      return;
+    }
+    if (subtab === "analytics") {
+      await loadShoppingAnalyticsPanel();
       return;
     }
     const tbody = $("#shopping-items-tbody");
@@ -592,6 +649,284 @@
           .join("");
       }
     }
+
+    if (Array.isArray(an.purchase_categories) && an.purchase_categories.length) {
+      purchaseCategoriesCatalog = an.purchase_categories;
+    }
+    renderExpensesBasketSection(an.items_analytics || null, periodLabel);
+  }
+
+  function renderBasketCategoryCardHtml(cat, contextKey) {
+    const items = Array.isArray(cat.top_items) ? cat.top_items : [];
+    const itemsHtml = items
+      .map((it) => {
+        const metaParts = [];
+        if (it.quantity_display) metaParts.push(it.quantity_display);
+        if (it.merchant) metaParts.push(it.merchant);
+        if (it.expense_date) metaParts.push(it.expense_date);
+        const manualMark = it.manual_category ? ' <span title="Ręcznie przypisana kategoria">📌</span>' : "";
+        return `<div class="basket-item-line">
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600;word-break:break-word">${esc(it.name)}${manualMark}</div>
+            <div class="muted-note" style="font-size:11px">${esc(metaParts.join(" • "))}</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+            <select class="select-sm basket-item-cat-sel" data-recat-exp="${it.expense_id}" data-recat-idx="${it.item_index}" data-recat-ctx="${esc(contextKey)}" title="Zmień kategorię tej pozycji">
+              ${purchaseCatOptionsHtml(cat.id, true)}
+            </select>
+            <strong style="white-space:nowrap;min-width:62px;text-align:right">${fmtPln(it.amount_pln)}</strong>
+          </div>
+        </div>`;
+      })
+      .join("");
+    return `<details class="basket-cat-details">
+      <summary>
+        <div class="basket-cat-head">
+          <span><strong>${cat.icon} ${esc(cat.label)}</strong> <span class="muted-note">(${cat.items_count} poz. • ${cat.receipts_count} par.)</span></span>
+          <span><strong>${fmtPln(cat.amount_pln)}</strong> <span class="muted-note">(${cat.pct}%)</span></span>
+        </div>
+        <div class="basket-cat-bar-bg">
+          <div class="basket-cat-bar-fill" style="width:${Math.max(2, Math.min(100, Number(cat.pct || 0)))}%;background:${esc(cat.color || "#38bdf8")}"></div>
+        </div>
+      </summary>
+      <div class="basket-items-list">
+        ${itemsHtml || '<div class="muted-note">Brak pozycji.</div>'}
+      </div>
+    </details>`;
+  }
+
+  function filterBasketAnalyticsClient(rawAn, groupFilter, merchantFilter) {
+    if (!rawAn) return null;
+    const gf = (groupFilter || "all").toLowerCase();
+    const mf = (merchantFilter || "").trim().toLowerCase();
+    if (gf === "all" && !mf) return rawAn;
+    let foodPln = 0;
+    let nonFoodPln = 0;
+    let foodCnt = 0;
+    let nonFoodCnt = 0;
+    const catsOut = [];
+    let totalPln = 0;
+    let totalCnt = 0;
+    const recIds = new Set();
+
+    for (const c of rawAn.by_category || []) {
+      const filteredItems = (c.top_items || []).filter((it) => !mf || String(it.merchant || "").toLowerCase().includes(mf));
+      if (!filteredItems.length) continue;
+      const amt = Math.round(filteredItems.reduce((acc, x) => acc + Number(x.amount_pln || 0), 0) * 100) / 100;
+      const cnt = filteredItems.length;
+      if (c.group === "food") {
+        foodPln = Math.round((foodPln + amt) * 100) / 100;
+        foodCnt += cnt;
+      } else {
+        nonFoodPln = Math.round((nonFoodPln + amt) * 100) / 100;
+        nonFoodCnt += cnt;
+      }
+      if (gf !== "all" && c.group !== gf) continue;
+      totalPln = Math.round((totalPln + amt) * 100) / 100;
+      totalCnt += cnt;
+      const cRecs = new Set(filteredItems.map((x) => x.expense_id));
+      cRecs.forEach((id) => recIds.add(id));
+      catsOut.push({
+        ...c,
+        amount_pln: amt,
+        items_count: cnt,
+        receipts_count: cRecs.size,
+        top_items: filteredItems,
+      });
+    }
+    catsOut.sort((a, b) => b.amount_pln - a.amount_pln || b.items_count - a.items_count);
+    for (const c of catsOut) {
+      c.pct = totalPln > 0 ? Math.round((c.amount_pln / totalPln) * 1000) / 10 : 0;
+    }
+    const grand = Math.round((foodPln + nonFoodPln) * 100) / 100;
+    return {
+      ...rawAn,
+      summary: {
+        ...(rawAn.summary || {}),
+        total_items_pln: totalPln,
+        grand_items_pln: grand,
+        items_count: totalCnt,
+        receipts_matched: recIds.size,
+        food_pln: foodPln,
+        food_pct: grand > 0 ? Math.round((foodPln / grand) * 1000) / 10 : 0,
+        food_items_count: foodCnt,
+        non_food_pln: nonFoodPln,
+        non_food_pct: grand > 0 ? Math.round((nonFoodPln / grand) * 1000) / 10 : 0,
+        non_food_items_count: nonFoodCnt,
+      },
+      by_category: catsOut,
+    };
+  }
+
+  function renderPurchaseCategoriesAnalytics(containerEl, itemsAn, opts = {}) {
+    if (!containerEl) return;
+    const periodLabel = opts.periodLabel || "";
+    const groupFilter = (opts.groupFilter || "all").toLowerCase();
+    const contextKey = opts.contextKey || "expenses";
+    const s = itemsAn?.summary || {};
+    const cats = Array.isArray(itemsAn?.by_category) ? itemsAn.by_category : [];
+    const grand = Number(s.grand_items_pln || 0);
+
+    if (!cats.length && grand <= 0) {
+      containerEl.innerHTML = `<div class="muted-note">Brak rozpisanych pozycji paragonowych w wybranym okresie${periodLabel ? ` (${esc(periodLabel)})` : ""}. Wgraj zdjęcie paragonu lub zsynchronizuj e-paragony Lidl / Biedronka, aby zobaczyć podział na warzywa, mięso, nabiał, chemię i zabawki.</div>`;
+      return;
+    }
+
+    const foodPln = Number(s.food_pln || 0);
+    const nonFoodPln = Number(s.non_food_pln || 0);
+    const foodPct = Number(s.food_pct || 0);
+    const nonFoodPct = Number(s.non_food_pct || 0);
+    const noItemsPln = Number(s.expenses_without_items_pln || 0);
+
+    const splitHtml = `<div class="basket-split-wrap">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px">
+        <span><strong>🧾 Koszyk z paragonów:</strong> <strong>${fmtPln(grand)}</strong> <span class="muted-note">(${s.receipts_matched ?? s.receipts_with_items ?? 0} par. • ${(s.food_items_count || 0) + (s.non_food_items_count || 0)} poz.)</span></span>
+        <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+          <span class="pill pill-ok">🍎 Spożywcze: <strong>${fmtPln(foodPln)}</strong> (${foodPct}%)</span>
+          <span class="pill pill-purple">🧴 Pozaspożywcze: <strong>${fmtPln(nonFoodPln)}</strong> (${nonFoodPct}%)</span>
+        </div>
+      </div>
+      <div class="basket-split-bar" title="Spożywcze ${foodPct}% vs Pozaspożywcze ${nonFoodPct}%">
+        <div class="basket-split-seg" style="width:${foodPct}%;background:#22c55e"></div>
+        <div class="basket-split-seg" style="width:${nonFoodPct}%;background:#f472b6"></div>
+      </div>
+      ${noItemsPln > 0 ? `<div class="muted-note" style="font-size:11.5px">Uwaga: pozostałe wydatki bez rozpisanych pozycji paragonu w tym okresie: ${fmtPln(noItemsPln)}.</div>` : ""}
+    </div>`;
+
+    const foodCats = cats.filter((c) => c.group === "food");
+    const nonFoodCats = cats.filter((c) => c.group !== "food");
+
+    let bodyHtml = "";
+    if (groupFilter === "food") {
+      bodyHtml = `<div class="basket-group-col mt-12">
+        <div class="basket-group-col-head"><span>🍎 Kategorie spożywcze (${foodCats.length})</span><span>${fmtPln(foodPln)}</span></div>
+        ${foodCats.length ? foodCats.map((c) => renderBasketCategoryCardHtml(c, contextKey)).join("") : '<div class="muted-note">Brak pozycji spożywczych w tym filtrze.</div>'}
+      </div>`;
+    } else if (groupFilter === "non_food") {
+      bodyHtml = `<div class="basket-group-col mt-12">
+        <div class="basket-group-col-head"><span>🧴 Chemia, zabawki, dom i pozostałe (${nonFoodCats.length})</span><span>${fmtPln(nonFoodPln)}</span></div>
+        ${nonFoodCats.length ? nonFoodCats.map((c) => renderBasketCategoryCardHtml(c, contextKey)).join("") : '<div class="muted-note">Brak pozycji pozaspożywczych w tym filtrze.</div>'}
+      </div>`;
+    } else {
+      bodyHtml = `<div class="basket-groups-grid mt-12">
+        <div class="basket-group-col">
+          <div class="basket-group-col-head"><span>🍎 Spożywcze (${foodCats.length})</span><span>${fmtPln(foodPln)} (${foodPct}%)</span></div>
+          ${foodCats.length ? foodCats.map((c) => renderBasketCategoryCardHtml(c, contextKey)).join("") : '<div class="muted-note">Brak pozycji spożywczych.</div>'}
+        </div>
+        <div class="basket-group-col">
+          <div class="basket-group-col-head"><span>🧴 Pozaspożywcze — chemia, zabawki, dom (${nonFoodCats.length})</span><span>${fmtPln(nonFoodPln)} (${nonFoodPct}%)</span></div>
+          ${nonFoodCats.length ? nonFoodCats.map((c) => renderBasketCategoryCardHtml(c, contextKey)).join("") : '<div class="muted-note">Brak pozycji pozaspożywczych.</div>'}
+        </div>
+      </div>`;
+    }
+    containerEl.innerHTML = splitHtml + bodyHtml;
+  }
+
+  function populateMerchantFilterSelect(selEl, merchants) {
+    if (!selEl) return;
+    const prev = selEl.value || "";
+    const list = Array.isArray(merchants) ? merchants : [];
+    selEl.innerHTML =
+      `<option value="">🏪 Wszystkie sklepy (${list.length})</option>` +
+      list
+        .map((m) => `<option value="${esc(m.merchant)}">${esc(m.merchant)} (${m.receipts} par. • ${fmtPln(m.amount_pln)})</option>`)
+        .join("");
+    if (prev && list.some((m) => m.merchant === prev)) {
+      selEl.value = prev;
+    }
+  }
+
+  function renderExpensesBasketSection(rawItemsAn, periodLabel = "") {
+    const box = $("#exp-basket-analytics-box");
+    if (!box) return;
+    populateMerchantFilterSelect($("#exp-basket-merchant"), rawItemsAn?.merchants || []);
+    const gf = $("#exp-basket-group")?.value || "all";
+    const mf = $("#exp-basket-merchant")?.value || "";
+    const filtered = filterBasketAnalyticsClient(rawItemsAn, gf, mf);
+    renderPurchaseCategoriesAnalytics(box, filtered, {
+      periodLabel,
+      groupFilter: gf,
+      contextKey: "expenses",
+    });
+  }
+
+  function applyShoppingAnalyticsPreset(preset) {
+    shoppingAnalyticsState.preset = preset;
+    const now = new Date();
+    const pad2 = (n) => String(n).padStart(2, "0");
+    const fmtD = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+    if (preset === "all") {
+      shoppingAnalyticsState.period_mode = "all";
+      shoppingAnalyticsState.month = "";
+      shoppingAnalyticsState.year = "";
+      shoppingAnalyticsState.date_from = "";
+      shoppingAnalyticsState.date_to = "";
+    } else if (preset === "cur_month") {
+      shoppingAnalyticsState.period_mode = "month";
+      shoppingAnalyticsState.month = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}`;
+      shoppingAnalyticsState.date_from = "";
+      shoppingAnalyticsState.date_to = "";
+    } else if (preset === "prev_month") {
+      const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      shoppingAnalyticsState.period_mode = "month";
+      shoppingAnalyticsState.month = `${prev.getFullYear()}-${pad2(prev.getMonth() + 1)}`;
+      shoppingAnalyticsState.date_from = "";
+      shoppingAnalyticsState.date_to = "";
+    } else {
+      const daysMap = { last_30d: 30, last_90d: 90, last_180d: 180, last_365d: 365 };
+      const dCount = daysMap[preset] || 90;
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (dCount - 1));
+      shoppingAnalyticsState.period_mode = "range";
+      shoppingAnalyticsState.month = "";
+      shoppingAnalyticsState.date_from = fmtD(start);
+      shoppingAnalyticsState.date_to = fmtD(now);
+    }
+    if ($("#shop-an-date-from")) $("#shop-an-date-from").value = shoppingAnalyticsState.date_from;
+    if ($("#shop-an-date-to")) $("#shop-an-date-to").value = shoppingAnalyticsState.date_to;
+    document.querySelectorAll("[data-shop-an-preset]").forEach((b) => {
+      const act = b.dataset.shopAnPreset === preset;
+      b.classList.toggle("btn-primary", act);
+      b.classList.toggle("btn-secondary", !act);
+    });
+  }
+
+  async function loadShoppingAnalyticsPanel() {
+    const box = $("#shop-an-content");
+    if (!box) return;
+    const qs = new URLSearchParams();
+    qs.set("period_mode", shoppingAnalyticsState.period_mode || "all");
+    if (shoppingAnalyticsState.month) qs.set("month", shoppingAnalyticsState.month);
+    if (shoppingAnalyticsState.date_from) qs.set("date_from", shoppingAnalyticsState.date_from);
+    if (shoppingAnalyticsState.date_to) qs.set("date_to", shoppingAnalyticsState.date_to);
+    const group = $("#shop-an-group")?.value || "all";
+    const merchant = $("#shop-an-merchant")?.value || "";
+    const scope = $("#shop-an-scope")?.value || "";
+    qs.set("group", group);
+    if (merchant) qs.set("merchant", merchant);
+    if (scope) qs.set("scope", scope);
+    try {
+      const data = await apiJson(`/api/shopping/analytics?${qs.toString()}`);
+      shoppingAnalyticsCache = data;
+      document.querySelectorAll(".ledger-vault-opt").forEach((el) => {
+        el.hidden = !data.debug_mode;
+      });
+      if (Array.isArray(data.purchase_categories) && data.purchase_categories.length) {
+        purchaseCategoriesCatalog = data.purchase_categories;
+      }
+      populateMerchantFilterSelect($("#shop-an-merchant"), data.items_analytics?.merchants || []);
+      const metaEl = $("#shop-an-period-meta");
+      if (metaEl) {
+        const s = data.items_analytics?.summary || {};
+        metaEl.innerHTML = `Okres: <strong>${esc(data.period_label || "Cała historia")}</strong> • Przeanalizowano <strong>${s.receipts_matched ?? s.receipts_with_items ?? 0}</strong> paragonów (${s.items_count ?? 0} pozycji)${merchant ? ` • Sklep: <strong>${esc(merchant)}</strong>` : ""}`;
+      }
+      renderPurchaseCategoriesAnalytics(box, data.items_analytics, {
+        periodLabel: data.period_label || "",
+        groupFilter: group,
+        contextKey: "shopping",
+      });
+    } catch (err) {
+      box.innerHTML = `<div class="alert alert-err">Błąd ładowania analizy zakupów: ${esc(err.message)}</div>`;
+    }
   }
 
   function renderSingleExpensesTable(data) {
@@ -849,6 +1184,10 @@
           return `<tr><td colspan="5">${esc(String(it))}</td></tr>`;
         }
         const nm = it.name || it.raw_name || "?";
+        const catIcon = it.category_icon || "📦";
+        const catLbl = it.category_label || "Inne";
+        const catColor = it.category_color || "#94a3b8";
+        const catBadge = `<span class="receipt-cat-chip" style="border-color:${esc(catColor)}55;font-size:10.5px;padding:1px 6px">${catIcon} ${esc(catLbl)}</span>`;
         const qtyDisp = formatReceiptQty(it);
         const qNum = Number(it.quantity ?? 1);
         const isWeightOrMulti = (Number.isFinite(qNum) && Math.abs(qNum - 1) > 1e-6) || (it.unit && it.unit !== "szt.");
@@ -862,6 +1201,7 @@
         }
         return `<tr>
           <td>${esc(nm)}</td>
+          <td style="white-space:nowrap">${catBadge}</td>
           <td style="white-space:nowrap">${isWeightOrMulti ? `<span class="pill pill-blue" style="font-size:11px;padding:1px 6px">${esc(qtyDisp)}</span>` : `<span class="muted-note">${esc(qtyDisp)}</span>`}</td>
           <td style="white-space:nowrap;text-align:right" class="muted-note">${esc(up)}</td>
           <td style="white-space:nowrap;text-align:right">${discHtml}</td>
@@ -870,11 +1210,11 @@
       })
       .join("");
     const foot = hasSum
-      ? `<tfoot><tr><td colspan="4" style="text-align:right" class="muted-note">Suma pozycji (${arr.length}):</td><td style="text-align:right"><strong>${fmtPln(totalSum, currency)}</strong></td></tr></tfoot>`
+      ? `<tfoot><tr><td colspan="5" style="text-align:right" class="muted-note">Suma pozycji (${arr.length}):</td><td style="text-align:right"><strong>${fmtPln(totalSum, currency)}</strong></td></tr></tfoot>`
       : "";
     return `<div class="table-wrap mt-8" style="max-height:300px;overflow-y:auto">
       <table class="data-table" style="font-size:12px">
-        <thead><tr><th>Produkt</th><th>Ilość / Waga</th><th style="text-align:right">Cena jedn.</th><th style="text-align:right">Rabat</th><th style="text-align:right">Kwota</th></tr></thead>
+        <thead><tr><th>Produkt</th><th>Kategoria</th><th>Ilość / Waga</th><th style="text-align:right">Cena jedn.</th><th style="text-align:right">Rabat</th><th style="text-align:right">Kwota</th></tr></thead>
         <tbody>${rows}</tbody>
         ${foot}
       </table>
@@ -905,8 +1245,10 @@
         const up = obj.unit_price != null ? obj.unit_price : "";
         const disc = obj.discount ? obj.discount : "";
         const amt = obj.amount != null ? obj.amount : (obj.price != null ? obj.price : "");
-        return `<div class="exp-edit-item-row" style="display:grid;grid-template-columns:1.8fr 0.7fr 0.7fr 0.75fr 0.65fr 0.75fr auto;gap:5px;align-items:center;margin-bottom:5px">
+        const itemCat = obj.item_category || "";
+        return `<div class="exp-edit-item-row" style="display:grid;grid-template-columns:1.5fr 1.15fr 0.6fr 0.62fr 0.65fr 0.58fr 0.65fr auto;gap:4px;align-items:center;margin-bottom:5px">
           <input type="text" class="exp-it-name" placeholder="Produkt" value="${esc(nm)}" style="font-size:12px;padding:4px 6px" />
+          <select class="exp-it-cat" title="Kategoria produktu (Auto = wykrywanie automatyczne)" style="font-size:11px;padding:4px 3px">${purchaseCatOptionsHtml(itemCat, true)}</select>
           <input type="text" class="exp-it-qty" placeholder="Ilość" value="${esc(qVal)}" title="Liczba sztuk lub waga (np. 2, 12, 0.664)" style="font-size:12px;padding:4px 6px" />
           <select class="exp-it-unit" style="font-size:12px;padding:4px 4px">${unitOpts(unit)}</select>
           <input type="text" class="exp-it-up" placeholder="Cena j." value="${esc(up)}" title="Cena jednostkowa" style="font-size:12px;padding:4px 6px" />
@@ -925,6 +1267,7 @@
     const out = [];
     for (const r of rows) {
       const nm = (r.querySelector(".exp-it-name")?.value || "").trim();
+      const itemCat = (r.querySelector(".exp-it-cat")?.value || "").trim();
       const qStr = (r.querySelector(".exp-it-qty")?.value || "").trim().replace(",", ".");
       const unit = (r.querySelector(".exp-it-unit")?.value || "szt.").trim();
       const upStr = (r.querySelector(".exp-it-up")?.value || "").trim().replace(",", ".");
@@ -938,6 +1281,7 @@
       out.push({
         name: nm || "Pozycja",
         raw_name: nm || "Pozycja",
+        item_category: itemCat || null,
         quantity: Number.isFinite(qNum) && qNum > 0 ? qNum : 1,
         unit,
         unit_price: upNum !== null && Number.isFinite(upNum) ? upNum : null,
@@ -1095,6 +1439,14 @@
         ? `<a href="${assetUrl}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm" style="align-self:flex-start;white-space:nowrap" title="Otwórz zarchiwizowany oryginał e-paragonu">📄 Oryginał e-paragonu</a>`
         : "");
     const itemsHtml = renderReceiptItemsTableHtml(ex.items || [], ex.currency || "PLN");
+    const catBreak = Array.isArray(ex.items_category_breakdown) ? ex.items_category_breakdown : [];
+    const catChipsHtml = catBreak.length
+      ? `<div class="receipt-cat-chips">${catBreak
+          .map(
+            (c) => `<span class="receipt-cat-chip" style="border-color:${esc(c.color || "#475569")}66">${c.icon} <strong>${esc(c.label)}</strong>: ${fmtPln(c.amount_pln, ex.currency)} <span class="muted-note">(${c.pct}%)</span></span>`
+          )
+          .join("")}</div>`
+      : "";
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
       ${imgHtml}
       <div style="flex:1;min-width:260px">
@@ -1106,6 +1458,7 @@
           </div>
         </div>
         <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${hasAsset ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
+        ${catChipsHtml}
         ${itemsHtml || '<div class="muted-note mt-4">Brak rozpoznanych pozycji paragonu.</div>'}
       </div>
     </div>`;
@@ -2489,10 +2842,71 @@
         showToast(err.message, true);
       }
     });
+
+    // Purchase & receipt basket category analytics controls
+    ["#exp-basket-group", "#exp-basket-merchant"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => {
+        const an = expensesCache?.analytics || {};
+        renderExpensesBasketSection(an.items_analytics || null, an.period_label || an.month || "");
+      });
+    });
+
+    document.querySelectorAll("[data-shop-an-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        applyShoppingAnalyticsPreset(btn.dataset.shopAnPreset || "all");
+        loadShoppingAnalyticsPanel();
+      });
+    });
+    ["#shop-an-date-from", "#shop-an-date-to"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => {
+        const df = ($("#shop-an-date-from")?.value || "").trim();
+        const dtVal = ($("#shop-an-date-to")?.value || "").trim();
+        shoppingAnalyticsState.preset = "custom";
+        shoppingAnalyticsState.period_mode = df || dtVal ? "range" : "all";
+        shoppingAnalyticsState.month = "";
+        shoppingAnalyticsState.date_from = df;
+        shoppingAnalyticsState.date_to = dtVal;
+        document.querySelectorAll("[data-shop-an-preset]").forEach((b) => {
+          b.classList.remove("btn-primary");
+          b.classList.add("btn-secondary");
+        });
+        loadShoppingAnalyticsPanel();
+      });
+    });
+    ["#shop-an-group", "#shop-an-merchant", "#shop-an-scope"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => loadShoppingAnalyticsPanel());
+    });
+    $("#btn-shop-an-refresh")?.addEventListener("click", () => loadShoppingAnalyticsPanel());
+
+    // Inline 1-click item recategorization inside basket analytics (both Shopping & Expenses tabs)
+    document.addEventListener("change", async (e) => {
+      const sel = e.target?.closest?.(".basket-item-cat-sel");
+      if (!sel) return;
+      const eid = Number(sel.dataset.recatExp || 0);
+      const idx = Number(sel.dataset.recatIdx);
+      const ctxKey = sel.dataset.recatCtx || "expenses";
+      const newCat = sel.value || "";
+      if (!eid || !Number.isFinite(idx)) return;
+      try {
+        await apiJson("/api/expenses/item/recategorize", {
+          method: "POST",
+          body: JSON.stringify({ expense_id: eid, item_index: idx, item_category: newCat }),
+        });
+        showToast(newCat ? "✅ Zaktualizowano kategorię produktu" : "🤖 Przywrócono automatyczną kategorię");
+        if (ctxKey === "shopping") {
+          await loadShoppingAnalyticsPanel();
+        } else {
+          await loadExpensesOverviewOnly();
+        }
+      } catch (err) {
+        showToast(err.message || "Nie udało się zmienić kategorii produktu", true);
+      }
+    });
   });
 
   window.AlfredLedger = {
     loadShoppingTab,
+    loadShoppingAnalyticsPanel,
     loadPantryPanel,
     loadExpensesTab,
     loadEReceiptsPanel,

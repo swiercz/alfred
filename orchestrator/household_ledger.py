@@ -23,6 +23,12 @@ import unicodedata
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Mapping, Sequence
 
+from .purchase_categories import (
+    PURCHASE_ITEM_CATEGORIES,
+    build_receipt_items_analytics,
+    summarize_single_receipt_categories,
+)
+
 log = logging.getLogger("alfred.ledger")
 
 SHOPPING_CATEGORIES: tuple[str, ...] = (
@@ -1031,13 +1037,21 @@ class ExpenseManager:
     @staticmethod
     def _expense_row(r: tuple[Any, ...]) -> dict[str, Any]:
         ben = str(r[18] or "wspolne") if len(r) > 18 else "wspolne"
+        merch_s = str(r[5] or "")
+        cat_s = str(r[4] or "inne")
+        norm_items = ExpenseManager._normalize_expense_items(r[13]) if isinstance(r[13], list) else []
+        item_breakdown = (
+            summarize_single_receipt_categories(norm_items, expense_category=cat_s, merchant=merch_s)
+            if norm_items
+            else []
+        )
         return {
             "expense_id": int(r[0]),
             "title": str(r[1]),
             "amount": float(r[2]),
             "currency": str(r[3] or "PLN"),
-            "category": str(r[4] or "inne"),
-            "merchant": str(r[5] or ""),
+            "category": cat_s,
+            "merchant": merch_s,
             "scope": str(r[6] or "HOUSEHOLD"),
             "paid_by": str(r[7] or "przemek"),
             "beneficiary": ben,
@@ -1047,7 +1061,8 @@ class ExpenseManager:
             "receipt_asset_uri": str(r[10] or "") or None,
             "recurring_id": int(r[11]) if r[11] is not None else None,
             "recurring_period_key": str(r[12] or "") or None,
-            "items": ExpenseManager._normalize_expense_items(r[13]) if isinstance(r[13], list) else [],
+            "items": norm_items,
+            "items_category_breakdown": item_breakdown,
             "l3_fact_id": int(r[14]) if r[14] is not None else None,
             "notes": str(r[15] or ""),
             "created_at": r[16].isoformat() if r[16] else None,
@@ -2051,6 +2066,7 @@ class ExpenseManager:
         mom_delta = round(total - prev_total, 2)
         mom_pct = round((mom_delta / prev_total) * 100.0, 1) if prev_total > 0 else None
         days_in_period = ((end_date - start_date).days + 1) if (start_date and end_date) else None
+        items_analytics = build_receipt_items_analytics(month_items)
 
         return {
             "month": eff_month,
@@ -2085,6 +2101,8 @@ class ExpenseManager:
             "trend": [{"month": mk, "total_pln": trend_map[mk]} for mk in trend_months],
             "categories": list(EXPENSE_CATEGORIES),
             "beneficiaries": [{"id": b, "label": beneficiary_label(b)} for b in EXPENSE_BENEFICIARIES],
+            "items_analytics": items_analytics,
+            "purchase_categories": list(PURCHASE_ITEM_CATEGORIES),
         }
 
     @staticmethod
@@ -2143,6 +2161,19 @@ class ExpenseManager:
         if an["by_category"]:
             top = ", ".join(f"{c['category']}: {format_pln(c['amount'])} ({c['pct']}%)" for c in an["by_category"][:6])
             lines.append(f"Kategorie: {top}.")
+        ia = an.get("items_analytics") or {}
+        ia_sum = ia.get("summary") or {}
+        ia_cats = ia.get("by_category") or []
+        if ia_cats and float(ia_sum.get("grand_items_pln") or 0) > 0:
+            top_ic = ", ".join(
+                f"{c['label']}: {format_pln(c['amount_pln'])} ({c['pct']}%)"
+                for c in ia_cats[:8]
+            )
+            lines.append(
+                f"Struktura koszyka z paragonów ({ia_sum.get('receipts_with_items', 0)} par., {ia_sum.get('items_count', 0)} poz.): "
+                f"Spożywcze {format_pln(ia_sum.get('food_pln', 0))} ({ia_sum.get('food_pct', 0)}%), "
+                f"Pozaspożywcze {format_pln(ia_sum.get('non_food_pln', 0))} ({ia_sum.get('non_food_pct', 0)}%) — {top_ic}."
+            )
         if an.get("by_payer"):
             payers = ", ".join(f"{p['paid_by']}: {format_pln(p['amount'])}" for p in an["by_payer"][:4])
             lines.append(f"Płatnicy (kto zapłacił): {payers}.")

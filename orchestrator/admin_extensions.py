@@ -4574,6 +4574,111 @@ class AdminExtensions:
             "signal_board": exp_board,
         }
 
+    def get_shopping_analytics(
+        self,
+        *,
+        period_mode: str = "all",
+        month: str = "",
+        year: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        scope: str = "",
+        group: str = "all",
+        merchant: str = "",
+    ) -> dict[str, Any]:
+        """Dedicated basket / receipt-items breakdown by granular food & non-food categories."""
+        from .purchase_categories import (  # noqa: PLC0415
+            PURCHASE_ITEM_CATEGORIES,
+            build_receipt_items_analytics,
+        )
+
+        mgr = ExpenseManager(self.ctx.pg)
+        inc_v = bool(self.ctx.debug_mode)
+        eff_mode = (period_mode or "").strip().lower()
+        if not eff_mode:
+            if date_from or date_to:
+                eff_mode = "range"
+            elif year:
+                eff_mode = "year"
+            elif month:
+                eff_mode = "month"
+            else:
+                eff_mode = "all"
+
+        an = mgr.get_analytics(
+            month=month,
+            year=year,
+            date_from=date_from,
+            date_to=date_to,
+            period_mode=eff_mode,
+            include_vaults=inc_v,
+            scope=scope,
+        )
+        exps = mgr.list_expenses(
+            date_from=str(an.get("period_from") or ""),
+            date_to=str(an.get("period_to") or ""),
+            scope=scope,
+            include_vaults=inc_v,
+            limit=5000,
+        )
+        items_an = build_receipt_items_analytics(exps, group_filter=group, merchant_filter=merchant)
+        return {
+            "period_mode": an.get("period_mode"),
+            "period_label": an.get("period_label"),
+            "period_from": an.get("period_from"),
+            "period_to": an.get("period_to"),
+            "group": (group or "all").strip().lower(),
+            "merchant": (merchant or "").strip(),
+            "items_analytics": items_an,
+            "purchase_categories": list(PURCHASE_ITEM_CATEGORIES),
+            "debug_mode": inc_v,
+        }
+
+    def recategorize_expense_item(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Quickly override (or reset to auto) the product category of a single line item inside an expense."""
+        from .purchase_categories import normalize_purchase_category  # noqa: PLC0415
+
+        eid = int(body.get("expense_id") or 0)
+        if eid <= 0:
+            raise ValueError("Wymagane prawidłowe expense_id")
+        raw_idx = body.get("item_index")
+        if raw_idx is None or raw_idx == "":
+            raise ValueError("Wymagany indeks pozycji (item_index)")
+        idx = int(raw_idx)
+        raw_cat = str(body.get("item_category") or "").strip().lower()
+        if raw_cat in ("", "auto", "none", "null"):
+            norm_cat: str | None = None
+        else:
+            norm_cat = normalize_purchase_category(raw_cat)
+            if not norm_cat:
+                raise ValueError(f"Nieznana kategoria produktu: {raw_cat!r}")
+
+        inc_v = bool(self.ctx.debug_mode)
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        with self.ctx.pg._tx() as cur:
+            cur.execute(
+                "SELECT expense_id, scope, items_json FROM expenses WHERE expense_id = %s",
+                (eid,),
+            )
+            row = cur.fetchone()
+        if not row:
+            raise ValueError(f"Nie znaleziono wydatku #{eid}")
+        sc = str(row[1] or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not inc_v:
+            raise PermissionError("Edycja paragonów z sejfu wymaga trybu DEBUG")
+        raw_items = list(row[2]) if isinstance(row[2], list) else []
+        if idx < 0 or idx >= len(raw_items):
+            raise ValueError(f"Pozycja #{idx} poza zakresem (liczba pozycji: {len(raw_items)})")
+        target_it = dict(raw_items[idx]) if isinstance(raw_items[idx], dict) else {"name": str(raw_items[idx])}
+        if norm_cat is None:
+            target_it.pop("item_category", None)
+            target_it.pop("category", None)
+        else:
+            target_it["item_category"] = norm_cat
+        raw_items[idx] = target_it
+        updated = mgr.update_expense(eid, items=raw_items, include_vaults=inc_v)
+        return {"ok": True, "expense": updated, "item_index": idx, "item_category": norm_cat}
+
     def save_receipt_ocr_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         redis_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
         updates: dict[str, Any] = {}
