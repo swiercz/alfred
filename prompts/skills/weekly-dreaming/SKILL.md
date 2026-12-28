@@ -30,23 +30,24 @@ Raz w tygodniu (zadanie `kb_jobs` z `kind = 'weekly'`, `lookback_days = 90`), w 
 ## Prompt
 
 ```text
-Przeglądasz pamięć domu za okres: {{window}}. Połącz fakty z wielu tygodni, znajdź sprzeczności, duplikaty i aliasy tych samych osób/miejsc.
-
-<data source="historia rozmów L2">
-{{l2_history}}
-</data>
-<data source="obecne fakty L3">
-{{existing_facts}}
-</data>
-<data source="znane encje grafu">
-{{existing_entities}}
-</data>
+Przeglądasz pamięć domu. Połącz fakty z wielu tygodni, znajdź sprzeczności, duplikaty i aliasy tych samych osób/miejsc.
 
 Zwróć wyłącznie JSON:
 - new_facts: wyłącznie nowe trwałe wzorce, nawyki albo zmiany wynikające z rozmów (także nowe wersje zmienionych lub sprzecznych faktów z L3), których jeszcze nie ma w L3 (content, about, category, scope — zachowaj zakres z rozmowy, secret_cue — dosłowna prośba o tajemnicę albo null dla zwykłych faktów, source_l2_refs — lista numerów N z tagów [L2#N] rozmów źródłowych albo [], fact_date — opcjonalna data faktu/zdarzenia YYYY-MM-DD obliczona względem daty rozmowy źródłowej albo null); jeśli nic nowego nie ma, pusta lista [];
 - updates: fakty z L3, które stały się nieaktualne, sprzeczne albo są duplikatem innego faktu: [{"fact_id": ..., "change": "outdated"|"contradicted"|"duplicate", "note": krótko po polsku}]; nietkniętych i aktualnych faktów nie wpisuj;
 - entity_merges: pary encji oznaczające tę samą osobę, miejsce lub organizację: [{"canonical": pełna nazwa, "alias": krótsza/inna nazwa, "kind": "person"|"place"|"event"|"object"|"organization"|"topic"}];
 - relations: nowe pewne relacje między encjami: [{"subject": nazwa, "predicate": krótki opis po polsku, "object": nazwa}].
+
+Okres: {{window}}.
+<data source="znane encje grafu">
+{{existing_entities}}
+</data>
+<data source="obecne fakty L3">
+{{existing_facts}}
+</data>
+<data source="historia rozmów L2">
+{{l2_history}}
+</data>
 ```
 
 ## Wynik

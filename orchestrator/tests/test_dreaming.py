@@ -372,18 +372,67 @@ class TestDreamingJob(unittest.TestCase):
         self.assertEqual([len(sids) for sids, _deep in pg.consolidated_sids], [6, 6, 3])
         self.assertEqual(pg.jobs[-1]["status"], "done")
 
-        # 2. Timeout on chunk #2 -> chunk #1 already committed & marked consolidated, status == "partial"
+        # 2. Persistent timeout from call #2 onward -> chunk #1 already committed & marked consolidated, status == "partial"
         pg2 = _FakePG()
         pg2.recent_l2_summaries = lambda **kw: many_l2[: int(kw.get("limit", 100))]  # type: ignore[method-assign]
-        llm_fail = _ChunkCountingLLM(fail_on_call=2)
+
+        class _FailFromCallLLM(_ChunkCountingLLM):
+            def run_skill(self, skill_name, inputs, **_kw):
+                assert skill_name == "knowledge-consolidation"
+                if self.fail_on_call is not None and (self.calls + 1) >= self.fail_on_call:
+                    self.calls += 1
+                    raise TimeoutError("timed out")
+                return super().run_skill(skill_name, inputs, **_kw)
+
+        llm_fail = _FailFromCallLLM(fail_on_call=2)
         job2 = DreamingJob(llm=llm_fail, pg=pg2)
         p_stats = job2.run_consolidation(kind="hourly", lookback_days=1, batch_size=6, max_batch_chars=3200, max_l2=24)
         self.assertEqual(p_stats["batches"], 1)
         self.assertEqual(p_stats["batches_failed"], 1)
+        self.assertGreaterEqual(p_stats["batches_split"], 1)
         self.assertEqual(p_stats["l2_processed"], 6)
         self.assertEqual(len(pg2.consolidated_sids), 1)
         self.assertEqual(len(pg2.consolidated_sids[0][0]), 6)
         self.assertEqual(pg2.jobs[-1]["status"], "partial")
+
+        # 3. Oversized-batch timeout recovers automatically via adaptive bisection!
+        pg3 = _FakePG()
+        pg3.recent_l2_summaries = lambda **kw: many_l2[:4]  # type: ignore[method-assign]
+
+        class _OversizedTimesOutLLM:
+            def __init__(self) -> None:
+                self.calls = 0
+
+            def run_skill(self, skill_name, inputs, **_kw):
+                self.calls += 1
+                # Any batch with > 2 L2 entries simulates a Gemma timeout; <= 2 succeeds!
+                if inputs["l2_summaries"].count("[L2#") > 2:
+                    raise TimeoutError("timed out")
+                payload = {
+                    "new_facts": [
+                        {
+                            "content": f"Fakt po podziale #{self.calls}.",
+                            "about": "remont",
+                            "category": "home",
+                            "scope": "HOUSEHOLD",
+                            "secret_cue": None,
+                            "source_l2_refs": [1],
+                        }
+                    ],
+                    "updates": [],
+                    "entities": [],
+                    "relations": [],
+                }
+                return {"choices": [{"message": {"content": json.dumps(payload, ensure_ascii=False)}}]}
+
+        llm_split = _OversizedTimesOutLLM()
+        job3 = DreamingJob(llm=llm_split, pg=pg3)
+        s_stats = job3.run_consolidation(kind="hourly", lookback_days=1, batch_size=4, max_batch_chars=3200, max_l2=4)
+        self.assertEqual(s_stats["batches_split"], 1)
+        self.assertEqual(s_stats["batches_failed"], 0)
+        self.assertEqual(s_stats["l2_processed"], 4)
+        self.assertEqual(s_stats["new_facts"], 2)
+        self.assertEqual(pg3.jobs[-1]["status"], "done")
 
 
 if __name__ == "__main__":

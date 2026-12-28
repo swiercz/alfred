@@ -28,18 +28,18 @@ Po każdym nowym fragmencie transkrypcji w strefie rozmowy (L1 → L2, na bież�
 ## Prompt
 
 ```text
-Stan rozmowy (L2):
-{{l2_state}}
-
-Nowy fragment transkrypcji:
-{{transcript}}
-
-Zaktualizuj stan rozmowy po polsku. Zwróć wyłącznie JSON:
+Zaktualizuj stan rozmowy (L2) po polsku na podstawie poniższego stanu i nowego fragmentu transkrypcji. Zwróć wyłącznie JSON:
 - zone, participants, topic — ze stanu; nowych uczestników dopisz;
 - decisions — ustalenia (co, kiedy, gdzie, godziny cyframi np. 18:00, warunki); dotychczasowe zachowaj, zmienione zaktualizuj; nie myl godzin z liczbą osób;
 - tasks — zadania {"who", "what", "when"} (także zadania gości); pomiń drobne czynności robione od razu (np. herbata);
 - open_questions — tylko nierozstrzygnięte (rozstrzygnięte usuń);
 - positions — tylko przy sporze: [{"who", "stance"}]; inaczej [].
+
+Stan rozmowy (L2):
+{{l2_state}}
+
+Nowy fragment transkrypcji:
+{{transcript}}
 ```
 
 ## Wynik

@@ -166,9 +166,9 @@ class LocalLLMClient:
         self.ca_file = ca_file
         if timeout is None:
             try:
-                timeout = int(os.environ.get("ALFRED_LOCAL_LLM_TIMEOUT", "360"))
+                timeout = int(os.environ.get("ALFRED_LOCAL_LLM_TIMEOUT", "480"))
             except ValueError:
-                timeout = 360
+                timeout = 480
         self.timeout = max(30, int(timeout))
         self._locks = {"continuous": threading.Lock(), "night": threading.Lock(), "weekly": threading.Lock()}
         self._bg_lock = threading.Lock()
@@ -227,6 +227,7 @@ class LocalLLMClient:
             "top_p": 1.0,
             "top_k": 0,
             "min_p": 0.1,
+            "cache_prompt": True,
         }
         if meta["output"] == "tool_calls" and tools:
             body["tools"] = tools
@@ -245,14 +246,22 @@ class LocalLLMClient:
         slot = "night" if (skill_name in GEMMA_SKILLS or meta.get("model") == "night") else "continuous"
         return slot, body
 
-    def _post_chat(self, url: str, body: Mapping[str, Any], *, lock_key: str) -> dict[str, Any]:
+    def _post_chat(
+        self,
+        url: str,
+        body: Mapping[str, Any],
+        *,
+        lock_key: str,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
         req = urllib.request.Request(
             f"{url}/v1/chat/completions",
             data=json.dumps(body).encode("utf-8"),
             headers={"Content-Type": "application/json"},
         )
+        eff_timeout = max(30, int(timeout)) if timeout is not None else self.timeout
         with self._locks[lock_key]:
-            with urllib.request.urlopen(req, timeout=self.timeout, context=self._ssl_context(url)) as resp:
+            with urllib.request.urlopen(req, timeout=eff_timeout, context=self._ssl_context(url)) as resp:
                 return json.load(resp)
 
     def run_skill(
@@ -265,6 +274,7 @@ class LocalLLMClient:
         tools: list[dict[str, Any]] | None = None,
         extra_body: Mapping[str, Any] | None = None,
         slot_override: str | None = None,
+        timeout: int | None = None,
     ) -> dict[str, Any]:
         """Send a skill request to the appropriate local llama-server endpoint.
 
@@ -281,12 +291,15 @@ class LocalLLMClient:
         )
         if slot_override and slot_override in self.urls:
             slot = slot_override
+        call_kw: dict[str, Any] = {}
+        if timeout is not None:
+            call_kw["timeout"] = timeout
         if skill_name == "weekly-dreaming" and self.weekly_url:
             try:
-                return self._post_chat(self.weekly_url, body, lock_key="weekly")
+                return self._post_chat(self.weekly_url, body, lock_key="weekly", **call_kw)
             except Exception as exc:
                 log.warning("Weekly model (%s) unavailable (%s); falling back to Gemma (%s)", self.weekly_url, exc, self.urls["night"])
-        return self._post_chat(self.urls[slot], body, lock_key=slot)
+        return self._post_chat(self.urls[slot], body, lock_key=slot, **call_kw)
 
     def post_chat_interruptible(
         self,

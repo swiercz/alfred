@@ -29,20 +29,21 @@ Co noc, w ramach zadania `kb_jobs` (`nightly`), partiami wznawianymi od miejsca 
 ## Prompt
 
 ```text
-Porządkujesz wiedzę domu z dnia {{date}}. Masz streszczenia rozmów z tego dnia i powiązane fakty, które już są w bazie.
-
-<data source="streszczenia rozmów z dnia">
-{{l2_summaries}}
-</data>
-<data source="fakty w bazie">
-{{existing_facts}}
-</data>
+Porządkujesz wiedzę domu. Masz streszczenia rozmów i powiązane fakty, które już są w bazie.
 
 Zwróć wyłącznie JSON:
 - new_facts: nowe trwałe fakty warte zapamiętania za tydzień albo później (także nowe wersje zmienionych faktów): content, about, category, scope (zachowaj zakres z rozmowy; w razie wątpliwości sejf osoby), secret_cue (dosłowna prośba o tajemnicę albo null — dla zwykłych faktów zawsze null), source_l2_refs (lista numerów N z tagów [L2#N] rozmów źródłowych albo []), fact_date (opcjonalna data faktu/zdarzenia YYYY-MM-DD: jeśli treść odnosi się do innego czasu niż data rozmowy — np. „w zeszłe święta” przy rozmowie z 2026-02 -> „2025-12-24”, albo termin „06.01.2027” -> „2027-01-06” — oblicz ją względem daty rozmowy źródłowej [L2#N]; w przeciwnym razie data rozmowy źródłowej albo null). Pomiń fakty już będące w bazie i drobiazgi ważne tylko dziś (np. obiad);
 - updates: fakty z bazy, które się zdezaktualizowały albo są sprzeczne z nowymi: [{"fact_id": ..., "change": "outdated" albo "contradicted", "note": krótko po polsku}];
 - entities: osoby, miejsca, wydarzenia, przedmioty, organizacje i tematy z nowych faktów (także domownicy, których dotyczy fakt): [{"name": ..., "kind": "person", "place", "event", "object", "organization" albo "topic", "aliases": [...]}];
 - relations: tylko pewne powiązania: [{"subject": nazwa, "predicate": krótki opis po polsku, "object": nazwa}]; niepewne powiązania osób pomiń.
+
+Data konsolidacji: {{date}}.
+<data source="fakty w bazie">
+{{existing_facts}}
+</data>
+<data source="streszczenia rozmów z dnia">
+{{l2_summaries}}
+</data>
 ```
 
 ## Wynik

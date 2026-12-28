@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import functools
 import hashlib
@@ -19,7 +20,9 @@ import inspect
 import json
 import logging
 import re
+import socket
 import time
+import urllib.error
 from typing import Any, Sequence
 
 from .classifier import AdaptiveQueryClassifier
@@ -64,15 +67,15 @@ _WORD_RE = re.compile(r"[a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ0-9]{4,}")
 def _chunk_l2_rows(
     rows: Sequence[dict[str, Any]],
     *,
-    max_items: int = 4,
-    max_chars: int = 2400,
-    max_summary_chars: int = 1000,
+    max_items: int = 2,
+    max_chars: int = 1200,
+    max_summary_chars: int = 600,
 ) -> list[list[dict[str, Any]]]:
     """Split L2 threads into Gemma-safe batches bounded by both item count and total characters."""
     if not rows:
         return []
     cap_items = max(1, int(max_items))
-    cap_chars = max(600, int(max_chars))
+    cap_chars = max(400, int(max_chars))
     chunks: list[list[dict[str, Any]]] = []
     cur: list[dict[str, Any]] = []
     cur_chars = 0
@@ -96,8 +99,8 @@ def _select_existing_l3_context(
     l3_rows: Sequence[Any],
     batch_rows: Sequence[dict[str, Any]],
     *,
-    max_facts: int = 35,
-    max_chars: int = 2400,
+    max_facts: int = 16,
+    max_chars: int = 1100,
 ) -> str:
     """Select a bounded, high-relevance subset of existing L3 facts for a consolidation chunk."""
     if not l3_rows:
@@ -132,6 +135,74 @@ def _select_existing_l3_context(
         out_lines.append(ln)
         total_chars += len(ln) + 1
     return "\n".join(out_lines) if out_lines else "brak"
+
+
+def _select_existing_kg_entities(
+    ent_rows: Sequence[Mapping[str, Any]],
+    batch_rows: Sequence[dict[str, Any]],
+    *,
+    max_entities: int = 40,
+    max_chars: int = 800,
+) -> str:
+    """Select a compact, batch-relevant subset of KG entities so Gemma weekly prompts stay fast."""
+    if not ent_rows:
+        return "brak"
+    core_names = {"przemek", "marta", "romek"}
+    batch_tokens = {
+        m.group(0).lower()
+        for r in batch_rows
+        for m in _WORD_RE.finditer(f"{r.get('topic') or ''} {r.get('summary') or ''}")
+    }
+    scored: list[tuple[int, int, int, Mapping[str, Any]]] = []
+    for idx, e in enumerate(ent_rows):
+        nm = str(e.get("name") or "").strip()
+        if not nm:
+            continue
+        is_core = 1 if nm.lower() in core_names else 0
+        toks = {m.group(0).lower() for m in _WORD_RE.finditer(nm)}
+        overlap = len(batch_tokens & toks) if batch_tokens else 0
+        scored.append((is_core, overlap, -idx, e))
+    scored.sort(key=lambda t: (t[0], t[1], t[2]), reverse=True)
+
+    parts: list[str] = []
+    total = 0
+    for _c, _ov, _ni, e in scored[:max_entities]:
+        piece = f"{e.get('kind', 'topic')}: {e.get('name', '')}"
+        if parts and total + len(piece) + 2 > max_chars:
+            break
+        parts.append(piece)
+        total += len(piece) + 2
+    return "; ".join(parts) if parts else "brak"
+
+
+def _is_retriable_batch_error(exc: BaseException) -> bool:
+    """True when an LLM batch failure is a timeout or truncated/malformed JSON that bisection can recover."""
+    if isinstance(exc, (TimeoutError, socket.timeout, json.JSONDecodeError)):
+        return True
+    if isinstance(exc, urllib.error.URLError) and isinstance(getattr(exc, "reason", None), (TimeoutError, socket.timeout)):
+        return True
+    msg = str(exc).lower()
+    return "timed out" in msg or "timeout" in msg or "json" in msg
+
+
+def _parse_json_object(raw: str) -> dict[str, Any]:
+    """Parse JSON object from LLM output, tolerating accidental markdown code fences."""
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", s)
+        s = re.sub(r"\s*```$", "", s).strip()
+    try:
+        parsed = json.loads(s)
+    except json.JSONDecodeError:
+        a = s.find("{")
+        b = s.rfind("}")
+        if a >= 0 and b > a:
+            parsed = json.loads(s[a : b + 1])
+        else:
+            raise
+    if not isinstance(parsed, dict):
+        raise json.JSONDecodeError("Expected JSON object", s, 0)
+    return parsed
 
 
 def _enforce_dreaming_scope(nf: dict[str, Any]) -> tuple[str, str]:
@@ -662,6 +733,27 @@ class DreamingJob:
             self.pg.mark_router_sample_processed(sample_id)
         return labeled
 
+    def _call_skill(
+        self,
+        skill_name: str,
+        inputs: dict[str, Any],
+        *,
+        extra_body: dict[str, Any] | None = None,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
+        """Invoke `self.llm.run_skill` forwarding `extra_body`/`timeout` only when supported (mock-safe)."""
+        kwargs: dict[str, Any] = {}
+        try:
+            sig = inspect.signature(self.llm.run_skill)
+            has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+            if extra_body is not None and (has_varkw or "extra_body" in sig.parameters):
+                kwargs["extra_body"] = extra_body
+            if timeout is not None and (has_varkw or "timeout" in sig.parameters):
+                kwargs["timeout"] = timeout
+        except (TypeError, ValueError):
+            pass
+        return self.llm.run_skill(skill_name, inputs, **kwargs)
+
     @_with_dreaming_lease("consolidation_l2_l3")
     def run_consolidation(
         self,
@@ -671,16 +763,19 @@ class DreamingJob:
         lookback_hours: int | None = None,
         date_label: str | None = None,
         only_pending: bool = True,
-        batch_size: int = 4,
-        max_batch_chars: int = 2400,
+        batch_size: int = 2,
+        max_batch_chars: int = 1200,
         max_l2: int = 100,
+        adaptive_split: bool = True,
     ) -> dict[str, Any]:
-        """Run `knowledge-consolidation` on Gemma-4-12B in small resumable batches.
+        """Run `knowledge-consolidation` on Gemma-4-12B in small resumable, KV-cache-friendly batches.
 
-        Each batch is bounded by both item count (`batch_size`) and character budget (`max_batch_chars`)
-        so Gemma on 5 CPU cores never exceeds the HTTP timeout, and every completed batch commits its
-        L3 facts, KG entities/relations, M:N lineage links, and `consolidated_at` watermark immediately
-        (strictly monotonic, resumable progress — no retry snowballing).
+        Each batch is bounded by item count (`batch_size=2`) and character budget (`max_batch_chars=1200`)
+        so Gemma on 5 CPU cores completes well under the HTTP timeout (~80–150s vs 480s timeout).
+        If an unusually dense batch still hits a timeout or JSON parse error, `adaptive_split` automatically
+        bisects it into smaller halves (down to a compact single-row retry) before failing, and every
+        completed batch commits its L3 facts, KG entities/relations, M:N lineage links, and `consolidated_at`
+        watermark immediately.
         """
         l2_limit = max(1, int(max_l2))
         if hasattr(self.pg, "fetch_l2_for_consolidation"):
@@ -696,15 +791,16 @@ class DreamingJob:
         else:
             l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=l2_limit)
         l3_rows = list(self.pg.recent_l3_facts(days=max(lookback_days, 90)))
-        chunks = _chunk_l2_rows(l2_rows, max_items=batch_size, max_chars=max_batch_chars)
+        initial_chunks = _chunk_l2_rows(l2_rows, max_items=batch_size, max_chars=max_batch_chars)
         stats: dict[str, Any] = {
             "stage": "l2_to_l3",
             "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
             "l2_processed": 0,
             "batches": 0,
-            "batches_total": len(chunks),
+            "batches_total": len(initial_chunks),
             "batches_failed": 0,
+            "batches_split": 0,
             "existing_l3_count": len(l3_rows),
             "new_facts": 0,
             "corroborated": 0,
@@ -727,7 +823,14 @@ class DreamingJob:
                 person_reg_l3 = None
         _core_names = {"przemek", "marta", "romek"}
 
-        for chunk_idx, chunk in enumerate(chunks, start=1):
+        queue: collections.deque[tuple[list[dict[str, Any]], bool]] = collections.deque(
+            (c, False) for c in initial_chunks
+        )
+        attempt_idx = 0
+
+        while queue:
+            chunk, minimal_mode = queue.popleft()
+            attempt_idx += 1
             idx_to_sid: dict[int, str] = {}
             sid_to_scope: dict[str, str] = {}
             sid_to_ts: dict[str, dt.datetime] = {}
@@ -742,25 +845,57 @@ class DreamingJob:
                     if r_ts is not None:
                         sid_to_ts[sid] = r_ts
                 day = r_ts.strftime("%Y-%m-%d") if r_ts is not None else str(r.get("updated_at") or "")[:10]
-                l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {r['summary']}")
+                summ = str(r.get("summary") or "")
+                if minimal_mode and len(summ) > 400:
+                    summ = summ[:400] + "…"
+                l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {summ}")
             l2_text = "\n".join(l2_lines)
-            l3_text = _select_existing_l3_context(l3_rows, chunk)
+            l3_text = "brak" if minimal_mode else _select_existing_l3_context(l3_rows, chunk, max_facts=16, max_chars=1100)
 
             try:
-                resp = self.llm.run_skill(
+                resp = self._call_skill(
                     "knowledge-consolidation",
                     {"date": today, "l2_summaries": l2_text, "existing_facts": l3_text},
+                    extra_body={"max_tokens": 800 if minimal_mode else 1200, "cache_prompt": True},
+                    timeout=480,
                 )
-                parsed = json.loads(resp["choices"][0]["message"]["content"])
+                parsed = _parse_json_object(resp["choices"][0]["message"]["content"])
             except Exception as exc:
+                if adaptive_split and _is_retriable_batch_error(exc):
+                    if len(chunk) > 1:
+                        mid = len(chunk) // 2
+                        stats["batches_split"] += 1
+                        log.warning(
+                            "L2->L3 batch #%d (%d L2 rows, %d chars) hit %s — bisecting into %d + %d and retrying",
+                            attempt_idx,
+                            len(chunk),
+                            len(l2_text),
+                            exc,
+                            mid,
+                            len(chunk) - mid,
+                        )
+                        queue.appendleft((chunk[mid:], False))
+                        queue.appendleft((chunk[:mid], False))
+                        continue
+                    if not minimal_mode and l3_text != "brak":
+                        stats["batches_split"] += 1
+                        log.warning(
+                            "L2->L3 single-row batch #%d (%d chars) hit %s — retrying in minimal context mode",
+                            attempt_idx,
+                            len(l2_text),
+                            exc,
+                        )
+                        queue.appendleft((chunk, True))
+                        continue
+
                 stats["batches_failed"] += 1
                 stats["error"] = str(exc)
                 log.warning(
-                    "L2->L3 consolidation batch %d/%d failed (%d L2 rows, %d chars): %s",
-                    chunk_idx,
-                    len(chunks),
+                    "L2->L3 consolidation batch #%d failed (%d L2 rows, %d chars, minimal=%s): %s",
+                    attempt_idx,
                     len(chunk),
                     len(l2_text),
+                    minimal_mode,
                     exc,
                 )
                 if stats["batches"] == 0:
@@ -784,6 +919,8 @@ class DreamingJob:
             default_kg_scope = batch_priv_scopes[0] if (batch_priv_scopes and "HOUSEHOLD" not in batch_scopes) else "HOUSEHOLD"
 
             for nf in parsed.get("new_facts", []):
+                if not isinstance(nf, dict):
+                    continue
                 raw_content = str(nf.get("content", ""))
                 if person_reg_l3 is not None and raw_content:
                     raw_content = person_reg_l3.replace_known_phones_in_text(raw_content)
@@ -834,6 +971,8 @@ class DreamingJob:
                 stats["new_facts"] += 1
 
             for upd in parsed.get("updates", []):
+                if not isinstance(upd, dict):
+                    continue
                 if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
                     self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
                 stats["updates"] += 1
@@ -859,18 +998,21 @@ class DreamingJob:
                 return "HOUSEHOLD", l3_ids, l2_ids
 
             for ent in parsed.get("entities", []):
-                ename = str(ent["name"])
+                if not isinstance(ent, dict) or not str(ent.get("name") or "").strip():
+                    continue
+                ename = str(ent["name"]).strip()
                 if person_reg_l3 is not None:
                     ename = person_reg_l3.replace_known_phones_in_text(ename)
                 e_aliases = [
                     person_reg_l3.replace_known_phones_in_text(str(a)) if person_reg_l3 is not None else str(a)
                     for a in (ent.get("aliases") or [])
+                    if str(a or "").strip()
                 ]
                 e_scope, l3_ids, l2_ids = _match_kg_scope_and_targets([ename, *e_aliases])
                 if ename.strip().lower() in _core_names:
                     e_scope = "HOUSEHOLD"
                 eid = self.pg.upsert_kg_entity(
-                    kind=ent["kind"], name=ename, aliases=e_aliases, scope=e_scope
+                    kind=str(ent.get("kind") or "topic"), name=ename, aliases=e_aliases, scope=e_scope
                 )
                 if eid and hasattr(self.pg, "link_kg_entity_targets") and (l3_ids or l2_ids):
                     self.pg.link_kg_entity_targets(int(eid), l3_ids=l3_ids, l2_session_ids=l2_ids, scope=e_scope)
@@ -897,14 +1039,19 @@ class DreamingJob:
                 return "HOUSEHOLD"
 
             for rel in parsed.get("relations", []):
-                rsub = str(rel["subject"])
-                robj = str(rel["object"])
+                if not isinstance(rel, dict):
+                    continue
+                rsub = str(rel.get("subject") or "").strip()
+                rpred = str(rel.get("predicate") or "").strip()
+                robj = str(rel.get("object") or "").strip()
+                if not (rsub and rpred and robj):
+                    continue
                 if person_reg_l3 is not None:
                     rsub = person_reg_l3.replace_known_phones_in_text(rsub)
                     robj = person_reg_l3.replace_known_phones_in_text(robj)
                 r_scope = _match_relation_scope(rsub, robj)
                 self.pg.upsert_kg_relation(
-                    subject=rsub, predicate=rel["predicate"], obj=robj, scope=r_scope
+                    subject=rsub, predicate=rpred, obj=robj, scope=r_scope
                 )
                 stats["relations"] += 1
 
@@ -919,16 +1066,16 @@ class DreamingJob:
     @_with_dreaming_lease("hourly_l3")
     def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
         """Hourly daytime job on Gemma-4-12B: compress unlinked L1 + chats -> L2, then extract L3 in safe resumable chunks."""
-        l1_l2 = self.compress_l1_to_l2(max_batches=8, include_chats=True, max_chat_batches=8)
+        l1_l2 = self.compress_l1_to_l2(max_batches=6, include_chats=True, max_chat_batches=6)
         cons = self.run_consolidation(
             kind="hourly",
             lookback_days=1,
             lookback_hours=lookback_hours,
             date_label=date_label,
             only_pending=True,
-            batch_size=4,
-            max_batch_chars=2400,
-            max_l2=16,
+            batch_size=2,
+            max_batch_chars=1200,
+            max_l2=12,
         )
         return {"l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
@@ -936,14 +1083,14 @@ class DreamingJob:
     def run_nightly(self) -> dict[str, Any]:
         """Nightly dreaming: train router classifier, compress pending L1 + chats -> L2, consolidate pending L2 -> L3 in batches."""
         labeled = self.train_classifier_from_queue()
-        l1_l2 = self.compress_l1_to_l2(max_batches=20, include_chats=True, max_chat_batches=20)
+        l1_l2 = self.compress_l1_to_l2(max_batches=16, include_chats=True, max_chat_batches=16)
         cons = self.run_consolidation(
             kind="nightly",
             lookback_days=1,
             only_pending=True,
-            batch_size=4,
-            max_batch_chars=2400,
-            max_l2=64,
+            batch_size=2,
+            max_batch_chars=1200,
+            max_l2=48,
         )
         return {"router_labeled": labeled, "l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
@@ -954,11 +1101,12 @@ class DreamingJob:
         lookback_days: int = 90,
         batch_size: int | None = None,
         only_pending: bool = False,
+        adaptive_split: bool = True,
     ) -> dict[str, Any]:
         """Weekly deep dreaming: 90-day lookback in resumable batches using `weekly-dreaming` (Qwen3.8-Flash / Gemma fallback)."""
         has_fast_weekly = bool(getattr(self.llm, "weekly_url", None))
-        eff_batch_size = int(batch_size) if batch_size is not None else (30 if has_fast_weekly else 6)
-        eff_max_chars = 12000 if has_fast_weekly else 3000
+        eff_batch_size = int(batch_size) if batch_size is not None else (20 if has_fast_weekly else 2)
+        eff_max_chars = 10000 if has_fast_weekly else 1200
         if hasattr(self.pg, "fetch_l2_for_consolidation"):
             l2_rows = self.pg.fetch_l2_for_consolidation(
                 days=lookback_days,
@@ -973,8 +1121,11 @@ class DreamingJob:
             "stage": "weekly_deep",
             "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
+            "l2_processed": 0,
             "existing_l3_count": len(l3_rows),
             "batches": 0,
+            "batches_failed": 0,
+            "batches_split": 0,
             "new_facts": 0,
             "corroborated": 0,
             "l3_links_created": 0,
@@ -987,17 +1138,16 @@ class DreamingJob:
             return stats
 
         existing_ent_rows = self.pg.list_kg_entities(limit=200) if hasattr(self.pg, "list_kg_entities") else []
-        existing_ent_text = (
-            "; ".join(f"{e['kind']}: {e['name']}" for e in existing_ent_rows)
-            if existing_ent_rows
-            else "brak"
-        )
         existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
         window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
-        batches = _chunk_l2_rows(l2_rows, max_items=eff_batch_size, max_chars=eff_max_chars) or [[]]
+        initial_batches = _chunk_l2_rows(l2_rows, max_items=eff_batch_size, max_chars=eff_max_chars) or [[]]
+        queue: collections.deque[tuple[list[dict[str, Any]], bool]] = collections.deque(
+            (b, False) for b in initial_batches
+        )
 
         try:
-            for batch in batches:
+            while queue:
+                batch, minimal_mode = queue.popleft()
                 idx_to_sid: dict[int, str] = {}
                 sid_to_scope: dict[str, str] = {}
                 sid_to_ts: dict[str, dt.datetime] = {}
@@ -1014,29 +1164,78 @@ class DreamingJob:
                             sid_to_ts[sid] = r_ts
                         batch_sids.append(sid)
                     day_s = r_ts.strftime("%Y-%m-%d") if r_ts is not None else str(r.get("updated_at") or "")[:10]
+                    summ = str(r.get("summary") or "")
+                    if minimal_mode and len(summ) > 400:
+                        summ = summ[:400] + "…"
                     b_lines.append(
-                        f"[L2#{idx} | {day_s} | {r['zone']} | {r_scope}] {r['topic']}: {r['summary']}"
+                        f"[L2#{idx} | {day_s} | {r['zone']} | {r_scope}] {r['topic']}: {summ}"
                     )
                 l2_text = "\n".join(b_lines) if b_lines else "brak nowych rozmów"
-                l3_text = _select_existing_l3_context(
-                    l3_rows,
-                    batch,
-                    max_facts=120 if has_fast_weekly else 60,
-                    max_chars=9000 if has_fast_weekly else 4200,
+                l3_text = (
+                    "brak"
+                    if minimal_mode
+                    else _select_existing_l3_context(
+                        l3_rows,
+                        batch,
+                        max_facts=100 if has_fast_weekly else 18,
+                        max_chars=8000 if has_fast_weekly else 1200,
+                    )
                 )
-                resp = self.llm.run_skill(
-                    "weekly-dreaming",
-                    {
-                        "window": window,
-                        "l2_history": l2_text,
-                        "existing_facts": l3_text,
-                        "existing_entities": existing_ent_text,
-                    },
+                existing_ent_text = (
+                    "brak"
+                    if minimal_mode
+                    else _select_existing_kg_entities(
+                        existing_ent_rows,
+                        batch,
+                        max_entities=120 if has_fast_weekly else 40,
+                        max_chars=2800 if has_fast_weekly else 800,
+                    )
                 )
-                parsed = json.loads(resp["choices"][0]["message"]["content"])
+                try:
+                    resp = self._call_skill(
+                        "weekly-dreaming",
+                        {
+                            "window": window,
+                            "l2_history": l2_text,
+                            "existing_facts": l3_text,
+                            "existing_entities": existing_ent_text,
+                        },
+                        extra_body={
+                            "max_tokens": 2000 if has_fast_weekly else (800 if minimal_mode else 1200),
+                            "cache_prompt": True,
+                        },
+                        timeout=600 if has_fast_weekly else 480,
+                    )
+                    parsed = _parse_json_object(resp["choices"][0]["message"]["content"])
+                except Exception as exc:
+                    if adaptive_split and _is_retriable_batch_error(exc):
+                        if len(batch) > 1:
+                            mid = len(batch) // 2
+                            stats["batches_split"] += 1
+                            log.warning(
+                                "Weekly batch (%d L2 rows) hit %s — bisecting into %d + %d",
+                                len(batch),
+                                exc,
+                                mid,
+                                len(batch) - mid,
+                            )
+                            queue.appendleft((batch[mid:], False))
+                            queue.appendleft((batch[:mid], False))
+                            continue
+                        if not minimal_mode and (l3_text != "brak" or existing_ent_text != "brak"):
+                            stats["batches_split"] += 1
+                            log.warning("Weekly 1-row batch hit %s — retrying in minimal mode", exc)
+                            queue.appendleft((batch, True))
+                            continue
+                    stats["batches_failed"] += 1
+                    raise
+
                 stats["batches"] += 1
+                stats["l2_processed"] += len(batch)
 
                 for nf in parsed.get("new_facts", []):
+                    if not isinstance(nf, dict):
+                        continue
                     key = _norm_fact_key(nf.get("content", ""))
                     if not key:
                         continue
@@ -1077,6 +1276,8 @@ class DreamingJob:
                     stats["new_facts"] += 1
 
                 for upd in parsed.get("updates", []):
+                    if not isinstance(upd, dict):
+                        continue
                     if hasattr(self.pg, "flag_l3_fact") and upd.get("fact_id") and upd.get("change"):
                         self.pg.flag_l3_fact(int(upd["fact_id"]), str(upd["change"]))
                     stats["updates"] += 1
@@ -1084,13 +1285,22 @@ class DreamingJob:
                 b_priv = sorted(sc for sc in b_scopes if sc.startswith("PRIVATE:"))
                 b_def_kg_scope = b_priv[0] if (b_priv and "HOUSEHOLD" not in b_scopes) else "HOUSEHOLD"
                 for m in parsed.get("entity_merges", []):
-                    cname = str(m["canonical"])
+                    if not isinstance(m, dict) or not str(m.get("canonical") or "").strip() or not str(m.get("alias") or "").strip():
+                        continue
+                    cname = str(m["canonical"]).strip()
                     m_scope = "HOUSEHOLD" if cname.strip().lower() in {"przemek", "marta", "romek"} else b_def_kg_scope
-                    self.pg.upsert_kg_entity(kind=m["kind"], name=cname, aliases=[m["alias"]], scope=m_scope)
+                    self.pg.upsert_kg_entity(kind=str(m.get("kind") or "topic"), name=cname, aliases=[str(m["alias"]).strip()], scope=m_scope)
                     stats["entity_merges"] += 1
                 for rel in parsed.get("relations", []):
+                    if not isinstance(rel, dict):
+                        continue
+                    rsub = str(rel.get("subject") or "").strip()
+                    rpred = str(rel.get("predicate") or "").strip()
+                    robj = str(rel.get("object") or "").strip()
+                    if not (rsub and rpred and robj):
+                        continue
                     self.pg.upsert_kg_relation(
-                        subject=rel["subject"], predicate=rel["predicate"], obj=rel["object"], scope=b_def_kg_scope
+                        subject=rsub, predicate=rpred, obj=robj, scope=b_def_kg_scope
                     )
                     stats["relations"] += 1
 

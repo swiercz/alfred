@@ -1509,8 +1509,16 @@ class MatrixReadOnlyIngestor:
         joined = sanitize_untrusted("\n".join(lines))
         is_fresh_batch = bool(recent_lines) and (latest_sent_at is not None and latest_sent_at >= fresh_cutoff)
 
+        dreaming_busy = False
+        try:
+            from .priority_guard import get_priority_guard
+
+            dreaming_busy = bool(get_priority_guard().status().dreaming_active)
+        except Exception:
+            dreaming_busy = False
+
         action_today = False
-        if is_fresh_batch:
+        if is_fresh_batch and not dreaming_busy:
             triage_input = sanitize_untrusted("\n".join(recent_lines))
             try:
                 triage_resp = self.llm.run_skill(
@@ -1525,25 +1533,28 @@ class MatrixReadOnlyIngestor:
 
         summary_text = ""
         deadline: str | None = None
-        try:
-            digest_resp = self.llm.run_skill(
-                "message-digest",
-                {"today": today_str, "audience": audience, "source": source, "messages": joined},
-            )
-            digest = _extract_llm_json(digest_resp)
-            if isinstance(digest, dict):
-                parts = [str(digest.get("summary") or "").strip()]
-                pts = [str(p).strip() for p in (digest.get("points") or []) if str(p).strip()]
-                if pts:
-                    parts.append("; ".join(pts))
-                if digest.get("action"):
-                    parts.append(f"Działanie: {digest['action']}")
-                summary_text = " ".join(p for p in parts if p).strip()
-                due_val = digest.get("due")
-                deadline = str(due_val).strip() if due_val else None
-        except Exception as exc:
-            self.stats["errors"] += 1
-            log.warning("Gemma message-digest failed for %s: %s", source, exc)
+        if not dreaming_busy:
+            try:
+                digest_resp = self.llm.run_skill(
+                    "message-digest",
+                    {"today": today_str, "audience": audience, "source": source, "messages": joined},
+                )
+                digest = _extract_llm_json(digest_resp)
+                if isinstance(digest, dict):
+                    parts = [str(digest.get("summary") or "").strip()]
+                    pts = [str(p).strip() for p in (digest.get("points") or []) if str(p).strip()]
+                    if pts:
+                        parts.append("; ".join(pts))
+                    if digest.get("action"):
+                        parts.append(f"Działanie: {digest['action']}")
+                    summary_text = " ".join(p for p in parts if p).strip()
+                    due_val = digest.get("due")
+                    deadline = str(due_val).strip() if due_val else None
+            except Exception as exc:
+                self.stats["errors"] += 1
+                log.warning("Gemma message-digest failed for %s: %s", source, exc)
+        else:
+            log.debug("Deferring Gemma message-digest for %s while dreaming lease is active", source)
 
         if not summary_text:
             summary_text = f"{source} — {first.sender_name}: {first.content[:180]}"
