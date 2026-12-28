@@ -944,20 +944,49 @@
                 <h2>💰 Przegląd wydatków i stałych zobowiązań</h2>
                 <div class="muted-note mt-4">Zbiorcze zestawienie wydatków jednorazowych, paragonów (Signal + upload w panelu, lokalny OCR Gemma-4-12B), stałych i zmiennych rachunków powtarzalnych (kategoria pamięci <code>finance</code>).</div>
               </div>
-              <div class="btn-row" style="flex-wrap:wrap">
-                <button type="button" id="btn-exp-month-prev" class="btn btn-secondary btn-sm" title="Poprzedni miesiąc">◀</button>
-                <input type="month" id="exp-month-picker" />
-                <button type="button" id="btn-exp-month-next" class="btn btn-secondary btn-sm" title="Następny miesiąc">▶</button>
-                <button type="button" id="btn-exp-month-today" class="btn btn-secondary btn-sm" title="Bieżący miesiąc">Dzisiaj</button>
-                <select id="exp-filter-scope">
+              <div class="btn-row" style="flex-wrap:wrap;align-items:center;gap:6px">
+                <select id="exp-ov-period-mode" class="select-sm" title="Tryb okresu podsumowania (niezależny od pojedynczych paragonów)">
+                  <option value="month" selected>📅 Miesiąc</option>
+                  <option value="year">📆 Rok</option>
+                  <option value="range">🗓️ Zakres dat</option>
+                  <option value="all">🌐 Cała historia</option>
+                </select>
+                <span id="exp-ov-month-wrap" class="btn-row" style="gap:4px">
+                  <button type="button" id="btn-exp-month-prev" class="btn btn-secondary btn-sm" title="Poprzedni miesiąc">◀</button>
+                  <input type="month" id="exp-month-picker" />
+                  <button type="button" id="btn-exp-month-next" class="btn btn-secondary btn-sm" title="Następny miesiąc">▶</button>
+                </span>
+                <span id="exp-ov-year-wrap" class="btn-row hidden" style="gap:4px">
+                  <button type="button" id="btn-exp-year-prev" class="btn btn-secondary btn-sm" title="Poprzedni rok">◀</button>
+                  <input type="number" id="exp-year-picker" min="2020" max="2035" step="1" style="width:86px" title="Wybierz rok" />
+                  <button type="button" id="btn-exp-year-next" class="btn btn-secondary btn-sm" title="Następny rok">▶</button>
+                </span>
+                <span id="exp-ov-range-wrap" class="btn-row hidden" style="gap:4px;align-items:center">
+                  <input type="date" id="exp-ov-date-from" style="width:136px" title="Data od" />
+                  <span class="muted-note">–</span>
+                  <input type="date" id="exp-ov-date-to" style="width:136px" title="Data do" />
+                </span>
+                <select id="exp-filter-scope" title="Zakres pamięci dla podsumowania">
                   <option value="">Wszystkie widoczne</option>
                   <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
                   <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
                   <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
                 </select>
-                <button type="button" id="btn-exp-export-csv" class="btn btn-secondary btn-sm" title="Eksportuj wydatki do CSV (Excel)">⬇️ CSV</button>
+                <button type="button" id="btn-exp-export-csv" class="btn btn-secondary btn-sm" title="Eksportuj wybrany okres podsumowania do CSV">⬇️ CSV</button>
                 <button type="button" id="btn-exp-sync-signal" class="btn btn-secondary btn-sm">📲 Odśwież na Signal</button>
               </div>
+            </div>
+            <div id="exp-ov-presets" class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+              <button type="button" class="btn btn-primary btn-xs" data-exp-preset="cur_month">Bieżący mies.</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="prev_month">Poprzedni mies.</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="last_30d">Ostatnie 30 dni</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="last_90d">Ostatnie 90 dni</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="ytd">Ten rok (YTD)</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="cur_year">Cały rok</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="prev_year">Poprzedni rok</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="last_365d">Ostatnie 12 mies.</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-exp-preset="all">Cała historia</button>
+              <span class="muted-note" style="font-size:11px;margin-left:auto">Niezależny od filtrów pojedynczych paragonów</span>
             </div>
             <div class="grid-4 mt-12" id="exp-kpi-cards"></div>
           </div>
@@ -980,7 +1009,7 @@
 
           <div class="grid-2 mt-12">
             <div class="card">
-              <h3>📈 Trend miesięczny (ostatnie 6 miesięcy, PLN)</h3>
+              <h3 id="exp-trend-title">📈 Trend miesięczny (ostatnie 6 miesięcy, PLN)</h3>
               <div id="exp-trend-chart" class="mt-8"></div>
             </div>
             <div class="card">
@@ -1097,6 +1126,12 @@
             </form>
 
             <div class="btn-row mt-12" style="flex-wrap:wrap">
+              <select id="exp-single-filter-scope" title="Zakres pojedynczych wydatków (niezależny od podsumowania)">
+                <option value="">Wszystkie widoczne</option>
+                <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+              </select>
               <select id="exp-filter-cat">
                 <option value="all">Wszystkie kategorie</option>
                 <option value="spożywcze">spożywcze</option>

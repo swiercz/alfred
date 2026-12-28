@@ -855,5 +855,140 @@ class TestTurnHandlerExpenseSafety(unittest.TestCase):
         self.assertEqual(its[4]["quantity_display"], "1,077 l")
 
 
+class TestExpensesOverviewFlexiblePeriodAndDecoupling(unittest.TestCase):
+    def test_analytics_supports_month_year_range_and_all_periods_independently(self) -> None:
+        import contextlib
+        from pathlib import Path
+        from unittest.mock import patch
+        from orchestrator.admin_extensions import AdminExtensions
+
+        sample_expenses = [
+            {"expense_id": 1, "title": "Lidl Oct", "amount": 100.0, "currency": "PLN", "category": "spożywcze", "merchant": "Lidl", "scope": "HOUSEHOLD", "paid_by": "przemek", "beneficiary": "wspolne", "expense_date": "2026-10-05", "source": "eparagon_lidl", "receipt_asset_uri": None, "recurring_id": None, "items": [], "notes": ""},
+            {"expense_id": 2, "title": "Lidl Nov", "amount": 200.0, "currency": "PLN", "category": "spożywcze", "merchant": "Lidl", "scope": "HOUSEHOLD", "paid_by": "marta", "beneficiary": "wspolne", "expense_date": "2026-11-15", "source": "eparagon_lidl", "receipt_asset_uri": None, "recurring_id": None, "items": [], "notes": ""},
+            {"expense_id": 3, "title": "Lidl Dec", "amount": 300.0, "currency": "PLN", "category": "spożywcze", "merchant": "Lidl", "scope": "HOUSEHOLD", "paid_by": "przemek", "beneficiary": "wspolne", "expense_date": "2026-12-20", "source": "eparagon_lidl", "receipt_asset_uri": None, "recurring_id": None, "items": [], "notes": ""},
+            {"expense_id": 4, "title": "Stary 2025", "amount": 50.0, "currency": "PLN", "category": "inne", "merchant": "Sklep", "scope": "HOUSEHOLD", "paid_by": "przemek", "beneficiary": "dom", "expense_date": "2025-11-10", "source": "manual", "receipt_asset_uri": None, "recurring_id": None, "items": [], "notes": ""},
+        ]
+
+        class _FakeCur:
+            def __init__(self) -> None:
+                self._rows: list[tuple] = []
+
+            def execute(self, sql: str, params=()) -> None:
+                q = " ".join(sql.split()).lower()
+                if "group by ym" in q:
+                    d0, d1 = params[0], params[1]
+                    by_ym: dict[str, float] = {}
+                    for ex in sample_expenses:
+                        ed = dt.date.fromisoformat(ex["expense_date"])
+                        if d0 <= ed <= d1:
+                            ym = ex["expense_date"][:7]
+                            by_ym[ym] = by_ym.get(ym, 0.0) + ex["amount"]
+                    self._rows = list(by_ym.items())
+                elif "select coalesce(sum(amount), 0) from expenses" in q:
+                    d0, d1 = params[0], params[1]
+                    tot = sum(ex["amount"] for ex in sample_expenses if d0 <= dt.date.fromisoformat(ex["expense_date"]) <= d1)
+                    self._rows = [(tot,)]
+                else:
+                    self._rows = []
+
+            def fetchall(self):
+                return list(self._rows)
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+        class _FakePg:
+            @contextlib.contextmanager
+            def _tx(self):
+                yield _FakeCur()
+
+        mgr = ExpenseManager(_FakePg())
+
+        def _fake_list(**kw):
+            df = str(kw.get("date_from") or "")[:10]
+            dt_to = str(kw.get("date_to") or "")[:10]
+            m = str(kw.get("month") or "")
+            yr = str(kw.get("year") or "")
+            out = []
+            for ex in sample_expenses:
+                ed = ex["expense_date"]
+                if df and ed < df:
+                    continue
+                if dt_to and ed > dt_to:
+                    continue
+                if m and not ed.startswith(m):
+                    continue
+                if yr and not ed.startswith(yr):
+                    continue
+                out.append(ex)
+            return out
+
+        mgr.list_expenses = _fake_list  # type: ignore[method-assign]
+        mgr.list_recurring = lambda **kw: []  # type: ignore[method-assign]
+        today = dt.date(2026, 12, 28)
+
+        # 1. Single month (2026-12) -> 300 PLN, prev_month=2026-11 (200 PLN, +50%)
+        an_m = mgr.get_analytics(month="2026-12", period_mode="month", today_override=today)
+        self.assertEqual(an_m["period_mode"], "month")
+        self.assertEqual(an_m["total_pln"], 300.0)
+        self.assertEqual(an_m["prev_month_total_pln"], 200.0)
+        self.assertEqual(an_m["mom_delta_pct"], 50.0)
+        self.assertEqual(an_m["receipts_count"], 1)
+        self.assertEqual(len(an_m["trend"]), 6)
+
+        # 2. Full year (2026) -> 600 PLN, prev=Rok 2025 (50 PLN), 12 monthly trend bars
+        an_y = mgr.get_analytics(year="2026", period_mode="year", today_override=today)
+        self.assertEqual(an_y["period_mode"], "year")
+        self.assertEqual(an_y["period_label"], "Rok 2026")
+        self.assertEqual(an_y["total_pln"], 600.0)
+        self.assertEqual(an_y["prev_period_label"], "Rok 2025")
+        self.assertEqual(an_y["prev_month_total_pln"], 50.0)
+        self.assertEqual(len(an_y["trend"]), 12)
+
+        # 3. Custom 90-day range (2026-09-30..2026-12-28) -> 600 PLN
+        an_r = mgr.get_analytics(date_from="2026-09-30", date_to="2026-12-28", period_mode="range", today_override=today)
+        self.assertEqual(an_r["period_mode"], "range")
+        self.assertEqual(an_r["total_pln"], 600.0)
+        self.assertEqual(an_r["days_in_period"], 90)
+        self.assertEqual(an_r["receipts_count"], 3)
+
+        # 4. All history -> 650 PLN
+        an_a = mgr.get_analytics(period_mode="all", today_override=today)
+        self.assertEqual(an_a["period_mode"], "all")
+        self.assertEqual(an_a["period_label"], "Cała historia")
+        self.assertEqual(an_a["total_pln"], 650.0)
+
+        # 5. Decoupling in AdminExtensions.get_expenses_overview: ov_month='2026-12' MUST NOT filter single receipts!
+        ctx = MagicMock()
+        ctx.pg = _FakePg()
+        ctx.debug_mode = True
+        ctx.privacy_store = None
+        ctx.gemini = None
+        ext = AdminExtensions(ctx)
+        ext._signal_board = MagicMock(return_value=(MagicMock(list_boards=MagicMock(return_value=[])), None))
+        with patch("orchestrator.admin_extensions.ExpenseManager", return_value=mgr):
+            ov = ext.get_expenses_overview(ov_mode="month", ov_month="2026-12")
+        self.assertEqual(ov["analytics"]["total_pln"], 300.0)  # Overview = Dec only!
+        self.assertEqual(len(ov["expenses"]), 4)  # Single receipts = ALL expenses unaffected by Overview month!
+
+        # 6. UI DOM & JS wiring check
+        base = Path(__file__).resolve().parents[1] / "admin_static"
+        html = (base / "index.html").read_text(encoding="utf-8")
+        led_js = (base / "ledger.js").read_text(encoding="utf-8")
+        for dom_id in (
+            "exp-ov-period-mode",
+            "exp-ov-presets",
+            "exp-year-picker",
+            "exp-ov-date-from",
+            "exp-ov-date-to",
+            "exp-single-filter-scope",
+            "exp-trend-title",
+        ):
+            self.assertIn(f'id="{dom_id}"', html)
+            self.assertIn(f"#{dom_id}", led_js)
+        self.assertIn("loadExpensesOverviewOnly", led_js)
+        self.assertIn("loadSingleExpensesOnly", led_js)
+
+
 if __name__ == "__main__":
     unittest.main()

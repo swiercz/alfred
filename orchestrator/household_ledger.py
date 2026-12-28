@@ -1347,6 +1347,7 @@ class ExpenseManager:
         self,
         *,
         month: str = "",
+        year: str | int = "",
         date_from: str = "",
         date_to: str = "",
         category: str = "",
@@ -1369,19 +1370,24 @@ class ExpenseManager:
         if scope and scope in VALID_SCOPES:
             conds.append("scope = %s")
             params.append(scope)
-        if month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
-            y, m = map(int, month.strip().split("-"))
-            d0 = dt.date(y, m, 1)
-            d1 = dt.date(y, m, calendar.monthrange(y, m)[1])
-            conds.append("expense_date BETWEEN %s AND %s")
-            params.extend([d0, d1])
-        else:
+        year_s = str(year or "").strip()
+        if date_from and date_from.strip() or date_to and date_to.strip():
             if date_from and date_from.strip():
                 conds.append("expense_date >= %s::date")
                 params.append(date_from.strip()[:10])
             if date_to and date_to.strip():
                 conds.append("expense_date <= %s::date")
                 params.append(date_to.strip()[:10])
+        elif month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
+            y, m = map(int, month.strip().split("-"))
+            d0 = dt.date(y, m, 1)
+            d1 = dt.date(y, m, calendar.monthrange(y, m)[1])
+            conds.append("expense_date BETWEEN %s AND %s")
+            params.extend([d0, d1])
+        elif year_s and re.fullmatch(r"\d{4}", year_s):
+            yr = int(year_s)
+            conds.append("expense_date BETWEEN %s AND %s")
+            params.extend([dt.date(yr, 1, 1), dt.date(yr, 12, 31)])
         if category and category != "all":
             conds.append("category = %s")
             params.append(category)
@@ -1399,7 +1405,7 @@ class ExpenseManager:
             conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s OR beneficiary ILIKE %s OR items_json::text ILIKE %s)")
             params.extend([like, like, like, like, like, like])
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
-        lim = max(1, min(int(limit or 300), 1000))
+        lim = max(1, min(int(limit or 300), 5000))
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
@@ -1786,29 +1792,93 @@ class ExpenseManager:
         self,
         *,
         month: str = "",
+        year: str | int = "",
+        date_from: str = "",
+        date_to: str = "",
+        period_mode: str = "",
         months_back: int = 6,
         include_vaults: bool = False,
         allowed_scopes: Sequence[str] | None = None,
         scope: str = "",
+        today_override: dt.date | None = None,
     ) -> dict[str, Any]:
-        today = dt.date.today()
-        if month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
-            y, m = map(int, month.strip().split("-"))
+        today = today_override or dt.date.today()
+        req_mode = (period_mode or "").strip().lower()
+        year_s = str(year or "").strip()
+        df_s = str(date_from or "").strip()[:10]
+        dt_s = str(date_to or "").strip()[:10]
+        m_s = str(month or "").strip()
+
+        start_date: dt.date | None = None
+        end_date: dt.date | None = None
+        prev_start: dt.date | None = None
+        prev_end: dt.date | None = None
+        prev_label = ""
+        eff_month = f"{today.year:04d}-{today.month:02d}"
+        eff_year = today.year
+
+        if req_mode == "all":
+            eff_mode = "all"
+            period_label = "Cała historia"
+        elif req_mode == "range" or (not req_mode and (df_s or dt_s)):
+            eff_mode = "range"
+            end_date = parse_date_safe(dt_s, default=today) if dt_s else today
+            start_date = parse_date_safe(df_s, default=(end_date - dt.timedelta(days=89))) if df_s else (end_date - dt.timedelta(days=89))
+            if start_date > end_date:
+                start_date, end_date = end_date, start_date
+            span_days = (end_date - start_date).days + 1
+            eff_month = end_date.strftime("%Y-%m")
+            eff_year = end_date.year
+            period_label = f"{start_date.strftime('%d.%m.%Y')} – {end_date.strftime('%d.%m.%Y')} ({span_days} dn.)"
+            if span_days <= 400:
+                prev_end = start_date - dt.timedelta(days=1)
+                prev_start = prev_end - dt.timedelta(days=span_days - 1)
+                prev_label = f"{prev_start.strftime('%d.%m')}–{prev_end.strftime('%d.%m.%Y')}"
+        elif req_mode == "year" or (not req_mode and year_s and re.fullmatch(r"\d{4}", year_s) and not m_s):
+            eff_mode = "year"
+            eff_year = int(year_s) if re.fullmatch(r"\d{4}", year_s) else today.year
+            start_date = dt.date(eff_year, 1, 1)
+            end_date = dt.date(eff_year, 12, 31)
+            eff_month = f"{eff_year:04d}-{today.month:02d}" if eff_year == today.year else f"{eff_year:04d}-12"
+            period_label = f"Rok {eff_year}"
+            prev_start = dt.date(eff_year - 1, 1, 1)
+            prev_end = dt.date(eff_year - 1, 12, 31)
+            prev_label = f"Rok {eff_year - 1}"
         else:
-            y, m = today.year, today.month
-        eff_month = f"{y:04d}-{m:02d}"
+            eff_mode = "month"
+            if m_s and re.fullmatch(r"\d{4}-\d{2}", m_s):
+                y, m = map(int, m_s.split("-"))
+            else:
+                y, m = today.year, today.month
+            eff_month = f"{y:04d}-{m:02d}"
+            eff_year = y
+            start_date = dt.date(y, m, 1)
+            end_date = dt.date(y, m, calendar.monthrange(y, m)[1])
+            period_label = eff_month
+            py, pm = divmod(y * 12 + (m - 1) - 1, 12)
+            pm += 1
+            prev_start = dt.date(py, pm, 1)
+            prev_end = dt.date(py, pm, calendar.monthrange(py, pm)[1])
+            prev_label = f"{py:04d}-{pm:02d}"
 
         month_items = self.list_expenses(
-            month=eff_month,
+            date_from=(start_date.isoformat() if start_date else ""),
+            date_to=(end_date.isoformat() if end_date else ""),
             scope=scope,
             include_vaults=include_vaults,
             allowed_scopes=allowed_scopes,
-            limit=1000,
+            limit=5000,
         )
         total = round(sum(x["amount"] for x in month_items), 2)
         recurring_actual = round(sum(x["amount"] for x in month_items if x.get("recurring_id") or x.get("source") == "recurring"), 2)
         one_off = round(total - recurring_actual, 2)
-        receipts_count = sum(1 for x in month_items if x.get("receipt_asset_uri") or x.get("source") == "receipt")
+        receipts_count = sum(
+            1
+            for x in month_items
+            if x.get("receipt_asset_uri")
+            or x.get("source") == "receipt"
+            or str(x.get("source") or "").startswith("eparagon_")
+        )
 
         by_cat: dict[str, dict[str, Any]] = {}
         by_payer: dict[str, float] = {}
@@ -1899,26 +1969,56 @@ class ExpenseManager:
             if -7 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
         ]
 
-        # N-month trend (single grouped query) + MoM delta vs previous month
+        # Monthly trend chart adapted to the selected period (6m / full 12m year / range span / last 12m)
         trend_months: list[str] = []
-        base_m = y * 12 + (m - 1)
-        for delta in range(max(2, min(int(months_back), 12)) - 1, -1, -1):
-            ty, tm = divmod(base_m - delta, 12)
-            trend_months.append(f"{ty:04d}-{tm + 1:02d}")
+        if eff_mode == "year":
+            trend_months = [f"{eff_year:04d}-{tm:02d}" for tm in range(1, 13)]
+            trend_title = f"Trend miesięczny — Rok {eff_year} (PLN)"
+        elif eff_mode == "range" and start_date and end_date:
+            s_idx = start_date.year * 12 + (start_date.month - 1)
+            e_idx = end_date.year * 12 + (end_date.month - 1)
+            span_m = e_idx - s_idx + 1
+            if span_m < 6:
+                s_idx = e_idx - 5
+            elif span_m > 12:
+                s_idx = e_idx - 11
+            for idx_m in range(s_idx, e_idx + 1):
+                ty, tm = divmod(idx_m, 12)
+                trend_months.append(f"{ty:04d}-{tm + 1:02d}")
+            trend_title = f"Trend miesięczny ({len(trend_months)} mies., PLN)"
+        elif eff_mode == "all":
+            base_m = today.year * 12 + (today.month - 1)
+            for delta in range(11, -1, -1):
+                ty, tm = divmod(base_m - delta, 12)
+                trend_months.append(f"{ty:04d}-{tm + 1:02d}")
+            trend_title = "Trend miesięczny (ostatnie 12 mies., PLN)"
+        else:
+            y_cur, m_cur = map(int, eff_month.split("-"))
+            base_m = y_cur * 12 + (m_cur - 1)
+            for delta in range(max(2, min(int(months_back), 12)) - 1, -1, -1):
+                ty, tm = divmod(base_m - delta, 12)
+                trend_months.append(f"{ty:04d}-{tm + 1:02d}")
+            trend_title = f"Trend miesięczny (ostatnie {len(trend_months)} mies., PLN)"
+
         trend_map = {mk: 0.0 for mk in trend_months}
         start_trend = dt.date(int(trend_months[0][:4]), int(trend_months[0][5:7]), 1)
-        end_trend = dt.date(y, m, calendar.monthrange(y, m)[1])
+        end_y, end_m = int(trend_months[-1][:4]), int(trend_months[-1][5:7])
+        end_trend = dt.date(end_y, end_m, calendar.monthrange(end_y, end_m)[1])
 
-        conds = ["expense_date BETWEEN %s AND %s"]
-        params: list[Any] = [start_trend, end_trend]
+        scope_conds: list[str] = []
+        scope_params: list[Any] = []
         if allowed_scopes is not None:
-            conds.append("scope = ANY(%s)")
-            params.append(list(allowed_scopes))
+            scope_conds.append("scope = ANY(%s)")
+            scope_params.append(list(allowed_scopes))
         elif not include_vaults:
-            conds.append("scope = 'HOUSEHOLD'")
+            scope_conds.append("scope = 'HOUSEHOLD'")
         if scope and scope in VALID_SCOPES:
-            conds.append("scope = %s")
-            params.append(scope)
+            scope_conds.append("scope = %s")
+            scope_params.append(scope)
+
+        conds = ["expense_date BETWEEN %s AND %s", *scope_conds]
+        params: list[Any] = [start_trend, end_trend, *scope_params]
+        prev_total = 0.0
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
@@ -1933,14 +2033,35 @@ class ExpenseManager:
                 if str(ym) in trend_map:
                     trend_map[str(ym)] = round(float(val or 0), 2)
 
-        prev_month = trend_months[-2] if len(trend_months) >= 2 else ""
-        prev_total = trend_map.get(prev_month, 0.0) if prev_month else 0.0
+            if eff_mode == "month":
+                prev_month = trend_months[-2] if len(trend_months) >= 2 else ""
+                prev_total = trend_map.get(prev_month, 0.0) if prev_month else 0.0
+            else:
+                prev_month = prev_label
+                if prev_start and prev_end:
+                    p_conds = ["expense_date BETWEEN %s AND %s", *scope_conds]
+                    p_params: list[Any] = [prev_start, prev_end, *scope_params]
+                    cur.execute(
+                        f"SELECT COALESCE(SUM(amount), 0) FROM expenses WHERE {' AND '.join(p_conds)}",
+                        tuple(p_params),
+                    )
+                    row_p = cur.fetchone()
+                    prev_total = round(float(row_p[0] or 0), 2) if row_p else 0.0
+
         mom_delta = round(total - prev_total, 2)
         mom_pct = round((mom_delta / prev_total) * 100.0, 1) if prev_total > 0 else None
+        days_in_period = ((end_date - start_date).days + 1) if (start_date and end_date) else None
 
         return {
             "month": eff_month,
+            "year": eff_year,
+            "period_mode": eff_mode,
+            "period_label": period_label,
+            "period_from": start_date.isoformat() if start_date else None,
+            "period_to": end_date.isoformat() if end_date else None,
+            "days_in_period": days_in_period,
             "prev_month": prev_month,
+            "prev_period_label": prev_label,
             "prev_month_total_pln": prev_total,
             "mom_delta_pln": mom_delta,
             "mom_delta_pct": mom_pct,
@@ -1960,6 +2081,7 @@ class ExpenseManager:
             "top_merchants": top_merchants,
             "settlement": settlement,
             "upcoming_14d": upcoming_14d,
+            "trend_title": trend_title,
             "trend": [{"month": mk, "total_pln": trend_map[mk]} for mk in trend_months],
             "categories": list(EXPENSE_CATEGORIES),
             "beneficiaries": [{"id": b, "label": beneficiary_label(b)} for b in EXPENSE_BENEFICIARIES],

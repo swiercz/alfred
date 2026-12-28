@@ -219,15 +219,115 @@
   // 2. EXPENSES TAB (#tab-expenses: overview / single / recurring)
   // =========================================================================
 
-  function buildExpensesFilterQuery() {
-    const month = $("#exp-month-picker")?.value || currentMonthIso();
-    const scope = $("#exp-filter-scope")?.value || "";
+  let activeOverviewPreset = "cur_month";
+
+  function shiftDaysIso(isoStr, deltaDays) {
+    const base = isoStr && /^\d{4}-\d{2}-\d{2}$/.test(isoStr) ? new Date(`${isoStr}T12:00:00`) : new Date();
+    base.setDate(base.getDate() + deltaDays);
+    const y = base.getFullYear();
+    const m = String(base.getMonth() + 1).padStart(2, "0");
+    const d = String(base.getDate()).padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+
+  function highlightOverviewPreset(presetKey) {
+    activeOverviewPreset = presetKey || "";
+    document.querySelectorAll("#exp-ov-presets [data-exp-preset]").forEach((btn) => {
+      const isAct = btn.dataset.expPreset === activeOverviewPreset;
+      btn.classList.toggle("btn-primary", isAct);
+      btn.classList.toggle("btn-secondary", !isAct);
+    });
+  }
+
+  function syncOverviewPeriodControls() {
+    const mode = $("#exp-ov-period-mode")?.value || "month";
+    $("#exp-ov-month-wrap")?.classList.toggle("hidden", mode !== "month");
+    $("#exp-ov-year-wrap")?.classList.toggle("hidden", mode !== "year");
+    $("#exp-ov-range-wrap")?.classList.toggle("hidden", mode !== "range");
+    const monthInp = $("#exp-month-picker");
+    if (monthInp && !monthInp.value) monthInp.value = currentMonthIso();
+    const yearInp = $("#exp-year-picker");
+    if (yearInp && !yearInp.value) yearInp.value = String(new Date().getFullYear());
+    const dfInp = $("#exp-ov-date-from");
+    const dtInp = $("#exp-ov-date-to");
+    if (mode === "range") {
+      if (dtInp && !dtInp.value) dtInp.value = todayIso();
+      if (dfInp && !dfInp.value) dfInp.value = shiftDaysIso(dtInp?.value || todayIso(), -89);
+    }
+  }
+
+  function applyOverviewPreset(preset) {
+    const modeSel = $("#exp-ov-period-mode");
+    const monthInp = $("#exp-month-picker");
+    const yearInp = $("#exp-year-picker");
+    const dfInp = $("#exp-ov-date-from");
+    const dtInp = $("#exp-ov-date-to");
+    const todayStr = todayIso();
+    const curM = currentMonthIso();
+    const curY = new Date().getFullYear();
+
+    if (preset === "cur_month") {
+      if (modeSel) modeSel.value = "month";
+      if (monthInp) monthInp.value = curM;
+    } else if (preset === "prev_month") {
+      if (modeSel) modeSel.value = "month";
+      if (monthInp) monthInp.value = shiftMonthIso(curM, -1);
+    } else if (preset === "last_30d") {
+      if (modeSel) modeSel.value = "range";
+      if (dfInp) dfInp.value = shiftDaysIso(todayStr, -29);
+      if (dtInp) dtInp.value = todayStr;
+    } else if (preset === "last_90d") {
+      if (modeSel) modeSel.value = "range";
+      if (dfInp) dfInp.value = shiftDaysIso(todayStr, -89);
+      if (dtInp) dtInp.value = todayStr;
+    } else if (preset === "ytd") {
+      if (modeSel) modeSel.value = "range";
+      if (dfInp) dfInp.value = `${curY}-01-01`;
+      if (dtInp) dtInp.value = todayStr;
+    } else if (preset === "cur_year") {
+      if (modeSel) modeSel.value = "year";
+      if (yearInp) yearInp.value = String(curY);
+    } else if (preset === "prev_year") {
+      if (modeSel) modeSel.value = "year";
+      if (yearInp) yearInp.value = String(curY - 1);
+    } else if (preset === "last_365d") {
+      if (modeSel) modeSel.value = "range";
+      if (dfInp) dfInp.value = shiftDaysIso(todayStr, -364);
+      if (dtInp) dtInp.value = todayStr;
+    } else if (preset === "all") {
+      if (modeSel) modeSel.value = "all";
+    }
+    syncOverviewPeriodControls();
+    highlightOverviewPreset(preset);
+    loadExpensesOverviewOnly();
+  }
+
+  function buildOverviewPeriodParams(qs) {
+    syncOverviewPeriodControls();
+    const mode = $("#exp-ov-period-mode")?.value || "month";
+    qs.set("ov_mode", mode);
+    if (mode === "month") {
+      qs.set("ov_month", $("#exp-month-picker")?.value || currentMonthIso());
+    } else if (mode === "year") {
+      qs.set("ov_year", $("#exp-year-picker")?.value || String(new Date().getFullYear()));
+    } else if (mode === "range") {
+      const df = $("#exp-ov-date-from")?.value || "";
+      const dt = $("#exp-ov-date-to")?.value || "";
+      if (df) qs.set("ov_date_from", df);
+      if (dt) qs.set("ov_date_to", dt);
+    }
+    const ovScope = $("#exp-filter-scope")?.value || "";
+    if (ovScope) qs.set("ov_scope", ovScope);
+    return qs;
+  }
+
+  function buildSingleExpensesParams(qs) {
+    const sScope = $("#exp-single-filter-scope")?.value || "";
     const cat = $("#exp-filter-cat")?.value || "all";
     const payer = $("#exp-filter-payer")?.value || "all";
     const ben = $("#exp-filter-ben")?.value || "all";
     const src = $("#exp-filter-source")?.value || "all";
-    const qs = new URLSearchParams({ month });
-    if (scope) qs.set("scope", scope);
+    if (sScope) qs.set("single_scope", sScope);
     if (cat && cat !== "all") qs.set("category", cat);
     if (payer && payer !== "all") qs.set("paid_by", payer);
     if (ben && ben !== "all") qs.set("beneficiary", ben);
@@ -235,9 +335,48 @@
     return qs;
   }
 
+  function buildExpensesFilterQuery() {
+    const qs = new URLSearchParams();
+    buildOverviewPeriodParams(qs);
+    buildSingleExpensesParams(qs);
+    return qs;
+  }
+
+  async function loadExpensesOverviewOnly() {
+    const qs = buildExpensesFilterQuery();
+    try {
+      const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
+      if (expensesCache) {
+        expensesCache.analytics = data.analytics;
+        expensesCache.debug_mode = data.debug_mode;
+      } else {
+        expensesCache = data;
+      }
+      renderExpensesOverview(data);
+    } catch (err) {
+      const kpi = $("#exp-kpi-cards");
+      if (kpi) kpi.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania podsumowania wydatków: ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function loadSingleExpensesOnly() {
+    const qs = buildExpensesFilterQuery();
+    try {
+      const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
+      if (expensesCache) {
+        expensesCache.expenses = data.expenses;
+      } else {
+        expensesCache = data;
+      }
+      renderSingleExpensesTable(data);
+    } catch (err) {
+      const tbody = $("#expenses-single-tbody");
+      if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="alert alert-err">Błąd ładowania pojedynczych wydatków: ${esc(err.message)}</td></tr>`;
+    }
+  }
+
   async function loadExpensesTab(subtab = null) {
-    const monthInp = $("#exp-month-picker");
-    if (monthInp && !monthInp.value) monthInp.value = currentMonthIso();
+    syncOverviewPeriodControls();
     const dateInp = $("#exp-add-date");
     if (dateInp && !dateInp.value) dateInp.value = todayIso();
 
@@ -269,11 +408,13 @@
       if (vEl && typeof data.receipt_ocr_config.vault_local_only === "boolean") vEl.checked = data.receipt_ocr_config.vault_local_only;
     }
 
+    const periodLabel = an.period_label || an.month || "";
+    const prevLbl = an.prev_period_label || an.prev_month || "";
     const momPct = an.mom_delta_pct;
     const momBadge =
-      momPct === null || momPct === undefined
+      momPct === null || momPct === undefined || !prevLbl
         ? `<span class="muted-note">Wpisów: ${an.expenses_count ?? 0}</span>`
-        : `<span class="pill ${momPct > 10 ? "pill-warn" : momPct < 0 ? "pill-ok" : "pill-muted"}" style="font-size:11px;padding:1px 6px">${momPct > 0 ? "▲ +" : momPct < 0 ? "▼ " : ""}${momPct}% vs ${esc(an.prev_month || "")}</span> • ${an.expenses_count ?? 0} poz.`;
+        : `<span class="pill ${momPct > 10 ? "pill-warn" : momPct < 0 ? "pill-ok" : "pill-muted"}" style="font-size:11px;padding:1px 6px">${momPct > 0 ? "▲ +" : momPct < 0 ? "▼ " : ""}${momPct}% vs ${esc(prevLbl)}</span> • ${an.expenses_count ?? 0} poz.`;
 
     const varSub =
       (an.variable_recurring_count || 0) > 0
@@ -284,14 +425,14 @@
     if (kpi) {
       kpi.innerHTML = `
         <div class="kpi-card">
-          <div class="kpi-title">💰 Suma w miesiącu (${esc(an.month || "")})</div>
+          <div class="kpi-title">💰 Suma (${esc(periodLabel)})</div>
           <div class="kpi-value">${fmtPln(an.total_pln)}</div>
           <div class="kpi-sub">${momBadge}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">🧾 Wydatki pojedyncze</div>
           <div class="kpi-value">${fmtPln(an.one_off_pln)}</div>
-          <div class="kpi-sub">W tym paragony OCR: <strong>${an.receipts_count ?? 0}</strong></div>
+          <div class="kpi-sub">W tym paragony / e-paragony: <strong>${an.receipts_count ?? 0}</strong></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">🔁 Powtarzalne zaksięgowane</div>
@@ -310,7 +451,7 @@
     if (catBox) {
       const cats = an.by_category || [];
       if (!cats.length) {
-        catBox.innerHTML = `<div class="muted-note">Brak wydatków w wybranym miesiącu (${esc(an.month)}).</div>`;
+        catBox.innerHTML = `<div class="muted-note">Brak wydatków w wybranym okresie (${esc(periodLabel)}).</div>`;
       } else {
         catBox.innerHTML = cats
           .map(
@@ -332,7 +473,7 @@
     if (benBox) {
       const bens = an.by_beneficiary || [];
       if (!bens.length) {
-        benBox.innerHTML = `<div class="muted-note">Brak danych w tym miesiącu.</div>`;
+        benBox.innerHTML = `<div class="muted-note">Brak danych w wybranym okresie.</div>`;
       } else {
         benBox.innerHTML = bens
           .map(
@@ -357,7 +498,7 @@
         ? payers
             .map((p) => `<span class="pill pill-blue">👤 ${esc(payerLbl(p.paid_by))}: <strong>${fmtPln(p.amount)}</strong></span>`)
             .join("")
-        : `<span class="muted-note">Brak danych płatników w tym miesiącu.</span>`;
+        : `<span class="muted-note">Brak danych płatników w wybranym okresie.</span>`;
     }
 
     const settleBox = $("#exp-settlement-box");
@@ -366,7 +507,7 @@
       const sharedTot = Number(st.shared_total_pln || 0);
       const tAmt = Number(st.transfer_amount_pln || 0);
       if (sharedTot <= 0 && tAmt <= 0) {
-        settleBox.innerHTML = `<div class="muted-note" style="font-size:12px">Brak wspólnych wydatków (Wspólne / Dom / Romek) do rozliczenia w tym miesiącu.</div>`;
+        settleBox.innerHTML = `<div class="muted-note" style="font-size:12px">Brak wspólnych wydatków (Wspólne / Dom / Romek) do rozliczenia w wybranym okresie.</div>`;
       } else {
         const balanceLine =
           tAmt > 0 && st.transfer_from && st.transfer_to
@@ -391,31 +532,44 @@
               </div>`
             )
             .join("")
-        : `<div class="muted-note">Brak sklepów / odbiorców w wybranym miesiącu.</div>`;
+        : `<div class="muted-note">Brak sklepów / odbiorców w wybranym okresie.</div>`;
+    }
+
+    const trendTitleEl = $("#exp-trend-title");
+    if (trendTitleEl) {
+      trendTitleEl.textContent = `📈 ${an.trend_title || "Trend miesięczny (ostatnie 6 miesięcy, PLN)"}`;
     }
 
     const trendBox = $("#exp-trend-chart");
     if (trendBox) {
       const tr = an.trend || [];
       const maxV = Math.max(1, ...tr.map((x) => Number(x.total_pln || 0)));
-      const w = 440;
-      const h = 140;
+      const w = 480;
+      const h = 144;
       const bw = Math.floor((w - 20) / Math.max(1, tr.length));
+      const pFromYm = an.period_from ? String(an.period_from).slice(0, 7) : "";
+      const pToYm = an.period_to ? String(an.period_to).slice(0, 7) : "";
+      const dense = tr.length > 8;
       const bars = tr
         .map((pt, i) => {
           const val = Number(pt.total_pln || 0);
           const bh = Math.max(3, Math.round((val / maxV) * 88));
-          const x = 14 + i * bw;
-          const y = 104 - bh;
-          const isCur = pt.month === an.month;
+          const x = 10 + i * bw;
+          const y = 106 - bh;
+          const inPeriod =
+            an.period_mode === "all" ||
+            (pFromYm && pToYm ? pt.month >= pFromYm && pt.month <= pToYm : pt.month === an.month);
+          const barW = Math.max(10, bw - (dense ? 8 : 16));
+          const barX = x + Math.floor((bw - barW) / 2);
+          const lbl = an.period_mode === "year" ? pt.month.slice(5) : pt.month.slice(2);
           return `<g>
-            <rect x="${x + 6}" y="${y}" width="${Math.max(18, bw - 18)}" height="${bh}" rx="4" fill="${isCur ? "#38bdf8" : "#64748b"}" opacity="${isCur ? "1" : "0.75"}"/>
-            <text x="${x + bw / 2 - 3}" y="${y - 5}" text-anchor="middle" fill="#cbd5e1" font-size="10">${val > 0 ? Math.round(val) : "0"}</text>
-            <text x="${x + bw / 2 - 3}" y="124" text-anchor="middle" fill="#94a3b8" font-size="10">${esc(pt.month.slice(2))}</text>
+            <rect x="${barX}" y="${y}" width="${barW}" height="${bh}" rx="4" fill="${inPeriod ? "#38bdf8" : "#64748b"}" opacity="${inPeriod ? "1" : "0.65"}"/>
+            <text x="${x + bw / 2}" y="${y - 5}" text-anchor="middle" fill="#cbd5e1" font-size="${dense ? "8.5" : "10"}">${val > 0 ? Math.round(val) : "0"}</text>
+            <text x="${x + bw / 2}" y="126" text-anchor="middle" fill="#94a3b8" font-size="${dense ? "9" : "10"}">${esc(lbl)}</text>
           </g>`;
         })
         .join("");
-      trendBox.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:480px;height:140px;display:block">${bars}</svg>`;
+      trendBox.innerHTML = `<svg viewBox="0 0 ${w} ${h}" style="width:100%;max-width:520px;height:144px;display:block">${bars}</svg>`;
     }
 
     const upBox = $("#exp-upcoming-list");
@@ -900,8 +1054,30 @@
     setTimeout(() => $("#rec-log-amount")?.focus(), 40);
   }
 
-  function exportExpensesCsv() {
-    const qs = buildExpensesFilterQuery();
+  function exportExpensesCsv(which = "overview") {
+    const qs = new URLSearchParams();
+    if (which === "single") {
+      const sScope = $("#exp-single-filter-scope")?.value || "";
+      const cat = $("#exp-filter-cat")?.value || "all";
+      const payer = $("#exp-filter-payer")?.value || "all";
+      const ben = $("#exp-filter-ben")?.value || "all";
+      const src = $("#exp-filter-source")?.value || "all";
+      if (sScope) qs.set("scope", sScope);
+      if (cat && cat !== "all") qs.set("category", cat);
+      if (payer && payer !== "all") qs.set("paid_by", payer);
+      if (ben && ben !== "all") qs.set("beneficiary", ben);
+      if (src && src !== "all") qs.set("source", src);
+    } else {
+      const mode = $("#exp-ov-period-mode")?.value || "month";
+      if (mode === "month") qs.set("month", $("#exp-month-picker")?.value || currentMonthIso());
+      else if (mode === "year") qs.set("year", $("#exp-year-picker")?.value || String(new Date().getFullYear()));
+      else if (mode === "range") {
+        if ($("#exp-ov-date-from")?.value) qs.set("date_from", $("#exp-ov-date-from").value);
+        if ($("#exp-ov-date-to")?.value) qs.set("date_to", $("#exp-ov-date-to").value);
+      }
+      const ovScope = $("#exp-filter-scope")?.value || "";
+      if (ovScope) qs.set("scope", ovScope);
+    }
     window.location.href = `/api/expenses/export.csv?${qs.toString()}`;
   }
 
@@ -988,9 +1164,72 @@
       }
     });
 
-    // Expenses filters, month nav, CSV export, receipt upload & forms
-    ["#exp-month-picker", "#exp-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"].forEach((sel) => {
-      $(sel)?.addEventListener("change", () => loadExpensesTab());
+    // Overview independent period & scope controls (never alter single-receipts filters!)
+    $("#exp-ov-period-mode")?.addEventListener("change", () => {
+      syncOverviewPeriodControls();
+      highlightOverviewPreset("");
+      loadExpensesOverviewOnly();
+    });
+    ["#exp-month-picker", "#exp-year-picker", "#exp-ov-date-from", "#exp-ov-date-to"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => {
+        highlightOverviewPreset("");
+        loadExpensesOverviewOnly();
+      });
+    });
+    $("#exp-filter-scope")?.addEventListener("change", () => loadExpensesOverviewOnly());
+
+    $("#exp-ov-presets")?.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-exp-preset]");
+      if (!btn) return;
+      applyOverviewPreset(btn.dataset.expPreset);
+    });
+
+    $("#btn-exp-month-prev")?.addEventListener("click", () => {
+      const el = $("#exp-month-picker");
+      if (el) {
+        if ($("#exp-ov-period-mode")) $("#exp-ov-period-mode").value = "month";
+        el.value = shiftMonthIso(el.value || currentMonthIso(), -1);
+        syncOverviewPeriodControls();
+        highlightOverviewPreset(el.value === shiftMonthIso(currentMonthIso(), -1) ? "prev_month" : el.value === currentMonthIso() ? "cur_month" : "");
+        loadExpensesOverviewOnly();
+      }
+    });
+    $("#btn-exp-month-next")?.addEventListener("click", () => {
+      const el = $("#exp-month-picker");
+      if (el) {
+        if ($("#exp-ov-period-mode")) $("#exp-ov-period-mode").value = "month";
+        el.value = shiftMonthIso(el.value || currentMonthIso(), 1);
+        syncOverviewPeriodControls();
+        highlightOverviewPreset(el.value === currentMonthIso() ? "cur_month" : el.value === shiftMonthIso(currentMonthIso(), -1) ? "prev_month" : "");
+        loadExpensesOverviewOnly();
+      }
+    });
+    $("#btn-exp-year-prev")?.addEventListener("click", () => {
+      const el = $("#exp-year-picker");
+      if (el) {
+        if ($("#exp-ov-period-mode")) $("#exp-ov-period-mode").value = "year";
+        const curY = Number(el.value || new Date().getFullYear());
+        el.value = String(Math.max(2020, curY - 1));
+        syncOverviewPeriodControls();
+        highlightOverviewPreset(Number(el.value) === new Date().getFullYear() - 1 ? "prev_year" : Number(el.value) === new Date().getFullYear() ? "cur_year" : "");
+        loadExpensesOverviewOnly();
+      }
+    });
+    $("#btn-exp-year-next")?.addEventListener("click", () => {
+      const el = $("#exp-year-picker");
+      if (el) {
+        if ($("#exp-ov-period-mode")) $("#exp-ov-period-mode").value = "year";
+        const curY = Number(el.value || new Date().getFullYear());
+        el.value = String(Math.min(2035, curY + 1));
+        syncOverviewPeriodControls();
+        highlightOverviewPreset(Number(el.value) === new Date().getFullYear() ? "cur_year" : Number(el.value) === new Date().getFullYear() - 1 ? "prev_year" : "");
+        loadExpensesOverviewOnly();
+      }
+    });
+
+    // Single Expenses independent filters (never alter overview period!)
+    ["#exp-single-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => loadSingleExpensesOnly());
     });
     ["#rec-filter-payer", "#rec-filter-ben", "#rec-filter-type"].forEach((sel) => {
       $(sel)?.addEventListener("change", () => {
@@ -998,29 +1237,8 @@
       });
     });
 
-    $("#btn-exp-month-prev")?.addEventListener("click", () => {
-      const el = $("#exp-month-picker");
-      if (el) {
-        el.value = shiftMonthIso(el.value || currentMonthIso(), -1);
-        loadExpensesTab();
-      }
-    });
-    $("#btn-exp-month-next")?.addEventListener("click", () => {
-      const el = $("#exp-month-picker");
-      if (el) {
-        el.value = shiftMonthIso(el.value || currentMonthIso(), 1);
-        loadExpensesTab();
-      }
-    });
-    $("#btn-exp-month-today")?.addEventListener("click", () => {
-      const el = $("#exp-month-picker");
-      if (el) {
-        el.value = currentMonthIso();
-        loadExpensesTab();
-      }
-    });
-    $("#btn-exp-export-csv")?.addEventListener("click", exportExpensesCsv);
-    $("#btn-exp-export-csv-single")?.addEventListener("click", exportExpensesCsv);
+    $("#btn-exp-export-csv")?.addEventListener("click", () => exportExpensesCsv("overview"));
+    $("#btn-exp-export-csv-single")?.addEventListener("click", () => exportExpensesCsv("single"));
 
     // Receipt OCR global engine settings (Panel Admina + Signal)
     async function saveReceiptOcrSettings() {

@@ -4465,6 +4465,15 @@ class AdminExtensions:
         self,
         *,
         month: str = "",
+        year: str = "",
+        period_mode: str = "",
+        ov_mode: str = "",
+        ov_month: str = "",
+        ov_year: str = "",
+        ov_date_from: str = "",
+        ov_date_to: str = "",
+        ov_scope: str = "",
+        single_scope: str = "",
         scope: str = "",
         category: str = "",
         paid_by: str = "",
@@ -4476,19 +4485,39 @@ class AdminExtensions:
     ) -> dict[str, Any]:
         mgr = ExpenseManager(self.ctx.pg)
         inc_v = bool(self.ctx.debug_mode)
-        an = mgr.get_analytics(month=month, include_vaults=inc_v, scope=scope)
+        # Support decoupled Overview period (`ov_*`) independent of Single Expenses list (`date_from/to`, `single_scope`, etc.)
+        decoupled = bool(ov_mode or ov_month or ov_year or ov_date_from or ov_date_to or ov_scope or single_scope)
+        eff_ov_mode = ov_mode or period_mode
+        eff_ov_month = ov_month if decoupled else (ov_month or month)
+        eff_ov_year = ov_year if decoupled else (ov_year or year)
+        eff_ov_from = ov_date_from if decoupled else (ov_date_from or (date_from if eff_ov_mode == "range" else ""))
+        eff_ov_to = ov_date_to if decoupled else (ov_date_to or (date_to if eff_ov_mode == "range" else ""))
+        eff_ov_scope = ov_scope if decoupled else (ov_scope or scope)
+
+        an = mgr.get_analytics(
+            month=eff_ov_month,
+            year=eff_ov_year,
+            date_from=eff_ov_from,
+            date_to=eff_ov_to,
+            period_mode=eff_ov_mode,
+            include_vaults=inc_v,
+            scope=eff_ov_scope,
+        )
+        eff_single_month = "" if (decoupled or date_from or date_to or year) else month
+        eff_single_scope = single_scope if decoupled else (single_scope or scope)
         items = mgr.list_expenses(
-            month=(month if not (date_from or date_to) else ""),
+            month=eff_single_month,
+            year=(year if (not decoupled and not (date_from or date_to or month)) else ""),
             date_from=date_from,
             date_to=date_to,
             category=category,
-            scope=scope,
+            scope=eff_single_scope,
             paid_by=paid_by,
             beneficiary=beneficiary,
             source=source,
             q=q,
             include_vaults=inc_v,
-            limit=500,
+            limit=1000,
         )
         recs = mgr.list_recurring(include_vaults=inc_v)
         board, hh = self._signal_board()
@@ -4937,6 +4966,7 @@ class AdminExtensions:
         self,
         *,
         month: str = "",
+        year: str = "",
         scope: str = "",
         category: str = "",
         paid_by: str = "",
@@ -4948,7 +4978,8 @@ class AdminExtensions:
     ) -> tuple[bytes, str]:
         mgr = ExpenseManager(self.ctx.pg)
         items = mgr.list_expenses(
-            month=(month if not (date_from or date_to) else ""),
+            month=(month if not (date_from or date_to or year) else ""),
+            year=(year if not (date_from or date_to) else ""),
             date_from=date_from,
             date_to=date_to,
             category=category,
@@ -4958,7 +4989,7 @@ class AdminExtensions:
             source=source,
             q=q,
             include_vaults=bool(self.ctx.debug_mode),
-            limit=1000,
+            limit=5000,
         )
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
@@ -4988,7 +5019,11 @@ class AdminExtensions:
                     x.get("notes") or "",
                 ]
             )
-        tag = month or (f"{date_from}_{date_to}" if (date_from or date_to) else "all")
+        tag = (
+            f"{date_from}_{date_to}"
+            if (date_from or date_to)
+            else (year or month or "all")
+        )
         fname = f"alfred-wydatki-{re.sub(r'[^0-9A-Za-z_-]+', '-', tag)}.csv"
         return ("\ufeff" + buf.getvalue()).encode("utf-8"), fname
 

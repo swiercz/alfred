@@ -11249,6 +11249,15 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(
                         ctx.ext.get_expenses_overview(
                             month=(qs.get("month") or [""])[0],
+                            year=(qs.get("year") or [""])[0],
+                            period_mode=(qs.get("period_mode") or [""])[0],
+                            ov_mode=(qs.get("ov_mode") or [""])[0],
+                            ov_month=(qs.get("ov_month") or [""])[0],
+                            ov_year=(qs.get("ov_year") or [""])[0],
+                            ov_date_from=(qs.get("ov_date_from") or [""])[0],
+                            ov_date_to=(qs.get("ov_date_to") or [""])[0],
+                            ov_scope=(qs.get("ov_scope") or [""])[0],
+                            single_scope=(qs.get("single_scope") or [""])[0],
                             scope=(qs.get("scope") or [""])[0],
                             category=(qs.get("category") or [""])[0],
                             paid_by=(qs.get("paid_by") or [""])[0],
@@ -11268,6 +11277,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/expenses/export.csv":
                     raw_csv, fname = ctx.ext.export_expenses_csv(
                         month=(qs.get("month") or [""])[0],
+                        year=(qs.get("year") or [""])[0],
                         scope=(qs.get("scope") or [""])[0],
                         category=(qs.get("category") or [""])[0],
                         paid_by=(qs.get("paid_by") or [""])[0],
