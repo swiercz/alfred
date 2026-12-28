@@ -33,6 +33,7 @@ import shutil
 import signal
 import socket
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -112,6 +113,8 @@ from .message_bridges import (
     import_whatsapp_export,
     parse_matrix_sync_accounts,
     parse_resident_phones,
+    preview_messenger_export,
+    preview_whatsapp_export,
     resolve_chat_scope,
 )
 from .persons import PersonProfile, normalize_phone
@@ -1411,6 +1414,8 @@ class AlfredAdminContext:
             pg=self.pg,
         )
         self._google_oauth_states: dict[str, dict[str, Any]] = {}
+        self._staged_imports_lock = threading.Lock()
+        self._staged_imports: dict[str, dict[str, Any]] = {}
 
         # Ensure KG provenance schema & scopes are healthy on startup, then initialize Redis HotMemoryCache + FastMemoryRetriever
         use_live_cache = isinstance(self.pg, PostgresStore)
@@ -5550,6 +5555,195 @@ class AlfredAdminContext:
             "remaining_uncompressed": remaining,
         }
 
+    def _prune_staged_imports(self, *, ttl_s: float = 1800.0, max_items: int = 4) -> None:
+        now_m = time.monotonic()
+        with self._staged_imports_lock:
+            to_drop = [
+                sid
+                for sid, rec in self._staged_imports.items()
+                if (now_m - float(rec.get("created_mono") or 0.0)) > ttl_s
+            ]
+            if len(self._staged_imports) - len(to_drop) > max_items:
+                ordered = sorted(
+                    ((sid, float(rec.get("created_mono") or 0.0)) for sid, rec in self._staged_imports.items() if sid not in to_drop),
+                    key=lambda kv: kv[1],
+                )
+                extra = len(ordered) - max_items
+                to_drop.extend(sid for sid, _ in ordered[: max(0, extra)])
+            for sid in to_drop:
+                rec = self._staged_imports.pop(sid, None)
+                if rec and rec.get("dir"):
+                    shutil.rmtree(str(rec["dir"]), ignore_errors=True)
+
+    def discard_staged_chat_import(self, staging_id: str) -> dict[str, Any]:
+        sid = str(staging_id or "").strip()
+        with self._staged_imports_lock:
+            rec = self._staged_imports.pop(sid, None)
+        if rec and rec.get("dir"):
+            shutil.rmtree(str(rec["dir"]), ignore_errors=True)
+        return {"ok": True, "discarded": bool(rec)}
+
+    def stage_and_preview_chat_import(
+        self,
+        *,
+        platform: str,
+        raw_bytes: bytes | None = None,
+        filename: str = "",
+        extra_files: Sequence[tuple[str, bytes]] | None = None,
+        owner_user_id: str = "przemek",
+        scope: str = "",
+        chat_name: str = "",
+    ) -> dict[str, Any]:
+        """Stage uploaded chat export file(s) once on disk and return interactive preview of chats & date spans."""
+        plat = (platform or "").strip().lower()
+        if plat not in ("messenger", "whatsapp"):
+            raise ValueError(f"Nieobsługiwana platforma importu: {platform!r}")
+        self._prune_staged_imports()
+
+        res_ids = (
+            self.pg.load_resident_bridge_identifiers(self._resident_phones())
+            if hasattr(self.pg, "load_resident_bridge_identifiers")
+            else None
+        )
+        override_fn = getattr(self.pg, "get_chat_scope_override", None)
+        existing_chats: list[dict[str, Any]] = []
+        if plat == "messenger" and hasattr(self.pg, "admin_list_archived_chats"):
+            try:
+                existing_chats = self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
+            except Exception:
+                existing_chats = []
+
+        if plat == "messenger":
+            preview = preview_messenger_export(
+                raw_bytes=raw_bytes,
+                filename=filename or "messenger.zip",
+                extra_files=extra_files,
+                owner_user_id=owner_user_id or "przemek",
+                scope=scope.strip() or None,
+                store=self.pg,
+                resident_identifiers=res_ids,
+                scope_override_lookup=override_fn,
+                existing_chats_lookup=existing_chats,
+            )
+        else:
+            if not raw_bytes:
+                raise ValueError("Wybierz plik .txt lub .zip z eksportem WhatsApp")
+            preview = preview_whatsapp_export(
+                raw_bytes=raw_bytes,
+                filename=filename or "chat.txt",
+                chat_name=chat_name,
+                owner_user_id=owner_user_id or "przemek",
+                scope=scope.strip() or None,
+                store=self.pg,
+                resident_identifiers=res_ids,
+            )
+
+        sid = uuid.uuid4().hex[:16]
+        tdir = Path(tempfile.mkdtemp(prefix=f"alfred_chat_imp_{sid}_"))
+        try:
+            os.chmod(tdir, 0o700)
+        except OSError:
+            pass
+        staged_main: Path | None = None
+        staged_extra: list[tuple[str, Path]] = []
+        total_sz = 0
+        if extra_files:
+            for idx, (fn_i, data_i) in enumerate(extra_files):
+                p_i = tdir / f"f_{idx}.bin"
+                p_i.write_bytes(data_i)
+                staged_extra.append((str(fn_i or f"file_{idx}.json"), p_i))
+                total_sz += len(data_i)
+        elif raw_bytes:
+            staged_main = tdir / "archive.bin"
+            staged_main.write_bytes(raw_bytes)
+            total_sz = len(raw_bytes)
+
+        with self._staged_imports_lock:
+            self._staged_imports[sid] = {
+                "platform": plat,
+                "filename": filename or ("messenger.zip" if plat == "messenger" else "chat.txt"),
+                "dir": str(tdir),
+                "main_path": str(staged_main) if staged_main else None,
+                "extra_paths": [(n, str(p)) for n, p in staged_extra],
+                "size_bytes": total_sz,
+                "created_mono": time.monotonic(),
+            }
+        return {**preview, "staging_id": sid, "size_bytes": total_sz}
+
+    def import_staged_chat_archive(
+        self,
+        *,
+        platform: str,
+        staging_id: str,
+        selected_chat_keys: Sequence[str] | None = None,
+        chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
+        chat_filter: str = "",
+        chat_name_override: str = "",
+        owner_user_id: str = "przemek",
+        scope: str = "",
+        lookback_days: int = 0,
+        date_from: str = "",
+        date_to: str = "",
+    ) -> dict[str, Any]:
+        sid = str(staging_id or "").strip()
+        with self._staged_imports_lock:
+            rec = self._staged_imports.get(sid)
+            if rec is not None:
+                rec["created_mono"] = time.monotonic()
+        if rec is None:
+            raise FileNotFoundError("Sesja podglądu pliku wygasła — wczytaj plik ponownie.")
+        if rec.get("platform") != platform:
+            raise ValueError("Niezgodna platforma dla podanego staging_id")
+
+        raw_bytes: bytes | None = None
+        extra_files: list[tuple[str, bytes]] | None = None
+        if rec.get("main_path"):
+            raw_bytes = Path(rec["main_path"]).read_bytes()
+        elif rec.get("extra_paths"):
+            extra_files = [(n, Path(p).read_bytes()) for n, p in rec["extra_paths"]]
+
+        if platform == "messenger":
+            return self.import_messenger_archive(
+                raw_bytes=raw_bytes,
+                filename=str(rec.get("filename") or "messenger.zip"),
+                extra_files=extra_files,
+                chat_filter=chat_filter,
+                selected_chat_keys=selected_chat_keys,
+                chat_date_ranges=chat_date_ranges,
+                chat_name_override=chat_name_override,
+                owner_user_id=owner_user_id,
+                scope=scope,
+                lookback_days=lookback_days,
+                date_from=date_from,
+                date_to=date_to,
+            )
+
+        if not raw_bytes:
+            raise ValueError("Brak danych pliku WhatsApp")
+        with self._job_tracker().track(
+            kind="wa_import",
+            label="Import archiwum WhatsApp (wybrane czaty)",
+            detail=f"{rec.get('filename') or 'eksport'} ({len(selected_chat_keys) if selected_chat_keys else 'wszystkie'} czatów)",
+            tab="bridges",
+            subtab="backfill",
+            severity="blue",
+        ) as jh:
+            res = import_whatsapp_export(
+                raw_bytes=raw_bytes,
+                filename=str(rec.get("filename") or "chat.txt"),
+                chat_name=chat_name_override,
+                owner_user_id=owner_user_id or "przemek",
+                scope=scope.strip() or None,
+                lookback_days=int(lookback_days or 0),
+                date_from=date_from,
+                date_to=date_to,
+                selected_chat_keys=selected_chat_keys,
+                chat_date_ranges=chat_date_ranges,
+                store=self.pg,
+            )
+            jh.finish_detail = f"Zaimportowano: {res.get('saved_new', 0)} (duplikaty: {res.get('duplicates_skipped', 0)})"
+            return res
+
     def import_messenger_archive(
         self,
         *,
@@ -5557,6 +5751,8 @@ class AlfredAdminContext:
         filename: str = "messenger.zip",
         extra_files: Sequence[tuple[str, bytes]] | None = None,
         chat_filter: str = "",
+        selected_chat_keys: Sequence[str] | None = None,
+        chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
         chat_name_override: str = "",
         owner_user_id: str = "przemek",
         scope: str = "",
@@ -5605,6 +5801,8 @@ class AlfredAdminContext:
                 filename=filename,
                 extra_files=extra_files,
                 chat_filter=chat_filter,
+                selected_chat_keys=selected_chat_keys,
+                chat_date_ranges=chat_date_ranges,
                 chat_name_override=chat_name_override,
                 owner_user_id=owner_user_id or "przemek",
                 scope=scope.strip() or None,
@@ -10117,6 +10315,27 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(res)
                     return
 
+                if path in ("/api/bridges/messenger/preview-file", "/api/bridges/whatsapp/preview-file"):
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    plat = "messenger" if "messenger" in path else "whatsapp"
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if length <= 0:
+                        raise ValueError("Przesłany plik archiwum jest pusty")
+                    max_lim = 250 * 1024 * 1024 if plat == "messenger" else 50 * 1024 * 1024
+                    if length > max_lim:
+                        raise ValueError(f"Plik archiwum przekracza limit {max_lim // (1024 * 1024)} MiB")
+                    raw_upload = self.rfile.read(length)
+                    res = ctx.stage_and_preview_chat_import(
+                        platform=plat,
+                        raw_bytes=raw_upload,
+                        filename=(qs.get("filename") or ["messenger.zip" if plat == "messenger" else "chat.txt"])[0],
+                        owner_user_id=(qs.get("owner_user_id") or ["przemek"])[0],
+                        scope=(qs.get("scope") or [""])[0],
+                        chat_name=(qs.get("chat_name") or [""])[0],
+                    )
+                    self._send_json(res)
+                    return
+
                 if path == "/api/bridges/messenger/import-file":
                     qs = urllib.parse.parse_qs(parsed.query)
                     length = int(self.headers.get("Content-Length", "0") or 0)
@@ -10141,10 +10360,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
 
                 max_len = (
                     80 * 1024 * 1024
-                    if path == "/api/bridges/messenger/import"
+                    if path in ("/api/bridges/messenger/import", "/api/bridges/messenger/preview")
                     else (
-                        36 * 1024 * 1024
-                        if path == "/api/bridges/whatsapp/import"
+                        50 * 1024 * 1024
+                        if path in ("/api/bridges/whatsapp/import", "/api/bridges/whatsapp/preview")
                         else (16 * 1024 * 1024 if path.startswith("/api/audio/") else 2 * 1024 * 1024)
                     )
                 )
@@ -10490,6 +10709,73 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         self._send_json(st, status=200 if sync_mode else 202)
                     except RuntimeError as conflict_exc:
                         self._send_json({"error": str(conflict_exc), **ctx.get_dreaming_status()}, status=409)
+                elif path == "/api/bridges/whatsapp/preview":
+                    b64 = str(body.get("file_b64") or "")
+                    text_raw = str(body.get("text") or "")
+                    raw_bytes = base64.b64decode(b64) if b64 else (text_raw.encode("utf-8") if text_raw else b"")
+                    self._send_json(
+                        ctx.stage_and_preview_chat_import(
+                            platform="whatsapp",
+                            raw_bytes=raw_bytes,
+                            filename=str(body.get("filename") or "chat.txt"),
+                            owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                            scope=str(body.get("scope") or ""),
+                            chat_name=str(body.get("chat_name") or ""),
+                        )
+                    )
+                elif path == "/api/bridges/messenger/preview":
+                    raw_files_in = body.get("files")
+                    extra_f: list[tuple[str, bytes]] = []
+                    if isinstance(raw_files_in, list) and raw_files_in:
+                        for fobj in raw_files_in:
+                            if not isinstance(fobj, dict):
+                                continue
+                            fname_i = str(fobj.get("filename") or "message_1.json")
+                            if fobj.get("file_b64"):
+                                extra_f.append((fname_i, base64.b64decode(str(fobj["file_b64"]))))
+                            elif fobj.get("text"):
+                                extra_f.append((fname_i, str(fobj["text"]).encode("utf-8")))
+                    raw_b: bytes | None = None
+                    if not extra_f:
+                        b64 = str(body.get("file_b64") or "")
+                        txt_raw = str(body.get("json_text") or body.get("text") or "")
+                        if b64:
+                            raw_b = base64.b64decode(b64)
+                        elif txt_raw:
+                            raw_b = txt_raw.encode("utf-8")
+                    self._send_json(
+                        ctx.stage_and_preview_chat_import(
+                            platform="messenger",
+                            raw_bytes=raw_b,
+                            filename=str(body.get("filename") or "messenger.zip"),
+                            extra_files=extra_f or None,
+                            owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                            scope=str(body.get("scope") or ""),
+                        )
+                    )
+                elif path in ("/api/bridges/messenger/import-staged", "/api/bridges/whatsapp/import-staged"):
+                    plat = "messenger" if "messenger" in path else "whatsapp"
+                    sel_keys = body.get("selected_chat_keys")
+                    if sel_keys is not None and not isinstance(sel_keys, list):
+                        sel_keys = None
+                    cd_ranges = body.get("chat_date_ranges") if isinstance(body.get("chat_date_ranges"), dict) else None
+                    self._send_json(
+                        ctx.import_staged_chat_archive(
+                            platform=plat,
+                            staging_id=str(body.get("staging_id") or ""),
+                            selected_chat_keys=sel_keys,
+                            chat_date_ranges=cd_ranges,
+                            chat_filter=str(body.get("chat_filter") or ""),
+                            chat_name_override=str(body.get("chat_name") or ""),
+                            owner_user_id=str(body.get("owner_user_id") or "przemek"),
+                            scope=str(body.get("scope") or ""),
+                            lookback_days=int(body.get("lookback_days") or 0),
+                            date_from=str(body.get("date_from") or ""),
+                            date_to=str(body.get("date_to") or ""),
+                        )
+                    )
+                elif path == "/api/bridges/import-staged/discard":
+                    self._send_json(ctx.discard_staged_chat_import(str(body.get("staging_id") or "")))
                 elif path == "/api/bridges/whatsapp/import":
                     b64 = str(body.get("file_b64") or "")
                     text_raw = str(body.get("text") or "")
@@ -10499,6 +10785,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         raw_bytes = text_raw.encode("utf-8")
                     else:
                         raise ValueError("Wybierz plik .txt lub .zip z eksportem WhatsApp")
+                    sel_keys = body.get("selected_chat_keys") if isinstance(body.get("selected_chat_keys"), list) else None
+                    cd_ranges = body.get("chat_date_ranges") if isinstance(body.get("chat_date_ranges"), dict) else None
                     with ctx._job_tracker().track(
                         kind="wa_import",
                         label="Import archiwum WhatsApp",
@@ -10513,9 +10801,14 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             chat_name=str(body.get("chat_name") or ""),
                             owner_user_id=str(body.get("owner_user_id") or "przemek"),
                             scope=str(body.get("scope") or "").strip() or None,
+                            lookback_days=int(body.get("lookback_days") or 0),
+                            date_from=str(body.get("date_from") or ""),
+                            date_to=str(body.get("date_to") or ""),
+                            selected_chat_keys=sel_keys,
+                            chat_date_ranges=cd_ranges,
                             store=ctx.pg,
                         )
-                        jh.finish_detail = f"Zaimportowano: {res.get('archived_new', 0)} (pominięto: {res.get('duplicates_skipped', 0)})"
+                        jh.finish_detail = f"Zaimportowano: {res.get('saved_new', 0)} (pominięto: {res.get('duplicates_skipped', 0)})"
                     self._send_json(res)
                 elif path == "/api/bridges/messenger/import":
                     raw_files_in = body.get("files")
@@ -10537,11 +10830,15 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             raw_b = base64.b64decode(b64)
                         elif txt_raw:
                             raw_b = txt_raw.encode("utf-8")
+                    sel_keys = body.get("selected_chat_keys") if isinstance(body.get("selected_chat_keys"), list) else None
+                    cd_ranges = body.get("chat_date_ranges") if isinstance(body.get("chat_date_ranges"), dict) else None
                     res = ctx.import_messenger_archive(
                         raw_bytes=raw_b,
                         filename=str(body.get("filename") or "messenger.zip"),
                         extra_files=extra_f or None,
                         chat_filter=str(body.get("chat_filter") or ""),
+                        selected_chat_keys=sel_keys,
+                        chat_date_ranges=cd_ranges,
                         chat_name_override=str(body.get("chat_name") or ""),
                         owner_user_id=str(body.get("owner_user_id") or "przemek"),
                         scope=str(body.get("scope") or ""),

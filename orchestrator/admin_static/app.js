@@ -7557,53 +7557,302 @@ async function runBridgesCompress() {
   }
 }
 
+const stagedFileImports = {
+  messenger: null, // { staging_id, filename, chats, selectedKeys: Set, perChatDates: {}, filterQ, filterType }
+  whatsapp: null,
+};
+
+function _importUiPrefix(plat) {
+  return plat === "messenger" ? "fb" : "wa";
+}
+
+function _updateStagedImportButton(plat) {
+  const pfx = _importUiPrefix(plat);
+  const st = stagedFileImports[plat];
+  const btn = $(`#btn-${pfx}-import`);
+  const badge = $(`#${pfx}-staged-sel-count`);
+  if (!st) {
+    if (btn) btn.textContent = plat === "messenger" ? "📥 Importuj archiwum Messengera" : "📥 Importuj eksport WhatsApp";
+    return;
+  }
+  const selChats = (st.chats || []).filter((c) => st.selectedKeys.has(c.chat_key));
+  const msgSum = selChats.reduce((acc, c) => acc + Number(c.messages_count || 0), 0);
+  if (badge) badge.textContent = `Zaznaczono: ${selChats.length}/${(st.chats || []).length} czatów (~${msgSum} wiad.)`;
+  if (btn) {
+    btn.textContent = selChats.length
+      ? `📥 Importuj zaznaczone czaty (${selChats.length})`
+      : "📥 Zaznacz przynajmniej 1 czat powyżej";
+  }
+}
+
+function renderStagedChatPicker(plat) {
+  const pfx = _importUiPrefix(plat);
+  const box = $(`#${pfx}-import-preview`);
+  if (!box) return;
+  const st = stagedFileImports[plat];
+  if (!st) {
+    box.innerHTML = "";
+    _updateStagedImportButton(plat);
+    return;
+  }
+
+  const q = (st.filterQ || "").trim().toLowerCase();
+  const fType = st.filterType || "all";
+  const allChats = st.chats || [];
+  const visible = allChats.filter((c) => {
+    if (fType === "group" && !c.is_group) return false;
+    if (fType === "dm" && c.is_group) return false;
+    if (q) {
+      const hay = `${c.title || ""} ${(c.participants || []).join(" ")} ${c.auto_scope || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const spanAll = st.oldest_sent_at && st.newest_sent_at
+    ? `${fmtDateOnly(st.oldest_sent_at)} → ${fmtDateOnly(st.newest_sent_at)}`
+    : "—";
+
+  const rowsHtml = visible.length
+    ? visible.map((c) => {
+        const checked = st.selectedKeys.has(c.chat_key);
+        const per = st.perChatDates[c.chat_key] || {};
+        const span = c.oldest && c.newest ? `${fmtDateOnly(c.oldest)} → ${fmtDateOnly(c.newest)}` : "—";
+        const typeTag = c.is_group ? '<span class="pill pill-purple" style="font-size:10px;padding:1px 5px">👥 Grupa</span>' : '<span class="pill pill-muted" style="font-size:10px;padding:1px 5px">👤 1:1</span>';
+        const scopeTag = scopePillHtml(c.auto_scope || "HOUSEHOLD");
+        const liveTag = c.merged_into_live ? ' <span class="pill pill-ok" style="font-size:10px;padding:1px 5px">🔗 na żywo</span>' : "";
+        const ignTag = c.ignored ? ' <span class="pill pill-warn" style="font-size:10px;padding:1px 5px">🚫 ignorowany</span>' : "";
+        const photosTag = c.photos_count > 0 ? ` • 🖼️ ${c.photos_count}` : "";
+        const partsPrev = (c.participants || []).slice(0, 4).join(", ") + ((c.participants_count || 0) > 4 ? ` (+${c.participants_count - 4})` : "");
+        const ckAttr = esc(c.chat_key);
+        return `<tr style="${checked ? "" : "opacity:.6"}">
+          <td style="width:28px;text-align:center"><input type="checkbox" class="staged-chat-cb" data-plat="${plat}" data-ckey="${ckAttr}" ${checked ? "checked" : ""} /></td>
+          <td>
+            <div style="font-weight:600">${esc(c.title)} ${typeTag} ${scopeTag}${liveTag}${ignTag}</div>
+            ${partsPrev ? `<div class="muted-note" style="font-size:11px">${esc(partsPrev)}</div>` : ""}
+          </td>
+          <td style="white-space:nowrap"><strong>${c.messages_count ?? 0}</strong>${photosTag}</td>
+          <td style="white-space:nowrap;font-size:12px">${esc(span)}</td>
+          <td style="white-space:nowrap">
+            <div style="display:inline-flex;gap:4px;align-items:center">
+              <input type="date" class="select-sm staged-chat-df" data-plat="${plat}" data-ckey="${ckAttr}" value="${esc(per.date_from || "")}" title="Opcjonalna data Od tylko dla tego czatu (puste = zakres globalny)" style="width:126px;font-size:11px;padding:2px 4px" />
+              <span class="muted-note">–</span>
+              <input type="date" class="select-sm staged-chat-dt" data-plat="${plat}" data-ckey="${ckAttr}" value="${esc(per.date_to || "")}" title="Opcjonalna data Do tylko dla tego czatu (puste = zakres globalny)" style="width:126px;font-size:11px;padding:2px 4px" />
+            </div>
+          </td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="5" class="muted-note">Brak czatów pasujących do filtra.</td></tr>`;
+
+  box.innerHTML = `<div class="subcard" style="border:1px solid var(--accent);padding:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div>
+        <strong>📋 Wybierz czaty i zakres dat z pliku: <code>${esc(st.filename)}</code></strong>
+        <div class="dbg-pills mt-4">
+          <span class="pill pill-blue">💬 Czatów w pliku: ${allChats.length}</span>
+          <span class="pill pill-muted">✉️ Wiadomości: ${st.total_messages ?? 0}</span>
+          <span class="pill pill-muted">📅 Zakres pliku: ${esc(spanAll)}</span>
+          <span class="pill pill-ok" id="${pfx}-staged-sel-count"></span>
+        </div>
+      </div>
+      <button type="button" class="btn btn-secondary btn-sm" data-staged-discard="${plat}">✕ Wyczyść wczytany plik</button>
+    </div>
+
+    <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+      <input type="text" class="staged-filter-q" data-plat="${plat}" value="${esc(st.filterQ || "")}" placeholder="🔎 Szukaj czatu lub uczestnika…" style="flex:1;min-width:190px" />
+      <select class="select-sm staged-filter-type" data-plat="${plat}">
+        <option value="all" ${fType === "all" ? "selected" : ""}>Wszystkie (${allChats.length})</option>
+        <option value="dm" ${fType === "dm" ? "selected" : ""}>👤 Tylko 1:1</option>
+        <option value="group" ${fType === "group" ? "selected" : ""}>👥 Tylko grupy</option>
+      </select>
+      <button type="button" class="btn btn-secondary btn-sm" data-staged-sel="all" data-plat="${plat}">✅ Zaznacz widoczne</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-staged-sel="none" data-plat="${plat}">☐ Odznacz wszystkie</button>
+      <button type="button" class="btn btn-secondary btn-sm" data-staged-sel="household" data-plat="${plat}">🏠 Tylko HOUSEHOLD</button>
+    </div>
+
+    <div class="table-wrap mt-8" style="max-height:340px;overflow-y:auto">
+      <table>
+        <thead>
+          <tr>
+            <th style="width:28px"></th>
+            <th>Czat / Uczestnicy / Zakres</th>
+            <th>Wiad.</th>
+            <th>Zakres w pliku</th>
+            <th>Własne daty Od–Do (opcj.)</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+    <div class="muted-note mt-4" style="font-size:11px">💡 Puste pola „Własne daty” używają globalnego zakresu czasowego z formularza powyżej. Możesz ustawić osobne daty dla wybranych czatów lub zaimportować kolejną porcję z tego samego pliku bez ponownego wgrywania.</div>
+  </div>`;
+  _updateStagedImportButton(plat);
+}
+
+async function previewChatImportFile(plat) {
+  const pfx = _importUiPrefix(plat);
+  const fileInp = $(`#${pfx}-import-file`);
+  const files = fileInp?.files ? Array.from(fileInp.files) : [];
+  if (!files.length) {
+    showToast("Najpierw wybierz plik eksportu", true);
+    return;
+  }
+  const box = $(`#${pfx}-import-preview`);
+  const owner = $(`#${pfx}-import-owner`)?.value || "przemek";
+  const scope = $(`#${pfx}-import-scope`)?.value || "";
+  const chatName = plat === "whatsapp" ? ($(`#wa-import-chat-name`)?.value || "").trim() : "";
+
+  if (stagedFileImports[plat]?.staging_id) {
+    apiJson("/api/bridges/import-staged/discard", {
+      method: "POST",
+      body: JSON.stringify({ staging_id: stagedFileImports[plat].staging_id }),
+    }).catch(() => {});
+  }
+
+  const mb = (files.reduce((a, f) => a + (f.size || 0), 0) / (1024 * 1024)).toFixed(1);
+  if (box) box.innerHTML = `<div class="alert alert-info">🔍 Analizuję zawartość pliku (${files.length} plik(i), ${mb} MB)… Bez zapisu do bazy.</div>`;
+
+  let r;
+  if (files.length === 1) {
+    const file = files[0];
+    const qs = new URLSearchParams({
+      filename: file.name || (plat === "messenger" ? "messenger.zip" : "chat.txt"),
+      owner_user_id: owner,
+      scope,
+      chat_name: chatName,
+    });
+    const resp = await fetch(`/api/bridges/${plat}/preview-file?${qs.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    r = await resp.json().catch(() => ({}));
+    if (!resp.ok) throw new Error(r.error || `HTTP ${resp.status}`);
+  } else {
+    const encoded = [];
+    for (const f of files) {
+      encoded.push({ filename: f.name || "message_1.json", text: await f.text() });
+    }
+    r = await apiJson(`/api/bridges/${plat}/preview`, {
+      method: "POST",
+      body: JSON.stringify({ files: encoded, owner_user_id: owner, scope }),
+    });
+  }
+
+  const defaultSelected = new Set((r.chats || []).filter((c) => !c.ignored).map((c) => c.chat_key));
+  stagedFileImports[plat] = {
+    ...r,
+    selectedKeys: defaultSelected,
+    perChatDates: {},
+    filterQ: "",
+    filterType: "all",
+  };
+  renderStagedChatPicker(plat);
+  showToast(`Znaleziono ${r.chats_total ?? 0} czatów (${r.total_messages ?? 0} wiadomości) — wybierz, co zaimportować`);
+}
+
+function _collectPerChatDateRanges(st) {
+  const out = {};
+  for (const [ck, rng] of Object.entries(st?.perChatDates || {})) {
+    if (st.selectedKeys.has(ck) && (rng?.date_from || rng?.date_to)) {
+      out[ck] = { date_from: rng.date_from || "", date_to: rng.date_to || "" };
+    }
+  }
+  return out;
+}
+
 async function runWhatsAppImport(e) {
   e.preventDefault();
+  const st = stagedFileImports.whatsapp;
   const fileInp = $("#wa-import-file");
-  const file = fileInp.files && fileInp.files[0];
-  if (!file) { showToast("Wybierz plik .txt lub .zip z eksportem WhatsApp", true); return; }
+  const file = fileInp?.files && fileInp.files[0];
+  if (!st && !file) { showToast("Wybierz plik .txt lub .zip z eksportem WhatsApp", true); return; }
+  if (st && st.selectedKeys.size === 0) {
+    showToast("Zaznacz przynajmniej jeden czat na liście podglądu", true);
+    return;
+  }
   const btn = $("#btn-wa-import");
+  const owner = $("#wa-import-owner")?.value || "przemek";
+  const scope = $("#wa-import-scope")?.value || "";
+  const chatName = ($("#wa-import-chat-name")?.value || "").trim();
+  const dateFrom = ($("#wa-import-date-from")?.value || "").trim();
+  const dateTo = ($("#wa-import-date-to")?.value || "").trim();
+  const lookbackDays = (dateFrom || dateTo) ? 0 : Number($("#wa-import-days")?.value ?? 0);
+
   btn.disabled = true;
-  $("#wa-import-result").innerHTML = '<div class="alert alert-info">Importuję plik eksportu WhatsApp…</div>';
+  $("#wa-import-result").innerHTML = '<div class="alert alert-info">⏳ Importuję wybrane czaty WhatsApp…</div>';
+  boostJobsPolling();
   try {
-    const b64 = await new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        const res = String(reader.result || "");
-        const idx = res.indexOf(",");
-        resolve(idx >= 0 ? res.slice(idx + 1) : res);
-      };
-      reader.onerror = () => reject(new Error("Nie udało się odczytać pliku"));
-      reader.readAsDataURL(file);
-    });
-    const r = await apiJson("/api/bridges/whatsapp/import", {
-      method: "POST",
-      body: JSON.stringify({
-        filename: file.name,
-        file_b64: b64,
-        chat_name: $("#wa-import-chat-name").value.trim(),
-        owner_user_id: $("#wa-import-owner").value,
-        scope: $("#wa-import-scope") ? $("#wa-import-scope").value : "",
-      }),
-    });
+    let r;
+    if (st?.staging_id) {
+      r = await apiJson("/api/bridges/whatsapp/import-staged", {
+        method: "POST",
+        body: JSON.stringify({
+          staging_id: st.staging_id,
+          selected_chat_keys: Array.from(st.selectedKeys),
+          chat_date_ranges: _collectPerChatDateRanges(st),
+          chat_name: chatName,
+          owner_user_id: owner,
+          scope,
+          lookback_days: lookbackDays,
+          date_from: dateFrom,
+          date_to: dateTo,
+        }),
+      });
+    } else {
+      const b64 = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || "");
+          const idx = res.indexOf(",");
+          resolve(idx >= 0 ? res.slice(idx + 1) : res);
+        };
+        reader.onerror = () => reject(new Error("Nie udało się odczytać pliku"));
+        reader.readAsDataURL(file);
+      });
+      r = await apiJson("/api/bridges/whatsapp/import", {
+        method: "POST",
+        body: JSON.stringify({
+          filename: file.name,
+          file_b64: b64,
+          chat_name: chatName,
+          owner_user_id: owner,
+          scope,
+          lookback_days: lookbackDays,
+          date_from: dateFrom,
+          date_to: dateTo,
+        }),
+      });
+    }
+    const dateNote = r.filtered_by_date ? ` • poza zakresem dat: ${r.filtered_by_date}` : "";
+    const spanAll = r.oldest_sent_at && r.newest_sent_at
+      ? ` • okres: <strong>${fmtDateOnly(r.oldest_sent_at)} → ${fmtDateOnly(r.newest_sent_at)}</strong>`
+      : "";
     $("#wa-import-result").innerHTML = `<div class="alert alert-ok">
-      Zaimportowano czaty: <strong>${esc((r.chats || []).join(", "))}</strong> — rozpoznano ${r.parsed}, zapisano nowych: <strong>${r.saved_new}</strong> (pominięto duplikatów: ${r.duplicates_skipped}).
+      ✅ Zaimportowano czaty: <strong>${esc((r.chats || []).join(", ") || "—")}</strong> — w zakresie: ${r.parsed}, zapisano nowych: <strong>${r.saved_new}</strong> (duplikaty: ${r.duplicates_skipped})${dateNote}${spanAll}.
     </div>`;
-    fileInp.value = "";
-    $("#wa-import-chat-name").value = "";
     showToast(`Zaimportowano ${r.saved_new} wiadomości WhatsApp`);
     await loadBridgesTab();
+  } catch (err) {
+    $("#wa-import-result").innerHTML = `<div class="alert alert-err">❌ Błąd importu WhatsApp: ${esc(err.message)}</div>`;
+    throw err;
   } finally {
     btn.disabled = false;
+    setTimeout(() => pollActiveJobsNow(), 180);
   }
 }
 
 async function runMessengerImport(e) {
   e.preventDefault();
+  const st = stagedFileImports.messenger;
   const fileInp = $("#fb-import-file");
   const files = fileInp?.files ? Array.from(fileInp.files) : [];
-  if (!files.length) {
+  if (!st && !files.length) {
     showToast("Wybierz plik .zip lub .json z eksportem Facebook / Messenger", true);
+    return;
+  }
+  if (st && st.selectedKeys.size === 0) {
+    showToast("Zaznacz przynajmniej jeden czat na liście podglądu", true);
     return;
   }
   const btn = $("#btn-fb-import");
@@ -7617,13 +7866,30 @@ async function runMessengerImport(e) {
 
   if (btn) btn.disabled = true;
   if (resBox) {
-    const mb = (files.reduce((a, f) => a + (f.size || 0), 0) / (1024 * 1024)).toFixed(1);
-    resBox.innerHTML = `<div class="alert alert-info">⏳ Importuję archiwum Messengera (${files.length} plik(i), ${mb} MB)… Postęp widoczny także w <strong>⚙️ Zadania w tle</strong>.</div>`;
+    const label = st
+      ? `${st.selectedKeys.size} zaznaczonych czatów z <code>${esc(st.filename)}</code>`
+      : `${files.length} plik(i)`;
+    resBox.innerHTML = `<div class="alert alert-info">⏳ Importuję archiwum Messengera (${label})… Postęp widoczny także w <strong>⚙️ Zadania w tle</strong>.</div>`;
   }
   boostJobsPolling();
   try {
     let r;
-    if (files.length === 1) {
+    if (st?.staging_id) {
+      r = await apiJson("/api/bridges/messenger/import-staged", {
+        method: "POST",
+        body: JSON.stringify({
+          staging_id: st.staging_id,
+          selected_chat_keys: Array.from(st.selectedKeys),
+          chat_date_ranges: _collectPerChatDateRanges(st),
+          chat_filter: chatFilter,
+          owner_user_id: owner,
+          scope,
+          lookback_days: lookbackDays,
+          date_from: dateFrom,
+          date_to: dateTo,
+        }),
+      });
+    } else if (files.length === 1) {
       const file = files[0];
       const qs = new URLSearchParams({
         filename: file.name || "messenger.zip",
@@ -7660,7 +7926,7 @@ async function runMessengerImport(e) {
         }),
       });
     }
-    const detailsRows = (r.chat_details || []).slice(0, 12).map((c) => {
+    const detailsRows = (r.chat_details || []).slice(0, 15).map((c) => {
       const span = c.oldest && c.newest ? `${fmtDateOnly(c.oldest)} → ${fmtDateOnly(c.newest)}` : "—";
       const mergeTag = c.merged_into_live ? ' <span class="pill pill-ok">połączono z czatem na żywo</span>' : "";
       return `<li><strong>${esc(c.chat_name)}</strong> (${esc(c.scope)}) — nowe: <strong>${c.saved_new}</strong>, duplikaty: ${c.duplicates_skipped}, zakres: ${esc(span)}${mergeTag}</li>`;
@@ -7668,15 +7934,14 @@ async function runMessengerImport(e) {
     const spanAll = r.oldest_sent_at && r.newest_sent_at
       ? ` • okres: <strong>${fmtDateOnly(r.oldest_sent_at)} → ${fmtDateOnly(r.newest_sent_at)}</strong>`
       : "";
-    const skipNote = r.chats_skipped_by_filter ? ` (pominięto filtrem czatów: ${r.chats_skipped_by_filter})` : "";
+    const skipNote = r.chats_skipped_by_filter ? ` (pominięto niezaznaczonych/odfiltrowanych czatów: ${r.chats_skipped_by_filter})` : "";
     const dateNote = r.filtered_by_date ? ` • poza oknem dat: ${r.filtered_by_date}` : "";
     if (resBox) {
       resBox.innerHTML = `<div class="alert alert-ok">
-        ✅ <strong>Import Messengera zakończony!</strong> Dopasowane czaty: <strong>${r.chats_matched ?? 0}</strong>${skipNote} • zapisano nowych: <strong>${r.saved_new ?? 0}</strong> (duplikaty pominięte: ${r.duplicates_skipped ?? 0})${dateNote}${spanAll}.
+        ✅ <strong>Import Messengera zakończony!</strong> Zaimportowane czaty: <strong>${r.chats_matched ?? 0}</strong>${skipNote} • zapisano nowych: <strong>${r.saved_new ?? 0}</strong> (duplikaty pominięte: ${r.duplicates_skipped ?? 0})${dateNote}${spanAll}.
         ${detailsRows ? `<ul class="sent-list mt-8">${detailsRows}</ul>` : ""}
       </div>`;
     }
-    if (fileInp) fileInp.value = "";
     showToast(`Zaimportowano ${r.saved_new ?? 0} wiadomości Messengera (${r.chats_matched ?? 0} czatów)`);
     await loadBridgesTab();
   } catch (err) {
@@ -11837,6 +12102,97 @@ document.addEventListener("DOMContentLoaded", () => {
   });
   $("#wa-import-form").addEventListener("submit", (e) => runWhatsAppImport(e).catch((err) => showToast(err.message, true)));
   $("#fb-import-form")?.addEventListener("submit", (e) => runMessengerImport(e).catch((err) => showToast(err.message, true)));
+  $("#btn-fb-preview")?.addEventListener("click", () => previewChatImportFile("messenger").catch((err) => showToast(err.message, true)));
+  $("#btn-wa-preview")?.addEventListener("click", () => previewChatImportFile("whatsapp").catch((err) => showToast(err.message, true)));
+  $("#fb-import-file")?.addEventListener("change", () => {
+    if ($("#fb-import-file")?.files?.length) previewChatImportFile("messenger").catch((err) => showToast(err.message, true));
+  });
+  $("#wa-import-file")?.addEventListener("change", () => {
+    if ($("#wa-import-file")?.files?.length) previewChatImportFile("whatsapp").catch((err) => showToast(err.message, true));
+  });
+  // Keep global date-range preset and custom Od/Do inputs cleanly synchronized
+  for (const pfx of ["fb", "wa"]) {
+    $(`#${pfx}-import-days`)?.addEventListener("change", () => {
+      if ($(`#${pfx}-import-date-from`)) $(`#${pfx}-import-date-from`).value = "";
+      if ($(`#${pfx}-import-date-to`)) $(`#${pfx}-import-date-to`).value = "";
+    });
+  }
+  // Delegated interactions inside staged chat pickers (Messenger & WhatsApp)
+  for (const boxId of ["#fb-import-preview", "#wa-import-preview"]) {
+    $(boxId)?.addEventListener("change", (e) => {
+      const t = e.target;
+      if (!t) return;
+      const plat = t.dataset?.plat;
+      const st = plat ? stagedFileImports[plat] : null;
+      if (!st) return;
+      if (t.classList.contains("staged-chat-cb")) {
+        const ck = t.dataset.ckey;
+        if (t.checked) st.selectedKeys.add(ck);
+        else st.selectedKeys.delete(ck);
+        const tr = t.closest("tr");
+        if (tr) tr.style.opacity = t.checked ? "" : ".6";
+        _updateStagedImportButton(plat);
+      } else if (t.classList.contains("staged-filter-type")) {
+        st.filterType = t.value || "all";
+        renderStagedChatPicker(plat);
+      } else if (t.classList.contains("staged-chat-df") || t.classList.contains("staged-chat-dt")) {
+        const ck = t.dataset.ckey;
+        st.perChatDates[ck] = st.perChatDates[ck] || { date_from: "", date_to: "" };
+        if (t.classList.contains("staged-chat-df")) st.perChatDates[ck].date_from = t.value || "";
+        else st.perChatDates[ck].date_to = t.value || "";
+      }
+    });
+    $(boxId)?.addEventListener("input", (e) => {
+      const t = e.target;
+      if (t?.classList?.contains("staged-filter-q")) {
+        const plat = t.dataset.plat;
+        const st = stagedFileImports[plat];
+        if (!st) return;
+        st.filterQ = t.value || "";
+        const pos = t.selectionStart;
+        renderStagedChatPicker(plat);
+        const inp2 = $(boxId)?.querySelector(".staged-filter-q");
+        if (inp2) { inp2.focus(); try { inp2.setSelectionRange(pos, pos); } catch {} }
+      }
+    });
+    $(boxId)?.addEventListener("click", (e) => {
+      const disc = e.target?.closest?.("[data-staged-discard]");
+      if (disc) {
+        const plat = disc.dataset.stagedDiscard;
+        const pfx = _importUiPrefix(plat);
+        const sid = stagedFileImports[plat]?.staging_id;
+        stagedFileImports[plat] = null;
+        if ($(`#${pfx}-import-file`)) $(`#${pfx}-import-file`).value = "";
+        renderStagedChatPicker(plat);
+        if (sid) {
+          apiJson("/api/bridges/import-staged/discard", { method: "POST", body: JSON.stringify({ staging_id: sid }) }).catch(() => {});
+        }
+        return;
+      }
+      const selBtn = e.target?.closest?.("[data-staged-sel]");
+      if (selBtn) {
+        const plat = selBtn.dataset.plat;
+        const mode = selBtn.dataset.stagedSel;
+        const st = stagedFileImports[plat];
+        if (!st) return;
+        if (mode === "none") {
+          st.selectedKeys.clear();
+        } else if (mode === "household") {
+          st.selectedKeys = new Set((st.chats || []).filter((c) => c.auto_scope === "HOUSEHOLD" && !c.ignored).map((c) => c.chat_key));
+        } else if (mode === "all") {
+          const q = (st.filterQ || "").trim().toLowerCase();
+          const ft = st.filterType || "all";
+          for (const c of (st.chats || [])) {
+            if (ft === "group" && !c.is_group) continue;
+            if (ft === "dm" && c.is_group) continue;
+            if (q && !`${c.title || ""} ${(c.participants || []).join(" ")} ${c.auto_scope || ""}`.toLowerCase().includes(q)) continue;
+            st.selectedKeys.add(c.chat_key);
+          }
+        }
+        renderStagedChatPicker(plat);
+      }
+    });
+  }
   $("#wa-user").addEventListener("change", () => pollMatrixBridge("whatsapp"));
   $("#fb-user").addEventListener("change", () => pollMatrixBridge("messenger"));
   $("#btn-wa-reply").addEventListener("click", async () => {

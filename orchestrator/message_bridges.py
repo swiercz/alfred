@@ -1991,6 +1991,139 @@ def parse_whatsapp_export_text(
     return out
 
 
+def _parse_import_date_bounds(
+    *,
+    lookback_days: int = 0,
+    date_from: str = "",
+    date_to: str = "",
+) -> tuple[dt.datetime | None, dt.datetime | None]:
+    """Compute inclusive UTC datetime bounds from `date_from` / `date_to` (or fallback `lookback_days`)."""
+    start_dt: dt.datetime | None = None
+    end_dt: dt.datetime | None = None
+    df_s = (date_from or "").strip()
+    dt_s = (date_to or "").strip()
+    if df_s:
+        try:
+            d0 = dt.date.fromisoformat(df_s[:10])
+            start_dt = dt.datetime.combine(d0, dt.time(0, 0, 0), tzinfo=dt.timezone.utc) - dt.timedelta(hours=2)
+        except ValueError:
+            pass
+    if dt_s:
+        try:
+            d1 = dt.date.fromisoformat(dt_s[:10])
+            end_dt = dt.datetime.combine(d1, dt.time(23, 59, 59, 999999), tzinfo=dt.timezone.utc) + dt.timedelta(hours=2)
+        except ValueError:
+            pass
+    if start_dt is None and end_dt is None and int(lookback_days or 0) > 0:
+        start_dt = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(lookback_days))
+    return start_dt, end_dt
+
+
+def _collect_whatsapp_export_chats(
+    *,
+    raw_bytes: bytes,
+    filename: str = "chat.txt",
+    chat_name: str = "",
+) -> list[tuple[str, str, str]]:
+    """Return list of `(chat_key, chat_name, text)` from a WhatsApp `.txt` or `.zip` export."""
+    if not raw_bytes:
+        raise ValueError("Plik eksportu WhatsApp jest pusty")
+    if len(raw_bytes) > 50 * 1024 * 1024:
+        raise ValueError("Plik eksportu przekracza limit 50 MiB")
+    texts: list[tuple[str, str, str]] = []
+    fn = (filename or "chat.txt").strip()
+    if fn.lower().endswith(".zip") or raw_bytes[:2] == b"PK":
+        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
+            for info in zf.infolist():
+                if info.is_dir() or not info.filename.lower().endswith(".txt"):
+                    continue
+                if info.file_size <= 0 or info.file_size > 20 * 1024 * 1024:
+                    continue
+                derived = Path(info.filename).stem
+                derived = re.sub(r"^(?:Czat WhatsApp z |WhatsApp Chat with )", "", derived, flags=re.IGNORECASE).strip()
+                cname = (chat_name if (chat_name and len(texts) == 0) else "") or derived or "WhatsApp Import"
+                texts.append((info.filename, cname, zf.read(info).decode("utf-8", "replace")))
+        if not texts:
+            raise ValueError("Archiwum ZIP nie zawiera pliku .txt z czatem WhatsApp")
+    else:
+        derived = Path(fn).stem
+        derived = re.sub(r"^(?:Czat WhatsApp z |WhatsApp Chat with )", "", derived, flags=re.IGNORECASE).strip()
+        texts.append((fn, chat_name or derived or "WhatsApp Import", raw_bytes.decode("utf-8", "replace")))
+    return texts
+
+
+def preview_whatsapp_export(
+    *,
+    raw_bytes: bytes,
+    filename: str = "chat.txt",
+    chat_name: str = "",
+    owner_user_id: str = "przemek",
+    scope: str | None = None,
+    store: Any | None = None,
+    resident_identifiers: Mapping[str, set[str]] | None = None,
+) -> dict[str, Any]:
+    """Inspect a WhatsApp `.txt` or `.zip` export without writing to DB, returning selectable chats & date spans."""
+    entries = _collect_whatsapp_export_chats(raw_bytes=raw_bytes, filename=filename, chat_name=chat_name)
+    chats_out: list[dict[str, Any]] = []
+    total_msgs = 0
+    oldest_all: dt.datetime | None = None
+    newest_all: dt.datetime | None = None
+
+    for ckey, cname, txt in entries:
+        msgs = parse_whatsapp_export_text(txt, chat_name=cname, owner_user_id=owner_user_id)
+        if not msgs:
+            continue
+        senders = sorted({m.sender_name for m in msgs if m.sender_name})
+        eff_group = msgs[0].is_group
+        c_old = min(m.sent_at for m in msgs)
+        c_new = max(m.sent_at for m in msgs)
+        if oldest_all is None or c_old < oldest_all:
+            oldest_all = c_old
+        if newest_all is None or c_new > newest_all:
+            newest_all = c_new
+        eff_scope = resolve_chat_scope(
+            owner_user_id=owner_user_id,
+            member_ids=senders,
+            chat_name=cname,
+            is_group=eff_group,
+            resident_identifiers=resident_identifiers,
+            override_scope=scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None,
+        )
+        is_ign = bool(
+            store is not None
+            and hasattr(store, "is_chat_ignored")
+            and store.is_chat_ignored("whatsapp", chat_id=msgs[0].chat_id, chat_name=cname)
+        )
+        total_msgs += len(msgs)
+        chats_out.append(
+            {
+                "chat_key": ckey,
+                "title": cname,
+                "is_group": eff_group,
+                "participants": senders[:12],
+                "participants_count": len(senders),
+                "messages_count": len(msgs),
+                "photos_count": sum(1 for m in msgs if m.kind == "image"),
+                "oldest": c_old.isoformat(),
+                "newest": c_new.isoformat(),
+                "auto_scope": eff_scope,
+                "merged_into_live": False,
+                "ignored": is_ign,
+            }
+        )
+
+    chats_out.sort(key=lambda c: (c["messages_count"], c["newest"] or ""), reverse=True)
+    return {
+        "platform": "whatsapp",
+        "filename": filename,
+        "chats_total": len(chats_out),
+        "total_messages": total_msgs,
+        "oldest_sent_at": oldest_all.isoformat() if oldest_all else None,
+        "newest_sent_at": newest_all.isoformat() if newest_all else None,
+        "chats": chats_out,
+    }
+
+
 def import_whatsapp_export(
     *,
     raw_bytes: bytes,
@@ -1999,38 +2132,33 @@ def import_whatsapp_export(
     owner_user_id: str = "przemek",
     is_group: bool | None = None,
     scope: str | None = None,
+    lookback_days: int = 0,
+    date_from: str = "",
+    date_to: str = "",
+    selected_chat_keys: Sequence[str] | None = None,
+    chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
     store: MessageArchiveStore,
 ) -> dict[str, Any]:
-    """Import a WhatsApp `.txt` or `.zip` export cleanly into `messages_archive` (idempotent, RAM-only)."""
-    if not raw_bytes:
-        raise ValueError("Plik eksportu WhatsApp jest pusty")
-    if len(raw_bytes) > 25 * 1024 * 1024:
-        raise ValueError("Plik eksportu przekracza limit 25 MiB")
-
-    texts: list[tuple[str, str]] = []
-    fn = (filename or "chat.txt").strip()
-    if fn.lower().endswith(".zip") or raw_bytes[:2] == b"PK":
-        with zipfile.ZipFile(io.BytesIO(raw_bytes)) as zf:
-            for info in zf.infolist():
-                if info.is_dir() or not info.filename.lower().endswith(".txt"):
-                    continue
-                if info.file_size > 20 * 1024 * 1024:
-                    continue
-                derived = Path(info.filename).stem
-                derived = re.sub(r"^(?:Czat WhatsApp z |WhatsApp Chat with )", "", derived, flags=re.IGNORECASE).strip()
-                texts.append((chat_name or derived or "WhatsApp Import", zf.read(info).decode("utf-8", "replace")))
-        if not texts:
-            raise ValueError("Archiwum ZIP nie zawiera pliku .txt z czatem WhatsApp")
-    else:
-        derived = Path(fn).stem
-        derived = re.sub(r"^(?:Czat WhatsApp z |WhatsApp Chat with )", "", derived, flags=re.IGNORECASE).strip()
-        texts.append((chat_name or derived or "WhatsApp Import", raw_bytes.decode("utf-8", "replace")))
+    """Import a WhatsApp `.txt` or `.zip` export cleanly into `messages_archive` (idempotent, selective chats & dates)."""
+    texts = _collect_whatsapp_export_chats(raw_bytes=raw_bytes, filename=filename, chat_name=chat_name)
+    selected_set = {str(k) for k in selected_chat_keys if str(k).strip()} if selected_chat_keys is not None else None
+    global_start, global_end = _parse_import_date_bounds(
+        lookback_days=lookback_days, date_from=date_from, date_to=date_to
+    )
 
     total_parsed = 0
     total_saved = 0
+    total_date_filtered = 0
+    chats_skipped = 0
     chats_imported: list[str] = []
     skipped_ignored: list[str] = []
-    for cname, txt in texts:
+    oldest_all: dt.datetime | None = None
+    newest_all: dt.datetime | None = None
+
+    for ckey, cname, txt in texts:
+        if selected_set is not None and ckey not in selected_set and cname not in selected_set:
+            chats_skipped += 1
+            continue
         msgs = parse_whatsapp_export_text(txt, chat_name=cname, owner_user_id=owner_user_id, is_group=is_group)
         if hasattr(store, "is_chat_ignored") and store.is_chat_ignored(
             "whatsapp",
@@ -2039,7 +2167,17 @@ def import_whatsapp_export(
         ):
             skipped_ignored.append(cname)
             continue
-        total_parsed += len(msgs)
+
+        # Optional per-chat date range override (falls back to global date_from/date_to/lookback_days)
+        c_ov = (chat_date_ranges or {}).get(ckey) if isinstance(chat_date_ranges, Mapping) else None
+        if isinstance(c_ov, Mapping) and (c_ov.get("date_from") or c_ov.get("date_to")):
+            eff_start, eff_end = _parse_import_date_bounds(
+                date_from=str(c_ov.get("date_from") or ""),
+                date_to=str(c_ov.get("date_to") or ""),
+            )
+        else:
+            eff_start, eff_end = global_start, global_end
+
         eff_group = msgs[0].is_group if msgs else bool(is_group)
         eff_scope = resolve_chat_scope(
             owner_user_id=owner_user_id,
@@ -2048,7 +2186,20 @@ def import_whatsapp_export(
             override_scope=scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None,
         )
         saved_here = 0
+        parsed_here = 0
         for m in msgs:
+            if eff_start is not None and m.sent_at < eff_start:
+                total_date_filtered += 1
+                continue
+            if eff_end is not None and m.sent_at > eff_end:
+                total_date_filtered += 1
+                continue
+            parsed_here += 1
+            total_parsed += 1
+            if oldest_all is None or m.sent_at < oldest_all:
+                oldest_all = m.sent_at
+            if newest_all is None or m.sent_at > newest_all:
+                newest_all = m.sent_at
             eff_canon_cid = "dm:whatsapp:marta+przemek" if (eff_scope == "HOUSEHOLD" and not eff_group) else m.chat_id
             mid = store.save_archived_message(
                 platform=m.platform,
@@ -2067,14 +2218,19 @@ def import_whatsapp_export(
             if mid is not None:
                 saved_here += 1
         total_saved += saved_here
-        chats_imported.append(cname)
+        if parsed_here > 0 or not msgs:
+            chats_imported.append(cname)
 
     return {
         "chats": chats_imported,
+        "chats_skipped_by_selection": chats_skipped,
         "skipped_ignored_chats": skipped_ignored,
         "parsed": total_parsed,
         "saved_new": total_saved,
         "duplicates_skipped": max(0, total_parsed - total_saved),
+        "filtered_by_date": total_date_filtered,
+        "oldest_sent_at": oldest_all.isoformat() if oldest_all else None,
+        "newest_sent_at": newest_all.isoformat() if newest_all else None,
     }
 
 
@@ -2312,12 +2468,160 @@ def _collect_messenger_json_threads(
     return list(grouped.values())
 
 
+def preview_messenger_export(
+    *,
+    raw_bytes: bytes | None = None,
+    filename: str = "messenger.zip",
+    extra_files: Sequence[tuple[str, bytes]] | None = None,
+    owner_user_id: str = "przemek",
+    scope: str | None = None,
+    store: Any | None = None,
+    resident_identifiers: Mapping[str, set[str]] | None = None,
+    scope_override_lookup: Callable[[str, str], str | None] | None = None,
+    existing_chats_lookup: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Inspect a Facebook / Messenger `.zip` or `.json` export without writing to DB, returning selectable chats & date spans."""
+    if not raw_bytes and not extra_files:
+        raise ValueError("Wybierz plik .zip lub .json z eksportem Messengera")
+    if raw_bytes and len(raw_bytes) > 250 * 1024 * 1024:
+        raise ValueError("Plik archiwum Messengera przekracza limit 250 MiB")
+
+    threads = _collect_messenger_json_threads(
+        raw_bytes=raw_bytes,
+        filename=filename,
+        extra_files=extra_files,
+    )
+    if not threads:
+        raise ValueError(
+            "Nie znaleziono plików JSON z wiadomościami Messengera. "
+            "Upewnij się, że eksport z Facebooka / Messengera został pobrany w formacie JSON (nie HTML)."
+        )
+
+    existing_by_name_group: dict[tuple[str, bool], str] = {}
+    for ec in existing_chats_lookup or ():
+        if str(ec.get("platform") or "").lower() != "messenger":
+            continue
+        ec_name = _fold_match(str(ec.get("chat_name") or ""))
+        ec_canon = str(ec.get("canonical_chat_id") or ec.get("chat_id") or "").strip()
+        if ec_name and ec_canon:
+            existing_by_name_group[(ec_name, bool(ec.get("is_group", False)))] = ec_canon
+
+    eff_owner = (owner_user_id or "przemek").strip().lower()
+    explicit_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None
+
+    chats_out: list[dict[str, Any]] = []
+    total_msgs = 0
+    oldest_all: dt.datetime | None = None
+    newest_all: dt.datetime | None = None
+
+    for th in threads:
+        cname = sanitize_untrusted(str(th["title"] or "").strip())
+        participants: list[str] = list(th["participants"] or [])
+        raw_msgs = th["messages"] or []
+        distinct_senders: set[str] = set()
+        c_old: dt.datetime | None = None
+        c_new: dt.datetime | None = None
+        msg_cnt = 0
+        photo_cnt = 0
+        for m in raw_msgs:
+            if not isinstance(m, Mapping):
+                continue
+            sent_at = _parse_meta_timestamp(m.get("timestamp_ms"), m.get("timestamp"))
+            if sent_at is None:
+                continue
+            sn = sanitize_untrusted(fix_meta_mojibake(str(m.get("sender_name") or m.get("senderName") or "")).strip())
+            if sn:
+                distinct_senders.add(sn)
+            msg_cnt += 1
+            if m.get("photos") or any(
+                isinstance(x, Mapping) and str(x.get("uri") or "").lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
+                for x in (m.get("media") or [])
+            ):
+                photo_cnt += 1
+            if c_old is None or sent_at < c_old:
+                c_old = sent_at
+            if c_new is None or sent_at > c_new:
+                c_new = sent_at
+        if msg_cnt == 0:
+            continue
+
+        if c_old is not None and (oldest_all is None or c_old < oldest_all):
+            oldest_all = c_old
+        if c_new is not None and (newest_all is None or c_new > newest_all):
+            newest_all = c_new
+
+        all_members = list(dict.fromkeys([*participants, *sorted(distinct_senders)]))
+        is_group = bool(th["is_group_hint"]) if th["is_group_hint"] is not None else (len(all_members) > 2)
+        gkey = str(th["group_key"])
+        base_chat_id = f"fb_export:{hashlib.sha256(f'{eff_owner}:{gkey}'.lower().encode('utf-8')).hexdigest()[:16]}"
+        auto_scope = resolve_chat_scope(
+            owner_user_id=eff_owner,
+            member_ids=all_members,
+            chat_name=cname,
+            is_group=is_group,
+            resident_identifiers=resident_identifiers,
+            override_scope=None,
+        )
+        matched_canon = (
+            "dm:messenger:marta+przemek"
+            if (not is_group and auto_scope == "HOUSEHOLD")
+            else existing_by_name_group.get((_fold_match(cname), is_group))
+        )
+        canon_cid = matched_canon or base_chat_id
+        db_ov = None
+        if explicit_scope is None and scope_override_lookup is not None:
+            db_ov = scope_override_lookup("messenger", canon_cid) or scope_override_lookup("messenger", base_chat_id)
+        eff_scope = resolve_chat_scope(
+            owner_user_id=eff_owner,
+            member_ids=all_members,
+            chat_name=cname,
+            is_group=is_group,
+            resident_identifiers=resident_identifiers,
+            override_scope=explicit_scope or db_ov,
+        )
+        is_ign = bool(
+            store is not None
+            and hasattr(store, "is_chat_ignored")
+            and store.is_chat_ignored("messenger", chat_id=base_chat_id, canonical_chat_id=canon_cid, chat_name=cname)
+        )
+        total_msgs += msg_cnt
+        chats_out.append(
+            {
+                "chat_key": gkey,
+                "title": cname,
+                "is_group": is_group,
+                "participants": all_members[:12],
+                "participants_count": len(all_members),
+                "messages_count": msg_cnt,
+                "photos_count": photo_cnt,
+                "oldest": c_old.isoformat() if c_old else None,
+                "newest": c_new.isoformat() if c_new else None,
+                "auto_scope": eff_scope,
+                "merged_into_live": bool(matched_canon),
+                "ignored": is_ign,
+            }
+        )
+
+    chats_out.sort(key=lambda c: (c["messages_count"], c["newest"] or ""), reverse=True)
+    return {
+        "platform": "messenger",
+        "filename": filename,
+        "chats_total": len(chats_out),
+        "total_messages": total_msgs,
+        "oldest_sent_at": oldest_all.isoformat() if oldest_all else None,
+        "newest_sent_at": newest_all.isoformat() if newest_all else None,
+        "chats": chats_out,
+    }
+
+
 def import_messenger_export(
     *,
     raw_bytes: bytes | None = None,
     filename: str = "messenger.zip",
     extra_files: Sequence[tuple[str, bytes]] | None = None,
     chat_filter: str = "",
+    selected_chat_keys: Sequence[str] | None = None,
+    chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
     chat_name_override: str = "",
     owner_user_id: str = "przemek",
     scope: str | None = None,
@@ -2410,24 +2714,10 @@ def import_messenger_export(
         )
 
     # Time window bounds (original message date!)
-    start_dt: dt.datetime | None = None
-    end_dt: dt.datetime | None = None
-    df_s = (date_from or "").strip()
-    dt_s = (date_to or "").strip()
-    if df_s:
-        try:
-            d0 = dt.date.fromisoformat(df_s[:10])
-            start_dt = dt.datetime.combine(d0, dt.time(0, 0, 0), tzinfo=dt.timezone.utc) - dt.timedelta(hours=2)
-        except ValueError:
-            pass
-    if dt_s:
-        try:
-            d1 = dt.date.fromisoformat(dt_s[:10])
-            end_dt = dt.datetime.combine(d1, dt.time(23, 59, 59, 999999), tzinfo=dt.timezone.utc) + dt.timedelta(hours=2)
-        except ValueError:
-            pass
-    if start_dt is None and end_dt is None and int(lookback_days or 0) > 0:
-        start_dt = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=int(lookback_days))
+    start_dt, end_dt = _parse_import_date_bounds(
+        lookback_days=lookback_days, date_from=date_from, date_to=date_to
+    )
+    selected_set = {str(k) for k in selected_chat_keys if str(k).strip()} if selected_chat_keys is not None else None
 
     # Build normalized lookup of existing live Messenger chats so imported history merges into the same threads!
     existing_by_name_group: dict[tuple[str, bool], str] = {}
@@ -2456,12 +2746,26 @@ def import_messenger_export(
     for t_idx, th in enumerate(threads, start=1):
         cname = sanitize_untrusted((chat_name_override if (chat_name_override and len(threads) == 1) else th["title"]).strip())
         participants: list[str] = list(th["participants"] or [])
+        gkey = str(th["group_key"])
+
+        if selected_set is not None and gkey not in selected_set and cname not in selected_set:
+            chats_skipped += 1
+            continue
 
         if cf_folded:
             hay = _fold_match(f"{cname} {' '.join(participants)}")
             if cf_folded not in hay:
                 chats_skipped += 1
                 continue
+
+        c_ov = (chat_date_ranges or {}).get(gkey) if isinstance(chat_date_ranges, Mapping) else None
+        if isinstance(c_ov, Mapping) and (c_ov.get("date_from") or c_ov.get("date_to")):
+            th_start_dt, th_end_dt = _parse_import_date_bounds(
+                date_from=str(c_ov.get("date_from") or ""),
+                date_to=str(c_ov.get("date_to") or ""),
+            )
+        else:
+            th_start_dt, th_end_dt = start_dt, end_dt
 
         raw_msgs = th["messages"] or []
         distinct_senders = {
@@ -2560,10 +2864,10 @@ def import_messenger_export(
         sortable_msgs.sort(key=lambda x: (x[0], x[1]))
 
         for sent_at, _m_idx, m in sortable_msgs:
-            if start_dt is not None and sent_at < start_dt:
+            if th_start_dt is not None and sent_at < th_start_dt:
                 total_date_filtered += 1
                 continue
-            if end_dt is not None and sent_at > end_dt:
+            if th_end_dt is not None and sent_at > th_end_dt:
                 total_date_filtered += 1
                 continue
             kind, body = _extract_meta_message_content(m)
