@@ -121,16 +121,28 @@ def collect_agenda_items(
         else:
             has_cal = bool(getattr(calendar, "ics_urls", None))
     if has_cal:
+        from .connectors import describe_event_timing  # noqa: PLC0415
+
         try:
             for ev in calendar.upcoming_events(days=max(1, int(horizon_days)), now=now):
                 if str(getattr(ev, "scope", "HOUSEHOLD") or "HOUSEHOLD") not in scopes:
                     continue
+                is_ad = bool(getattr(ev, "all_day", False))
+                timing = (
+                    describe_event_timing(ev.start, getattr(ev, "end", None), all_day=is_ad, now=now)
+                    if getattr(ev, "start", None)
+                    else {}
+                )
                 items.append(
                     {
                         "kind": "calendar",
                         "title": str(ev.summary or ""),
                         "details": str(ev.description or ""),
                         "when": ev.start.strftime("%Y-%m-%d %H:%M") if getattr(ev, "start", None) else "",
+                        "when_human": timing.get("when_human") or "",
+                        "relative_label": timing.get("relative_label") or "",
+                        "day_bucket": timing.get("day_bucket") or "",
+                        "all_day": is_ad,
                         "location": str(ev.location or ""),
                         "scope": str(ev.scope or "HOUSEHOLD"),
                         "calendar_name": str(getattr(ev, "calendar_name", "") or ""),
@@ -154,7 +166,8 @@ def collect_agenda_items(
         except Exception as exc:
             log.debug("collect_agenda_items: reminders fetch skipped: %s", exc)
     items.sort(key=lambda it: str(it.get("when") or "9999"))
-    return items[:10]
+    cap = 15 if int(horizon_days or 2) >= 7 else 10
+    return items[:cap]
 
 
 def filter_l3_for_daily_agenda(
@@ -1242,13 +1255,15 @@ class TurnHandler:
                     lines.append(f"- {sub} -> {pred} -> {obj}")
         if agenda_items:
             lines.append("Kalendarz i przypomnienia (najbliższe):")
-            for item in agenda_items[:8]:
+            for item in agenda_items[:12]:
                 kind_lbl = (
                     f"kalendarz: {item.get('calendar_name')}"
                     if item.get("kind") == "calendar" and item.get("calendar_name")
                     else ("kalendarz" if item.get("kind") == "calendar" else "przypomnienie")
                 )
-                when = sanitize_untrusted(str(item.get("when") or "")).strip()
+                when_h = sanitize_untrusted(str(item.get("when_human") or "")).strip()
+                when_raw = sanitize_untrusted(str(item.get("when") or "")).strip()
+                when = f"{when_h} ({when_raw[:10]})" if (when_h and when_raw) else (when_h or when_raw)
                 title = _clip_text(sanitize_untrusted(str(item.get("title") or "")), 160)
                 loc = _clip_text(sanitize_untrusted(str(item.get("location") or "")), 80)
                 det = _clip_text(sanitize_untrusted(str(item.get("details") or "")), 140)

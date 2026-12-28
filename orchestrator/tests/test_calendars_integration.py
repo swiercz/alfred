@@ -22,7 +22,9 @@ from orchestrator.calendar_service import (
     sign_google_service_account_jwt,
 )
 from orchestrator.classifier import AdaptiveQueryClassifier, RouteTarget
-from orchestrator.connectors import CalendarConnector, parse_ics_events
+from orchestrator.connectors import CalendarConnector, CalendarEvent, _event_in_window, describe_event_timing, parse_ics_events
+from orchestrator.memory_cache import HotMemoryCache
+from orchestrator.proactive import NotificationBroker, ProactiveMonitor, TravelTimeEstimator
 from orchestrator.ha_client import DEFAULT_HA_TOOLS_SCHEMA
 from orchestrator.mcp_server import AlfredMemoryMCPServer, normalize_mcp_config
 from orchestrator.privacy import HouseMode, PrivacyState
@@ -478,10 +480,215 @@ class TurnHandlerRouterAndMcpCalendarTests(unittest.TestCase):
             "btn-gcal-sa-save",
             "cal-ev-create-form",
             "cal-ev-calendar",
+            "cal-ev-filter-bucket",
             "cal-events-tbody",
         ):
             self.assertIn(f'id="{dom_id}"', html_txt, f"Missing id={dom_id} in index.html")
             self.assertIn(f"#{dom_id}", ws_js, f"Missing #{dom_id} in workspace.js")
+
+        app_js = (base / "app.js").read_text(encoding="utf-8")
+        ext_js = (base / "extensions.js").read_text(encoding="utf-8")
+        lk_js = (base / "list_kit.js").read_text(encoding="utf-8")
+        self.assertIn('id="pro-upcoming-days"', html_txt)
+        self.assertIn("#pro-upcoming-days", app_js)
+        self.assertIn("describeCalendarTimingClient", app_js)
+        self.assertIn("cal-day-group-row", app_js)
+        self.assertIn("cal-day-group-row", ws_js)
+        self.assertIn("describeCalendarTimingClient", ext_js)
+        for key in ("today", "tomorrow", "this_week", "next_week", "next_30"):
+            self.assertIn(f'key: "{key}"', lk_js)
+
+
+class CalendarRelativeDayFormattingTests(unittest.TestCase):
+    def test_describe_event_timing_all_relative_buckets_and_year_rollover(self) -> None:
+        # Monday, Dec 28 2026 at 15:00
+        now = dt.datetime(2026, 12, 28, 15, 0, 0)
+
+        # 1. Today timed (upcoming)
+        t_today = describe_event_timing(dt.datetime(2026, 12, 28, 18, 0), dt.datetime(2026, 12, 28, 19, 30), now=now)
+        self.assertEqual(t_today["day_bucket"], "today")
+        self.assertEqual(t_today["relative_label"], "Dzisiaj")
+        self.assertEqual(t_today["date_short"], "pon. 28.12")
+        self.assertEqual(t_today["time_label"], "18:00–19:30")
+
+        # 2. Today ongoing timed
+        t_now = describe_event_timing(dt.datetime(2026, 12, 28, 14, 30), dt.datetime(2026, 12, 28, 16, 0), now=now)
+        self.assertEqual(t_now["day_bucket"], "today")
+        self.assertEqual(t_now["relative_label"], "Trwa teraz")
+        self.assertTrue(t_now["is_ongoing"])
+
+        # 3. Ongoing multi-day all-day event (started Sun Dec 27, exclusive DTEND Tue Dec 29 => Sun–Mon)
+        t_ong = describe_event_timing(
+            dt.datetime(2026, 12, 27, 0, 0),
+            dt.datetime(2026, 12, 29, 0, 0),
+            all_day=True,
+            now=now,
+        )
+        self.assertEqual(t_ong["day_bucket"], "today")
+        self.assertEqual(t_ong["relative_label"], "Trwa dziś")
+        self.assertEqual(t_ong["span_days"], 2)
+        self.assertEqual(t_ong["end_date_inclusive"], "2026-12-28")
+        self.assertTrue(t_ong["is_ongoing"])
+
+        # 4. Tomorrow (Tue Dec 29)
+        t_tom = describe_event_timing(dt.datetime(2026, 12, 29, 10, 0), dt.datetime(2026, 12, 29, 11, 35), now=now)
+        self.assertEqual(t_tom["day_bucket"], "tomorrow")
+        self.assertEqual(t_tom["relative_label"], "Jutro")
+        self.assertEqual(t_tom["date_short"], "wt. 29.12")
+        self.assertIn("Jutro (wtorek, 29.12)", t_tom["bucket_label"])
+
+        # 5. Pojutrze (Wed Dec 30, same week)
+        t_poj = describe_event_timing(dt.datetime(2026, 12, 30, 12, 0), now=now)
+        self.assertEqual(t_poj["day_bucket"], "this_week")
+        self.assertEqual(t_poj["relative_label"], "Pojutrze")
+        self.assertEqual(t_poj["bucket_label"], "W tym tygodniu")
+
+        # 6. Later this week (Fri Jan 1, 2027 — STILL ISO week 0 of Mon Dec 28!)
+        t_wk0 = describe_event_timing(dt.datetime(2027, 1, 1, 12, 0), now=now)
+        self.assertEqual(t_wk0["day_bucket"], "this_week")
+        self.assertEqual(t_wk0["relative_label"], "W tym tyg.")
+        self.assertEqual(t_wk0["week_diff"], 0)
+        self.assertIn("2027", t_wk0["date_short"])
+
+        # 7. Next week (Mon Jan 4, 2027 — week_diff == 1)
+        t_wk1 = describe_event_timing(dt.datetime(2027, 1, 4, 9, 0), now=now)
+        self.assertEqual(t_wk1["day_bucket"], "next_week")
+        self.assertEqual(t_wk1["relative_label"], "Za tydzień")
+        self.assertEqual(t_wk1["week_diff"], 1)
+        self.assertIn("04.01–10.01", t_wk1["bucket_label"])
+
+        # 8. In 2 weeks multi-day all-day (Mon Jan 11 -> exclusive Thu Jan 14 => Mon–Wed 11–13.01.2027, 3 dni)
+        t_wk2 = describe_event_timing(
+            dt.datetime(2027, 1, 11, 0, 0),
+            dt.datetime(2027, 1, 14, 0, 0),
+            all_day=True,
+            now=now,
+        )
+        self.assertEqual(t_wk2["day_bucket"], "in_2_weeks")
+        self.assertEqual(t_wk2["relative_label"], "Za 2 tyg.")
+        self.assertEqual(t_wk2["span_days"], 3)
+        self.assertEqual(t_wk2["end_date_inclusive"], "2027-01-13")
+        self.assertEqual(t_wk2["date_short"], "pon.–śr. 11–13.01.2027")
+        self.assertEqual(t_wk2["time_label"], "cały dzień (3 dni)")
+
+        # 9. Sunday -> Tuesday edge case: both Pojutrze AND next ISO week
+        sun_now = dt.datetime(2027, 1, 3, 14, 0)
+        t_sun_tue = describe_event_timing(dt.datetime(2027, 1, 5, 10, 0), now=sun_now)
+        self.assertEqual(t_sun_tue["day_bucket"], "next_week")
+        self.assertEqual(t_sun_tue["relative_label"], "Pojutrze (za tydz.)")
+        self.assertEqual(t_sun_tue["week_diff"], 1)
+
+    def test_event_in_window_preserves_today_all_day_ongoing_and_last_day_evening(self) -> None:
+        ref = dt.datetime(2026, 12, 28, 15, 0, 0)
+        win_start = ref - dt.timedelta(hours=1)
+        win_end = dt.datetime(2026, 12, 30, 23, 59, 59)
+
+        ev_today_all_day = CalendarEvent(
+            uid="a1", summary="Urlop dziś", start=dt.datetime(2026, 12, 28, 0, 0),
+            end=dt.datetime(2026, 12, 29, 0, 0), all_day=True,
+        )
+        ev_yest_all_day = CalendarEvent(
+            uid="a0", summary="Urlop wczoraj", start=dt.datetime(2026, 12, 27, 0, 0),
+            end=dt.datetime(2026, 12, 28, 0, 0), all_day=True,
+        )
+        ev_multiday_ongoing = CalendarEvent(
+            uid="a2", summary="Wyjazd", start=dt.datetime(2026, 12, 26, 0, 0),
+            end=dt.datetime(2026, 12, 30, 0, 0), all_day=True,
+        )
+        ev_last_evening = CalendarEvent(
+            uid="e1", summary="Kolacja", start=dt.datetime(2026, 12, 30, 22, 0),
+            end=dt.datetime(2026, 12, 30, 23, 0), all_day=False,
+        )
+
+        self.assertTrue(_event_in_window(ev_today_all_day, ref=ref, win_start=win_start, win_end=win_end))
+        self.assertFalse(_event_in_window(ev_yest_all_day, ref=ref, win_start=win_start, win_end=win_end))
+        self.assertTrue(_event_in_window(ev_multiday_ongoing, ref=ref, win_start=win_start, win_end=win_end))
+        self.assertTrue(_event_in_window(ev_last_evening, ref=ref, win_start=win_start, win_end=win_end))
+
+    def test_proactive_preview_suppresses_all_day_departure_and_attaches_day_labels(self) -> None:
+        now = dt.datetime(2026, 12, 28, 15, 0, 0)
+        fake_cal = MagicMock()
+        fake_cal.has_sources.return_value = True
+        fake_cal.redis_client = None
+        fake_cal.upcoming_events.return_value = [
+            CalendarEvent(
+                uid="ad1",
+                summary="Przemek: Warszawa",
+                start=dt.datetime(2027, 1, 11, 0, 0),
+                end=dt.datetime(2027, 1, 14, 0, 0),
+                all_day=True,
+                location="Warszawa",
+                scope="HOUSEHOLD",
+                calendar_name="Wspólny",
+            ),
+            CalendarEvent(
+                uid="tm1",
+                summary="Databricks exam",
+                start=dt.datetime(2026, 12, 29, 10, 0),
+                end=dt.datetime(2026, 12, 29, 11, 35),
+                all_day=False,
+                location="",
+                scope="HOUSEHOLD",
+                calendar_name="Wspólny",
+            ),
+        ]
+        mon = ProactiveMonitor(
+            broker=MagicMock(spec=NotificationBroker),
+            travel=TravelTimeEstimator(),
+            calendar=fake_cal,
+        )
+        items = mon.preview_upcoming_schedule(now=now, include_vaults=True, days=14)
+        self.assertEqual(len(items), 2)
+        # Tomorrow comes before in_2_weeks
+        self.assertEqual(items[0]["title"], "Databricks exam")
+        self.assertEqual(items[0]["day_bucket"], "tomorrow")
+        self.assertEqual(items[0]["relative_label"], "Jutro")
+        self.assertEqual(items[0]["time_label"], "10:00–11:35")
+
+        # Multi-day all-day event has no fake 23:30 departure time!
+        self.assertEqual(items[1]["title"], "Przemek: Warszawa")
+        self.assertEqual(items[1]["day_bucket"], "in_2_weeks")
+        self.assertEqual(items[1]["relative_label"], "Za 2 tyg.")
+        self.assertEqual(items[1]["leave_hhmm"], "")
+        self.assertIsNone(items[1]["minutes_until_departure"])
+        self.assertEqual(items[1]["span_days"], 3)
+
+    def test_hot_memory_cache_agenda_keeps_today_all_day_and_adds_when_human(self) -> None:
+        now = dt.datetime(2026, 12, 28, 15, 0, 0)
+        snap = {
+            "calendar": [
+                {
+                    "title": "Dzień wolny",
+                    "due_at": "2026-12-28T00:00:00",
+                    "end_at": "2026-12-29T00:00:00",
+                    "all_day": True,
+                    "scope": "HOUSEHOLD",
+                    "calendar_name": "Wspólny",
+                },
+                {
+                    "title": "Kolacja sylwestrowa",
+                    "due_at": "2026-12-31T20:00:00",
+                    "end_at": "2026-12-31T23:00:00",
+                    "all_day": False,
+                    "scope": "HOUSEHOLD",
+                    "calendar_name": "Wspólny",
+                },
+            ],
+            "reminders": [],
+            "digests": [],
+        }
+        items, digests = HotMemoryCache(redis_client=None).filter_agenda_from_snapshot(
+            snap,
+            allowed_scopes=("HOUSEHOLD",),
+            horizon_days=3,
+            now=now,
+        )
+        self.assertEqual(len(digests), 0)
+        self.assertEqual(len(items), 2)
+        self.assertEqual(items[0]["relative_label"], "Dzisiaj")
+        self.assertIn("Dzisiaj", items[0]["when_human"])
+        self.assertEqual(items[1]["relative_label"], "W tym tyg.")
+        self.assertIn("czw. 31.12", items[1]["when_human"])
 
 
 if __name__ == "__main__":

@@ -56,11 +56,11 @@
 
   const FUTURE_DATE_PRESETS = [
     { key: "all", label: "🌐 Wszystkie", title: "Wszystkie terminy" },
-    { key: "today", label: "☀️ Dziś", title: "Tylko dzisiejsze" },
-    { key: "next_7", label: "📅 Nast. 7 dni", title: "Od dziś przez najbliższe 7 dni" },
+    { key: "today", label: "☀️ Dzisiaj", title: "Tylko dzisiejsze (w tym trwające wielodniowe)" },
+    { key: "tomorrow", label: "🌅 Jutro", title: "Tylko jutrzejsze" },
+    { key: "this_week", label: "📅 W tym tyg.", title: "Od dziś do końca bieżącego tygodnia (niedziela)" },
+    { key: "next_week", label: "🗓️ Za tydzień", title: "Przyszły tydzień (poniedziałek–niedziela)" },
     { key: "next_30", label: "📆 Nast. 30 dni", title: "Od dziś przez najbliższe 30 dni" },
-    { key: "older_30", label: "⌛ > 30 dni", title: "Starsze niż 30 dni" },
-    { key: "older_90", label: "⌛ > 90 dni", title: "Starsze niż 90 dni" },
   ];
 
   function isoDateOffset(deltaDays) {
@@ -75,6 +75,9 @@
 
   function presetToDateBounds(key) {
     const today = isoDateOffset(0);
+    const now = new Date();
+    const isoWd = (now.getDay() + 6) % 7; // 0=Mon .. 6=Sun
+    const daysToSunday = 6 - isoWd;
     switch (key) {
       case "last_1":
         return { from: isoDateOffset(-1), to: "" };
@@ -88,6 +91,14 @@
         return { from: "", to: isoDateOffset(-90) };
       case "today":
         return { from: today, to: today };
+      case "tomorrow": {
+        const tom = isoDateOffset(1);
+        return { from: tom, to: tom };
+      }
+      case "this_week":
+        return { from: today, to: isoDateOffset(daysToSunday) };
+      case "next_week":
+        return { from: isoDateOffset(daysToSunday + 1), to: isoDateOffset(daysToSunday + 7) };
       case "next_7":
         return { from: today, to: isoDateOffset(7) };
       case "next_30":
@@ -146,11 +157,14 @@
     // 3. Relative Polish labels (used in upcoming reminders / calendar)
     const low = s.toLowerCase();
     const now = new Date();
-    if (/\b(dziś|dzisiaj)\b/.test(low)) {
+    if (/\b(dziś|dzisiaj|trwa\s+dziś|trwa\s+teraz)\b/.test(low)) {
       return new Date(now.getFullYear(), now.getMonth(), now.getDate(), 12, 0, 0).getTime();
     }
     if (/\bjutro\b/.test(low)) {
       return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 12, 0, 0).getTime();
+    }
+    if (/\bpojutrze\b/.test(low)) {
+      return new Date(now.getFullYear(), now.getMonth(), now.getDate() + 2, 12, 0, 0).getTime();
     }
     if (/\bwczoraj\b/.test(low)) {
       return new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 12, 0, 0).getTime();
@@ -158,21 +172,22 @@
     return null;
   }
 
-  function matchesDateFilter(ms, fromStr, toStr) {
+  function matchesDateFilter(ms, fromStr, toStr, endMs) {
     if (!fromStr && !toStr) return true;
     if (ms === null || !Number.isFinite(ms)) return false;
+    const hiMs = endMs !== undefined && endMs !== null && Number.isFinite(endMs) ? Math.max(ms, endMs) : ms;
     if (fromStr) {
       const p = fromStr.split("-").map(Number);
       if (p.length === 3) {
         const startMs = new Date(p[0], p[1] - 1, p[2], 0, 0, 0, 0).getTime();
-        if (ms < startMs) return false;
+        if (hiMs < startMs) return false;
       }
     }
     if (toStr) {
       const p = toStr.split("-").map(Number);
       if (p.length === 3) {
-        const endMs = new Date(p[0], p[1] - 1, p[2], 23, 59, 59, 999).getTime();
-        if (ms > endMs) return false;
+        const boundEndMs = new Date(p[0], p[1] - 1, p[2], 23, 59, 59, 999).getTime();
+        if (ms > boundEndMs) return false;
       }
     }
     return true;
@@ -576,12 +591,23 @@
       if (typeof cfg.extractDateMs === "function") {
         return cfg.extractDateMs(el);
       }
+      if (el.dataset && el.dataset.calDate) {
+        const parsed = parseAnyDateMs(el.dataset.calDate);
+        if (parsed !== null) return parsed;
+      }
       if (isTable && typeof cfg.dateCol === "number") {
         const offset = hasBulk && !useNativeCheckboxes && el.querySelector(":scope > td.uni-chk-td") ? 1 : 0;
         const cell = el.cells[cfg.dateCol + offset];
         return cell ? parseAnyDateMs(cell.textContent) : null;
       }
       return parseAnyDateMs(el.textContent);
+    }
+
+    function getDateEndMs(el) {
+      if (el.dataset && el.dataset.calEnd) {
+        return parseAnyDateMs(el.dataset.calEnd);
+      }
+      return null;
     }
 
     // 4. Ensure table header checkbox column (idempotent, survives thead rewrites!)
@@ -769,12 +795,40 @@
               ms = getDateMs(el);
               el._uniDateMs = ms;
             }
-            if (!matchesDateFilter(ms, fromStr, toStr)) show = false;
+            let endMs = el._uniDateEndMs;
+            if (endMs === undefined) {
+              endMs = getDateEndMs(el);
+              el._uniDateEndMs = endMs;
+            }
+            if (!matchesDateFilter(ms, fromStr, toStr, endMs)) show = false;
           }
           if (el.classList.contains("uni-row-hidden") !== !show) {
             el.classList.toggle("uni-row-hidden", !show);
           }
           if (show) visible += 1;
+        }
+      }
+      // Show/hide day-group header rows based on whether any following row in the group is visible
+      let curHeader = null;
+      let curHasVisible = false;
+      for (const el of nodes) {
+        if (el.classList.contains("cal-day-group-row")) {
+          if (curHeader) {
+            const shouldHide = !curHasVisible;
+            if (curHeader.classList.contains("uni-row-hidden") !== shouldHide) {
+              curHeader.classList.toggle("uni-row-hidden", shouldHide);
+            }
+          }
+          curHeader = el;
+          curHasVisible = false;
+        } else if (!isEmptyPlaceholder(el)) {
+          if (!el.classList.contains("uni-row-hidden")) curHasVisible = true;
+        }
+      }
+      if (curHeader) {
+        const shouldHide = !curHasVisible;
+        if (curHeader.classList.contains("uni-row-hidden") !== shouldHide) {
+          curHeader.classList.toggle("uni-row-hidden", shouldHide);
         }
       }
       state.wasFiltered = hasFilter;

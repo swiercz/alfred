@@ -1288,6 +1288,175 @@ class CalendarEvent:
     clean_summary: str = ""
 
 
+_PL_WD_SHORT: tuple[str, ...] = ("pon.", "wt.", "śr.", "czw.", "pt.", "sob.", "ndz.")
+_PL_WD_FULL: tuple[str, ...] = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
+
+
+def _event_in_window(
+    ev: CalendarEvent,
+    *,
+    ref: dt.datetime,
+    win_start: dt.datetime,
+    win_end: dt.datetime,
+) -> bool:
+    """True when `ev` overlaps `[win_start, win_end]` — preserves ongoing & today's all-day events!"""
+    if ev.start > win_end:
+        return False
+    if ev.all_day:
+        if ev.end is not None and ev.end.date() > ev.start.date():
+            inc_end_date = ev.end.date() - dt.timedelta(days=1)
+        else:
+            inc_end_date = ev.start.date()
+        return inc_end_date >= ref.date()
+    if ev.end is not None and ev.end > ev.start:
+        return ev.end > win_start
+    return ev.start >= win_start
+
+
+def describe_event_timing(
+    start: dt.datetime,
+    end: dt.datetime | None = None,
+    *,
+    all_day: bool = False,
+    now: dt.datetime | None = None,
+) -> dict[str, Any]:
+    """Compute canonical Polish relative day/week labels for UI, briefings, and LLM context.
+
+    Correctly handles:
+    - All-day events today & multi-day events with exclusive ICS/Google DTEND (`11.01–13.01 (3 dni)`)
+    - Exact ISO Monday–Sunday week boundaries across year rollovers (Dec -> Jan)
+    - Clear Polish buckets: Dzisiaj, Jutro, Pojutrze / W tym tygodniu, Za tydzień, Za 2 tygodnie, Później
+    """
+    ref = now or dt.datetime.now()
+    if ref.tzinfo is not None:
+        ref = ref.astimezone().replace(tzinfo=None)
+    st = start.astimezone().replace(tzinfo=None) if start.tzinfo is not None else start
+    en = (end.astimezone().replace(tzinfo=None) if end.tzinfo is not None else end) if end is not None else None
+
+    today = ref.date()
+    st_date = st.date()
+    if all_day:
+        if en is not None and en.date() > st_date:
+            inc_end_date = en.date() - dt.timedelta(days=1)
+        else:
+            inc_end_date = st_date
+        span_days = max(1, (inc_end_date - st_date).days + 1)
+        is_ongoing = st_date <= today <= inc_end_date
+    else:
+        inc_end_date = en.date() if (en is not None and en > st) else st_date
+        span_days = max(1, (inc_end_date - st_date).days + 1)
+        is_ongoing = (en is not None and st <= ref < en)
+
+    eff_date = today if (is_ongoing and st_date < today) else st_date
+    delta_days = (eff_date - today).days
+
+    today_monday = today - dt.timedelta(days=today.weekday())
+    ev_monday = eff_date - dt.timedelta(days=eff_date.weekday())
+    week_diff = (ev_monday - today_monday).days // 7
+
+    wd_short = _PL_WD_SHORT[st_date.weekday()]
+    wd_full = _PL_WD_FULL[st_date.weekday()]
+
+    # Determine human bucket & relative pill label
+    if is_ongoing and st_date < today:
+        day_bucket = "today"
+        relative_label = "Trwa dziś"
+        bucket_label = f"Dzisiaj ({_PL_WD_FULL[today.weekday()]}, {today.strftime('%d.%m')})"
+        bucket_order = 0
+    elif delta_days < 0:
+        day_bucket = "past"
+        relative_label = "Wczoraj" if delta_days == -1 else f"{abs(delta_days)} dni temu"
+        bucket_label = "Minione"
+        bucket_order = -1
+    elif delta_days == 0:
+        day_bucket = "today"
+        relative_label = "Trwa teraz" if (not all_day and is_ongoing) else "Dzisiaj"
+        bucket_label = f"Dzisiaj ({wd_full}, {st_date.strftime('%d.%m')})"
+        bucket_order = 0
+    elif delta_days == 1:
+        day_bucket = "tomorrow"
+        relative_label = "Jutro"
+        bucket_label = f"Jutro ({wd_full}, {st_date.strftime('%d.%m')})"
+        bucket_order = 1
+    elif delta_days == 2 and week_diff == 0:
+        day_bucket = "this_week"
+        relative_label = "Pojutrze"
+        bucket_label = "W tym tygodniu"
+        bucket_order = 2
+    elif week_diff == 0:
+        day_bucket = "this_week"
+        relative_label = "W tym tyg."
+        bucket_label = "W tym tygodniu"
+        bucket_order = 2
+    elif delta_days == 2 and week_diff == 1:
+        # e.g. Sunday -> Tuesday: both "Pojutrze" AND next calendar week
+        day_bucket = "next_week"
+        relative_label = "Pojutrze (za tydz.)"
+        wk_end = ev_monday + dt.timedelta(days=6)
+        bucket_label = f"Za tydzień ({ev_monday.strftime('%d.%m')}–{wk_end.strftime('%d.%m')})"
+        bucket_order = 3
+    elif week_diff == 1:
+        day_bucket = "next_week"
+        relative_label = "Za tydzień"
+        wk_end = ev_monday + dt.timedelta(days=6)
+        bucket_label = f"Za tydzień ({ev_monday.strftime('%d.%m')}–{wk_end.strftime('%d.%m')})"
+        bucket_order = 3
+    elif week_diff == 2:
+        day_bucket = "in_2_weeks"
+        relative_label = "Za 2 tyg."
+        wk_end = ev_monday + dt.timedelta(days=6)
+        bucket_label = f"Za 2 tygodnie ({ev_monday.strftime('%d.%m')}–{wk_end.strftime('%d.%m')})"
+        bucket_order = 4
+    elif week_diff == 3:
+        day_bucket = "later"
+        relative_label = "Za 3 tyg."
+        wk_end = ev_monday + dt.timedelta(days=6)
+        bucket_label = f"Za 3 tygodnie ({ev_monday.strftime('%d.%m')}–{wk_end.strftime('%d.%m')})"
+        bucket_order = 5
+    else:
+        day_bucket = "later"
+        wk_word = "tyg."
+        relative_label = f"Za {week_diff} {wk_word}"
+        bucket_label = f"Za {week_diff} tygodnie" if (week_diff % 10 in (2, 3, 4) and not (12 <= week_diff % 100 <= 14)) else f"Za {week_diff} tygodni"
+        bucket_order = 6 + week_diff
+
+    yr_suffix = f".{st_date.year}" if st_date.year != today.year else ""
+    if span_days > 1:
+        end_yr = f".{inc_end_date.year}" if inc_end_date.year != today.year else ""
+        end_wd = _PL_WD_SHORT[inc_end_date.weekday()]
+        if st_date.month == inc_end_date.month and st_date.year == inc_end_date.year:
+            date_short = f"{wd_short}–{end_wd} {st_date.day:02d}–{inc_end_date.day:02d}.{st_date.month:02d}{end_yr}"
+        else:
+            date_short = f"{wd_short} {st_date.strftime('%d.%m')}{yr_suffix} – {end_wd} {inc_end_date.strftime('%d.%m')}{end_yr}"
+    else:
+        date_short = f"{wd_short} {st_date.strftime('%d.%m')}{yr_suffix}"
+
+    if all_day:
+        time_label = f"cały dzień ({span_days} dni)" if span_days > 1 else "cały dzień"
+    elif en is not None and en > st and en.date() == st_date:
+        time_label = f"{st.strftime('%H:%M')}–{en.strftime('%H:%M')}"
+    else:
+        time_label = st.strftime("%H:%M")
+
+    when_human = f"{relative_label} ({date_short}) • {time_label}"
+    return {
+        "day_bucket": day_bucket,
+        "bucket_label": bucket_label,
+        "bucket_order": bucket_order,
+        "relative_label": relative_label,
+        "weekday_short": wd_short,
+        "weekday_full": wd_full,
+        "date_short": date_short,
+        "end_date_inclusive": inc_end_date.isoformat(),
+        "span_days": span_days,
+        "time_label": time_label,
+        "when_human": when_human,
+        "days_from_today": delta_days,
+        "week_diff": week_diff,
+        "is_ongoing": is_ongoing,
+    }
+
+
 _ICS_BYDAY_MAP: dict[str, int] = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
 
 
@@ -1606,7 +1775,8 @@ class CalendarConnector:
         if ref.tzinfo is not None:
             ref = ref.astimezone().replace(tzinfo=None)
         win_start = ref - dt.timedelta(hours=1)
-        win_end = ref + dt.timedelta(days=max(1, int(days)))
+        day_start = dt.datetime.combine(ref.date(), dt.time.min)
+        win_end = dt.datetime.combine(ref.date() + dt.timedelta(days=max(1, int(days))), dt.time(23, 59, 59))
         id_filter = {int(x) for x in (calendar_ids or ())} if calendar_ids is not None else None
 
         all_events: list[CalendarEvent] = []
@@ -1667,10 +1837,10 @@ class CalendarConnector:
                         calendar_name=str(src.get("name") or "ICS"),
                         category=str(src.get("category") or "shared"),
                         color=str(src.get("color") or "#3b82f6"),
-                        window_start=win_start,
+                        window_start=day_start,
                         window_end=win_end,
                     )
-                    in_win = [ev for ev in parsed if win_start <= ev.start <= win_end]
+                    in_win = [ev for ev in parsed if _event_in_window(ev, ref=ref, win_start=win_start, win_end=win_end)]
                     if hasattr(self.pg, "update_calendar_source_sync"):
                         self.pg.update_calendar_source_sync(cid, events_count=len(in_win), last_error="")
                     return in_win
@@ -1688,12 +1858,13 @@ class CalendarConnector:
                     gevs = gclient.list_events(
                         self.pg,
                         src,
-                        time_min=win_start,
+                        time_min=day_start,
                         time_max=win_end,
                     )
+                    in_win_g = [ev for ev in gevs if _event_in_window(ev, ref=ref, win_start=win_start, win_end=win_end)]
                     if hasattr(self.pg, "update_calendar_source_sync"):
-                        self.pg.update_calendar_source_sync(cid, events_count=len(gevs), last_error="")
-                    return list(gevs)
+                        self.pg.update_calendar_source_sync(cid, events_count=len(in_win_g), last_error="")
+                    return in_win_g
                 except Exception as exc:
                     log.warning("Failed to fetch Google calendar #%d (%s): %s", cid, src.get("name"), exc)
                     if hasattr(self.pg, "update_calendar_source_sync"):
@@ -1716,10 +1887,10 @@ class CalendarConnector:
                     is_work_busy=job["is_work_busy"],
                     calendar_name="Kalendarz ICS (.env)",
                     category="work" if job["is_work_busy"] else ("private" if job["scope"].startswith("PRIVATE:") else "shared"),
-                    window_start=win_start,
+                    window_start=day_start,
                     window_end=win_end,
                 )
-                if win_start <= ev.start <= win_end
+                if _event_in_window(ev, ref=ref, win_start=win_start, win_end=win_end)
             ]
 
         if len(db_jobs) > 1:

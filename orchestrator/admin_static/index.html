@@ -442,7 +442,15 @@
           <div class="card">
             <div class="card-header">
               <h2>📅 Nadchodzące spotkania i przypomnienia (+Dojazd)</h2>
-              <span id="proactive-upcoming-count" class="pill pill-blue">0</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <select id="pro-upcoming-days" class="select-sm" title="Horyzont kalendarza">
+                  <option value="2">Dziś i jutro (2 dni)</option>
+                  <option value="7" selected>Ten tydzień (7 dni)</option>
+                  <option value="14">2 tygodnie (14 dni)</option>
+                  <option value="30">Miesiąc (30 dni)</option>
+                </select>
+                <span id="proactive-upcoming-count" class="pill pill-blue">0</span>
+              </div>
             </div>
             <form id="proactive-rem-form" class="mt-8">
               <div class="grid-2 field-grid" style="gap:10px">
@@ -492,7 +500,7 @@
               <table class="data-table">
                 <thead>
                   <tr>
-                    <th>Godz. / Wyjście</th>
+                    <th>Kiedy / Wyjście</th>
                     <th>Spotkanie / Miejsce</th>
                     <th>Dojazd</th>
                     <th>Zakres</th>
@@ -3603,6 +3611,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="14" selected>Najbliższe 14 dni</option>
                 <option value="30">Najbliższe 30 dni</option>
                 <option value="60">Najbliższe 60 dni</option>
+              </select>
+              <select id="cal-ev-filter-bucket" class="select-sm" title="Filtruj po dniu lub tygodniu">
+                <option value="">📅 Wszystkie dni</option>
+                <option value="today">🟢 Dzisiaj</option>
+                <option value="tomorrow">🔵 Jutro</option>
+                <option value="this_week">🟣 Ten tydzień (pon.–ndz.)</option>
+                <option value="next_week">🟠 Za tydzień</option>
+                <option value="later">⚪ Za 2 tyg. i później</option>
               </select>
               <select id="cal-ev-filter-person" class="select-sm" title="Filtruj po osobie, której dotyczy wydarzenie (prefiks lub estymacja semantyczna)">
                 <option value="">👥 Dotyczy: Wszyscy</option>

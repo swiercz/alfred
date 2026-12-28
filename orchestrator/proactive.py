@@ -30,7 +30,7 @@ from typing import Any, Callable, Mapping, Sequence
 from audio.chimes import make_chime_confirm
 from audio.tts import StreamingTTSSynthesizer, SynthesisResult
 
-from .connectors import CalendarConnector, CalendarEvent, SignalConnector
+from .connectors import CalendarConnector, CalendarEvent, SignalConnector, describe_event_timing
 from .household_ledger import ExpenseManager, SignalHouseholdBoard, format_pln
 from .message_bridges import is_resident_1to1_chat, parse_resident_phones
 from .persons import PersonRegistry, default_household_registry
@@ -1317,8 +1317,10 @@ class ProactiveMonitor:
                     cal_ver = raw_v.decode("utf-8") if isinstance(raw_v, (bytes, bytearray)) else str(raw_v)
             except Exception:
                 pass
-        req_days = max(1, min(int(days or 2), 31))
-        fetch_days = max(7, req_days)
+        req_days = max(1, min(int(days or 7), 31))
+        fetch_days = max(14, req_days)
+        ref_naive = _to_local_naive(now)
+        horizon_end = dt.datetime.combine(ref_naive.date() + dt.timedelta(days=req_days), dt.time(23, 59, 59))
         mono = time.monotonic()
         with self._cal_lock:
             ver_same = cal_ver is None or cal_ver == self._cal_ver_seen
@@ -1329,7 +1331,6 @@ class ProactiveMonitor:
                 and cached_days >= req_days
                 and (mono - self._cal_cache_at) < self.calendar_cache_seconds
             ):
-                horizon_end = _to_local_naive(now) + dt.timedelta(days=req_days)
                 return [e for e in self._cal_events if _to_local_naive(e.start) <= horizon_end]
         events = self.calendar.upcoming_events(days=fetch_days, now=now)
         with self._cal_lock:
@@ -1338,7 +1339,6 @@ class ProactiveMonitor:
             self._cal_cache_at = mono
             if cal_ver is not None:
                 self._cal_ver_seen = cal_ver
-        horizon_end = _to_local_naive(now) + dt.timedelta(days=req_days)
         return [e for e in events if _to_local_naive(e.start) <= horizon_end]
 
     def build_meeting_alert(
@@ -1485,26 +1485,52 @@ class ProactiveMonitor:
         now: dt.datetime | None = None,
         include_vaults: bool = False,
         force_refresh_calendar: bool = False,
-        days: int = 2,
+        days: int = 7,
     ) -> list[dict[str, Any]]:
         """Build unified upcoming schedule (calendar events + reminders) with computed travel & departure times."""
         ref = _to_local_naive(now or dt.datetime.now())
-        horizon_days = max(1, min(31, int(days or 2)))
+        horizon_days = max(1, min(31, int(days or 7)))
         items: list[dict[str, Any]] = []
 
         for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar, days=horizon_days):
             if ev.scope.startswith("PRIVATE:") and not include_vaults:
                 continue
             start_dt = _to_local_naive(ev.start)
+            end_dt = _to_local_naive(ev.end) if getattr(ev, "end", None) is not None else None
             is_all_day = bool(getattr(ev, "all_day", False))
             if is_all_day:
-                if start_dt.date() < ref.date():
+                inc_end_date = (
+                    (end_dt.date() - dt.timedelta(days=1))
+                    if (end_dt is not None and end_dt.date() > start_dt.date())
+                    else start_dt.date()
+                )
+                if inc_end_date < ref.date():
                     continue
-            elif start_dt < ref - dt.timedelta(minutes=15):
-                continue
-            est = self.travel.estimate(ev.location, description=ev.description)
-            leave_dt = start_dt - dt.timedelta(minutes=est.total_lead_minutes)
-            mins_to_leave = int(round((leave_dt - ref).total_seconds() / 60.0))
+            else:
+                if end_dt is not None and end_dt > start_dt:
+                    if end_dt <= ref - dt.timedelta(minutes=15):
+                        continue
+                elif start_dt < ref - dt.timedelta(minutes=15):
+                    continue
+            if is_all_day:
+                is_online = True
+                travel_minutes = 0
+                buffer_minutes = 0
+                travel_label = "cały dzień"
+                leave_at_iso = ""
+                leave_hhmm = ""
+                mins_to_leave: int | None = None
+            else:
+                est = self.travel.estimate(ev.location, description=ev.description)
+                leave_dt = start_dt - dt.timedelta(minutes=est.total_lead_minutes)
+                is_online = est.is_online
+                travel_minutes = est.minutes
+                buffer_minutes = est.buffer_minutes
+                travel_label = est.label
+                leave_at_iso = leave_dt.isoformat()
+                leave_hhmm = _fmt_hhmm(leave_dt)
+                mins_to_leave = int(round((leave_dt - ref).total_seconds() / 60.0))
+            timing = describe_event_timing(start_dt, end_dt, all_day=is_all_day, now=ref)
             ev_concerns = tuple(getattr(ev, "concerns", ()) or ())
             ev_conf = float(getattr(ev, "concerns_confidence", 0.0) or 0.0)
             eff_recipient = (
@@ -1519,15 +1545,17 @@ class ProactiveMonitor:
                     "title": ev.summary,
                     "clean_title": str(getattr(ev, "clean_summary", "") or ev.summary),
                     "start": start_dt.isoformat(),
+                    "end": end_dt.isoformat() if end_dt else None,
                     "start_hhmm": "cały dzień" if is_all_day else _fmt_hhmm(start_dt),
                     "all_day": is_all_day,
+                    **timing,
                     "location": ev.location,
-                    "is_online": est.is_online,
-                    "travel_minutes": est.minutes,
-                    "buffer_minutes": est.buffer_minutes,
-                    "travel_label": est.label,
-                    "leave_at": leave_dt.isoformat(),
-                    "leave_hhmm": _fmt_hhmm(leave_dt),
+                    "is_online": is_online,
+                    "travel_minutes": travel_minutes,
+                    "buffer_minutes": buffer_minutes,
+                    "travel_label": travel_label,
+                    "leave_at": leave_at_iso,
+                    "leave_hhmm": leave_hhmm,
                     "minutes_until_departure": mins_to_leave,
                     "recipient": eff_recipient,
                     "concerns": list(ev_concerns),
@@ -1559,6 +1587,7 @@ class ProactiveMonitor:
                     lead = est.total_lead_minutes if not est.is_online else int(rem.get("lead_minutes") or 10)
                     leave_dt = due_dt - dt.timedelta(minutes=lead)
                     mins_to_leave = int(round((leave_dt - ref).total_seconds() / 60.0))
+                    timing = describe_event_timing(due_dt, None, all_day=False, now=ref)
                     items.append(
                         {
                             "kind": "reminder",
@@ -1566,7 +1595,10 @@ class ProactiveMonitor:
                             "title": rem["title"],
                             "details": rem.get("details", ""),
                             "start": due_dt.isoformat(),
+                            "end": None,
                             "start_hhmm": _fmt_hhmm(due_dt),
+                            "all_day": False,
+                            **timing,
                             "location": rem.get("location", ""),
                             "is_online": est.is_online,
                             "travel_minutes": est.minutes,
@@ -1586,7 +1618,7 @@ class ProactiveMonitor:
             except Exception as exc:
                 log.warning("Could not load reminders for schedule preview: %s", exc)
 
-        items.sort(key=lambda x: x["start"])
+        items.sort(key=lambda x: (int(x.get("bucket_order", 99)), x["start"]))
         return items
 
     def run_once(

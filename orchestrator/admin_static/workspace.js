@@ -1746,55 +1746,104 @@
     const tbody = $("#cal-events-tbody");
     if (!tbody) return;
     const personF = ($("#cal-ev-filter-person")?.value || "").trim().toLowerCase();
+    const bucketF = ($("#cal-ev-filter-bucket")?.value || "").trim().toLowerCase();
+    const descTiming = (ev) =>
+      window.AlfredBridge?.describeCalendarTimingClient
+        ? window.AlfredBridge.describeCalendarTimingClient(ev)
+        : {
+            day_bucket: ev.day_bucket || "",
+            bucket_label: ev.bucket_label || ev.relative_label || "",
+            relative_label: ev.relative_label || "",
+            date_short: ev.date_short || String(ev.start || "").slice(0, 10),
+            time_label: ev.time_label || (ev.all_day ? "cały dzień" : _fmtDateShort(ev.start)),
+            week_diff: typeof ev.week_diff === "number" ? ev.week_diff : null,
+          };
+    const dayPill = (ev) =>
+      window.AlfredBridge?.calendarDayPillHtml
+        ? window.AlfredBridge.calendarDayPillHtml(ev)
+        : (ev.relative_label ? `<span class="pill pill-blue cal-day-pill">${esc(ev.relative_label)}</span>` : "");
+
     const evs = _calEventsLastRows.filter((ev) => {
-      if (!personF) return true;
-      const list = Array.isArray(ev.concerns) ? ev.concerns.map((x) => String(x).toLowerCase()) : [];
-      if (personF === "household") {
-        return !list.length || list.includes("household") || list.length >= 2;
+      if (personF) {
+        const list = Array.isArray(ev.concerns) ? ev.concerns.map((x) => String(x).toLowerCase()) : [];
+        if (personF === "household") {
+          if (list.length && !list.includes("household") && list.length < 2) return false;
+        } else if (!list.includes(personF)) {
+          return false;
+        }
       }
-      return list.includes(personF);
+      if (bucketF) {
+        const t = descTiming(ev);
+        if (bucketF === "today" && t.day_bucket !== "today") return false;
+        if (bucketF === "tomorrow" && t.day_bucket !== "tomorrow") return false;
+        if (bucketF === "this_week") {
+          const inWk0 = t.week_diff !== null ? t.week_diff === 0 : ["today", "tomorrow", "this_week"].includes(t.day_bucket);
+          if (!inWk0) return false;
+        }
+        if (bucketF === "next_week") {
+          const inWk1 = t.day_bucket === "next_week" || t.week_diff === 1;
+          if (!inWk1) return false;
+        }
+        if (bucketF === "later") {
+          const isLater = t.day_bucket === "in_2_weeks" || t.day_bucket === "later" || (t.week_diff !== null && t.week_diff >= 2);
+          if (!isLater) return false;
+        }
+      }
+      return true;
     });
+    const anyFilter = !!(personF || bucketF);
     if ($("#cal-events-cnt-pill")) {
-      $("#cal-events-cnt-pill").textContent = personF ? `${evs.length} / ${_calEventsLastRows.length} wydarzeń` : `${evs.length} wydarzeń`;
+      $("#cal-events-cnt-pill").textContent = anyFilter ? `${evs.length} / ${_calEventsLastRows.length} wydarzeń` : `${evs.length} wydarzeń`;
     }
     const rwSet = new Set(
       (calOverviewCache?.calendars || [])
         .filter((c) => c.source_type === "google" && c.access_mode === "read_write")
         .map((c) => c.calendar_id)
     );
-    tbody.innerHTML = evs.length
-      ? evs
-          .map((ev) => {
-            const canDel = ev.source_type === "google" && ev.google_event_id && rwSet.has(ev.calendar_id);
-            const whenStr = ev.all_day ? `${String(ev.start || "").slice(0, 10)} (cały dzień)` : _fmtDateShort(ev.start);
-            return `<tr>
-              <td style="white-space:nowrap"><strong>${esc(whenStr)}</strong></td>
-              <td>
-                <strong>${esc(ev.title)}</strong>
-                ${ev.description ? `<div class="muted-note mt-4" style="font-size:11.5px">${esc(ev.description.slice(0, 160))}</div>` : ""}
-              </td>
-              <td>${_renderCalendarConcernsCell(ev)}</td>
-              <td>
-                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-                  <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(ev.color || "#3b82f6")}"></span>
-                  <span>${esc(ev.calendar_name || "Kalendarz")}</span>
-                </div>
-                <div class="mt-4">${scopePillHtml(ev.scope)}</div>
-              </td>
-              <td>
-                ${ev.location ? `<div>📍 ${esc(ev.location)}</div>` : '<span class="muted-note">—</span>'}
-                ${ev.travel_minutes > 0 ? `<div class="muted-note mt-4" style="font-size:11px">🚗 ${esc(ev.travel_label)}</div>` : ""}
-              </td>
-              <td>
-                <div class="btn-row" style="gap:4px">
-                  ${ev.html_link ? `<a href="${esc(ev.html_link)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🔗 Google</a>` : ""}
-                  ${canDel ? `<button type="button" class="btn btn-danger btn-xs" data-cal-del-ev="${esc(ev.google_event_id)}" data-cal-del-ev-cid="${ev.calendar_id}">🗑️ Usuń</button>` : ""}
-                </div>
-              </td>
-            </tr>`;
-          })
-          .join("")
-      : '<tr><td colspan="6" class="muted-note">Brak nadchodzących wydarzeń pasujących do wybranych filtrów.</td></tr>';
+    if (!evs.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak nadchodzących wydarzeń pasujących do wybranych filtrów.</td></tr>';
+      return;
+    }
+    let lastBucket = null;
+    const rows = [];
+    for (const ev of evs) {
+      const t = descTiming(ev);
+      if (t.bucket_label && t.bucket_label !== lastBucket) {
+        lastBucket = t.bucket_label;
+        rows.push(`<tr class="cal-day-group-row"><td colspan="6">📅 ${esc(t.bucket_label)}</td></tr>`);
+      }
+      const canDel = ev.source_type === "google" && ev.google_event_id && rwSet.has(ev.calendar_id);
+      rows.push(`<tr data-cal-date="${esc(String(ev.start || "").slice(0, 10))}" data-cal-end="${esc(ev.end_date_inclusive || "")}">
+        <td style="white-space:nowrap">
+          <div>${dayPill(ev)}</div>
+          <div class="mt-4"><strong>${esc(t.date_short)}</strong></div>
+          <div class="muted-note" style="font-size:11.5px">${esc(t.time_label)}</div>
+        </td>
+        <td>
+          <strong>${esc(ev.title)}</strong>
+          ${ev.description ? `<div class="muted-note mt-4" style="font-size:11.5px">${esc(ev.description.slice(0, 160))}</div>` : ""}
+        </td>
+        <td>${_renderCalendarConcernsCell(ev)}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+            <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(ev.color || "#3b82f6")}"></span>
+            <span>${esc(ev.calendar_name || "Kalendarz")}</span>
+          </div>
+          <div class="mt-4">${scopePillHtml(ev.scope)}</div>
+        </td>
+        <td>
+          ${ev.location ? `<div>📍 ${esc(ev.location)}</div>` : '<span class="muted-note">—</span>'}
+          ${!ev.all_day && ev.travel_minutes > 0 ? `<div class="muted-note mt-4" style="font-size:11px">🚗 ${esc(ev.travel_label)}</div>` : ""}
+        </td>
+        <td>
+          <div class="btn-row" style="gap:4px">
+            ${ev.html_link ? `<a href="${esc(ev.html_link)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🔗 Google</a>` : ""}
+            ${canDel ? `<button type="button" class="btn btn-danger btn-xs" data-cal-del-ev="${esc(ev.google_event_id)}" data-cal-del-ev-cid="${ev.calendar_id}">🗑️ Usuń</button>` : ""}
+          </div>
+        </td>
+      </tr>`);
+    }
+    tbody.innerHTML = rows.join("");
   }
 
   ws.loadCalendarEvents = async function loadCalendarEvents() {
@@ -2538,6 +2587,7 @@
     $("#btn-cal-ev-refresh")?.addEventListener("click", () => ws.loadCalendarEvents());
     $("#cal-ev-filter-cal")?.addEventListener("change", () => ws.loadCalendarEvents());
     $("#cal-ev-filter-days")?.addEventListener("change", () => ws.loadCalendarEvents());
+    $("#cal-ev-filter-bucket")?.addEventListener("change", () => _renderCalendarEventsTable());
     $("#cal-ev-filter-person")?.addEventListener("change", () => _renderCalendarEventsTable());
     _syncCalSourceFormVisibility();
 

@@ -8543,9 +8543,106 @@ function proactiveSourceLabel(src) {
   return map[src] || src || "—";
 }
 
+function describeCalendarTimingClient(it) {
+  if (it && it.relative_label && it.day_bucket) {
+    return {
+      day_bucket: String(it.day_bucket),
+      bucket_label: String(it.bucket_label || it.relative_label),
+      relative_label: String(it.relative_label),
+      date_short: String(it.date_short || String(it.start || "").slice(0, 10)),
+      time_label: String(it.time_label || (it.all_day ? "cały dzień" : (it.start_hhmm || ""))),
+      week_diff: typeof it.week_diff === "number" ? it.week_diff : null,
+    };
+  }
+  const raw = String(it?.start || "");
+  const d = raw ? new Date(raw) : null;
+  if (!d || Number.isNaN(d.getTime())) {
+    return {
+      day_bucket: "later",
+      bucket_label: "Zaplanowane",
+      relative_label: "",
+      date_short: raw.slice(0, 10) || "—",
+      time_label: it?.all_day ? "cały dzień" : (it?.start_hhmm || "—"),
+      week_diff: null,
+    };
+  }
+  const now = new Date();
+  const todayMid = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const evMid = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const deltaDays = Math.round((evMid - todayMid) / 86400000);
+  const monOf = (dtObj) => {
+    const wd = (dtObj.getDay() + 6) % 7;
+    return new Date(dtObj.getFullYear(), dtObj.getMonth(), dtObj.getDate() - wd);
+  };
+  const weekDiff = Math.round((monOf(evMid) - monOf(todayMid)) / (7 * 86400000));
+  const wdS = ["ndz.", "pon.", "wt.", "śr.", "czw.", "pt.", "sob."][evMid.getDay()];
+  const wdF = ["niedziela", "poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota"][evMid.getDay()];
+  const pad2 = (n) => String(n).padStart(2, "0");
+  const dm = `${pad2(evMid.getDate())}.${pad2(evMid.getMonth() + 1)}`;
+  const yr = evMid.getFullYear() !== todayMid.getFullYear() ? `.${evMid.getFullYear()}` : "";
+  let day_bucket = "later";
+  let relative_label = `Za ${weekDiff} tyg.`;
+  let bucket_label = `Za ${weekDiff} tygodni`;
+  if (deltaDays < 0) {
+    day_bucket = "past";
+    relative_label = deltaDays === -1 ? "Wczoraj" : `${Math.abs(deltaDays)} dni temu`;
+    bucket_label = "Minione";
+  } else if (deltaDays === 0) {
+    day_bucket = "today";
+    relative_label = "Dzisiaj";
+    bucket_label = `Dzisiaj (${wdF}, ${dm})`;
+  } else if (deltaDays === 1) {
+    day_bucket = "tomorrow";
+    relative_label = "Jutro";
+    bucket_label = `Jutro (${wdF}, ${dm})`;
+  } else if (deltaDays === 2 && weekDiff === 0) {
+    day_bucket = "this_week";
+    relative_label = "Pojutrze";
+    bucket_label = "W tym tygodniu";
+  } else if (weekDiff === 0) {
+    day_bucket = "this_week";
+    relative_label = "W tym tyg.";
+    bucket_label = "W tym tygodniu";
+  } else if (weekDiff === 1) {
+    day_bucket = "next_week";
+    relative_label = deltaDays === 2 ? "Pojutrze (za tydz.)" : "Za tydzień";
+    bucket_label = "Za tydzień";
+  } else if (weekDiff === 2) {
+    day_bucket = "in_2_weeks";
+    relative_label = "Za 2 tyg.";
+    bucket_label = "Za 2 tygodnie";
+  }
+  const time_label = it?.all_day ? "cały dzień" : `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return {
+    day_bucket,
+    bucket_label,
+    relative_label,
+    date_short: `${wdS} ${dm}${yr}`,
+    time_label,
+    week_diff: weekDiff,
+  };
+}
+
+function calendarDayPillHtml(it) {
+  const t = describeCalendarTimingClient(it);
+  if (!t.relative_label) return "";
+  const clsMap = {
+    today: "pill-ok",
+    tomorrow: "pill-blue",
+    this_week: "pill-purple",
+    next_week: "pill-warn",
+    in_2_weeks: "pill-muted",
+    later: "pill-muted",
+    past: "pill-err",
+  };
+  const cls = clsMap[t.day_bucket] || "pill-muted";
+  return `<span class="pill ${cls} cal-day-pill">${esc(t.relative_label)}</span>`;
+}
+
 async function loadProactiveTab(forceRefreshCal = false) {
   initDefaultReminderDateTime();
-  const data = await apiJson(`/api/proactive/overview?refresh=${forceRefreshCal ? 1 : 0}`);
+  const days = Number($("#pro-upcoming-days")?.value || 7);
+  const data = await apiJson(`/api/proactive/overview?refresh=${forceRefreshCal ? 1 : 0}&days=${encodeURIComponent(days)}`);
   if (typeof data.debug_mode === "boolean") setDebugModeUI(data.debug_mode);
   const p = data.policy || {};
   const tc = data.travel_config || {};
@@ -8600,35 +8697,56 @@ async function loadProactiveTab(forceRefreshCal = false) {
   if ($("#proactive-upcoming-count")) $("#proactive-upcoming-count").textContent = `${up.length} pozycji`;
   const upBody = $("#proactive-upcoming-tbody");
   if (upBody) {
-    upBody.innerHTML = up.length
-      ? up.map((it) => {
-          const leaveInfo = !it.is_online && it.travel_minutes > 0
-            ? `<div class="muted-note">🚗 Wyjście: <strong>${esc(it.leave_hhmm)}</strong></div>`
-            : `<div class="muted-note">💻 Online / bez dojazdu</div>`;
-          const travelCell = !it.is_online && it.travel_minutes > 0
-            ? `<span class="pill pill-warn">${it.travel_minutes} min</span><div class="muted-note">${esc(it.travel_label || "")}</div>`
-            : `<span class="pill pill-muted">0 min</span>`;
-          const actions = it.kind === "reminder"
-            ? `<div class="btn-row">
-                 <button type="button" class="btn btn-secondary btn-sm" data-rem-status="done" data-rem-id="${it.id}" title="${it.recurrence && it.recurrence !== "none" ? "Zakończ obecny cykl i przesuń na kolejny" : "Oznacz jako zrobione"}">✓</button>
-                 <button type="button" class="btn btn-secondary btn-sm" data-rem-status="snooze" data-rem-id="${it.id}" title="Przełóż o 24h">💤</button>
-                 <button type="button" class="btn btn-danger btn-sm" data-rem-status="delete" data-rem-id="${it.id}" title="Usuń">🗑️</button>
-               </div>`
-            : '<span class="pill pill-muted">iCal</span>';
-          const recLblMap = { daily: "🔁 Codziennie", weekly: "🔁 Co tydzień", monthly: "🔁 Co miesiąc", yearly: "🔁 Co rok" };
-          const recPill = recLblMap[it.recurrence] ? `<div class="mt-4"><span class="pill pill-purple">${recLblMap[it.recurrence]}</span></div>` : "";
-          const concernsBadge = it.concerns_label
-            ? `<div class="muted-note mt-4" title="${esc(it.concerns_reason || "")}">👤 ${esc(it.concerns_label)}${it.concerns_method === "semantic" ? " <span class=\"pill pill-purple\" style=\"font-size:10px;padding:1px 5px\">semant.</span>" : ""}</div>`
-            : "";
-          return `<tr>
-            <td><strong>${esc(it.start_hhmm || "—")}</strong>${leaveInfo}${recPill}</td>
-            <td><strong>${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}${it.details ? `<div class="muted-note">${esc(it.details)}</div>` : ""}</td>
-            <td>${travelCell}</td>
-            <td>${scopePillHtml(it.scope)}${concernsBadge || `<div class="muted-note mt-4">→ ${it.recipient && it.recipient !== "household" ? personLinkPillHtml(it.recipient) : "👥 household"}</div>`}</td>
-            <td>${actions}</td>
-          </tr>`;
-        }).join("")
-      : '<tr><td colspan="5" class="muted-note">Brak nadchodzących spotkań w iCal i przypomnień. Dodaj termin powyżej lub wklej linki ICS w Konfiguracji.</td></tr>';
+    if (up.length) {
+      let lastBucket = null;
+      const rows = [];
+      for (const it of up) {
+        const t = describeCalendarTimingClient(it);
+        if (t.bucket_label && t.bucket_label !== lastBucket) {
+          lastBucket = t.bucket_label;
+          rows.push(`<tr class="cal-day-group-row"><td colspan="5">📅 ${esc(t.bucket_label)}</td></tr>`);
+        }
+        const leaveInfo = it.all_day
+          ? ""
+          : (!it.is_online && it.travel_minutes > 0 && it.leave_hhmm
+              ? `<div class="muted-note mt-4">🚗 Wyjście: <strong>${esc(it.leave_hhmm)}</strong></div>`
+              : `<div class="muted-note mt-4">💻 Online / bez dojazdu</div>`);
+        const travelCell = it.all_day
+          ? `<span class="pill pill-muted">cały dzień</span>`
+          : (!it.is_online && it.travel_minutes > 0
+              ? `<span class="pill pill-warn">${it.travel_minutes} min</span><div class="muted-note">${esc(it.travel_label || "")}</div>`
+              : `<span class="pill pill-muted">0 min</span>`);
+        const actions = it.kind === "reminder"
+          ? `<div class="btn-row">
+               <button type="button" class="btn btn-secondary btn-sm" data-rem-status="done" data-rem-id="${it.id}" title="${it.recurrence && it.recurrence !== "none" ? "Zakończ obecny cykl i przesuń na kolejny" : "Oznacz jako zrobione"}">✓</button>
+               <button type="button" class="btn btn-secondary btn-sm" data-rem-status="snooze" data-rem-id="${it.id}" title="Przełóż o 24h">💤</button>
+               <button type="button" class="btn btn-danger btn-sm" data-rem-status="delete" data-rem-id="${it.id}" title="Usuń">🗑️</button>
+             </div>`
+          : `<span class="pill pill-muted">${esc(it.calendar_name || "Kalendarz")}</span>`;
+        const recLblMap = { daily: "🔁 Codziennie", weekly: "🔁 Co tydzień", monthly: "🔁 Co miesiąc", yearly: "🔁 Co rok" };
+        const recPill = recLblMap[it.recurrence] ? `<div class="mt-4"><span class="pill pill-purple">${recLblMap[it.recurrence]}</span></div>` : "";
+        const concernsBadge = it.concerns_label
+          ? `<div class="muted-note mt-4" title="${esc(it.concerns_reason || "")}">👤 ${esc(it.concerns_label)}${it.concerns_method === "semantic" ? " <span class=\"pill pill-purple\" style=\"font-size:10px;padding:1px 5px\">semant.</span>" : ""}</div>`
+          : "";
+        rows.push(`<tr data-cal-date="${esc(String(it.start || "").slice(0, 10))}" data-cal-end="${esc(it.end_date_inclusive || "")}">
+          <td style="white-space:nowrap">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              ${calendarDayPillHtml(it)}
+              <strong>${esc(t.date_short)}</strong>
+            </div>
+            <div class="mt-4"><strong>${esc(t.time_label || it.start_hhmm || "—")}</strong></div>
+            ${leaveInfo}${recPill}
+          </td>
+          <td><strong>${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}${it.details ? `<div class="muted-note">${esc(it.details)}</div>` : ""}</td>
+          <td>${travelCell}</td>
+          <td>${scopePillHtml(it.scope)}${concernsBadge || `<div class="muted-note mt-4">→ ${it.recipient && it.recipient !== "household" ? personLinkPillHtml(it.recipient) : "👥 household"}</div>`}</td>
+          <td>${actions}</td>
+        </tr>`);
+      }
+      upBody.innerHTML = rows.join("");
+    } else {
+      upBody.innerHTML = '<tr><td colspan="5" class="muted-note">Brak nadchodzących spotkań w kalendarzach i przypomnień w wybranym okresie.</td></tr>';
+    }
   }
 
   // Active action-today chat tasks (auto-expiring)
@@ -12652,6 +12770,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Proactive Alerts, Reminders & Voice/Signal Simulator
   $("#btn-proactive-refresh")?.addEventListener("click", () => loadProactiveTab(true).catch((e) => showToast(e.message, true)));
+  $("#pro-upcoming-days")?.addEventListener("change", () => loadProactiveTab(false).catch((e) => showToast(e.message, true)));
   $("#btn-proactive-check-now")?.addEventListener("click", async () => {
     try {
       const r = await apiJson("/api/proactive/check", { method: "POST", body: "{}" });
@@ -13020,6 +13139,8 @@ window.AlfredBridge = {
   loadBiometricsInbox,
   loadBiometricsL1Attribution,
   loadProactiveTab,
+  describeCalendarTimingClient,
+  calendarDayPillHtml,
   loadBridgesTab,
   loadBackfillChatsCatalog,
   loadOverview,

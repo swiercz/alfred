@@ -141,22 +141,46 @@
       const upList = $("#home-upcoming-list");
       const upcoming = pro.upcoming || [];
       if (upList) {
+        const descTiming = (it) =>
+          window.AlfredBridge?.describeCalendarTimingClient
+            ? window.AlfredBridge.describeCalendarTimingClient(it)
+            : {
+                day_bucket: it.day_bucket || "",
+                relative_label: it.relative_label || "",
+                date_short: it.date_short || String(it.start || "").slice(0, 10),
+                time_label: it.time_label || it.start_hhmm || "—",
+              };
+        const dayPill = (it) =>
+          window.AlfredBridge?.calendarDayPillHtml
+            ? window.AlfredBridge.calendarDayPillHtml(it)
+            : (it.relative_label ? `<span class="pill pill-blue cal-day-pill">${esc(it.relative_label)}</span>` : "");
         upList.innerHTML = upcoming.length
           ? upcoming
               .map((it) => {
-                const leave = !it.is_online && (it.travel_minutes || 0) > 0
-                  ? `<span class="pill pill-warn">🚗 Wyjście ${esc(it.leave_hhmm)} (${it.travel_minutes}m)</span>`
-                  : '<span class="pill pill-muted">💻 Online / 0m</span>';
+                const t = descTiming(it);
+                const leave = it.all_day
+                  ? '<span class="pill pill-muted">📅 Cały dzień</span>'
+                  : (!it.is_online && (it.travel_minutes || 0) > 0 && it.leave_hhmm
+                      ? `<span class="pill pill-warn">🚗 Wyjście ${esc(it.leave_hhmm)} (${it.travel_minutes}m)</span>`
+                      : '<span class="pill pill-muted">💻 Online / 0m</span>');
                 const whoPill = it.concerns_label
                   ? ` <span class="pill pill-purple" style="font-size:10px;padding:1px 6px" title="${esc(it.concerns_reason || "")}">👤 ${esc(it.concerns_label)}</span>`
                   : "";
                 return `<div class="home-att-row">
-                  <div><strong>${esc(it.start_hhmm || "—")} • ${esc(it.title)}</strong>${whoPill}${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}</div>
+                  <div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px">
+                      ${dayPill(it)}
+                      <span class="muted-note" style="font-weight:600">${esc(t.date_short)} • ${esc(t.time_label)}</span>
+                      ${whoPill}
+                    </div>
+                    <div><strong>${esc(it.title)}</strong></div>
+                    ${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}
+                  </div>
                   ${leave}
                 </div>`;
               })
               .join("")
-          : '<div class="muted-note">✅ Brak nadchodzących spotkań lub przypomnień na najbliższe godziny.</div>';
+          : '<div class="muted-note">✅ Brak nadchodzących spotkań lub przypomnień w najbliższych dniach.</div>';
       }
 
       const digList = $("#home-digests-list");

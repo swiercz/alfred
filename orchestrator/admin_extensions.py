@@ -3193,7 +3193,10 @@ class AdminExtensions:
 
     def _generate_morning_briefing_impl(self, *, speaker: str = "przemek", speak: bool = False) -> dict[str, Any]:
         sp = (speaker or "przemek").strip().lower()
-        ov = self.ctx.proactive_overview(force_refresh_calendar=False)
+        try:
+            ov = self.ctx.proactive_overview(days=7, force_refresh_calendar=False)
+        except TypeError:
+            ov = self.ctx.proactive_overview(force_refresh_calendar=False)
         now = dt.datetime.now().astimezone()
         days_pl = ("poniedziałek", "wtorek", "środa", "czwartek", "piątek", "sobota", "niedziela")
         day_name = days_pl[now.weekday()]
@@ -3204,14 +3207,34 @@ class AdminExtensions:
         digests = ov.get("action_digests") or []
         lines: list[str] = [greet]
 
-        if upcoming:
-            lines.append(f"Masz {len(upcoming)} nadchodzących spotkań lub przypomnień:")
-            for it in upcoming[:5]:
-                leave = f" (wyjście o {it['leave_hhmm']}, dojazd {it['travel_minutes']} min)" if (not it.get("is_online") and (it.get("travel_minutes") or 0) > 0) else ""
+        today_items = [it for it in upcoming if it.get("day_bucket") == "today" or (not it.get("day_bucket") and str(it.get("start") or "").startswith(now.strftime("%Y-%m-%d")))]
+        later_items = [it for it in upcoming if it not in today_items and it.get("day_bucket") != "past"]
+
+        if today_items:
+            lines.append(f"Na dzisiaj masz {len(today_items)} spotkań lub przypomnień:")
+            for it in today_items[:5]:
+                leave = (
+                    f" (wyjście o {it['leave_hhmm']}, dojazd {it['travel_minutes']} min)"
+                    if (not it.get("all_day") and not it.get("is_online") and (it.get("travel_minutes") or 0) > 0 and it.get("leave_hhmm"))
+                    else ""
+                )
                 loc = f" — {it['location']}" if it.get("location") else ""
-                lines.append(f"• {it.get('start_hhmm') or '—'}: {it.get('title')}{loc}{leave}.")
+                tm = it.get("time_label") or it.get("start_hhmm") or "—"
+                lines.append(f"• Dzisiaj, {tm}: {it.get('title')}{loc}{leave}.")
+        elif later_items:
+            lines.append("Kalendarz na dzisiaj jest pusty.")
         else:
-            lines.append("Kalendarz i przypomnienia są na dziś puste.")
+            lines.append("Kalendarz i przypomnienia są na najbliższe dni puste.")
+
+        if later_items:
+            lines.append(f"Najbliższe terminy w kolejnych dniach ({len(later_items)}):")
+            for it in later_items[:4]:
+                loc = f" — {it['location']}" if it.get("location") else ""
+                rel = it.get("relative_label") or ""
+                dshort = it.get("date_short") or str(it.get("start") or "")[:10]
+                tm = it.get("time_label") or it.get("start_hhmm") or "—"
+                when_txt = f"{rel} ({dshort}), {tm}" if rel else f"{dshort}, {tm}"
+                lines.append(f"• {when_txt}: {it.get('title')}{loc}.")
 
         if digests:
             lines.append(f"Z komunikatorów masz {len(digests)} aktywnych spraw na dziś:")
@@ -5077,9 +5100,12 @@ class AdminExtensions:
         pro_ov: dict[str, Any] = {}
         try:
             try:
-                pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False, include_notifications=False)
+                pro_ov = self.ctx.proactive_overview(days=14, force_refresh_calendar=False, include_notifications=False)
             except TypeError:
-                pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False)
+                try:
+                    pro_ov = self.ctx.proactive_overview(days=14, force_refresh_calendar=False)
+                except TypeError:
+                    pro_ov = self.ctx.proactive_overview(force_refresh_calendar=False)
         except Exception:
             pass
 

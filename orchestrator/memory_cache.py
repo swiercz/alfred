@@ -849,6 +849,7 @@ class HotMemoryCache:
                                 "details": str(ev.description or ""),
                                 "when": ev.start.strftime("%Y-%m-%d %H:%M") if getattr(ev, "start", None) else "",
                                 "due_at": ev.start.isoformat() if getattr(ev, "start", None) else None,
+                                "end_at": ev.end.isoformat() if getattr(ev, "end", None) else None,
                                 "location": str(ev.location or ""),
                                 "scope": str(getattr(ev, "scope", "HOUSEHOLD") or "HOUSEHOLD"),
                                 "calendar_name": str(getattr(ev, "calendar_name", "") or ""),
@@ -901,33 +902,63 @@ class HotMemoryCache:
         horizon_days: int = 2,
         now: dt.datetime | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-        """Filter cached 7-day agenda snapshot down to `(agenda_items, action_today_digests)` for `allowed_scopes`."""
+        """Filter cached 31-day agenda snapshot down to `(agenda_items, action_today_digests)` for `allowed_scopes`."""
+        from .connectors import describe_event_timing  # noqa: PLC0415
+
         scopes = set(str(s) for s in (allowed_scopes or ()) if s)
         if not scopes:
             return [], []
         ref = now or dt.datetime.now().astimezone()
-        cutoff = ref + dt.timedelta(days=max(1, int(horizon_days)))
+        ref_naive = ref.astimezone().replace(tzinfo=None) if ref.tzinfo is not None else ref
+        cutoff_naive = dt.datetime.combine(
+            ref_naive.date() + dt.timedelta(days=max(1, int(horizon_days))),
+            dt.time(23, 59, 59),
+        )
+        win_start_naive = ref_naive - dt.timedelta(hours=1)
 
         agenda_items: list[dict[str, Any]] = []
         for item in (*(snap.get("calendar") or ()), *(snap.get("reminders") or ())):
             if str(item.get("scope") or "HOUSEHOLD") not in scopes:
                 continue
             due_s = item.get("due_at") or item.get("when")
+            row = dict(item)
             if due_s:
                 try:
                     parsed = dt.datetime.fromisoformat(str(due_s).replace(" ", "T"))
-                    if parsed.tzinfo is None and ref.tzinfo is not None:
-                        parsed = parsed.replace(tzinfo=ref.tzinfo)
-                    if parsed > cutoff:
+                    if parsed.tzinfo is not None:
+                        parsed = parsed.astimezone().replace(tzinfo=None)
+                    end_parsed = None
+                    if item.get("end_at"):
+                        try:
+                            ep = dt.datetime.fromisoformat(str(item["end_at"]).replace(" ", "T"))
+                            end_parsed = ep.astimezone().replace(tzinfo=None) if ep.tzinfo is not None else ep
+                        except ValueError:
+                            end_parsed = None
+                    if parsed > cutoff_naive:
                         continue
+                    is_ad = bool(item.get("all_day", False))
+                    if is_ad:
+                        inc_end = (end_parsed.date() - dt.timedelta(days=1)) if (end_parsed and end_parsed.date() > parsed.date()) else parsed.date()
+                        if inc_end < ref_naive.date():
+                            continue
+                    elif end_parsed is not None and end_parsed > parsed:
+                        if end_parsed <= win_start_naive:
+                            continue
+                    elif parsed < win_start_naive:
+                        continue
+                    timing = describe_event_timing(parsed, end_parsed, all_day=is_ad, now=ref_naive)
+                    row["when_human"] = timing["when_human"]
+                    row["relative_label"] = timing["relative_label"]
+                    row["day_bucket"] = timing["day_bucket"]
                 except ValueError:
                     pass
-            agenda_items.append(dict(item))
-        agenda_items.sort(key=lambda it: str(it.get("when") or "9999"))
+            agenda_items.append(row)
+        agenda_items.sort(key=lambda it: str(it.get("due_at") or it.get("when") or "9999"))
 
         digests = [
             dict(d)
             for d in (snap.get("digests") or ())
             if str(d.get("scope") or "HOUSEHOLD") in scopes
         ][:5]
-        return agenda_items[:10], digests
+        cap = 15 if int(horizon_days or 2) >= 7 else 10
+        return agenda_items[:cap], digests

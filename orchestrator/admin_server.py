@@ -86,7 +86,7 @@ from audio.tts import (
 
 from .apartment import build_default_safety_policy
 from .asset_store import LOCAL_URI_PREFIX, LocalAssetStore, get_default_asset_store
-from .connectors import CalendarConnector, SignalConnector, normalize_signal_accounts_list
+from .connectors import CalendarConnector, SignalConnector, describe_event_timing, normalize_signal_accounts_list
 from .dreaming import DreamingJob
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
@@ -2936,13 +2936,13 @@ class AlfredAdminContext:
     def proactive_overview(
         self,
         *,
-        days: int = 2,
+        days: int = 7,
         force_refresh_calendar: bool = False,
         include_vaults: bool | None = None,
         include_notifications: bool = True,
     ) -> dict[str, Any]:
         eff_vaults = bool(self.debug_mode) if include_vaults is None else bool(include_vaults)
-        horizon_days = max(1, min(31, int(days or 2)))
+        horizon_days = max(1, min(31, int(days or 7)))
         self.travel.reload_from_env()
         cal = self._refresh_calendar_connector()
         self._refresh_proactive_signal_connector()
@@ -3366,7 +3366,9 @@ class AlfredAdminContext:
     def list_calendar_events_api(self, *, days: int = 14, calendar_id: int | None = None) -> dict[str, Any]:
         cal = self._refresh_calendar_connector()
         cids = [int(calendar_id)] if calendar_id not in (None, 0) else None
+        now_ref = dt.datetime.now()
         events = cal.upcoming_events(
+            now=now_ref,
             days=max(1, min(90, int(days or 14))),
             calendar_ids=cids,
             include_vaults=bool(self.debug_mode),
@@ -3374,6 +3376,7 @@ class AlfredAdminContext:
         items: list[dict[str, Any]] = []
         for ev in events:
             est = self.travel.estimate(ev.location, description=ev.description)
+            timing = describe_event_timing(ev.start, ev.end, all_day=bool(ev.all_day), now=now_ref)
             items.append(
                 {
                     "uid": ev.uid,
@@ -3383,6 +3386,7 @@ class AlfredAdminContext:
                     "start": ev.start.isoformat(),
                     "end": ev.end.isoformat() if ev.end else None,
                     "all_day": bool(ev.all_day),
+                    **timing,
                     "location": ev.location,
                     "description": ev.description,
                     "owner": ev.owner,
@@ -3399,10 +3403,11 @@ class AlfredAdminContext:
                     "category": ev.category,
                     "source_type": ev.source_type,
                     "color": ev.color,
-                    "travel_label": est.label,
-                    "travel_minutes": est.minutes,
+                    "travel_label": "cały dzień" if ev.all_day else est.label,
+                    "travel_minutes": 0 if ev.all_day else est.minutes,
                 }
             )
+        items.sort(key=lambda x: (int(x.get("bucket_order", 99)), x["start"]))
         return {"ok": True, "days": int(days), "count": len(items), "events": items}
 
     def create_calendar_event_api(self, body: Mapping[str, Any]) -> dict[str, Any]:
@@ -10921,7 +10926,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.bridges.poll_management_room(bridge=bridge, user=user))
                 elif path == "/api/proactive/overview":
                     refresh = (qs.get("refresh") or ["0"])[0] in ("1", "true", "yes")
-                    days_p = int((qs.get("days") or ["2"])[0])
+                    days_p = int((qs.get("days") or ["7"])[0])
                     inc_notif = (qs.get("include_notifications") or ["1"])[0].strip().lower() not in ("0", "false", "no")
                     self._send_json(
                         ctx.proactive_overview(
