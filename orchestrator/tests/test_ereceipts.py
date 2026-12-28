@@ -938,6 +938,94 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertEqual(len(bied_pages_hit), 13)
         self.assertEqual(len(brows), 13)
 
+    def test_biedronka_archived_transactions_and_grosze_and_detail_discount_parsing(self) -> None:
+        """Biedronka fetches /transactions/archived/, converts MF grosze (/100), and preserves detail qty + total_discount."""
+        urls_seen: list[str] = []
+
+        def fake_bied_arch(self_cli, url, token):
+            urls_seen.append(url)
+            if "/transactions/archived/" in url:
+                return {
+                    "transactions": [
+                        {"id": "B-ARCH-1", "date": "2026-11-10T12:00:00Z", "total_price": 45.0},
+                        {"id": "B-ARCH-2", "date": "2025-05-01T12:00:00Z", "total_price": 80.0},
+                    ],
+                    "page_count": 1,
+                    "page_number": 1,
+                }, b"{}"
+            return {
+                "transactions": [{"id": "B-NEW-1", "date": "2026-12-21T08:00:00Z", "total_price": 107.22}],
+                "page_count": 1,
+                "page_number": 1,
+            }, b"{}"
+
+        with patch.object(BiedronkaClient, "_get_json", fake_bied_arch):
+            bcli = BiedronkaClient()
+            rows = bcli.list_receipts("tok", max_pages=5, include_archived=True)
+        self.assertEqual([r["id"] for r in rows], ["B-NEW-1", "B-ARCH-1", "B-ARCH-2"])
+        self.assertTrue(any("/transactions/archived/" in u for u in urls_seen))
+
+        # 1. Detail JSON with total_discount & measure_unit must NOT miscalculate qty as amount/unit_price!
+        detail_obj = {
+            "id": "2612101979093698",
+            "date": "2026-12-10T19:30:18Z",
+            "total_price": 73.53,
+            "store_name": "pl. Konstytucji 3 Maja 3, Wrocław",
+            "items": [
+                {
+                    "name": "KarmMaxiNatMix400g",
+                    "quantity": 1.0,
+                    "unit_price": 8.99,
+                    "total_discount": 3.14,
+                    "total_price_without_discount": 8.99,
+                    "total_price": 5.85,
+                    "measure_unit": "SZT",
+                    "vat_rate": 8,
+                },
+                {
+                    "name": "PiwoPrem0,5lPus",
+                    "quantity": 4.0,
+                    "unit_price": 3.49,
+                    "total_discount": 5.77,
+                    "total_price_without_discount": 13.96,
+                    "total_price": 8.19,
+                    "measure_unit": "PUS",
+                    "vat_rate": 23,
+                },
+            ],
+        }
+        rec_det = parse_biedronka_receipt(detail_obj, provider_hint="biedronka")
+        self.assertIsNotNone(rec_det)
+        assert rec_det is not None
+        self.assertEqual(rec_det.total_amount, Decimal("73.53"))
+        self.assertEqual(rec_det.items[0]["quantity"], 1)
+        self.assertEqual(rec_det.items[0]["discount"], 3.14)
+        self.assertEqual(rec_det.items[0]["amount"], 5.85)
+        self.assertEqual(rec_det.items[1]["quantity"], 4)
+        self.assertEqual(rec_det.items[1]["discount"], 5.77)
+
+        # 2. MF fiscal e-receipt in integer grosze (protoVersion) must divide by 100!
+        mf_grosze = {
+            "protoVersion": "1.0",
+            "body": [
+                {"sellLine": {"name": "KarmMaxiNatMix400g       B", "vatId": "B", "price": 899, "total": 1798, "quantity": "2", "isStorno": False}},
+                {"discountLine": {"base": 1798, "value": 628, "isDiscount": True, "isPercent": False, "isStorno": False}},
+                {"sumInCurrency": {"fiscalTotal": 1170, "currency": "PLN"}},
+            ],
+        }
+        rec_mf = parse_biedronka_receipt(
+            mf_grosze,
+            provider_hint="biedronka",
+            summary={"id": "2612101979093698", "date": "2026-12-10T19:30:18Z", "total_price": 11.70},
+        )
+        self.assertIsNotNone(rec_mf)
+        assert rec_mf is not None
+        self.assertEqual(rec_mf.total_amount, Decimal("11.70"))
+        self.assertEqual(rec_mf.items[0]["name"], "KarmMaxiNatMix400g")
+        self.assertEqual(rec_mf.items[0]["unit_price"], 8.99)
+        self.assertEqual(rec_mf.items[0]["amount"], 11.70)
+        self.assertEqual(rec_mf.items[0]["discount"], 6.28)
+
 
 if __name__ == "__main__":
     unittest.main()

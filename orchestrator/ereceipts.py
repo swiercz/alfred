@@ -277,6 +277,8 @@ def _normalize_line_item(
     unit: str = "",
     unit_price: Any = None,
     price: Any = None,
+    discount: Any = None,
+    vat_rate: Any = None,
 ) -> dict[str, Any] | None:
     clean_name = re.sub(r"\s+", " ", sanitize_untrusted(str(name or ""))).strip()[:120]
     if not clean_name:
@@ -293,6 +295,11 @@ def _normalize_line_item(
     pf = _to_float_opt(price)
     if pf is not None:
         raw_obj["price"] = round(pf, 2)
+    df = _to_float_opt(discount)
+    if df is not None and df > 0:
+        raw_obj["discount"] = round(abs(df), 2)
+    if vat_rate is not None and str(vat_rate).strip():
+        raw_obj["vat_rate"] = str(vat_rate).strip()[:12]
     try:
         from .connectors import SignalConnector  # noqa: PLC0415
 
@@ -1132,16 +1139,87 @@ class BiedronkaClient:
         data, _ = self._get_json(f"{self.api_base}/users/me/?refresh=false", access_token)
         return data if isinstance(data, dict) else {}
 
+    def _paginate_transactions_path(
+        self,
+        base_url: str,
+        access_token: str,
+        *,
+        max_pages: int,
+        seen_ids: set[str],
+        out: list[dict[str, Any]],
+        cutoff_date: dt.date | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+        stage_label: str = "Skanowanie stron Moja Biedronka",
+    ) -> None:
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
+        max_p = max(1, min(200, int(max_pages or 3)))
+        for page in range(1, max_p + 1):
+            check_current_job_cancelled()
+            if page > 3:
+                time.sleep(0.15)
+            sep = "&" if "?" in base_url else "?"
+            url = f"{base_url}{sep}page={page}"
+            data, _ = self._get_json(url, access_token)
+            rows = (
+                data
+                if isinstance(data, list)
+                else (
+                    data.get("transactions")
+                    or data.get("receipts")
+                    or data.get("content")
+                    or data.get("items")
+                    or data.get("data")
+                    or []
+                )
+            )
+            if not isinstance(rows, list):
+                if isinstance(data, dict) and any(k in data for k in ("pozycje", "sellLine", "totalAmount", "header")):
+                    out.append(data)
+                break
+            if not rows:
+                break
+            added = 0
+            page_dates: list[dt.date] = []
+            for r in rows:
+                if not isinstance(r, dict):
+                    continue
+                raw_d = r.get("date") or r.get("purchaseDate") or r.get("dataZakupu")
+                if raw_d:
+                    pd_row, _ = _parse_receipt_date(raw_d)
+                    page_dates.append(pd_row)
+                rid = str(r.get("id") or r.get("transactionId") or r.get("receiptId") or "").strip()
+                if rid:
+                    if rid in seen_ids:
+                        continue
+                    seen_ids.add(rid)
+                out.append(r)
+                added += 1
+            page_cnt = int(data.get("page_count") or 0) if isinstance(data, dict) else 0
+            if progress_cb:
+                progress_cb(
+                    {
+                        "stage": stage_label,
+                        "done": page,
+                        "total": page_cnt if page_cnt > 0 else (max_p if max_p <= 15 else 0),
+                        "unit": "stron",
+                        "detail": f"{stage_label}: strona {page}{f'/{page_cnt}' if page_cnt > 0 else ''} • znaleziono {len(out)} transakcji…",
+                    }
+                )
+            if added == 0 or (page_cnt > 0 and page >= page_cnt):
+                break
+            if cutoff_date is not None and page_dates and max(page_dates) < cutoff_date:
+                break
+
     def list_receipts(
         self,
         access_token: str,
         *,
         max_pages: int = 3,
         cutoff_date: dt.date | None = None,
+        include_archived: bool = False,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> list[dict[str, Any]]:
-        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
-
         paths = (self.receipts_path,) if self.receipts_path else self.DEFAULT_LIST_PATHS
         last_err: Exception | None = None
         for pth in paths:
@@ -1149,63 +1227,34 @@ class BiedronkaClient:
             try:
                 out: list[dict[str, Any]] = []
                 seen_ids: set[str] = set()
-                max_p = max(1, min(200, int(max_pages or 3)))
-                for page in range(1, max_p + 1):
-                    check_current_job_cancelled()
-                    if page > 3:
-                        time.sleep(0.15)
-                    sep = "&" if "?" in base_url else "?"
-                    url = f"{base_url}{sep}page={page}"
-                    data, _ = self._get_json(url, access_token)
-                    rows = (
-                        data
-                        if isinstance(data, list)
-                        else (
-                            data.get("transactions")
-                            or data.get("receipts")
-                            or data.get("content")
-                            or data.get("items")
-                            or data.get("data")
-                            or []
+                self._paginate_transactions_path(
+                    base_url,
+                    access_token,
+                    max_pages=max_pages,
+                    seen_ids=seen_ids,
+                    out=out,
+                    cutoff_date=cutoff_date,
+                    progress_cb=progress_cb,
+                    stage_label="Skanowanie bieżących transakcji Biedronka",
+                )
+                # Biedronka v8 keeps only ~14 days in `/transactions/`; older history (up to 2-3 yrs) lives in `/transactions/archived/`!
+                if include_archived and not self.receipts_path and base_url.rstrip("/").endswith("/transactions"):
+                    archived_url = f"{base_url.rstrip('/')}/archived/"
+                    try:
+                        self._paginate_transactions_path(
+                            archived_url,
+                            access_token,
+                            max_pages=max_pages,
+                            seen_ids=seen_ids,
+                            out=out,
+                            cutoff_date=cutoff_date,
+                            progress_cb=progress_cb,
+                            stage_label="Skanowanie archiwum Moja Biedronka",
                         )
-                    )
-                    if not isinstance(rows, list):
-                        if isinstance(data, dict) and any(k in data for k in ("pozycje", "sellLine", "totalAmount", "header")):
-                            out.append(data)
-                        break
-                    if not rows:
-                        break
-                    added = 0
-                    page_dates: list[dt.date] = []
-                    for r in rows:
-                        if not isinstance(r, dict):
-                            continue
-                        raw_d = r.get("date") or r.get("purchaseDate") or r.get("dataZakupu")
-                        if raw_d:
-                            pd_row, _ = _parse_receipt_date(raw_d)
-                            page_dates.append(pd_row)
-                        rid = str(r.get("id") or r.get("transactionId") or r.get("receiptId") or "").strip()
-                        if rid:
-                            if rid in seen_ids:
-                                continue
-                            seen_ids.add(rid)
-                        out.append(r)
-                        added += 1
-                    page_cnt = int(data.get("page_count") or 0) if isinstance(data, dict) else 0
-                    if progress_cb:
-                        progress_cb(
-                            {
-                                "stage": "Skanowanie stron Moja Biedronka",
-                                "done": page,
-                                "total": page_cnt if page_cnt > 0 else (max_p if max_p <= 15 else 0),
-                                "unit": "stron",
-                                "detail": f"Moja Biedronka: strona {page}{f'/{page_cnt}' if page_cnt > 0 else ''} • znaleziono {len(out)} transakcji…",
-                            }
-                        )
-                    if added == 0 or (page_cnt > 0 and page >= page_cnt):
-                        break
-                    if cutoff_date is not None and page_dates and max(page_dates) < cutoff_date:
-                        break
+                    except EReceiptAuthError:
+                        raise
+                    except Exception as arch_exc:
+                        log.warning("Biedronka archived transactions fetch failed (continuing with recent): %s", arch_exc)
                 return out
             except EReceiptAuthError:
                 raise
@@ -1332,6 +1381,37 @@ def _parse_mf_eparagon_json(
         raw_date = raw_date or summary.get("date") or summary.get("purchaseDate")
         ext_id = str(summary.get("id") or summary.get("transactionId") or ext_id or summary.get("receipt_num") or "").strip()
 
+    # Detect MF e-Paragon binary/protocol grosze (integer cents * 100, e.g. protoVersion + integer price/total/fiscalTotal)
+    has_proto = isinstance(raw_obj, Mapping) and ("protoVersion" in raw_obj or "deviceType" in raw_obj)
+    int_prices = 0
+    float_prices = 0
+    for entry in body:
+        if isinstance(entry, Mapping) and isinstance(entry.get("sellLine"), Mapping):
+            sl0 = entry["sellLine"]
+            for fk in ("price", "total"):
+                v0 = sl0.get(fk)
+                if isinstance(v0, int) and not isinstance(v0, bool):
+                    int_prices += 1
+                elif isinstance(v0, (float, str)) and ("." in str(v0) or "," in str(v0)):
+                    float_prices += 1
+    scale_grosze = Decimal("100") if (has_proto and int_prices > 0 and float_prices == 0) else Decimal("1")
+    if scale_grosze == Decimal("1") and int_prices > 0 and float_prices == 0 and isinstance(summary, Mapping) and summary.get("total_price") is not None:
+        # Fallback grosze detection when summary total_price is ~100x smaller than sumInCurrency
+        sum_tp = _to_decimal(summary.get("total_price"), Decimal("0.00"))
+        for entry in body:
+            if isinstance(entry, Mapping) and isinstance(entry.get("sumInCurrency"), Mapping):
+                sc0 = entry["sumInCurrency"]
+                ft0 = _to_decimal(sc0.get("fiscalTotal") or sc0.get("totalWithPacks") or sc0.get("total"), Decimal("0.00"))
+                if sum_tp > 0 and ft0 > 0 and abs((ft0 / Decimal("100")) - sum_tp) <= max(Decimal("5.00"), sum_tp * Decimal("0.15")):
+                    scale_grosze = Decimal("100")
+                    break
+
+    def _mf_money(val: Any) -> Decimal | None:
+        if val is None or str(val).strip() == "":
+            return None
+        d = _to_decimal(val, Decimal("0.00"))
+        return (d / scale_grosze).quantize(Decimal("0.01")) if scale_grosze != Decimal("1") else d
+
     for entry in body:
         if not isinstance(entry, Mapping):
             continue
@@ -1339,36 +1419,53 @@ def _parse_mf_eparagon_json(
             sl = entry["sellLine"]
             if bool(sl.get("isStorno", False)):
                 continue
-            nm = str(sl.get("name") or sl.get("description") or "").strip()
+            raw_nm = str(sl.get("name") or sl.get("description") or "").strip()
+            # Strip trailing single VAT fiscal code letter separated by spaces (e.g. "Mleko 1l       C")
+            nm = re.sub(r"\s{2,}[A-G]$", "", raw_nm).strip() or raw_nm
             qty = sl.get("quantity")
             unit = str(sl.get("unit") or sl.get("measure") or "").strip().lower()
             if not unit:
                 qf_u = _to_float_opt(qty)
                 unit = "kg" if (qf_u is not None and abs(qf_u - round(qf_u)) > 1e-4) else "szt"
-            up = sl.get("price") if sl.get("price") is not None else sl.get("unitPrice")
-            tot = sl.get("total") if sl.get("total") is not None else (sl.get("grossAmount") if sl.get("grossAmount") is not None else sl.get("value"))
-            it = _normalize_line_item(name=nm, quantity=qty if qty is not None else 1, unit=unit, unit_price=up, price=tot)
+            up_raw = sl.get("price") if sl.get("price") is not None else sl.get("unitPrice")
+            tot_raw_l = sl.get("total") if sl.get("total") is not None else (sl.get("grossAmount") if sl.get("grossAmount") is not None else sl.get("value"))
+            up = _mf_money(up_raw)
+            tot = _mf_money(tot_raw_l)
+            it = _normalize_line_item(
+                name=nm,
+                quantity=qty if qty is not None else 1,
+                unit=unit,
+                unit_price=up,
+                price=tot,
+                vat_rate=sl.get("vatId"),
+            )
             if it:
                 items.append(it)
         elif isinstance(entry.get("discountLine"), Mapping):
             dl = entry["discountLine"]
             if bool(dl.get("isStorno", False)):
                 continue
-            d_val = abs(_to_decimal(dl.get("value") if dl.get("value") is not None else dl.get("amount"), Decimal("0.00")))
+            d_raw = dl.get("value") if dl.get("value") is not None else dl.get("amount")
+            d_val = abs(_mf_money(d_raw) or Decimal("0.00"))
             if d_val > 0 and dl.get("isDiscount", True) is not False:
                 discount_sum += d_val
                 if items and not bool(dl.get("isPercent", False)):
-                    prev_p = _to_decimal(items[-1].get("price"), Decimal("0.00"))
+                    prev_p = _to_decimal(items[-1].get("amount") if items[-1].get("amount") is not None else items[-1].get("price"), Decimal("0.00"))
                     if prev_p >= d_val:
-                        items[-1]["price"] = float((prev_p - d_val).quantize(Decimal("0.01")))
+                        new_p = float((prev_p - d_val).quantize(Decimal("0.01")))
+                        items[-1]["price"] = new_p
+                        items[-1]["amount"] = new_p
+                        items[-1]["discount"] = round(float(items[-1].get("discount") or 0) + float(d_val), 2)
         elif isinstance(entry.get("sumInCurrency"), Mapping):
             sc = entry["sumInCurrency"]
-            total_dec = _to_decimal(
+            ft_raw = (
                 sc.get("fiscalTotal")
                 if sc.get("fiscalTotal") is not None
-                else (sc.get("totalWithPacks") if sc.get("totalWithPacks") is not None else (sc.get("total") or sc.get("grossTotal"))),
-                total_dec,
+                else (sc.get("totalWithPacks") if sc.get("totalWithPacks") is not None else (sc.get("total") or sc.get("grossTotal")))
             )
+            parsed_ft = _mf_money(ft_raw)
+            if parsed_ft is not None and parsed_ft > 0:
+                total_dec = parsed_ft
             currency = str(sc.get("currency") or currency).upper()[:8]
         elif isinstance(entry.get("fiscalFooter"), Mapping):
             ff = entry["fiscalFooter"]
@@ -1518,7 +1615,9 @@ def parse_biedronka_receipt(
             if not nm:
                 continue
             qty = it.get("quantity") if it.get("quantity") is not None else (it.get("ilosc") if it.get("ilosc") is not None else it.get("qty"))
-            unit = str(it.get("unit") or it.get("jednostka") or it.get("measure") or "szt").strip().lower()
+            raw_unit = str(it.get("unit") or it.get("measure_unit") or it.get("jednostka") or it.get("measure") or "szt").strip().lower()
+            unit_map = {"szt": "szt.", "szt.": "szt.", "pus": "szt.", "but": "szt.", "pcs": "szt.", "op": "opak.", "opak": "opak.", "opak.": "opak.", "kg": "kg", "g": "g", "l": "l", "ml": "ml"}
+            unit = unit_map.get(raw_unit, raw_unit)
             up = (
                 it.get("unitPrice")
                 if it.get("unitPrice") is not None
@@ -1541,19 +1640,35 @@ def parse_biedronka_receipt(
                     )
                 )
             )
-            disc = abs(_to_decimal(it.get("discount") if it.get("discount") is not None else it.get("rabat"), Decimal("0.00")))
+            disc_raw = (
+                it.get("total_discount")
+                if it.get("total_discount") is not None
+                else (it.get("discount") if it.get("discount") is not None else it.get("rabat"))
+            )
+            disc = abs(_to_decimal(disc_raw, Decimal("0.00")))
             discount_sum += disc
             net_gross = _to_decimal(gross, Decimal("0.00"))
-            # Only subtract discount when finalPrice/netAmount wasn't already provided
+            # Only subtract discount when finalPrice/netAmount wasn't already provided (Biedronka `total_price` is already post-discount when `total_price_without_discount` exists!)
             if disc > 0 and it.get("finalPrice") is not None:
                 net_gross = _to_decimal(it.get("finalPrice"), net_gross)
+            elif disc > 0 and it.get("total_price_without_discount") is not None:
+                # Biedronka v8 detail JSON: `total_price` is ALREADY final price after `total_discount`!
+                pass
             elif disc > 0 and net_gross > disc and it.get("netPrice") is None:
                 # If gross looks like pre-discount (`qty * up ≈ gross`), subtract discount
                 qf_chk = _to_decimal(qty, Decimal("1"))
                 up_chk = _to_decimal(up, Decimal("0"))
                 if up_chk > 0 and abs((qf_chk * up_chk) - net_gross) <= Decimal("0.03"):
                     net_gross = max(Decimal("0.00"), net_gross - disc)
-            norm_it = _normalize_line_item(name=nm, quantity=qty if qty is not None else 1, unit=unit, unit_price=up, price=net_gross)
+            norm_it = _normalize_line_item(
+                name=nm,
+                quantity=qty if qty is not None else 1,
+                unit=unit,
+                unit_price=up,
+                price=net_gross,
+                discount=disc if disc > 0 else None,
+                vat_rate=it.get("vat_rate"),
+            )
             if norm_it:
                 items.append(norm_it)
 
@@ -2198,6 +2313,7 @@ class EReceiptSyncService:
                     token,
                     max_pages=eff_max_pages,
                     cutoff_date=cutoff_date if raw_days > 0 else None,
+                    include_archived=(raw_days <= 0 or eff_days > 10),
                     progress_cb=progress_cb,
                 )
                 tot_b = len(raw_list)
@@ -2231,14 +2347,16 @@ class EReceiptSyncService:
                     if has_embedded_items:
                         rec = parse_biedronka_receipt(item, provider_hint="biedronka")
                     elif rid:
-                        if item.get("is_e_receipt_available", True):
+                        # Prefer /transactions/{id}/ detail JSON (clean PLN floats, measure_unit, total_discount, works for active & archived even without fiscal e-receipt)
+                        det = bied.get_receipt_detail(token, rid)
+                        if det is not None:
+                            rec = parse_biedronka_receipt(det[0], provider_hint="biedronka", raw_bytes=det[1], summary=item)
+                        if (rec is None or not rec.items) and item.get("is_e_receipt_available", True):
                             er = bied.get_e_receipt(token, rid)
                             if er is not None:
-                                rec = parse_biedronka_receipt(er[0], provider_hint="biedronka", raw_bytes=er[1], summary=item)
-                        if rec is None:
-                            det = bied.get_receipt_detail(token, rid)
-                            if det is not None:
-                                rec = parse_biedronka_receipt(det[0], provider_hint="biedronka", raw_bytes=det[1], summary=item)
+                                er_rec = parse_biedronka_receipt(er[0], provider_hint="biedronka", raw_bytes=er[1], summary=item)
+                                if er_rec is not None:
+                                    rec = er_rec
                         if rec is None:
                             rec = parse_biedronka_receipt(item, provider_hint="biedronka")
                     else:
