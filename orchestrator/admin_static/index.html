@@ -699,9 +699,15 @@
       </section>
 
       <!-- =================================================================
-           TAB 3b: LISTA ZAKUPÓW (DEDYKOWANA KATEGORIA PAMIĘCI `shopping`)
+           TAB 3b: LISTA ZAKUPÓW + PROGNOZA SPIŻARNI (PantryShoppingAgent)
            ================================================================= -->
       <section id="tab-shopping" class="tab-panel">
+        <div class="subtab-bar section-subtabs" data-subtab-group="shopping">
+          <button type="button" class="subtab-btn active" data-subtab="list">🛒 Lista zakupów</button>
+          <button type="button" class="subtab-btn" data-subtab="pantry">🥫 Prognoza spiżarni i zużycia</button>
+        </div>
+
+        <div id="subpanel-shopping-list" class="subpanel active">
         <div class="card">
           <div class="card-header">
             <div>
@@ -788,6 +794,124 @@
                 <tr><td colspan="7" class="muted-note">Ładowanie listy zakupów…</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+        </div>
+
+        <div id="subpanel-shopping-pantry" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🥫 Prognoza spiżarni i zużycia (Agent Zakupów + Agent Kalendarza)</h2>
+                <div class="muted-note mt-4">Deterministyczny model zużycia uczący się z paragonów (Lidl / Biedronka / OCR) z uwzględnieniem <strong>ilości, wagi oraz wyjazdów wykrytych w kalendarzu</strong> (0 ms LLM).</div>
+              </div>
+              <div class="btn-row">
+                <button type="button" id="btn-pantry-recompute" class="btn btn-primary btn-sm">🔄 Przelicz z paragonów i kalendarza</button>
+                <button type="button" id="btn-pantry-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+              </div>
+            </div>
+            <div id="pantry-summary-pills" class="dbg-pills mt-8"></div>
+            <div id="pantry-trips-banner" class="mt-8"></div>
+            <div id="pantry-proposals-box" class="mt-8"></div>
+
+            <div class="btn-row mt-12" style="flex-wrap:wrap;gap:8px">
+              <select id="pantry-filter-urgency" class="select-sm">
+                <option value="all">🌐 Wszystkie produkty</option>
+                <option value="urgent">🔴 Kończy się (≤ 2 dni)</option>
+                <option value="this_week">🟣 W tym tygodniu (≤ 7 dni)</option>
+                <option value="tracked">✅ Tylko śledzone</option>
+                <option value="paused">🔕 Wyciszone</option>
+              </select>
+              <input type="text" id="pantry-filter-q" placeholder="🔎 Szukaj produktu, kategorii lub sklepu…" style="flex:1;min-width:190px" />
+            </div>
+
+            <div class="table-wrap mt-8" style="max-height:480px;overflow-y:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Produkt / Kategoria</th>
+                    <th>Status i prognoza</th>
+                    <th>Ostatni zakup</th>
+                    <th>Cykl / Tempo</th>
+                    <th>Wyjazdy i wyjaśnienie</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="pantry-products-tbody">
+                  <tr><td colspan="6" class="muted-note">Ładowanie prognozy spiżarni…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="grid-2 mt-12">
+            <div class="card">
+              <h3>➕ Dodaj / edytuj produkt i ręczny cykl</h3>
+              <form id="pantry-product-form" class="mt-8">
+                <input type="hidden" id="pan-prod-id" value="" />
+                <div class="controls-grid">
+                  <label>Nazwa produktu
+                    <input type="text" id="pan-prod-name" required placeholder="np. Kawa ziarnista, Mleko, Pieluchy" />
+                  </label>
+                  <label>Kategoria
+                    <select id="pan-prod-cat">
+                      <option value="nabiał">nabiał</option>
+                      <option value="pieczywo">pieczywo</option>
+                      <option value="warzywa i owoce">warzywa i owoce</option>
+                      <option value="mięso i ryby">mięso i ryby</option>
+                      <option value="spiżarnia" selected>spiżarnia</option>
+                      <option value="napoje">napoje</option>
+                      <option value="chemia i dom">chemia i dom</option>
+                      <option value="dziecko">dziecko</option>
+                      <option value="inne">inne</option>
+                    </select>
+                  </label>
+                  <label>Jednostka domyślna
+                    <select id="pan-prod-unit">
+                      <option value="szt">szt</option>
+                      <option value="l">l</option>
+                      <option value="kg">kg</option>
+                    </select>
+                  </label>
+                  <label>Ręczny cykl co ile dni (puste = auto)
+                    <input type="number" id="pan-prod-cadence" min="1" max="365" placeholder="auto z paragonów" />
+                  </label>
+                  <label>Data ost. zakupu (opcj.)
+                    <input type="date" id="pan-prod-last-date" />
+                  </label>
+                  <label>Ilość ost. zakupu
+                    <input type="number" id="pan-prod-last-qty" step="0.1" min="0.1" value="1" />
+                  </label>
+                </div>
+                <div class="controls-toggles mt-8">
+                  <label class="chk"><input type="checkbox" id="pan-prod-perishable" /> 🥬 Produkt świeży (ostrzeżenie przed wyjazdem)</label>
+                  <label class="chk"><input type="checkbox" id="pan-prod-auto" checked /> 🛒 Sugeruj na listę zakupów</label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="submit" class="btn btn-primary btn-sm">💾 Zapisz produkt</button>
+                  <button type="button" id="btn-pan-prod-reset" class="btn btn-secondary btn-sm hidden">✖ Wyczyść formularz</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>🏷️ Naucz alias z paragonu (0 ms LLM)</h3>
+              <div class="muted-note mt-4">Gdy na paragonie z Lidla/Biedronki pojawi się skrót (np. <code>MLK WYP 3.2</code>), przypisz go raz do kanonicznego produktu — Alfred zapamięta to na stałe.</div>
+              <form id="pantry-alias-form" class="mt-8">
+                <div class="controls-grid">
+                  <label>Nazwa z paragonu
+                    <input type="text" id="pan-alias-raw" required placeholder="np. PILOS MLK UHT 3,2%" />
+                  </label>
+                  <label>Docelowy produkt w spiżarni
+                    <select id="pan-alias-prod" required></select>
+                  </label>
+                </div>
+                <div class="btn-row mt-8">
+                  <button type="submit" class="btn btn-secondary btn-sm">🏷️ Zapisz alias</button>
+                </div>
+              </form>
+              <div id="pantry-aliases-list" class="dbg-pills mt-8"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -3665,7 +3789,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
         <div class="subtab-bar section-subtabs" data-subtab-group="system">
           <button type="button" class="subtab-btn active" data-subtab="telemetry">📈 Telemetria i Kontenery</button>
           <button type="button" class="subtab-btn" data-subtab="models">🤖 Modele AI, STT, TTS, Router i MCP</button>
-          <button type="button" class="subtab-btn" data-subtab="jobs">⏱️ Kolejki i Harmonogram</button>
+          <button type="button" class="subtab-btn" data-subtab="jobs">🤖 Agenci, Kolejki i Harmonogram</button>
           <button type="button" class="subtab-btn" data-subtab="config">⚙️ Konfiguracja i Backup</button>
           <button type="button" class="subtab-btn" data-subtab="audit">📜 Audyt i Logi</button>
           <button type="button" class="subtab-btn subtab-danger" data-subtab="cleanup">🗑️ Usuwanie danych</button>
@@ -4086,6 +4210,65 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 </thead>
                 <tbody id="schedule-tbody"></tbody>
               </table>
+            </div>
+          </div>
+
+          <!-- Domain Agents Dashboard + Gatekeeper Proposals + Event Bus -->
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>🤖 Agenci domenowi Alfreda (Event-Driven, w tle)</h2>
+                <div class="muted-note mt-4">Niezależni agenci domenowi (Kalendarz, Spiżarnia/Zakupy, Wydatki, Komunikatory, Sentyment, Pamięć) współpracujący przez wspólną szynę zdarzeń i bramkę proaktywną — zero narzutu na ścieżkę głosową (&lt; 2 s).</div>
+              </div>
+              <div class="btn-row">
+                <span id="domain-agents-summary-pill" class="pill pill-blue">6 agentów</span>
+                <button type="button" id="btn-agents-refresh" class="btn btn-secondary btn-sm">↻ Odśwież agentów</button>
+              </div>
+            </div>
+            <div id="domain-agents-grid" class="grid-3 mt-12" style="gap:10px">
+              <div class="muted-note">Ładowanie agentów domenowych…</div>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>📨 Propozycje agentów (Centralna bramka proaktywna)</h2>
+                <div class="muted-note mt-4">Żaden agent nie spamuje bezpośrednio na Signal — propozycje trafiają tutaj (z deduplikacją i ochroną sejfów <code>PRIVATE:*</code>), a 1 kliknięcie wykonuje akcję (np. dopisuje produkt do Listy zakupów).</div>
+              </div>
+              <span id="agent-proposals-count" class="pill pill-purple">0 oczekujących</span>
+            </div>
+            <div id="agent-proposals-list" class="kv-list mt-8">
+              <div class="muted-note">Ładowanie propozycji…</div>
+            </div>
+          </div>
+
+          <div class="grid-2 mt-12">
+            <div class="card">
+              <h3>📡 Szyna zdarzeń (Event Bus)</h3>
+              <div class="table-wrap mt-8" style="max-height:300px;overflow-y:auto">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Czas</th><th>Zdarzenie / Źródło</th><th>Przetworzone przez</th></tr>
+                  </thead>
+                  <tbody id="agent-events-tbody">
+                    <tr><td colspan="3" class="muted-note">Ładowanie zdarzeń…</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card">
+              <h3>📋 Ostatnie przebiegi agentów</h3>
+              <div class="table-wrap mt-8" style="max-height:300px;overflow-y:auto">
+                <table class="data-table">
+                  <thead>
+                    <tr><th>Czas</th><th>Agent / Wyzwalacz</th><th>Wynik</th></tr>
+                  </thead>
+                  <tbody id="agent-runs-tbody">
+                    <tr><td colspan="3" class="muted-note">Ładowanie przebiegów…</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>

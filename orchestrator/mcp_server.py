@@ -270,6 +270,42 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "alfred_pantry_forecast",
+        "description": "Zwraca prognozę zużycia produktów w spiżarni (kiedy co się skończy na podstawie paragonów i wyjazdów z kalendarza).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "only_tracked": {"type": "boolean", "default": True},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 40},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "alfred_agents_status",
+        "description": "Zwraca stan wszystkich asynchronicznych agentów domenowych Alfreda, ostatnie zdarzenia Event Bus i oczekujące propozycje.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "alfred_run_agent",
+        "description": "Uruchamia natychmiast wskazanego agenta domenowego (calendar, pantry_shopping, finance, comms, sentiment, memory_curator). Zablokowane w trybie Read-Only.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "agent_name": {
+                    "type": "string",
+                    "enum": ["calendar", "pantry_shopping", "finance", "comms", "sentiment", "memory_curator"],
+                },
+            },
+            "required": ["agent_name"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 MCP_RESOURCES_SCHEMA: list[dict[str, Any]] = [
@@ -914,6 +950,40 @@ class AlfredMemoryMCPServer:
             return self.ctx.memory_stats()
         return {}
 
+    def _tool_pantry_forecast(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        allow_v = self._effective_allow_vaults()
+        from .pantry_agent import PantryForecaster  # noqa: PLC0415
+
+        only_tr = bool(args.get("only_tracked", True))
+        lim = max(1, min(200, int(args.get("limit") or 40)))
+        prods = PantryForecaster(self.ctx.pg).list_products(include_vaults=allow_v, only_tracked=only_tr, limit=lim)
+        pf = {}
+        if hasattr(self.ctx, "ext") and hasattr(self.ctx.ext, "get_agents_overview"):
+            try:
+                pf = (self.ctx.ext._domain_agents_coordinator().get_presence_forecast() or {})
+            except Exception:
+                pf = {}
+        return {"count": len(prods), "products": prods, "presence_forecast": pf}
+
+    def _tool_agents_status(self, _args: Mapping[str, Any]) -> dict[str, Any]:
+        allow_v = self._effective_allow_vaults()
+        if hasattr(self.ctx, "ext") and hasattr(self.ctx.ext, "_domain_agents_coordinator"):
+            return self.ctx.ext._domain_agents_coordinator().get_overview(include_vaults=allow_v)
+        from .domain_agents import DomainAgentCoordinator  # noqa: PLC0415
+
+        return DomainAgentCoordinator(self.ctx.pg).get_overview(include_vaults=allow_v)
+
+    def _tool_run_agent(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        cfg = self.get_config()
+        if cfg.get("read_only"):
+            raise PermissionError("Serwer MCP działa w trybie Read-Only — uruchamianie agentów zablokowane")
+        aname = str(args.get("agent_name") or "").strip()
+        if hasattr(self.ctx, "ext") and hasattr(self.ctx.ext, "run_domain_agent"):
+            return self.ctx.ext.run_domain_agent(aname, force=True)
+        from .domain_agents import DomainAgentCoordinator  # noqa: PLC0415
+
+        return DomainAgentCoordinator(self.ctx.pg).run_agent(aname, trigger_type="manual", force=True)
+
     def call_tool(self, name: str, arguments: Mapping[str, Any] | None = None, *, client: str = "") -> dict[str, Any]:
         t0 = time.monotonic()
         args = dict(arguments or {})
@@ -929,6 +999,9 @@ class AlfredMemoryMCPServer:
             "alfred_shopping_list": self._tool_shopping_list,
             "alfred_expenses": self._tool_expenses,
             "alfred_memory_stats": self._tool_memory_stats,
+            "alfred_pantry_forecast": self._tool_pantry_forecast,
+            "alfred_agents_status": self._tool_agents_status,
+            "alfred_run_agent": self._tool_run_agent,
         }
         fn = handlers.get(name)
         if fn is None:
@@ -1015,7 +1088,7 @@ class AlfredMemoryMCPServer:
                 res = {}
             elif method == "tools/list":
                 cfg = self.get_config()
-                _write_only_tools = {"alfred_remember_fact", "alfred_create_calendar_event"}
+                _write_only_tools = {"alfred_remember_fact", "alfred_create_calendar_event", "alfred_run_agent"}
                 tools = [
                     t for t in MCP_TOOLS_SCHEMA if not (cfg["read_only"] and t["name"] in _write_only_tools)
                 ]

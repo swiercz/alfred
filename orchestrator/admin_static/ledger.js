@@ -108,7 +108,11 @@
   // 1. SHOPPING LIST TAB (#tab-shopping)
   // =========================================================================
 
-  async function loadShoppingTab() {
+  async function loadShoppingTab(subtab = null) {
+    if (subtab === "pantry") {
+      await loadPantryPanel();
+      return;
+    }
     const tbody = $("#shopping-items-tbody");
     if (!tbody) return;
     const status = $("#shop-filter-status")?.value || "all";
@@ -1915,8 +1919,305 @@
     }
   }
 
+  // =========================================================================
+  // 5. PANTRY & CONSUMPTION FORECASTING (subpanel-shopping-pantry)
+  // =========================================================================
+
+  let pantryOverviewCache = null;
+
+  function _renderPantryTable() {
+    const tbody = $("#pantry-products-tbody");
+    if (!tbody || !pantryOverviewCache) return;
+    const urgF = $("#pantry-filter-urgency")?.value || "all";
+    const qF = ($("#pantry-filter-q")?.value || "").trim().toLowerCase();
+    const rows = (pantryOverviewCache.products || []).filter((p) => {
+      if (urgF === "urgent" && !["overdue", "soon"].includes(p.urgency)) return false;
+      if (urgF === "this_week" && !["overdue", "soon", "this_week"].includes(p.urgency)) return false;
+      if (urgF === "tracked" && !p.track_consumption) return false;
+      if (urgF === "paused" && p.track_consumption) return false;
+      if (qF) {
+        const hay = `${p.display_name} ${p.category} ${p.last_store} ${p.reasoning}`.toLowerCase();
+        if (!hay.includes(qF)) return false;
+      }
+      return true;
+    });
+
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="6" class="muted-note">Brak produktów pasujących do filtra. Kliknij <strong>„🔄 Przelicz z paragonów i kalendarza”</strong>, aby zasilić spiżarnię z zapisanych paragonów.</td></tr>';
+      return;
+    }
+
+    const urgBadge = (p) => {
+      if (!p.track_consumption) return '<span class="pill pill-muted">🔕 Wyciszony</span>';
+      const dl = p.days_until_runout;
+      if (dl === null || dl === undefined) return '<span class="pill pill-muted">Brak prognozy</span>';
+      if (dl < 0) return `<span class="pill pill-err">🔴 Po terminie (${Math.abs(Math.round(dl))} dn.)</span>`;
+      if (dl === 0) return '<span class="pill pill-err">🔴 Kończy się dziś</span>';
+      if (dl <= 2) return `<span class="pill pill-warn">🟡 Za ${Math.round(dl)} dn.</span>`;
+      if (dl <= 7) return `<span class="pill pill-purple">🟣 Za ${Math.round(dl)} dn.</span>`;
+      return `<span class="pill pill-ok">🟢 Za ${Math.round(dl)} dn.</span>`;
+    };
+
+    tbody.innerHTML = rows
+      .map((p) => {
+        const cadTxt = p.manual_cadence_days
+          ? `<strong>co ${p.manual_cadence_days} dn.</strong> <span class="pill pill-blue" style="font-size:10px">ręczny</span>`
+          : p.avg_interval_days
+          ? `~co ${p.avg_interval_days} dn. <span class="muted-note">(${Math.round((p.confidence || 0) * 100)}%)</span>`
+          : '<span class="muted-note">—</span>';
+        const lastTxt = p.last_purchased_at
+          ? `<strong>${esc(p.last_purchased_at)}</strong><div class="muted-note">${p.last_quantity} ${esc(p.last_unit)}${p.last_store ? ` • ${esc(p.last_store)}` : ""}</div>`
+          : '<span class="muted-note">brak zakupów</span>';
+        const tripHtml = p.trip_adjustment_note
+          ? `<div style="font-size:11.5px;color:#fcd34d;margin-bottom:3px">${esc(p.trip_adjustment_note)}</div>`
+          : "";
+        return `<tr>
+          <td>
+            <strong>${esc(p.display_name)}</strong> ${p.perishable ? '<span title="Produkt świeży">🥬</span>' : ""}
+            <div class="muted-note" style="font-size:11px">${esc(p.category)} • zakupów: ${p.purchase_count || 0}</div>
+          </td>
+          <td style="white-space:nowrap">
+            <div>${urgBadge(p)}</div>
+            ${p.estimated_runout_date ? `<div class="muted-note mt-4" style="font-size:11px">~${esc(p.estimated_runout_date)}</div>` : ""}
+          </td>
+          <td style="white-space:nowrap">${lastTxt}</td>
+          <td style="white-space:nowrap">${cadTxt}</td>
+          <td style="font-size:11.5px;max-width:340px">
+            ${tripHtml}
+            <div class="muted-note">${esc(p.reasoning || "")}</div>
+          </td>
+          <td>
+            <div class="btn-row" style="gap:4px">
+              <button type="button" class="btn btn-primary btn-xs" data-pan-to-shop="${p.product_id}" title="Dodaj teraz do Listy zakupów">🛒 +Lista</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-pan-edit="${p.product_id}" title="Edytuj cykl / parametry">✏️</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-pan-toggle="${p.product_id}" data-pan-next="${p.track_consumption ? "0" : "1"}" title="${p.track_consumption ? "Wycisz śledzenie" : "Wznów śledzenie"}">${p.track_consumption ? "🔕" : "🔔"}</button>
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  async function loadPantryPanel() {
+    const tbody = $("#pantry-products-tbody");
+    if (!tbody) return;
+    try {
+      const data = await apiJson("/api/pantry/overview");
+      pantryOverviewCache = data;
+      const s = data.summary || {};
+      const pills = $("#pantry-summary-pills");
+      if (pills) {
+        pills.innerHTML = [
+          `<span class="pill pill-blue">🥫 Śledzone: ${s.tracked_count || 0} / ${s.total_products || 0}</span>`,
+          s.overdue_count ? `<span class="pill pill-err">🔴 Po terminie / dziś: ${s.overdue_count}</span>` : "",
+          s.soon_count ? `<span class="pill pill-warn">🟡 Kończy się ≤ 2 dn.: ${s.soon_count}</span>` : "",
+          s.this_week_count ? `<span class="pill pill-purple">🟣 W tym tyg.: ${s.this_week_count}</span>` : "",
+          `<span class="pill pill-muted">✈️ Wyjazdy z kalendarza: ${s.trips_count || 0}</span>`,
+        ]
+          .filter(Boolean)
+          .join("");
+      }
+
+      const trips = (data.presence_forecast || {}).trips || [];
+      const tBan = $("#pantry-trips-banner");
+      if (tBan) {
+        tBan.innerHTML = trips.length
+          ? `<div class="alert alert-info" style="padding:8px 12px;font-size:12.2px">
+              <strong>✈️ Wyjazdy wykryte przez Agenta Kalendarza (korygują tempo zużycia):</strong>
+              ${trips
+                .map(
+                  (t) =>
+                    `<span class="pill pill-warn" style="margin-left:6px">${esc(t.title)} (${esc(t.date_short || `${t.start_date}–${t.end_date}`)} • zużycie ${Math.round((t.factor ?? 1) * 100)}%)</span>`
+                )
+                .join("")}
+            </div>`
+          : '<div class="muted-note" style="font-size:12px">📅 Agent Kalendarza: brak wykrytych wyjazdów w ciągu najbliższych 30 dni (pełne tempo zużycia 100%).</div>';
+      }
+
+      const pBox = $("#pantry-proposals-box");
+      const props = data.proposals || [];
+      if (pBox) {
+        pBox.innerHTML = props.length
+          ? `<div class="subcard"><div class="dbg-sec-title">🤖 Sugestie zakupów do zatwierdzenia (${props.length})</div><div class="kv-list mt-8">` +
+            props
+              .map(
+                (pr) => `<div class="home-att-row">
+                  <div><strong>${esc(pr.title)}</strong><div class="muted-note" style="font-size:11.5px">${esc(pr.detail || "")}</div></div>
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-primary btn-xs" data-pan-prop-id="${pr.proposal_id}" data-pan-prop-act="accept">🛒 Dodaj na listę</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-pan-prop-id="${pr.proposal_id}" data-pan-prop-act="dismiss">✖ Pomiń</button>
+                  </div>
+                </div>`
+              )
+              .join("") +
+            "</div></div>"
+          : "";
+      }
+
+      // Populate alias target select + recent alias pills
+      const alSel = $("#pan-alias-prod");
+      if (alSel) {
+        alSel.innerHTML = (data.products || [])
+          .map((p) => `<option value="${p.product_id}">${esc(p.display_name)} (${esc(p.category)})</option>`)
+          .join("");
+      }
+      const alBox = $("#pantry-aliases-list");
+      if (alBox) {
+        const als = data.aliases || [];
+        alBox.innerHTML = als.length
+          ? als
+              .slice(0, 18)
+              .map(
+                (a) =>
+                  `<span class="pill pill-muted" style="font-size:11px" title="${esc(a.learned_by)}"><code>${esc(a.raw_sample || a.alias_norm)}</code> → ${esc(a.display_name)}</span>`
+              )
+              .join("")
+          : '<span class="muted-note">Brak zapisanych aliasów — pojawią się automatycznie po przeliczeniu paragonów.</span>';
+      }
+
+      _renderPantryTable();
+    } catch (err) {
+      tbody.innerHTML = `<tr><td colspan="6" class="alert alert-err">Błąd ładowania prognozy spiżarni: ${esc(err.message)}</td></tr>`;
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    $("#btn-pantry-refresh")?.addEventListener("click", () => loadPantryPanel());
+    $("#btn-pantry-recompute")?.addEventListener("click", async () => {
+      const btn = $("#btn-pantry-recompute");
+      if (btn) btn.disabled = true;
+      try {
+        const r = await apiJson("/api/pantry/recompute", { method: "POST", body: "{}" });
+        showToast(`🥫 ${r.pantry?.summary || "Przeliczono spiżarnię i wyjazdy"}`);
+        await loadPantryPanel();
+      } catch (err) {
+        showToast(err.message, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    });
+    $("#pantry-filter-urgency")?.addEventListener("change", _renderPantryTable);
+    $("#pantry-filter-q")?.addEventListener("input", _renderPantryTable);
+
+    $("#pantry-proposals-box")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-pan-prop-id]");
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        await apiJson("/api/agents/proposals/resolve", {
+          method: "POST",
+          body: JSON.stringify({ proposal_id: Number(btn.dataset.panPropId), action: btn.dataset.panPropAct }),
+        });
+        showToast(btn.dataset.panPropAct === "accept" ? "🛒 Dodano na listę zakupów!" : "Pominięto sugestię");
+        await loadPantryPanel();
+      } catch (err) {
+        showToast(err.message, true);
+        btn.disabled = false;
+      }
+    });
+
+    $("#pantry-products-tbody")?.addEventListener("click", async (e) => {
+      const addBtn = e.target.closest("[data-pan-to-shop]");
+      if (addBtn) {
+        addBtn.disabled = true;
+        try {
+          await apiJson("/api/pantry/product/add_to_shopping", {
+            method: "POST",
+            body: JSON.stringify({ product_id: Number(addBtn.dataset.panToShop) }),
+          });
+          showToast("🛒 Dodano produkt na Listę zakupów");
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          addBtn.disabled = false;
+        }
+        return;
+      }
+      const edBtn = e.target.closest("[data-pan-edit]");
+      if (edBtn && pantryOverviewCache) {
+        const prod = (pantryOverviewCache.products || []).find((x) => x.product_id === Number(edBtn.dataset.panEdit));
+        if (prod) {
+          if ($("#pan-prod-id")) $("#pan-prod-id").value = String(prod.product_id);
+          if ($("#pan-prod-name")) $("#pan-prod-name").value = prod.display_name || "";
+          if ($("#pan-prod-cat")) $("#pan-prod-cat").value = prod.category || "spiżarnia";
+          if ($("#pan-prod-unit")) $("#pan-prod-unit").value = prod.default_unit || "szt";
+          if ($("#pan-prod-cadence")) $("#pan-prod-cadence").value = prod.manual_cadence_days || "";
+          if ($("#pan-prod-perishable")) $("#pan-prod-perishable").checked = !!prod.perishable;
+          if ($("#pan-prod-auto")) $("#pan-prod-auto").checked = !!prod.auto_suggest_shopping;
+          $("#btn-pan-prod-reset")?.classList.remove("hidden");
+          $("#pantry-product-form")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        return;
+      }
+      const togBtn = e.target.closest("[data-pan-toggle]");
+      if (togBtn) {
+        try {
+          await apiJson("/api/pantry/product/save", {
+            method: "POST",
+            body: JSON.stringify({ product_id: Number(togBtn.dataset.panToggle), track_consumption: togBtn.dataset.panNext === "1" }),
+          });
+          await loadPantryPanel();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
+    });
+
+    $("#btn-pan-prod-reset")?.addEventListener("click", () => {
+      if ($("#pan-prod-id")) $("#pan-prod-id").value = "";
+      $("#pantry-product-form")?.reset();
+      $("#btn-pan-prod-reset")?.classList.add("hidden");
+    });
+
+    $("#pantry-product-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiJson("/api/pantry/product/save", {
+          method: "POST",
+          body: JSON.stringify({
+            product_id: $("#pan-prod-id")?.value ? Number($("#pan-prod-id").value) : null,
+            display_name: ($("#pan-prod-name")?.value || "").trim(),
+            category: $("#pan-prod-cat")?.value || "spiżarnia",
+            default_unit: $("#pan-prod-unit")?.value || "szt",
+            manual_cadence_days: $("#pan-prod-cadence")?.value ? Number($("#pan-prod-cadence").value) : null,
+            last_purchased_at: $("#pan-prod-last-date")?.value || null,
+            last_quantity: $("#pan-prod-last-qty")?.value ? Number($("#pan-prod-last-qty").value) : 1,
+            perishable: !!$("#pan-prod-perishable")?.checked,
+            auto_suggest_shopping: !!$("#pan-prod-auto")?.checked,
+          }),
+        });
+        showToast("💾 Zapisano produkt i przeliczono prognozę");
+        if ($("#pan-prod-id")) $("#pan-prod-id").value = "";
+        $("#pantry-product-form")?.reset();
+        $("#btn-pan-prod-reset")?.classList.add("hidden");
+        await loadPantryPanel();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    $("#pantry-alias-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const r = await apiJson("/api/pantry/alias/save", {
+          method: "POST",
+          body: JSON.stringify({
+            raw_text: ($("#pan-alias-raw")?.value || "").trim(),
+            product_id: Number($("#pan-alias-prod")?.value || 0),
+          }),
+        });
+        showToast(`🏷️ Zapisano alias → ${r.display_name}`);
+        if ($("#pan-alias-raw")) $("#pan-alias-raw").value = "";
+        await loadPantryPanel();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
   window.AlfredLedger = {
     loadShoppingTab,
+    loadPantryPanel,
     loadExpensesTab,
     loadEReceiptsPanel,
   };

@@ -5275,10 +5275,31 @@ class AdminExtensions:
                     "title": f"Pilne zakupy na liście: {len(urg_shop)}",
                     "detail": ", ".join(str(x.get("name") or "") for x in urg_shop[:4]),
                     "tab": "shopping",
-                    "subtab": "",
+                    "subtab": "list",
                     "action": "Lista",
                 }
             )
+        try:
+            coord = self._domain_agents_coordinator()
+            pend_props = coord.gatekeeper.list_proposals(
+                status="pending",
+                include_vaults=bool(self.ctx.debug_mode),
+                limit=10,
+            )
+            if pend_props:
+                attention.append(
+                    {
+                        "severity": "purple",
+                        "icon": "🤖",
+                        "title": f"Propozycje agentów do decyzji: {len(pend_props)}",
+                        "detail": "; ".join(str(p.get("title") or "") for p in pend_props[:2]),
+                        "tab": "system",
+                        "subtab": "jobs",
+                        "action": "Sprawdź",
+                    }
+                )
+        except Exception:
+            pass
 
         sidebar_badges = {
             "proactive": len(pro_ov.get("upcoming") or []) + len(pro_ov.get("action_digests") or []),
@@ -6542,4 +6563,185 @@ class AdminExtensions:
             beneficiary=str(body.get("beneficiary") or "wspolne"),
             scope=str(body.get("scope") or "HOUSEHOLD"),
             auto_mark_shopping=bool(body.get("auto_mark_shopping", False)),
+        )
+
+    # ------------------------------------------------------------------
+    # 13. Asynchronous Domain Agents & Pantry Consumption Forecasting
+    # ------------------------------------------------------------------
+
+    def _domain_agents_coordinator(self) -> Any:
+        from .domain_agents import DomainAgentCoordinator  # noqa: PLC0415
+
+        r_cli = getattr(self.ctx, "_redis_client", None)
+        redis_obj = r_cli() if callable(r_cli) else None
+        cal = None
+        if hasattr(self.ctx, "_refresh_calendar_connector"):
+            try:
+                cal = self.ctx._refresh_calendar_connector()
+            except Exception:
+                cal = None
+        if cal is None and hasattr(self.ctx, "proactive_monitor"):
+            cal = getattr(self.ctx.proactive_monitor, "calendar", None)
+        trk_fn = getattr(self.ctx, "_job_tracker", None)
+        jtracker = trk_fn() if callable(trk_fn) else None
+        return DomainAgentCoordinator(
+            pg=self.ctx.pg,
+            redis_client=redis_obj,
+            calendar=cal,
+            sentiment_engine=getattr(self.ctx, "sentiment_engine", None),
+            proactive_monitor=getattr(self.ctx, "proactive_monitor", None),
+            proactive_broker=getattr(self.ctx, "proactive_broker", None),
+            job_tracker=jtracker,
+            on_shopping_changed=self._invalidate_ledger_caches,
+            source="admin-ui",
+        )
+
+    def get_agents_overview(self) -> dict[str, Any]:
+        coord = self._domain_agents_coordinator()
+        out = coord.get_overview(include_vaults=bool(self.ctx.debug_mode))
+        out["debug_mode"] = bool(self.ctx.debug_mode)
+        return out
+
+    def run_domain_agent(self, agent_name: str, *, force: bool = True) -> dict[str, Any]:
+        coord = self._domain_agents_coordinator()
+        res = coord.run_agent(str(agent_name or "").strip(), trigger_type="manual", force=bool(force))
+        # Immediately propagate any emitted events to downstream agents (e.g. Calendar -> Pantry)!
+        if res.get("events_emitted"):
+            try:
+                disp = coord.dispatch_pending_events(max_per_agent=10)
+                res["downstream_dispatched"] = disp.get("dispatched", 0)
+            except Exception:
+                pass
+        return res
+
+    def update_domain_agent_config(self, body: dict[str, Any]) -> dict[str, Any]:
+        coord = self._domain_agents_coordinator()
+        return coord.update_config(
+            str(body.get("agent_name") or "").strip(),
+            enabled=body["enabled"] if "enabled" in body else None,
+            interval_minutes=int(body["interval_minutes"]) if body.get("interval_minutes") not in (None, "") else None,
+        )
+
+    def resolve_agent_proposal(self, body: dict[str, Any]) -> dict[str, Any]:
+        coord = self._domain_agents_coordinator()
+        return coord.gatekeeper.resolve_proposal(
+            int(body.get("proposal_id") or 0),
+            action=str(body.get("action") or "accept"),
+            resolved_by="admin",
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+
+    def get_pantry_overview(self) -> dict[str, Any]:
+        from .pantry_agent import PantryForecaster  # noqa: PLC0415
+
+        coord = self._domain_agents_coordinator()
+        pf = coord.get_presence_forecast()
+        forecaster = PantryForecaster(self.ctx.pg)
+        prods = forecaster.list_products(include_vaults=bool(self.ctx.debug_mode), only_tracked=False, limit=160)
+        proposals = [
+            p for p in coord.gatekeeper.list_proposals(status="pending", include_vaults=bool(self.ctx.debug_mode), limit=30)
+            if p.get("kind") == "shopping_suggestion"
+        ]
+        # Recent aliases sample for transparency
+        aliases: list[dict[str, Any]] = []
+        try:
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    """
+                    SELECT a.alias_norm, a.raw_sample, a.product_id, p.display_name, a.learned_by
+                    FROM pantry_aliases a
+                    JOIN pantry_products p ON p.product_id = a.product_id
+                    ORDER BY a.created_at DESC
+                    LIMIT 40
+                    """
+                )
+                aliases = [
+                    {
+                        "alias_norm": str(r[0]),
+                        "raw_sample": str(r[1]),
+                        "product_id": int(r[2]),
+                        "display_name": str(r[3]),
+                        "learned_by": str(r[4]),
+                    }
+                    for r in cur.fetchall()
+                ]
+        except Exception:
+            aliases = []
+
+        tracked = [p for p in prods if p["track_consumption"]]
+        overdue_cnt = sum(1 for p in tracked if p["urgency"] == "overdue")
+        soon_cnt = sum(1 for p in tracked if p["urgency"] == "soon")
+        this_wk_cnt = sum(1 for p in tracked if p["urgency"] == "this_week")
+        return {
+            "ok": True,
+            "debug_mode": bool(self.ctx.debug_mode),
+            "products": prods,
+            "proposals": proposals,
+            "aliases": aliases,
+            "presence_forecast": pf,
+            "summary": {
+                "total_products": len(prods),
+                "tracked_count": len(tracked),
+                "overdue_count": overdue_cnt,
+                "soon_count": soon_cnt,
+                "this_week_count": this_wk_cnt,
+                "trips_count": int(pf.get("trips_count") or 0),
+                "pending_suggestions": len(proposals),
+            },
+        }
+
+    def recompute_pantry_and_calendar(self) -> dict[str, Any]:
+        coord = self._domain_agents_coordinator()
+        cal_res = coord.run_agent("calendar", trigger_type="manual", force=True)
+        pan_res = coord.run_agent("pantry_shopping", trigger_type="manual", force=True)
+        return {"ok": True, "calendar": cal_res, "pantry": pan_res}
+
+    def save_pantry_product(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .pantry_agent import PantryForecaster  # noqa: PLC0415
+
+        forecaster = PantryForecaster(self.ctx.pg)
+        out = forecaster.save_product(body)
+        coord = self._domain_agents_coordinator()
+        forecaster.recompute_forecasts(presence_forecast=coord.get_presence_forecast())
+        return out
+
+    def add_pantry_product_to_shopping(self, body: dict[str, Any]) -> dict[str, Any]:
+        pid = int(body.get("product_id") or 0)
+        with self.ctx.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT product_id, display_name, category, last_quantity, last_unit, last_store,
+                       days_until_runout, trip_adjustment_note, scope
+                FROM pantry_products WHERE product_id = %s
+                """,
+                (pid,),
+            )
+            r = cur.fetchone()
+            if r is None:
+                raise ValueError(f"Nie znaleziono produktu spiżarni #{pid}")
+            scope = str(r[8] or "HOUSEHOLD")
+            if scope.startswith("PRIVATE:") and not self.ctx.debug_mode:
+                raise PermissionError("Brak dostępu do produktu z sejfu prywatnego")
+        qty_s = f"{float(r[3]):g} {r[4]}".strip() if r[3] else ""
+        smgr = ShoppingListManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        added = smgr.add_item(
+            name=str(r[1]),
+            quantity=qty_s,
+            category=str(r[2] or ""),
+            store=str(r[5] or ""),
+            priority="urgent" if (r[6] is not None and float(r[6]) <= 0) else "normal",
+            scope=scope,
+            added_by="pantry_shopping",
+            source="agent_pantry",
+            note=str(r[7] or "z prognozy spiżarni")[:180],
+        )
+        return {"ok": True, "item": added}
+
+    def save_pantry_alias(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .pantry_agent import PantryForecaster  # noqa: PLC0415
+
+        forecaster = PantryForecaster(self.ctx.pg)
+        return forecaster.save_alias(
+            raw_text=str(body.get("raw_text") or "").strip(),
+            product_id=int(body.get("product_id") or 0),
         )

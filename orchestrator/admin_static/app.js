@@ -20,6 +20,7 @@ const TAB_TITLES = {
 
 const SECTION_SUBTABS = {
   proactive: ["today", "zones", "places", "sim"],
+  shopping: ["list", "pantry"],
   expenses: ["overview", "single", "recurring", "ereceipts"],
   memory: ["inbox", "browser", "kg", "dreaming", "rag"],
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
@@ -481,6 +482,8 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
     if (resolved === "today") window.AlfredExt?.loadPresenceStatus?.();
     else if (resolved === "zones") window.AlfredExt?.loadAudioZones?.();
     else if (resolved === "places") window.AlfredExt?.loadPlacesAndCalendars?.();
+  } else if (tab === "shopping") {
+    window.AlfredLedger?.loadShoppingTab?.(resolved);
   } else if (tab === "expenses") {
     window.AlfredLedger?.loadExpensesTab?.(resolved);
   } else if (tab === "memory") {
@@ -906,7 +909,7 @@ async function refreshActiveTab() {
     } else if (activeTab === "proactive") {
       await loadProactiveTab(false);
     } else if (activeTab === "shopping") {
-      await window.AlfredLedger?.loadShoppingTab?.();
+      await window.AlfredLedger?.loadShoppingTab?.(activeSubtabs.shopping || "list");
     } else if (activeTab === "expenses") {
       await window.AlfredLedger?.loadExpensesTab?.(activeSubtabs.expenses || "overview");
     } else if (activeTab === "memory") {

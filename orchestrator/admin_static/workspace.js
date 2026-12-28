@@ -800,8 +800,147 @@
 
       ws.renderAdminJobsDashboard(data.active_jobs || {});
       window.AlfredExt?.renderJobsTray?.(data.active_jobs || {});
+      ws.loadDomainAgentsPanel?.().catch(() => {});
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="6" class="alert alert-err">${esc(err.message)}</td></tr>`;
+    }
+  };
+
+  // =========================================================================
+  // 5b. ASYNCHRONOUS DOMAIN AGENTS, EVENT BUS & PROACTIVE GATEKEEPER
+  // =========================================================================
+
+  ws.loadDomainAgentsPanel = async function loadDomainAgentsPanel() {
+    const grid = $("#domain-agents-grid");
+    if (!grid) return;
+    try {
+      const data = await apiJson("/api/agents/overview");
+      const agents = data.agents || [];
+      const props = data.proposals || [];
+      const events = data.events || [];
+      const runs = data.runs || [];
+
+      const activeCnt = agents.filter((a) => a.enabled).length;
+      if ($("#domain-agents-summary-pill")) {
+        $("#domain-agents-summary-pill").textContent = `${activeCnt}/${agents.length} aktywnych • ${props.length} propozycji`;
+      }
+      if ($("#agent-proposals-count")) {
+        $("#agent-proposals-count").textContent = `${props.length} oczekujących`;
+      }
+
+      grid.innerHTML = agents
+        .map((a) => {
+          const stCls = !a.enabled
+            ? "pill-muted"
+            : a.last_status === "error"
+            ? "pill-err"
+            : a.last_status === "preempted"
+            ? "pill-warn"
+            : "pill-ok";
+          const stTxt = !a.enabled
+            ? "⏸️ Wstrzymany"
+            : a.last_status === "error"
+            ? "🔴 Błąd"
+            : a.last_status === "preempted"
+            ? "⏳ Ustąpił P0"
+            : a.last_run_at
+            ? "🟢 Gotowy"
+            : "🆕 Nowy";
+          const prioCls = a.priority <= 1 ? "pill-blue" : a.priority === 2 ? "pill-purple" : "pill-muted";
+          const subs = (a.subscribes || []).length
+            ? `<div class="muted-note mt-4" style="font-size:11px">Subskrybuje: ${a.subscribes.map((s) => `<code>${esc(s)}</code>`).join(", ")}</div>`
+            : "";
+          const ivOpts = [15, 30, 60, 120, 360]
+            .map((m) => `<option value="${m}" ${Number(a.interval_minutes) === m ? "selected" : ""}>co ${m} min</option>`)
+            .join("");
+          return `<div class="subcard" style="display:flex;flex-direction:column;gap:6px">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:6px;flex-wrap:wrap">
+              <div>
+                <strong>${esc(a.icon || "🤖")} ${esc(a.display_name)}</strong>
+                <div class="dbg-pills mt-4">
+                  <span class="pill ${prioCls}">${esc(a.priority_label || "P2")}</span>
+                  <span class="pill pill-muted">${esc(a.uses_llm || "CPU")}</span>
+                </div>
+              </div>
+              <span class="pill ${stCls}">${stTxt}</span>
+            </div>
+            <div class="muted-note" style="font-size:11.8px;line-height:1.4">${esc(a.description || "")}</div>
+            ${subs}
+            ${a.last_summary ? `<div style="font-size:11.8px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,.5);border:1px solid var(--border)">${esc(a.last_summary)}</div>` : ""}
+            ${a.last_error ? `<div class="alert alert-err" style="padding:5px 8px;font-size:11px;margin:0">${esc(a.last_error)}</div>` : ""}
+            <div class="muted-note" style="font-size:11px">
+              Biegi: <strong>${a.runs_count || 0}</strong> • Zdarzenia: <strong>${a.events_handled || 0}</strong> • LLM: <strong>${a.llm_calls_count || 0}</strong>
+              ${a.last_run_at ? ` • Ost.: ${_fmtDateShort(a.last_run_at)}` : ""}
+            </div>
+            <div class="btn-row mt-4" style="flex-wrap:wrap;align-items:center">
+              <button type="button" class="btn btn-primary btn-xs" data-agent-run="${esc(a.agent_name)}">▶ Uruchom</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-agent-toggle="${esc(a.agent_name)}" data-agent-next="${a.enabled ? "0" : "1"}">${a.enabled ? "⏸️ Wstrzymaj" : "▶ Włącz"}</button>
+              <select class="select-sm" style="width:auto;font-size:11.5px" data-agent-interval="${esc(a.agent_name)}">${ivOpts}</select>
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      const pBox = $("#agent-proposals-list");
+      if (pBox) {
+        pBox.innerHTML = props.length
+          ? props
+              .map(
+                (p) => `<div class="home-att-row" style="align-items:flex-start;gap:10px">
+                  <div style="flex:1;min-width:200px">
+                    <div class="dbg-pills" style="margin-bottom:4px">
+                      <span class="pill pill-purple">${esc(p.agent_name)}</span>
+                      <span class="pill pill-blue">${esc(p.kind)}</span>
+                      ${scopePillHtml(p.scope)}
+                    </div>
+                    <div><strong>${esc(p.title)}</strong></div>
+                    ${p.detail ? `<div class="muted-note mt-4" style="font-size:11.8px">${esc(p.detail)}</div>` : ""}
+                  </div>
+                  <div class="btn-row" style="flex-shrink:0">
+                    <button type="button" class="btn btn-primary btn-xs" data-proposal-resolve="${p.proposal_id}" data-proposal-act="accept">✓ Zatwierdź</button>
+                    <button type="button" class="btn btn-secondary btn-xs" data-proposal-resolve="${p.proposal_id}" data-proposal-act="dismiss">✖ Odrzuć</button>
+                  </div>
+                </div>`
+              )
+              .join("")
+          : '<div class="muted-note">✅ Brak oczekujących propozycji agentów — wszystko obsłużone.</div>';
+      }
+
+      const evBody = $("#agent-events-tbody");
+      if (evBody) {
+        evBody.innerHTML = events.length
+          ? events
+              .map(
+                (ev) => `<tr>
+                  <td style="white-space:nowrap;font-size:11.5px">${_fmtDateShort(ev.created_at)}</td>
+                  <td>
+                    <code>${esc(ev.event_type)}</code>
+                    <div class="muted-note" style="font-size:11px">od: ${esc(ev.source_agent)} • ${esc(ev.scope)}</div>
+                  </td>
+                  <td style="font-size:11.5px">${(ev.processed_by || []).length ? ev.processed_by.map((x) => `<span class="pill pill-ok" style="font-size:10px">${esc(x)}</span>`).join(" ") : '<span class="muted-note">oczekuje / info</span>'}</td>
+                </tr>`
+              )
+              .join("")
+          : '<tr><td colspan="3" class="muted-note">Brak zdarzeń w szynie Event Bus. Uruchom dowolnego agenta powyżej.</td></tr>';
+      }
+
+      const runBody = $("#agent-runs-tbody");
+      if (runBody) {
+        runBody.innerHTML = runs.length
+          ? runs
+              .map((r) => {
+                const sc = r.status === "ok" ? "pill-ok" : r.status === "error" ? "pill-err" : "pill-warn";
+                return `<tr>
+                  <td style="white-space:nowrap;font-size:11.5px">${_fmtDateShort(r.started_at)}<div class="muted-note">${r.duration_ms || 0} ms</div></td>
+                  <td><strong>${esc(r.agent_name)}</strong><div class="muted-note" style="font-size:11px">${esc(r.trigger_type)}${r.trigger_event_id ? ` #${r.trigger_event_id}` : ""}</div></td>
+                  <td style="font-size:11.5px"><span class="pill ${sc}" style="font-size:10px">${esc(r.status)}</span> ${esc(r.summary || r.error || "")}</td>
+                </tr>`;
+              })
+              .join("")
+          : '<tr><td colspan="3" class="muted-note">Brak zarejestrowanych przebiegów agentów.</td></tr>';
+      }
+    } catch (err) {
+      grid.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania agentów: ${esc(err.message)}</div>`;
     }
   };
 
@@ -2472,6 +2611,70 @@
 
     // Schedule, Live Model Slots & Priority Center
     $("#btn-schedule-refresh")?.addEventListener("click", () => ws.loadSchedulePanel());
+    $("#btn-agents-refresh")?.addEventListener("click", () => ws.loadDomainAgentsPanel());
+    $("#domain-agents-grid")?.addEventListener("click", async (e) => {
+      const runBtn = e.target.closest("[data-agent-run]");
+      if (runBtn) {
+        const aname = runBtn.dataset.agentRun;
+        runBtn.disabled = true;
+        runBtn.textContent = "⏳ Pracuje…";
+        try {
+          const r = await apiJson("/api/agents/run", {
+            method: "POST",
+            body: JSON.stringify({ agent_name: aname, force: true }),
+          });
+          showToast(`🤖 ${aname}: ${r.summary || r.status || "OK"}`);
+          await ws.loadDomainAgentsPanel();
+        } catch (err) {
+          showToast(err.message, true);
+        } finally {
+          runBtn.disabled = false;
+        }
+        return;
+      }
+      const togBtn = e.target.closest("[data-agent-toggle]");
+      if (togBtn) {
+        try {
+          await apiJson("/api/agents/config", {
+            method: "POST",
+            body: JSON.stringify({ agent_name: togBtn.dataset.agentToggle, enabled: togBtn.dataset.agentNext === "1" }),
+          });
+          showToast("Zapisano stan agenta");
+          await ws.loadDomainAgentsPanel();
+        } catch (err) {
+          showToast(err.message, true);
+        }
+      }
+    });
+    $("#domain-agents-grid")?.addEventListener("change", async (e) => {
+      const sel = e.target.closest("[data-agent-interval]");
+      if (!sel) return;
+      try {
+        await apiJson("/api/agents/config", {
+          method: "POST",
+          body: JSON.stringify({ agent_name: sel.dataset.agentInterval, interval_minutes: Number(sel.value || 30) }),
+        });
+        showToast(`⏱ Zapisano interwał (${sel.value} min)`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    $("#agent-proposals-list")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-proposal-resolve]");
+      if (!btn) return;
+      btn.disabled = true;
+      try {
+        await apiJson("/api/agents/proposals/resolve", {
+          method: "POST",
+          body: JSON.stringify({ proposal_id: Number(btn.dataset.proposalResolve), action: btn.dataset.proposalAct }),
+        });
+        showToast(btn.dataset.proposalAct === "accept" ? "✅ Zatwierdzono i wykonano propozycję" : "✖ Odrzucono propozycję");
+        await ws.loadDomainAgentsPanel();
+      } catch (err) {
+        showToast(err.message, true);
+        btn.disabled = false;
+      }
+    });
     $("#btn-admin-jobs-refresh")?.addEventListener("click", () => _pollAdminJobsLiveOnce({ forceSlots: true }));
     $("#btn-admin-jobs-live-toggle")?.addEventListener("click", () => {
       _adminJobsLivePaused = !_adminJobsLivePaused;

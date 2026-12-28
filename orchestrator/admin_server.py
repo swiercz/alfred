@@ -11188,6 +11188,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     )
                 elif path == "/api/expenses/ereceipts/accounts":
                     self._send_json(ctx.ext.list_ereceipt_accounts())
+                elif path == "/api/agents/overview":
+                    self._send_json(ctx.ext.get_agents_overview())
+                elif path == "/api/pantry/overview":
+                    self._send_json(ctx.ext.get_pantry_overview())
                 elif path == "/api/expenses/export.csv":
                     raw_csv, fname = ctx.ext.export_expenses_csv(
                         month=(qs.get("month") or [""])[0],
@@ -12820,6 +12824,25 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         )
                 elif path == "/api/expenses/ereceipts/import":
                     self._send_json(ctx.ext.import_ereceipt_files(body))
+                elif path == "/api/agents/run":
+                    self._send_json(
+                        ctx.ext.run_domain_agent(
+                            str(body.get("agent_name") or ""),
+                            force=bool(body.get("force", True)),
+                        )
+                    )
+                elif path == "/api/agents/config":
+                    self._send_json(ctx.ext.update_domain_agent_config(body))
+                elif path == "/api/agents/proposals/resolve":
+                    self._send_json(ctx.ext.resolve_agent_proposal(body))
+                elif path == "/api/pantry/recompute":
+                    self._send_json(ctx.ext.recompute_pantry_and_calendar())
+                elif path == "/api/pantry/product/save":
+                    self._send_json(ctx.ext.save_pantry_product(body))
+                elif path == "/api/pantry/product/add_to_shopping":
+                    self._send_json(ctx.ext.add_pantry_product_to_shopping(body))
+                elif path == "/api/pantry/alias/save":
+                    self._send_json(ctx.ext.save_pantry_alias(body))
                 elif path == "/api/backup/archive/create":
                     self._send_json(ctx.ext.create_selective_backup_archive(body))
                 elif path == "/api/backup/archive/inspect":

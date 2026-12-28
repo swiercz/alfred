@@ -2645,6 +2645,147 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+
+                -- Domain Agents: per-agent config, runtime state (materialized views), and metrics
+                CREATE TABLE IF NOT EXISTS agent_configs (
+                    agent_name TEXT PRIMARY KEY,
+                    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                    interval_minutes INTEGER NOT NULL DEFAULT 30,
+                    priority INTEGER NOT NULL DEFAULT 2,
+                    config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    state_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    last_run_at TIMESTAMPTZ,
+                    last_status TEXT NOT NULL DEFAULT 'idle',
+                    last_summary TEXT NOT NULL DEFAULT '',
+                    last_error TEXT NOT NULL DEFAULT '',
+                    runs_count INTEGER NOT NULL DEFAULT 0,
+                    events_handled INTEGER NOT NULL DEFAULT 0,
+                    llm_calls_count INTEGER NOT NULL DEFAULT 0,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+
+                -- Domain Agents: persistent Event Bus for cross-domain collaboration
+                CREATE TABLE IF NOT EXISTS agent_events (
+                    event_id BIGSERIAL PRIMARY KEY,
+                    event_type TEXT NOT NULL,
+                    source_agent TEXT NOT NULL,
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    correlation_id TEXT NOT NULL DEFAULT '',
+                    processed_by_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_events_type_created
+                    ON agent_events (event_type, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_agent_events_created
+                    ON agent_events (created_at DESC);
+
+                -- Domain Agents: run audit trail
+                CREATE TABLE IF NOT EXISTS agent_runs (
+                    run_id BIGSERIAL PRIMARY KEY,
+                    agent_name TEXT NOT NULL,
+                    trigger_type TEXT NOT NULL DEFAULT 'schedule',
+                    trigger_event_id BIGINT,
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    finished_at TIMESTAMPTZ,
+                    duration_ms INTEGER NOT NULL DEFAULT 0,
+                    events_emitted INTEGER NOT NULL DEFAULT 0,
+                    proposals_created INTEGER NOT NULL DEFAULT 0,
+                    llm_calls INTEGER NOT NULL DEFAULT 0,
+                    summary TEXT NOT NULL DEFAULT '',
+                    error TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_runs_agent_started
+                    ON agent_runs (agent_name, started_at DESC);
+
+                -- Domain Agents: Central Proactive Gatekeeper proposals (zero direct Signal spam / vault leak!)
+                CREATE TABLE IF NOT EXISTS agent_proposals (
+                    proposal_id BIGSERIAL PRIMARY KEY,
+                    agent_name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    detail TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    recipient TEXT NOT NULL DEFAULT 'household',
+                    priority INTEGER NOT NULL DEFAULT 2,
+                    dedup_key TEXT NOT NULL DEFAULT '',
+                    payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    status TEXT NOT NULL DEFAULT 'pending'
+                        CHECK (status IN ('pending', 'accepted', 'dismissed', 'dispatched', 'expired')),
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    resolved_at TIMESTAMPTZ,
+                    resolved_by TEXT NOT NULL DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_agent_proposals_status_created
+                    ON agent_proposals (status, created_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_agent_proposals_dedup
+                    ON agent_proposals (dedup_key, status);
+
+                -- Pantry & Shopping Consumption Forecasting (PantryShoppingAgent)
+                CREATE TABLE IF NOT EXISTS pantry_products (
+                    product_id SERIAL PRIMARY KEY,
+                    canonical_name TEXT NOT NULL UNIQUE,
+                    display_name TEXT NOT NULL,
+                    category TEXT NOT NULL DEFAULT 'spiżarnia',
+                    perishable BOOLEAN NOT NULL DEFAULT FALSE,
+                    default_unit TEXT NOT NULL DEFAULT 'szt',
+                    track_consumption BOOLEAN NOT NULL DEFAULT TRUE,
+                    auto_suggest_shopping BOOLEAN NOT NULL DEFAULT TRUE,
+                    manual_cadence_days REAL,
+                    avg_interval_days REAL,
+                    daily_consumption_rate REAL,
+                    last_purchased_at DATE,
+                    last_quantity REAL NOT NULL DEFAULT 1.0,
+                    last_unit TEXT NOT NULL DEFAULT 'szt',
+                    last_store TEXT NOT NULL DEFAULT '',
+                    last_price NUMERIC(10, 2),
+                    purchase_count INTEGER NOT NULL DEFAULT 0,
+                    estimated_runout_date DATE,
+                    days_until_runout REAL,
+                    trip_adjustment_days REAL NOT NULL DEFAULT 0.0,
+                    trip_adjustment_note TEXT NOT NULL DEFAULT '',
+                    reasoning TEXT NOT NULL DEFAULT '',
+                    confidence REAL NOT NULL DEFAULT 0.35,
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_pantry_products_runout
+                    ON pantry_products (track_consumption, days_until_runout ASC NULLS LAST);
+
+                CREATE TABLE IF NOT EXISTS pantry_aliases (
+                    alias_norm TEXT PRIMARY KEY,
+                    raw_sample TEXT NOT NULL DEFAULT '',
+                    product_id INTEGER NOT NULL REFERENCES pantry_products(product_id) ON DELETE CASCADE,
+                    unit_hint TEXT NOT NULL DEFAULT '',
+                    pack_size_hint REAL,
+                    learned_by TEXT NOT NULL DEFAULT 'rule',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_pantry_aliases_product
+                    ON pantry_aliases (product_id);
+
+                CREATE TABLE IF NOT EXISTS pantry_purchases (
+                    purchase_id BIGSERIAL PRIMARY KEY,
+                    product_id INTEGER NOT NULL REFERENCES pantry_products(product_id) ON DELETE CASCADE,
+                    expense_id INTEGER,
+                    purchased_at DATE NOT NULL,
+                    quantity REAL NOT NULL DEFAULT 1.0,
+                    unit TEXT NOT NULL DEFAULT 'szt',
+                    price NUMERIC(10, 2),
+                    store TEXT NOT NULL DEFAULT '',
+                    raw_item_name TEXT NOT NULL DEFAULT '',
+                    household_size_at_purchase REAL NOT NULL DEFAULT 3.0,
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_pantry_purchases_dedup
+                    ON pantry_purchases (expense_id, product_id, raw_item_name)
+                    WHERE expense_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_pantry_purchases_prod_date
+                    ON pantry_purchases (product_id, purchased_at DESC);
                 """
             )
 

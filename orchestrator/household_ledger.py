@@ -641,6 +641,24 @@ class ShoppingListManager:
             )
             updated = self._row_to_dict(cur.fetchone())
         self._notify_changed()
+        if new_status == "bought" and cur_item["status"] != "bought":
+            try:
+                from .domain_agents import AgentEventBus  # noqa: PLC0415
+
+                AgentEventBus(self.pg).emit(
+                    "shopping_item_bought",
+                    source_agent="shopping_list",
+                    scope=updated["scope"],
+                    payload={
+                        "item_id": updated["item_id"],
+                        "name": updated["name"],
+                        "quantity": f"{updated['quantity']} {updated['unit']}".strip(),
+                        "store": updated["store"],
+                        "category": updated["category"],
+                    },
+                )
+            except Exception:
+                pass
         return updated
 
     def mark_by_name(
@@ -1187,6 +1205,24 @@ class ExpenseManager:
                 cur.execute("UPDATE expenses SET l3_fact_id = %s WHERE expense_id = %s", (l3_id, exp["expense_id"]))
                 exp["l3_fact_id"] = l3_id
         self._notify_changed()
+        if eff_items:
+            try:
+                from .domain_agents import AgentEventBus  # noqa: PLC0415
+
+                AgentEventBus(self.pg).emit(
+                    "receipt_items_logged",
+                    source_agent="expenses_ledger",
+                    scope=eff_scope,
+                    payload={
+                        "expense_id": exp["expense_id"],
+                        "merchant": clean_merch,
+                        "expense_date": eff_date.isoformat(),
+                        "items_count": len(eff_items),
+                        "source": source,
+                    },
+                )
+            except Exception:
+                pass
         return exp
 
     def update_expense(

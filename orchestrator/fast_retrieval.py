@@ -7,6 +7,7 @@ paths have identical latency optimizations, early-stop escalation, and Fail-Safe
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import logging
 import re
 import time
@@ -236,6 +237,14 @@ class FastMemoryRetriever:
         is_agenda = is_daily_agenda_query(q)
         is_ledger_action = bool(_LEDGER_ACTION_RE.search(q))
         is_shopping_read = bool(_SHOPPING_READ_RE.search(q)) and not is_ledger_action
+        is_pantry_query = bool(
+            re.search(
+                r"\b(?:spizarni\w*|koncz\w*\s+sie|skoncz\w*\s+sie|zapas\w*|starczy|kiedy\s+kup\w*|"
+                r"czy\s+mamy\s+jeszcze|brakuje\s+w\s+domu|zuzyci\w*|wyjazd\w*)\b",
+                q,
+                re.IGNORECASE,
+            )
+        ) and not is_ledger_action
         is_expense_read = bool(_EXPENSE_READ_RE.search(q)) and not is_ledger_action
         is_contact_query = bool(_CONTACT_QUERY_RE.search(q))
         is_sentiment_query = bool(_SENTIMENT_QUERY_RE.search(q))
@@ -260,6 +269,7 @@ class FastMemoryRetriever:
         if (
             not is_agenda
             and not is_shopping_read
+            and not is_pantry_query
             and not is_expense_read
             and not is_contact_query
             and not is_sentiment_query
@@ -502,6 +512,38 @@ class FastMemoryRetriever:
                         vault_used = True
                 except Exception as exc:
                     log.debug("Shopping context injection skipped: %s", exc)
+            if is_pantry_query or is_shopping_read:
+                try:
+                    from .domain_agents import REDIS_PRESENCE_FORECAST_KEY  # noqa: PLC0415
+                    from .pantry_agent import PantryForecaster  # noqa: PLC0415
+
+                    pf_data: dict[str, Any] = {}
+                    r_cli = getattr(self.cache, "redis", None)
+                    if r_cli is not None:
+                        try:
+                            raw_pf = r_cli.get(REDIS_PRESENCE_FORECAST_KEY)
+                            if raw_pf:
+                                pf_data = json.loads(raw_pf.decode("utf-8") if isinstance(raw_pf, (bytes, bytearray)) else str(raw_pf))
+                        except Exception:
+                            pf_data = {}
+                    pantry_txt = PantryForecaster(self.pg).format_for_llm_context(
+                        allowed_scopes=allowed_scopes,
+                        query=q,
+                        presence_forecast=pf_data,
+                    )
+                    if pantry_txt:
+                        domain_context.append(
+                            {
+                                "kind": "pantry_forecast",
+                                "title": "Prognoza spiżarni i wyjazdów",
+                                "scope": "HOUSEHOLD",
+                                "category": "shopping",
+                                "strict_local": False,
+                                "text": pantry_txt,
+                            }
+                        )
+                except Exception as exc:
+                    log.debug("Pantry forecast context injection skipped: %s", exc)
             if is_expense_read:
                 try:
                     exp_txt = ExpenseManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes, query=q)

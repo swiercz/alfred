@@ -962,6 +962,39 @@ def run_daemon(
                     log.debug("E-receipts sync loop error: %s", exc)
             stop.wait(60.0)
 
+    def _agents_loop() -> None:
+        # 24/7 Event-Driven Domain Agents runner (Calendar, Pantry/Shopping, Finance, Comms, Sentiment, MemoryCurator)
+        from .domain_agents import DomainAgentCoordinator  # noqa: PLC0415
+
+        stop.wait(25.0)
+        coordinator = DomainAgentCoordinator(
+            pg=pg,
+            redis_client=tts_bus._r,
+            calendar=calendar_conn,
+            sentiment_engine=sentiment_engine,
+            proactive_monitor=proactive_monitor,
+            proactive_broker=proactive_broker,
+            job_tracker=job_tracker,
+            on_shopping_changed=_on_shopping_changed,
+            source="orchestrator",
+        )
+        try:
+            coordinator.ensure_defaults()
+        except Exception as exc:
+            log.warning("DomainAgentCoordinator init skipped: %s", exc)
+        while not stop.is_set():
+            try:
+                res = coordinator.tick()
+                if res.get("events_dispatched") or res.get("agents_ran"):
+                    log.info(
+                        "Domain agents tick: events_dispatched=%d, agents_ran=%s",
+                        res.get("events_dispatched", 0),
+                        [a["agent"] for a in (res.get("agents_ran") or [])],
+                    )
+            except Exception as exc:
+                log.warning("Domain agents tick error: %s", exc)
+            stop.wait(60.0)
+
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),
         threading.Thread(target=_l1_loop, name="l1-worker", daemon=True),
@@ -972,6 +1005,7 @@ def run_daemon(
         threading.Thread(target=_signal_loop, name="signal-chat-worker", daemon=True),
         threading.Thread(target=_sentiment_loop, name="sentiment-worker", daemon=True),
         threading.Thread(target=_ereceipts_loop, name="ereceipts-worker", daemon=True),
+        threading.Thread(target=_agents_loop, name="domain-agents-worker", daemon=True),
     ]
     for t in threads:
         t.start()
