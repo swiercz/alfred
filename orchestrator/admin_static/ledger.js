@@ -441,8 +441,12 @@
     }
     tbody.innerHTML = rows
       .map((ex) => {
-        const recBtn = ex.receipt_asset_uri
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd zapisanego lokalnie paragonu i pozycji OCR">🧾</button>`
+        const hasItems = Array.isArray(ex.items) && ex.items.length > 0;
+        const recBtn = ex.receipt_asset_uri || hasItems
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd paragonu i pozycji (sztuki / waga / ceny)">🧾</button>`
+          : "";
+        const itemsTag = hasItems
+          ? ` <button type="button" class="pill pill-blue" data-exp-receipt-id="${ex.expense_id}" style="font-size:10.5px;padding:1px 6px;border:none;cursor:pointer" title="Kliknij, aby zobaczyć pozycje z ilościami i wagą">🧾 ${ex.items.length} poz.</button>`
           : "";
         const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 stały</span>' : "";
         const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
@@ -450,7 +454,7 @@
         return `<tr data-exp-id="${ex.expense_id}">
           <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
           <td>
-            <div style="font-weight:600">${esc(ex.title)}${recTag}</div>
+            <div style="font-weight:600">${esc(ex.title)}${recTag}${itemsTag}</div>
             ${ex.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(ex.merchant)}</div>` : ""}
             ${ex.notes ? `<div class="muted-note" style="font-size:11px">${esc(ex.notes)}</div>` : ""}
           </td>
@@ -599,11 +603,13 @@
         clearPendingReceiptAttachment();
         showToast(`🧾 Zapisano wydatek #${res.expense.expense_id}: ${res.expense.title} (${fmtPln(res.expense.amount, res.expense.currency)})`);
         if (statusBox) {
-          statusBox.innerHTML = `<div class="alert alert-ok" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+          const savedItemsHtml = renderReceiptItemsTableHtml(res.expense.items || sug.items || [], res.expense.currency || sug.currency || "PLN");
+          statusBox.innerHTML = `<div class="alert alert-ok" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
             <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:72px;max-height:96px;border-radius:6px;border:1px solid var(--border)" /></a>
-            <div>
+            <div style="flex:1;min-width:240px">
               <strong>✅ Automatycznie zapisano wydatek pojedynczy #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong> ${backendBadge}
               <div class="muted-note mt-4">Płatnik: ${esc(payerLbl(res.expense.paid_by))} • Dotyczy: ${esc(benLbl(res.expense.beneficiary, res.expense.beneficiary_label))} • Plik: <code>${esc(sug.receipt_asset_uri)}</code></div>
+              ${savedItemsHtml}
             </div>
           </div>`;
         }
@@ -632,7 +638,7 @@
         ? `<span class="pill pill-ok">✅ Suma ${pendingReceiptItems.length} pozycji zgodna (${fmtPln(sug.items_sum, sug.currency)})</span>`
         : "";
       const itemsPreview = pendingReceiptItems.length
-        ? `<div class="muted-note mt-4" style="font-size:12px">Pozycje (${pendingReceiptItems.length}): ${pendingReceiptItems.slice(0, 6).map((it) => esc(`${it.name || it.raw_name || "?"} (${it.amount ?? it.price ?? "?"})`)).join(", ")}${pendingReceiptItems.length > 6 ? "…" : ""}</div>`
+        ? renderReceiptItemsTableHtml(pendingReceiptItems, sug.currency || "PLN")
         : "";
       const ocrWarn = !res.ocr_ok
         ? `<div class="muted-note mt-4" style="color:var(--warn)">⚠️ Odczyt OCR niedostępny (${esc(res.ocr_error || "brak danych")}) — zdjęcie paragonu zostało zapisane, wpisz kwotę ręcznie poniżej i kliknij „Zapisz wydatek”.</div>`
@@ -656,6 +662,130 @@
     }
   }
 
+  const RECEIPT_UNIT_OPTIONS = ["szt.", "kg", "g", "dag", "l", "ml", "opak.", "m"];
+
+  function formatReceiptQty(it) {
+    if (!it || typeof it !== "object") return "1 szt.";
+    if (it.quantity_display) return String(it.quantity_display);
+    const qRaw = it.quantity != null ? Number(it.quantity) : 1;
+    const q = Number.isFinite(qRaw) && qRaw > 0 ? qRaw : 1;
+    const isInt = Math.abs(q - Math.round(q)) <= 1e-6;
+    const qStr = isInt ? String(Math.round(q)) : q.toFixed(3).replace(/0+$/, "").replace(/\.$/, "").replace(".", ",");
+    const unit = it.unit ? String(it.unit) : (isInt ? "szt." : "kg");
+    return `${qStr} ${unit}`.trim();
+  }
+
+  function renderReceiptItemsTableHtml(items, currency = "PLN") {
+    const arr = Array.isArray(items) ? items : [];
+    if (!arr.length) return "";
+    let totalSum = 0;
+    let hasSum = false;
+    const rows = arr
+      .map((it) => {
+        if (typeof it !== "object" || !it) {
+          return `<tr><td colspan="5">${esc(String(it))}</td></tr>`;
+        }
+        const nm = it.name || it.raw_name || "?";
+        const qtyDisp = formatReceiptQty(it);
+        const qNum = Number(it.quantity ?? 1);
+        const isWeightOrMulti = (Number.isFinite(qNum) && Math.abs(qNum - 1) > 1e-6) || (it.unit && it.unit !== "szt.");
+        const up = it.unit_price != null ? fmtPln(it.unit_price, currency) : "—";
+        const disc = Number(it.discount || 0);
+        const discHtml = disc > 0.004 ? `<span style="color:#34d399">−${fmtPln(disc, currency)}</span>` : '<span class="muted-note">—</span>';
+        const pr = it.amount != null ? it.amount : it.price;
+        if (pr != null && Number.isFinite(Number(pr))) {
+          totalSum += Number(pr);
+          hasSum = true;
+        }
+        return `<tr>
+          <td>${esc(nm)}</td>
+          <td style="white-space:nowrap">${isWeightOrMulti ? `<span class="pill pill-blue" style="font-size:11px;padding:1px 6px">${esc(qtyDisp)}</span>` : `<span class="muted-note">${esc(qtyDisp)}</span>`}</td>
+          <td style="white-space:nowrap;text-align:right" class="muted-note">${esc(up)}</td>
+          <td style="white-space:nowrap;text-align:right">${discHtml}</td>
+          <td style="white-space:nowrap;text-align:right"><strong>${pr != null ? fmtPln(pr, currency) : "—"}</strong></td>
+        </tr>`;
+      })
+      .join("");
+    const foot = hasSum
+      ? `<tfoot><tr><td colspan="4" style="text-align:right" class="muted-note">Suma pozycji (${arr.length}):</td><td style="text-align:right"><strong>${fmtPln(totalSum, currency)}</strong></td></tr></tfoot>`
+      : "";
+    return `<div class="table-wrap mt-8" style="max-height:300px;overflow-y:auto">
+      <table class="data-table" style="font-size:12px">
+        <thead><tr><th>Produkt</th><th>Ilość / Waga</th><th style="text-align:right">Cena jedn.</th><th style="text-align:right">Rabat</th><th style="text-align:right">Kwota</th></tr></thead>
+        <tbody>${rows}</tbody>
+        ${foot}
+      </table>
+    </div>`;
+  }
+
+  function renderEditExpenseItemsRows(items) {
+    const wrap = $("#exp-edit-items-wrap");
+    const cntEl = $("#exp-edit-items-cnt");
+    if (!wrap) return;
+    const arr = Array.isArray(items) ? items : [];
+    if (cntEl) cntEl.textContent = `${arr.length} poz.`;
+    if (!arr.length) {
+      wrap.innerHTML = `<div class="muted-note" style="font-size:12px;padding:4px">Brak pozycji paragonu — kliknij „➕ Dodaj pozycję”, aby dodać produkty ręcznie.</div>`;
+      return;
+    }
+    const unitOpts = (cur) => {
+      const u = cur || "szt.";
+      const list = RECEIPT_UNIT_OPTIONS.includes(u) ? RECEIPT_UNIT_OPTIONS : [u, ...RECEIPT_UNIT_OPTIONS];
+      return list.map((x) => `<option value="${esc(x)}"${x === u ? " selected" : ""}>${esc(x)}</option>`).join("");
+    };
+    wrap.innerHTML = arr
+      .map((it) => {
+        const obj = typeof it === "object" && it ? it : { name: String(it || "") };
+        const nm = obj.name || obj.raw_name || "";
+        const qVal = obj.quantity != null ? obj.quantity : 1;
+        const unit = obj.unit || (Math.abs(Number(qVal) - Math.round(Number(qVal))) > 1e-6 ? "kg" : "szt.");
+        const up = obj.unit_price != null ? obj.unit_price : "";
+        const disc = obj.discount ? obj.discount : "";
+        const amt = obj.amount != null ? obj.amount : (obj.price != null ? obj.price : "");
+        return `<div class="exp-edit-item-row" style="display:grid;grid-template-columns:1.8fr 0.7fr 0.7fr 0.75fr 0.65fr 0.75fr auto;gap:5px;align-items:center;margin-bottom:5px">
+          <input type="text" class="exp-it-name" placeholder="Produkt" value="${esc(nm)}" style="font-size:12px;padding:4px 6px" />
+          <input type="text" class="exp-it-qty" placeholder="Ilość" value="${esc(qVal)}" title="Liczba sztuk lub waga (np. 2, 12, 0.664)" style="font-size:12px;padding:4px 6px" />
+          <select class="exp-it-unit" style="font-size:12px;padding:4px 4px">${unitOpts(unit)}</select>
+          <input type="text" class="exp-it-up" placeholder="Cena j." value="${esc(up)}" title="Cena jednostkowa" style="font-size:12px;padding:4px 6px" />
+          <input type="text" class="exp-it-disc" placeholder="Rabat" value="${esc(disc)}" title="Rabat (zł)" style="font-size:12px;padding:4px 6px" />
+          <input type="text" class="exp-it-amt" placeholder="Kwota" value="${esc(amt)}" title="Kwota końcowa po rabacie" style="font-size:12px;padding:4px 6px" />
+          <button type="button" class="btn btn-danger btn-xs exp-it-del" title="Usuń pozycję">✕</button>
+        </div>`;
+      })
+      .join("");
+  }
+
+  function collectEditExpenseItems() {
+    const wrap = $("#exp-edit-items-wrap");
+    if (!wrap) return [];
+    const rows = Array.from(wrap.querySelectorAll(".exp-edit-item-row"));
+    const out = [];
+    for (const r of rows) {
+      const nm = (r.querySelector(".exp-it-name")?.value || "").trim();
+      const qStr = (r.querySelector(".exp-it-qty")?.value || "").trim().replace(",", ".");
+      const unit = (r.querySelector(".exp-it-unit")?.value || "szt.").trim();
+      const upStr = (r.querySelector(".exp-it-up")?.value || "").trim().replace(",", ".");
+      const dStr = (r.querySelector(".exp-it-disc")?.value || "").trim().replace(",", ".");
+      const aStr = (r.querySelector(".exp-it-amt")?.value || "").trim().replace(",", ".");
+      if (!nm && !aStr) continue;
+      const qNum = Number(qStr);
+      const upNum = upStr !== "" ? Number(upStr) : null;
+      const dNum = dStr !== "" ? Number(dStr) : 0;
+      const aNum = aStr !== "" ? Number(aStr) : null;
+      out.push({
+        name: nm || "Pozycja",
+        raw_name: nm || "Pozycja",
+        quantity: Number.isFinite(qNum) && qNum > 0 ? qNum : 1,
+        unit,
+        unit_price: upNum !== null && Number.isFinite(upNum) ? upNum : null,
+        discount: Number.isFinite(dNum) ? Math.abs(dNum) : 0,
+        amount: aNum !== null && Number.isFinite(aNum) ? aNum : null,
+        price: aNum !== null && Number.isFinite(aNum) ? aNum : null,
+      });
+    }
+    return out;
+  }
+
   function openExpenseEditModal(expenseId) {
     const ex = (expensesCache?.expenses || []).find((x) => x.expense_id === Number(expenseId));
     if (!ex) return;
@@ -672,6 +802,7 @@
     $("#exp-edit-notes").value = ex.notes || "";
     $("#exp-edit-receipt-uri").value = ex.receipt_asset_uri || "";
     updateEditReceiptInfo(ex.receipt_asset_uri || "");
+    renderEditExpenseItemsRows(ex.items || []);
     $("#exp-edit-modal-title").textContent = `✏️ Edycja wydatku #${ex.expense_id}`;
     $("#expense-edit-modal")?.classList.remove("hidden");
   }
@@ -770,28 +901,27 @@
     if (!box || !expensesCache) return;
     const ex = (expensesCache.expenses || []).find((x) => x.expense_id === Number(expenseId));
     if (!ex) return;
-    const imgUrl = `/api/assets/local?uri=${encodeURIComponent(ex.receipt_asset_uri || "")}`;
-    const itemsHtml = (ex.items || []).length
-      ? `<ul style="margin:6px 0 0 18px;font-size:12px">${ex.items
-          .map((it) => {
-            if (typeof it !== "object" || !it) return `<li>${esc(String(it))}</li>`;
-            const nm = it.name || it.raw_name || "?";
-            const pr = it.amount != null ? it.amount : it.price;
-            return `<li>${esc(nm)}${pr != null ? ` — <strong>${fmtPln(pr, ex.currency)}</strong>` : ""}</li>`;
-          })
-          .join("")}</ul>`
+    const hasImg = !!ex.receipt_asset_uri;
+    const imgUrl = hasImg ? `/api/assets/local?uri=${encodeURIComponent(ex.receipt_asset_uri)}` : "";
+    const imgHtml = hasImg
+      ? `<a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>`
       : "";
+    const itemsHtml = renderReceiptItemsTableHtml(ex.items || [], ex.currency || "PLN");
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
-      <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>
-      <div style="flex:1;min-width:200px">
-        <div style="display:flex;justify-content:space-between;align-items:center">
+      ${imgHtml}
+      <div style="flex:1;min-width:260px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
           <strong>🧾 ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(ex.expense_date)})</strong>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-exp-receipt-close">✕ Zamknij</button>
+          <div class="btn-row" style="gap:6px">
+            <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}">✏️ Edytuj pozycje</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-exp-receipt-close">✕ Zamknij</button>
+          </div>
         </div>
-        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong> • Plik: <code>${esc(ex.receipt_asset_uri)}</code></div>
-        ${itemsHtml}
+        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong>${hasImg ? ` • Plik: <code>${esc(ex.receipt_asset_uri)}</code>` : ""}</div>
+        ${itemsHtml || '<div class="muted-note mt-4">Brak rozpoznanych pozycji paragonu.</div>'}
       </div>
     </div>`;
+    box.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
   // =========================================================================
@@ -1049,6 +1179,25 @@
         showToast(err.message, true);
       }
     });
+    $("#btn-exp-edit-item-add")?.addEventListener("click", () => {
+      const cur = collectEditExpenseItems();
+      cur.push({ name: "", quantity: 1, unit: "szt.", unit_price: null, discount: 0, amount: null });
+      renderEditExpenseItemsRows(cur);
+      const inputs = $("#exp-edit-items-wrap")?.querySelectorAll(".exp-it-name");
+      if (inputs && inputs.length) inputs[inputs.length - 1].focus();
+    });
+    $("#exp-edit-items-wrap")?.addEventListener("click", (e) => {
+      const delBtn = e.target.closest(".exp-it-del");
+      if (!delBtn) return;
+      delBtn.closest(".exp-edit-item-row")?.remove();
+      const cnt = $("#exp-edit-items-wrap")?.querySelectorAll(".exp-edit-item-row").length || 0;
+      if ($("#exp-edit-items-cnt")) $("#exp-edit-items-cnt").textContent = `${cnt} poz.`;
+      if (!cnt) renderEditExpenseItemsRows([]);
+    });
+    $("#exp-receipt-preview")?.addEventListener("click", (e) => {
+      const edBtn = e.target.closest("[data-exp-edit]");
+      if (edBtn) openExpenseEditModal(edBtn.getAttribute("data-exp-edit"));
+    });
     $("#expense-edit-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
@@ -1067,6 +1216,7 @@
             scope: $("#exp-edit-scope").value || "HOUSEHOLD",
             notes: ($("#exp-edit-notes").value || "").trim(),
             receipt_asset_uri: ($("#exp-edit-receipt-uri").value || "").trim() || null,
+            items: collectEditExpenseItems(),
           }),
         });
         closeExpModal();

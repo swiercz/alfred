@@ -12,12 +12,13 @@
         "properties": {
           "raw_name": {"type": "string"},
           "quantity": {"type": ["number", "null"]},
+          "unit": {"type": ["string", "null"]},
           "unit_price": {"type": ["number", "null"]},
           "discount": {"type": "number"},
           "amount": {"type": ["number", "null"]},
           "vat_rate": {"type": ["string", "null"]}
         },
-        "required": ["raw_name", "quantity", "unit_price", "discount", "amount", "vat_rate"],
+        "required": ["raw_name", "quantity", "unit", "unit_price", "discount", "amount", "vat_rate"],
         "additionalProperties": false
       }
     }

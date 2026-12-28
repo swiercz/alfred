@@ -4701,7 +4701,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
   <!-- Modal: Edit Single Expense (All Fields + Receipt Attachment) -->
   <div id="expense-edit-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
-    <div class="modal-card" style="max-width:640px">
+    <div class="modal-card" style="max-width:780px">
       <div class="card-header">
         <div>
           <h2 id="exp-edit-modal-title">✏️ Edycja wydatku pojedynczego</h2>
@@ -4791,6 +4791,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <button type="button" id="btn-exp-edit-receipt-remove" class="btn btn-secondary btn-sm hidden">🗑️ Odepnij paragon</button>
               <span id="exp-edit-receipt-info" class="muted-note" style="font-size:12px">Brak załączonego paragonu</span>
             </div>
+          </div>
+          <div class="edit-field-row" style="grid-column:1/-1">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px">
+              <label style="margin:0">Pozycje z paragonu — produkt, liczba sztuk / waga i cena <span id="exp-edit-items-cnt" class="pill pill-muted" style="font-size:11px">0 poz.</span></label>
+              <button type="button" id="btn-exp-edit-item-add" class="btn btn-secondary btn-xs">➕ Dodaj pozycję</button>
+            </div>
+            <div id="exp-edit-items-wrap" style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;padding:6px;background:rgba(15,23,42,0.45)"></div>
           </div>
         </div>
         <div class="btn-row mt-12" style="justify-content:flex-end">

@@ -886,6 +886,22 @@ class ExpenseManager:
             except Exception:
                 pass
 
+    @staticmethod
+    def _normalize_expense_items(raw_items: Any) -> list[dict[str, Any]]:
+        if not isinstance(raw_items, (list, tuple)):
+            return []
+        try:
+            from .connectors import SignalConnector  # noqa: PLC0415
+
+            out: list[dict[str, Any]] = []
+            for it in raw_items:
+                norm = SignalConnector.normalize_receipt_item(it)
+                if norm is not None:
+                    out.append(norm)
+            return out
+        except Exception:
+            return [it for it in raw_items if isinstance(it, dict)]
+
     def _sync_l3_finance_fact(
         self,
         cur: Any,
@@ -901,12 +917,26 @@ class ExpenseManager:
         expense_date: dt.date,
         source: str,
         l3_fact_id: int | None,
+        items: Sequence[Any] | None = None,
     ) -> int | None:
         merch_s = f" w {merchant}" if merchant else ""
         ben_lbl = beneficiary_label(beneficiary)
+        items_suffix = ""
+        if items:
+            try:
+                from .connectors import SignalConnector  # noqa: PLC0415
+
+                fmt_items = [
+                    s for s in (SignalConnector.format_receipt_item_compact(it, currency) for it in list(items)[:12]) if s
+                ]
+                if fmt_items:
+                    more = f" (+{len(items) - 12} więcej)" if len(items) > 12 else ""
+                    items_suffix = f" • Pozycje: {', '.join(fmt_items)}{more}"
+            except Exception:
+                pass
         content = (
             f"Wydatek ({expense_date.isoformat()}): {title}{merch_s} — {format_pln(amount, currency)} "
-            f"[{category}, płatnik: {paid_by}, dotyczy: {ben_lbl}]"
+            f"[{category}, płatnik: {paid_by}, dotyczy: {ben_lbl}]{items_suffix}"
         )
         owner_id = scope.split(":", 1)[1] if scope.startswith("PRIVATE:") else (paid_by if paid_by in ("przemek", "marta") else "przemek")
         try:
@@ -968,7 +998,7 @@ class ExpenseManager:
             "receipt_asset_uri": str(r[10] or "") or None,
             "recurring_id": int(r[11]) if r[11] is not None else None,
             "recurring_period_key": str(r[12] or "") or None,
-            "items": list(r[13]) if isinstance(r[13], list) else [],
+            "items": ExpenseManager._normalize_expense_items(r[13]) if isinstance(r[13], list) else [],
             "l3_fact_id": int(r[14]) if r[14] is not None else None,
             "notes": str(r[15] or ""),
             "created_at": r[16].isoformat() if r[16] else None,
@@ -1054,7 +1084,7 @@ class ExpenseManager:
             beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=clean_merch
         )
         eff_date = parse_date_safe(expense_date)
-        eff_items = list(items) if isinstance(items, (list, tuple)) else []
+        eff_items = self._normalize_expense_items(items)
         eff_notes = str(notes or "").strip()[:500]
 
         with self.pg._tx() as cur:
@@ -1104,6 +1134,7 @@ class ExpenseManager:
                 expense_date=eff_date,
                 source=source,
                 l3_fact_id=None,
+                items=eff_items,
             )
             if l3_id is not None:
                 cur.execute("UPDATE expenses SET l3_fact_id = %s WHERE expense_id = %s", (l3_id, exp["expense_id"]))
@@ -1170,7 +1201,7 @@ class ExpenseManager:
                 else cur_exp["receipt_asset_uri"]
             )
             n_items = (
-                list(items)
+                self._normalize_expense_items(items)
                 if (items is not _UNSET and isinstance(items, (list, tuple)))
                 else cur_exp["items"]
             )
@@ -1188,6 +1219,7 @@ class ExpenseManager:
                 expense_date=n_date,
                 source=cur_exp["source"],
                 l3_fact_id=cur_exp["l3_fact_id"],
+                items=n_items,
             )
             cur.execute(
                 """
@@ -1281,8 +1313,8 @@ class ExpenseManager:
             params.append(source)
         if q and q.strip():
             like = f"%{q.strip()}%"
-            conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s OR beneficiary ILIKE %s)")
-            params.extend([like, like, like, like, like])
+            conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s OR beneficiary ILIKE %s OR items_json::text ILIKE %s)")
+            params.extend([like, like, like, like, like, like])
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         lim = max(1, min(int(limit or 300), 1000))
         with self.pg._tx() as cur:

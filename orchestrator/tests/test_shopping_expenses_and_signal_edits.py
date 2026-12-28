@@ -802,6 +802,58 @@ class TestTurnHandlerExpenseSafety(unittest.TestCase):
         self.assertEqual(res.backend, "policy_block")
         self.assertTrue(any("log_expense" in b for b in res.blocked_tools))
 
+    def test_receipt_ocr_preserves_quantities_3decimal_weights_units_and_recovery(self) -> None:
+        raw = {
+            "merchant": "Lidl",
+            "purchased_at": "2026-12-28T11:20",
+            "total": 45.77,
+            "payment_method": "card",
+            "items": [
+                # Multi-piece with discount -> integer 12 szt.
+                {"raw_name": "Mleko Łączka 3,2%", "quantity": 12, "unit": "szt", "unit_price": 3.99, "discount": 24.0, "amount": 23.88},
+                # 3-decimal weight must NOT be truncated to 2 decimals!
+                {"raw_name": "Jabłka czerwone luz", "quantity": 0.664, "unit": None, "unit_price": 4.49, "discount": 0, "amount": 2.98},
+                # String quantity with inline unit
+                {"raw_name": "Banany luz", "quantity": "1,105 kg", "unit_price": 6.99, "discount": 0, "amount": 7.72},
+                # Common OCR slip: quantity omitted or defaulted to 1 despite 2 * 2.09 = 4.18 -> mathematically recovered!
+                {"raw_name": "Skyr owocowy 170g", "quantity": 1, "unit_price": 2.09, "discount": 0, "amount": 4.18},
+                # Fuel -> infers unit 'l' for fractional quantity
+                {"raw_name": "PB95 paliwo", "quantity": 1.077, "unit_price": 6.51, "discount": 0, "amount": 7.01},
+            ],
+        }
+        norm = SignalConnector.normalize_receipt_ocr(raw)
+        self.assertTrue(norm["is_valid_receipt"])
+        self.assertFalse(norm["needs_review"])
+        its = norm["items"]
+        self.assertEqual(len(its), 5)
+
+        # 1. 12 szt.
+        self.assertEqual(its[0]["quantity"], 12)
+        self.assertEqual(its[0]["unit"], "szt.")
+        self.assertEqual(its[0]["quantity_display"], "12 szt.")
+        self.assertEqual(SignalConnector.format_receipt_item_compact(its[0]), "Mleko Łączka 3,2% (12 szt., 23,88 zł)")
+
+        # 2. 0.664 kg (3 decimals preserved, unit inferred as kg)
+        self.assertAlmostEqual(its[1]["quantity"], 0.664, places=3)
+        self.assertEqual(its[1]["unit"], "kg")
+        self.assertEqual(its[1]["quantity_display"], "0,664 kg")
+        self.assertEqual(SignalConnector.format_receipt_item_compact(its[1]), "Jabłka czerwone luz (0,664 kg, 2,98 zł)")
+
+        # 3. String "1,105 kg"
+        self.assertAlmostEqual(its[2]["quantity"], 1.105, places=3)
+        self.assertEqual(its[2]["unit"], "kg")
+        self.assertEqual(its[2]["quantity_display"], "1,105 kg")
+
+        # 4. Recovered 2 szt. from 2 * 2.09 = 4.18
+        self.assertEqual(its[3]["quantity"], 2)
+        self.assertEqual(its[3]["unit"], "szt.")
+        self.assertEqual(its[3]["quantity_display"], "2 szt.")
+
+        # 5. Fuel -> 'l'
+        self.assertAlmostEqual(its[4]["quantity"], 1.077, places=3)
+        self.assertEqual(its[4]["unit"], "l")
+        self.assertEqual(its[4]["quantity_display"], "1,077 l")
+
 
 if __name__ == "__main__":
     unittest.main()

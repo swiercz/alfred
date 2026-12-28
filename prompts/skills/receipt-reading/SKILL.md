@@ -27,8 +27,11 @@ Dla zdjęć paragonów z `expense_documents` w stanie `queued`, nocą albo gdy m
 ## Prompt
 
 ```text
-Na zdjęciu jest paragon. Odczytaj go i zwróć wyłącznie JSON: {"merchant": nazwa sklepu, "purchased_at": "RRRR-MM-DDTGG:MM" albo null, "total": suma, "payment_method": "card", "cash" albo null, "items": [{"raw_name": nazwa jak na paragonie, "quantity": ilość, "unit_price": cena jednostkowa albo null, "discount": rabat albo 0, "amount": kwota po rabacie, "vat_rate": litera stawki VAT albo null}]}.
-Kwoty zapisuj jako liczby z kropką dziesiętną. Jeśli czegoś nie da się odczytać, wpisz null i niczego nie zgaduj.
+Na zdjęciu jest paragon. Odczytaj go dokładnie i zwróć wyłącznie JSON: {"merchant": nazwa sklepu, "purchased_at": "RRRR-MM-DDTGG:MM" albo null, "total": suma, "payment_method": "card", "cash" albo null, "items": [{"raw_name": nazwa jak na paragonie, "quantity": dokładna liczba sztuk lub waga/objętość (np. 2, 12, 0.664, 1.1), "unit": jednostka miary ("szt", "kg", "g", "l", "ml", "opak", "m" albo null), "unit_price": cena jednostkowa za 1 szt./kg albo null, "discount": kwota rabatu jako liczba dodatnia albo 0, "amount": kwota końcowa pozycji po rabacie, "vat_rate": litera stawki VAT albo null}]}.
+WAŻNE:
+- Zawsze odczytuj liczbę sztuk i wagę z linii typu "2 * 3,69", "12 x 3,99", "0,664 kg x 4,49", "1,100 x 6,99" — dla towarów na wagę zachowuj 3 miejsca po przecinku (np. 0.664, unit="kg"), dla sztuk liczbę całkowitą (np. 12, unit="szt").
+- Jeśli linia pod produktem zawiera rabat / opust (np. "RABAT -24,00"), wpisz go w pole "discount" jako wartość dodatnią (24.0) i odejmij od "amount" (kwota końcowa po rabacie).
+- Kwoty i ilości zapisuj jako liczby z kropką dziesiętną. Jeśli czegoś nie da się odczytać, wpisz null i niczego nie zgaduj.
 ```
 
 ## Wynik

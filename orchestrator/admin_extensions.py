@@ -4430,8 +4430,14 @@ class AdminExtensions:
         )
         buf = io.StringIO()
         writer = csv.writer(buf, delimiter=";")
-        writer.writerow(["ID", "Data", "Opis", "Sklep/Odbiorca", "Kwota", "Waluta", "Kategoria", "Płatnik", "Dotyczy", "Zakres", "Źródło", "Paragon", "Notatka"])
+        writer.writerow(["ID", "Data", "Opis", "Sklep/Odbiorca", "Kwota", "Waluta", "Kategoria", "Płatnik", "Dotyczy", "Zakres", "Źródło", "Paragon", "Pozycje (ilość/waga)", "Notatka"])
         for x in items:
+            items_txt = "; ".join(
+                s for s in (
+                    SignalConnector.format_receipt_item_compact(it, x.get("currency") or "PLN")
+                    for it in (x.get("items") or [])
+                ) if s
+            )
             writer.writerow(
                 [
                     x["expense_id"],
@@ -4446,6 +4452,7 @@ class AdminExtensions:
                     x.get("scope") or "",
                     x.get("source") or "",
                     x.get("receipt_asset_uri") or "",
+                    items_txt,
                     x.get("notes") or "",
                 ]
             )

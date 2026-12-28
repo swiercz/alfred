@@ -704,13 +704,11 @@ class SignalChatWorker:
             if date_str:
                 lines.append(f"Data: {date_str[:10]}")
             if isinstance(items, list) and items:
-                preview = ", ".join(
-                    f"{it.get('name') or it.get('raw_name') or '?'} ({it.get('amount') if it.get('amount') is not None else it.get('price', '?')})"
-                    if isinstance(it, dict)
-                    else str(it)
-                    for it in items[:8]
-                )
-                lines.append(f"Pozycje: {preview}")
+                fmt_list = [
+                    s for s in (SignalConnector.format_receipt_item_compact(it, currency) for it in items[:10]) if s
+                ]
+                more = f" (+{len(items) - 10} więcej)" if len(items) > 10 else ""
+                lines.append(f"Pozycje ({len(items)}): {', '.join(fmt_list)}{more}")
             if saved_exp is not None:
                 lines.append(
                     f"💾 Zapisano wydatek pojedynczy #{saved_exp['expense_id']} "

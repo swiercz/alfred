@@ -678,12 +678,229 @@ class SignalConnector:
             ws.close()
 
     @staticmethod
+    def normalize_receipt_unit(
+        raw_unit: Any,
+        *,
+        quantity: float | int | None = None,
+        name: str = "",
+        unit_price: float | None = None,
+        amount: float | None = None,
+    ) -> str:
+        """Canonical Polish unit label for receipt items (`szt.`, `kg`, `g`, `l`, `ml`, `opak.`, `m`)."""
+        u = str(raw_unit or "").strip().lower().rstrip(".")
+        unit_map = {
+            "szt": "szt.",
+            "sztuk": "szt.",
+            "sztuka": "szt.",
+            "sztuki": "szt.",
+            "pcs": "szt.",
+            "pc": "szt.",
+            "ea": "szt.",
+            "x": "szt.",
+            "kg": "kg",
+            "kilogram": "kg",
+            "g": "g",
+            "gr": "g",
+            "gram": "g",
+            "dag": "dag",
+            "dkg": "dag",
+            "l": "l",
+            "ltr": "l",
+            "litr": "l",
+            "ml": "ml",
+            "op": "opak.",
+            "opak": "opak.",
+            "opakowanie": "opak.",
+            "pacz": "opak.",
+            "paczka": "opak.",
+            "m": "m",
+            "mb": "m",
+            "m2": "m²",
+        }
+        if u in unit_map:
+            return unit_map[u]
+        if u and len(u) <= 8:
+            return u
+
+        nm_low = str(name or "").lower()
+        is_fractional = quantity is not None and abs(float(quantity) - round(float(quantity))) > 1e-6
+        if is_fractional:
+            if re.search(r"\b(pb\s*95|pb\s*98|on\b|diesel|lpg|benzyna|paliwo|verva|v-power|e10|e5)\b", nm_low):
+                return "l"
+            if re.search(r"\b(mb|metr|przewód|kabel|rura|listwa|tkanina)\b", nm_low):
+                return "m"
+            return "kg"
+
+        if re.search(r"\b(luz|luzem|na\s+wag[ęe]|/\s*kg)\b", nm_low):
+            if quantity is not None and unit_price is not None and amount is not None and unit_price > 0:
+                if abs(float(quantity) * unit_price - amount) <= 0.15 or float(quantity) != 1.0:
+                    return "kg"
+            elif quantity is not None and float(quantity) != 1.0:
+                return "kg"
+
+        if re.search(r"\b(pb\s*95|pb\s*98|on\b|diesel|lpg|benzyna|paliwo|verva|v-power)\b", nm_low):
+            return "l"
+        return "szt."
+
+    @staticmethod
+    def format_receipt_qty(quantity: float | int | None, unit: str = "") -> str:
+        """Format Polish quantity/weight string like `12 szt.`, `0,664 kg`, `1,1 kg`."""
+        if quantity is None:
+            return ""
+        qf = float(quantity)
+        if abs(qf - round(qf)) <= 1e-6:
+            q_str = str(int(round(qf)))
+        else:
+            q_str = f"{qf:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+        u = str(unit or "").strip()
+        return f"{q_str} {u}".strip()
+
+    @staticmethod
+    def normalize_receipt_item(it: Any) -> dict[str, Any] | None:
+        """Normalize a single receipt line item preserving 3-decimal weights, quantities, units, and discounts."""
+        def _parse_money(val: Any) -> float | None:
+            if val is None or isinstance(val, bool):
+                return None
+            if isinstance(val, (int, float)):
+                return round(float(val), 2)
+            s = re.sub(r"(?:pln|zł|zl|eur|usd|€|\$|\s|\u00a0)", "", str(val or "").strip(), flags=re.IGNORECASE)
+            if "," in s and "." in s:
+                s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+            elif "," in s:
+                s = s.replace(",", ".")
+            m = re.search(r"-?\d+(?:\.\d+)?", s)
+            if not m:
+                return None
+            try:
+                return round(float(m.group(0)), 2)
+            except ValueError:
+                return None
+
+        def _parse_qty_and_unit(val: Any) -> tuple[float | int | None, str]:
+            if val is None or isinstance(val, bool):
+                return None, ""
+            if isinstance(val, int):
+                return val, ""
+            if isinstance(val, float):
+                r3 = round(val, 3)
+                return (int(round(r3)) if abs(r3 - round(r3)) <= 1e-6 else r3), ""
+            raw_s = str(val or "").strip()
+            if not raw_s:
+                return None, ""
+            m_q = re.search(r"(-?\d+(?:[.,]\d+)?)\s*([a-zA-ZąćęłńóśźżĄĆĘŁŃÓŚŹŻ.²]*)", raw_s)
+            if not m_q:
+                return None, ""
+            try:
+                num = round(float(m_q.group(1).replace(",", ".")), 3)
+            except ValueError:
+                return None, ""
+            q_val: float | int = int(round(num)) if abs(num - round(num)) <= 1e-6 else num
+            inline_u = (m_q.group(2) or "").strip()
+            return q_val, inline_u
+
+        if isinstance(it, dict):
+            nm = str(it.get("raw_name") or it.get("name") or "").strip()
+            amt_v = _parse_money(it.get("amount") if it.get("amount") is not None else it.get("price"))
+            raw_qty_field = next(
+                (it.get(k) for k in ("quantity", "qty", "weight", "count", "ilosc", "waga") if it.get(k) is not None),
+                None,
+            )
+            qty_v, inline_unit = _parse_qty_and_unit(raw_qty_field)
+            raw_unit_field = next(
+                (it.get(k) for k in ("unit", "jm", "uom", "jednostka") if it.get(k) not in (None, "")),
+                "",
+            ) or inline_unit
+            up_v = _parse_money(it.get("unit_price") if it.get("unit_price") is not None else it.get("cena_jedn"))
+            disc_raw = _parse_money(it.get("discount") if it.get("discount") is not None else it.get("rabat"))
+            disc_v = abs(disc_raw) if disc_raw is not None else 0.0
+
+            # Mathematically recover missing/defaulted quantity when unit_price and amount clearly disagree
+            if up_v is not None and up_v > 0 and amt_v is not None and amt_v > 0:
+                gross = round(amt_v + disc_v, 2)
+                ratio = gross / up_v
+                if qty_v is None or qty_v <= 0:
+                    if 0.001 <= ratio <= 500.0:
+                        r_int = round(ratio)
+                        if r_int >= 1 and abs(ratio - r_int) <= 0.02:
+                            qty_v = int(r_int)
+                        else:
+                            qty_v = round(ratio, 3)
+                elif float(qty_v) == 1.0 and abs(gross - up_v) > 0.05 and 0.005 <= ratio <= 500.0:
+                    # Common OCR slip: model leaves quantity=1 despite "2 * 2.09 = 4.18" or "0.664 * 4.49 = 2.98"
+                    r_int = round(ratio)
+                    if r_int >= 2 and abs(r_int * up_v - gross) <= 0.03:
+                        qty_v = int(r_int)
+                    elif ratio < 0.99 or (re.search(r"\b(luz|luzem|kg|waga)\b", nm, re.IGNORECASE) and abs(ratio - 1.0) > 0.02):
+                        if abs(round(ratio, 3) * up_v - gross) <= 0.03:
+                            qty_v = round(ratio, 3)
+
+            if qty_v is None or qty_v <= 0:
+                qty_v = 1
+
+            unit_v = SignalConnector.normalize_receipt_unit(
+                raw_unit_field,
+                quantity=qty_v,
+                name=nm,
+                unit_price=up_v,
+                amount=amt_v,
+            )
+            qty_disp = SignalConnector.format_receipt_qty(qty_v, unit_v)
+
+            if not nm and amt_v is None:
+                return None
+            return {
+                "name": nm or "Pozycja",
+                "raw_name": nm or "Pozycja",
+                "quantity": qty_v,
+                "unit": unit_v,
+                "quantity_display": qty_disp,
+                "unit_price": up_v,
+                "discount": disc_v,
+                "amount": amt_v,
+                "price": amt_v,
+                "vat_rate": it.get("vat_rate"),
+            }
+
+        txt = str(it or "").strip()
+        if txt:
+            return {
+                "name": txt,
+                "raw_name": txt,
+                "quantity": 1,
+                "unit": "szt.",
+                "quantity_display": "1 szt.",
+                "unit_price": None,
+                "discount": 0.0,
+                "amount": None,
+                "price": None,
+                "vat_rate": None,
+            }
+        return None
+
+    @staticmethod
+    def format_receipt_item_compact(it: Any, currency: str = "PLN") -> str:
+        """Compact human-readable Polish line item with quantity/weight, e.g. `Mleko (12 szt., 23,88 zł)`."""
+        norm = SignalConnector.normalize_receipt_item(it)
+        if not norm:
+            return ""
+        nm = norm["name"]
+        qty_disp = norm.get("quantity_display") or SignalConnector.format_receipt_qty(norm.get("quantity"), norm.get("unit") or "")
+        pr = norm.get("amount") if norm.get("amount") is not None else norm.get("price")
+        cur_s = "zł" if str(currency or "PLN").upper() == "PLN" else str(currency or "PLN").upper()
+        parts: list[str] = []
+        if qty_disp:
+            parts.append(qty_disp)
+        if pr is not None:
+            parts.append(f"{float(pr):.2f}".replace(".", ",") + f" {cur_s}")
+        return f"{nm} ({', '.join(parts)})" if parts else nm
+
+    @staticmethod
     def normalize_receipt_ocr(raw_resp: Any) -> dict[str, Any]:
-        """Extract & normalize structured receipt JSON from Gemma-4-12B OpenAI response or raw dict.
+        """Extract & normalize structured receipt JSON from Gemma-4-12B or Gemini Vision response.
 
         Supports both `prompts/skills/receipt-reading/SKILL.md` schema (`merchant`, `purchased_at`,
-        `total`, `payment_method`, `items[].raw_name` / `amount`) and legacy/mock keys (`store`,
-        `date`, `total_amount`, `items[].name` / `price`).
+        `total`, `payment_method`, `items[].raw_name` / `quantity` / `unit` / `unit_price` / `discount` / `amount`)
+        and legacy/mock keys (`store`, `date`, `total_amount`, `items[].name` / `price` / `qty`).
         """
         data: dict[str, Any] | None = None
         if isinstance(raw_resp, dict):
@@ -756,30 +973,13 @@ class SignalConnector:
         has_item_prices = False
         if isinstance(raw_items, list):
             for it in raw_items:
-                if isinstance(it, dict):
-                    nm = str(it.get("raw_name") or it.get("name") or "").strip()
-                    amt_v = _parse_num(it.get("amount") if it.get("amount") is not None else it.get("price"))
-                    qty_v = _parse_num(it.get("quantity"))
-                    up_v = _parse_num(it.get("unit_price"))
-                    disc_v = _parse_num(it.get("discount"))
-                    if amt_v is not None:
-                        items_sum = round(items_sum + amt_v, 2)
-                        has_item_prices = True
-                    if nm or amt_v is not None:
-                        norm_items.append(
-                            {
-                                "name": nm or "Pozycja",
-                                "raw_name": nm or "Pozycja",
-                                "quantity": qty_v if qty_v is not None else 1,
-                                "unit_price": up_v,
-                                "discount": disc_v or 0.0,
-                                "amount": amt_v,
-                                "price": amt_v,
-                                "vat_rate": it.get("vat_rate"),
-                            }
-                        )
-                elif str(it or "").strip():
-                    norm_items.append({"name": str(it).strip(), "raw_name": str(it).strip(), "amount": None, "price": None})
+                norm_it = SignalConnector.normalize_receipt_item(it)
+                if norm_it is None:
+                    continue
+                if norm_it.get("amount") is not None:
+                    items_sum = round(items_sum + float(norm_it["amount"]), 2)
+                    has_item_prices = True
+                norm_items.append(norm_it)
 
         total = _parse_num(
             data.get("total")
@@ -853,7 +1053,11 @@ class SignalConnector:
             "Zwracasz wyłącznie poprawny obiekt JSON bez żadnego dodatkowego komentarza. "
             "Jeśli na zdjęciu NIE ma paragonu, faktury ani rachunku (np. to zwykłe zdjęcie rodzinne lub krajobraz), "
             "ustaw is_receipt=false, total=null, merchant=null i items=[]. "
-            "Kwoty zapisuj jako liczby dziesiętne z kropką (np. 145.50). Niczego nie zgaduj."
+            "Kwoty i ilości zapisuj jako liczby dziesiętne z kropką (np. kwota 145.50, waga 0.664, sztuki 12). "
+            "ZAWSZE dokładnie odczytuj liczbę sztuk lub wagę/objętość z linii typu '12 * 3,99', '2 x 2,99', '0,664 kg x 4,49', '1,100 x 6,99' — "
+            "dla wagi zachowuj 3 miejsca po przecinku (np. quantity=0.664, unit='kg'), dla sztuk liczbę całkowitą (np. quantity=12, unit='szt'). "
+            "Rabat pod pozycją (np. 'RABAT -24,00') zapisz jako dodatnią liczbę w 'discount' (24.0), a w 'amount' wpisz kwotę końcową po rabacie. "
+            "Niczego nie zgaduj."
         )
         user_prompt = (
             "Odczytaj paragon/fakturę ze zdjęcia i zwróć JSON z polami: "
@@ -863,7 +1067,9 @@ class SignalConnector:
             '"currency": "PLN" (lub inna waluta z paragonu), '
             '"payment_method": "card" | "cash" | "blik" | null, '
             '"category": jedna z ["spożywcze","dom i rachunki","przedszkole i dziecko","zdrowie","transport i auto","rozrywka i wyjścia","ubrania","subskrypcje","inne"], '
-            '"items": [{"raw_name": nazwa pozycji, "quantity": liczba lub null, "unit_price": cena jedn. lub null, "discount": rabat (0 gdy brak), "amount": kwota po rabacie, "vat_rate": litera VAT lub null}]}.'
+            '"items": [{"raw_name": nazwa pozycji, "quantity": dokładna liczba sztuk lub waga/objętość (np. 2, 12, 0.664, 1.1), '
+            '"unit": jednostka miary ("szt"|"kg"|"g"|"l"|"ml"|"opak"|"m"|null), "unit_price": cena jednostkowa za 1 szt./kg lub null, '
+            '"discount": rabat jako liczba dodatnia (0 gdy brak), "amount": kwota końcowa po rabacie, "vat_rate": litera VAT lub null}]}.'
         )
         parsed_raw, used_model = gemini_client.generate_json_with_image(
             system_prompt=system_prompt,
@@ -874,7 +1080,7 @@ class SignalConnector:
             data_classes={"receipt_ocr_opted_in"},
             model=(model or "").strip() or None,
             temperature=0.0,
-            max_output_tokens=2048,
+            max_output_tokens=3072,
         )
         out = SignalConnector.normalize_receipt_ocr(parsed_raw)
         if out:
