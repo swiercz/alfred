@@ -2348,7 +2348,7 @@
       showSearch: true,
       showDatePresets: true,
       dateCol: 0,
-      searchPlaceholder: "🔎 Filtruj wydatki (opis, sklep, kategoria, płatnik)…",
+      searchPlaceholder: "🔎 Filtruj wydatki (opis, sklep, kategoria, płatnik, dotyczy)…",
       extractItem: (tr) => {
         const id = Number(tr.dataset.expId || 0);
         return id ? { id: String(id), expense_id: id } : null;
@@ -2356,7 +2356,7 @@
       actions: [
         {
           key: "exp_cat_bulk",
-          label: "🏷️ Zmień kategorię",
+          label: "🏷️ Kategoria",
           variant: "btn-secondary",
           run: async (items) => {
             const cat = window.prompt("Nowa kategoria (spożywcze / dom i rachunki / przedszkole i dziecko / zdrowie / transport i auto / rozrywka i wyjścia / ubrania / subskrypcje / inne):", "spożywcze");
@@ -2366,6 +2366,36 @@
               body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_category", category: cat }),
             });
             _toast(`🏷️ Zmieniono kategorię dla ${items.length} wydatków`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "exp_payer_bulk",
+          label: "👤 Płatnik",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const payer = window.prompt("Nowy płatnik (przemek / marta):", "przemek");
+            if (!payer) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_payer", paid_by: payer }),
+            });
+            _toast(`👤 Zmieniono płatnika dla ${items.length} wydatków`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "exp_ben_bulk",
+          label: "🎯 Dotyczy",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const ben = window.prompt("Kogo/czego dotyczy (wspolne / dom / romek / przemek / marta):", "wspolne");
+            if (!ben) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_beneficiary", beneficiary: ben }),
+            });
+            _toast(`🎯 Zmieniono „Dotyczy” dla ${items.length} wydatków`);
             if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
           },
         },
@@ -2391,7 +2421,7 @@
       id: "expenses-recurring-tbody",
       showSearch: true,
       showDatePresets: false,
-      searchPlaceholder: "🔎 Filtruj stałe rachunki (nazwa, odbiorca, kategoria)…",
+      searchPlaceholder: "🔎 Filtruj wydatki powtarzalne (nazwa, odbiorca, kategoria, płatnik, dotyczy)…",
       extractItem: (tr) => {
         const id = Number(tr.dataset.recId || 0);
         return id ? { id: String(id), recurring_id: id } : null;
@@ -2399,14 +2429,45 @@
       actions: [
         {
           key: "rec_log_bulk",
-          label: "💸 Zaksięguj zaznaczone teraz",
+          label: "💸 Zaksięguj stałe teraz",
           variant: "btn-primary",
           run: async (items) => {
-            await _apiJson("/api/expenses/recurring/bulk", {
+            const r = await _apiJson("/api/expenses/recurring/bulk", {
               method: "POST",
               body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "log_now" }),
             });
-            _toast(`💸 Zaksięgowano stałych wydatków: ${items.length}`);
+            const skipMsg = r.skipped_variable ? ` (pominięto ${r.skipped_variable} ze zmienną kwotą — zaksięguj je przyciskiem 💸 w wierszu)` : "";
+            _toast(`💸 Zaksięgowano: ${r.changed ?? 0}${skipMsg}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "rec_payer_bulk",
+          label: "👤 Płatnik",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const payer = window.prompt("Nowy płatnik (przemek / marta):", "przemek");
+            if (!payer) return;
+            await _apiJson("/api/expenses/recurring/bulk", {
+              method: "POST",
+              body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "set_payer", paid_by: payer }),
+            });
+            _toast(`👤 Zmieniono płatnika dla ${items.length} reguł`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "rec_ben_bulk",
+          label: "🎯 Dotyczy",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const ben = window.prompt("Kogo/czego dotyczy (dom / wspolne / romek / przemek / marta):", "dom");
+            if (!ben) return;
+            await _apiJson("/api/expenses/recurring/bulk", {
+              method: "POST",
+              body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "set_beneficiary", beneficiary: ben }),
+            });
+            _toast(`🎯 Zmieniono „Dotyczy” dla ${items.length} reguł`);
             if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
           },
         },

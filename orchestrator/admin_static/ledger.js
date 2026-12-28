@@ -32,10 +32,51 @@
     yearly: "Co rok",
   };
 
+  const BEN_LABELS = {
+    wspolne: "👥 Wspólne",
+    dom: "🏠 Dom",
+    romek: "🧒 Romek",
+    przemek: "👤 Przemek",
+    marta: "👤 Marta",
+  };
+
+  const PAYER_LABELS = {
+    przemek: "Przemek",
+    marta: "Marta",
+  };
+
+  const SOURCE_LABELS = {
+    receipt: "🧾 Paragon",
+    manual: "✍️ Ręczny",
+    recurring: "🔁 Powtarzalny",
+    voice: "🎤 Głos",
+    signal: "💬 Signal",
+    shopping: "🛒 Zakupy",
+  };
+
   function fmtPln(val, cur = "PLN") {
+    if (val === null || val === undefined || val === "") return "〰️ Kwota zmienna";
     const n = Number(val || 0);
     const s = n.toLocaleString("pl-PL", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     return (cur || "PLN").toUpperCase() === "PLN" ? `${s} zł` : `${s} ${cur}`;
+  }
+
+  function payerLbl(p) {
+    const k = String(p || "przemek").toLowerCase();
+    return PAYER_LABELS[k] || (k.charAt(0).toUpperCase() + k.slice(1));
+  }
+
+  function benLbl(b, fallbackLabel) {
+    const k = String(b || "wspolne").toLowerCase();
+    return BEN_LABELS[k] || `🎯 ${fallbackLabel || k}`;
+  }
+
+  function shiftMonthIso(ym, deltaMonths) {
+    const m = String(ym || currentMonthIso()).match(/^(\d{4})-(\d{2})$/);
+    const y = m ? Number(m[1]) : new Date().getFullYear();
+    const mo = m ? Number(m[2]) - 1 : new Date().getMonth();
+    const d = new Date(y, mo + deltaMonths, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
   }
 
   function currentMonthIso() {
@@ -48,8 +89,18 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
   }
 
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("Nie udało się odczytać pliku"));
+      reader.readAsDataURL(file);
+    });
+  }
+
   let shoppingCache = null;
   let expensesCache = null;
+  let pendingReceiptItems = [];
 
   // =========================================================================
   // 1. SHOPPING LIST TAB (#tab-shopping)
@@ -162,21 +213,29 @@
   // 2. EXPENSES TAB (#tab-expenses: overview / single / recurring)
   // =========================================================================
 
+  function buildExpensesFilterQuery() {
+    const month = $("#exp-month-picker")?.value || currentMonthIso();
+    const scope = $("#exp-filter-scope")?.value || "";
+    const cat = $("#exp-filter-cat")?.value || "all";
+    const payer = $("#exp-filter-payer")?.value || "all";
+    const ben = $("#exp-filter-ben")?.value || "all";
+    const src = $("#exp-filter-source")?.value || "all";
+    const qs = new URLSearchParams({ month });
+    if (scope) qs.set("scope", scope);
+    if (cat && cat !== "all") qs.set("category", cat);
+    if (payer && payer !== "all") qs.set("paid_by", payer);
+    if (ben && ben !== "all") qs.set("beneficiary", ben);
+    if (src && src !== "all") qs.set("source", src);
+    return qs;
+  }
+
   async function loadExpensesTab(subtab = null) {
     const monthInp = $("#exp-month-picker");
     if (monthInp && !monthInp.value) monthInp.value = currentMonthIso();
     const dateInp = $("#exp-add-date");
     if (dateInp && !dateInp.value) dateInp.value = todayIso();
 
-    const month = monthInp?.value || currentMonthIso();
-    const scope = $("#exp-filter-scope")?.value || "";
-    const cat = $("#exp-filter-cat")?.value || "all";
-    const payer = $("#exp-filter-payer")?.value || "all";
-    const qs = new URLSearchParams({ month });
-    if (scope) qs.set("scope", scope);
-    if (cat && cat !== "all") qs.set("category", cat);
-    if (payer && payer !== "all") qs.set("paid_by", payer);
-
+    const qs = buildExpensesFilterQuery();
     try {
       const data = await apiJson(`/api/expenses/overview?${qs.toString()}`);
       expensesCache = data;
@@ -195,28 +254,39 @@
       el.hidden = !data.debug_mode;
     });
 
+    const momPct = an.mom_delta_pct;
+    const momBadge =
+      momPct === null || momPct === undefined
+        ? `<span class="muted-note">Wpisów: ${an.expenses_count ?? 0}</span>`
+        : `<span class="pill ${momPct > 10 ? "pill-warn" : momPct < 0 ? "pill-ok" : "pill-muted"}" style="font-size:11px;padding:1px 6px">${momPct > 0 ? "▲ +" : momPct < 0 ? "▼ " : ""}${momPct}% vs ${esc(an.prev_month || "")}</span> • ${an.expenses_count ?? 0} poz.`;
+
+    const varSub =
+      (an.variable_recurring_count || 0) > 0
+        ? `Stałe: ${an.fixed_recurring_count ?? 0} • Zmienne: ${an.variable_recurring_count} (~${fmtPln(an.estimated_variable_monthly_pln || 0)}/mies.)`
+        : `Aktywnych reguł: ${an.recurring_active_count ?? 0} (znormalizowane / mies.)`;
+
     const kpi = $("#exp-kpi-cards");
     if (kpi) {
       kpi.innerHTML = `
         <div class="kpi-card">
           <div class="kpi-title">💰 Suma w miesiącu (${esc(an.month || "")})</div>
           <div class="kpi-value">${fmtPln(an.total_pln)}</div>
-          <div class="kpi-sub">Wpisów: ${an.expenses_count ?? 0}</div>
+          <div class="kpi-sub">${momBadge}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">🧾 Wydatki pojedyncze</div>
           <div class="kpi-value">${fmtPln(an.one_off_pln)}</div>
-          <div class="kpi-sub">Zakupy, paragony, wyjścia</div>
+          <div class="kpi-sub">W tym paragony OCR: <strong>${an.receipts_count ?? 0}</strong></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">🔁 Powtarzalne zaksięgowane</div>
           <div class="kpi-value">${fmtPln(an.recurring_actual_pln)}</div>
-          <div class="kpi-sub">Z aktywnych reguł (${an.recurring_active_count ?? 0})</div>
+          <div class="kpi-sub">Stałe: ${an.fixed_recurring_count ?? 0} • Zmienne: ${an.variable_recurring_count ?? 0}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-title">📅 Stałe zobowiązania / mies.</div>
           <div class="kpi-value">${fmtPln(an.recurring_monthly_commitment_pln)}</div>
-          <div class="kpi-sub">Znormalizowane (mies./kwart./roczne)</div>
+          <div class="kpi-sub">${varSub}</div>
         </div>
       `;
     }
@@ -243,14 +313,70 @@
       }
     }
 
+    const benBox = $("#exp-beneficiaries-bars");
+    if (benBox) {
+      const bens = an.by_beneficiary || [];
+      if (!bens.length) {
+        benBox.innerHTML = `<div class="muted-note">Brak danych w tym miesiącu.</div>`;
+      } else {
+        benBox.innerHTML = bens
+          .map(
+            (b) => `<div style="margin-bottom:7px">
+              <div style="display:flex;justify-content:space-between;font-size:13px">
+                <span><strong>${esc(benLbl(b.beneficiary, b.label))}</strong> <span class="muted-note">(${b.count})</span></span>
+                <span><strong>${fmtPln(b.amount)}</strong> <span class="muted-note">(${b.pct}%)</span></span>
+              </div>
+              <div style="height:6px;background:rgba(148,163,184,.18);border-radius:4px;overflow:hidden;margin-top:3px">
+                <div style="height:100%;width:${Math.max(2, Math.min(100, b.pct))}%;background:#a78bfa;border-radius:4px"></div>
+              </div>
+            </div>`
+          )
+          .join("");
+      }
+    }
+
     const payerBox = $("#exp-payers-box");
     if (payerBox) {
       const payers = an.by_payer || [];
       payerBox.innerHTML = payers.length
         ? payers
-            .map((p) => `<span class="pill pill-blue">👤 ${esc(p.paid_by)}: <strong>${fmtPln(p.amount)}</strong></span>`)
+            .map((p) => `<span class="pill pill-blue">👤 ${esc(payerLbl(p.paid_by))}: <strong>${fmtPln(p.amount)}</strong></span>`)
             .join("")
         : `<span class="muted-note">Brak danych płatników w tym miesiącu.</span>`;
+    }
+
+    const settleBox = $("#exp-settlement-box");
+    if (settleBox) {
+      const st = an.settlement || {};
+      const sharedTot = Number(st.shared_total_pln || 0);
+      const tAmt = Number(st.transfer_amount_pln || 0);
+      if (sharedTot <= 0 && tAmt <= 0) {
+        settleBox.innerHTML = `<div class="muted-note" style="font-size:12px">Brak wspólnych wydatków (Wspólne / Dom / Romek) do rozliczenia w tym miesiącu.</div>`;
+      } else {
+        const balanceLine =
+          tAmt > 0 && st.transfer_from && st.transfer_to
+            ? `<div class="mt-4"><strong>Wyrównanie 50/50:</strong> <span class="pill pill-warn">${esc(payerLbl(st.transfer_from))} → ${esc(payerLbl(st.transfer_to))}: <strong>${fmtPln(tAmt)}</strong></span></div>`
+            : `<div class="mt-4"><span class="pill pill-ok">✅ Wspólne wydatki rozliczone po równo</span></div>`;
+        settleBox.innerHTML = `<div class="alert alert-info" style="margin:0;padding:10px 12px;font-size:12.5px">
+          <div>Wspólne + Dom + Romek: <strong>${fmtPln(sharedTot)}</strong> (Przemek: ${fmtPln(st.shared_paid_przemek_pln || 0)}, Marta: ${fmtPln(st.shared_paid_marta_pln || 0)})</div>
+          ${balanceLine}
+        </div>`;
+      }
+    }
+
+    const merchBox = $("#exp-merchants-box");
+    if (merchBox) {
+      const merchs = an.top_merchants || [];
+      merchBox.innerHTML = merchs.length
+        ? merchs
+            .map(
+              (m) => `<div class="kv-row">
+                <span>🏪 <strong>${esc(m.merchant)}</strong> <span class="muted-note">(${m.count}×)</span></span>
+                <span><strong>${fmtPln(m.amount)}</strong></span>
+              </div>`
+            )
+            .join("")
+        : `<div class="muted-note">Brak sklepów / odbiorców w wybranym miesiącu.</div>`;
     }
 
     const trendBox = $("#exp-trend-chart");
@@ -281,14 +407,17 @@
     if (upBox) {
       const ups = an.upcoming_14d || [];
       if (!ups.length) {
-        upBox.innerHTML = `<div class="muted-note">Brak stałych płatności w najbliższych 14 dniach.</div>`;
+        upBox.innerHTML = `<div class="muted-note">Brak stałych ani zmiennych płatności w najbliższych 14 dniach.</div>`;
       } else {
         upBox.innerHTML = ups
           .map((u) => {
             const dLbl = u.days_until === 0 ? "dzisiaj" : u.days_until === 1 ? "jutro" : u.days_until < 0 ? `${Math.abs(u.days_until)} dni po terminie` : `za ${u.days_until} dni`;
+            const amtHtml = u.is_variable_amount
+              ? `<span class="pill pill-warn" style="font-size:11px">〰️ Zmienna${u.last_actual_amount ? ` (ost. ${fmtPln(u.last_actual_amount, u.currency)})` : ""}</span>`
+              : `<strong>${fmtPln(u.amount, u.currency)}</strong>`;
             return `<div class="kv-row">
               <span><strong>${esc(u.title)}</strong> <span class="pill ${u.days_until <= 2 ? "pill-warn" : "pill-muted"}">${esc(u.next_due_date)} (${esc(dLbl)})</span></span>
-              <span><strong>${fmtPln(u.amount, u.currency)}</strong> <button type="button" class="btn btn-secondary btn-sm" data-rec-log-now="${u.recurring_id}" style="margin-left:6px">💸 Zaksięguj</button></span>
+              <span>${amtHtml} <button type="button" class="btn btn-secondary btn-sm" data-rec-log-now="${u.recurring_id}" style="margin-left:6px">💸 Zaksięguj</button></span>
             </div>`;
           })
           .join("");
@@ -301,16 +430,17 @@
     if (!tbody) return;
     const rows = data.expenses || [];
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków w wybranym okresie. Dodaj wydatek powyżej lub wyślij zdjęcie paragonu do Alfreda na Signalu!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków spełniających filtry. Dodaj wydatek ręcznie, wgraj paragon powyżej lub wyślij zdjęcie paragonu na Signalu!</td></tr>`;
       return;
     }
     tbody.innerHTML = rows
       .map((ex) => {
         const recBtn = ex.receipt_asset_uri
-          ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd zapisanego lokalnie paragonu i pozycji OCR">🧾 Paragon</button>`
+          ? `<button type="button" class="btn btn-secondary btn-sm" data-exp-receipt-id="${ex.expense_id}" title="Podgląd zapisanego lokalnie paragonu i pozycji OCR">🧾</button>`
           : "";
         const recTag = ex.recurring_id ? ' <span class="pill pill-purple" style="font-size:10px;padding:1px 5px">🔁 stały</span>' : "";
         const l3Tag = ex.l3_fact_id ? ` <span class="pill pill-muted" style="font-size:10px;padding:1px 5px">🧠 L3 #${ex.l3_fact_id}</span>` : "";
+        const srcLbl = SOURCE_LABELS[ex.source] || ex.source || "manual";
         return `<tr data-exp-id="${ex.expense_id}">
           <td style="white-space:nowrap">${esc(ex.expense_date || "—")}</td>
           <td>
@@ -320,12 +450,17 @@
           </td>
           <td style="white-space:nowrap"><strong>${fmtPln(ex.amount, ex.currency)}</strong></td>
           <td><span class="pill pill-muted">${esc(ex.category)}</span></td>
-          <td><span class="pill pill-blue">${esc(ex.paid_by)}</span><div class="muted-note" style="font-size:11px">${esc(ex.source)}</div></td>
-          <td>${scopePillHtml(ex.scope)}${l3Tag}</td>
+          <td style="white-space:nowrap">
+            <span class="pill pill-blue" title="Płatnik (kto zapłacił)">👤 ${esc(payerLbl(ex.paid_by))}</span>
+            <span class="muted-note" style="margin:0 2px">→</span>
+            <span class="pill pill-purple" title="Kogo / czego dotyczy wydatek">${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</span>
+          </td>
+          <td>${scopePillHtml(ex.scope)}<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(srcLbl)}${l3Tag}</div></td>
           <td style="white-space:nowrap">
             <div class="btn-row" style="gap:4px">
               ${recBtn}
-              <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}" title="Edytuj">✏️</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-exp-edit="${ex.expense_id}" title="Edytuj wszystkie pola wydatku">✏️</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-exp-dup="${ex.expense_id}" title="Duplikuj jako nowy wydatek z dzisiejszą datą">📋</button>
               <button type="button" class="btn btn-danger btn-sm" data-exp-del="${ex.expense_id}" title="Usuń">🗑️</button>
             </div>
           </td>
@@ -337,32 +472,68 @@
   function renderRecurringExpensesTable(data) {
     const tbody = $("#expenses-recurring-tbody");
     if (!tbody) return;
-    const rows = data.recurring || [];
+    let rows = Array.from(data.recurring || []);
+    const fPayer = $("#rec-filter-payer")?.value || "all";
+    const fBen = $("#rec-filter-ben")?.value || "all";
+    const fType = $("#rec-filter-type")?.value || "all";
+    if (fPayer !== "all") rows = rows.filter((r) => String(r.paid_by || "").toLowerCase() === fPayer);
+    if (fBen !== "all") rows = rows.filter((r) => String(r.beneficiary || "").toLowerCase() === fBen);
+    if (fType === "fixed") rows = rows.filter((r) => !r.is_variable_amount);
+    else if (fType === "variable") rows = rows.filter((r) => r.is_variable_amount);
+    else if (fType === "active") rows = rows.filter((r) => r.active);
+    else if (fType === "paused") rows = rows.filter((r) => !r.active);
+
     if (!rows.length) {
-      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak zdefiniowanych wydatków powtarzalnych (np. czynsz, przedszkole, internet, subskrypcje). Dodaj pierwszy powyżej!</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="muted-note">Brak wydatków powtarzalnych spełniających filtry (np. czynsz, prąd o zmiennej kwocie, przedszkole, subskrypcje).</td></tr>`;
       return;
     }
+    const todayStr = todayIso();
     tbody.innerHTML = rows
       .map((r) => {
-        const cadLbl = CADENCE_LABELS[r.cadence] || r.cadence;
+        const cadBase = CADENCE_LABELS[r.cadence] || r.cadence;
+        const cadLbl = (r.interval_count || 1) > 1 ? `co ${r.interval_count}× ${cadBase.toLowerCase().replace(/^co\s+/, "")}` : cadBase;
         const domLbl = r.day_of_month ? ` (dzień ${r.day_of_month}.)` : "";
+        const isOverdue = r.active && r.next_due_date && r.next_due_date < todayStr;
+        const dueStatus = r.paid_this_month
+          ? '<div class="mt-4"><span class="pill pill-ok" style="font-size:10px;padding:1px 5px">✅ Opłacone w tym mies.</span></div>'
+          : isOverdue
+          ? '<div class="mt-4"><span class="pill pill-warn" style="font-size:10px;padding:1px 5px">⚠️ Termin minął</span></div>'
+          : "";
+        let amtCell = "";
+        if (r.is_variable_amount) {
+          const hist = [];
+          if (r.last_actual_amount != null) hist.push(`ost: ${fmtPln(r.last_actual_amount, r.currency)}`);
+          if (r.avg_actual_amount != null) hist.push(`śr: ${fmtPln(r.avg_actual_amount, r.currency)}`);
+          amtCell = `<span class="pill pill-warn">〰️ Kwota zmienna</span>` + (hist.length ? `<div class="muted-note" style="font-size:11px;margin-top:3px">${esc(hist.join(" • "))}</div>` : `<div class="muted-note" style="font-size:11px;margin-top:3px">Podaj przy księgowaniu</div>`);
+        } else {
+          amtCell = `<strong>${fmtPln(r.amount, r.currency)}</strong><div class="muted-note" style="font-size:11px">~${fmtPln(r.monthly_equivalent, r.currency)}/mies.</div>`;
+        }
         return `<tr data-rec-id="${r.recurring_id}" style="${r.active ? "" : "opacity:.55"}">
-          <td style="white-space:nowrap"><strong>${esc(r.next_due_date || "—")}</strong></td>
+          <td style="white-space:nowrap"><strong>${esc(r.next_due_date || "—")}</strong>${dueStatus}</td>
           <td>
             <div style="font-weight:600">${esc(r.title)}</div>
             ${r.merchant ? `<div class="muted-note" style="font-size:11px">🏪 ${esc(r.merchant)}</div>` : ""}
+            ${r.end_date ? `<div class="muted-note" style="font-size:11px">🏁 Do: ${esc(r.end_date)}</div>` : ""}
             ${r.notes ? `<div class="muted-note" style="font-size:11px">${esc(r.notes)}</div>` : ""}
           </td>
-          <td style="white-space:nowrap">
-            <strong>${fmtPln(r.amount, r.currency)}</strong>
-            <div class="muted-note" style="font-size:11px">~${fmtPln(r.monthly_equivalent, r.currency)}/mies.</div>
+          <td style="white-space:nowrap">${amtCell}</td>
+          <td>
+            <span class="pill pill-purple">${esc(cadLbl)}${esc(domLbl)}</span>
+            <div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Przypomnienie / ręczne"} • -${r.remind_days_before}d</div>
           </td>
-          <td><span class="pill pill-purple">${esc(cadLbl)}${esc(domLbl)}</span><div class="muted-note" style="font-size:11px">${r.auto_log ? "⚙️ Auto-księgowanie" : "🔔 Tylko przypomnienie"} • -${r.remind_days_before}d</div></td>
-          <td><span class="pill pill-muted">${esc(r.category)}</span> • <span class="pill pill-blue">${esc(r.paid_by)}</span></td>
+          <td>
+            <div><span class="pill pill-muted">${esc(r.category)}</span></div>
+            <div class="mt-4" style="white-space:nowrap">
+              <span class="pill pill-blue" title="Płatnik">👤 ${esc(payerLbl(r.paid_by))}</span>
+              <span class="muted-note">→</span>
+              <span class="pill pill-purple" title="Dotyczy">${esc(benLbl(r.beneficiary, r.beneficiary_label))}</span>
+            </div>
+          </td>
           <td>${scopePillHtml(r.scope)} ${r.active ? '<span class="pill pill-ok">Aktywny</span>' : '<span class="pill pill-muted">Wstrzymany</span>'}</td>
           <td style="white-space:nowrap">
             <div class="btn-row" style="gap:4px">
-              <button type="button" class="btn btn-primary btn-sm" data-rec-log-now="${r.recurring_id}" title="Zaksięguj bieżącą ratę teraz">💸</button>
+              <button type="button" class="btn btn-primary btn-sm" data-rec-log-now="${r.recurring_id}" title="${r.is_variable_amount ? "Podaj kwotę i zaksięguj bieżący rachunek" : "Zaksięguj bieżącą ratę teraz"}">💸</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-rec-edit="${r.recurring_id}" title="Edytuj wszystkie pola wydatku powtarzalnego">✏️</button>
               <button type="button" class="btn btn-secondary btn-sm" data-rec-toggle="${r.recurring_id}" data-next-active="${r.active ? "0" : "1"}" title="${r.active ? "Wstrzymaj" : "Aktywuj"}">${r.active ? "⏸️" : "▶️"}</button>
               <button type="button" class="btn btn-danger btn-sm" data-rec-del="${r.recurring_id}" title="Usuń">🗑️</button>
             </div>
@@ -370,6 +541,213 @@
         </tr>`;
       })
       .join("");
+  }
+
+  function clearPendingReceiptAttachment() {
+    if ($("#exp-add-receipt-uri")) $("#exp-add-receipt-uri").value = "";
+    pendingReceiptItems = [];
+    $("#exp-add-receipt-badge")?.classList.add("hidden");
+    const st = $("#exp-receipt-upload-status");
+    if (st) st.innerHTML = "";
+  }
+
+  async function handleReceiptFileUpload(file) {
+    if (!file) return;
+    const statusBox = $("#exp-receipt-upload-status");
+    const payer = $("#exp-receipt-payer")?.value || "przemek";
+    const ben = $("#exp-receipt-ben")?.value || "";
+    const scope = $("#exp-receipt-scope")?.value || "HOUSEHOLD";
+    const autoSave = !!$("#exp-receipt-autosave")?.checked;
+
+    if (statusBox) {
+      statusBox.innerHTML = `<div class="alert alert-info">🔍 Przesyłanie paragonu <strong>${esc(file.name || "paragon.jpg")}</strong> i lokalny odczyt OCR (Gemma-4-12B, 0 chmury)…</div>`;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      const res = await apiJson("/api/expenses/receipt/parse", {
+        method: "POST",
+        body: JSON.stringify({
+          image_b64: dataUrl,
+          filename: file.name || "paragon.jpg",
+          mime: file.type || "image/jpeg",
+          paid_by: payer,
+          beneficiary: ben,
+          scope,
+          auto_save: autoSave,
+          run_ocr: true,
+        }),
+      });
+      const sug = res.suggested || {};
+      const imgUrl = `/api/assets/local?uri=${encodeURIComponent(sug.receipt_asset_uri || "")}`;
+
+      if (res.saved && res.expense) {
+        clearPendingReceiptAttachment();
+        showToast(`🧾 Zapisano wydatek #${res.expense.expense_id}: ${res.expense.title} (${fmtPln(res.expense.amount, res.expense.currency)})`);
+        if (statusBox) {
+          statusBox.innerHTML = `<div class="alert alert-ok" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+            <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:72px;max-height:96px;border-radius:6px;border:1px solid var(--border)" /></a>
+            <div>
+              <strong>✅ Automatycznie zapisano wydatek pojedynczy #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong>
+              <div class="muted-note mt-4">Płatnik: ${esc(payerLbl(res.expense.paid_by))} • Dotyczy: ${esc(benLbl(res.expense.beneficiary, res.expense.beneficiary_label))} • Plik: <code>${esc(sug.receipt_asset_uri)}</code></div>
+            </div>
+          </div>`;
+        }
+        await loadExpensesTab();
+        return;
+      }
+
+      // Pre-fill single expense form so user can verify/tweak all fields before clicking Save
+      if ($("#exp-add-title")) $("#exp-add-title").value = sug.title || "";
+      if ($("#exp-add-amount")) $("#exp-add-amount").value = sug.amount != null ? String(sug.amount) : "";
+      if ($("#exp-add-currency") && sug.currency) $("#exp-add-currency").value = sug.currency;
+      if ($("#exp-add-cat") && sug.category) $("#exp-add-cat").value = sug.category;
+      if ($("#exp-add-merchant")) $("#exp-add-merchant").value = sug.merchant || "";
+      if ($("#exp-add-payer") && sug.paid_by) $("#exp-add-payer").value = sug.paid_by;
+      if ($("#exp-add-ben") && sug.beneficiary) $("#exp-add-ben").value = sug.beneficiary;
+      if ($("#exp-add-date") && sug.expense_date) $("#exp-add-date").value = sug.expense_date;
+      if ($("#exp-add-scope") && sug.scope) $("#exp-add-scope").value = sug.scope;
+      if ($("#exp-add-notes")) $("#exp-add-notes").value = sug.notes || "";
+      if ($("#exp-add-receipt-uri")) $("#exp-add-receipt-uri").value = sug.receipt_asset_uri || "";
+      pendingReceiptItems = Array.isArray(sug.items) ? sug.items : [];
+      $("#exp-add-receipt-badge")?.classList.remove("hidden");
+
+      const sumBadge = sug.needs_review
+        ? `<span class="pill pill-warn">⚠️ Różnica sumy pozycji (${fmtPln(sug.items_sum, sug.currency)}) — sprawdź kwotę</span>`
+        : sug.items_sum != null
+        ? `<span class="pill pill-ok">✅ Suma ${pendingReceiptItems.length} pozycji zgodna (${fmtPln(sug.items_sum, sug.currency)})</span>`
+        : "";
+      const itemsPreview = pendingReceiptItems.length
+        ? `<div class="muted-note mt-4" style="font-size:12px">Pozycje (${pendingReceiptItems.length}): ${pendingReceiptItems.slice(0, 6).map((it) => esc(`${it.name || it.raw_name || "?"} (${it.amount ?? it.price ?? "?"})`)).join(", ")}${pendingReceiptItems.length > 6 ? "…" : ""}</div>`
+        : "";
+      const ocrWarn = !res.ocr_ok
+        ? `<div class="muted-note mt-4" style="color:var(--warn)">⚠️ Odczyt OCR niedostępny (${esc(res.ocr_error || "brak danych")}) — zdjęcie paragonu zostało zapisane, wpisz kwotę ręcznie poniżej i kliknij „Zapisz wydatek”.</div>`
+        : `<div class="muted-note mt-4">Formularz poniżej został wypełniony danymi z paragonu — sprawdź Płatnika, „Dotyczy” oraz kwotę i kliknij <strong>➕ Zapisz wydatek</strong>.</div>`;
+
+      if (statusBox) {
+        statusBox.innerHTML = `<div class="alert alert-info" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
+          <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:86px;max-height:115px;border-radius:6px;border:1px solid var(--border)" /></a>
+          <div style="flex:1;min-width:220px">
+            <div><strong>🧾 Paragon wczytany: ${esc(sug.merchant || sug.title || "Paragon")}</strong> ${sug.amount != null ? `— <strong>${fmtPln(sug.amount, sug.currency)}</strong>` : ""} ${sumBadge}</div>
+            ${ocrWarn}
+            ${itemsPreview}
+          </div>
+        </div>`;
+      }
+      $("#exp-add-amount")?.focus();
+      showToast(res.ocr_ok ? "🧾 Paragon odczytany — sprawdź i kliknij Zapisz wydatek" : "📷 Paragon wgrany — uzupełnij kwotę poniżej");
+    } catch (err) {
+      if (statusBox) statusBox.innerHTML = `<div class="alert alert-err">❌ Błąd przesyłania paragonu: ${esc(err.message)}</div>`;
+      showToast(err.message, true);
+    }
+  }
+
+  function openExpenseEditModal(expenseId) {
+    const ex = (expensesCache?.expenses || []).find((x) => x.expense_id === Number(expenseId));
+    if (!ex) return;
+    $("#exp-edit-id").value = String(ex.expense_id);
+    $("#exp-edit-title").value = ex.title || "";
+    $("#exp-edit-amount").value = String(ex.amount ?? "");
+    $("#exp-edit-currency").value = ex.currency || "PLN";
+    $("#exp-edit-cat").value = ex.category || "inne";
+    $("#exp-edit-merchant").value = ex.merchant || "";
+    $("#exp-edit-payer").value = ex.paid_by || "przemek";
+    $("#exp-edit-ben").value = ex.beneficiary || "wspolne";
+    $("#exp-edit-date").value = ex.expense_date || todayIso();
+    $("#exp-edit-scope").value = ex.scope || "HOUSEHOLD";
+    $("#exp-edit-notes").value = ex.notes || "";
+    $("#exp-edit-receipt-uri").value = ex.receipt_asset_uri || "";
+    updateEditReceiptInfo(ex.receipt_asset_uri || "");
+    $("#exp-edit-modal-title").textContent = `✏️ Edycja wydatku #${ex.expense_id}`;
+    $("#expense-edit-modal")?.classList.remove("hidden");
+  }
+
+  function updateEditReceiptInfo(uri) {
+    const info = $("#exp-edit-receipt-info");
+    const remBtn = $("#btn-exp-edit-receipt-remove");
+    if (uri) {
+      const url = `/api/assets/local?uri=${encodeURIComponent(uri)}`;
+      if (info) info.innerHTML = `<a href="${url}" target="_blank" rel="noopener">🧾 Zobacz paragon</a> (<code>${esc(uri)}</code>)`;
+      remBtn?.classList.remove("hidden");
+    } else {
+      if (info) info.textContent = "Brak załączonego paragonu";
+      remBtn?.classList.add("hidden");
+    }
+  }
+
+  function syncRecVariableInputs(prefix) {
+    const isVar = !!$(`#${prefix}-variable`)?.checked;
+    const amtEl = $(`#${prefix}-amount`);
+    const autoEl = $(`#${prefix}-autolog`);
+    if (amtEl) {
+      amtEl.disabled = isVar;
+      if (isVar) amtEl.value = "";
+      amtEl.placeholder = isVar ? "Kwota zmienna" : "Kwota (puste = zmienna)";
+    }
+    if (autoEl && isVar) {
+      autoEl.checked = false;
+      autoEl.disabled = true;
+    } else if (autoEl) {
+      autoEl.disabled = false;
+    }
+  }
+
+  function openRecurringEditModal(recurringId) {
+    const r = (expensesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId));
+    if (!r) return;
+    $("#rec-edit-id").value = String(r.recurring_id);
+    $("#rec-edit-title").value = r.title || "";
+    $("#rec-edit-variable").checked = !!r.is_variable_amount;
+    $("#rec-edit-amount").value = r.amount != null ? String(r.amount) : "";
+    $("#rec-edit-currency").value = r.currency || "PLN";
+    $("#rec-edit-cat").value = r.category || "dom i rachunki";
+    $("#rec-edit-merchant").value = r.merchant || "";
+    $("#rec-edit-payer").value = r.paid_by || "przemek";
+    $("#rec-edit-ben").value = r.beneficiary || "dom";
+    $("#rec-edit-cadence").value = r.cadence || "monthly";
+    $("#rec-edit-interval").value = String(r.interval_count || 1);
+    $("#rec-edit-dom").value = r.day_of_month != null ? String(r.day_of_month) : "";
+    $("#rec-edit-start-date").value = r.start_date || todayIso();
+    $("#rec-edit-next-due").value = r.next_due_date || todayIso();
+    $("#rec-edit-end-date").value = r.end_date || "";
+    $("#rec-edit-scope").value = r.scope || "HOUSEHOLD";
+    $("#rec-edit-remind").value = String(r.remind_days_before ?? 3);
+    $("#rec-edit-autolog").checked = !!r.auto_log;
+    $("#rec-edit-active").checked = !!r.active;
+    $("#rec-edit-notes").value = r.notes || "";
+    syncRecVariableInputs("rec-edit");
+    $("#rec-edit-modal-title").textContent = `✏️ Edycja wydatku powtarzalnego #${r.recurring_id}`;
+    $("#recurring-edit-modal")?.classList.remove("hidden");
+  }
+
+  function openRecurringLogModal(recurringId) {
+    const r = (expensesCache?.recurring || []).find((x) => x.recurring_id === Number(recurringId)) ||
+      (expensesCache?.analytics?.upcoming_14d || []).find((x) => x.recurring_id === Number(recurringId));
+    if (!r) return;
+    $("#rec-log-id").value = String(r.recurring_id);
+    $("#rec-log-title-sub").textContent = `${r.title} • termin: ${r.next_due_date || todayIso()}`;
+    const defAmt = r.amount != null ? r.amount : (r.last_actual_amount != null ? r.last_actual_amount : "");
+    $("#rec-log-amount").value = defAmt !== "" ? String(defAmt) : "";
+    $("#rec-log-date").value = r.next_due_date || todayIso();
+    $("#rec-log-payer").value = r.paid_by || "przemek";
+    $("#rec-log-ben").value = r.beneficiary || "dom";
+    $("#rec-log-notes").value = r.notes || "";
+    const hint = $("#rec-log-hint");
+    if (hint) {
+      if (r.is_variable_amount) {
+        hint.innerHTML = r.last_actual_amount != null
+          ? `〰️ <strong>Rachunek o zmiennej kwocie.</strong> Podpowiedź z poprzedniego okresu: <strong>${fmtPln(r.last_actual_amount, r.currency)}</strong>${r.avg_actual_amount != null ? ` (średnia: ${fmtPln(r.avg_actual_amount, r.currency)})` : ""}. Wpisz rzeczywistą kwotę z faktury.`
+          : `〰️ <strong>Rachunek o zmiennej kwocie.</strong> Wpisz rzeczywistą kwotę z bieżącej faktury — po zapisie termin przesunie się na kolejny okres.`;
+      } else {
+        hint.innerHTML = `Stała kwota reguły: <strong>${fmtPln(r.amount, r.currency)}</strong> (możesz ją skorygować dla tej jednej płatności).`;
+      }
+    }
+    $("#recurring-log-modal")?.classList.remove("hidden");
+    setTimeout(() => $("#rec-log-amount")?.focus(), 40);
+  }
+
+  function exportExpensesCsv() {
+    const qs = buildExpensesFilterQuery();
+    window.location.href = `/api/expenses/export.csv?${qs.toString()}`;
   }
 
   function showReceiptPreview(expenseId) {
@@ -380,7 +758,12 @@
     const imgUrl = `/api/assets/local?uri=${encodeURIComponent(ex.receipt_asset_uri || "")}`;
     const itemsHtml = (ex.items || []).length
       ? `<ul style="margin:6px 0 0 18px;font-size:12px">${ex.items
-          .map((it) => `<li>${esc(typeof it === "object" ? `${it.name || "?"} — ${it.price ?? ""}` : String(it))}</li>`)
+          .map((it) => {
+            if (typeof it !== "object" || !it) return `<li>${esc(String(it))}</li>`;
+            const nm = it.name || it.raw_name || "?";
+            const pr = it.amount != null ? it.amount : it.price;
+            return `<li>${esc(nm)}${pr != null ? ` — <strong>${fmtPln(pr, ex.currency)}</strong>` : ""}</li>`;
+          })
           .join("")}</ul>`
       : "";
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
@@ -390,7 +773,7 @@
           <strong>🧾 ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(ex.expense_date)})</strong>
           <button type="button" class="btn btn-secondary btn-sm" id="btn-exp-receipt-close">✕ Zamknij</button>
         </div>
-        <div class="muted-note mt-4">Plik lokalny na hoście: <code>${esc(ex.receipt_asset_uri)}</code></div>
+        <div class="muted-note mt-4">Płatnik: <strong>${esc(payerLbl(ex.paid_by))}</strong> • Dotyczy: <strong>${esc(benLbl(ex.beneficiary, ex.beneficiary_label))}</strong> • Plik: <code>${esc(ex.receipt_asset_uri)}</code></div>
         ${itemsHtml}
       </div>
     </div>`;
@@ -448,24 +831,100 @@
       }
     });
 
-    // Expenses filters & forms
-    ["#exp-month-picker", "#exp-filter-scope", "#exp-filter-cat", "#exp-filter-payer"].forEach((sel) => {
+    // Expenses filters, month nav, CSV export, receipt upload & forms
+    ["#exp-month-picker", "#exp-filter-scope", "#exp-filter-cat", "#exp-filter-payer", "#exp-filter-ben", "#exp-filter-source"].forEach((sel) => {
       $(sel)?.addEventListener("change", () => loadExpensesTab());
     });
+    ["#rec-filter-payer", "#rec-filter-ben", "#rec-filter-type"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => {
+        if (expensesCache) renderRecurringExpensesTable(expensesCache);
+      });
+    });
+
+    $("#btn-exp-month-prev")?.addEventListener("click", () => {
+      const el = $("#exp-month-picker");
+      if (el) {
+        el.value = shiftMonthIso(el.value || currentMonthIso(), -1);
+        loadExpensesTab();
+      }
+    });
+    $("#btn-exp-month-next")?.addEventListener("click", () => {
+      const el = $("#exp-month-picker");
+      if (el) {
+        el.value = shiftMonthIso(el.value || currentMonthIso(), 1);
+        loadExpensesTab();
+      }
+    });
+    $("#btn-exp-month-today")?.addEventListener("click", () => {
+      const el = $("#exp-month-picker");
+      if (el) {
+        el.value = currentMonthIso();
+        loadExpensesTab();
+      }
+    });
+    $("#btn-exp-export-csv")?.addEventListener("click", exportExpensesCsv);
+    $("#btn-exp-export-csv-single")?.addEventListener("click", exportExpensesCsv);
+
+    // Receipt upload dropzone (browse, drag & drop, clipboard paste)
+    const dropzone = $("#exp-receipt-dropzone");
+    const recFileInp = $("#exp-receipt-file");
+    $("#btn-exp-receipt-browse")?.addEventListener("click", () => recFileInp?.click());
+    dropzone?.addEventListener("click", () => recFileInp?.click());
+    recFileInp?.addEventListener("change", async () => {
+      const f = recFileInp.files?.[0];
+      recFileInp.value = "";
+      if (f) await handleReceiptFileUpload(f);
+    });
+    dropzone?.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.style.borderColor = "var(--accent)";
+    });
+    dropzone?.addEventListener("dragleave", () => {
+      dropzone.style.borderColor = "var(--border)";
+    });
+    dropzone?.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      dropzone.style.borderColor = "var(--border)";
+      const f = e.dataTransfer?.files?.[0];
+      if (f) await handleReceiptFileUpload(f);
+    });
+    document.addEventListener("paste", async (e) => {
+      const expTab = $("#tab-expenses");
+      const singleSub = $("#subpanel-expenses-single");
+      if (!expTab?.classList.contains("active") || !singleSub?.classList.contains("active")) return;
+      const items = e.clipboardData?.items || [];
+      for (const it of items) {
+        if (it.type && it.type.startsWith("image/")) {
+          const f = it.getAsFile();
+          if (f) {
+            e.preventDefault();
+            await handleReceiptFileUpload(f);
+            break;
+          }
+        }
+      }
+    });
+    $("#btn-exp-add-receipt-clear")?.addEventListener("click", clearPendingReceiptAttachment);
 
     $("#exp-add-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const recUri = ($("#exp-add-receipt-uri")?.value || "").trim() || null;
         await apiJson("/api/expenses/add", {
           method: "POST",
           body: JSON.stringify({
             title: ($("#exp-add-title")?.value || "").trim(),
             amount: ($("#exp-add-amount")?.value || "").trim(),
+            currency: $("#exp-add-currency")?.value || "PLN",
             category: $("#exp-add-cat")?.value || "",
             merchant: ($("#exp-add-merchant")?.value || "").trim(),
             paid_by: $("#exp-add-payer")?.value || "przemek",
+            beneficiary: $("#exp-add-ben")?.value || "wspolne",
             expense_date: $("#exp-add-date")?.value || todayIso(),
             scope: $("#exp-add-scope")?.value || "HOUSEHOLD",
+            source: recUri ? "receipt" : "manual",
+            receipt_asset_uri: recUri,
+            items: pendingReceiptItems.length ? pendingReceiptItems : undefined,
             notes: ($("#exp-add-notes")?.value || "").trim(),
           }),
         });
@@ -473,6 +932,7 @@
         $("#exp-add-amount").value = "";
         if ($("#exp-add-merchant")) $("#exp-add-merchant").value = "";
         if ($("#exp-add-notes")) $("#exp-add-notes").value = "";
+        clearPendingReceiptAttachment();
         showToast("💸 Zapisano wydatek");
         await loadExpensesTab();
       } catch (err) {
@@ -480,33 +940,189 @@
       }
     });
 
+    $("#rec-add-variable")?.addEventListener("change", () => syncRecVariableInputs("rec-add"));
+    $("#rec-edit-variable")?.addEventListener("change", () => syncRecVariableInputs("rec-edit"));
+
     $("#rec-add-form")?.addEventListener("submit", async (e) => {
       e.preventDefault();
       try {
+        const isVar = !!$("#rec-add-variable")?.checked || !($("#rec-add-amount")?.value || "").trim();
         await apiJson("/api/expenses/recurring/add", {
           method: "POST",
           body: JSON.stringify({
             title: ($("#rec-add-title")?.value || "").trim(),
-            amount: ($("#rec-add-amount")?.value || "").trim(),
+            is_variable_amount: isVar,
+            amount: isVar ? null : ($("#rec-add-amount")?.value || "").trim(),
+            currency: $("#rec-add-currency")?.value || "PLN",
             category: $("#rec-add-cat")?.value || "dom i rachunki",
             merchant: ($("#rec-add-merchant")?.value || "").trim(),
             cadence: $("#rec-add-cadence")?.value || "monthly",
+            interval_count: Number($("#rec-add-interval")?.value || 1),
             day_of_month: ($("#rec-add-dom")?.value || "").trim() || null,
-            paid_by: $("#rec-add-payer")?.value || "household",
+            paid_by: $("#rec-add-payer")?.value || "przemek",
+            beneficiary: $("#rec-add-ben")?.value || "dom",
             scope: $("#rec-add-scope")?.value || "HOUSEHOLD",
-            auto_log: !!$("#rec-add-autolog")?.checked,
+            auto_log: isVar ? false : !!$("#rec-add-autolog")?.checked,
             remind_days_before: Number($("#rec-add-remind")?.value || 3),
             notes: ($("#rec-add-notes")?.value || "").trim(),
           }),
         });
         $("#rec-add-title").value = "";
         $("#rec-add-amount").value = "";
+        if ($("#rec-add-variable")) $("#rec-add-variable").checked = false;
+        syncRecVariableInputs("rec-add");
         if ($("#rec-add-merchant")) $("#rec-add-merchant").value = "";
         if ($("#rec-add-notes")) $("#rec-add-notes").value = "";
         showToast("🔁 Dodano wydatek powtarzalny");
         await loadExpensesTab();
       } catch (err) {
         showToast(err.message, true);
+      }
+    });
+
+    // Modal wiring: Edit Single Expense
+    const closeExpModal = () => $("#expense-edit-modal")?.classList.add("hidden");
+    $("#btn-exp-edit-close")?.addEventListener("click", closeExpModal);
+    $("#btn-exp-edit-cancel")?.addEventListener("click", closeExpModal);
+    $("#expense-edit-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("#expense-edit-modal")) closeExpModal();
+    });
+    $("#btn-exp-edit-receipt-upload")?.addEventListener("click", () => $("#exp-edit-receipt-file")?.click());
+    $("#btn-exp-edit-receipt-remove")?.addEventListener("click", () => {
+      $("#exp-edit-receipt-uri").value = "";
+      updateEditReceiptInfo("");
+    });
+    $("#exp-edit-receipt-file")?.addEventListener("change", async () => {
+      const f = $("#exp-edit-receipt-file").files?.[0];
+      $("#exp-edit-receipt-file").value = "";
+      if (!f) return;
+      try {
+        showToast("📷 Przesyłanie paragonu…");
+        const dataUrl = await readFileAsDataUrl(f);
+        const r = await apiJson("/api/expenses/receipt/parse", {
+          method: "POST",
+          body: JSON.stringify({
+            image_b64: dataUrl,
+            filename: f.name || "paragon.jpg",
+            mime: f.type || "image/jpeg",
+            run_ocr: false,
+            auto_save: false,
+          }),
+        });
+        const uri = r.asset?.local_uri || "";
+        $("#exp-edit-receipt-uri").value = uri;
+        updateEditReceiptInfo(uri);
+        showToast("🧾 Załączono nowy paragon (kliknij Zapisz wydatek)");
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+    $("#expense-edit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await apiJson("/api/expenses/update", {
+          method: "POST",
+          body: JSON.stringify({
+            expense_id: Number($("#exp-edit-id").value),
+            title: ($("#exp-edit-title").value || "").trim(),
+            amount: ($("#exp-edit-amount").value || "").trim(),
+            currency: $("#exp-edit-currency").value || "PLN",
+            category: $("#exp-edit-cat").value || "inne",
+            merchant: ($("#exp-edit-merchant").value || "").trim(),
+            paid_by: $("#exp-edit-payer").value || "przemek",
+            beneficiary: $("#exp-edit-ben").value || "wspolne",
+            expense_date: $("#exp-edit-date").value || todayIso(),
+            scope: $("#exp-edit-scope").value || "HOUSEHOLD",
+            notes: ($("#exp-edit-notes").value || "").trim(),
+            receipt_asset_uri: ($("#exp-edit-receipt-uri").value || "").trim() || null,
+          }),
+        });
+        closeExpModal();
+        showToast("💾 Zapisano zmiany w wydatku");
+        await loadExpensesTab();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Modal wiring: Edit Recurring Expense
+    const closeRecModal = () => $("#recurring-edit-modal")?.classList.add("hidden");
+    $("#btn-rec-edit-close")?.addEventListener("click", closeRecModal);
+    $("#btn-rec-edit-cancel")?.addEventListener("click", closeRecModal);
+    $("#recurring-edit-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("#recurring-edit-modal")) closeRecModal();
+    });
+    $("#recurring-edit-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const isVar = !!$("#rec-edit-variable").checked || !($("#rec-edit-amount").value || "").trim();
+        await apiJson("/api/expenses/recurring/update", {
+          method: "POST",
+          body: JSON.stringify({
+            recurring_id: Number($("#rec-edit-id").value),
+            title: ($("#rec-edit-title").value || "").trim(),
+            is_variable_amount: isVar,
+            amount: isVar ? null : ($("#rec-edit-amount").value || "").trim(),
+            currency: $("#rec-edit-currency").value || "PLN",
+            category: $("#rec-edit-cat").value || "dom i rachunki",
+            merchant: ($("#rec-edit-merchant").value || "").trim(),
+            paid_by: $("#rec-edit-payer").value || "przemek",
+            beneficiary: $("#rec-edit-ben").value || "dom",
+            cadence: $("#rec-edit-cadence").value || "monthly",
+            interval_count: Number($("#rec-edit-interval").value || 1),
+            day_of_month: ($("#rec-edit-dom").value || "").trim() || null,
+            start_date: $("#rec-edit-start-date").value || null,
+            next_due_date: $("#rec-edit-next-due").value || null,
+            end_date: ($("#rec-edit-end-date").value || "").trim() || null,
+            scope: $("#rec-edit-scope").value || "HOUSEHOLD",
+            remind_days_before: Number($("#rec-edit-remind").value || 0),
+            auto_log: isVar ? false : !!$("#rec-edit-autolog").checked,
+            active: !!$("#rec-edit-active").checked,
+            notes: ($("#rec-edit-notes").value || "").trim(),
+          }),
+        });
+        closeRecModal();
+        showToast("💾 Zapisano zmiany w wydatku powtarzalnym");
+        await loadExpensesTab();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    // Modal wiring: Log Recurring Occurrence Now
+    const closeLogModal = () => $("#recurring-log-modal")?.classList.add("hidden");
+    $("#btn-rec-log-close")?.addEventListener("click", closeLogModal);
+    $("#btn-rec-log-cancel")?.addEventListener("click", closeLogModal);
+    $("#recurring-log-modal")?.addEventListener("click", (e) => {
+      if (e.target === $("#recurring-log-modal")) closeLogModal();
+    });
+    $("#recurring-log-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        const res = await apiJson("/api/expenses/recurring/log-now", {
+          method: "POST",
+          body: JSON.stringify({
+            recurring_id: Number($("#rec-log-id").value),
+            amount: ($("#rec-log-amount").value || "").trim(),
+            expense_date: $("#rec-log-date").value || todayIso(),
+            paid_by: $("#rec-log-payer").value || "przemek",
+            beneficiary: $("#rec-log-ben").value || "dom",
+            notes: ($("#rec-log-notes").value || "").trim(),
+          }),
+        });
+        closeLogModal();
+        showToast(`💸 Zaksięgowano płatność (kolejny termin: ${res.next_due_date || "—"})`);
+        await loadExpensesTab();
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeExpModal();
+        closeRecModal();
+        closeLogModal();
       }
     });
 
@@ -635,21 +1251,33 @@
 
       const eEdit = t.closest("[data-exp-edit]");
       if (eEdit) {
-        const eid = Number(eEdit.dataset.expEdit);
+        openExpenseEditModal(Number(eEdit.dataset.expEdit));
+        return;
+      }
+
+      const eDup = t.closest("[data-exp-dup]");
+      if (eDup) {
+        const eid = Number(eDup.dataset.expDup);
         const cur = (expensesCache?.expenses || []).find((x) => x.expense_id === eid);
         if (!cur) return;
-        const nTitle = window.prompt("Opis wydatku:", cur.title);
-        if (nTitle === null) return;
-        const nAmt = window.prompt("Kwota (PLN):", String(cur.amount));
-        if (nAmt === null) return;
-        const nCat = window.prompt("Kategoria:", cur.category);
-        if (nCat === null) return;
         try {
-          await apiJson("/api/expenses/update", {
+          await apiJson("/api/expenses/add", {
             method: "POST",
-            body: JSON.stringify({ expense_id: eid, title: nTitle, amount: nAmt, category: nCat }),
+            body: JSON.stringify({
+              title: cur.title,
+              amount: cur.amount,
+              currency: cur.currency,
+              category: cur.category,
+              merchant: cur.merchant,
+              paid_by: cur.paid_by,
+              beneficiary: cur.beneficiary,
+              expense_date: todayIso(),
+              scope: cur.scope,
+              source: "manual",
+              notes: cur.notes,
+            }),
           });
-          showToast("Zaktualizowano wydatek");
+          showToast(`📋 Zduplikowano wydatek „${cur.title}” na dzisiaj`);
           await loadExpensesTab();
         } catch (err) {
           showToast(err.message, true);
@@ -672,18 +1300,15 @@
         return;
       }
 
+      const rEdit = t.closest("[data-rec-edit]");
+      if (rEdit) {
+        openRecurringEditModal(Number(rEdit.dataset.recEdit));
+        return;
+      }
+
       const rLog = t.closest("[data-rec-log-now]");
       if (rLog) {
-        try {
-          await apiJson("/api/expenses/recurring/bulk", {
-            method: "POST",
-            body: JSON.stringify({ recurring_ids: [Number(rLog.dataset.recLogNow)], action: "log_now" }),
-          });
-          showToast("💸 Zaksięgowano bieżącą płatność i przesunięto termin");
-          await loadExpensesTab();
-        } catch (err) {
-          showToast(err.message, true);
-        }
+        openRecurringLogModal(Number(rLog.dataset.recLogNow));
         return;
       }
 

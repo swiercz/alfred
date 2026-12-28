@@ -11,6 +11,7 @@ easy to maintain, unit-test in isolation, and respects all Alfred invariants:
 from __future__ import annotations
 
 import base64
+import csv
 import datetime as dt
 import difflib
 import inspect
@@ -45,14 +46,20 @@ from orchestrator.backup_manager import (
     resolve_default_backups_dir,
     restore_backup_archive,
 )
-from orchestrator.connectors import parse_calendar_feed_spec, parse_ics_events
+from orchestrator.connectors import SignalConnector, parse_calendar_feed_spec, parse_ics_events
 from orchestrator.household_ledger import (
+    BENEFICIARY_LABELS,
+    EXPENSE_BENEFICIARIES,
     EXPENSE_CATEGORIES,
     RECURRING_CADENCES,
+    RESIDENT_PAYERS,
     SHOPPING_CATEGORIES,
     ExpenseManager,
     ShoppingListManager,
     SignalHouseholdBoard,
+    guess_expense_category,
+    normalize_beneficiary,
+    normalize_payer,
 )
 from orchestrator.privacy import HouseMode, L3Fact, PrivacyState, filter_l3_facts
 from orchestrator.proactive import parse_known_places_travel
@@ -3898,6 +3905,7 @@ class AdminExtensions:
             merchant=store,
             scope=str(body.get("scope") or "HOUSEHOLD"),
             paid_by=str(body.get("paid_by") or "przemek"),
+            beneficiary=str(body.get("beneficiary") or "wspolne"),
             expense_date=body.get("expense_date") or None,
             source="shopping",
             items=[{"name": n} for n in names],
@@ -3921,6 +3929,7 @@ class AdminExtensions:
         scope: str = "",
         category: str = "",
         paid_by: str = "",
+        beneficiary: str = "",
         source: str = "",
         q: str = "",
         date_from: str = "",
@@ -3936,6 +3945,7 @@ class AdminExtensions:
             category=category,
             scope=scope,
             paid_by=paid_by,
+            beneficiary=beneficiary,
             source=source,
             q=q,
             include_vaults=inc_v,
@@ -3944,12 +3954,41 @@ class AdminExtensions:
         recs = mgr.list_recurring(include_vaults=inc_v)
         board, hh = self._signal_board()
         exp_board = next((b for b in board.list_boards() if str(b.get("board_key") or "").startswith("household:expenses:")), None)
+
+        # Build payer & beneficiary catalogs dynamically from persons directory + built-in defaults
+        payers: list[dict[str, str]] = []
+        seen_p: set[str] = set()
+        extra_bens: list[dict[str, str]] = []
+        seen_b: set[str] = set(EXPENSE_BENEFICIARIES)
+        try:
+            reg = self.ctx.pg.load_persons() if hasattr(self.ctx.pg, "load_persons") else None
+            if reg is not None:
+                for p in reg.all():
+                    pid = str(p.person_id or "").strip().lower()
+                    if not pid:
+                        continue
+                    if getattr(p, "voice_access", "") == "full" and pid not in seen_p:
+                        seen_p.add(pid)
+                        payers.append({"id": pid, "label": p.display_name or pid.capitalize()})
+                    if pid not in seen_b and getattr(p, "relation", "") in ("resident", "child", "family", "relative"):
+                        seen_b.add(pid)
+                        extra_bens.append({"id": pid, "label": p.display_name or pid.capitalize()})
+        except Exception:
+            pass
+        for fallback_p in RESIDENT_PAYERS:
+            if fallback_p not in seen_p:
+                seen_p.add(fallback_p)
+                payers.append({"id": fallback_p, "label": fallback_p.capitalize()})
+
+        beneficiaries = [{"id": b, "label": BENEFICIARY_LABELS.get(b, b.capitalize())} for b in EXPENSE_BENEFICIARIES] + extra_bens
         return {
             "analytics": an,
             "expenses": items,
             "recurring": recs,
             "categories": list(EXPENSE_CATEGORIES),
             "cadences": list(RECURRING_CADENCES),
+            "payers": payers,
+            "beneficiaries": beneficiaries,
             "debug_mode": inc_v,
             "household_group": {"id": hh[0], "name": hh[1]} if hh else None,
             "signal_board": exp_board,
@@ -3960,6 +3999,8 @@ class AdminExtensions:
         if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
             raise PermissionError("Dodawanie wydatku do sejfu wymaga trybu DEBUG")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        raw_rec_uri = str(body.get("receipt_asset_uri") or "").strip() or None
+        raw_items = body.get("items") if isinstance(body.get("items"), list) else None
         exp = mgr.add_expense(
             title=str(body.get("title") or ""),
             amount=body.get("amount"),
@@ -3968,8 +4009,11 @@ class AdminExtensions:
             merchant=str(body.get("merchant") or ""),
             scope=sc,
             paid_by=str(body.get("paid_by") or "przemek"),
+            beneficiary=str(body.get("beneficiary") or ""),
             expense_date=body.get("expense_date") or None,
-            source=str(body.get("source") or "manual"),
+            source=str(body.get("source") or ("receipt" if raw_rec_uri else "manual")),
+            receipt_asset_uri=raw_rec_uri,
+            items=raw_items,
             notes=str(body.get("notes") or ""),
         )
         return {"ok": True, "expense": exp}
@@ -3978,21 +4022,159 @@ class AdminExtensions:
         eid = int(body.get("expense_id") or 0)
         if not eid:
             raise ValueError("Wymagane expense_id")
+        sc = body.get("scope")
+        if isinstance(sc, str) and sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Przeniesienie wydatku do sejfu wymaga trybu DEBUG")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
-        exp = mgr.update_expense(
-            eid,
-            title=body.get("title"),
-            amount=body.get("amount"),
-            currency=body.get("currency"),
-            category=body.get("category"),
-            merchant=body.get("merchant"),
-            scope=body.get("scope"),
-            paid_by=body.get("paid_by"),
-            expense_date=body.get("expense_date"),
-            notes=body.get("notes"),
-            include_vaults=bool(self.ctx.debug_mode),
-        )
+        kw: dict[str, Any] = {
+            "title": body.get("title"),
+            "currency": body.get("currency"),
+            "category": body.get("category"),
+            "merchant": body.get("merchant"),
+            "scope": sc,
+            "paid_by": body.get("paid_by"),
+            "beneficiary": body.get("beneficiary"),
+            "expense_date": body.get("expense_date"),
+            "notes": body.get("notes"),
+            "include_vaults": bool(self.ctx.debug_mode),
+        }
+        if "amount" in body:
+            kw["amount"] = body.get("amount")
+        if "receipt_asset_uri" in body:
+            kw["receipt_asset_uri"] = body.get("receipt_asset_uri")
+        if "items" in body and isinstance(body.get("items"), list):
+            kw["items"] = body.get("items")
+        exp = mgr.update_expense(eid, **kw)
         return {"ok": True, "expense": exp}
+
+    def parse_uploaded_receipt(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Store an uploaded receipt photo in local AssetStore and run local Gemma-4-12B OCR (0 cloud egress)."""
+        sc = str(body.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Dodawanie paragonu do sejfu wymaga trybu DEBUG")
+
+        raw_b64 = str(body.get("image_b64") or "").strip()
+        if not raw_b64:
+            raise ValueError("Brak obrazu paragonu (image_b64)")
+        mime = str(body.get("mime") or "image/jpeg").split(";", 1)[0].strip().lower()
+        if raw_b64.startswith("data:"):
+            hdr, _, rest = raw_b64.partition(",")
+            raw_b64 = rest.strip()
+            m_hdr = re.match(r"^data:([^;]+);base64$", hdr.strip(), re.IGNORECASE)
+            if m_hdr:
+                mime = m_hdr.group(1).strip().lower()
+        if not mime.startswith("image/"):
+            raise ValueError(f"Plik paragonu musi być obrazem (otrzymano {mime!r})")
+
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=False)
+        except Exception as exc:
+            raise ValueError(f"Nieprawidłowe dane base64 paragonu: {exc}") from exc
+        if not raw_bytes:
+            raise ValueError("Plik paragonu jest pusty")
+        if len(raw_bytes) > 15 * 1024 * 1024:
+            raise ValueError("Zdjęcie paragonu przekracza maksymalny rozmiar 15 MiB")
+
+        filename = str(body.get("filename") or "paragon.jpg").strip()[:120]
+        stored = self.ctx.asset_store.save_bytes(
+            raw_bytes,
+            category="receipts",
+            mime=mime,
+            source_ref=f"admin-upload:{uuid.uuid4().hex[:12]}",
+            metadata={"platform": "admin", "kind": "receipt", "filename": filename},
+        )
+
+        parsed: dict[str, Any] = {}
+        ocr_ok = False
+        ocr_error = ""
+        if bool(body.get("run_ocr", True)):
+            try:
+                clean_b64 = base64.b64encode(raw_bytes).decode("ascii")
+                parsed = SignalConnector.parse_receipt_locally(self.ctx.llm, clean_b64, mime=mime)
+                ocr_ok = bool(parsed)
+                if ocr_ok:
+                    try:
+                        self.ctx.asset_store.update_metadata(stored.local_uri, {"receipt": parsed})
+                    except Exception:
+                        pass
+            except Exception as exc:
+                ocr_error = str(exc)
+                log.warning("Admin receipt OCR failed (photo still stored locally): %s", exc)
+
+        merchant = str(parsed.get("merchant") or parsed.get("store") or "").strip()
+        title = f"Paragon: {merchant}" if merchant else f"Paragon ({Path(filename).stem[:40]})"
+        amount = parsed.get("total")
+        currency = str(parsed.get("currency") or "PLN").strip().upper()[:8] or "PLN"
+        items = list(parsed.get("items") or [])
+        items_hint = " ".join(str(it.get("name") or it.get("raw_name") or "") for it in items[:12] if isinstance(it, dict))
+        category = guess_expense_category(f"{title} {items_hint}", merchant, str(body.get("category") or ""))
+        exp_date = str(parsed.get("date") or dt.date.today().isoformat())[:10]
+        eff_payer = normalize_payer(body.get("paid_by") or "przemek")
+        eff_ben = normalize_beneficiary(
+            body.get("beneficiary") or "",
+            scope=sc,
+            category=category,
+            title=title,
+            merchant=merchant,
+        )
+        note_parts = ["Paragon wgrany w Panelu Admina (OCR Gemma-4-12B)" if ocr_ok else "Paragon wgrany w Panelu Admina"]
+        if parsed.get("payment_method"):
+            note_parts.append(f"płatność: {parsed['payment_method']}")
+        if parsed.get("needs_review"):
+            note_parts.append("⚠️ różnica sumy pozycji — sprawdź kwotę")
+
+        suggested = {
+            "title": title,
+            "amount": amount,
+            "currency": currency,
+            "merchant": merchant,
+            "category": category,
+            "expense_date": exp_date,
+            "paid_by": eff_payer,
+            "beneficiary": eff_ben,
+            "scope": sc,
+            "items": items,
+            "items_sum": parsed.get("items_sum"),
+            "needs_review": bool(parsed.get("needs_review")),
+            "payment_method": parsed.get("payment_method"),
+            "receipt_asset_uri": stored.local_uri,
+            "notes": " • ".join(note_parts),
+        }
+
+        saved_exp: dict[str, Any] | None = None
+        if bool(body.get("auto_save", False)) and amount is not None and float(amount) > 0:
+            mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+            saved_exp = mgr.add_expense(
+                title=suggested["title"],
+                amount=suggested["amount"],
+                currency=suggested["currency"],
+                category=suggested["category"],
+                merchant=suggested["merchant"],
+                scope=sc,
+                paid_by=eff_payer,
+                beneficiary=eff_ben,
+                expense_date=exp_date,
+                source="receipt",
+                receipt_asset_uri=stored.local_uri,
+                items=items,
+                notes=suggested["notes"],
+            )
+
+        return {
+            "ok": True,
+            "ocr_ok": ocr_ok,
+            "ocr_error": ocr_error or None,
+            "saved": saved_exp is not None,
+            "expense": saved_exp,
+            "parsed": parsed,
+            "suggested": suggested,
+            "asset": {
+                "local_uri": stored.local_uri,
+                "mime": stored.mime,
+                "size_bytes": stored.size_bytes,
+                "sha256": stored.sha256,
+            },
+        }
 
     def bulk_expenses_action(self, body: dict[str, Any]) -> dict[str, Any]:
         ids = [int(x) for x in (body.get("expense_ids") or []) if str(x).isdigit()]
@@ -4009,6 +4191,22 @@ class AdminExtensions:
             for eid in ids:
                 try:
                     mgr.update_expense(eid, category=cat, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_payer":
+            payer = str(body.get("paid_by") or "przemek")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, paid_by=payer, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_beneficiary":
+            ben = str(body.get("beneficiary") or "wspolne")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, beneficiary=ben, include_vaults=inc_v)
                     changed += 1
                 except Exception:
                     continue
@@ -4029,14 +4227,16 @@ class AdminExtensions:
         if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
             raise PermissionError("Dodawanie wydatku powtarzalnego do sejfu wymaga trybu DEBUG")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        raw_amt = None if bool(body.get("is_variable_amount")) else body.get("amount")
         rec = mgr.add_recurring(
             title=str(body.get("title") or ""),
-            amount=body.get("amount"),
+            amount=raw_amt,
             currency=str(body.get("currency") or "PLN"),
             category=str(body.get("category") or "dom i rachunki"),
             merchant=str(body.get("merchant") or ""),
             scope=sc,
-            paid_by=str(body.get("paid_by") or "household"),
+            paid_by=str(body.get("paid_by") or "przemek"),
+            beneficiary=str(body.get("beneficiary") or ""),
             cadence=str(body.get("cadence") or "monthly"),
             interval_count=int(body.get("interval_count") or 1),
             day_of_month=body.get("day_of_month"),
@@ -4053,27 +4253,55 @@ class AdminExtensions:
         rid = int(body.get("recurring_id") or 0)
         if not rid:
             raise ValueError("Wymagane recurring_id")
+        sc = body.get("scope")
+        if isinstance(sc, str) and sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Przeniesienie wydatku powtarzalnego do sejfu wymaga trybu DEBUG")
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
-        rec = mgr.update_recurring(
+        kw: dict[str, Any] = {
+            "title": body.get("title"),
+            "currency": body.get("currency"),
+            "category": body.get("category"),
+            "merchant": body.get("merchant"),
+            "scope": sc,
+            "paid_by": body.get("paid_by"),
+            "beneficiary": body.get("beneficiary"),
+            "cadence": body.get("cadence"),
+            "interval_count": body.get("interval_count"),
+            "next_due_date": body.get("next_due_date"),
+            "auto_log": body.get("auto_log"),
+            "remind_days_before": body.get("remind_days_before"),
+            "active": body.get("active"),
+            "notes": body.get("notes"),
+            "include_vaults": bool(self.ctx.debug_mode),
+        }
+        if bool(body.get("is_variable_amount")):
+            kw["amount"] = None
+        elif "amount" in body:
+            kw["amount"] = body.get("amount")
+        if "day_of_month" in body:
+            kw["day_of_month"] = body.get("day_of_month")
+        if "start_date" in body:
+            kw["start_date"] = body.get("start_date")
+        if "end_date" in body:
+            kw["end_date"] = body.get("end_date")
+        rec = mgr.update_recurring(rid, **kw)
+        return {"ok": True, "recurring": rec}
+
+    def log_recurring_expense_now(self, body: dict[str, Any]) -> dict[str, Any]:
+        rid = int(body.get("recurring_id") or 0)
+        if not rid:
+            raise ValueError("Wymagane recurring_id")
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        res = mgr.log_recurring_now(
             rid,
-            title=body.get("title"),
             amount=body.get("amount"),
-            currency=body.get("currency"),
-            category=body.get("category"),
-            merchant=body.get("merchant"),
-            scope=body.get("scope"),
-            paid_by=body.get("paid_by"),
-            cadence=body.get("cadence"),
-            interval_count=body.get("interval_count"),
-            day_of_month=body.get("day_of_month", ...),
-            next_due_date=body.get("next_due_date"),
-            auto_log=body.get("auto_log"),
-            remind_days_before=body.get("remind_days_before"),
-            active=body.get("active"),
+            as_of=body.get("expense_date") or body.get("as_of") or None,
+            paid_by=body.get("paid_by") or None,
+            beneficiary=body.get("beneficiary") or None,
             notes=body.get("notes"),
             include_vaults=bool(self.ctx.debug_mode),
         )
-        return {"ok": True, "recurring": rec}
+        return {"ok": True, **res}
 
     def bulk_recurring_action(self, body: dict[str, Any]) -> dict[str, Any]:
         ids = [int(x) for x in (body.get("recurring_ids") or []) if str(x).isdigit()]
@@ -4083,6 +4311,7 @@ class AdminExtensions:
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
         inc_v = bool(self.ctx.debug_mode)
         changed = 0
+        skipped_variable = 0
         if act == "delete":
             changed = int(mgr.delete_recurring(ids, include_vaults=inc_v).get("deleted") or 0)
         elif act in ("activate", "pause"):
@@ -4092,16 +4321,86 @@ class AdminExtensions:
                     changed += 1
                 except Exception:
                     continue
+        elif act == "set_payer":
+            payer = str(body.get("paid_by") or "przemek")
+            for rid in ids:
+                try:
+                    mgr.update_recurring(rid, paid_by=payer, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_beneficiary":
+            ben = str(body.get("beneficiary") or "dom")
+            for rid in ids:
+                try:
+                    mgr.update_recurring(rid, beneficiary=ben, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
         elif act == "log_now":
             for rid in ids:
                 try:
                     mgr.log_recurring_now(rid, include_vaults=inc_v)
                     changed += 1
+                except ValueError:
+                    skipped_variable += 1
                 except Exception:
                     continue
         else:
             raise ValueError(f"Nieznana akcja masowa wydatków powtarzalnych: {act!r}")
-        return {"ok": True, "action": act, "changed": changed}
+        return {"ok": True, "action": act, "changed": changed, "skipped_variable": skipped_variable}
+
+    def export_expenses_csv(
+        self,
+        *,
+        month: str = "",
+        scope: str = "",
+        category: str = "",
+        paid_by: str = "",
+        beneficiary: str = "",
+        source: str = "",
+        q: str = "",
+        date_from: str = "",
+        date_to: str = "",
+    ) -> tuple[bytes, str]:
+        mgr = ExpenseManager(self.ctx.pg)
+        items = mgr.list_expenses(
+            month=(month if not (date_from or date_to) else ""),
+            date_from=date_from,
+            date_to=date_to,
+            category=category,
+            scope=scope,
+            paid_by=paid_by,
+            beneficiary=beneficiary,
+            source=source,
+            q=q,
+            include_vaults=bool(self.ctx.debug_mode),
+            limit=1000,
+        )
+        buf = io.StringIO()
+        writer = csv.writer(buf, delimiter=";")
+        writer.writerow(["ID", "Data", "Opis", "Sklep/Odbiorca", "Kwota", "Waluta", "Kategoria", "Płatnik", "Dotyczy", "Zakres", "Źródło", "Paragon", "Notatka"])
+        for x in items:
+            writer.writerow(
+                [
+                    x["expense_id"],
+                    x.get("expense_date") or "",
+                    x.get("title") or "",
+                    x.get("merchant") or "",
+                    f"{float(x['amount']):.2f}".replace(".", ","),
+                    x.get("currency") or "PLN",
+                    x.get("category") or "",
+                    x.get("paid_by") or "",
+                    x.get("beneficiary_label") or x.get("beneficiary") or "",
+                    x.get("scope") or "",
+                    x.get("source") or "",
+                    x.get("receipt_asset_uri") or "",
+                    x.get("notes") or "",
+                ]
+            )
+        tag = month or (f"{date_from}_{date_to}" if (date_from or date_to) else "all")
+        fname = f"alfred-wydatki-{re.sub(r'[^0-9A-Za-z_-]+', '-', tag)}.csv"
+        return ("\ufeff" + buf.getvalue()).encode("utf-8"), fname
 
     def materialize_recurring_now(self) -> dict[str, Any]:
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)

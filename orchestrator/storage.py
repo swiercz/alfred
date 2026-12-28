@@ -2489,16 +2489,17 @@ class PostgresStore:
                 CREATE INDEX IF NOT EXISTS idx_shopping_status_scope ON shopping_items (status, scope, updated_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_shopping_norm_name ON shopping_items (norm_name, status);
 
-                -- Recurring Household & Personal Expenses (subscriptions, bills, tuition)
+                -- Recurring Household & Personal Expenses (subscriptions, bills, tuition; amount nullable for variable bills)
                 CREATE TABLE IF NOT EXISTS recurring_expenses (
                     recurring_id BIGSERIAL PRIMARY KEY,
                     title TEXT NOT NULL,
-                    amount NUMERIC(12, 2) NOT NULL,
+                    amount NUMERIC(12, 2),
                     currency TEXT NOT NULL DEFAULT 'PLN',
                     category TEXT NOT NULL DEFAULT 'dom i rachunki',
                     merchant TEXT NOT NULL DEFAULT '',
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
-                    paid_by TEXT NOT NULL DEFAULT 'household',
+                    paid_by TEXT NOT NULL DEFAULT 'przemek',
+                    beneficiary TEXT NOT NULL DEFAULT 'dom',
                     cadence TEXT NOT NULL DEFAULT 'monthly',
                     interval_count INTEGER NOT NULL DEFAULT 1,
                     day_of_month INTEGER,
@@ -2513,6 +2514,8 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+                ALTER TABLE recurring_expenses ALTER COLUMN amount DROP NOT NULL;
+                ALTER TABLE recurring_expenses ADD COLUMN IF NOT EXISTS beneficiary TEXT NOT NULL DEFAULT 'dom';
                 CREATE INDEX IF NOT EXISTS idx_recurring_exp_due ON recurring_expenses (active, next_due_date ASC);
 
                 -- One-off & Materialized Recurring Expenses (linked to local receipts & memory_l3 category='finance')
@@ -2525,6 +2528,7 @@ class PostgresStore:
                     merchant TEXT NOT NULL DEFAULT '',
                     scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
                     paid_by TEXT NOT NULL DEFAULT 'przemek',
+                    beneficiary TEXT NOT NULL DEFAULT 'wspolne',
                     expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
                     source TEXT NOT NULL DEFAULT 'manual',
                     receipt_asset_uri TEXT,
@@ -2536,8 +2540,28 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
+                ALTER TABLE expenses ADD COLUMN IF NOT EXISTS beneficiary TEXT NOT NULL DEFAULT 'wspolne';
                 CREATE INDEX IF NOT EXISTS idx_expenses_date_scope ON expenses (expense_date DESC, scope);
                 CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category, expense_date DESC);
+                CREATE INDEX IF NOT EXISTS idx_expenses_beneficiary ON expenses (beneficiary, expense_date DESC);
+                UPDATE expenses
+                SET beneficiary = CASE
+                    WHEN scope = 'PRIVATE:przemek' THEN 'przemek'
+                    WHEN scope = 'PRIVATE:marta' THEN 'marta'
+                    WHEN category = 'przedszkole i dziecko' THEN 'romek'
+                    WHEN category = 'dom i rachunki' THEN 'dom'
+                    ELSE 'wspolne'
+                END
+                WHERE beneficiary IS NULL OR beneficiary = '';
+                UPDATE recurring_expenses
+                SET beneficiary = CASE
+                    WHEN scope = 'PRIVATE:przemek' THEN 'przemek'
+                    WHEN scope = 'PRIVATE:marta' THEN 'marta'
+                    WHEN category = 'przedszkole i dziecko' THEN 'romek'
+                    WHEN category = 'dom i rachunki' THEN 'dom'
+                    ELSE 'wspolne'
+                END
+                WHERE beneficiary IS NULL OR beneficiary = '';
 
                 -- Persistent Signal In-Place Editable Message Anchors (zero spam on household Signal chat!)
                 CREATE TABLE IF NOT EXISTS signal_editable_messages (

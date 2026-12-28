@@ -650,6 +650,8 @@ class TurnHandler:
                 try:
                     emgr = ExpenseManager(self.pg, on_changed=self.on_expense_changed)
                     is_priv = bool(args.get("private", False)) and channel == "private"
+                    eff_payer = str(args.get("paid_by") or requester_id or "przemek")
+                    eff_ben = str(args.get("beneficiary") or args.get("for_who") or "")
                     if bool(args.get("recurring", False)):
                         eres = emgr.add_recurring(
                             title=str(args.get("title") or "Stały wydatek"),
@@ -658,12 +660,14 @@ class TurnHandler:
                             category=str(args.get("category") or ""),
                             merchant=str(args.get("merchant") or ""),
                             private=is_priv,
-                            paid_by=requester_id,
+                            paid_by=eff_payer,
+                            beneficiary=eff_ben,
                             cadence=str(args.get("cadence") or "monthly"),
                             day_of_month=args.get("day_of_month"),
                         )
+                        amt_lbl = format_pln(eres["amount"], eres["currency"]) if eres.get("amount") is not None else "kwota zmienna"
                         cal_confirmations.append(
-                            f"Dodałem wydatek powtarzalny „{eres['title']}” — {format_pln(eres['amount'], eres['currency'])} ({eres['cadence']})."
+                            f"Dodałem wydatek powtarzalny „{eres['title']}” — {amt_lbl} ({eres['cadence']})."
                         )
                     else:
                         eres = emgr.add_expense(
@@ -673,7 +677,8 @@ class TurnHandler:
                             category=str(args.get("category") or ""),
                             merchant=str(args.get("merchant") or ""),
                             private=is_priv,
-                            paid_by=requester_id,
+                            paid_by=eff_payer,
+                            beneficiary=eff_ben,
                             expense_date=args.get("expense_date") or None,
                             source="signal" if channel == "private" else "voice",
                         )

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
+import json
 import os
 import tempfile
 import unittest
@@ -11,22 +13,35 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock
 
+from orchestrator.admin_extensions import AdminExtensions
 from orchestrator.asset_store import LocalAssetStore
 from orchestrator.connectors import SignalConnector
 from orchestrator.household_ledger import (
     SIGNAL_MAX_EDITS_PER_ANCHOR,
+    ExpenseManager,
     SignalHouseholdBoard,
     advance_due_date,
+    format_pln,
     guess_expense_category,
     guess_shopping_category,
     monthly_equivalent,
+    normalize_beneficiary,
+    normalize_payer,
     parse_decimal_amount,
+    parse_optional_decimal_amount,
 )
 from orchestrator.persons import default_household_registry
 from orchestrator.privacy import HouseMode, PrivacyState
 from orchestrator.proactive import NotificationBroker, ProactiveAlert
 from orchestrator.signal_worker import SignalChatWorker, save_signal_chat_config
+from orchestrator.storage import PostgresStore
 from orchestrator.turn_handler import TurnHandler
+
+LIVE = os.environ.get("ALFRED_LIVE_TESTS") == "1"
+_TINY_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+    b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\xcf\xc0\x00\x00\x03\x01\x01\x00\x18\xdd\x8d\xb0\x00\x00\x00\x00IEND\xaeB`\x82"
+)
 
 
 class _FakeSignalConnector:
@@ -120,6 +135,55 @@ class TestLedgerHelpers(unittest.TestCase):
 
         self.assertAlmostEqual(monthly_equivalent(1200.0, "yearly"), 100.0, places=2)
         self.assertAlmostEqual(monthly_equivalent(300.0, "quarterly"), 100.0, places=2)
+        self.assertIsNone(monthly_equivalent(None, "monthly"))
+
+    def test_variable_amount_payer_beneficiary_and_receipt_ocr_normalization(self) -> None:
+        self.assertIsNone(parse_optional_decimal_amount(None))
+        self.assertIsNone(parse_optional_decimal_amount(""))
+        self.assertIsNone(parse_optional_decimal_amount("zmienna"))
+        self.assertEqual(parse_optional_decimal_amount("312,40 zł"), Decimal("312.40"))
+        self.assertEqual(format_pln(None), "kwota zmienna")
+
+        self.assertEqual(normalize_payer("Marta Świercz"), "marta")
+        self.assertEqual(normalize_payer("Przemysław"), "przemek")
+        self.assertEqual(normalize_beneficiary("", category="dom i rachunki"), "dom")
+        self.assertEqual(normalize_beneficiary("", title="Czesne Przedszkole Romka"), "romek")
+        self.assertEqual(normalize_beneficiary("", title="Kolacja w restauracji"), "wspolne")
+        self.assertEqual(normalize_beneficiary("dla Marty"), "marta")
+        self.assertEqual(normalize_beneficiary("", scope="PRIVATE:przemek"), "przemek")
+
+        # Real OpenAI chat-completion wrapper from Gemma-4-12B `receipt-reading` skill
+        gemma_resp = {
+            "choices": [
+                {
+                    "message": {
+                        "content": '```json\n{"merchant":"Biedronka","purchased_at":"2026-12-28T10:15","total":145.50,"payment_method":"card","items":[{"raw_name":"Mleko 2%","quantity":2,"amount":7.50},{"raw_name":"Zakupy","quantity":1,"amount":138.00}]}\n```'
+                    }
+                }
+            ]
+        }
+        norm = SignalConnector.normalize_receipt_ocr(gemma_resp)
+        self.assertTrue(norm["is_valid_receipt"])
+        self.assertEqual(norm["merchant"], "Biedronka")
+        self.assertEqual(norm["store"], "Biedronka")
+        self.assertEqual(norm["date"], "2026-12-28")
+        self.assertEqual(norm["total"], 145.50)
+        self.assertEqual(norm["items_sum"], 145.50)
+        self.assertFalse(norm["needs_review"])
+        self.assertEqual(len(norm["items"]), 2)
+
+        # Non-receipt family photo -> is_valid_receipt=False
+        non_rec = SignalConnector.normalize_receipt_ocr(
+            {"choices": [{"message": {"content": '{"merchant":null,"purchased_at":null,"total":null,"payment_method":null,"items":[]}'}}]}
+        )
+        self.assertFalse(non_rec["is_valid_receipt"])
+
+        # Mismatched sum -> needs_review=True
+        mismatch = SignalConnector.normalize_receipt_ocr(
+            {"merchant": "Lidl", "total": 100.0, "items": [{"raw_name": "Chleb", "amount": 10.0}]}
+        )
+        self.assertTrue(mismatch["is_valid_receipt"])
+        self.assertTrue(mismatch["needs_review"])
 
 
 class TestSignalInPlaceEditing(unittest.TestCase):
@@ -265,6 +329,12 @@ class TestSignalInPlaceEditing(unittest.TestCase):
             "shopping-items-tbody",
             "expenses-single-tbody",
             "expenses-recurring-tbody",
+            "expense-edit-modal",
+            "recurring-edit-modal",
+            "recurring-log-modal",
+            "exp-receipt-dropzone",
+            "exp-add-ben",
+            "rec-add-variable",
             "sig-cfg-edit-in-place",
             "sig-cfg-sync-shopping",
             "ledger.js",
@@ -273,6 +343,287 @@ class TestSignalInPlaceEditing(unittest.TestCase):
         for tok in ("shopping-items-tbody", "expenses-single-tbody", "expenses-recurring-tbody"):
             self.assertIn(tok, ledger_js)
             self.assertIn(tok, list_js)
+
+
+class TestSignalReceiptAndAdminUpload(unittest.TestCase):
+    def test_signal_receipt_in_group_and_nts_auto_adds_single_expense(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            astore = LocalAssetStore(Path(td) / "assets")
+            sig = _FakeSignalConnector()
+            sig.download_attachment = MagicMock(return_value=_TINY_PNG)  # type: ignore[attr-defined]
+            sig.list_groups = MagicMock(  # type: ignore[attr-defined]
+                return_value=[{"id": "group.dom_1", "internal_id": "dom_1", "name": "Dom (Alfred)", "members": ["+48665763670", "+48517459221"]}]
+            )
+            fake_r = _FakeRedis()
+            save_signal_chat_config(fake_r, {"group_modes": {"group.dom_1": "mention"}})
+
+            # Gemma returns real OpenAI chat completion JSON for receipt!
+            fake_llm = MagicMock()
+            fake_llm.run_skill.return_value = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "merchant": "Biedronka",
+                                    "purchased_at": "2026-12-28T11:05",
+                                    "total": 124.80,
+                                    "payment_method": "card",
+                                    "items": [{"raw_name": "Nabiał", "amount": 24.80}, {"raw_name": "Warzywa", "amount": 100.00}],
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+            turn_handler = MagicMock()
+            turn_handler.local_llm = fake_llm
+            turn_handler.gemini = None
+            turn_handler.on_expense_changed = MagicMock()
+
+            logged_expenses: list[dict[str, Any]] = []
+            fake_exp_mgr = MagicMock()
+
+            def _add_exp(**kw: Any) -> dict[str, Any]:
+                rec = {"expense_id": len(logged_expenses) + 1, "beneficiary_label": kw.get("beneficiary") or "Wspólne", **kw}
+                logged_expenses.append(rec)
+                return rec
+
+            fake_exp_mgr.add_expense.side_effect = _add_exp
+
+            pg = MagicMock()
+            pg.is_chat_ignored.return_value = False
+            pg.get_chat_scope_override.return_value = None
+            pg.load_resident_bridge_identifiers.return_value = None
+
+            worker = SignalChatWorker(
+                signal_connector=sig,  # type: ignore[arg-type]
+                turn_handler=turn_handler,
+                retriever=MagicMock(),
+                pg=pg,
+                redis_client=fake_r,
+                person_registry_provider=default_household_registry,
+                asset_store=astore,
+            )
+            worker.expense_mgr = fake_exp_mgr
+            now_ms = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
+
+            # 1. Marta drops a receipt photo into `Dom (Alfred)` WITHOUT typing "paragon" or "Alfred"!
+            out_grp = worker.handle_message(
+                {
+                    "source": "+48517459221",
+                    "group_id": "dom_1",
+                    "timestamp": now_ms,
+                    "text": "",
+                    "attachments": [{"id": "att_biedra_1", "contentType": "image/png", "filename": "img1.png"}],
+                }
+            )
+            self.assertEqual(out_grp["action"], "replied_receipt")
+            self.assertEqual(len(logged_expenses), 1)
+            self.assertEqual(logged_expenses[0]["merchant"], "Biedronka")
+            self.assertEqual(logged_expenses[0]["amount"], 124.80)
+            self.assertEqual(logged_expenses[0]["paid_by"], "marta")
+            self.assertEqual(logged_expenses[0]["scope"], "HOUSEHOLD")
+            self.assertEqual(logged_expenses[0]["source"], "receipt")
+            self.assertTrue(str(logged_expenses[0]["receipt_asset_uri"]).startswith("local://receipts/"))
+            turn_handler.on_expense_changed.assert_called_once()
+
+            # 2. Non-receipt photo in `Dom (Alfred)` (no caption) -> 0 expenses, 0 spam reply!
+            fake_llm.run_skill.return_value = {
+                "choices": [{"message": {"content": '{"merchant":null,"purchased_at":null,"total":null,"items":[]}'}}]
+            }
+            out_photo = worker.handle_message(
+                {
+                    "source": "+48517459221",
+                    "group_id": "dom_1",
+                    "timestamp": now_ms + 5000,
+                    "text": "",
+                    "attachments": [{"id": "att_romek_photo", "contentType": "image/png"}],
+                }
+            )
+            self.assertEqual(out_photo["action"], "ignored_group_no_mention")
+            self.assertEqual(len(logged_expenses), 1)
+
+            # 3. Receipt photo with caption "paragon dla Romka" in Note-to-Self -> sets beneficiary='romek'!
+            fake_llm.run_skill.return_value = {
+                "choices": [{"message": {"content": '{"merchant":"Smyk","purchased_at":"2026-12-28","total":89.99,"items":[{"raw_name":"Klocki","amount":89.99}]}'}}]
+            }
+            out_nts = worker.handle_message(
+                {
+                    "source": "+48665763670",
+                    "destination": "+48665763670",
+                    "is_note_to_self": True,
+                    "is_sync_sent": True,
+                    "timestamp": now_ms + 9000,
+                    "text": "Paragon dla Romka",
+                    "attachments": [{"id": "att_smyk_1", "contentType": "image/png"}],
+                }
+            )
+            self.assertEqual(out_nts["action"], "replied_receipt")
+            self.assertEqual(len(logged_expenses), 2)
+            self.assertEqual(logged_expenses[1]["paid_by"], "przemek")
+            self.assertEqual(logged_expenses[1]["beneficiary"], "romek")
+            self.assertEqual(logged_expenses[1]["scope"], "HOUSEHOLD")
+
+    def test_admin_upload_receipt_ocr_preview_and_auto_save(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            astore = LocalAssetStore(Path(td) / "assets")
+            fake_llm = MagicMock()
+            fake_llm.run_skill.return_value = {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"merchant":"Trattoria","purchased_at":"2026-12-28T19:30","total":210.00,"payment_method":"card","items":[{"raw_name":"Pizza","amount":95.00},{"raw_name":"Makaron","amount":115.00}]}'
+                        }
+                    }
+                ]
+            }
+            ctx = MagicMock()
+            ctx.debug_mode = True
+            ctx.asset_store = astore
+            ctx.llm = fake_llm
+            ext = AdminExtensions(ctx)
+
+            data_url = "data:image/png;base64," + base64.b64encode(_TINY_PNG).decode("ascii")
+            res = ext.parse_uploaded_receipt(
+                {
+                    "image_b64": data_url,
+                    "filename": "kolacja.png",
+                    "paid_by": "marta",
+                    "beneficiary": "wspolne",
+                    "scope": "HOUSEHOLD",
+                    "auto_save": False,
+                }
+            )
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["ocr_ok"])
+            self.assertFalse(res["saved"])
+            self.assertEqual(res["suggested"]["merchant"], "Trattoria")
+            self.assertEqual(res["suggested"]["amount"], 210.0)
+            self.assertEqual(res["suggested"]["paid_by"], "marta")
+            self.assertEqual(res["suggested"]["beneficiary"], "wspolne")
+            self.assertEqual(res["suggested"]["category"], "rozrywka i wyjścia")
+            self.assertTrue(res["suggested"]["receipt_asset_uri"].startswith("local://receipts/"))
+            self.assertEqual(len(res["suggested"]["items"]), 2)
+
+
+@unittest.skipUnless(LIVE, "Set ALFRED_LIVE_TESTS=1 for live PostgreSQL expenses tests")
+class TestExpensesLivePostgres(unittest.TestCase):
+    def test_live_full_edit_variable_recurring_payer_beneficiary_settlement_and_csv(self) -> None:
+        pg = PostgresStore()
+        pg.ensure_kg_links_schema()
+        mgr = ExpenseManager(pg)
+        tag = f"EXP_LIVE_{os.getpid()}"
+        exp_ids: list[int] = []
+        rec_ids: list[int] = []
+        try:
+            # 1. Single expense -> edit ALL fields including payer & beneficiary
+            e1 = mgr.add_expense(
+                title=f"Kolacja {tag}",
+                amount="240,00",
+                merchant="Trattoria",
+                paid_by="przemek",
+                beneficiary="wspolne",
+                expense_date="2026-12-28",
+                scope="HOUSEHOLD",
+            )
+            exp_ids.append(e1["expense_id"])
+            self.assertEqual(e1["paid_by"], "przemek")
+            self.assertEqual(e1["beneficiary"], "wspolne")
+
+            e1_upd = mgr.update_expense(
+                e1["expense_id"],
+                title=f"Kolacja poprawiona {tag}",
+                amount="260,50",
+                currency="PLN",
+                category="rozrywka i wyjścia",
+                merchant="Trattoria Napoli",
+                paid_by="marta",
+                beneficiary="dom",
+                expense_date="2026-12-27",
+                notes="Zmodyfikowano wszystkie pola",
+            )
+            self.assertEqual(e1_upd["title"], f"Kolacja poprawiona {tag}")
+            self.assertEqual(e1_upd["amount"], 260.50)
+            self.assertEqual(e1_upd["paid_by"], "marta")
+            self.assertEqual(e1_upd["beneficiary"], "dom")
+            self.assertEqual(e1_upd["merchant"], "Trattoria Napoli")
+
+            # 2. Variable-amount recurring expense (no fixed amount!)
+            r_var = mgr.add_recurring(
+                title=f"Prąd zmienny {tag}",
+                amount=None,
+                category="dom i rachunki",
+                merchant="Enea",
+                paid_by="przemek",
+                beneficiary="dom",
+                cadence="monthly",
+                day_of_month=28,
+                next_due_date="2026-12-28",
+                auto_log=True,  # MUST be forced False for variable bills!
+                remind_days_before=5,
+            )
+            rec_ids.append(r_var["recurring_id"])
+            self.assertIsNone(r_var["amount"])
+            self.assertTrue(r_var["is_variable_amount"])
+            self.assertFalse(r_var["auto_log"])
+            self.assertEqual(r_var["paid_by"], "przemek")
+            self.assertEqual(r_var["beneficiary"], "dom")
+
+            # materialize_due_recurring MUST skip auto-booking variable bill (no crash!)
+            mat = mgr.materialize_due_recurring(today=dt.date(2026, 12, 28))
+            self.assertFalse(any(g.get("recurring_id") == r_var["recurring_id"] for g in mat["generated"]))
+            self.assertTrue(any(u["recurring_id"] == r_var["recurring_id"] and u["is_variable_amount"] for u in mat["upcoming_reminders"]))
+
+            # log_recurring_now without amount raises ValueError; with amount logs single expense & updates stats!
+            with self.assertRaises(ValueError):
+                mgr.log_recurring_now(r_var["recurring_id"])
+            logged = mgr.log_recurring_now(r_var["recurring_id"], amount="318,75", paid_by="przemek", beneficiary="dom")
+            exp_ids.append(logged["expense"]["expense_id"])
+            self.assertEqual(logged["expense"]["amount"], 318.75)
+            self.assertEqual(logged["expense"]["beneficiary"], "dom")
+
+            # Edit ALL fields of recurring rule (including switching variable -> fixed -> variable!)
+            r_fix = mgr.update_recurring(
+                r_var["recurring_id"],
+                title=f"Prąd edytowany {tag}",
+                amount="300,00",
+                paid_by="marta",
+                beneficiary="wspolne",
+                interval_count=2,
+                auto_log=True,
+                end_date="2027-12-31",
+                notes="Po edycji",
+            )
+            self.assertFalse(r_fix["is_variable_amount"])
+            self.assertEqual(r_fix["amount"], 300.0)
+            self.assertEqual(r_fix["paid_by"], "marta")
+            self.assertEqual(r_fix["beneficiary"], "wspolne")
+            self.assertEqual(r_fix["interval_count"], 2)
+            self.assertEqual(r_fix["end_date"], "2027-12-31")
+
+            r_back_var = mgr.update_recurring(r_var["recurring_id"], amount=None, end_date="")
+            self.assertTrue(r_back_var["is_variable_amount"])
+            self.assertIsNone(r_back_var["amount"])
+            self.assertFalse(r_back_var["auto_log"])
+            self.assertIsNone(r_back_var["end_date"])
+
+            # Verify recurring list carries last_actual_amount & avg_actual_amount
+            rec_loaded = next(r for r in mgr.list_recurring(include_vaults=True) if r["recurring_id"] == r_var["recurring_id"])
+            self.assertEqual(rec_loaded["last_actual_amount"], 318.75)
+            self.assertEqual(rec_loaded["avg_actual_amount"], 318.75)
+            self.assertTrue(rec_loaded["paid_this_month"])
+
+            # Verify analytics includes by_beneficiary, settlement, top_merchants, and variable count
+            an = mgr.get_analytics(month="2026-12", include_vaults=True)
+            self.assertTrue(any(b["beneficiary"] == "dom" for b in an["by_beneficiary"]))
+            self.assertIn("settlement", an)
+            self.assertGreaterEqual(an["variable_recurring_count"], 1)
+        finally:
+            if exp_ids:
+                mgr.delete_expenses(exp_ids, include_vaults=True)
+            if rec_ids:
+                mgr.delete_recurring(rec_ids, include_vaults=True)
 
 
 class TestTurnHandlerExpenseSafety(unittest.TestCase):

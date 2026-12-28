@@ -40,7 +40,13 @@ from audio.stt import parse_wake_utterance
 from .asset_store import LocalAssetStore, StoredAsset, get_default_asset_store
 from .connectors import CalendarConnector, SignalConnector, encode_signal_api_group_id
 from .fast_retrieval import FastMemoryRetriever
-from .household_ledger import ExpenseManager, SignalHouseholdBoard, ShoppingListManager, format_pln
+from .household_ledger import (
+    ExpenseManager,
+    SignalHouseholdBoard,
+    ShoppingListManager,
+    beneficiary_label,
+    format_pln,
+)
 from .message_bridges import decode_audio_bytes_to_pcm16, epoch_to_utc, parse_resident_phones, resolve_chat_scope
 from .persons import PersonProfile, PersonRegistry, default_household_registry
 from .privacy import HouseMode, PrivacyState
@@ -56,7 +62,49 @@ _MENTION_RE = re.compile(
     r"^\s*(?:@?alfred(?:zie|ku)?|/alfred|hej\s+alfred(?:zie)?|cześć\s+alfred(?:zie)?|czesc\s+alfred(?:zie)?)\b[\s,:;!?.\-]*",
     re.IGNORECASE,
 )
-_RECEIPT_RE = re.compile(r"\b(paragon|rachunek|faktur|zakupy|sklep|receipt)\w*", re.IGNORECASE)
+_RECEIPT_RE = re.compile(
+    r"\b(paragon|rachun|faktur|zakup|sklep|receipt|wydatek|wydatki|koszt|zap[łl]aci)\w*",
+    re.IGNORECASE,
+)
+
+
+def _extract_receipt_caption_hints(
+    caption: str,
+    *,
+    default_payer: str,
+    default_scope: str,
+) -> tuple[str, str, str]:
+    """Infer `(scope, paid_by, beneficiary)` overrides from optional Signal caption accompanying a receipt."""
+    txt = (caption or "").strip().lower()
+    scope = default_scope
+    paid_by = default_payer
+    beneficiary = ""
+    if not txt:
+        return scope, paid_by, beneficiary
+
+    if re.search(r"\b(?:prywatn\w*|sejf\w*|tylko\s+dla\s+mnie)\b", txt):
+        scope = f"PRIVATE:{default_payer}" if default_payer in ("przemek", "marta") else default_scope
+        beneficiary = default_payer if default_payer in ("przemek", "marta") else beneficiary
+    elif re.search(r"\b(?:wsp[óo]ln\w*|domow\w*|rodzinn\w*)\b", txt):
+        scope = "HOUSEHOLD"
+
+    if re.search(r"\b(?:p[łl]aci[łl]a|zap[łl]aci[łl]a|p[łl]atnik\s*[:=]?\s*)marta\b", txt):
+        paid_by = "marta"
+    elif re.search(r"\b(?:p[łl]aci[łl]|zap[łl]aci[łl]|p[łl]atnik\s*[:=]?\s*)przem(?:ek|ys[łl]aw)\b", txt):
+        paid_by = "przemek"
+
+    if re.search(r"\b(?:dla\s+romka|na\s+romka|romek|romk[a-z]*|przedszkol\w*)\b", txt):
+        beneficiary = "romek"
+    elif re.search(r"\b(?:dla\s+marty|na\s+mart[eę]|osobist\w*\s+marty)\b", txt):
+        beneficiary = "marta"
+    elif re.search(r"\b(?:dla\s+przemka|na\s+przemka|osobist\w*\s+przemka)\b", txt):
+        beneficiary = "przemek"
+    elif re.search(r"\b(?:na\s+dom|op[łl]at\w*|rachun\w*\s+za\s+dom|\bdom\b)\b", txt):
+        beneficiary = "dom"
+    elif re.search(r"\b(?:wsp[óo]ln\w*|razem|oboje)\b", txt):
+        beneficiary = "wspolne"
+
+    return scope, paid_by, beneficiary
 
 VALID_GROUP_MODES = frozenset({"off", "archive_only", "mention", "always"})
 
@@ -546,73 +594,121 @@ class SignalChatWorker:
         out_asset: list[StoredAsset] | None = None,
         scope: str = "HOUSEHOLD",
         paid_by: str = "przemek",
-    ) -> str | None:
+        beneficiary: str = "",
+        caption: str = "",
+        require_valid_receipt: bool = False,
+    ) -> tuple[str | None, dict[str, Any] | None]:
         att_id = str(att.get("id") or "").strip()
         ctype = str(att.get("contentType") or "image/jpeg").split(";", 1)[0].strip().lower()
         if not att_id or not ctype.startswith("image/"):
-            return None
+            return None, None
         try:
             raw, stored = self._download_or_load_attachment(
                 att,
-                category="receipts",
+                category="receipts" if not require_valid_receipt else "chats",
                 default_mime=ctype,
-                metadata={"platform": "signal", "kind": "receipt"},
+                metadata={"platform": "signal", "kind": "receipt" if not require_valid_receipt else "photo"},
             )
             if stored is not None and out_asset is not None:
                 out_asset.append(stored)
             if not raw:
-                return None
+                return None, None
             b64 = base64.b64encode(raw).decode("ascii")
             parsed = SignalConnector.parse_receipt_locally(self.turn_handler.local_llm, b64, mime=ctype)
             if not isinstance(parsed, dict) or not parsed:
-                return None
-            if stored is not None:
+                return None, None
+            if require_valid_receipt and not parsed.get("is_valid_receipt"):
+                return None, None
+
+            # If opportunistically detected as a real receipt from a group photo, also save under receipts/
+            if require_valid_receipt:
+                try:
+                    rec_stored = self.asset_store.save_bytes(
+                        raw,
+                        category="receipts",
+                        mime=ctype,
+                        source_ref=f"signal:receipt:{att_id}",
+                        metadata={"platform": "signal", "kind": "receipt", "receipt": parsed},
+                    )
+                    stored = rec_stored
+                    if out_asset is not None:
+                        out_asset.clear()
+                        out_asset.append(rec_stored)
+                except Exception:
+                    pass
+            elif stored is not None:
                 try:
                     self.asset_store.update_metadata(stored.local_uri, {"receipt": parsed})
                 except Exception:
                     pass
-            store = str(parsed.get("store") or parsed.get("merchant") or "Sklep").strip()
-            total = parsed.get("total") or parsed.get("total_amount") or "?"
-            currency = str(parsed.get("currency") or "PLN").strip().upper()
-            date_str = str(parsed.get("date") or "").strip()
-            items = parsed.get("items") or []
 
-            # Automatically log parsed receipt into structured Expenses table (linked to persistent local receipt photo!)
-            saved_exp_id: int | None = None
-            if self.expense_mgr is not None and total not in ("?", None, ""):
+            store = str(parsed.get("merchant") or parsed.get("store") or "Sklep").strip()
+            total = parsed.get("total")
+            currency = str(parsed.get("currency") or "PLN").strip().upper() or "PLN"
+            date_str = str(parsed.get("date") or parsed.get("purchased_at") or "").strip()
+            items = parsed.get("items") or []
+            eff_scope, eff_payer, eff_ben = _extract_receipt_caption_hints(
+                caption,
+                default_payer=paid_by,
+                default_scope=scope,
+            )
+            if beneficiary and not eff_ben:
+                eff_ben = beneficiary
+
+            # Automatically log parsed receipt as a SINGLE expense (linked to persistent local receipt photo!)
+            saved_exp: dict[str, Any] | None = None
+            if self.expense_mgr is not None and total is not None:
                 try:
-                    exp = self.expense_mgr.add_expense(
+                    note_parts = ["Automatyczny odczyt paragonu z Signala (Gemma-4-12B)"]
+                    if parsed.get("payment_method"):
+                        note_parts.append(f"płatność: {parsed['payment_method']}")
+                    if parsed.get("needs_review"):
+                        note_parts.append("⚠️ różnica sumy pozycji — sprawdź w panelu")
+                    saved_exp = self.expense_mgr.add_expense(
                         title=f"Paragon: {store}",
                         amount=total,
                         currency=currency,
                         merchant=store,
-                        scope=scope,
-                        paid_by=paid_by,
+                        scope=eff_scope,
+                        paid_by=eff_payer,
+                        beneficiary=eff_ben,
                         expense_date=date_str or None,
                         source="receipt",
                         receipt_asset_uri=stored.local_uri if stored is not None else None,
                         items=items if isinstance(items, list) else [],
-                        notes="Automatyczny odczyt paragonu (Gemma-4-12B)",
+                        notes=" • ".join(note_parts),
                     )
-                    saved_exp_id = int(exp["expense_id"])
+                    if getattr(self.turn_handler, "on_expense_changed", None) is not None:
+                        try:
+                            self.turn_handler.on_expense_changed()
+                        except Exception:
+                            pass
                 except Exception as exp_exc:
-                    log.debug("Auto-saving receipt expense skipped: %s", exp_exc)
+                    log.warning("Auto-saving receipt expense failed: %s", exp_exc)
 
-            lines = [f"🧾 Paragon odczytany lokalnie (Gemma-4-12B): {store} — suma: {total} {currency}".strip()]
+            total_disp = format_pln(total, currency) if total is not None else f"? {currency}"
+            lines = [f"🧾 Paragon odczytany lokalnie (Gemma-4-12B): {store} — suma: {total_disp}".strip()]
             if date_str:
-                lines.append(f"Data: {date_str}")
+                lines.append(f"Data: {date_str[:10]}")
             if isinstance(items, list) and items:
                 preview = ", ".join(
-                    f"{it.get('name', '?')} ({it.get('price', '?')})" if isinstance(it, dict) else str(it)
+                    f"{it.get('name') or it.get('raw_name') or '?'} ({it.get('amount') if it.get('amount') is not None else it.get('price', '?')})"
+                    if isinstance(it, dict)
+                    else str(it)
                     for it in items[:8]
                 )
                 lines.append(f"Pozycje: {preview}")
-            if saved_exp_id is not None:
-                lines.append(f"💾 Zapisano automatycznie w Wydatkach (#{saved_exp_id}, zakres: {scope}).")
-            return "\n".join(lines)
+            if saved_exp is not None:
+                lines.append(
+                    f"💾 Zapisano wydatek pojedynczy #{saved_exp['expense_id']} "
+                    f"(płatnik: {saved_exp['paid_by']}, dotyczy: {saved_exp.get('beneficiary_label') or beneficiary_label(saved_exp.get('beneficiary', 'wspolne'))}, zakres: {saved_exp['scope']})."
+                )
+            elif total is None:
+                lines.append("⚠️ Nie udało się pewnie odczytać kwoty końcowej — uzupełnij wydatek w Panelu Admina.")
+            return "\n".join(lines), saved_exp
         except Exception as exc:
             log.warning("Local receipt parsing for Signal attachment %s failed: %s", att_id, exc)
-            return None
+            return None, None
 
     def _archive_message(
         self,
@@ -823,8 +919,12 @@ class SignalChatWorker:
         eff_text = raw_text
         msg_kind = "text"
         receipt_reply: str | None = None
+        receipt_saved_expense: dict[str, Any] | None = None
         saved_media_url: str | None = None
         saved_media_mime: str | None = None
+        gmode_pre = self._group_mode_for(cfg, gid, api_gid) if is_group else ""
+        is_resident_sender = sender is not None and sender.voice_access == "full"
+        explicit_receipt_caption = bool(_RECEIPT_RE.search(eff_text))
         for att in attachments:
             if not isinstance(att, dict):
                 continue
@@ -834,19 +934,36 @@ class SignalChatWorker:
                 if transcribed:
                     eff_text = transcribed
                     msg_kind = "voice"
+                    explicit_receipt_caption = bool(_RECEIPT_RE.search(eff_text))
             elif ct.startswith("image/"):
                 msg_kind = "image"
-                # Only auto-parse receipt in 1:1 private chat or when text mentions receipt/paragon
-                if is_nts or (not is_group and not is_linked_resident_phone) or _RECEIPT_RE.search(eff_text):
+                # Parse receipt locally for any resident image in Note-to-Self, dedicated Alfred DM,
+                # active Signal group (Dom (Alfred)), or explicit receipt caption!
+                can_try_receipt = is_resident_sender and (
+                    is_nts
+                    or (not is_group and not is_linked_resident_phone)
+                    or explicit_receipt_caption
+                    or (is_group and gmode_pre in ("mention", "always"))
+                )
+                if can_try_receipt:
                     asset_holder: list[StoredAsset] = []
-                    rec_scope = "HOUSEHOLD" if is_group else (f"PRIVATE:{sender.person_id}" if (is_nts and sender) else "HOUSEHOLD")
+                    # Default scope is HOUSEHOLD so receipts appear in household budget immediately
+                    # (unless caption explicitly asks for 'prywatny'/'sejf')
+                    rec_scope = "HOUSEHOLD"
                     rec_payer = sender.person_id if sender else owner_id
-                    receipt_reply = self._handle_receipt_attachment(
+                    # Opportunistic group photos without 'paragon' keyword only log/reply if Gemma confirms a real receipt
+                    opportunistic = is_group and not explicit_receipt_caption
+                    r_txt, r_exp = self._handle_receipt_attachment(
                         att,
                         out_asset=asset_holder,
                         scope=rec_scope,
                         paid_by=rec_payer,
+                        caption=eff_text,
+                        require_valid_receipt=opportunistic,
                     )
+                    if r_txt:
+                        receipt_reply = r_txt
+                        receipt_saved_expense = r_exp
                     if asset_holder and not saved_media_url:
                         saved_media_url = asset_holder[0].local_uri
                         saved_media_mime = asset_holder[0].mime
@@ -906,9 +1023,9 @@ class SignalChatWorker:
                 return {"action": "ignored_non_resident_in_group", "group_id": api_gid}
             mentioned, stripped = strip_signal_mention(eff_text)
             if gmode == "mention":
-                if not mentioned:
+                if not mentioned and not receipt_reply:
                     return {"action": "ignored_group_no_mention", "group_id": api_gid}
-                question = stripped or eff_text
+                question = stripped if mentioned else ("" if receipt_reply else eff_text)
             else:  # always
                 question = stripped if (mentioned and stripped) else eff_text
 
@@ -1031,7 +1148,18 @@ class SignalChatWorker:
 
         # 5. Fast-path local receipt photo result (0 cloud egress)
         edit_group = bool(is_group and cfg.get("edit_in_place_enabled", True))
-        if receipt_reply and not question:
+        caption_only_receipt = bool(
+            receipt_reply
+            and (
+                not question
+                or (
+                    "?" not in question
+                    and len(question) <= 80
+                    and bool(_RECEIPT_RE.search(question))
+                )
+            )
+        )
+        if caption_only_receipt and receipt_reply:
             send_res = self._send_reply(
                 target=reply_target,
                 text=receipt_reply,
@@ -1041,7 +1169,12 @@ class SignalChatWorker:
                 edit_in_place=edit_group,
                 entry_key=f"receipt:{msg.get('timestamp') or ''}",
             )
-            return {"action": "replied_receipt", "recipient": reply_target, "send": send_res}
+            return {
+                "action": "replied_receipt",
+                "recipient": reply_target,
+                "expense": receipt_saved_expense,
+                "send": send_res,
+            }
 
         # 6. Run full production FastMemoryRetriever + TurnHandler pipeline!
         cloud_ok = bool(self.turn_handler.gemini is not None and getattr(self.turn_handler.gemini, "api_key", ""))

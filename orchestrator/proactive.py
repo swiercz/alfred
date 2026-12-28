@@ -1734,11 +1734,20 @@ class ProactiveMonitor:
                     when_s = "dzisiaj" if days_left == 0 else ("jutro" if days_left == 1 else f"za {days_left} dni ({rem['due_date']})")
                     sc = str(rem.get("scope") or "HOUSEHOLD")
                     rec_target = sc.split(":", 1)[1] if sc.startswith("PRIVATE:") else "household"
-                    amt_s = format_pln(rem["amount"], rem.get("currency", "PLN"))
+                    if rem.get("amount") is not None:
+                        amt_s = format_pln(rem["amount"], rem.get("currency", "PLN"))
+                        spoken_amt = f"na kwotę {amt_s}"
+                    elif rem.get("last_actual_amount") is not None:
+                        last_s = format_pln(rem["last_actual_amount"], rem.get("currency", "PLN"))
+                        amt_s = f"kwota zmienna (ostatnio {last_s})"
+                        spoken_amt = f"o zmiennej kwocie, ostatnio {last_s}"
+                    else:
+                        amt_s = "kwota zmienna"
+                        spoken_amt = "o zmiennej kwocie"
                     al_rec = ProactiveAlert(
                         source="recurring_expense",
                         title=f"Stały wydatek: {rem['title']}",
-                        spoken_text=f"Przypominam o stałej płatności {rem['title']} na kwotę {amt_s}, termin {when_s}.",
+                        spoken_text=f"Przypominam o stałej płatności {rem['title']} {spoken_amt}, termin {when_s}.",
                         signal_text=f"💳 Nadchodzący stały wydatek ({when_s}): {rem['title']} — {amt_s}",
                         recipient=rec_target,
                         scope=sc,

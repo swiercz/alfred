@@ -53,6 +53,16 @@ EXPENSE_CATEGORIES: tuple[str, ...] = (
 RECURRING_CADENCES: tuple[str, ...] = ("daily", "weekly", "monthly", "quarterly", "yearly")
 VALID_SCOPES: tuple[str, ...] = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta")
 VALID_SHOPPING_STATUSES: tuple[str, ...] = ("open", "bought", "dismissed")
+RESIDENT_PAYERS: tuple[str, ...] = ("przemek", "marta")
+EXPENSE_BENEFICIARIES: tuple[str, ...] = ("wspolne", "dom", "przemek", "marta", "romek")
+BENEFICIARY_LABELS: dict[str, str] = {
+    "wspolne": "Wspólne",
+    "dom": "Dom",
+    "przemek": "Przemek",
+    "marta": "Marta",
+    "romek": "Romek",
+}
+_UNSET: Any = object()
 
 # Signal Protocol edit constraints (10 edits / 24h -> use safe margin 9 edits / 22h)
 SIGNAL_MAX_EDITS_PER_ANCHOR = 9
@@ -90,7 +100,7 @@ _EXPENSE_CAT_KEYWORDS: dict[str, tuple[str, ...]] = {
     "przedszkole i dziecko": ("przedszkol", "maple bear", "czeszne", "czesne", "romek", "romk", "dzieck", "zajęci", "zajeci", "zabawk", "smyk"),
     "zdrowie": ("aptek", "lekarz", "dentyst", "stomatolog", "badani", "alablaborat", "diagnostyk", "leki", "fizjo", "okulist", "recept"),
     "transport i auto": ("paliw", "orlen", "bp ", "shell", "circle k", "moya", "mechanik", "warsztat", "opony", "myjni", "parking", "autostrad", "uber", "bolt", "bilet", "pkp", "mpk", "oc/ac"),
-    "rozrywka i wyjścia": ("restaurac", "kawiarni", "pizz", "sushi", "kino", "teatr", "koncert", "kregl", "kręgl", "wakacj", "hotel", "wycieczk", "bar ", "pub", "wolt", "pyszne", "glovo"),
+    "rozrywka i wyjścia": ("restaurac", "trattori", "pizzeri", "bistro", "kawiarni", "cukierni", "pizz", "sushi", "burger", "ramen", "kino", "teatr", "koncert", "kregl", "kręgl", "wakacj", "hotel", "wycieczk", "bar ", "pub", "wolt", "pyszne", "glovo"),
     "ubrania": ("ubrani", "buty", "zara", "hm", "h&m", "reserved", "ccc", "decathlon", "kurtk", "spodni", "koszul"),
     "subskrypcje": ("netflix", "spotify", "youtube", "apple", "icloud", "google one", "amazon prime", "hbo", "max", "disney", "chatgpt", "openai", "abonament", "telefon", "orange", "play", "t-mobile", "plus"),
 }
@@ -156,6 +166,72 @@ def parse_decimal_amount(raw: Any) -> Decimal:
     return val
 
 
+def parse_optional_decimal_amount(raw: Any) -> Decimal | None:
+    """Parse an optional expense amount: returns None for empty/variable values, else positive Decimal."""
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        s = raw.strip().lower()
+        if not s or s in ("none", "null", "brak", "zmienna", "zmienne", "variable", "-", "—"):
+            return None
+    return parse_decimal_amount(raw)
+
+
+def normalize_payer(raw: Any, *, fallback: str = "przemek") -> str:
+    """Normalize payer (domownik) slug cleanly; maps Polish aliases to canonical resident ID."""
+    s = _fold(str(raw or "")).strip()
+    if not s:
+        return fallback
+    if s in ("przemek", "przemyslaw", "przemek swiercz", "przemyslaw swiercz"):
+        return "przemek"
+    if s in ("marta", "marta swiercz", "martusia"):
+        return "marta"
+    if s in ("household", "wspolne", "wspolne konto", "dom"):
+        return fallback
+    return re.sub(r"[^a-z0-9_.-]+", "_", s)[:40] or fallback
+
+
+def normalize_beneficiary(
+    raw: Any,
+    *,
+    scope: str = "HOUSEHOLD",
+    category: str = "",
+    title: str = "",
+    merchant: str = "",
+) -> str:
+    """Normalize who/what an expense concerns (`wspolne`, `dom`, `przemek`, `marta`, `romek`, or person slug)."""
+    s = _fold(str(raw or "")).strip()
+    if s:
+        if s in ("wspolne", "wspolny", "wspolna", "oboje", "razem", "rodzina", "rodzinne", "household", "shared", "both"):
+            return "wspolne"
+        if s in ("dom", "mieszkanie", "oplaty", "rachunki", "home", "house"):
+            return "dom"
+        if s in ("przemek", "przemyslaw", "dla przemka"):
+            return "przemek"
+        if s in ("marta", "martusia", "dla marty"):
+            return "marta"
+        if s in ("romek", "roman", "romus", "dziecko", "synek", "przedszkole", "dla romka"):
+            return "romek"
+        return re.sub(r"[^a-z0-9_.-]+", "_", s)[:40] or "wspolne"
+
+    # Smart auto-inference when omitted
+    if scope == "PRIVATE:przemek":
+        return "przemek"
+    if scope == "PRIVATE:marta":
+        return "marta"
+    hay = _fold(f"{category} {title} {merchant}")
+    if category == "przedszkole i dziecko" or any(k in hay for k in ("romek", "romka", "romk", "przedszkol", "maple bear", "smyk")):
+        return "romek"
+    if category == "dom i rachunki" or any(k in hay for k in ("czynsz", "prad", "gaz", "woda", "internet", "swiatlowod", "ubezpieczen", "kredyt", "hipotek", "remont")):
+        return "dom"
+    return "wspolne"
+
+
+def beneficiary_label(val: str) -> str:
+    v = (val or "wspolne").strip().lower()
+    return BENEFICIARY_LABELS.get(v, v.capitalize())
+
+
 def parse_date_safe(raw: Any, default: dt.date | None = None) -> dt.date:
     if isinstance(raw, dt.datetime):
         return raw.date()
@@ -206,8 +282,10 @@ def advance_due_date(
     return dt.date(ny, nm, min(max(1, target_day), last_day))
 
 
-def monthly_equivalent(amount: float, cadence: str, interval_count: int = 1) -> float:
-    """Normalize a recurring expense amount to its approximate monthly equivalent."""
+def monthly_equivalent(amount: float | None, cadence: str, interval_count: int = 1) -> float | None:
+    """Normalize a recurring expense amount to its approximate monthly equivalent (None when variable)."""
+    if amount is None:
+        return None
     n = max(1, int(interval_count or 1))
     cad = (cadence or "monthly").strip().lower()
     if cad == "daily":
@@ -221,7 +299,9 @@ def monthly_equivalent(amount: float, cadence: str, interval_count: int = 1) -> 
     return amount / n
 
 
-def format_pln(amount: float | Decimal, currency: str = "PLN") -> str:
+def format_pln(amount: float | Decimal | None, currency: str = "PLN") -> str:
+    if amount is None:
+        return "kwota zmienna"
     cur = (currency or "PLN").strip().upper()
     s = f"{float(amount):,.2f}".replace(",", " ").replace(".", ",")
     return f"{s} zł" if cur == "PLN" else f"{s} {cur}"
@@ -817,12 +897,17 @@ class ExpenseManager:
         merchant: str,
         scope: str,
         paid_by: str,
+        beneficiary: str = "wspolne",
         expense_date: dt.date,
         source: str,
         l3_fact_id: int | None,
     ) -> int | None:
         merch_s = f" w {merchant}" if merchant else ""
-        content = f"Wydatek ({expense_date.isoformat()}): {title}{merch_s} — {format_pln(amount, currency)} [{category}, płacił(a): {paid_by}]"
+        ben_lbl = beneficiary_label(beneficiary)
+        content = (
+            f"Wydatek ({expense_date.isoformat()}): {title}{merch_s} — {format_pln(amount, currency)} "
+            f"[{category}, płatnik: {paid_by}, dotyczy: {ben_lbl}]"
+        )
         owner_id = scope.split(":", 1)[1] if scope.startswith("PRIVATE:") else (paid_by if paid_by in ("przemek", "marta") else "przemek")
         try:
             cur.execute("SAVEPOINT sp_l3_fin")
@@ -866,6 +951,7 @@ class ExpenseManager:
 
     @staticmethod
     def _expense_row(r: tuple[Any, ...]) -> dict[str, Any]:
+        ben = str(r[18] or "wspolne") if len(r) > 18 else "wspolne"
         return {
             "expense_id": int(r[0]),
             "title": str(r[1]),
@@ -875,6 +961,8 @@ class ExpenseManager:
             "merchant": str(r[5] or ""),
             "scope": str(r[6] or "HOUSEHOLD"),
             "paid_by": str(r[7] or "przemek"),
+            "beneficiary": ben,
+            "beneficiary_label": beneficiary_label(ben),
             "expense_date": r[8].isoformat() if r[8] else None,
             "source": str(r[9] or "manual"),
             "receipt_asset_uri": str(r[10] or "") or None,
@@ -888,27 +976,43 @@ class ExpenseManager:
         }
 
     @staticmethod
-    def _recurring_row(r: tuple[Any, ...]) -> dict[str, Any]:
-        amt = float(r[2])
+    def _recurring_row(r: tuple[Any, ...], *, stats: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        amt = float(r[2]) if r[2] is not None else None
         cad = str(r[8] or "monthly")
         ic = int(r[9] or 1)
+        ben = str(r[21] or "dom") if len(r) > 21 else "dom"
+        meq = monthly_equivalent(amt, cad, ic)
+        st = dict(stats or {})
+        last_act = st.get("last_actual_amount")
+        avg_act = st.get("avg_actual_amount")
+        est_meq = meq
+        if est_meq is None and avg_act is not None:
+            est_meq = monthly_equivalent(float(avg_act), cad, ic)
         return {
             "recurring_id": int(r[0]),
             "title": str(r[1]),
             "amount": amt,
-            "monthly_equivalent": round(monthly_equivalent(amt, cad, ic), 2),
+            "is_variable_amount": amt is None,
+            "monthly_equivalent": round(meq, 2) if meq is not None else None,
+            "estimated_monthly_equivalent": round(est_meq, 2) if est_meq is not None else None,
+            "last_actual_amount": round(float(last_act), 2) if last_act is not None else None,
+            "avg_actual_amount": round(float(avg_act), 2) if avg_act is not None else None,
+            "paid_this_month": bool(st.get("paid_this_month", False)),
+            "logged_count": int(st.get("logged_count") or 0),
             "currency": str(r[3] or "PLN"),
             "category": str(r[4] or "dom i rachunki"),
             "merchant": str(r[5] or ""),
             "scope": str(r[6] or "HOUSEHOLD"),
-            "paid_by": str(r[7] or "household"),
+            "paid_by": str(r[7] or "przemek"),
+            "beneficiary": ben,
+            "beneficiary_label": beneficiary_label(ben),
             "cadence": cad,
             "interval_count": ic,
             "day_of_month": int(r[10]) if r[10] is not None else None,
             "start_date": r[11].isoformat() if r[11] else None,
             "end_date": r[12].isoformat() if r[12] else None,
             "next_due_date": r[13].isoformat() if r[13] else None,
-            "auto_log": bool(r[14]),
+            "auto_log": bool(r[14]) if amt is not None else False,
             "remind_days_before": int(r[15] or 0),
             "active": bool(r[16]),
             "notes": str(r[17] or ""),
@@ -928,6 +1032,7 @@ class ExpenseManager:
         scope: str | None = None,
         private: bool = False,
         paid_by: str = "przemek",
+        beneficiary: str = "",
         expense_date: Any = None,
         source: str = "manual",
         receipt_asset_uri: str | None = None,
@@ -943,8 +1048,11 @@ class ExpenseManager:
         dec_amount = parse_decimal_amount(amount)
         eff_cur = (str(currency or "PLN").strip().upper() or "PLN")[:8]
         eff_cat = guess_expense_category(clean_title, clean_merch, category)
-        eff_payer = (str(paid_by or "przemek").strip().lower() or "przemek")[:40]
+        eff_payer = normalize_payer(paid_by, fallback="przemek")
         eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer)
+        eff_ben = normalize_beneficiary(
+            beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=clean_merch
+        )
         eff_date = parse_date_safe(expense_date)
         eff_items = list(items) if isinstance(items, (list, tuple)) else []
         eff_notes = str(notes or "").strip()[:500]
@@ -955,7 +1063,7 @@ class ExpenseManager:
                     """
                     SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
                            expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                           items_json, l3_fact_id, notes, created_at, updated_at
+                           items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                     FROM expenses WHERE recurring_period_key = %s
                     """,
                     (recurring_period_key,),
@@ -967,17 +1075,17 @@ class ExpenseManager:
             cur.execute(
                 """
                 INSERT INTO expenses (
-                    title, amount, currency, category, merchant, scope, paid_by,
+                    title, amount, currency, category, merchant, scope, paid_by, beneficiary,
                     expense_date, source, receipt_asset_uri, recurring_id,
                     recurring_period_key, items_json, notes
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
                 RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                          items_json, l3_fact_id, notes, created_at, updated_at
+                          items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                 """,
                 (
-                    clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer,
+                    clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer, eff_ben,
                     eff_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
                     json.dumps(eff_items, ensure_ascii=False), eff_notes,
                 ),
@@ -992,6 +1100,7 @@ class ExpenseManager:
                 merchant=clean_merch,
                 scope=eff_scope,
                 paid_by=eff_payer,
+                beneficiary=eff_ben,
                 expense_date=eff_date,
                 source=source,
                 l3_fact_id=None,
@@ -1007,14 +1116,17 @@ class ExpenseManager:
         expense_id: int,
         *,
         title: str | None = None,
-        amount: Any = None,
+        amount: Any = _UNSET,
         currency: str | None = None,
         category: str | None = None,
         merchant: str | None = None,
         scope: str | None = None,
         paid_by: str | None = None,
+        beneficiary: str | None = None,
         expense_date: Any = None,
         notes: str | None = None,
+        receipt_asset_uri: Any = _UNSET,
+        items: Any = _UNSET,
         include_vaults: bool = True,
     ) -> dict[str, Any]:
         with self.pg._tx() as cur:
@@ -1022,7 +1134,7 @@ class ExpenseManager:
                 """
                 SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
                        expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                       items_json, l3_fact_id, notes, created_at, updated_at
+                       items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                 FROM expenses WHERE expense_id = %s
                 """,
                 (int(expense_id),),
@@ -1035,14 +1147,33 @@ class ExpenseManager:
                 raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
 
             n_title = re.sub(r"\s+", " ", title.strip()) if title is not None and title.strip() else cur_exp["title"]
-            n_amt = parse_decimal_amount(amount) if amount is not None else Decimal(str(cur_exp["amount"])).quantize(Decimal("0.01"))
+            n_amt = (
+                parse_decimal_amount(amount)
+                if (amount is not _UNSET and amount is not None and str(amount).strip() != "")
+                else Decimal(str(cur_exp["amount"])).quantize(Decimal("0.01"))
+            )
             n_cur = (currency.strip().upper()[:8] if currency else cur_exp["currency"])
             n_merch = merchant.strip()[:120] if merchant is not None else cur_exp["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_exp["category"]
             n_scope = scope if scope in VALID_SCOPES else cur_exp["scope"]
-            n_payer = paid_by.strip().lower()[:40] if paid_by else cur_exp["paid_by"]
+            n_payer = normalize_payer(paid_by, fallback=cur_exp["paid_by"]) if paid_by else cur_exp["paid_by"]
+            n_ben = (
+                normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
+                if beneficiary is not None
+                else cur_exp["beneficiary"]
+            )
             n_date = parse_date_safe(expense_date, default=parse_date_safe(cur_exp["expense_date"]))
             n_notes = notes.strip()[:500] if notes is not None else cur_exp["notes"]
+            n_rec_uri = (
+                (str(receipt_asset_uri).strip() or None)
+                if receipt_asset_uri is not _UNSET
+                else cur_exp["receipt_asset_uri"]
+            )
+            n_items = (
+                list(items)
+                if (items is not _UNSET and isinstance(items, (list, tuple)))
+                else cur_exp["items"]
+            )
 
             l3_id = self._sync_l3_finance_fact(
                 cur,
@@ -1053,6 +1184,7 @@ class ExpenseManager:
                 merchant=n_merch,
                 scope=n_scope,
                 paid_by=n_payer,
+                beneficiary=n_ben,
                 expense_date=n_date,
                 source=cur_exp["source"],
                 l3_fact_id=cur_exp["l3_fact_id"],
@@ -1061,13 +1193,18 @@ class ExpenseManager:
                 """
                 UPDATE expenses
                 SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
-                    scope = %s, paid_by = %s, expense_date = %s, notes = %s, l3_fact_id = %s, updated_at = NOW()
+                    scope = %s, paid_by = %s, beneficiary = %s, expense_date = %s, notes = %s,
+                    receipt_asset_uri = %s, items_json = %s::jsonb, l3_fact_id = %s, updated_at = NOW()
                 WHERE expense_id = %s
                 RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                          items_json, l3_fact_id, notes, created_at, updated_at
+                          items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                 """,
-                (n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_date, n_notes, l3_id, int(expense_id)),
+                (
+                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_ben,
+                    n_date, n_notes, n_rec_uri, json.dumps(n_items, ensure_ascii=False),
+                    l3_id, int(expense_id),
+                ),
             )
             out = self._expense_row(cur.fetchone())
         self._notify_changed()
@@ -1100,6 +1237,7 @@ class ExpenseManager:
         category: str = "",
         scope: str = "",
         paid_by: str = "",
+        beneficiary: str = "",
         source: str = "",
         q: str = "",
         include_vaults: bool = False,
@@ -1135,13 +1273,16 @@ class ExpenseManager:
         if paid_by and paid_by != "all":
             conds.append("LOWER(paid_by) = LOWER(%s)")
             params.append(paid_by)
+        if beneficiary and beneficiary != "all":
+            conds.append("LOWER(beneficiary) = LOWER(%s)")
+            params.append(beneficiary)
         if source and source != "all":
             conds.append("source = %s")
             params.append(source)
         if q and q.strip():
             like = f"%{q.strip()}%"
-            conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s)")
-            params.extend([like, like, like, like])
+            conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s OR beneficiary ILIKE %s)")
+            params.extend([like, like, like, like, like])
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
         lim = max(1, min(int(limit or 300), 1000))
         with self.pg._tx() as cur:
@@ -1149,7 +1290,7 @@ class ExpenseManager:
                 f"""
                 SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
                        expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
-                       items_json, l3_fact_id, notes, created_at, updated_at
+                       items_json, l3_fact_id, notes, created_at, updated_at, beneficiary
                 FROM expenses
                 {where}
                 ORDER BY expense_date DESC, expense_id DESC
@@ -1163,13 +1304,14 @@ class ExpenseManager:
         self,
         *,
         title: str,
-        amount: Any,
+        amount: Any = None,
         currency: str = "PLN",
         category: str = "",
         merchant: str = "",
         scope: str | None = None,
         private: bool = False,
-        paid_by: str = "household",
+        paid_by: str = "przemek",
+        beneficiary: str = "",
         cadence: str = "monthly",
         interval_count: int = 1,
         day_of_month: int | None = None,
@@ -1183,15 +1325,18 @@ class ExpenseManager:
         clean_title = re.sub(r"\s+", " ", str(title or "").strip())
         if not clean_title:
             raise ValueError("Podaj nazwę wydatku powtarzalnego")
-        dec_amt = parse_decimal_amount(amount)
+        dec_amt = parse_optional_decimal_amount(amount)
         cad = (cadence or "monthly").strip().lower()
         if cad not in RECURRING_CADENCES:
             raise ValueError(f"Nieobsługiwana częstotliwość: {cadence!r}")
         ic = max(1, min(int(interval_count or 1), 24))
         eff_merch = str(merchant or "").strip()[:120]
         eff_cat = guess_expense_category(clean_title, eff_merch, category or "dom i rachunki")
-        eff_payer = (str(paid_by or "household").strip().lower() or "household")[:40]
+        eff_payer = normalize_payer(paid_by, fallback="przemek")
         eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer if eff_payer in ("przemek", "marta") else "przemek")
+        eff_ben = normalize_beneficiary(
+            beneficiary, scope=eff_scope, category=eff_cat, title=clean_title, merchant=eff_merch
+        )
         sd = parse_date_safe(start_date, default=dt.date.today())
         ed = parse_date_safe(end_date) if end_date else None
         dom = max(1, min(31, int(day_of_month))) if day_of_month not in (None, "") else (sd.day if cad in ("monthly", "quarterly", "yearly") else None)
@@ -1204,23 +1349,26 @@ class ExpenseManager:
         else:
             nd = sd
         rem_days = max(0, min(30, int(remind_days_before if remind_days_before is not None else 3)))
+        # Variable-amount bills cannot auto-log without a known amount -> force auto_log=False
+        eff_auto_log = bool(auto_log) if dec_amt is not None else False
 
         with self.pg._tx() as cur:
             cur.execute(
                 """
                 INSERT INTO recurring_expenses (
-                    title, amount, currency, category, merchant, scope, paid_by,
+                    title, amount, currency, category, merchant, scope, paid_by, beneficiary,
                     cadence, interval_count, day_of_month, start_date, end_date,
                     next_due_date, auto_log, remind_days_before, active, notes
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
                 RETURNING recurring_id, title, amount, currency, category, merchant, scope, paid_by,
                           cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
                 """,
                 (
                     clean_title, dec_amt, (currency or "PLN").strip().upper()[:8], eff_cat, eff_merch,
-                    eff_scope, eff_payer, cad, ic, dom, sd, ed, nd, bool(auto_log), rem_days, str(notes or "").strip()[:500],
+                    eff_scope, eff_payer, eff_ben, cad, ic, dom, sd, ed, nd, eff_auto_log, rem_days,
+                    str(notes or "").strip()[:500],
                 ),
             )
             rec = self._recurring_row(cur.fetchone())
@@ -1232,15 +1380,18 @@ class ExpenseManager:
         recurring_id: int,
         *,
         title: str | None = None,
-        amount: Any = None,
+        amount: Any = _UNSET,
         currency: str | None = None,
         category: str | None = None,
         merchant: str | None = None,
         scope: str | None = None,
         paid_by: str | None = None,
+        beneficiary: str | None = None,
         cadence: str | None = None,
         interval_count: int | None = None,
-        day_of_month: Any = ...,
+        day_of_month: Any = _UNSET,
+        start_date: Any = _UNSET,
+        end_date: Any = _UNSET,
         next_due_date: Any = None,
         auto_log: bool | None = None,
         remind_days_before: int | None = None,
@@ -1253,7 +1404,7 @@ class ExpenseManager:
                 """
                 SELECT recurring_id, title, amount, currency, category, merchant, scope, paid_by,
                        cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
                 FROM recurring_expenses WHERE recurring_id = %s
                 """,
                 (int(recurring_id),),
@@ -1266,22 +1417,40 @@ class ExpenseManager:
                 raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
 
             n_title = re.sub(r"\s+", " ", title.strip()) if title is not None and title.strip() else cur_r["title"]
-            n_amt = parse_decimal_amount(amount) if amount is not None else Decimal(str(cur_r["amount"])).quantize(Decimal("0.01"))
+            if amount is _UNSET:
+                n_amt = Decimal(str(cur_r["amount"])).quantize(Decimal("0.01")) if cur_r["amount"] is not None else None
+            else:
+                n_amt = parse_optional_decimal_amount(amount)
             n_cur = currency.strip().upper()[:8] if currency else cur_r["currency"]
             n_merch = merchant.strip()[:120] if merchant is not None else cur_r["merchant"]
             n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_r["category"]
             n_scope = scope if scope in VALID_SCOPES else cur_r["scope"]
-            n_payer = paid_by.strip().lower()[:40] if paid_by else cur_r["paid_by"]
+            n_payer = normalize_payer(paid_by, fallback=cur_r["paid_by"]) if paid_by else cur_r["paid_by"]
+            n_ben = (
+                normalize_beneficiary(beneficiary, scope=n_scope, category=n_cat, title=n_title, merchant=n_merch)
+                if beneficiary is not None
+                else cur_r["beneficiary"]
+            )
             n_cad = cadence.strip().lower() if (cadence and cadence.strip().lower() in RECURRING_CADENCES) else cur_r["cadence"]
             n_ic = max(1, min(24, int(interval_count))) if interval_count is not None else cur_r["interval_count"]
-            if day_of_month is ...:
+            if day_of_month is _UNSET or day_of_month is ...:
                 n_dom = cur_r["day_of_month"]
             elif day_of_month in (None, ""):
                 n_dom = None
             else:
                 n_dom = max(1, min(31, int(day_of_month)))
+            if start_date is _UNSET or start_date in (None, ""):
+                n_start = parse_date_safe(cur_r["start_date"])
+            else:
+                n_start = parse_date_safe(start_date, default=parse_date_safe(cur_r["start_date"]))
+            if end_date is _UNSET:
+                n_end = parse_date_safe(cur_r["end_date"]) if cur_r.get("end_date") else None
+            elif end_date in (None, ""):
+                n_end = None
+            else:
+                n_end = parse_date_safe(end_date)
             n_due = parse_date_safe(next_due_date, default=parse_date_safe(cur_r["next_due_date"]))
-            n_auto = bool(auto_log) if auto_log is not None else cur_r["auto_log"]
+            n_auto = (bool(auto_log) if auto_log is not None else cur_r["auto_log"]) if n_amt is not None else False
             n_rem = max(0, min(30, int(remind_days_before))) if remind_days_before is not None else cur_r["remind_days_before"]
             n_act = bool(active) if active is not None else cur_r["active"]
             n_notes = notes.strip()[:500] if notes is not None else cur_r["notes"]
@@ -1290,17 +1459,18 @@ class ExpenseManager:
                 """
                 UPDATE recurring_expenses
                 SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
-                    scope = %s, paid_by = %s, cadence = %s, interval_count = %s, day_of_month = %s,
-                    next_due_date = %s, auto_log = %s, remind_days_before = %s, active = %s, notes = %s,
+                    scope = %s, paid_by = %s, beneficiary = %s, cadence = %s, interval_count = %s,
+                    day_of_month = %s, start_date = %s, end_date = %s, next_due_date = %s,
+                    auto_log = %s, remind_days_before = %s, active = %s, notes = %s,
                     updated_at = NOW()
                 WHERE recurring_id = %s
                 RETURNING recurring_id, title, amount, currency, category, merchant, scope, paid_by,
                           cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
                 """,
                 (
-                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_cad, n_ic,
-                    n_dom, n_due, n_auto, n_rem, n_act, n_notes, int(recurring_id),
+                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_ben, n_cad, n_ic,
+                    n_dom, n_start, n_end, n_due, n_auto, n_rem, n_act, n_notes, int(recurring_id),
                 ),
             )
             out = self._recurring_row(cur.fetchone())
@@ -1325,6 +1495,9 @@ class ExpenseManager:
         active_only: bool = False,
         include_vaults: bool = False,
         allowed_scopes: Sequence[str] | None = None,
+        paid_by: str = "",
+        beneficiary: str = "",
+        category: str = "",
     ) -> list[dict[str, Any]]:
         conds: list[str] = []
         params: list[Any] = []
@@ -1335,45 +1508,106 @@ class ExpenseManager:
             conds.append("scope = 'HOUSEHOLD'")
         if active_only:
             conds.append("active = TRUE")
+        if paid_by and paid_by != "all":
+            conds.append("LOWER(paid_by) = LOWER(%s)")
+            params.append(paid_by)
+        if beneficiary and beneficiary != "all":
+            conds.append("LOWER(beneficiary) = LOWER(%s)")
+            params.append(beneficiary)
+        if category and category != "all":
+            conds.append("category = %s")
+            params.append(category)
         where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        today = dt.date.today()
+        month_start = dt.date(today.year, today.month, 1)
         with self.pg._tx() as cur:
             cur.execute(
                 f"""
                 SELECT recurring_id, title, amount, currency, category, merchant, scope, paid_by,
                        cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
-                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at, beneficiary
                 FROM recurring_expenses
                 {where}
                 ORDER BY active DESC, next_due_date ASC, recurring_id ASC
                 """,
                 tuple(params),
             )
-            return [self._recurring_row(r) for r in cur.fetchall()]
+            rows = cur.fetchall()
+            rids = [int(r[0]) for r in rows]
+            stats_map: dict[int, dict[str, Any]] = {}
+            if rids:
+                cur.execute(
+                    """
+                    SELECT
+                        recurring_id,
+                        COUNT(*) AS cnt,
+                        AVG(amount) AS avg_amt,
+                        BOOL_OR(expense_date >= %s) AS paid_this_month,
+                        (ARRAY_AGG(amount ORDER BY expense_date DESC, expense_id DESC))[1] AS last_amt
+                    FROM expenses
+                    WHERE recurring_id = ANY(%s)
+                    GROUP BY recurring_id
+                    """,
+                    (month_start, rids),
+                )
+                for sr in cur.fetchall():
+                    stats_map[int(sr[0])] = {
+                        "logged_count": int(sr[1] or 0),
+                        "avg_actual_amount": float(sr[2]) if sr[2] is not None else None,
+                        "paid_this_month": bool(sr[3]),
+                        "last_actual_amount": float(sr[4]) if sr[4] is not None else None,
+                    }
+            return [self._recurring_row(r, stats=stats_map.get(int(r[0]))) for r in rows]
 
-    def log_recurring_now(self, recurring_id: int, *, as_of: dt.date | None = None, include_vaults: bool = True) -> dict[str, Any]:
-        """Materialize one occurrence of a recurring expense immediately and advance `next_due_date`."""
+    def log_recurring_now(
+        self,
+        recurring_id: int,
+        *,
+        as_of: dt.date | None = None,
+        amount: Any = None,
+        paid_by: str | None = None,
+        beneficiary: str | None = None,
+        notes: str | None = None,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        """Materialize one occurrence of a recurring expense immediately and advance `next_due_date`.
+
+        For variable-amount recurring rules (`amount is None`), caller MUST pass an explicit `amount`.
+        """
         recs = self.list_recurring(include_vaults=include_vaults)
         rec = next((r for r in recs if r["recurring_id"] == int(recurring_id)), None)
         if rec is None:
             raise FileNotFoundError(f"Nie znaleziono wydatku powtarzalnego #{recurring_id}")
-        due_d = as_of or parse_date_safe(rec["next_due_date"])
+        eff_amt = parse_optional_decimal_amount(amount) if amount not in (None, "") else (
+            Decimal(str(rec["amount"])).quantize(Decimal("0.01")) if rec["amount"] is not None else None
+        )
+        if eff_amt is None:
+            raise ValueError(
+                f"Wydatek powtarzalny „{rec['title']}” ma zmienną kwotę — podaj rzeczywistą kwotę do zaksięgowania"
+            )
+        due_d = parse_date_safe(as_of, default=parse_date_safe(rec["next_due_date"])) if as_of is not None else parse_date_safe(rec["next_due_date"])
         pkey = f"rec:{rec['recurring_id']}:{due_d.isoformat()}"
         created = self.add_expense(
             title=rec["title"],
-            amount=rec["amount"],
+            amount=eff_amt,
             currency=rec["currency"],
             category=rec["category"],
             merchant=rec["merchant"],
             scope=rec["scope"],
-            paid_by=rec["paid_by"],
+            paid_by=paid_by or rec["paid_by"],
+            beneficiary=beneficiary or rec["beneficiary"],
             expense_date=due_d,
             source="recurring",
             recurring_id=rec["recurring_id"],
             recurring_period_key=pkey,
-            notes=rec["notes"],
+            notes=notes if notes is not None else rec["notes"],
         )
+        base_due = parse_date_safe(rec["next_due_date"])
         next_d = advance_due_date(
-            due_d, rec["cadence"], interval_count=rec["interval_count"], day_of_month=rec["day_of_month"]
+            base_due if as_of is None else max(base_due, due_d),
+            rec["cadence"],
+            interval_count=rec["interval_count"],
+            day_of_month=rec["day_of_month"],
         )
         end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
         still_active = False if (end_d and next_d > end_d) else True
@@ -1390,7 +1624,7 @@ class ExpenseManager:
         return {"expense": created, "next_due_date": next_d.isoformat(), "active": still_active}
 
     def materialize_due_recurring(self, *, today: dt.date | None = None) -> dict[str, Any]:
-        """Idempotently materialize all due `auto_log=True` recurring expenses and return upcoming bills for reminders."""
+        """Idempotently materialize all due fixed-amount `auto_log=True` recurring expenses and return upcoming bills."""
         ref_today = today or dt.date.today()
         generated: list[dict[str, Any]] = []
         upcoming_reminders: list[dict[str, Any]] = []
@@ -1400,9 +1634,9 @@ class ExpenseManager:
             end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
             if end_d and due > end_d:
                 continue
-            # Catch up at most 3 missed periods safely
+            # Catch up at most 3 missed periods safely (ONLY for fixed-amount rules; variable bills require manual amount)
             loops = 0
-            while rec["auto_log"] and due <= ref_today and loops < 3:
+            while rec["auto_log"] and rec["amount"] is not None and due <= ref_today and loops < 3:
                 if end_d and due > end_d:
                     break
                 r = self.log_recurring_now(rec["recurring_id"], as_of=due, include_vaults=True)
@@ -1417,11 +1651,14 @@ class ExpenseManager:
                         "recurring_id": rec["recurring_id"],
                         "title": rec["title"],
                         "amount": rec["amount"],
+                        "is_variable_amount": rec["is_variable_amount"],
+                        "last_actual_amount": rec.get("last_actual_amount"),
                         "currency": rec["currency"],
                         "due_date": due.isoformat(),
                         "days_until": days_until,
                         "scope": rec["scope"],
                         "paid_by": rec["paid_by"],
+                        "beneficiary": rec["beneficiary"],
                         "auto_log": rec["auto_log"],
                     }
                 )
@@ -1453,21 +1690,80 @@ class ExpenseManager:
         total = round(sum(x["amount"] for x in month_items), 2)
         recurring_actual = round(sum(x["amount"] for x in month_items if x.get("recurring_id") or x.get("source") == "recurring"), 2)
         one_off = round(total - recurring_actual, 2)
+        receipts_count = sum(1 for x in month_items if x.get("receipt_asset_uri") or x.get("source") == "receipt")
 
         by_cat: dict[str, dict[str, Any]] = {}
         by_payer: dict[str, float] = {}
+        by_ben: dict[str, dict[str, Any]] = {}
+        by_merch: dict[str, dict[str, Any]] = {}
+
+        # Household settlement calculation between Przemek & Marta (shared wspolne/dom/romek + cross-payments)
+        shared_paid = {"przemek": 0.0, "marta": 0.0}
+        przemek_for_marta = 0.0
+        marta_for_przemek = 0.0
+
         for x in month_items:
+            amt = float(x["amount"])
             c = x["category"]
             entry = by_cat.setdefault(c, {"category": c, "amount": 0.0, "count": 0})
-            entry["amount"] = round(entry["amount"] + x["amount"], 2)
+            entry["amount"] = round(entry["amount"] + amt, 2)
             entry["count"] += 1
-            pb = x["paid_by"] or "household"
-            by_payer[pb] = round(by_payer.get(pb, 0.0) + x["amount"], 2)
+
+            pb = (x["paid_by"] or "przemek").lower()
+            by_payer[pb] = round(by_payer.get(pb, 0.0) + amt, 2)
+
+            bn = (x.get("beneficiary") or "wspolne").lower()
+            be = by_ben.setdefault(bn, {"beneficiary": bn, "label": beneficiary_label(bn), "amount": 0.0, "count": 0})
+            be["amount"] = round(be["amount"] + amt, 2)
+            be["count"] += 1
+
+            merch = (x.get("merchant") or "").strip()
+            if merch:
+                mk = merch.lower()
+                me = by_merch.setdefault(mk, {"merchant": merch, "amount": 0.0, "count": 0})
+                me["amount"] = round(me["amount"] + amt, 2)
+                me["count"] += 1
+
+            if x.get("scope") == "HOUSEHOLD" and pb in ("przemek", "marta"):
+                if bn in ("wspolne", "dom", "romek"):
+                    shared_paid[pb] = round(shared_paid[pb] + amt, 2)
+                elif pb == "przemek" and bn == "marta":
+                    przemek_for_marta = round(przemek_for_marta + amt, 2)
+                elif pb == "marta" and bn == "przemek":
+                    marta_for_przemek = round(marta_for_przemek + amt, 2)
+
         cat_list = sorted(by_cat.values(), key=lambda z: z["amount"], reverse=True)
         for c in cat_list:
             c["pct"] = round((c["amount"] / total) * 100.0, 1) if total > 0 else 0.0
 
-        # Active recurring commitment (normalized monthly equivalent) + upcoming 14 days
+        ben_list = sorted(by_ben.values(), key=lambda z: z["amount"], reverse=True)
+        for b in ben_list:
+            b["pct"] = round((b["amount"] / total) * 100.0, 1) if total > 0 else 0.0
+
+        top_merchants = sorted(by_merch.values(), key=lambda z: z["amount"], reverse=True)[:6]
+
+        # Positive net_przemek_credit means Marta owes Przemek to equalize 50/50 shared + cross-payments
+        shared_total = round(shared_paid["przemek"] + shared_paid["marta"], 2)
+        net_przemek_credit = round(((shared_paid["przemek"] - shared_paid["marta"]) / 2.0) + przemek_for_marta - marta_for_przemek, 2)
+        if abs(net_przemek_credit) < 0.05:
+            settle_from, settle_to, settle_amt = None, None, 0.0
+        elif net_przemek_credit > 0:
+            settle_from, settle_to, settle_amt = "marta", "przemek", net_przemek_credit
+        else:
+            settle_from, settle_to, settle_amt = "przemek", "marta", abs(net_przemek_credit)
+
+        settlement = {
+            "shared_total_pln": shared_total,
+            "shared_paid_przemek_pln": shared_paid["przemek"],
+            "shared_paid_marta_pln": shared_paid["marta"],
+            "przemek_for_marta_pln": przemek_for_marta,
+            "marta_for_przemek_pln": marta_for_przemek,
+            "transfer_from": settle_from,
+            "transfer_to": settle_to,
+            "transfer_amount_pln": round(settle_amt, 2),
+        }
+
+        # Active recurring commitment (normalized monthly equivalent) + variable estimate + upcoming 14 days
         recs = self.list_recurring(
             active_only=True,
             include_vaults=include_vaults,
@@ -1475,17 +1771,20 @@ class ExpenseManager:
         )
         if scope and scope in VALID_SCOPES:
             recs = [r for r in recs if r["scope"] == scope]
-        monthly_commitment = round(sum(r["monthly_equivalent"] for r in recs), 2)
+        fixed_recs = [r for r in recs if r["amount"] is not None]
+        var_recs = [r for r in recs if r["amount"] is None]
+        monthly_commitment = round(sum(float(r["monthly_equivalent"] or 0.0) for r in fixed_recs), 2)
+        estimated_variable_monthly = round(sum(float(r["estimated_monthly_equivalent"] or 0.0) for r in var_recs), 2)
         upcoming_14d = [
             {**r, "days_until": (parse_date_safe(r["next_due_date"]) - today).days}
             for r in recs
-            if -2 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
+            if -7 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
         ]
 
-        # N-month trend (single grouped query)
+        # N-month trend (single grouped query) + MoM delta vs previous month
         trend_months: list[str] = []
         base_m = y * 12 + (m - 1)
-        for delta in range(max(1, min(int(months_back), 12)) - 1, -1, -1):
+        for delta in range(max(2, min(int(months_back), 12)) - 1, -1, -1):
             ty, tm = divmod(base_m - delta, 12)
             trend_months.append(f"{ty:04d}-{tm + 1:02d}")
         trend_map = {mk: 0.0 for mk in trend_months}
@@ -1516,34 +1815,62 @@ class ExpenseManager:
                 if str(ym) in trend_map:
                     trend_map[str(ym)] = round(float(val or 0), 2)
 
+        prev_month = trend_months[-2] if len(trend_months) >= 2 else ""
+        prev_total = trend_map.get(prev_month, 0.0) if prev_month else 0.0
+        mom_delta = round(total - prev_total, 2)
+        mom_pct = round((mom_delta / prev_total) * 100.0, 1) if prev_total > 0 else None
+
         return {
             "month": eff_month,
+            "prev_month": prev_month,
+            "prev_month_total_pln": prev_total,
+            "mom_delta_pln": mom_delta,
+            "mom_delta_pct": mom_pct,
             "total_pln": total,
             "one_off_pln": one_off,
             "recurring_actual_pln": recurring_actual,
             "recurring_monthly_commitment_pln": monthly_commitment,
+            "estimated_variable_monthly_pln": estimated_variable_monthly,
             "expenses_count": len(month_items),
+            "receipts_count": receipts_count,
             "recurring_active_count": len(recs),
+            "fixed_recurring_count": len(fixed_recs),
+            "variable_recurring_count": len(var_recs),
             "by_category": cat_list,
             "by_payer": [{"paid_by": k, "amount": v} for k, v in sorted(by_payer.items(), key=lambda kv: kv[1], reverse=True)],
+            "by_beneficiary": ben_list,
+            "top_merchants": top_merchants,
+            "settlement": settlement,
             "upcoming_14d": upcoming_14d,
             "trend": [{"month": mk, "total_pln": trend_map[mk]} for mk in trend_months],
             "categories": list(EXPENSE_CATEGORIES),
+            "beneficiaries": [{"id": b, "label": beneficiary_label(b)} for b in EXPENSE_BENEFICIARIES],
         }
 
     def format_for_llm_context(self, *, allowed_scopes: Sequence[str], month: str = "") -> str:
         an = self.get_analytics(month=month, allowed_scopes=allowed_scopes)
+        var_note = (
+            f" + {an['variable_recurring_count']} ze zmienną kwotą (~{format_pln(an['estimated_variable_monthly_pln'])}/mies.)"
+            if an.get("variable_recurring_count")
+            else ""
+        )
         lines = [
             f"Wydatki za {an['month']}: łącznie {format_pln(an['total_pln'])} "
             f"(jednorazowe: {format_pln(an['one_off_pln'])}, powtarzalne zaksięgowane: {format_pln(an['recurring_actual_pln'])}, "
             f"liczba wpisów: {an['expenses_count']}).",
-            f"Stałe miesięczne zobowiązania (aktywnych reguł: {an['recurring_active_count']}): ok. {format_pln(an['recurring_monthly_commitment_pln'])}/mies.",
+            f"Stałe miesięczne zobowiązania (aktywnych reguł: {an['recurring_active_count']}): ok. {format_pln(an['recurring_monthly_commitment_pln'])}/mies.{var_note}.",
         ]
         if an["by_category"]:
             top = ", ".join(f"{c['category']}: {format_pln(c['amount'])} ({c['pct']}%)" for c in an["by_category"][:6])
             lines.append(f"Główne kategorie: {top}.")
+        if an.get("by_beneficiary"):
+            bens = ", ".join(f"{b['label']}: {format_pln(b['amount'])}" for b in an["by_beneficiary"][:5])
+            lines.append(f"Podział (dotyczy): {bens}.")
         if an["upcoming_14d"]:
-            ups = ", ".join(f"{u['title']} {format_pln(u['amount'])} ({u['next_due_date']})" for u in an["upcoming_14d"][:5])
+            ups = ", ".join(
+                f"{u['title']} {format_pln(u['amount'], u['currency'])} ({u['next_due_date']})"
+                for u in an["upcoming_14d"][:5]
+            )
             lines.append(f"Najbliższe stałe rachunki (14 dni): {ups}.")
         return "\n".join(lines)
 
@@ -1560,12 +1887,19 @@ class ExpenseManager:
             lines.append("Kategorie:")
             for c in an["by_category"][:5]:
                 lines.append(f"  • {c['category'].capitalize()}: {format_pln(c['amount'])} ({c['pct']}%)")
+        if an.get("by_beneficiary"):
+            lines.append("")
+            lines.append("Dotyczy:")
+            for b in an["by_beneficiary"][:5]:
+                lines.append(f"  • {b['label']}: {format_pln(b['amount'])} ({b['pct']}%)")
         if recent:
             lines.append("")
             lines.append("Ostatnie wydatki:")
             for r in recent[:4]:
                 merch = f" ({r['merchant']})" if r["merchant"] else ""
-                lines.append(f"  • {r['expense_date'][5:]} {r['title']}{merch} — {format_pln(r['amount'], r['currency'])}")
+                lines.append(
+                    f"  • {r['expense_date'][5:]} {r['title']}{merch} — {format_pln(r['amount'], r['currency'])} [{r['paid_by']}→{r['beneficiary_label']}]"
+                )
         if an["upcoming_14d"]:
             lines.append("")
             lines.append("Nadchodzące rachunki:")

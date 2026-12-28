@@ -10196,12 +10196,33 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             scope=(qs.get("scope") or [""])[0],
                             category=(qs.get("category") or [""])[0],
                             paid_by=(qs.get("paid_by") or [""])[0],
+                            beneficiary=(qs.get("beneficiary") or [""])[0],
                             source=(qs.get("source") or [""])[0],
                             q=(qs.get("q") or [""])[0],
                             date_from=(qs.get("date_from") or [""])[0],
                             date_to=(qs.get("date_to") or [""])[0],
                         )
                     )
+                elif path == "/api/expenses/export.csv":
+                    raw_csv, fname = ctx.ext.export_expenses_csv(
+                        month=(qs.get("month") or [""])[0],
+                        scope=(qs.get("scope") or [""])[0],
+                        category=(qs.get("category") or [""])[0],
+                        paid_by=(qs.get("paid_by") or [""])[0],
+                        beneficiary=(qs.get("beneficiary") or [""])[0],
+                        source=(qs.get("source") or [""])[0],
+                        q=(qs.get("q") or [""])[0],
+                        date_from=(qs.get("date_from") or [""])[0],
+                        date_to=(qs.get("date_to") or [""])[0],
+                    )
+                    self.send_response(200)
+                    self.send_header("Content-Type", "text/csv; charset=utf-8")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(raw_csv)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    self.wfile.write(raw_csv)
+                    return
                 elif path == "/api/backup/export":
                     snap = ctx.ext.export_config_snapshot()
                     raw_b = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
@@ -10364,7 +10385,11 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     else (
                         50 * 1024 * 1024
                         if path in ("/api/bridges/whatsapp/import", "/api/bridges/whatsapp/preview")
-                        else (16 * 1024 * 1024 if path.startswith("/api/audio/") else 2 * 1024 * 1024)
+                        else (
+                            24 * 1024 * 1024
+                            if path.startswith("/api/expenses/receipt/")
+                            else (16 * 1024 * 1024 if path.startswith("/api/audio/") else 2 * 1024 * 1024)
+                        )
                     )
                 )
                 body = self._read_json(max_bytes=max_len)
@@ -11722,12 +11747,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.add_expense_entry(body))
                 elif path == "/api/expenses/update":
                     self._send_json(ctx.ext.update_expense_entry(body))
+                elif path == "/api/expenses/receipt/parse":
+                    self._send_json(ctx.ext.parse_uploaded_receipt(body))
                 elif path == "/api/expenses/bulk":
                     self._send_json(ctx.ext.bulk_expenses_action(body))
                 elif path == "/api/expenses/recurring/add":
                     self._send_json(ctx.ext.add_recurring_expense(body))
                 elif path == "/api/expenses/recurring/update":
                     self._send_json(ctx.ext.update_recurring_expense(body))
+                elif path == "/api/expenses/recurring/log-now":
+                    self._send_json(ctx.ext.log_recurring_expense_now(body))
                 elif path == "/api/expenses/recurring/bulk":
                     self._send_json(ctx.ext.bulk_recurring_action(body))
                 elif path == "/api/expenses/recurring/materialize":

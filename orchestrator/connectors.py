@@ -678,13 +678,149 @@ class SignalConnector:
             ws.close()
 
     @staticmethod
+    def normalize_receipt_ocr(raw_resp: Any) -> dict[str, Any]:
+        """Extract & normalize structured receipt JSON from Gemma-4-12B OpenAI response or raw dict.
+
+        Supports both `prompts/skills/receipt-reading/SKILL.md` schema (`merchant`, `purchased_at`,
+        `total`, `payment_method`, `items[].raw_name` / `amount`) and legacy/mock keys (`store`,
+        `date`, `total_amount`, `items[].name` / `price`).
+        """
+        data: dict[str, Any] | None = None
+        if isinstance(raw_resp, dict):
+            if "choices" in raw_resp and isinstance(raw_resp.get("choices"), list) and raw_resp["choices"]:
+                msg = raw_resp["choices"][0].get("message") or {}
+                content = str(msg.get("content") or "").strip()
+                if content:
+                    # Strip markdown code fences if present
+                    cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.IGNORECASE | re.DOTALL).strip()
+                    try:
+                        parsed_obj = json.loads(cleaned)
+                        if isinstance(parsed_obj, dict):
+                            data = parsed_obj
+                    except ValueError:
+                        m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                        if m:
+                            try:
+                                parsed_obj = json.loads(m.group(0))
+                                if isinstance(parsed_obj, dict):
+                                    data = parsed_obj
+                            except ValueError:
+                                data = None
+            else:
+                data = dict(raw_resp)
+        elif isinstance(raw_resp, str) and raw_resp.strip():
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_resp.strip(), flags=re.IGNORECASE | re.DOTALL).strip()
+            try:
+                parsed_obj = json.loads(cleaned)
+                if isinstance(parsed_obj, dict):
+                    data = parsed_obj
+            except ValueError:
+                data = None
+
+        if not isinstance(data, dict) or not data:
+            return {}
+
+        def _parse_num(val: Any) -> float | None:
+            if val is None or isinstance(val, bool):
+                return None
+            if isinstance(val, (int, float)):
+                return round(float(val), 2)
+            s = re.sub(r"(?:pln|zł|zl|eur|usd|€|\$|\s|\u00a0)", "", str(val or "").strip(), flags=re.IGNORECASE)
+            if "," in s and "." in s:
+                s = s.replace(".", "").replace(",", ".") if s.rfind(",") > s.rfind(".") else s.replace(",", "")
+            elif "," in s:
+                s = s.replace(",", ".")
+            m = re.search(r"-?\d+(?:\.\d+)?", s)
+            if not m:
+                return None
+            try:
+                return round(float(m.group(0)), 2)
+            except ValueError:
+                return None
+
+        merchant = str(data.get("merchant") or data.get("store") or data.get("shop") or data.get("vendor") or "").strip()
+        purchased_at = str(data.get("purchased_at") or data.get("date") or "").strip()
+        date_iso = ""
+        if purchased_at:
+            m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", purchased_at)
+            if m_iso:
+                date_iso = f"{m_iso.group(1)}-{m_iso.group(2)}-{m_iso.group(3)}"
+            else:
+                m_pl = re.search(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", purchased_at)
+                if m_pl:
+                    date_iso = f"{int(m_pl.group(3)):04d}-{int(m_pl.group(2)):02d}-{int(m_pl.group(1)):02d}"
+
+        raw_items = data.get("items") or []
+        norm_items: list[dict[str, Any]] = []
+        items_sum = 0.0
+        has_item_prices = False
+        if isinstance(raw_items, list):
+            for it in raw_items:
+                if isinstance(it, dict):
+                    nm = str(it.get("raw_name") or it.get("name") or "").strip()
+                    amt_v = _parse_num(it.get("amount") if it.get("amount") is not None else it.get("price"))
+                    qty_v = _parse_num(it.get("quantity"))
+                    up_v = _parse_num(it.get("unit_price"))
+                    disc_v = _parse_num(it.get("discount"))
+                    if amt_v is not None:
+                        items_sum = round(items_sum + amt_v, 2)
+                        has_item_prices = True
+                    if nm or amt_v is not None:
+                        norm_items.append(
+                            {
+                                "name": nm or "Pozycja",
+                                "raw_name": nm or "Pozycja",
+                                "quantity": qty_v if qty_v is not None else 1,
+                                "unit_price": up_v,
+                                "discount": disc_v or 0.0,
+                                "amount": amt_v,
+                                "price": amt_v,
+                                "vat_rate": it.get("vat_rate"),
+                            }
+                        )
+                elif str(it or "").strip():
+                    norm_items.append({"name": str(it).strip(), "raw_name": str(it).strip(), "amount": None, "price": None})
+
+        total = _parse_num(
+            data.get("total")
+            if data.get("total") is not None
+            else (data.get("total_amount") if data.get("total_amount") is not None else data.get("sum"))
+        )
+        if (total is None or total <= 0) and has_item_prices and items_sum > 0:
+            total = round(items_sum, 2)
+
+        currency = str(data.get("currency") or "PLN").strip().upper()[:8] or "PLN"
+        payment_method = str(data.get("payment_method") or "").strip().lower() or None
+        needs_review = bool(total is not None and has_item_prices and abs(items_sum - total) > 0.05)
+        is_valid_receipt = bool(
+            total is not None
+            and total > 0
+            and (bool(merchant) or bool(norm_items) or bool(payment_method) or bool(date_iso))
+        )
+
+        return {
+            "merchant": merchant,
+            "store": merchant,
+            "purchased_at": purchased_at or None,
+            "date": date_iso or None,
+            "total": total,
+            "currency": currency,
+            "payment_method": payment_method,
+            "items": norm_items,
+            "items_sum": round(items_sum, 2) if has_item_prices else None,
+            "needs_review": needs_review,
+            "is_valid_receipt": is_valid_receipt,
+        }
+
+    @staticmethod
     def parse_receipt_locally(local_llm: LocalLLMClient, image_b64: str, *, mime: str = "image/jpeg") -> dict[str, Any]:
-        """Process a receipt photo strictly locally via Gemma-4-12B `receipt-reading` skill."""
-        return local_llm.run_skill(
+        """Process a receipt photo strictly locally via Gemma-4-12B `receipt-reading` skill and normalize JSON."""
+        raw = local_llm.run_skill(
             "receipt-reading",
             {},
             image_data_url=f"data:{mime};base64,{image_b64}",
         )
+        return SignalConnector.normalize_receipt_ocr(raw)
 
 
 @dataclass(frozen=True)
