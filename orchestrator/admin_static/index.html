@@ -1221,10 +1221,18 @@
               <!-- Mode A: OAuth2 PKCE / Refresh Token -->
               <div id="er-mode-oauth" class="subcard mt-12">
                 <div class="dbg-sec-title">🔐 Krok 1: Logowanie OAuth2 PKCE w Twojej przeglądarce (lub wklej gotowy Refresh Token)</div>
-                <div class="muted-note mt-4" id="er-oauth-help">Kliknij przycisk poniżej, aby wygenerować oficjalny link logowania Lidl Plus. Zaloguj się w swojej przeglądarce (przejdź ew. kod SMS), a po przekierowaniu na <code>com.lidlplus.app://callback?code=…</code> skopiuj cały adres z paska (lub DevTools → Network) i wklej poniżej. Alternatywnie wklej gotowy <code>refresh_token</code> (np. z <code>lidl-plus auth</code>).</div>
+                <div class="muted-note mt-4" id="er-oauth-help">Kliknij przycisk poniżej, aby wygenerować oficjalny link logowania Lidl Plus. Zaloguj się (w tym ew. kod SMS). Po udanym zalogowaniu Lidl przekierowuje na adres aplikacji mobilnej <code>com.lidlplus.app://callback?code=…</code>, którego przeglądarka na komputerze nie otworzy — <strong>w Safari komunikat „Safari cannot open the page because the address is invalid” oznacza, że logowanie się UDAŁO!</strong> Wklej poniżej link, nagłówek <code>Location:</code> z Safari albo komunikat z Konsoli Chrome.</div>
+                <details class="mt-4" style="font-size:12px">
+                  <summary style="cursor:pointer;color:var(--accent)">🍏 Instrukcja dla Safari (macOS) i Chrome/Firefox — jak skopiować <code>code=…</code></summary>
+                  <div class="muted-note mt-4" style="line-height:1.5">
+                    <div><strong>Opcja 1 (najszybsza — Chrome / Brave / Edge / Firefox):</strong> Kliknij <em>„📋 Kopiuj link logowania”</em>, wklej go w Chrome, otwórz Konsolę (<code>⌥⌘J</code>) i zaloguj się. W Konsoli pojawi się linia <code>Failed to launch 'com.lidlplus.app://callback?code=…'</code> — skopiuj całą tę linię i wklej w pole poniżej.</div>
+                    <div class="mt-4"><strong>Opcja 2 (w Safari na macOS):</strong> Kliknij <em>„📋 Kopiuj link logowania”</em>, otwórz nową pustą kartę w Safari, wciśnij <code>⌥⌘I</code> → zakładka <strong>Sieć (Network)</strong> (włącz <em>Zachowaj dziennik / Preserve Log</em>), wklej link i zaloguj się. Gdy pojawi się komunikat <em>„Safari cannot open the page…”</em>, w zakładce <strong>Sieć</strong> kliknij ostatni wpis <code>callback</code> (status <code>302</code>) → <strong>Nagłówki</strong> → skopiuj <code>Location: com.lidlplus.app://callback?code=…</code> i wklej poniżej.</div>
+                  </div>
+                </details>
                 <div class="btn-row mt-8" style="flex-wrap:wrap">
                   <button type="button" id="btn-er-oauth-init" class="btn btn-secondary btn-sm">🔗 Wygeneruj link logowania OAuth2 PKCE</button>
                   <a id="er-oauth-link" class="btn btn-primary btn-sm hidden" target="_blank" rel="noopener">🌐 Otwórz stronę logowania →</a>
+                  <button type="button" id="btn-er-oauth-copy" class="btn btn-secondary btn-sm hidden" title="Skopiuj link, aby otworzyć w nowej karcie z Inspektorem Sieci (Safari ⌥⌘I) lub w Chrome">📋 Kopiuj link logowania</button>
                 </div>
                 <div class="controls-grid mt-8">
                   <label>

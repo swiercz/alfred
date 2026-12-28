@@ -195,23 +195,24 @@ def _generate_pkce_pair() -> tuple[str, str]:
 
 
 def extract_oauth_code(code_or_url: str) -> str:
-    """Extract OAuth2 `code` from a pasted callback URL (`com.lidlplus.app://callback?code=...`) or raw code."""
+    """Extract OAuth2 `code` from a callback URL, Safari `Location:` header, Chrome console line, or raw code."""
     s = (code_or_url or "").strip()
     if not s:
         raise ValueError("Wklej kod autoryzacji lub pełny link przekierowania po zalogowaniu")
     if "code=" in s:
+        # Handle full Chrome/Edge console error (`Failed to launch 'com.lidlplus.app://callback?code=...' because ...`)
+        # and copied Safari Network headers (`Location: com.lidlplus.app://callback?code=...`) cleanly!
+        m = re.search(r"[?&#]code=([^&\s#\"'<>]+)", s)
+        if m:
+            return urllib.parse.unquote(m.group(1)).strip()
         parsed = urllib.parse.urlparse(s)
         qs = urllib.parse.parse_qs(parsed.query)
         if qs.get("code"):
-            return str(qs["code"][0]).strip()
-        # Handle fragment `#code=...`
+            return str(qs["code"][0]).strip().strip("'\"")
         frag = urllib.parse.parse_qs(parsed.fragment)
         if frag.get("code"):
-            return str(frag["code"][0]).strip()
-        m = re.search(r"[?&#]code=([^&\s#]+)", s)
-        if m:
-            return urllib.parse.unquote(m.group(1)).strip()
-    return s
+            return str(frag["code"][0]).strip().strip("'\"")
+    return s.strip().strip("'\"")
 
 
 def _to_decimal(val: Any, default: Decimal = Decimal("0.00")) -> Decimal:
@@ -353,6 +354,7 @@ def build_lidl_pkce_auth(*, country: str = "PL", language: str = "pl") -> dict[s
             "code_challenge_method": "S256",
             "state": state,
             "nonce": nonce,
+            "Country": cc,
             "country_code": cc,
             "language": f"{lang}-{cc}",
         }

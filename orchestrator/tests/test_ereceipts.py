@@ -349,6 +349,20 @@ class TestEReceiptsOAuthAndParsers(unittest.TestCase):
     def test_extract_oauth_code_variants(self) -> None:
         self.assertEqual(extract_oauth_code("com.lidlplus.app://callback?code=ABC123&state=xyz"), "ABC123")
         self.assertEqual(extract_oauth_code("app://cma20.biedronka.pl#state=1&code=BIED_999"), "BIED_999")
+        self.assertEqual(
+            extract_oauth_code(
+                "Failed to launch 'com.lidlplus.app://callback?code=CHROME_777&scope=openid' because the scheme does not have a registered handler."
+            ),
+            "CHROME_777",
+        )
+        self.assertEqual(
+            extract_oauth_code("Failed to launch 'com.lidlplus.app://callback?code=ENDQUOTE_888' because"),
+            "ENDQUOTE_888",
+        )
+        self.assertEqual(
+            extract_oauth_code("Location: com.lidlplus.app://callback?code=SAFARI_555&state=s1"),
+            "SAFARI_555",
+        )
         self.assertEqual(extract_oauth_code("RAW_CODE_TOKEN"), "RAW_CODE_TOKEN")
         with self.assertRaises(ValueError):
             extract_oauth_code("   ")

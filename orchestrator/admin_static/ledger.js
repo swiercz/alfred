@@ -1626,13 +1626,37 @@
         });
         if ($("#er-oauth-state")) $("#er-oauth-state").value = r.state || "";
         const lnk = $("#er-oauth-link");
+        const cpBtn = $("#btn-er-oauth-copy");
         if (lnk && r.auth_url) {
           lnk.href = r.auth_url;
           lnk.classList.remove("hidden");
         }
-        if (st) st.innerHTML = `<div class="alert alert-info">🔗 Wygenerowano link PKCE. Kliknij <strong>„Otwórz stronę logowania →”</strong>, zaloguj się i wklej końcowy link <code>${esc(r.redirect_uri)}?code=…</code> powyżej.</div>`;
+        if (cpBtn && r.auth_url) {
+          cpBtn.dataset.copyUrl = r.auth_url;
+          cpBtn.classList.remove("hidden");
+        }
+        if (st) {
+          st.innerHTML = `<div class="alert alert-info">🔗 Wygenerowano link PKCE. <strong>W Safari (macOS):</strong> kliknij <em>„📋 Kopiuj link logowania”</em>, otwórz w Chrome (Konsola <code>⌥⌘J</code>) lub w nowej karcie Safari z otwartym <code>⌥⌘I → Sieć</code> — błąd <em>„Safari cannot open the page…”</em> po zalogowaniu jest normalny, a kod <code>${esc(r.redirect_uri)}?code=…</code> znajdziesz w nagłówku <code>Location</code> (302) lub w Konsoli Chrome.</div>`;
+        }
       } catch (err) {
         if (st) st.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    });
+
+    $("#btn-er-oauth-copy")?.addEventListener("click", async () => {
+      const url = $("#btn-er-oauth-copy")?.dataset.copyUrl || $("#er-oauth-link")?.href || "";
+      if (!url) return;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast("📋 Skopiowano link logowania OAuth2 PKCE");
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        document.body.removeChild(ta);
+        showToast("📋 Skopiowano link logowania OAuth2 PKCE");
       }
     });
 
@@ -1804,6 +1828,7 @@
     if ($("#er-form-heading")) $("#er-form-heading").textContent = "➕ Podłącz lub edytuj konto Lidl Plus / Moja Biedronka";
     $("#btn-er-form-reset")?.classList.add("hidden");
     $("#er-oauth-link")?.classList.add("hidden");
+    $("#btn-er-oauth-copy")?.classList.add("hidden");
     ["#er-label", "#er-oauth-code", "#er-refresh-token", "#er-access-token", "#er-sess-refresh-token", "#er-cookie", "#er-imap-pass"].forEach((s) => {
       if ($(s)) $(s).value = "";
     });
