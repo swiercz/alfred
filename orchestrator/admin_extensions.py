@@ -95,7 +95,7 @@ GEMINI_FREE_TIER_LIMITS: dict[str, dict[str, int]] = {
 SERVICE_NUMA_HINTS: dict[str, str] = {
     "bocian": "Node 1 • vCPU 24–37 (14 phys)",
     "qwen-flash": "Node 0+1 • vCPU 24–37 (ndz 03:30)",
-    "gemma": "Node 0 • vCPU 0–4 (5 phys)",
+    "gemma": "Node 0 • vCPU 0–4,12–15 (9 phys)",
     "audio-gateway": "Node 0 • vCPU 10–15 (2+4 phys)",
     "orchestrator": "Node 0 • vCPU 16,23,5–9",
     "admin-ui": "Node 0 • vCPU 16,23,5–9",
