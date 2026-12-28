@@ -5527,7 +5527,9 @@ class AdminExtensions:
             except Exception:
                 pass
 
-        from .sentiment import load_sentiment_last_run, load_sentiment_model_config  # noqa: PLC0415
+        from .ereceipts import ERECEIPTS_SYNC_LOCK_KEY  # noqa: PLC0415
+        from .job_tracker import get_schedule_lock_owner  # noqa: PLC0415
+        from .sentiment import get_sentiment_run_lock_owner, load_sentiment_last_run, load_sentiment_model_config  # noqa: PLC0415
         r_client = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
         scfg = load_sentiment_model_config(r_client)
         sent_last = load_sentiment_last_run(r_client)
@@ -5543,14 +5545,36 @@ class AdminExtensions:
             sent_next_iso = None
         pro_en = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
 
+        def _ereceipts_owner() -> str | None:
+            if r_client is not None:
+                try:
+                    raw = r_client.get(ERECEIPTS_SYNC_LOCK_KEY)
+                    if raw:
+                        return raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+                except Exception:
+                    pass
+            return None
+
+        lock_owners: dict[str, str | None] = {
+            "hourly_l3": get_schedule_lock_owner(r_client, "hourly_l3"),
+            "nightly": get_schedule_lock_owner(r_client, "nightly"),
+            "weekly": get_schedule_lock_owner(r_client, "weekly"),
+            "sentiment_live": get_sentiment_run_lock_owner(r_client),
+            "proactive_monitor": get_schedule_lock_owner(r_client, "proactive_monitor"),
+            "sentiment_weekly_digest": get_schedule_lock_owner(r_client, "sentiment_weekly_digest"),
+            "ereceipts_sync": _ereceipts_owner(),
+        }
+
         schedules = [
             {
                 "id": "hourly_l3",
                 "name": "Cogodzinna konsolidacja L1→L2→L3 + KG",
-                "cron": "XX:05 (co godzinę poza 03:xx)",
+                "cron": "XX:05 (co godzinę poza 03:xx, bez nakładania)",
                 "priority": "P1 — Dreaming",
                 "model": "Gemma-4-12B (lokalny)",
                 "enabled": True,
+                "running": bool(lock_owners["hourly_l3"]),
+                "lock_owner": lock_owners["hourly_l3"],
                 "next_run": next_h.isoformat(),
                 "last_run": last_by_kind.get("hourly"),
                 "trigger_id": "l2_to_l3",
@@ -5558,10 +5582,12 @@ class AdminExtensions:
             {
                 "id": "nightly",
                 "name": "Nocny Dreaming (Router + L1→L2→L3)",
-                "cron": "Codziennie 03:00",
+                "cron": "Codziennie 03:00 (bez nakładania)",
                 "priority": "P1 — Dreaming",
                 "model": "Gemma-4-12B (lokalny)",
                 "enabled": True,
+                "running": bool(lock_owners["nightly"]),
+                "lock_owner": lock_owners["nightly"],
                 "next_run": next_n.isoformat(),
                 "last_run": last_by_kind.get("nightly"),
                 "trigger_id": "l1_to_l2",
@@ -5569,10 +5595,12 @@ class AdminExtensions:
             {
                 "id": "weekly",
                 "name": "Tygodniowy głęboki Dreaming (90 dni)",
-                "cron": "Niedziela 03:30",
+                "cron": "Niedziela 03:30 (bez nakładania)",
                 "priority": "P1 — Dreaming",
                 "model": "Qwen3.8-Flash / Gemma fallback",
                 "enabled": True,
+                "running": bool(lock_owners["weekly"]),
+                "lock_owner": lock_owners["weekly"],
                 "next_run": next_w.isoformat(),
                 "last_run": last_by_kind.get("weekly") or last_by_kind.get("weekly_deep"),
                 "trigger_id": "weekly",
@@ -5588,6 +5616,8 @@ class AdminExtensions:
                 "priority": "P2 — Tło (przerywalne)",
                 "model": f"{scfg.get('primary_model')} → {scfg.get('fallback_model')}",
                 "enabled": sent_auto_en,
+                "running": bool(lock_owners["sentiment_live"]),
+                "lock_owner": lock_owners["sentiment_live"],
                 "next_run": sent_next_iso,
                 "last_run": sent_last,
                 "trigger_id": "sentiment_live",
@@ -5595,10 +5625,12 @@ class AdminExtensions:
             {
                 "id": "proactive_monitor",
                 "name": "Monitor proaktywny (kalendarze + dojazdy + Signal)",
-                "cron": "Co 30 sekund",
+                "cron": "Co 30 sekund (bez nakładania)",
                 "priority": "P0 — Powiadomienia",
                 "model": "Reguły + OSRM / lokalny TTS",
                 "enabled": pro_en,
+                "running": bool(lock_owners["proactive_monitor"]),
+                "lock_owner": lock_owners["proactive_monitor"],
                 "next_run": (now + dt.timedelta(seconds=30)).isoformat() if pro_en else None,
                 "last_run": None,
                 "trigger_id": "proactive_once",
@@ -5606,10 +5638,12 @@ class AdminExtensions:
             {
                 "id": "sentiment_weekly_digest",
                 "name": "Tygodniowe podsumowanie atmosfery (Signal)",
-                "cron": "Niedziela 19:30",
+                "cron": "Niedziela 19:30 (bez nakładania)",
                 "priority": "P2 — Raport",
                 "model": "E5 + Kontekst wątków (0 chmury)",
                 "enabled": bool(scfg.get("weekly_digest_enabled")),
+                "running": bool(lock_owners["sentiment_weekly_digest"]),
+                "lock_owner": lock_owners["sentiment_weekly_digest"],
                 "next_run": next_sw.isoformat() if scfg.get("weekly_digest_enabled") else None,
                 "last_run": None,
                 "trigger_id": None,
@@ -5624,6 +5658,8 @@ class AdminExtensions:
                     hasattr(self.ctx.pg, "list_receipt_provider_accounts")
                     and self.ctx.pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
                 ),
+                "running": bool(lock_owners["ereceipts_sync"]),
+                "lock_owner": lock_owners["ereceipts_sync"],
                 "next_run": None,
                 "last_run": None,
                 "trigger_id": "ereceipts_sync",
@@ -5640,13 +5676,42 @@ class AdminExtensions:
         }
 
     def trigger_scheduled_job(self, trigger_id: str) -> dict[str, Any]:
+        from .job_tracker import get_schedule_lock_owner, schedule_single_flight  # noqa: PLC0415
+
         tid = (trigger_id or "").strip().lower()
-        if tid == "l1_to_l2":
-            return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("l1_to_l2", {"include_chats": True, "max_batches": 4})}
-        if tid == "l2_to_l3":
-            return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("l2_to_l3", {"days": 7, "only_pending": True})}
-        if tid == "weekly":
-            return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("weekly", {"days": 90, "engine": "gemma"})}
+        r_client = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+
+        if tid in ("l1_to_l2", "l2_to_l3", "weekly"):
+            sched_map = {"l1_to_l2": "nightly", "l2_to_l3": "hourly_l3", "weekly": "weekly"}
+            cur_own = get_schedule_lock_owner(r_client, sched_map[tid])
+            if cur_own:
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "trigger": tid,
+                    "reason": "already_running",
+                    "owner": cur_own,
+                    "message": f"Poprzednie zadanie tego typu ({sched_map[tid]}) jeszcze trwa — nie uruchomiono nakładającego się zadania.",
+                }
+            try:
+                if hasattr(self.ctx, "start_dreaming_job"):
+                    if tid == "l1_to_l2":
+                        res = self.ctx.start_dreaming_job("l1_to_l2", include_chats=True, max_batches=4)
+                    elif tid == "l2_to_l3":
+                        res = self.ctx.start_dreaming_job("l2_to_l3", lookback_days=7, force=False)
+                    else:
+                        res = self.ctx.start_dreaming_job("weekly", lookback_days=90, engine="gemma")
+                else:
+                    res = self.ctx.trigger_dreaming(tid, {})
+                return {"ok": True, "trigger": tid, "result": res}
+            except RuntimeError as exc:
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "trigger": tid,
+                    "reason": "already_running",
+                    "message": str(exc),
+                }
         if tid == "sentiment_live":
             from .sentiment import (  # noqa: PLC0415
                 get_sentiment_run_lock_owner,
@@ -5725,10 +5790,29 @@ class AdminExtensions:
             finally:
                 release_sentiment_run_lock(r_client, lock_owner)
         if tid == "proactive_once":
-            res = self.ctx.proactive_monitor.run_once(force_refresh_calendar=True)
-            return {"ok": True, "trigger": tid, "result": res}
+            pro_owner = f"admin-ui:proactive_monitor:{time.time_ns()}"
+            with schedule_single_flight(r_client, "proactive_monitor", pro_owner, ttl_s=300) as acquired:
+                if not acquired:
+                    return {
+                        "ok": False,
+                        "skipped": True,
+                        "trigger": tid,
+                        "reason": "already_running",
+                        "owner": get_schedule_lock_owner(r_client, "proactive_monitor") or "inny proces",
+                        "message": "Poprzedni cykl monitora proaktywnego jeszcze trwa — nie uruchomiono nakładającego się zadania.",
+                    }
+                res = self.ctx.proactive_monitor.run_once(force_refresh_calendar=True)
+                return {"ok": True, "trigger": tid, "result": res}
         if tid == "ereceipts_sync":
             res = self.sync_all_ereceipt_accounts(force=True)
+            if res.get("skipped"):
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "trigger": tid,
+                    "reason": res.get("reason") or "already_running",
+                    "message": res.get("message") or "Synchronizacja e-paragonów jeszcze trwa — pominięto.",
+                }
             return {"ok": True, "trigger": tid, "result": res}
         raise ValueError(f"Nieznany identyfikator zadania harmonogramu: {trigger_id!r}")
 

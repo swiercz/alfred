@@ -28,6 +28,14 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Non-overlapping single-flight guard: NEVER stop Bocian or start a duplicate weekly dreaming if one is already running!
+existing_owner="$(docker exec alfred-redis-1 redis-cli GET alfred:sched:lock:weekly 2>/dev/null || true)"
+if [ -n "$existing_owner" ]; then
+    echo "[weekly-dreaming] Skipping: previous weekly dreaming is still running (owner=$existing_owner)." >&2
+    trap - EXIT
+    exit 0
+fi
+
 echo "[weekly-dreaming] Stopping Bocian to free Node 1 RAM for Qwen3.8-Flash-Next..." >&2
 docker compose -f "$COMPOSE_FILE" stop bocian
 

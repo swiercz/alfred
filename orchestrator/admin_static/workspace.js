@@ -781,11 +781,14 @@
           const lastHtml = lr
             ? `<span class="pill ${lr.status === "ok" || lr.status === "completed" ? "pill-ok" : "pill-warn"}">${esc(lr.status || "?")}</span> <span class="muted-note">${_fmtDateShort(lr.finished_at || lr.started_at)}</span>`
             : '<span class="muted-note">—</span>';
+          const runningBadge = s.running
+            ? ' <span class="pill pill-blue jobs-pill-busy" title="Poprzednie uruchomienie w toku — nowe tego samego typu nie wystartuje">⏳ W toku</span>'
+            : "";
           const actHtml = s.trigger_id
-            ? `<button type="button" class="btn btn-secondary btn-xs" data-sched-trigger="${esc(s.trigger_id)}">▶ Uruchom teraz</button>`
+            ? `<button type="button" class="btn btn-secondary btn-xs" data-sched-trigger="${esc(s.trigger_id)}" ${s.running ? 'disabled title="Poprzednie uruchomienie tego typu zadania jeszcze trwa"' : ""}>${s.running ? "⏳ W toku…" : "▶ Uruchom teraz"}</button>`
             : '<span class="muted-note">auto</span>';
           return `<tr>
-            <td><strong>${esc(s.name)}</strong> ${s.enabled ? "" : '<span class="pill pill-muted">WYŁ.</span>'}</td>
+            <td><strong>${esc(s.name)}</strong> ${s.enabled ? "" : '<span class="pill pill-muted">WYŁ.</span>'}${runningBadge}</td>
             <td><code>${esc(s.cron)}</code></td>
             <td><span class="pill pill-muted">${esc(s.priority)}</span><div class="muted-note mt-4">${esc(s.model)}</div></td>
             <td>${s.next_run ? _fmtDateShort(s.next_run) : '<span class="muted-note">wyłączone</span>'}</td>

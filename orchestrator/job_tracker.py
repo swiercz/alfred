@@ -113,6 +113,181 @@ class _CancelEventAdapter:
         return self.is_set()
 
 
+# ---------------------------------------------------------------------------
+# Cross-container per-job-type single-flight schedule locks (never overlap!)
+# ---------------------------------------------------------------------------
+
+SCHED_LOCK_KEY_PREFIX = "alfred:sched:lock:"
+_SCHED_LOCK_GUARD = threading.Lock()
+_SCHED_LOCAL_OWNERS: dict[str, str] = {}
+
+_SCHED_JOB_ALIASES: dict[str, str] = {
+    "hourly": "hourly_l3",
+    "hourly_l3": "hourly_l3",
+    "l2_to_l3": "hourly_l3",
+    "sched_hourly_l3": "hourly_l3",
+    "nightly": "nightly",
+    "l1_to_l2": "nightly",
+    "sched_nightly": "nightly",
+    "weekly": "weekly",
+    "weekly_deep": "weekly",
+    "sched_weekly": "weekly",
+    "sentiment": "sentiment_live",
+    "sentiment_live": "sentiment_live",
+    "sentiment_backfill": "sentiment_live",
+    "proactive": "proactive_monitor",
+    "proactive_once": "proactive_monitor",
+    "proactive_monitor": "proactive_monitor",
+    "sentiment_weekly_digest": "sentiment_weekly_digest",
+    "ereceipts": "ereceipts_sync",
+    "ereceipts_sync": "ereceipts_sync",
+}
+
+
+def normalize_schedule_job_type(job_type: str) -> str:
+    raw = str(job_type or "").strip().lower()
+    return _SCHED_JOB_ALIASES.get(raw, raw or "unknown")
+
+
+def try_acquire_schedule_lock(
+    redis_client: Any,
+    job_type: str,
+    owner: str,
+    *,
+    ttl_s: int = 1800,
+) -> bool:
+    """Atomically acquire a non-overlapping single-flight lock for scheduled `job_type`.
+
+    Guarantees at most ONE run of `job_type` executes at a time across both local threads
+    and all containers (`orchestrator`, `admin-ui`, `worker.py`, `weekly-scheduler`) via Redis `SET NX EX`.
+    """
+    jt = normalize_schedule_job_type(job_type)
+    owner_s = str(owner or f"sched:{jt}:{time.time_ns()}").strip()
+    eff_ttl = max(60, int(ttl_s or 1800))
+
+    with _SCHED_LOCK_GUARD:
+        if jt in _SCHED_LOCAL_OWNERS:
+            return False
+        _SCHED_LOCAL_OWNERS[jt] = owner_s
+
+    if redis_client is not None:
+        key = f"{SCHED_LOCK_KEY_PREFIX}{jt}"
+        try:
+            ok = bool(redis_client.set(key, owner_s, nx=True, ex=eff_ttl))
+            if not ok:
+                with _SCHED_LOCK_GUARD:
+                    if _SCHED_LOCAL_OWNERS.get(jt) == owner_s:
+                        _SCHED_LOCAL_OWNERS.pop(jt, None)
+                return False
+        except Exception as exc:
+            log.debug("Redis schedule lock acquire fallback to local for %s: %s", jt, exc)
+    return True
+
+
+def refresh_schedule_lock(
+    redis_client: Any,
+    job_type: str,
+    owner: str,
+    *,
+    ttl_s: int = 1800,
+) -> bool:
+    """Extend TTL on an active single-flight schedule lock while `owner` is still running."""
+    if redis_client is None:
+        return True
+    jt = normalize_schedule_job_type(job_type)
+    owner_s = str(owner or "").strip()
+    if not owner_s:
+        return False
+    key = f"{SCHED_LOCK_KEY_PREFIX}{jt}"
+    try:
+        cur = redis_client.get(key)
+        cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else (str(cur) if cur is not None else "")
+        if cur_s == owner_s:
+            redis_client.expire(key, max(60, int(ttl_s or 1800)))
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def release_schedule_lock(redis_client: Any, job_type: str, owner: str) -> None:
+    """Release a single-flight schedule lock iff currently owned by `owner`."""
+    jt = normalize_schedule_job_type(job_type)
+    owner_s = str(owner or "").strip()
+    if redis_client is not None and owner_s:
+        key = f"{SCHED_LOCK_KEY_PREFIX}{jt}"
+        try:
+            cur = redis_client.get(key)
+            cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else (str(cur) if cur is not None else "")
+            if cur_s == owner_s:
+                redis_client.delete(key)
+        except Exception:
+            pass
+    with _SCHED_LOCK_GUARD:
+        if _SCHED_LOCAL_OWNERS.get(jt) == owner_s:
+            _SCHED_LOCAL_OWNERS.pop(jt, None)
+
+
+def get_schedule_lock_owner(redis_client: Any, job_type: str) -> str | None:
+    """Return the active owner holding the single-flight lock for `job_type`, or None if idle."""
+    jt = normalize_schedule_job_type(job_type)
+    with _SCHED_LOCK_GUARD:
+        loc = _SCHED_LOCAL_OWNERS.get(jt)
+    if loc:
+        return loc
+    if redis_client is not None:
+        try:
+            cur = redis_client.get(f"{SCHED_LOCK_KEY_PREFIX}{jt}")
+            if cur:
+                return cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else str(cur)
+        except Exception:
+            pass
+    return None
+
+
+def clear_stale_schedule_locks(redis_client: Any, source_prefix: str) -> int:
+    """Clear orphaned `alfred:sched:lock:*` keys left behind by a crashed/restarted container."""
+    if redis_client is None or not source_prefix:
+        return 0
+    pfx = f"{str(source_prefix).strip()}:"
+    removed = 0
+    with _SCHED_LOCK_GUARD:
+        active_local_owners = set(_SCHED_LOCAL_OWNERS.values())
+    try:
+        if hasattr(redis_client, "scan_iter"):
+            keys = list(redis_client.scan_iter(match=f"{SCHED_LOCK_KEY_PREFIX}*", count=50))
+        else:
+            keys = list(redis_client.keys(f"{SCHED_LOCK_KEY_PREFIX}*") or [])
+        for k in keys:
+            cur = redis_client.get(k)
+            if not cur:
+                continue
+            cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else str(cur)
+            if cur_s.startswith(pfx) and cur_s not in active_local_owners:
+                redis_client.delete(k)
+                removed += 1
+    except Exception:
+        pass
+    return removed
+
+
+@contextmanager
+def schedule_single_flight(
+    redis_client: Any,
+    job_type: str,
+    owner: str,
+    *,
+    ttl_s: int = 1800,
+) -> Iterator[bool]:
+    """Context manager yielding True iff the single-flight lock for `job_type` was acquired."""
+    acquired = try_acquire_schedule_lock(redis_client, job_type, owner, ttl_s=ttl_s)
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            release_schedule_lock(redis_client, job_type, owner)
+
+
 def infer_model_info(
     *,
     kind: str = "",

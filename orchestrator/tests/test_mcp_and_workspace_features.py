@@ -408,8 +408,9 @@ class TestMcpServerAndWorkspaceFeatures(unittest.TestCase):
 
         sched = self.ctx.ext.get_schedule_overview()
         self.assertIn("priority", sched)
-        self.assertEqual(len(sched["schedules"]), 6)
+        self.assertEqual(len(sched["schedules"]), 7)
         self.assertTrue(any(s["id"] == "sentiment_weekly_digest" for s in sched["schedules"]))
+        self.assertTrue(any(s["id"] == "ereceipts_sync" for s in sched["schedules"]))
 
         ex_before = self.ctx.ext.list_router_examples()
         self.assertEqual(ex_before["total"], 2)

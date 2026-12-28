@@ -393,6 +393,12 @@ def run_daemon(
         clear_stale_ereceipts_lock(tts_bus._r, "orchestrator")
     except Exception:
         pass
+    try:
+        from .job_tracker import clear_stale_schedule_locks  # noqa: PLC0415
+
+        clear_stale_schedule_locks(tts_bus._r, "orchestrator")
+    except Exception:
+        pass
 
     def _warmup_bocian_cache() -> None:
         try:
@@ -482,134 +488,160 @@ def run_daemon(
                 log.error("Voice loop error: %s", exc)
                 stop.wait(1.0)
 
+    def _run_cron_job_single_flight(job: str, lock_owner: str, lock_ttl: int) -> None:
+        from .job_tracker import (  # noqa: PLC0415
+            JobCancelledError,
+            refresh_schedule_lock,
+            release_schedule_lock,
+        )
+
+        try:
+            if job == "hourly_l3":
+                log.info("Running scheduled hourly L3 extraction on Gemma...")
+                with job_tracker.track(
+                    kind="sched_hourly_l3",
+                    label="Harmonogram: L2 → L3 + KG (Gemma)",
+                    detail="Cogodzinna konsolidacja wiedzy",
+                    tab="memory",
+                    subtab="dreaming",
+                    severity="warn",
+                    model="Gemma-4-12B",
+                    model_key="gemma",
+                    stage="Cogodzinne L1→L2→L3",
+                ) as jh:
+                    def _on_h_prog(p: dict, _jh=jh) -> None:
+                        refresh_schedule_lock(tts_bus._r, job, lock_owner, ttl_s=lock_ttl)
+                        _jh.update(
+                            detail=p.get("detail"),
+                            done=p.get("done"),
+                            total=p.get("total"),
+                            unit=p.get("unit"),
+                            stage=p.get("stage"),
+                        )
+
+                    r_h = dreaming.run_hourly_l3(lookback_hours=1, progress_cb=_on_h_prog)
+                    jh.finish_done = int(r_h.get("l2_processed") or 0)
+                    jh.finish_total = int(r_h.get("l2_count") or jh.finish_done or 0) or None
+                    jh.finish_unit = "L2"
+                    jh.finish_detail = f"L2: {r_h.get('l2_processed', 0)} • nowe fakty: {r_h.get('new_facts', 0)}, encje: {r_h.get('entities', 0)}"
+                    log.info("Hourly L3 done: %s", r_h)
+            elif job == "nightly":
+                log.info("Running scheduled nightly dreaming...")
+                with job_tracker.track(
+                    kind="sched_nightly",
+                    label="Harmonogram: Nocny Dreaming (03:00)",
+                    detail="Gemma-4-12B • L1→L2→L3 + KG",
+                    tab="memory",
+                    subtab="dreaming",
+                    severity="warn",
+                    model="Gemma-4-12B",
+                    model_key="gemma",
+                    stage="Nocny Dreaming",
+                ) as jh:
+                    def _on_n_prog(p: dict, _jh=jh) -> None:
+                        refresh_schedule_lock(tts_bus._r, job, lock_owner, ttl_s=lock_ttl)
+                        _jh.update(
+                            detail=p.get("detail"),
+                            done=p.get("done"),
+                            total=p.get("total"),
+                            unit=p.get("unit"),
+                            stage=p.get("stage"),
+                        )
+
+                    r_n = dreaming.run_nightly(progress_cb=_on_n_prog)
+                    jh.finish_done = int(r_n.get("l2_processed") or 0)
+                    jh.finish_total = int(r_n.get("l2_count") or jh.finish_done or 0) or None
+                    jh.finish_unit = "L2"
+                    jh.finish_detail = f"L2: {r_n.get('l2_processed', 0)} • fakty: {r_n.get('new_facts', 0)}, router: {r_n.get('router_labeled', 0)}"
+                    log.info("Nightly dreaming done: %s", r_n)
+            elif job == "weekly":
+                swap_cmd = os.environ.get("ALFRED_WEEKLY_SWAP_CMD", "").strip()
+                with job_tracker.track(
+                    kind="sched_weekly",
+                    label="Harmonogram: Weekly Dreaming (90 dni)",
+                    detail="Głęboka konsolidacja 90 dni (Qwen / Gemma)",
+                    tab="memory",
+                    subtab="dreaming",
+                    severity="warn",
+                    model="Qwen3.8-Flash" if swap_cmd else "Gemma-4-12B",
+                    model_key="qwen-flash" if swap_cmd else "gemma",
+                    stage="Weekly 90d",
+                    ttl_s=3600,
+                ) as jh:
+                    def _on_w_prog(p: dict, _jh=jh) -> None:
+                        refresh_schedule_lock(tts_bus._r, job, lock_owner, ttl_s=lock_ttl)
+                        _jh.update(
+                            detail=p.get("detail"),
+                            done=p.get("done"),
+                            total=p.get("total"),
+                            unit=p.get("unit"),
+                            stage=p.get("stage"),
+                        )
+
+                    if swap_cmd:
+                        log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
+                        proc = subprocess.Popen(swap_cmd, shell=True)
+                        last_ref = time.monotonic()
+                        while proc.poll() is None:
+                            if jh.is_cancelled() or stop.is_set():
+                                try:
+                                    proc.terminate()
+                                    proc.wait(timeout=5)
+                                except Exception:
+                                    try:
+                                        proc.kill()
+                                    except Exception:
+                                        pass
+                                raise JobCancelledError(jh.job_id, "Zatrzymano ręcznie Weekly Swap")
+                            if (time.monotonic() - last_ref) >= 60.0:
+                                refresh_schedule_lock(tts_bus._r, job, lock_owner, ttl_s=lock_ttl)
+                                last_ref = time.monotonic()
+                            stop.wait(0.5)
+                        if proc.returncode != 0:
+                            log.warning("Weekly swap hook exited %d -> falling back to Gemma", proc.returncode)
+                            jh.update("Fallback na Gemma-4-12B…", model="Gemma-4-12B", model_key="gemma")
+                            r_w = dreaming.run_weekly_deep(progress_cb=_on_w_prog)
+                            jh.finish_done = int(r_w.get("l2_processed") or 0)
+                            jh.finish_unit = "L2"
+                            log.info("Weekly fallback dreaming done: %s", r_w)
+                    else:
+                        log.info("Running scheduled weekly 90-day dreaming...")
+                        r_w = dreaming.run_weekly_deep(progress_cb=_on_w_prog)
+                        jh.finish_done = int(r_w.get("l2_processed") or 0)
+                        jh.finish_total = int(r_w.get("l2_count") or jh.finish_done or 0) or None
+                        jh.finish_unit = "L2"
+                        jh.finish_detail = f"Weekly L2: {r_w.get('l2_processed', 0)} • fakty: {r_w.get('new_facts', 0)}"
+                        log.info("Weekly dreaming done: %s", r_w)
+        except Exception as exc:
+            if isinstance(exc, JobCancelledError):
+                log.info("Scheduled job %s cancelled by user: %s", job, exc)
+            else:
+                log.error("Scheduled job %s failed: %s", job, exc)
+        finally:
+            release_schedule_lock(tts_bus._r, job, lock_owner)
+
     def _cron_loop() -> None:
+        from .job_tracker import get_schedule_lock_owner, try_acquire_schedule_lock  # noqa: PLC0415
+
+        ttl_by_job = {"hourly_l3": 3600, "nightly": 7200, "weekly": 14400}
         while not stop.is_set():
             for job in sched.due_jobs(dt.datetime.now()):
-                try:
-                    if job == "hourly_l3":
-                        log.info("Running scheduled hourly L3 extraction on Gemma...")
-                        with job_tracker.track(
-                            kind="sched_hourly_l3",
-                            label="Harmonogram: L2 → L3 + KG (Gemma)",
-                            detail="Cogodzinna konsolidacja wiedzy",
-                            tab="memory",
-                            subtab="dreaming",
-                            severity="warn",
-                            model="Gemma-4-12B",
-                            model_key="gemma",
-                            stage="Cogodzinne L1→L2→L3",
-                        ) as jh:
-                            r_h = dreaming.run_hourly_l3(
-                                lookback_hours=1,
-                                progress_cb=lambda p, _jh=jh: _jh.update(
-                                    detail=p.get("detail"),
-                                    done=p.get("done"),
-                                    total=p.get("total"),
-                                    unit=p.get("unit"),
-                                    stage=p.get("stage"),
-                                ),
-                            )
-                            jh.finish_done = int(r_h.get("l2_processed") or 0)
-                            jh.finish_total = int(r_h.get("l2_count") or jh.finish_done or 0) or None
-                            jh.finish_unit = "L2"
-                            jh.finish_detail = f"L2: {r_h.get('l2_processed', 0)} • nowe fakty: {r_h.get('new_facts', 0)}, encje: {r_h.get('entities', 0)}"
-                            log.info("Hourly L3 done: %s", r_h)
-                    elif job == "nightly":
-                        log.info("Running scheduled nightly dreaming...")
-                        with job_tracker.track(
-                            kind="sched_nightly",
-                            label="Harmonogram: Nocny Dreaming (03:00)",
-                            detail="Gemma-4-12B • L1→L2→L3 + KG",
-                            tab="memory",
-                            subtab="dreaming",
-                            severity="warn",
-                            model="Gemma-4-12B",
-                            model_key="gemma",
-                            stage="Nocny Dreaming",
-                        ) as jh:
-                            r_n = dreaming.run_nightly(
-                                progress_cb=lambda p, _jh=jh: _jh.update(
-                                    detail=p.get("detail"),
-                                    done=p.get("done"),
-                                    total=p.get("total"),
-                                    unit=p.get("unit"),
-                                    stage=p.get("stage"),
-                                ),
-                            )
-                            jh.finish_done = int(r_n.get("l2_processed") or 0)
-                            jh.finish_total = int(r_n.get("l2_count") or jh.finish_done or 0) or None
-                            jh.finish_unit = "L2"
-                            jh.finish_detail = f"L2: {r_n.get('l2_processed', 0)} • fakty: {r_n.get('new_facts', 0)}, router: {r_n.get('router_labeled', 0)}"
-                            log.info("Nightly dreaming done: %s", r_n)
-                    elif job == "weekly":
-                        swap_cmd = os.environ.get("ALFRED_WEEKLY_SWAP_CMD", "").strip()
-                        with job_tracker.track(
-                            kind="sched_weekly",
-                            label="Harmonogram: Weekly Dreaming (90 dni)",
-                            detail="Głęboka konsolidacja 90 dni (Qwen / Gemma)",
-                            tab="memory",
-                            subtab="dreaming",
-                            severity="warn",
-                            model="Qwen3.8-Flash" if swap_cmd else "Gemma-4-12B",
-                            model_key="qwen-flash" if swap_cmd else "gemma",
-                            stage="Weekly 90d",
-                            ttl_s=3600,
-                        ) as jh:
-                            if swap_cmd:
-                                from .job_tracker import JobCancelledError  # noqa: PLC0415
-
-                                log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
-                                proc = subprocess.Popen(swap_cmd, shell=True)
-                                while proc.poll() is None:
-                                    if jh.is_cancelled() or stop.is_set():
-                                        try:
-                                            proc.terminate()
-                                            proc.wait(timeout=5)
-                                        except Exception:
-                                            try:
-                                                proc.kill()
-                                            except Exception:
-                                                pass
-                                        raise JobCancelledError(jh.job_id, "Zatrzymano ręcznie Weekly Swap")
-                                    stop.wait(0.5)
-                                if proc.returncode != 0:
-                                    log.warning("Weekly swap hook exited %d -> falling back to Gemma", proc.returncode)
-                                    jh.update("Fallback na Gemma-4-12B…", model="Gemma-4-12B", model_key="gemma")
-                                    r_w = dreaming.run_weekly_deep(
-                                        progress_cb=lambda p, _jh=jh: _jh.update(
-                                            detail=p.get("detail"),
-                                            done=p.get("done"),
-                                            total=p.get("total"),
-                                            unit=p.get("unit"),
-                                            stage=p.get("stage"),
-                                        ),
-                                    )
-                                    jh.finish_done = int(r_w.get("l2_processed") or 0)
-                                    jh.finish_unit = "L2"
-                                    log.info("Weekly fallback dreaming done: %s", r_w)
-                            else:
-                                log.info("Running scheduled weekly 90-day dreaming...")
-                                r_w = dreaming.run_weekly_deep(
-                                    progress_cb=lambda p, _jh=jh: _jh.update(
-                                        detail=p.get("detail"),
-                                        done=p.get("done"),
-                                        total=p.get("total"),
-                                        unit=p.get("unit"),
-                                        stage=p.get("stage"),
-                                    ),
-                                )
-                                jh.finish_done = int(r_w.get("l2_processed") or 0)
-                                jh.finish_total = int(r_w.get("l2_count") or jh.finish_done or 0) or None
-                                jh.finish_unit = "L2"
-                                jh.finish_detail = f"Weekly L2: {r_w.get('l2_processed', 0)} • fakty: {r_w.get('new_facts', 0)}"
-                                log.info("Weekly dreaming done: %s", r_w)
-                except Exception as exc:
-                    from .job_tracker import JobCancelledError  # noqa: PLC0415
-
-                    if isinstance(exc, JobCancelledError):
-                        log.info("Scheduled job %s cancelled by user: %s", job, exc)
-                    else:
-                        log.error("Scheduled job %s failed: %s", job, exc)
+                lock_ttl = ttl_by_job.get(job, 3600)
+                lock_owner = f"orchestrator:{job}:{time.time_ns()}"
+                if not try_acquire_schedule_lock(tts_bus._r, job, lock_owner, ttl_s=lock_ttl):
+                    cur_owner = get_schedule_lock_owner(tts_bus._r, job) or "inny proces"
+                    log.info(
+                        "Skipping scheduled job %s — previous run still active (owner=%s)",
+                        job,
+                        cur_owner,
+                    )
+                    continue
+                threading.Thread(
+                    target=_run_cron_job_single_flight,
+                    args=(job, lock_owner, lock_ttl),
+                    name=f"cron-{job}",
+                    daemon=True,
+                ).start()
             stop.wait(15.0)
 
     def _bridges_loop() -> None:
@@ -635,15 +667,22 @@ def run_daemon(
                 stop.wait(5.0)
 
     def _proactive_loop() -> None:
+        from .job_tracker import schedule_single_flight  # noqa: PLC0415
+
         while not stop.is_set():
             enabled = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
             if enabled:
-                try:
-                    out = proactive_monitor.run_once()
-                    if out.get("dispatched_count"):
-                        log.info("Proactive monitor dispatched %d alert(s): %s", out["dispatched_count"], out["dispatched"])
-                except Exception as exc:
-                    log.warning("Proactive monitor tick error: %s", exc)
+                pro_owner = f"orchestrator:proactive_monitor:{time.time_ns()}"
+                with schedule_single_flight(tts_bus._r, "proactive_monitor", pro_owner, ttl_s=300) as acquired:
+                    if not acquired:
+                        log.debug("Skipping scheduled proactive_monitor tick — previous run still active")
+                    else:
+                        try:
+                            out = proactive_monitor.run_once()
+                            if out.get("dispatched_count"):
+                                log.info("Proactive monitor dispatched %d alert(s): %s", out["dispatched_count"], out["dispatched"])
+                        except Exception as exc:
+                            log.warning("Proactive monitor tick error: %s", exc)
             stop.wait(30.0)
 
     signal_worker = SignalChatWorker(

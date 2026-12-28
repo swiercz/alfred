@@ -21,8 +21,15 @@ from orchestrator.job_tracker import (
     BackgroundJobTracker,
     JobCancelledError,
     bind_job_cancel_check,
+    clear_stale_schedule_locks,
     compute_progress_metrics,
+    get_schedule_lock_owner,
     infer_model_info,
+    normalize_schedule_job_type,
+    refresh_schedule_lock,
+    release_schedule_lock,
+    schedule_single_flight,
+    try_acquire_schedule_lock,
 )
 from orchestrator.llm_client import LocalLLMClient
 
@@ -530,6 +537,130 @@ class TestJobTrackerAndSlots(unittest.TestCase):
 
         # Batch 1 ran; batch 2 was skipped cleanly on cancel!
         self.assertEqual(calls["llm"], 1)
+
+    def test_schedule_single_flight_blocks_same_type_but_allows_different_types(self) -> None:
+        kv: dict[str, bytes] = {}
+        ttls: dict[str, int] = {}
+
+        class _LockRedis:
+            def set(self, k, v, nx=False, ex=None):
+                if nx and k in kv:
+                    return False
+                kv[k] = v.encode("utf-8") if isinstance(v, str) else bytes(v)
+                if ex is not None:
+                    ttls[k] = int(ex)
+                return True
+
+            def get(self, k):
+                return kv.get(k)
+
+            def expire(self, k, ex):
+                if k in kv:
+                    ttls[k] = int(ex)
+                    return True
+                return False
+
+            def delete(self, k):
+                return 1 if kv.pop(k, None) is not None else 0
+
+            def scan_iter(self, match="*", count=50):
+                pfx = match.rstrip("*")
+                return [k for k in list(kv.keys()) if k.startswith(pfx)]
+
+        r = _LockRedis()
+        self.assertEqual(normalize_schedule_job_type("l2_to_l3"), "hourly_l3")
+        self.assertEqual(normalize_schedule_job_type("l1_to_l2"), "nightly")
+        self.assertEqual(normalize_schedule_job_type("proactive_once"), "proactive_monitor")
+
+        # Acquire hourly_l3 -> second attempt via alias `l2_to_l3` MUST be blocked, while `nightly` succeeds!
+        self.assertTrue(try_acquire_schedule_lock(r, "hourly_l3", "orchestrator:hourly_l3:1", ttl_s=600))
+        self.assertFalse(try_acquire_schedule_lock(r, "l2_to_l3", "admin-ui:hourly_l3:2", ttl_s=600))
+        self.assertEqual(get_schedule_lock_owner(r, "hourly_l3"), "orchestrator:hourly_l3:1")
+        self.assertTrue(refresh_schedule_lock(r, "hourly_l3", "orchestrator:hourly_l3:1", ttl_s=1200))
+        self.assertEqual(ttls["alfred:sched:lock:hourly_l3"], 1200)
+
+        # Different type (`nightly`) CAN acquire concurrently
+        with schedule_single_flight(r, "nightly", "orchestrator:nightly:1", ttl_s=600) as acq_n:
+            self.assertTrue(acq_n)
+            self.assertFalse(try_acquire_schedule_lock(r, "l1_to_l2", "admin-ui:nightly:2"))
+        # Released cleanly after context exit
+        self.assertIsNone(get_schedule_lock_owner(r, "nightly"))
+
+        # Wrong owner CANNOT release hourly_l3
+        release_schedule_lock(r, "hourly_l3", "admin-ui:wrong")
+        self.assertEqual(get_schedule_lock_owner(r, "hourly_l3"), "orchestrator:hourly_l3:1")
+
+        # Clean release by real owner
+        release_schedule_lock(r, "hourly_l3", "orchestrator:hourly_l3:1")
+        self.assertIsNone(get_schedule_lock_owner(r, "hourly_l3"))
+
+        # Stale lock cleanup only clears keys matching source prefix
+        kv["alfred:sched:lock:weekly"] = b"orchestrator:weekly:crashed"
+        kv["alfred:sched:lock:proactive_monitor"] = b"admin-ui:proactive:live"
+        self.assertEqual(clear_stale_schedule_locks(r, "orchestrator"), 1)
+        self.assertNotIn("alfred:sched:lock:weekly", kv)
+        self.assertIn("alfred:sched:lock:proactive_monitor", kv)
+
+    def test_trigger_scheduled_job_skips_every_type_when_previous_run_still_active(self) -> None:
+        kv: dict[str, bytes] = {}
+
+        class _LockRedis:
+            def set(self, k, v, nx=False, ex=None):
+                if nx and k in kv:
+                    return False
+                kv[k] = v.encode("utf-8") if isinstance(v, str) else bytes(v)
+                return True
+
+            def get(self, k):
+                return kv.get(k)
+
+            def delete(self, k):
+                return 1 if kv.pop(k, None) is not None else 0
+
+        r = _LockRedis()
+        called = {"dream": 0, "proactive": 0}
+        ctx = SimpleNamespace(
+            pg=SimpleNamespace(),
+            privacy_store=SimpleNamespace(_r=r),
+            debug_mode=True,
+            _dreaming_lock=threading.Lock(),
+            _dreaming_state={"running": False},
+            _backfill_lock=threading.Lock(),
+            _backfill_state={"running": False},
+            _sentiment_lock=threading.Lock(),
+            _sentiment_state={"running": False},
+            jobs=BackgroundJobTracker(redis_client=r, source="admin-ui"),
+            embedder=None,
+            start_dreaming_job=lambda *a, **kw: called.__setitem__("dream", called["dream"] + 1) or {"ok": True},
+            proactive_monitor=SimpleNamespace(run_once=lambda **kw: called.__setitem__("proactive", called["proactive"] + 1) or {"ok": True}),
+        )
+        ext = AdminExtensions(ctx)
+        ext._fetch_audio_gateway_status = lambda: {"ok": True, "refine_queue_depth": 0}
+        ext.get_presence_override = lambda: None
+
+        # Simulate active locks in Redis held by orchestrator for every job type
+        kv["alfred:sched:lock:hourly_l3"] = b"orchestrator:hourly_l3:99"
+        kv["alfred:sched:lock:nightly"] = b"orchestrator:nightly:99"
+        kv["alfred:sched:lock:weekly"] = b"orchestrator:weekly:99"
+        kv["alfred:sched:lock:proactive_monitor"] = b"orchestrator:proactive_monitor:99"
+
+        for trig in ("l2_to_l3", "l1_to_l2", "weekly", "proactive_once"):
+            out = ext.trigger_scheduled_job(trig)
+            self.assertFalse(out["ok"], trig)
+            self.assertTrue(out["skipped"], trig)
+            self.assertEqual(out["reason"], "already_running", trig)
+
+        self.assertEqual(called["dream"], 0)
+        self.assertEqual(called["proactive"], 0)
+
+        # Schedule overview reports `running=True` for every locked job type!
+        ov = ext.get_schedule_overview()
+        by_id = {s["id"]: s for s in ov["schedules"]}
+        self.assertTrue(by_id["hourly_l3"]["running"])
+        self.assertTrue(by_id["nightly"]["running"])
+        self.assertTrue(by_id["weekly"]["running"])
+        self.assertTrue(by_id["proactive_monitor"]["running"])
+        self.assertFalse(by_id["sentiment_weekly_digest"]["running"])
 
 
 if __name__ == "__main__":

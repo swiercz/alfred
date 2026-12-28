@@ -1683,6 +1683,12 @@ class AlfredAdminContext:
                 clear_stale_sentiment_run_lock(r_cli, "admin-ui")
             except Exception:
                 pass
+            try:
+                from .job_tracker import clear_stale_schedule_locks  # noqa: PLC0415
+
+                clear_stale_schedule_locks(r_cli, "admin-ui")
+            except Exception:
+                pass
             self.jobs = trk
         return trk
 
@@ -6651,14 +6657,31 @@ class AlfredAdminContext:
             raise ValueError(f"Nieznany etap dreaming: {action!r}")
         eng = "qwen-flash" if (act == "weekly" and str(engine or "").strip().lower() == "qwen-flash") else "gemma"
 
+        from .job_tracker import (  # noqa: PLC0415
+            get_schedule_lock_owner,
+            refresh_schedule_lock,
+            release_schedule_lock,
+            try_acquire_schedule_lock,
+        )
+
+        r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
+        sched_type = {"l2_to_l3": "hourly_l3", "l1_to_l2": "nightly", "weekly": "weekly"}[act]
+        sched_ttl = 14400 if act == "weekly" else 3600
+
         with self._dreaming_lock:
             if self._dreaming_state.get("running"):
                 raise RuntimeError(
                     f"Zadanie dreaming ({self._dreaming_state.get('action')}) już działa — poczekaj na zakończenie."
                 )
+            job_id = f"dream-{uuid.uuid4().hex[:8]}"
+            sched_owner = f"admin-ui:{sched_type}:{job_id}"
+            if not try_acquire_schedule_lock(r_cli, sched_type, sched_owner, ttl_s=sched_ttl):
+                cur_own = get_schedule_lock_owner(r_cli, sched_type) or "harmonogram"
+                raise RuntimeError(
+                    f"Poprzednie zadanie tego typu ({sched_type}) jeszcze trwa ({cur_own}) — nie uruchomiono nakładającego się zadania."
+                )
             cancel_ev = self._get_dreaming_cancel_event()
             cancel_ev.clear()
-            job_id = f"dream-{uuid.uuid4().hex[:8]}"
             now_iso = dt.datetime.now().astimezone().isoformat()
             self._dreaming_state = {
                 "running": True,
@@ -6681,6 +6704,7 @@ class AlfredAdminContext:
                 self._dreaming_state["phase"] = txt
 
         def _on_dream_prog(prog: dict[str, Any]) -> None:
+            refresh_schedule_lock(r_cli, sched_type, sched_owner, ttl_s=sched_ttl)
             with self._dreaming_lock:
                 self._dreaming_state["progress"] = dict(prog)
                 if prog.get("detail"):
@@ -6839,6 +6863,8 @@ class AlfredAdminContext:
                     model=_d_model_lbl,
                     model_key=_d_model_key,
                 )
+            finally:
+                release_schedule_lock(r_cli, sched_type, sched_owner)
 
         if sync:
             _runner()

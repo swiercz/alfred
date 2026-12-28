@@ -107,14 +107,41 @@ def main() -> int:
     if args.warmup_bocian:
         print(LocalLLMClient().warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA))
         return 0
-    if args.hourly:
-        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder()).run_hourly_l3(lookback_hours=1))
-        return 0
-    if args.nightly:
-        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder()).run_nightly())
-        return 0
-    if args.weekly:
-        print(DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder()).run_weekly_deep(lookback_days=90))
+    if args.hourly or args.nightly or args.weekly:
+        import os  # noqa: PLC0415
+
+        from .job_tracker import (  # noqa: PLC0415
+            get_schedule_lock_owner,
+            refresh_schedule_lock,
+            schedule_single_flight,
+        )
+        from .storage import RedisTtsBus  # noqa: PLC0415
+
+        r_cli = None
+        try:
+            r_cli = RedisTtsBus(
+                host=os.environ.get("ALFRED_REDIS_HOST", "redis"),
+                port=int(os.environ.get("ALFRED_REDIS_PORT", "6379")),
+            )._r
+        except Exception:
+            r_cli = None
+
+        jtype = "hourly_l3" if args.hourly else ("nightly" if args.nightly else "weekly")
+        ttl = 3600 if args.hourly else (7200 if args.nightly else 14400)
+        owner = f"worker:{jtype}:{time.time_ns()}"
+        with schedule_single_flight(r_cli, jtype, owner, ttl_s=ttl) as acquired:
+            if not acquired:
+                cur_own = get_schedule_lock_owner(r_cli, jtype) or "other"
+                print(f"[worker] Skipping {jtype}: previous run still active (owner={cur_own})", flush=True)
+                return 0
+            dj = DreamingJob(llm=LocalLLMClient(), pg=PostgresStore(), embedder=create_default_embedder())
+            prog_cb = lambda _p: refresh_schedule_lock(r_cli, jtype, owner, ttl_s=ttl)
+            if args.hourly:
+                print(dj.run_hourly_l3(lookback_hours=1, progress_cb=prog_cb))
+            elif args.nightly:
+                print(dj.run_nightly(progress_cb=prog_cb))
+            else:
+                print(dj.run_weekly_deep(lookback_days=90, progress_cb=prog_cb))
         return 0
     ap.print_help()
     return 0

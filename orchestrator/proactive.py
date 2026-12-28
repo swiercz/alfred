@@ -1786,9 +1786,11 @@ class ProactiveMonitor:
 
         # 5. Optional gentle weekly Sunday evening household atmosphere digest via Signal (100% local, opt-in)
         try:
+            from .job_tracker import schedule_single_flight  # noqa: PLC0415
             from .sentiment import build_descriptive_summary, load_sentiment_model_config  # noqa: PLC0415
 
-            scfg = load_sentiment_model_config(getattr(self.broker, "redis_client", None))
+            r_dig = getattr(self.broker, "redis_client", None)
+            scfg = load_sentiment_model_config(r_dig)
             if (
                 scfg.get("weekly_digest_enabled")
                 and ref.weekday() == 6
@@ -1797,43 +1799,46 @@ class ProactiveMonitor:
                 and self.pg is not None
                 and hasattr(self.pg, "query_sentiment_overview")
             ):
-                iso_wk = ref.isocalendar()
-                dedup_wk = f"sent_weekly:{iso_wk.year}-W{iso_wk.week:02d}"
-                ov = self.pg.query_sentiment_overview(
-                    category="all",
-                    days=7,
-                    include_vaults=False,
-                    view="threads",
-                    limit=10,
-                    include_both_views=False,
-                    include_samples=False,
-                    include_meta=False,
-                )
-                if int((ov.get("summary") or {}).get("total") or 0) > 0:
-                    desc = build_descriptive_summary(
-                        category="all",
-                        days=7,
-                        summary=ov.get("summary") or {},
-                        by_category=ov.get("by_category") or [],
-                        by_speaker=ov.get("by_speaker") or [],
-                        by_chat=ov.get("by_chat") or [],
-                        timeline=ov.get("timeline") or [],
-                    )
-                    al = ProactiveAlert(
-                        source="sentiment_weekly",
-                        title=f"Tygodniowe podsumowanie nastroju: {desc.get('headline') or ''}",
-                        spoken_text="",
-                        signal_text=f"💚 {desc.get('headline') or 'Tygodniowy nastrój domu'}\n\n{str(desc.get('narrative') or '')[:520]}",
-                        recipient="household",
-                        scope="HOUSEHOLD",
-                        severity="info",
-                        desired_channel="signal",
-                        dedup_key=dedup_wk,
-                        dedup_hours=144,
-                    )
-                    res_w = self.broker.dispatch(al, now=ref)
-                    if not res_w.deduplicated:
-                        dispatched.append({"source": "sentiment_weekly", "title": al.title, **res_w.to_dict()})
+                dig_owner = f"proactive:sentiment_weekly_digest:{time.time_ns()}"
+                with schedule_single_flight(r_dig, "sentiment_weekly_digest", dig_owner, ttl_s=600) as dig_acq:
+                    if dig_acq:
+                        iso_wk = ref.isocalendar()
+                        dedup_wk = f"sent_weekly:{iso_wk.year}-W{iso_wk.week:02d}"
+                        ov = self.pg.query_sentiment_overview(
+                            category="all",
+                            days=7,
+                            include_vaults=False,
+                            view="threads",
+                            limit=10,
+                            include_both_views=False,
+                            include_samples=False,
+                            include_meta=False,
+                        )
+                        if int((ov.get("summary") or {}).get("total") or 0) > 0:
+                            desc = build_descriptive_summary(
+                                category="all",
+                                days=7,
+                                summary=ov.get("summary") or {},
+                                by_category=ov.get("by_category") or [],
+                                by_speaker=ov.get("by_speaker") or [],
+                                by_chat=ov.get("by_chat") or [],
+                                timeline=ov.get("timeline") or [],
+                            )
+                            al = ProactiveAlert(
+                                source="sentiment_weekly",
+                                title=f"Tygodniowe podsumowanie nastroju: {desc.get('headline') or ''}",
+                                spoken_text="",
+                                signal_text=f"💚 {desc.get('headline') or 'Tygodniowy nastrój domu'}\n\n{str(desc.get('narrative') or '')[:520]}",
+                                recipient="household",
+                                scope="HOUSEHOLD",
+                                severity="info",
+                                desired_channel="signal",
+                                dedup_key=dedup_wk,
+                                dedup_hours=144,
+                            )
+                            res_w = self.broker.dispatch(al, now=ref)
+                            if not res_w.deduplicated:
+                                dispatched.append({"source": "sentiment_weekly", "title": al.title, **res_w.to_dict()})
         except Exception as exc:
             log.debug("Weekly sentiment digest check skipped: %s", exc)
 
