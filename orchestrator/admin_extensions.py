@@ -6640,7 +6640,14 @@ class AdminExtensions:
         finally:
             release_ereceipts_lock(r_cli, owner)
 
-    def sync_all_ereceipt_accounts(self, *, force: bool = True, max_pages: int | None = None, days: int = 90) -> dict[str, Any]:
+    def sync_all_ereceipt_accounts(
+        self,
+        *,
+        force: bool = True,
+        max_pages: int | None = None,
+        days: int = 90,
+        account_ids: list[int] | None = None,
+    ) -> dict[str, Any]:
         from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
 
         r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
@@ -6649,11 +6656,17 @@ class AdminExtensions:
             return {"ok": False, "skipped": True, "reason": "already_running", "message": "Synchronizacja e-paragonów już działa."}
         svc = self._ereceipt_sync_service()
         trk = getattr(self.ctx, "_job_tracker", None)
+        clean_ids = [int(x) for x in (account_ids or []) if str(x).strip()]
+        job_lbl = (
+            f"Backfill e-paragonów ({len(clean_ids)} kont)"
+            if clean_ids
+            else "Synchronizacja wszystkich kont e-paragonów"
+        )
         try:
             if callable(trk):
                 with trk().track(
                     kind="ereceipts_sync",
-                    label="Synchronizacja wszystkich kont e-paragonów",
+                    label=job_lbl,
                     detail="Lidl Plus / Moja Biedronka…",
                     tab="expenses",
                     subtab="ereceipts",
@@ -6661,12 +6674,13 @@ class AdminExtensions:
                     model="E-Paragony API",
                     model_key="cpu",
                     unit="paragonów",
-                    stage="Sync wszystkich kont",
+                    stage="Backfill wybranych kont" if clean_ids else "Sync wszystkich kont",
                 ) as jh:
                     res = svc.sync_all_due(
                         force=force,
                         max_pages=max_pages,
                         days=days,
+                        account_ids=clean_ids or None,
                         progress_cb=lambda p: jh.update(
                             detail=p.get("detail"),
                             done=p.get("done"),
@@ -6677,9 +6691,9 @@ class AdminExtensions:
                     )
                     jh.finish_done = int(res.get("saved_new") or 0)
                     jh.finish_unit = "paragonów"
-                    jh.finish_detail = f"Konta: {res.get('synced_accounts', 0)}, nowe e-paragony: {res.get('saved_new', 0)}"
+                    jh.finish_detail = f"Konta: {res.get('synced_accounts', 0)}, nowe e-paragony: {res.get('saved_new', 0)}, duplikaty: {res.get('skipped_duplicate', 0)}"
                     return res
-            return svc.sync_all_due(force=force, max_pages=max_pages, days=days)
+            return svc.sync_all_due(force=force, max_pages=max_pages, days=days, account_ids=clean_ids or None)
         finally:
             release_ereceipts_lock(r_cli, owner)
 

@@ -2179,30 +2179,76 @@
     $("#btn-ereceipts-refresh")?.addEventListener("click", () => loadEReceiptsPanel());
     $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm());
 
+    // E-Paragony per-account backfill selection presets & checkboxes
+    $("#er-backfill-toolbar")?.addEventListener("click", (e) => {
+      const btn = e.target.closest?.("[data-er-sel-preset]");
+      if (!btn) return;
+      const preset = btn.getAttribute("data-er-sel-preset");
+      eReceiptSelectedIds.clear();
+      for (const a of eReceiptAccountsCache || []) {
+        const aid = Number(a.account_id);
+        if (preset === "all") eReceiptSelectedIds.add(aid);
+        else if (preset === "lidl" && a.provider === "lidl") eReceiptSelectedIds.add(aid);
+        else if (preset === "biedronka" && a.provider === "biedronka") eReceiptSelectedIds.add(aid);
+      }
+      syncEReceiptSelectionUi();
+    });
+
+    $("#ereceipts-accounts-list")?.addEventListener("change", (e) => {
+      const chk = e.target.closest?.(".er-acc-chk");
+      if (!chk) return;
+      const aid = Number(chk.value);
+      if (chk.checked) eReceiptSelectedIds.add(aid);
+      else eReceiptSelectedIds.delete(aid);
+      syncEReceiptSelectionUi();
+    });
+
     $("#btn-ereceipts-sync-all")?.addEventListener("click", async () => {
       const btn = $("#btn-ereceipts-sync-all");
       const box = $("#ereceipts-sync-banner");
+      const selIds = Array.from(eReceiptSelectedIds).filter((id) =>
+        (eReceiptAccountsCache || []).some((a) => Number(a.account_id) === id)
+      );
+      if (!selIds.length) {
+        showToast("Zaznacz przynajmniej jedno sparowane konto do backfillu", true);
+        return;
+      }
       const selDaysEl = $("#er-sync-days");
       const syncDays = selDaysEl ? Number(selDaysEl.value) : 90;
       const rangeLbl = selDaysEl?.selectedOptions?.[0]?.textContent?.trim() || `${syncDays} dni`;
+      const selNames = (eReceiptAccountsCache || [])
+        .filter((a) => selIds.includes(Number(a.account_id)))
+        .map((a) => a.label)
+        .join(", ");
       if (btn) btn.disabled = true;
-      if (box) box.innerHTML = `<div class="muted-note">⏳ Synchronizuję wszystkie aktywne konta Lidl Plus i Moja Biedronka (${esc(rangeLbl)})…</div>`;
+      if (box) {
+        box.innerHTML = `<div class="muted-note">⏳ Uruchamiam backfill (${esc(rangeLbl)}) dla <strong>${selIds.length}</strong> zaznaczonych kont: ${esc(selNames)}… Postęp i anulowanie w zasobniku ⚙️.</div>`;
+      }
       try {
         const r = await apiJson("/api/expenses/ereceipts/sync", {
           method: "POST",
-          body: JSON.stringify({ force: true, days: syncDays }),
+          body: JSON.stringify({ force: true, days: syncDays, account_ids: selIds }),
         });
         if (r.skipped) {
           if (box) box.innerHTML = `<div class="alert alert-warn">⏳ ${esc(r.message || "Synchronizacja już trwa.")}</div>`;
         } else {
-          if (box) box.innerHTML = `<div class="alert alert-ok">✅ Zsynchronizowano kont: <strong>${r.synced_accounts || 0}</strong> (${esc(rangeLbl)}) • nowych e-paragonów: <strong>${r.saved_new || 0}</strong> • pominiętych duplikatów: <strong>${r.skipped_duplicate || 0}</strong>.</div>`;
-          showToast(`✅ Pobrano ${r.saved_new || 0} nowych e-paragonów`);
+          const perAccHtml = Array.isArray(r.results) && r.results.length
+            ? `<div class="mt-4" style="font-size:12px">${r.results.map((x) => {
+                if (x.ok === false) return `<div>❌ <strong>${esc(x.label || `#${x.account_id}`)}</strong>: ${esc(x.error || "błąd")}</div>`;
+                const span = x.oldest_new_date ? ` (nowe od ${esc(x.oldest_new_date)})` : "";
+                return `<div>✅ <strong>${esc(x.label || `#${x.account_id}`)}</strong>: nowych <strong>${x.saved_new || 0}</strong>, duplikatów ${x.skipped_duplicate || 0}${span}</div>`;
+              }).join("")}</div>`
+            : "";
+          if (box) {
+            box.innerHTML = `<div class="alert alert-ok">✅ Backfill zakończony (${esc(rangeLbl)}) — kont: <strong>${r.synced_accounts || 0}</strong> • nowych e-paragonów: <strong>${r.saved_new || 0}</strong> • duplikatów: <strong>${r.skipped_duplicate || 0}</strong>.${perAccHtml}</div>`;
+          }
+          showToast(`✅ Pobrano ${r.saved_new || 0} nowych e-paragonów (${r.synced_accounts || 0} kont)`);
         }
         await Promise.all([loadEReceiptsPanel(), loadExpensesTab()]);
       } catch (err) {
         if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
       } finally {
-        if (btn) btn.disabled = false;
+        syncEReceiptSelectionUi();
       }
     });
 
@@ -2401,6 +2447,35 @@
   // =========================================================================
 
   let eReceiptAccountsCache = [];
+  let eReceiptSelectedIds = new Set();
+  let eReceiptSelectionInitialized = false;
+
+  function syncEReceiptSelectionUi() {
+    const total = (eReceiptAccountsCache || []).length;
+    const validIds = new Set((eReceiptAccountsCache || []).map((a) => Number(a.account_id)));
+    for (const id of Array.from(eReceiptSelectedIds)) {
+      if (!validIds.has(id)) eReceiptSelectedIds.delete(id);
+    }
+    const selCnt = eReceiptSelectedIds.size;
+    $("#er-backfill-toolbar")?.classList.toggle("hidden", total === 0);
+    const pill = $("#er-selected-count-pill");
+    if (pill) {
+      pill.textContent = `Zaznaczono: ${selCnt} z ${total}`;
+      pill.className = selCnt > 0 ? "pill pill-blue" : "pill pill-muted";
+    }
+    const btn = $("#btn-ereceipts-sync-all");
+    if (btn) {
+      btn.disabled = selCnt === 0;
+      btn.textContent = selCnt > 0 ? `🔄 Backfill zaznaczonych (${selCnt})` : "🔄 Backfill zaznaczonych (0)";
+    }
+    document.querySelectorAll(".er-acc-chk").forEach((el) => {
+      const aid = Number(el.value);
+      const on = eReceiptSelectedIds.has(aid);
+      el.checked = on;
+      const card = el.closest(".er-acc-card");
+      if (card) card.style.borderColor = on ? "rgba(56,189,248,0.65)" : "";
+    });
+  }
 
   function syncEReceiptModeVisibility() {
     const mode = $("#er-auth-mode")?.value || "oauth_token";
@@ -2470,12 +2545,22 @@
         el.hidden = !data.debug_mode;
       });
       if (!eReceiptAccountsCache.length) {
+        eReceiptSelectedIds.clear();
+        syncEReceiptSelectionUi();
         listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong> lub <strong>Moja Biedronka</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
         return;
+      }
+      if (!eReceiptSelectionInitialized) {
+        eReceiptSelectionInitialized = true;
+        for (const a of eReceiptAccountsCache) {
+          if (a.enabled !== false) eReceiptSelectedIds.add(Number(a.account_id));
+        }
       }
       const modeLbl = { oauth_token: "🔐 OAuth2 / Token", session_token: "🔑 Sesja API", imap_email: "📧 IMAP E-mail" };
       listBox.innerHTML = eReceiptAccountsCache
         .map((a) => {
+          const aid = Number(a.account_id);
+          const isChecked = eReceiptSelectedIds.has(aid);
           const ico = a.provider === "lidl" ? "🟡" : "🐞";
           const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
           const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
@@ -2483,12 +2568,15 @@
           const authDetail = a.auth_mode === "imap_email"
             ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
             : (cm.has_refresh_token ? "refresh_token zapisany" : (cm.has_access_token ? "access_token zapisany" : "brak tokenu"));
-          return `<div class="subcard" style="display:flex;flex-direction:column;gap:6px">
+          return `<div class="subcard er-acc-card" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
             <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
-              <div>
-                <strong>${ico} ${esc(a.label)}</strong>
-                <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
-              </div>
+              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
+                <input type="checkbox" class="er-acc-chk" value="${aid}" ${isChecked ? "checked" : ""} style="margin-top:3px;width:16px;height:16px;flex-shrink:0" title="Zaznacz konto do backfillu" />
+                <div style="min-width:0">
+                  <strong>${ico} ${esc(a.label)}</strong>
+                  <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
+                </div>
+              </label>
               <span class="pill ${stCls}">${stTxt}</span>
             </div>
             <div class="dbg-pills">
@@ -2501,13 +2589,14 @@
             ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
             ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
             <div class="btn-row mt-4">
-              <button type="button" class="btn btn-primary btn-xs" data-er-sync="${a.account_id}">🔄 Synchronizuj</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${a.account_id}">✏️ Edytuj / Odnów</button>
-              <button type="button" class="btn btn-danger btn-xs" data-er-del="${a.account_id}">🗑️ Usuń</button>
+              <button type="button" class="btn btn-primary btn-xs" data-er-sync="${aid}">🔄 Synchronizuj</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${aid}">✏️ Edytuj / Odnów</button>
+              <button type="button" class="btn btn-danger btn-xs" data-er-del="${aid}">🗑️ Usuń</button>
             </div>
           </div>`;
         })
         .join("");
+      syncEReceiptSelectionUi();
     } catch (err) {
       listBox.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania kont e-paragonów: ${esc(err.message)}</div>`;
     }

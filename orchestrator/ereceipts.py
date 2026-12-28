@@ -2451,14 +2451,21 @@ class EReceiptSyncService:
         force: bool = False,
         max_pages: int | None = None,
         days: int = 30,
+        account_ids: Sequence[int] | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         if not hasattr(self.pg, "list_receipt_provider_accounts"):
             return {"ok": True, "synced_accounts": 0, "saved_new": 0, "skipped_duplicate": 0, "results": []}
-        accounts = self.pg.list_receipt_provider_accounts(enabled_only=True, include_secrets=False)
+        selected_ids = {int(x) for x in (account_ids or []) if str(x).strip()}
+        accounts = self.pg.list_receipt_provider_accounts(enabled_only=not bool(selected_ids), include_secrets=False)
+        if selected_ids:
+            accounts = [a for a in accounts if int(a.get("account_id") or 0) in selected_ids]
         now_utc = dt.datetime.now(dt.timezone.utc)
         due: list[dict[str, Any]] = []
         for acc in accounts:
+            if selected_ids:
+                due.append(acc)
+                continue
             if str(acc.get("status") or "") == "needs_reauth" and not force:
                 continue
             if force or not acc.get("last_sync_at"):
@@ -2479,10 +2486,24 @@ class EReceiptSyncService:
         results: list[dict[str, Any]] = []
         total_new = 0
         total_dup = 0
+        tot_acc = len(due)
         for idx, acc in enumerate(due, start=1):
             check_current_job_cancelled()
+            acc_lbl = str(acc.get("label") or f"konto #{acc.get('account_id')}")
+
+            def _scoped_progress(p: dict[str, Any], *, _idx: int = idx, _tot: int = tot_acc, _lbl: str = acc_lbl) -> None:
+                if not progress_cb:
+                    return
+                prefix = f"[{_idx}/{_tot} {_lbl}] " if _tot > 1 else f"[{_lbl}] "
+                progress_cb({**p, "detail": prefix + str(p.get("detail") or "")})
+
             try:
-                r = self.sync_account(int(acc["account_id"]), max_pages=max_pages, days=days, progress_cb=progress_cb)
+                r = self.sync_account(
+                    int(acc["account_id"]),
+                    max_pages=max_pages,
+                    days=days,
+                    progress_cb=_scoped_progress if progress_cb else None,
+                )
                 total_new += int(r.get("saved_new") or 0)
                 total_dup += int(r.get("skipped_duplicate") or 0)
                 results.append(r)

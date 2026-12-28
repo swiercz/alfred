@@ -1026,6 +1026,32 @@ class TestEReceiptsAdminExtensionsAndSecurity(unittest.TestCase):
         self.assertEqual(rec_mf.items[0]["amount"], 11.70)
         self.assertEqual(rec_mf.items[0]["discount"], 6.28)
 
+    def test_sync_all_due_filters_by_selected_account_ids(self) -> None:
+        pg = _FakePg()
+        a1 = pg.upsert_receipt_provider_account(
+            provider="lidl", label="Lidl Przemek", owner_id="przemek", default_scope="HOUSEHOLD", default_beneficiary="wspolne", auth_mode="oauth_token", credentials={"access_token": "t1"}
+        )
+        a2 = pg.upsert_receipt_provider_account(
+            provider="biedronka", label="Biedronka Przemek", owner_id="przemek", default_scope="HOUSEHOLD", default_beneficiary="wspolne", auth_mode="oauth_token", credentials={"access_token": "t2"}
+        )
+        a3 = pg.upsert_receipt_provider_account(
+            provider="biedronka", label="Biedronka Marta", owner_id="marta", default_scope="HOUSEHOLD", default_beneficiary="wspolne", auth_mode="oauth_token", credentials={"access_token": "t3"}
+        )
+        svc = EReceiptSyncService(pg=pg)
+        synced_ids: list[int] = []
+
+        def fake_sync(aid: int, **kwargs):
+            synced_ids.append(aid)
+            return {"ok": True, "account_id": aid, "saved_new": 2, "skipped_duplicate": 1}
+
+        with patch.object(svc, "sync_account", side_effect=fake_sync):
+            res = svc.sync_all_due(force=True, days=0, account_ids=[int(a2["account_id"]), int(a3["account_id"])])
+        self.assertEqual(synced_ids, [int(a2["account_id"]), int(a3["account_id"])])
+        self.assertNotIn(int(a1["account_id"]), synced_ids)
+        self.assertEqual(res["synced_accounts"], 2)
+        self.assertEqual(res["saved_new"], 4)
+        self.assertEqual(res["skipped_duplicate"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

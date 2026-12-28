@@ -1386,7 +1386,7 @@
                 <div class="muted-note mt-4">Podłącz konta <strong>Lidl Plus (PL)</strong> oraz <strong>Moja Biedronka</strong> dla domowników (każdy domownik może mieć własne konto). Alfred automatycznie pobiera e-paragony, zapisuje dokładne pozycje z wagą/sztukami i rabatami, deduplikuje względem paragonów OCR, archiwizuje oryginał w <code>/data/assets/receipts/</code> i aktualizuje pamięć L3 (<code>finance</code>).</div>
               </div>
               <div class="btn-row">
-                <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla synchronizacji kont e-paragonów">
+                <select id="er-sync-days" class="select-sm" title="Zakres czasowy historii (backfill) dla zaznaczonych kont e-paragonów">
                   <option value="30">📅 Ostatnie 30 dni</option>
                   <option value="90" selected>📅 Ostatnie 90 dni</option>
                   <option value="180">📅 Ostatnie 6 miesięcy</option>
@@ -1394,9 +1394,19 @@
                   <option value="730">📅 Ostatnie 2 lata</option>
                   <option value="0">🗄️ Cała dostępna historia</option>
                 </select>
-                <button type="button" id="btn-ereceipts-sync-all" class="btn btn-primary btn-sm">🔄 Synchronizuj wszystkie teraz</button>
+                <button type="button" id="btn-ereceipts-sync-all" class="btn btn-primary btn-sm">🔄 Backfill zaznaczonych</button>
                 <button type="button" id="btn-ereceipts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
               </div>
+            </div>
+            <div id="er-backfill-toolbar" class="quick-prompts mt-8 hidden" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
+              <div class="quick-prompts" style="gap:6px">
+                <span class="muted-note" style="font-size:12px">Wybierz konta do backfillu:</span>
+                <button type="button" class="chip" data-er-sel-preset="all">☑️ Wszystkie</button>
+                <button type="button" class="chip" data-er-sel-preset="lidl">🟡 Tylko Lidl</button>
+                <button type="button" class="chip" data-er-sel-preset="biedronka">🐞 Tylko Biedronka</button>
+                <button type="button" class="chip" data-er-sel-preset="none">☐ Odznacz</button>
+              </div>
+              <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
             </div>
             <div id="ereceipts-sync-banner" class="mt-8"></div>
             <div id="ereceipts-accounts-list" class="grid-2 mt-12" style="gap:10px">
