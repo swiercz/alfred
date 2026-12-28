@@ -147,8 +147,11 @@
                 const leave = !it.is_online && (it.travel_minutes || 0) > 0
                   ? `<span class="pill pill-warn">🚗 Wyjście ${esc(it.leave_hhmm)} (${it.travel_minutes}m)</span>`
                   : '<span class="pill pill-muted">💻 Online / 0m</span>';
+                const whoPill = it.concerns_label
+                  ? ` <span class="pill pill-purple" style="font-size:10px;padding:1px 6px" title="${esc(it.concerns_reason || "")}">👤 ${esc(it.concerns_label)}</span>`
+                  : "";
                 return `<div class="home-att-row">
-                  <div><strong>${esc(it.start_hhmm || "—")} • ${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}</div>
+                  <div><strong>${esc(it.start_hhmm || "—")} • ${esc(it.title)}</strong>${whoPill}${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}</div>
                   ${leave}
                 </div>`;
               })

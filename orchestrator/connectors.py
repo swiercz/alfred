@@ -1278,6 +1278,14 @@ class CalendarEvent:
     html_link: str = ""
     all_day: bool = False
     color: str = "#3b82f6"
+    attendees: tuple[str, ...] = ()
+    organizer: str = ""
+    concerns: tuple[str, ...] = ()
+    concerns_label: str = ""
+    concerns_method: str = ""
+    concerns_confidence: float = 0.0
+    concerns_reason: str = ""
+    clean_summary: str = ""
 
 
 _ICS_BYDAY_MAP: dict[str, int] = {"MO": 0, "TU": 1, "WE": 2, "TH": 3, "FR": 4, "SA": 5, "SU": 6}
@@ -1389,6 +1397,7 @@ def parse_ics_events(
     in_event = False
     cur: dict[str, str] = {}
     cur_params: dict[str, str] = {}
+    cur_attendees: list[str] = []
 
     for raw_line in unfolded.splitlines():
         line = raw_line.strip()
@@ -1396,6 +1405,7 @@ def parse_ics_events(
             in_event = True
             cur = {}
             cur_params = {}
+            cur_attendees = []
             continue
         if line == "END:VEVENT":
             in_event = False
@@ -1415,6 +1425,10 @@ def parse_ics_events(
                     starts = _expand_ics_rrule(start, rrule, window_start=window_start, window_end=window_end)
                 else:
                     starts = [start]
+                org_str = "" if is_work_busy else sanitize_untrusted(
+                    f"{cur_params.get('ORGANIZER', '')} {cur.get('ORGANIZER', '')}".strip()
+                )[:180]
+                att_tuple = () if is_work_busy else tuple(cur_attendees[:12])
                 for occ_start in starts:
                     occ_end = (occ_start + duration) if duration is not None else None
                     occ_uid = uid if occ_start == start else f"{uid}@{occ_start.strftime('%Y%m%dT%H%M')}"
@@ -1435,6 +1449,8 @@ def parse_ics_events(
                             source_type="ics",
                             all_day=is_all_day,
                             color=color,
+                            attendees=att_tuple,
+                            organizer=org_str,
                         )
                     )
             continue
@@ -1445,8 +1461,16 @@ def parse_ics_events(
             else:
                 key, param_str = key_part, ""
             key = key.upper()
+            clean_val = val.replace("\\,", ",").replace("\\;", ";").replace("\\n", " ").replace("\\N", " ")
+            if key == "ATTENDEE":
+                cn_m = re.search(r"CN=([^;]+)", param_str, re.IGNORECASE)
+                cn_txt = cn_m.group(1).strip('" ') if cn_m else ""
+                mail_txt = re.sub(r"^mailto:", "", clean_val.strip(), flags=re.IGNORECASE)
+                att_str = sanitize_untrusted(f"{cn_txt} {mail_txt}".strip())[:140]
+                if att_str:
+                    cur_attendees.append(att_str)
             cur_params[key] = param_str
-            cur[key] = val.replace("\\,", ",").replace("\\;", ";").replace("\\n", " ").replace("\\N", " ")
+            cur[key] = clean_val
 
     events.sort(key=lambda e: e.start)
     return events
@@ -1536,6 +1560,8 @@ class CalendarConnector:
     pg: Any = None
     redis_client: Any = None
     google_client: Any = None
+    embedder: Any = None
+    person_registry_provider: Any = None
 
     def __post_init__(self) -> None:
         if not self.ics_urls:
@@ -1713,6 +1739,29 @@ class CalendarConnector:
             all_events.extend(_run_job(db_jobs[0]))
 
         all_events.sort(key=lambda e: e.start)
+        if all_events:
+            try:
+                from .calendar_subjects import enrich_calendar_events_subjects  # noqa: PLC0415
+
+                reg = None
+                if callable(self.person_registry_provider):
+                    try:
+                        reg = self.person_registry_provider()
+                    except Exception:
+                        reg = None
+                elif self.pg is not None and hasattr(self.pg, "load_persons"):
+                    try:
+                        reg = self.pg.load_persons()
+                    except Exception:
+                        reg = None
+                all_events = enrich_calendar_events_subjects(
+                    all_events,
+                    embedder=self.embedder,
+                    person_registry=reg,
+                    pg=self.pg,
+                )
+            except Exception as exc:
+                log.debug("Calendar event subject enrichment skipped: %s", exc)
         return all_events
 
     def resolve_write_calendar(

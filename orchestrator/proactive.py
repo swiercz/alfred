@@ -1505,11 +1505,19 @@ class ProactiveMonitor:
             est = self.travel.estimate(ev.location, description=ev.description)
             leave_dt = start_dt - dt.timedelta(minutes=est.total_lead_minutes)
             mins_to_leave = int(round((leave_dt - ref).total_seconds() / 60.0))
+            ev_concerns = tuple(getattr(ev, "concerns", ()) or ())
+            ev_conf = float(getattr(ev, "concerns_confidence", 0.0) or 0.0)
+            eff_recipient = (
+                ev_concerns[0]
+                if (ev.owner == "household" and len(ev_concerns) == 1 and ev_concerns[0] in ("przemek", "marta") and ev_conf >= 0.72)
+                else ev.owner
+            )
             items.append(
                 {
                     "kind": "calendar",
                     "id": ev.uid,
                     "title": ev.summary,
+                    "clean_title": str(getattr(ev, "clean_summary", "") or ev.summary),
                     "start": start_dt.isoformat(),
                     "start_hhmm": "cały dzień" if is_all_day else _fmt_hhmm(start_dt),
                     "all_day": is_all_day,
@@ -1521,7 +1529,12 @@ class ProactiveMonitor:
                     "leave_at": leave_dt.isoformat(),
                     "leave_hhmm": _fmt_hhmm(leave_dt),
                     "minutes_until_departure": mins_to_leave,
-                    "recipient": ev.owner,
+                    "recipient": eff_recipient,
+                    "concerns": list(ev_concerns),
+                    "concerns_label": str(getattr(ev, "concerns_label", "") or ""),
+                    "concerns_method": str(getattr(ev, "concerns_method", "") or ""),
+                    "concerns_confidence": ev_conf,
+                    "concerns_reason": str(getattr(ev, "concerns_reason", "") or ""),
                     "scope": ev.scope,
                     "calendar_id": getattr(ev, "calendar_id", None),
                     "calendar_name": getattr(ev, "calendar_name", ""),
@@ -1599,6 +1612,19 @@ class ProactiveMonitor:
         for ev in self._get_calendar_events(now=ref, force_refresh=force_refresh_calendar, days=2):
             checked["calendar"] += 1
             start_dt = _to_local_naive(ev.start)
+            ev_concerns = tuple(getattr(ev, "concerns", ()) or ())
+            ev_concerns_lbl = str(getattr(ev, "concerns_label", "") or "")
+            ev_conf = float(getattr(ev, "concerns_confidence", 0.0) or 0.0)
+            eff_recipient = (
+                ev_concerns[0]
+                if (ev.owner == "household" and len(ev_concerns) == 1 and ev_concerns[0] in ("przemek", "marta") and ev_conf >= 0.72)
+                else ev.owner
+            )
+            concerns_note = (
+                f"Dotyczy: {ev_concerns_lbl}"
+                if (ev.owner == "household" and ev_concerns_lbl and ev_concerns != ("household",))
+                else ""
+            )
             if getattr(ev, "all_day", False):
                 # Announce all-day events gently once in the morning (08:15-09:15) instead of 00:00!
                 if start_dt.date() == ref.date() and (8 * 60 + 15) <= (ref.hour * 60 + ref.minute) <= (9 * 60 + 15):
@@ -1606,12 +1632,17 @@ class ProactiveMonitor:
                         source="calendar",
                         title=f"Dzisiaj (cały dzień): {ev.summary}",
                         spoken_text=f"Przypominam o dzisiejszym wydarzeniu całodniowym: {ev.summary}.",
-                        signal_text=f"📅 Dzisiaj (cały dzień): {ev.summary}" + (f" ({ev.location})" if ev.location else ""),
-                        recipient=ev.owner,
+                        signal_text=(
+                            f"📅 Dzisiaj (cały dzień): {ev.summary}"
+                            + (f" ({ev.location})" if ev.location else "")
+                            + (f"\n👤 {concerns_note}" if concerns_note else "")
+                        ),
+                        recipient=eff_recipient,
                         scope=ev.scope,
                         severity="info",
                         dedup_key=f"cal:{ev.uid}:allday:{ref.strftime('%Y-%m-%d')}",
                         dedup_hours=24,
+                        metadata={"concerns": list(ev_concerns), "concerns_label": ev_concerns_lbl},
                     )
                     res_d = self.broker.dispatch(al_day, now=ref)
                     if not res_d.deduplicated:
@@ -1640,11 +1671,12 @@ class ProactiveMonitor:
                 location=ev.location,
                 travel_est=est,
                 stage=stage,
-                recipient=ev.owner,
+                recipient=eff_recipient,
                 scope=ev.scope,
                 source="calendar",
                 dedup_key=f"cal:{ev.uid}:{stage}",
                 is_work_busy=ev.is_work_busy,
+                details=concerns_note,
             )
             res = self.broker.dispatch(alert, now=ref)
             if not res.deduplicated:

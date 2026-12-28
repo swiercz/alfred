@@ -855,6 +855,9 @@ class HotMemoryCache:
                                 "category": str(getattr(ev, "category", "shared") or "shared"),
                                 "source_type": str(getattr(ev, "source_type", "ics") or "ics"),
                                 "all_day": bool(getattr(ev, "all_day", False)),
+                                "concerns": list(getattr(ev, "concerns", ()) or ()),
+                                "concerns_label": str(getattr(ev, "concerns_label", "") or ""),
+                                "concerns_method": str(getattr(ev, "concerns_method", "") or ""),
                                 "flags": [],
                             }
                         )

@@ -460,10 +460,10 @@ class AdminExtensions:
     def _resolve_sentiment_model_meta(self) -> tuple[str, str]:
         try:
             cfg = self.ctx.get_effective_sentiment_config() if hasattr(self.ctx, "get_effective_sentiment_config") else {}
-            mode = str(cfg.get("mode") or "fast").strip().lower()
-            if mode == "fast":
-                return "E5-Large (CPU)", "embedder"
+            llm_scope = str(cfg.get("llm_scope") or "summary_only").strip().lower()
             prim = str(cfg.get("primary_model") or "gemma").strip().lower()
+            if llm_scope == "summary_only" or prim == "e5_lexicon":
+                return "E5-Large (CPU)", "embedder"
             if prim == "bocian":
                 return "Bocian-S-1.01", "bocian"
             if prim in ("qwen", "qwen-flash"):
@@ -5397,8 +5397,20 @@ class AdminExtensions:
             except Exception:
                 pass
 
+        from .sentiment import load_sentiment_last_run, load_sentiment_model_config  # noqa: PLC0415
         r_client = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
         scfg = load_sentiment_model_config(r_client)
+        sent_last = load_sentiment_last_run(r_client)
+        sent_auto_en = bool(scfg.get("auto_enabled", True))
+        sent_iv_min = max(1, int(scfg.get("auto_interval_minutes") or 15))
+        if sent_auto_en:
+            if sent_last and sent_last.get("finished_ts"):
+                nxt_ts = max(time.time() + 10.0, float(sent_last["finished_ts"]) + sent_iv_min * 60.0)
+                sent_next_iso = dt.datetime.fromtimestamp(nxt_ts).astimezone().isoformat()
+            else:
+                sent_next_iso = (now + dt.timedelta(minutes=sent_iv_min)).isoformat()
+        else:
+            sent_next_iso = None
         pro_en = os.environ.get("ALFRED_PROACTIVE_ENABLED", "1").strip().lower() not in ("0", "false", "off", "no")
 
         schedules = [
@@ -5437,13 +5449,17 @@ class AdminExtensions:
             },
             {
                 "id": "sentiment_live",
-                "name": "Bieżąca analiza sentymentu (L1 + czaty)",
-                "cron": "Co 45 sekund (ustępuje P0/P1)",
+                "name": "Automatyczna analiza sentymentu (L1 + czaty)",
+                "cron": (
+                    f"Co {sent_iv_min} min (bez nakładania, ustępuje P0/P1)"
+                    if sent_auto_en
+                    else "Wyłączona (uruchamiana tylko ręcznie)"
+                ),
                 "priority": "P2 — Tło (przerywalne)",
                 "model": f"{scfg.get('primary_model')} → {scfg.get('fallback_model')}",
-                "enabled": True,
-                "next_run": (now + dt.timedelta(seconds=45)).isoformat(),
-                "last_run": None,
+                "enabled": sent_auto_en,
+                "next_run": sent_next_iso,
+                "last_run": sent_last,
                 "trigger_id": "sentiment_live",
             },
             {
@@ -5488,8 +5504,82 @@ class AdminExtensions:
         if tid == "weekly":
             return {"ok": True, "trigger": tid, "result": self.ctx.trigger_dreaming("weekly", {"days": 90, "engine": "gemma"})}
         if tid == "sentiment_live":
-            res = self.ctx.sentiment.score_pending(limit=80, include_vaults=bool(self.ctx.debug_mode))
-            return {"ok": True, "trigger": tid, "result": res}
+            from .sentiment import (  # noqa: PLC0415
+                get_sentiment_run_lock_owner,
+                record_sentiment_last_run,
+                refresh_sentiment_run_lock,
+                release_sentiment_run_lock,
+                try_acquire_sentiment_run_lock,
+            )
+
+            r_client = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+            lock_owner = f"admin-ui:manual-live:{time.time_ns()}"
+            if not try_acquire_sentiment_run_lock(r_client, lock_owner, ttl_s=900):
+                cur_owner = get_sentiment_run_lock_owner(r_client) or "inny proces"
+                return {
+                    "ok": False,
+                    "skipped": True,
+                    "trigger": tid,
+                    "reason": "already_running",
+                    "owner": cur_owner,
+                    "message": "Poprzednia analiza sentymentu jeszcze trwa — nie uruchomiono nakładającego się zadania.",
+                }
+            m_lbl, m_key = self._resolve_sentiment_model_meta()
+            trk = getattr(self.ctx, "_job_tracker", None)
+            cm = (
+                trk().track(
+                    kind="sentiment_live",
+                    label="Ręczna analiza sentymentu (bieżące)",
+                    detail="Sprawdzanie nowych wiadomości i L1…",
+                    tab="sentiment",
+                    severity="blue",
+                    model=m_lbl,
+                    model_key=m_key,
+                    unit="wątków",
+                    stage="Ręczny sentyment",
+                )
+                if callable(trk)
+                else None
+            )
+            try:
+                jh = cm.__enter__() if cm is not None else None
+                try:
+                    def _on_prog(p: dict[str, Any]) -> None:
+                        refresh_sentiment_run_lock(r_client, lock_owner, ttl_s=900)
+                        if jh is not None and p.get("channels_total"):
+                            jh.update(
+                                f"Kanały {p.get('channels_done', 0)}/{p.get('channels_total')} • oceniono {p.get('threads_scored', 0)} wątków",
+                                done=int(p.get("channels_done") or 0),
+                                total=int(p.get("channels_total")),
+                                unit="kanałów",
+                            )
+
+                    res = self.ctx.sentiment.score_pending(
+                        limit=80,
+                        include_vaults=bool(self.ctx.debug_mode),
+                        progress_cb=_on_prog,
+                    )
+                    if jh is not None:
+                        jh.finish_done = int(res.get("scored") or 0)
+                        jh.finish_unit = "wiad."
+                        jh.finish_detail = f"Oceniono {res.get('threads_scored', 0)} wątków / {res.get('scored', 0)} wiad."
+                    record_sentiment_last_run(
+                        r_client,
+                        status="preempted" if res.get("preempted") else "ok",
+                        detail=f"Oceniono {res.get('threads_scored', 0)} wątków / {res.get('scored', 0)} wiad.",
+                        scored=int(res.get("scored") or 0),
+                        threads_scored=int(res.get("threads_scored") or 0),
+                    )
+                    if cm is not None:
+                        cm.__exit__(None, None, None)
+                    return {"ok": True, "trigger": tid, "result": res}
+                except Exception as exc:
+                    record_sentiment_last_run(r_client, status="error", detail=str(exc)[:140])
+                    if cm is not None:
+                        cm.__exit__(*sys.exc_info())
+                    raise
+            finally:
+                release_sentiment_run_lock(r_client, lock_owner)
         if tid == "proactive_once":
             res = self.ctx.proactive_monitor.run_once(force_refresh_calendar=True)
             return {"ok": True, "trigger": tid, "result": res}

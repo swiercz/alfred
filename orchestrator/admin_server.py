@@ -1417,7 +1417,12 @@ class AlfredAdminContext:
         )
         self.proactive_monitor = ProactiveMonitor(
             broker=self.proactive_broker,
-            calendar=CalendarConnector(pg=self.pg, redis_client=self.privacy_store._r),
+            calendar=CalendarConnector(
+                pg=self.pg,
+                redis_client=self.privacy_store._r,
+                embedder=getattr(self, "embedder", None),
+                person_registry_provider=self._effective_person_registry,
+            ),
             travel=self.travel,
             pg=self.pg,
         )
@@ -1668,6 +1673,12 @@ class AlfredAdminContext:
             r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
             trk = BackgroundJobTracker(redis_client=r_cli, source="admin-ui")
             trk.clear_stale_for_source()
+            try:
+                from .sentiment import clear_stale_sentiment_run_lock  # noqa: PLC0415
+
+                clear_stale_sentiment_run_lock(r_cli, "admin-ui")
+            except Exception:
+                pass
             self.jobs = trk
         return trk
 
@@ -2278,6 +2289,8 @@ class AlfredAdminContext:
             "preempt_on_dreaming": raw_env.get("ALFRED_SENTIMENT_PREEMPT_DREAMING") if "ALFRED_SENTIMENT_PREEMPT_DREAMING" in raw_env else os.environ.get("ALFRED_SENTIMENT_PREEMPT_DREAMING"),
             "preempt_action": raw_env.get("ALFRED_SENTIMENT_PREEMPT_ACTION") or os.environ.get("ALFRED_SENTIMENT_PREEMPT_ACTION"),
             "weekly_digest_enabled": raw_env.get("ALFRED_SENTIMENT_WEEKLY_DIGEST") if "ALFRED_SENTIMENT_WEEKLY_DIGEST" in raw_env else os.environ.get("ALFRED_SENTIMENT_WEEKLY_DIGEST"),
+            "auto_enabled": raw_env.get("ALFRED_SENTIMENT_AUTO_ENABLED") if "ALFRED_SENTIMENT_AUTO_ENABLED" in raw_env else os.environ.get("ALFRED_SENTIMENT_AUTO_ENABLED"),
+            "auto_interval_minutes": raw_env.get("ALFRED_SENTIMENT_INTERVAL_MINUTES") if "ALFRED_SENTIMENT_INTERVAL_MINUTES" in raw_env else os.environ.get("ALFRED_SENTIMENT_INTERVAL_MINUTES"),
         }
         # Redis live config takes precedence if saved from UI
         r_client = getattr(self.privacy_store, "_r", None) if hasattr(self, "privacy_store") else None
@@ -2328,6 +2341,8 @@ class AlfredAdminContext:
             "ALFRED_SENTIMENT_PREEMPT_DREAMING": "1" if cfg["preempt_on_dreaming"] else "0",
             "ALFRED_SENTIMENT_PREEMPT_ACTION": cfg["preempt_action"],
             "ALFRED_SENTIMENT_WEEKLY_DIGEST": "1" if cfg.get("weekly_digest_enabled") else "0",
+            "ALFRED_SENTIMENT_AUTO_ENABLED": "1" if cfg.get("auto_enabled", True) else "0",
+            "ALFRED_SENTIMENT_INTERVAL_MINUTES": str(int(cfg.get("auto_interval_minutes") or 15)),
         }
         for k, v in updates.items():
             os.environ[k] = v
@@ -2432,9 +2447,9 @@ class AlfredAdminContext:
         scope_label = " • ".join(scope_parts) if scope_parts else "wszystkie kanały"
 
         sent_cfg = self.get_effective_sentiment_config()
-        _s_mode = str(sent_cfg.get("mode") or "fast").strip().lower()
+        _s_scope = str(sent_cfg.get("llm_scope") or "summary_only").strip().lower()
         _s_prim = str(sent_cfg.get("primary_model") or "gemma").strip().lower()
-        if _s_mode == "fast":
+        if _s_scope == "summary_only" or _s_prim == "e5_lexicon":
             _s_model_lbl, _s_model_key = "E5-Large (CPU)", "embedder"
         elif _s_prim == "bocian":
             _s_model_lbl, _s_model_key = "Bocian-S-1.01", "bocian"
@@ -2443,12 +2458,25 @@ class AlfredAdminContext:
         else:
             _s_model_lbl, _s_model_key = "Gemma-4-12B", "gemma"
 
+        from .sentiment import (  # noqa: PLC0415
+            refresh_sentiment_run_lock,
+            release_sentiment_run_lock,
+            try_acquire_sentiment_run_lock,
+        )
+
+        r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
+
         with self._sentiment_lock:
             if self._sentiment_state.get("running"):
                 raise RuntimeError("Backfill analizy sentymentu już działa — poczekaj na zakończenie.")
             cancel_ev = self._get_sentiment_cancel_event()
             cancel_ev.clear()
             job_id = f"sent-{uuid.uuid4().hex[:8]}"
+            lock_owner = f"admin-ui:backfill:{job_id}"
+            if not try_acquire_sentiment_run_lock(r_cli, lock_owner, ttl_s=1800):
+                raise RuntimeError(
+                    "W tle trwa już inne zadanie analizy sentymentu — poczekaj na jego zakończenie, aby uniknąć nakładania się zadań."
+                )
             self._sentiment_state = {
                 "running": True,
                 "job_id": job_id,
@@ -2477,6 +2505,7 @@ class AlfredAdminContext:
             }
 
         def _on_prog(prog: dict[str, Any]) -> None:
+            refresh_sentiment_run_lock(r_cli, lock_owner, ttl_s=1800)
             with self._sentiment_lock:
                 self._sentiment_state["progress"] = dict(prog)
                 if prog.get("paused_by"):
@@ -2592,6 +2621,8 @@ class AlfredAdminContext:
                     model=_s_model_lbl,
                     model_key=_s_model_key,
                 )
+            finally:
+                release_sentiment_run_lock(r_cli, lock_owner)
 
         if sync:
             _runner()
@@ -2825,8 +2856,16 @@ class AlfredAdminContext:
             cur.ics_urls = ics_tuple
             cur.pg = self.pg
             cur.redis_client = self.privacy_store._r
+            cur.embedder = getattr(self, "embedder", None)
+            cur.person_registry_provider = self._effective_person_registry
             return cur
-        cal = CalendarConnector(ics_urls=ics_tuple, pg=self.pg, redis_client=self.privacy_store._r)
+        cal = CalendarConnector(
+            ics_urls=ics_tuple,
+            pg=self.pg,
+            redis_client=self.privacy_store._r,
+            embedder=getattr(self, "embedder", None),
+            person_registry_provider=self._effective_person_registry,
+        )
         self.proactive_monitor.calendar = cal
         if hasattr(self, "retriever") and self.retriever is not None:
             self.retriever.calendar = cal
@@ -3295,6 +3334,12 @@ class AlfredAdminContext:
                     "description": ev.description,
                     "owner": ev.owner,
                     "scope": ev.scope,
+                    "concerns": list(getattr(ev, "concerns", ()) or ()),
+                    "concerns_label": str(getattr(ev, "concerns_label", "") or ""),
+                    "concerns_method": str(getattr(ev, "concerns_method", "") or ""),
+                    "concerns_confidence": float(getattr(ev, "concerns_confidence", 0.0) or 0.0),
+                    "concerns_reason": str(getattr(ev, "concerns_reason", "") or ""),
+                    "clean_summary": str(getattr(ev, "clean_summary", "") or ev.summary),
                     "is_work_busy": bool(ev.is_work_busy),
                     "calendar_id": ev.calendar_id,
                     "calendar_name": ev.calendar_name,

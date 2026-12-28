@@ -2339,8 +2339,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <option value="abort">⏹️ Natychmiast przerwij (zapisz dotychczasowe)</option>
                 </select>
               </label>
+              <label title="Co ile minut uruchamiać automatyczną analizę sentymentu w tle (1–1440 min). Nowe uruchomienie nigdy nie startuje, jeśli poprzednie jeszcze trwa.">
+                Interwał auto-analizy w tle (min)
+                <input type="number" id="sent-cfg-interval" min="1" max="1440" step="1" value="15" />
+              </label>
             </div>
             <div class="controls-toggles mt-8">
+              <label class="chk" title="Okresowo ocenia nowe wiadomości i transkrypcje L1 z zachowaniem blokady pojedynczego uruchomienia (bez nakładania zadań)"><input type="checkbox" id="sent-cfg-auto-enabled" checked /> ⏱️ Automatyczna analiza w tle (bez nakładania)</label>
               <label class="chk"><input type="checkbox" id="sent-cfg-preempt-crit" checked /> 🛡️ Przerywaj dla ścieżki krytycznej (głos / czat / Signal)</label>
               <label class="chk"><input type="checkbox" id="sent-cfg-preempt-drm" checked /> 🌙 Przerywaj dla Dreamingu (L1→L2→L3 / Weekly)</label>
               <label class="chk" title="Wysyła w niedzielę o 19:30 łagodne tygodniowe podsumowanie nastroju domu na wspólny kanał Signal (100% lokalnie)"><input type="checkbox" id="sent-cfg-weekly-digest" /> 🔔 Cotygodniowe podsumowanie nastroju na Signal (niedz. 19:30)</label>
@@ -3381,6 +3386,13 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <option value="30">Najbliższe 30 dni</option>
                 <option value="60">Najbliższe 60 dni</option>
               </select>
+              <select id="cal-ev-filter-person" class="select-sm" title="Filtruj po osobie, której dotyczy wydarzenie (prefiks lub estymacja semantyczna)">
+                <option value="">👥 Dotyczy: Wszyscy</option>
+                <option value="przemek">👨 Przemek</option>
+                <option value="marta">👩 Marta</option>
+                <option value="romek">🧒 Romek</option>
+                <option value="household">🏠 Wspólne / Dom</option>
+              </select>
               <button type="button" id="btn-cal-ev-refresh" class="btn btn-secondary btn-sm">↻ Odśwież wydarzenia</button>
             </div>
             <div class="table-wrap mt-8" style="max-height:480px;overflow-y:auto">
@@ -3389,13 +3401,14 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                   <tr>
                     <th>Kiedy</th>
                     <th>Wydarzenie</th>
+                    <th>Dotyczy</th>
                     <th>Kalendarz / Zakres</th>
                     <th>Miejsce &amp; Dojazd</th>
                     <th>Akcje</th>
                   </tr>
                 </thead>
                 <tbody id="cal-events-tbody">
-                  <tr><td colspan="5" class="muted-note">Kliknij „Odśwież wydarzenia”, aby pobrać agendę.</td></tr>
+                  <tr><td colspan="6" class="muted-note">Kliknij „Odśwież wydarzenia”, aby pobrać agendę.</td></tr>
                 </tbody>
               </table>
             </div>

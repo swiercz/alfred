@@ -137,6 +137,7 @@ def _load_env_file_overrides() -> None:
         "ALFRED_SENTIMENT_MODEL_POLICY", "ALFRED_SENTIMENT_LLM_SCOPE",
         "ALFRED_SENTIMENT_PREEMPT_CRITICAL", "ALFRED_SENTIMENT_PREEMPT_DREAMING",
         "ALFRED_SENTIMENT_PREEMPT_ACTION", "ALFRED_SENTIMENT_WEEKLY_DIGEST",
+        "ALFRED_SENTIMENT_AUTO_ENABLED", "ALFRED_SENTIMENT_INTERVAL_MINUTES",
         "ALFRED_MCP_ENABLED", "ALFRED_MCP_READ_ONLY", "ALFRED_MCP_ALLOW_VAULTS",
     }
     try:
@@ -229,7 +230,12 @@ def run_daemon(
             signal_conn.ensure_sender_number()
         except Exception as exc:
             log.debug("Signal account auto-discovery on startup skipped: %s", exc)
-    calendar_conn = CalendarConnector(pg=pg, redis_client=tts_bus._r)
+    calendar_conn = CalendarConnector(
+        pg=pg,
+        redis_client=tts_bus._r,
+        embedder=embedder,
+        person_registry_provider=pg.load_persons,
+    )
 
     l1_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:l1_transcripts", group="orchestrator")
     wake_stream = RedisL1Stream(host=redis_host, port=redis_port, stream_key="stream:wake_commands", group="voice")
@@ -375,6 +381,12 @@ def run_daemon(
     # Warm Bocian's KV cache for both HA tools + plain voice prefixes so the first turn is fast
     job_tracker = BackgroundJobTracker(redis_client=tts_bus._r, source="orchestrator")
     job_tracker.clear_stale_for_source()
+    try:
+        from .sentiment import clear_stale_sentiment_run_lock  # noqa: PLC0415
+
+        clear_stale_sentiment_run_lock(tts_bus._r, "orchestrator")
+    except Exception:
+        pass
 
     def _warmup_bocian_cache() -> None:
         try:
@@ -626,11 +638,42 @@ def run_daemon(
         signal_worker.run_forever(stop)
 
     def _sentiment_loop() -> None:
-        # Continuously score newly arrived L1 utterances & chat messages 100% locally (E5+lexicon, ~15ms/item)
-        stop.wait(10.0)
+        # Periodically score newly arrived L1 utterances & chat messages 100% locally.
+        # Interval is live-configurable (default 15 min) and strictly single-flight (never overlaps a previous run).
+        from .sentiment import (  # noqa: PLC0415
+            DEFAULT_SENTIMENT_INTERVAL_MINUTES,
+            record_sentiment_last_run,
+            refresh_sentiment_run_lock,
+            release_sentiment_run_lock,
+            try_acquire_sentiment_run_lock,
+        )
+
+        stop.wait(15.0)
+        last_tick_mono: float | None = None
         while not stop.is_set():
+            scfg = sentiment_engine.active_model_config() if hasattr(sentiment_engine, "active_model_config") else {}
+            auto_en = bool(scfg.get("auto_enabled", True))
+            iv_min = max(1, int(scfg.get("auto_interval_minutes") or DEFAULT_SENTIMENT_INTERVAL_MINUTES))
+            iv_sec = float(iv_min * 60)
+
+            if not auto_en:
+                stop.wait(5.0)
+                continue
+
+            now_m = time.monotonic()
+            if last_tick_mono is not None and (now_m - last_tick_mono) < iv_sec:
+                # Sleep in short slices so UI changes to interval/enable take effect within 5s without restart
+                stop.wait(min(5.0, iv_sec - (now_m - last_tick_mono)))
+                continue
+
+            lock_owner = f"orchestrator:live:{time.time_ns()}"
+            if not try_acquire_sentiment_run_lock(tts_bus._r, lock_owner, ttl_s=900):
+                log.debug("Skipping scheduled sentiment_live tick — previous sentiment job still running")
+                stop.wait(15.0)
+                continue
+
             try:
-                # Cheap pre-check before emitting a tracked Redis job every 45s
+                # Cheap pre-check before emitting a tracked Redis job
                 has_pending = True
                 try:
                     with pg._tx() as cur:
@@ -658,12 +701,13 @@ def run_daemon(
                 except Exception:
                     has_pending = True
                 if not has_pending:
-                    stop.wait(45.0)
+                    record_sentiment_last_run(tts_bus._r, status="ok", detail="brak nowych wpisów", scored=0, threads_scored=0)
+                    last_tick_mono = time.monotonic()
                     continue
-                scfg = sentiment_engine.active_model_config() if hasattr(sentiment_engine, "active_model_config") else {}
-                s_mode = str(scfg.get("mode") or "fast").strip().lower()
+
+                llm_scope = str(scfg.get("llm_scope") or "summary_only").strip().lower()
                 s_prim = str(scfg.get("primary_model") or "gemma").strip().lower()
-                if s_mode == "fast":
+                if llm_scope == "summary_only" or s_prim == "e5_lexicon":
                     s_m_lbl, s_m_key = "E5-Large (CPU)", "embedder"
                 elif s_prim == "bocian":
                     s_m_lbl, s_m_key = "Bocian-S-1.01", "bocian"
@@ -674,17 +718,18 @@ def run_daemon(
 
                 with job_tracker.track(
                     kind="sentiment_live",
-                    label="Bieżąca analiza sentymentu",
+                    label=f"Automatyczna analiza sentymentu (co {iv_min} min)",
                     detail="Sprawdzanie nowych wiadomości i L1…",
                     tab="sentiment",
                     severity="blue",
                     model=s_m_lbl,
                     model_key=s_m_key,
                     unit="wątków",
-                    stage="Live sentyment",
+                    stage="Auto sentyment",
                     record_recent=False,
                 ) as jh:
                     def _on_live_sent_prog(p: dict[str, Any], _jh=jh) -> None:
+                        refresh_sentiment_run_lock(tts_bus._r, lock_owner, ttl_s=900)
                         ch_d = p.get("channels_done")
                         ch_t = p.get("channels_total")
                         sub_d = p.get("sub_done")
@@ -698,7 +743,7 @@ def run_daemon(
                                 done=int(sub_d or 0),
                                 total=int(sub_t),
                                 unit="wątków",
-                                stage=cur_ch or "Live sentyment",
+                                stage=cur_ch or "Auto sentyment",
                             )
                         elif ch_t:
                             _jh.update(
@@ -706,12 +751,19 @@ def run_daemon(
                                 done=int(ch_d or 0),
                                 total=int(ch_t),
                                 unit="kanałów",
-                                stage=cur_ch or "Live sentyment",
+                                stage=cur_ch or "Auto sentyment",
                             )
 
                     res = sentiment_engine.score_pending(limit=80, include_vaults=True, progress_cb=_on_live_sent_prog)
                     if res.get("preempted"):
                         jh.finish_detail = f"Ustąpiło priorytetu ({res.get('preempted_by')})"
+                        record_sentiment_last_run(
+                            tts_bus._r,
+                            status="preempted",
+                            detail=jh.finish_detail,
+                            scored=int(res.get("scored") or 0),
+                            threads_scored=int(res.get("threads_scored") or 0),
+                        )
                         log.debug(
                             "Live sentiment tick yielded to higher priority (%s) after %d scored",
                             res.get("preempted_by"),
@@ -722,6 +774,13 @@ def run_daemon(
                         jh.finish_done = int(res.get("scored") or 0)
                         jh.finish_unit = "wiad."
                         jh.finish_detail = f"Oceniono {res.get('threads_scored', 0)} wątków / {res.get('scored', 0)} wiad."
+                        record_sentiment_last_run(
+                            tts_bus._r,
+                            status="ok",
+                            detail=jh.finish_detail,
+                            scored=int(res.get("scored") or 0),
+                            threads_scored=int(res.get("threads_scored") or 0),
+                        )
                         log.info(
                             "Live sentiment scored %d thread(s) / %d item(s) (L1=%d, chats=%d, ctx_adj=%d, analyzer=%s)",
                             res.get("threads_scored", 0),
@@ -731,9 +790,15 @@ def run_daemon(
                             res.get("context_adjusted", 0),
                             res.get("analyzer"),
                         )
+                    else:
+                        record_sentiment_last_run(tts_bus._r, status="ok", detail="brak nowych wątków", scored=0, threads_scored=0)
             except Exception as exc:
                 log.debug("Live sentiment loop tick skipped: %s", exc)
-            stop.wait(45.0)
+                record_sentiment_last_run(tts_bus._r, status="error", detail=str(exc)[:140])
+            finally:
+                release_sentiment_run_lock(tts_bus._r, lock_owner)
+                # Next interval ALWAYS starts counting after this run fully finished (non-overlapping guarantee)
+                last_tick_mono = time.monotonic()
 
     threads = [
         threading.Thread(target=hps.listen_redis_pubsub, kwargs={"host": redis_host, "port": redis_port, "stop_event": stop}, name="hps-sub", daemon=True),

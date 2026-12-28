@@ -626,6 +626,24 @@ class GoogleCalendarClient:
             raw_sum = sanitize_untrusted(str(it.get("summary") or "(bez tytułu)")).strip()
             summary = "Spotkanie służbowe (zajęty termin)" if is_wb else raw_sum
             gid = str(it.get("id") or "").strip()
+            raw_atts = it.get("attendees") if isinstance(it.get("attendees"), list) else []
+            att_tuple = (
+                ()
+                if is_wb
+                else tuple(
+                    sanitize_untrusted(
+                        f"{a.get('displayName') or ''} {a.get('email') or ''}".strip()
+                    )[:140]
+                    for a in raw_atts[:12]
+                    if isinstance(a, dict) and (a.get("displayName") or a.get("email"))
+                )
+            )
+            org_obj = it.get("organizer") if isinstance(it.get("organizer"), dict) else {}
+            org_str = (
+                ""
+                if is_wb
+                else sanitize_untrusted(f"{org_obj.get('displayName') or ''} {org_obj.get('email') or ''}".strip())[:160]
+            )
             events.append(
                 CalendarEvent(
                     start=start_dt,
@@ -645,6 +663,8 @@ class GoogleCalendarClient:
                     html_link=str(it.get("htmlLink") or ""),
                     all_day=all_day,
                     color=col,
+                    attendees=att_tuple,
+                    organizer=org_str,
                 )
             )
         events.sort(key=lambda e: e.start)

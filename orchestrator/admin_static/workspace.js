@@ -1693,55 +1693,103 @@
     }
   };
 
+  function _renderCalendarConcernsCell(ev) {
+    const list = Array.isArray(ev.concerns) && ev.concerns.length ? ev.concerns : [];
+    const lbl = String(ev.concerns_label || "").trim() || "Wspólne / Dom";
+    const method = String(ev.concerns_method || "");
+    const confPct = ev.concerns_confidence ? `${Math.round(Number(ev.concerns_confidence) * 100)}%` : "";
+    const tip = [ev.concerns_reason || "", confPct ? `pewność ${confPct}` : ""].filter(Boolean).join(" • ");
+
+    let cls = "pill-muted";
+    let ico = "🏠";
+    if (list.length === 1 && list[0] === "przemek") { cls = "pill-blue"; ico = "👨"; }
+    else if (list.length === 1 && list[0] === "marta") { cls = "pill-purple"; ico = "👩"; }
+    else if (list.length === 1 && list[0] === "romek") { cls = "pill-ok"; ico = "🧒"; }
+    else if (list.length >= 3) { cls = "pill-warn"; ico = "👨‍👩‍👦"; }
+    else if (list.length === 2) { cls = "pill-blue"; ico = "👥"; }
+
+    const mLabels = {
+      prefix: "prefiks",
+      mention: "wzmianka",
+      attendee: "uczestnik",
+      semantic: "semantyka",
+      calendar_owner: "kalendarz",
+      shared_default: "domyślne",
+    };
+    const mTxt = mLabels[method] || "";
+    const mNote = mTxt ? `<div class="muted-note mt-4" style="font-size:10.5px">${esc(mTxt)}${confPct && method === "semantic" ? ` • ${confPct}` : ""}</div>` : "";
+    return `<span class="pill ${cls}" title="${esc(tip)}">${ico} ${esc(lbl)}</span>${mNote}`;
+  }
+
+  let _calEventsLastRows = [];
+
+  function _renderCalendarEventsTable() {
+    const tbody = $("#cal-events-tbody");
+    if (!tbody) return;
+    const personF = ($("#cal-ev-filter-person")?.value || "").trim().toLowerCase();
+    const evs = _calEventsLastRows.filter((ev) => {
+      if (!personF) return true;
+      const list = Array.isArray(ev.concerns) ? ev.concerns.map((x) => String(x).toLowerCase()) : [];
+      if (personF === "household") {
+        return !list.length || list.includes("household") || list.length >= 2;
+      }
+      return list.includes(personF);
+    });
+    if ($("#cal-events-cnt-pill")) {
+      $("#cal-events-cnt-pill").textContent = personF ? `${evs.length} / ${_calEventsLastRows.length} wydarzeń` : `${evs.length} wydarzeń`;
+    }
+    const rwSet = new Set(
+      (calOverviewCache?.calendars || [])
+        .filter((c) => c.source_type === "google" && c.access_mode === "read_write")
+        .map((c) => c.calendar_id)
+    );
+    tbody.innerHTML = evs.length
+      ? evs
+          .map((ev) => {
+            const canDel = ev.source_type === "google" && ev.google_event_id && rwSet.has(ev.calendar_id);
+            const whenStr = ev.all_day ? `${String(ev.start || "").slice(0, 10)} (cały dzień)` : _fmtDateShort(ev.start);
+            return `<tr>
+              <td style="white-space:nowrap"><strong>${esc(whenStr)}</strong></td>
+              <td>
+                <strong>${esc(ev.title)}</strong>
+                ${ev.description ? `<div class="muted-note mt-4" style="font-size:11.5px">${esc(ev.description.slice(0, 160))}</div>` : ""}
+              </td>
+              <td>${_renderCalendarConcernsCell(ev)}</td>
+              <td>
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+                  <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(ev.color || "#3b82f6")}"></span>
+                  <span>${esc(ev.calendar_name || "Kalendarz")}</span>
+                </div>
+                <div class="mt-4">${scopePillHtml(ev.scope)}</div>
+              </td>
+              <td>
+                ${ev.location ? `<div>📍 ${esc(ev.location)}</div>` : '<span class="muted-note">—</span>'}
+                ${ev.travel_minutes > 0 ? `<div class="muted-note mt-4" style="font-size:11px">🚗 ${esc(ev.travel_label)}</div>` : ""}
+              </td>
+              <td>
+                <div class="btn-row" style="gap:4px">
+                  ${ev.html_link ? `<a href="${esc(ev.html_link)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🔗 Google</a>` : ""}
+                  ${canDel ? `<button type="button" class="btn btn-danger btn-xs" data-cal-del-ev="${esc(ev.google_event_id)}" data-cal-del-ev-cid="${ev.calendar_id}">🗑️ Usuń</button>` : ""}
+                </div>
+              </td>
+            </tr>`;
+          })
+          .join("")
+      : '<tr><td colspan="6" class="muted-note">Brak nadchodzących wydarzeń pasujących do wybranych filtrów.</td></tr>';
+  }
+
   ws.loadCalendarEvents = async function loadCalendarEvents() {
     const tbody = $("#cal-events-tbody");
     if (!tbody) return;
     const days = Number($("#cal-ev-filter-days")?.value || 14);
     const cid = ($("#cal-ev-filter-cal")?.value || "").trim();
-    tbody.innerHTML = '<tr><td colspan="5" class="muted-note">⏳ Pobieram wydarzenia ze wszystkich kalendarzy…</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="6" class="muted-note">⏳ Pobieram wydarzenia ze wszystkich kalendarzy…</td></tr>';
     try {
       const data = await apiJson(`/api/calendars/events?days=${encodeURIComponent(days)}&calendar_id=${encodeURIComponent(cid)}`);
-      const evs = data.events || [];
-      if ($("#cal-events-cnt-pill")) $("#cal-events-cnt-pill").textContent = `${evs.length} wydarzeń`;
-      const rwSet = new Set(
-        (calOverviewCache?.calendars || [])
-          .filter((c) => c.source_type === "google" && c.access_mode === "read_write")
-          .map((c) => c.calendar_id)
-      );
-      tbody.innerHTML = evs.length
-        ? evs
-            .map((ev) => {
-              const canDel = ev.source_type === "google" && ev.google_event_id && rwSet.has(ev.calendar_id);
-              const whenStr = ev.all_day ? `${String(ev.start || "").slice(0, 10)} (cały dzień)` : _fmtDateShort(ev.start);
-              return `<tr>
-                <td style="white-space:nowrap"><strong>${esc(whenStr)}</strong></td>
-                <td>
-                  <strong>${esc(ev.title)}</strong>
-                  ${ev.description ? `<div class="muted-note mt-4" style="font-size:11.5px">${esc(ev.description.slice(0, 160))}</div>` : ""}
-                </td>
-                <td>
-                  <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
-                    <span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${esc(ev.color || "#3b82f6")}"></span>
-                    <span>${esc(ev.calendar_name || "Kalendarz")}</span>
-                  </div>
-                  <div class="mt-4">${scopePillHtml(ev.scope)}</div>
-                </td>
-                <td>
-                  ${ev.location ? `<div>📍 ${esc(ev.location)}</div>` : '<span class="muted-note">—</span>'}
-                  ${ev.travel_minutes > 0 ? `<div class="muted-note mt-4" style="font-size:11px">🚗 ${esc(ev.travel_label)}</div>` : ""}
-                </td>
-                <td>
-                  <div class="btn-row" style="gap:4px">
-                    ${ev.html_link ? `<a href="${esc(ev.html_link)}" target="_blank" rel="noopener" class="btn btn-secondary btn-xs">🔗 Google</a>` : ""}
-                    ${canDel ? `<button type="button" class="btn btn-danger btn-xs" data-cal-del-ev="${esc(ev.google_event_id)}" data-cal-del-ev-cid="${ev.calendar_id}">🗑️ Usuń</button>` : ""}
-                  </div>
-                </td>
-              </tr>`;
-            })
-            .join("")
-        : '<tr><td colspan="5" class="muted-note">Brak nadchodzących wydarzeń w wybranym oknie czasowym.</td></tr>';
+      _calEventsLastRows = data.events || [];
+      _renderCalendarEventsTable();
     } catch (err) {
-      tbody.innerHTML = `<tr><td colspan="5" class="alert alert-err">${esc(err.message)}</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" class="alert alert-err">${esc(err.message)}</td></tr>`;
     }
   };
 
@@ -2087,8 +2135,12 @@
         const tid = schedBtn.dataset.schedTrigger;
         schedBtn.disabled = true;
         apiJson("/api/system/schedule/trigger", { method: "POST", body: JSON.stringify({ trigger_id: tid }) })
-          .then(() => {
-            showToast(`▶ Uruchomiono zadanie harmonogramu: ${tid}`);
+          .then((r) => {
+            if (r && r.skipped) {
+              showToast(`⏳ ${r.message || "Poprzednie zadanie jeszcze trwa — pominięto."}`, true);
+            } else {
+              showToast(`▶ Uruchomiono zadanie harmonogramu: ${tid}`);
+            }
             return ws.loadSchedulePanel();
           })
           .catch((err) => showToast(err.message, true))
@@ -2467,6 +2519,7 @@
     $("#btn-cal-ev-refresh")?.addEventListener("click", () => ws.loadCalendarEvents());
     $("#cal-ev-filter-cal")?.addEventListener("change", () => ws.loadCalendarEvents());
     $("#cal-ev-filter-days")?.addEventListener("change", () => ws.loadCalendarEvents());
+    $("#cal-ev-filter-person")?.addEventListener("change", () => _renderCalendarEventsTable());
     _syncCalSourceFormVisibility();
 
     // KG Timeline Date Filter & Ego-Graph Isolation

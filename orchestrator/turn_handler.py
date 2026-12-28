@@ -135,6 +135,9 @@ def collect_agenda_items(
                         "scope": str(ev.scope or "HOUSEHOLD"),
                         "calendar_name": str(getattr(ev, "calendar_name", "") or ""),
                         "category": str(getattr(ev, "category", "shared") or "shared"),
+                        "concerns": list(getattr(ev, "concerns", ()) or ()),
+                        "concerns_label": str(getattr(ev, "concerns_label", "") or ""),
+                        "concerns_method": str(getattr(ev, "concerns_method", "") or ""),
                         "flags": [],
                     }
                 )
@@ -1249,7 +1252,9 @@ class TurnHandler:
                 title = _clip_text(sanitize_untrusted(str(item.get("title") or "")), 160)
                 loc = _clip_text(sanitize_untrusted(str(item.get("location") or "")), 80)
                 det = _clip_text(sanitize_untrusted(str(item.get("details") or "")), 140)
-                head = f"[{when} | {kind_lbl}]" if when else f"[{kind_lbl}]"
+                concerns_lbl = sanitize_untrusted(str(item.get("concerns_label") or "")).strip()
+                who_seg = f" | dotyczy: {concerns_lbl}" if concerns_lbl else ""
+                head = f"[{when} | {kind_lbl}{who_seg}]" if when else f"[{kind_lbl}{who_seg}]"
                 suffix = f" ({loc})" if loc else ""
                 if det and det.lower() != title.lower():
                     suffix += f" — {det}"

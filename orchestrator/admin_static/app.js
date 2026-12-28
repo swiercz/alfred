@@ -8593,11 +8593,14 @@ async function loadProactiveTab(forceRefreshCal = false) {
             : '<span class="pill pill-muted">iCal</span>';
           const recLblMap = { daily: "🔁 Codziennie", weekly: "🔁 Co tydzień", monthly: "🔁 Co miesiąc", yearly: "🔁 Co rok" };
           const recPill = recLblMap[it.recurrence] ? `<div class="mt-4"><span class="pill pill-purple">${recLblMap[it.recurrence]}</span></div>` : "";
+          const concernsBadge = it.concerns_label
+            ? `<div class="muted-note mt-4" title="${esc(it.concerns_reason || "")}">👤 ${esc(it.concerns_label)}${it.concerns_method === "semantic" ? " <span class=\"pill pill-purple\" style=\"font-size:10px;padding:1px 5px\">semant.</span>" : ""}</div>`
+            : "";
           return `<tr>
             <td><strong>${esc(it.start_hhmm || "—")}</strong>${leaveInfo}${recPill}</td>
             <td><strong>${esc(it.title)}</strong>${it.location ? `<div class="muted-note">📍 ${esc(it.location)}</div>` : ""}${it.details ? `<div class="muted-note">${esc(it.details)}</div>` : ""}</td>
             <td>${travelCell}</td>
-            <td>${scopePillHtml(it.scope)}<div class="muted-note mt-4">→ ${it.recipient && it.recipient !== "household" ? personLinkPillHtml(it.recipient) : "👥 household"}</div></td>
+            <td>${scopePillHtml(it.scope)}${concernsBadge || `<div class="muted-note mt-4">→ ${it.recipient && it.recipient !== "household" ? personLinkPillHtml(it.recipient) : "👥 household"}</div>`}</td>
             <td>${actions}</td>
           </tr>`;
         }).join("")
@@ -9754,6 +9757,8 @@ function renderSentimentModelConfigUI(cfg, models = null, preemption = null) {
   setVal("#sent-cfg-fallback", cfg.fallback_model || "bocian");
   setVal("#sent-cfg-scope", cfg.llm_scope || "summary_only");
   setVal("#sent-cfg-preempt-act", cfg.preempt_action || "yield_and_resume");
+  setVal("#sent-cfg-interval", cfg.auto_interval_minutes ?? 15);
+  if ($("#sent-cfg-auto-enabled")) $("#sent-cfg-auto-enabled").checked = cfg.auto_enabled !== false;
   if ($("#sent-cfg-preempt-crit")) $("#sent-cfg-preempt-crit").checked = cfg.preempt_on_critical !== false;
   if ($("#sent-cfg-preempt-drm")) $("#sent-cfg-preempt-drm").checked = cfg.preempt_on_dreaming !== false;
   if ($("#sent-cfg-weekly-digest")) $("#sent-cfg-weekly-digest").checked = !!cfg.weekly_digest_enabled;
@@ -9771,9 +9776,10 @@ function renderSentimentModelConfigUI(cfg, models = null, preemption = null) {
   if (pill) {
     const preOn = preemption && preemption.preempted;
     const shield = (cfg.preempt_on_critical || cfg.preempt_on_dreaming) ? " • 🛡️ priorytet" : "";
+    const ivTxt = cfg.auto_enabled === false ? " • auto WYŁ." : ` • ⏱ co ${cfg.auto_interval_minutes ?? 15} min`;
     pill.textContent = preOn
       ? `⏸️ Ustępuje (${preemption.reason === "critical_path" ? "Głos/Czat" : "Dreaming"}) • ${chainTxt}`
-      : `🤖 Model: ${chainTxt}${shield}`;
+      : `🤖 Model: ${chainTxt}${ivTxt}${shield}`;
     pill.className = `pill ${preOn ? "pill-warn" : "pill-purple"}`;
   }
   const stEl = $("#sent-cfg-models-status");
@@ -9800,6 +9806,8 @@ async function saveSentimentModelConfig() {
   const btn = $("#btn-sent-cfg-save");
   if (btn) btn.disabled = true;
   try {
+    const ivRaw = Math.max(1, Math.min(1440, parseInt($("#sent-cfg-interval")?.value || "15", 10) || 15));
+    const autoEn = $("#sent-cfg-auto-enabled") ? !!$("#sent-cfg-auto-enabled").checked : true;
     const payload = {
       model_policy: $("#sent-cfg-policy")?.value || "primary_with_fallback",
       primary_model: $("#sent-cfg-primary")?.value || "gemma",
@@ -9809,13 +9817,16 @@ async function saveSentimentModelConfig() {
       preempt_on_critical: !!$("#sent-cfg-preempt-crit")?.checked,
       preempt_on_dreaming: !!$("#sent-cfg-preempt-drm")?.checked,
       weekly_digest_enabled: !!$("#sent-cfg-weekly-digest")?.checked,
+      auto_enabled: autoEn,
+      auto_interval_minutes: ivRaw,
     };
     const data = await apiJson("/api/sentiment/config", {
       method: "POST",
       body: JSON.stringify(payload),
     });
     renderSentimentModelConfigUI(data.config, data.models, data.preemption);
-    showToast(`💾 Zapisano model analizy sentymentu (${(data.effective_chain || []).join(" → ")})`);
+    const ivNote = data.config?.auto_enabled === false ? "auto WYŁ." : `auto co ${data.config?.auto_interval_minutes ?? ivRaw} min`;
+    showToast(`💾 Zapisano konfigurację sentymentu (${(data.effective_chain || []).join(" → ")}, ${ivNote})`);
   } finally {
     if (btn) btn.disabled = false;
   }

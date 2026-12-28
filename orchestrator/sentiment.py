@@ -33,6 +33,12 @@ log = logging.getLogger("alfred.sentiment")
 
 SENTIMENT_CONFIG_REDIS_KEY = "alfred:config:sentiment"
 SENTIMENT_LEARNED_VER_REDIS_KEY = "alfred:sentiment:learned_ver"
+SENTIMENT_RUN_LOCK_REDIS_KEY = "alfred:sentiment:run_lock"
+SENTIMENT_LAST_RUN_REDIS_KEY = "alfred:sentiment:last_run"
+DEFAULT_SENTIMENT_INTERVAL_MINUTES = 15
+
+_LOCAL_SENTIMENT_RUN_LOCK = threading.Lock()
+_LOCAL_SENTIMENT_RUN_OWNER: str | None = None
 
 SENTIMENT_MODEL_CATALOG: dict[str, dict[str, str]] = {
     "gemma": {
@@ -110,6 +116,29 @@ def normalize_sentiment_model_config(raw: Mapping[str, Any] | None = None) -> di
         src.get("weekly_digest_enabled") if "weekly_digest_enabled" in src else os.environ.get("ALFRED_SENTIMENT_WEEKLY_DIGEST"),
         default=False,
     )
+    raw_iv = (
+        src.get("auto_interval_minutes")
+        if "auto_interval_minutes" in src and src.get("auto_interval_minutes") is not None
+        else os.environ.get("ALFRED_SENTIMENT_INTERVAL_MINUTES")
+    )
+    iv_explicit_zero = False
+    try:
+        iv_parsed = int(str(raw_iv).strip()) if (raw_iv is not None and str(raw_iv).strip() != "") else DEFAULT_SENTIMENT_INTERVAL_MINUTES
+    except (TypeError, ValueError):
+        iv_parsed = DEFAULT_SENTIMENT_INTERVAL_MINUTES
+    if iv_parsed <= 0:
+        iv_explicit_zero = True
+        iv_minutes = DEFAULT_SENTIMENT_INTERVAL_MINUTES
+    else:
+        iv_minutes = max(1, min(1440, iv_parsed))
+
+    raw_auto_en = (
+        src.get("auto_enabled")
+        if "auto_enabled" in src and src.get("auto_enabled") is not None
+        else os.environ.get("ALFRED_SENTIMENT_AUTO_ENABLED")
+    )
+    auto_enabled = False if iv_explicit_zero else _parse_bool_env(raw_auto_en, default=True)
+
     return {
         "primary_model": primary,
         "fallback_model": fallback,
@@ -119,7 +148,139 @@ def normalize_sentiment_model_config(raw: Mapping[str, Any] | None = None) -> di
         "preempt_on_dreaming": p_drm,
         "preempt_action": p_act,
         "weekly_digest_enabled": wk_dig,
+        "auto_enabled": auto_enabled,
+        "auto_interval_minutes": iv_minutes,
     }
+
+
+def try_acquire_sentiment_run_lock(redis_client: Any, owner: str, *, ttl_s: int = 900) -> bool:
+    """Acquire non-overlapping process + cross-container lock for background sentiment analysis.
+
+    Returns False immediately if another automatic tick or manual backfill is still running.
+    """
+    global _LOCAL_SENTIMENT_RUN_OWNER
+    owner_s = str(owner or f"sentiment-{time.time_ns()}").strip()
+    ttl = max(60, int(ttl_s or 900))
+    if not _LOCAL_SENTIMENT_RUN_LOCK.acquire(blocking=False):
+        return False
+    if redis_client is not None:
+        try:
+            ok = bool(redis_client.set(SENTIMENT_RUN_LOCK_REDIS_KEY, owner_s, nx=True, ex=ttl))
+            if not ok:
+                _LOCAL_SENTIMENT_RUN_LOCK.release()
+                return False
+        except Exception:
+            pass
+    _LOCAL_SENTIMENT_RUN_OWNER = owner_s
+    return True
+
+
+def refresh_sentiment_run_lock(redis_client: Any, owner: str, *, ttl_s: int = 900) -> None:
+    """Extend TTL on the cross-container sentiment lock while the owning run is still active."""
+    if redis_client is None:
+        return
+    owner_s = str(owner or "").strip()
+    if not owner_s:
+        return
+    try:
+        cur = redis_client.get(SENTIMENT_RUN_LOCK_REDIS_KEY)
+        cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else (str(cur) if cur is not None else "")
+        if cur_s == owner_s:
+            redis_client.expire(SENTIMENT_RUN_LOCK_REDIS_KEY, max(60, int(ttl_s or 900)))
+    except Exception:
+        pass
+
+
+def release_sentiment_run_lock(redis_client: Any, owner: str) -> None:
+    """Release sentiment run lock only if still owned by `owner`."""
+    global _LOCAL_SENTIMENT_RUN_OWNER
+    owner_s = str(owner or "").strip()
+    if redis_client is not None and owner_s:
+        try:
+            cur = redis_client.get(SENTIMENT_RUN_LOCK_REDIS_KEY)
+            cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else (str(cur) if cur is not None else "")
+            if cur_s == owner_s:
+                redis_client.delete(SENTIMENT_RUN_LOCK_REDIS_KEY)
+        except Exception:
+            pass
+    if _LOCAL_SENTIMENT_RUN_OWNER == owner_s:
+        _LOCAL_SENTIMENT_RUN_OWNER = None
+        try:
+            _LOCAL_SENTIMENT_RUN_LOCK.release()
+        except RuntimeError:
+            pass
+
+
+def get_sentiment_run_lock_owner(redis_client: Any = None) -> str | None:
+    """Return current owner string if a sentiment run is active (local or cross-container Redis)."""
+    if _LOCAL_SENTIMENT_RUN_OWNER:
+        return _LOCAL_SENTIMENT_RUN_OWNER
+    if redis_client is not None:
+        try:
+            cur = redis_client.get(SENTIMENT_RUN_LOCK_REDIS_KEY)
+            if cur:
+                return cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else str(cur)
+        except Exception:
+            pass
+    return None
+
+
+def clear_stale_sentiment_run_lock(redis_client: Any, source_prefix: str) -> bool:
+    """Clear an orphaned Redis sentiment run lock left behind after container restart."""
+    if redis_client is None or not source_prefix:
+        return False
+    pfx = f"{str(source_prefix).strip()}:"
+    try:
+        cur = redis_client.get(SENTIMENT_RUN_LOCK_REDIS_KEY)
+        if not cur:
+            return False
+        cur_s = cur.decode("utf-8") if isinstance(cur, (bytes, bytearray)) else str(cur)
+        if cur_s.startswith(pfx):
+            redis_client.delete(SENTIMENT_RUN_LOCK_REDIS_KEY)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def record_sentiment_last_run(
+    redis_client: Any,
+    *,
+    status: str = "ok",
+    detail: str = "",
+    scored: int = 0,
+    threads_scored: int = 0,
+) -> dict[str, Any]:
+    now_iso = dt.datetime.now().astimezone().isoformat()
+    payload = {
+        "status": str(status or "ok"),
+        "detail": str(detail or ""),
+        "scored": int(scored or 0),
+        "threads_scored": int(threads_scored or 0),
+        "finished_ts": time.time(),
+        "finished_at": now_iso,
+    }
+    if redis_client is not None:
+        try:
+            redis_client.set(SENTIMENT_LAST_RUN_REDIS_KEY, json.dumps(payload, ensure_ascii=False))
+        except Exception:
+            pass
+    return payload
+
+
+def load_sentiment_last_run(redis_client: Any) -> dict[str, Any] | None:
+    if redis_client is None:
+        return None
+    try:
+        raw = redis_client.get(SENTIMENT_LAST_RUN_REDIS_KEY)
+        if raw:
+            txt = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)
+            obj = json.loads(txt)
+            if isinstance(obj, dict):
+                return obj
+    except Exception:
+        pass
+    return None
 
 
 def load_sentiment_model_config(redis_client: Any = None) -> dict[str, Any]:
