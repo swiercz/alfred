@@ -240,6 +240,7 @@ _PURPOSE_TO_PROFILE: dict[str, str] = {
     "mediator": "mediator",
     "skill:mediator-fact-check": "mediator",
     "receipt_ocr": "research",
+    "product_classifier": "product_batch",
     "deep_async": "deep_async",
     "signal_deep": "deep_async",
     "dreaming": "deep_async",
@@ -324,6 +325,7 @@ class GeminiModelRouter:
                 "voice_fast": voice_chain,
                 "research": research_chain,
                 "mediator": research_chain,
+                "product_batch": tuple(dict.fromkeys((*voice_chain, *research_chain))),
                 "deep_async": deep_chain,
             }
         else:
@@ -702,6 +704,142 @@ class GeminiClient:
             cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw)
             return json.loads(cleaned)
         return raw
+
+    def generate_json(
+        self,
+        *,
+        system_prompt: str,
+        user_prompt: str,
+        purpose: str = "product_classifier",
+        data_classes: set[str] | frozenset[str] = frozenset(),
+        model: str | None = None,
+        temperature: float = 0.0,
+        max_output_tokens: int = 3072,
+        response_schema: Mapping[str, Any] | None = None,
+        thinking_level: str | None = "MINIMAL",
+        timeout: int = 35,
+    ) -> tuple[dict[str, Any], str]:
+        """Run a text-only structured JSON call on Gemini via EgressGuard + PolishPiiScrubber + GeminiModelRouter.
+
+        Returns `(parsed_json_dict, used_model_name)` with automatic failover on 404/429/5xx/timeout.
+        """
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
+        check_current_job_cancelled()
+        assert self.router is not None
+        candidates = self._resolve_candidates(purpose=purpose, explicit_model=model)
+        if not candidates:
+            raise RuntimeError(f"All Gemini models for purpose={purpose!r} are currently in cooldown/exhausted")
+
+        mapping = PiiMapping()
+        safe_user_prompt = user_prompt
+        if self.pii_scrubber is not None:
+            safe_user_prompt, mapping = self.pii_scrubber.anonymize(user_prompt, mapping)
+
+        def _build_payload(target_model: str) -> bytes:
+            gen_cfg: dict[str, Any] = {
+                "temperature": float(temperature),
+                "maxOutputTokens": int(max_output_tokens),
+                "responseMimeType": "application/json",
+            }
+            eff_thinking = thinking_level_for_model(target_model, thinking_level)
+            if eff_thinking:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": eff_thinking}
+            if response_schema is not None:
+                gen_cfg["responseJsonSchema"] = dict(response_schema)
+            body: dict[str, Any] = {
+                "systemInstruction": {"parts": [{"text": system_prompt}]},
+                "contents": [{"role": "user", "parts": [{"text": safe_user_prompt}]}],
+                "generationConfig": gen_cfg,
+            }
+            return json.dumps(body).encode("utf-8")
+
+        primary_model = candidates[0]
+        primary_payload = _build_payload(primary_model)
+
+        self.egress.check_and_log(
+            destination="gemini",
+            model=primary_model,
+            purpose=purpose,
+            payload_bytes=len(primary_payload),
+            data_classes=data_classes,
+        )
+
+        key = (self.api_key or "").strip()
+        if not key:
+            raise RuntimeError("GEMINI_API_KEY is not configured")
+
+        eff_timeout = max(5, int(timeout or self.timeout or 35))
+        last_err = "no Gemini models attempted"
+        for idx, target_model in enumerate(candidates):
+            check_current_job_cancelled()
+            payload = primary_payload if idx == 0 else _build_payload(target_model)
+            if idx > 0:
+                self.egress.check_and_log(
+                    destination="gemini",
+                    model=target_model,
+                    purpose=f"{purpose}:failover",
+                    payload_bytes=len(payload),
+                    data_classes=data_classes,
+                )
+            endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent"
+            req = urllib.request.Request(
+                endpoint,
+                data=payload,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": key,
+                },
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
+                    resp_obj = json.loads(resp.read().decode("utf-8", errors="replace"))
+                parts_txt: list[str] = []
+                for cand in resp_obj.get("candidates") or []:
+                    for part in (cand.get("content") or {}).get("parts") or []:
+                        if part.get("thought"):
+                            continue
+                        if part.get("text"):
+                            parts_txt.append(str(part["text"]))
+                raw_text = "".join(parts_txt).strip()
+                cleaned = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw_text, flags=re.IGNORECASE | re.DOTALL).strip()
+                parsed_obj: dict[str, Any] | None = None
+                try:
+                    p = json.loads(cleaned)
+                    if isinstance(p, dict):
+                        parsed_obj = p
+                except ValueError:
+                    m = re.search(r"\{.*\}", cleaned, flags=re.DOTALL)
+                    if m:
+                        p = json.loads(m.group(0))
+                        if isinstance(p, dict):
+                            parsed_obj = p
+                if not isinstance(parsed_obj, dict):
+                    raise RuntimeError(f"Gemini ({target_model}) did not return JSON object: {raw_text[:160]!r}")
+                self.last_used_model = target_model
+                self.router.record_success(target_model)
+                return parsed_obj, target_model
+            except TimeoutError:
+                cooldown_s, reason = self.router.record_failure(target_model, is_timeout=True)
+                last_err = f"Gemini JSON timeout after {eff_timeout}s ({target_model})"
+                log.warning("%s -> cooldown %.0fs (%s)", last_err, cooldown_s, reason)
+                continue
+            except urllib.error.HTTPError as exc:
+                full_detail = exc.read().decode("utf-8", errors="replace").replace(key, "***")
+                detail = full_detail[:400]
+                last_err = f"Gemini HTTP {exc.code} ({target_model}): {detail}"
+                if exc.code in (400, 404, 429, 500, 502, 503, 504):
+                    if exc.code in (404, 429, 500, 502, 503, 504):
+                        cooldown_s, reason = self.router.record_failure(
+                            target_model, status_code=exc.code, detail=full_detail
+                        )
+                        log.warning(
+                            "Gemini JSON %s HTTP %d (%s, cooldown %.0fs) -> trying next candidate",
+                            target_model, exc.code, reason, cooldown_s,
+                        )
+                    continue
+                raise RuntimeError(last_err) from None
+        raise RuntimeError(last_err)
 
     def generate_json_with_image(
         self,

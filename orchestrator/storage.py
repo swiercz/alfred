@@ -2716,6 +2716,21 @@ class PostgresStore:
                     ON expenses (external_receipt_key)
                     WHERE external_receipt_key IS NOT NULL;
 
+                CREATE TABLE IF NOT EXISTS product_category_examples (
+                    norm_name TEXT PRIMARY KEY,
+                    sample_raw_name TEXT NOT NULL DEFAULT '',
+                    sample_merchant TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'gemini' CHECK (source IN ('manual', 'gemini', 'seed')),
+                    confidence DOUBLE PRECISION NOT NULL DEFAULT 0.92,
+                    model_name TEXT NOT NULL DEFAULT '',
+                    seen_count INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_prod_cat_ex_cat_src
+                    ON product_category_examples (category, source, updated_at DESC);
+
                 -- Relax legacy hardcoded przemek/marta CHECK constraints so any household works without schema edits
                 DO $$
                 DECLARE
@@ -9269,6 +9284,7 @@ class PostgresStore:
             "sentiment_records",
             "sentiment_reports",
             "sentiment_training_examples",
+            "product_category_examples",
             "router_training_queue",
             "router_training_examples",
             "kb_jobs",
@@ -13871,6 +13887,174 @@ class PostgresStore:
                 )
                 synced_records += 1
         return {"ok": True, "synced_threads": synced_threads, "synced_records": synced_records, "total_synced": synced_threads + synced_records}
+
+    # ------------------------------------------------------------------
+    # Receipt product classifier training catalog (manual + batched Gemini)
+    # ------------------------------------------------------------------
+
+    def upsert_product_category_examples(self, rows: Sequence[Mapping[str, Any]]) -> int:
+        """Upsert learned receipt product categories; manual corrections always take precedence over Gemini."""
+        if not rows:
+            return 0
+        saved = 0
+        with self._tx() as cur:
+            for r in rows:
+                norm = str(r.get("norm_name") or "").strip()
+                cat = str(r.get("category") or "").strip().lower()
+                if not norm or not cat:
+                    continue
+                src = str(r.get("source") or "gemini").strip().lower()
+                if src not in ("manual", "gemini", "seed"):
+                    src = "gemini"
+                raw_name = str(r.get("sample_raw_name") or norm).strip()[:240]
+                merch = str(r.get("sample_merchant") or "").strip()[:120]
+                conf = float(r.get("confidence") if r.get("confidence") is not None else (1.0 if src == "manual" else 0.92))
+                model_name = str(r.get("model_name") or "").strip()[:120]
+                seen = max(1, int(r.get("seen_count") or 1))
+                cur.execute(
+                    """
+                    INSERT INTO product_category_examples (
+                        norm_name, sample_raw_name, sample_merchant, category,
+                        source, confidence, model_name, seen_count, updated_at
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                    ON CONFLICT (norm_name) DO UPDATE SET
+                        sample_raw_name = CASE
+                            WHEN EXCLUDED.sample_raw_name <> '' THEN EXCLUDED.sample_raw_name
+                            ELSE product_category_examples.sample_raw_name
+                        END,
+                        sample_merchant = CASE
+                            WHEN EXCLUDED.sample_merchant <> '' THEN EXCLUDED.sample_merchant
+                            ELSE product_category_examples.sample_merchant
+                        END,
+                        category = CASE
+                            WHEN product_category_examples.source = 'manual' AND EXCLUDED.source <> 'manual'
+                                THEN product_category_examples.category
+                            ELSE EXCLUDED.category
+                        END,
+                        source = CASE
+                            WHEN product_category_examples.source = 'manual' AND EXCLUDED.source <> 'manual'
+                                THEN product_category_examples.source
+                            ELSE EXCLUDED.source
+                        END,
+                        confidence = CASE
+                            WHEN product_category_examples.source = 'manual' AND EXCLUDED.source <> 'manual'
+                                THEN product_category_examples.confidence
+                            ELSE EXCLUDED.confidence
+                        END,
+                        model_name = CASE
+                            WHEN product_category_examples.source = 'manual' AND EXCLUDED.source <> 'manual'
+                                THEN product_category_examples.model_name
+                            ELSE EXCLUDED.model_name
+                        END,
+                        seen_count = GREATEST(product_category_examples.seen_count, EXCLUDED.seen_count),
+                        updated_at = NOW()
+                    """,
+                    (norm, raw_name, merch, cat, src, conf, model_name, seen),
+                )
+                saved += 1
+        return saved
+
+    def load_product_category_examples(self, *, limit: int = 30000) -> list[dict[str, Any]]:
+        lim = max(1, min(50000, int(limit or 30000)))
+        with self._tx() as cur:
+            cur.execute(
+                """
+                SELECT norm_name, sample_raw_name, sample_merchant, category,
+                       source, confidence, model_name, seen_count, created_at, updated_at
+                FROM product_category_examples
+                ORDER BY CASE WHEN source = 'manual' THEN 0 ELSE 1 END, seen_count DESC, updated_at DESC
+                LIMIT %s
+                """,
+                (lim,),
+            )
+            rows = cur.fetchall()
+        return [
+            {
+                "norm_name": str(r[0]),
+                "sample_raw_name": str(r[1] or r[0]),
+                "sample_merchant": str(r[2] or ""),
+                "category": str(r[3]),
+                "source": str(r[4] or "gemini"),
+                "confidence": float(r[5] or 0.92),
+                "model_name": str(r[6] or ""),
+                "seen_count": int(r[7] or 1),
+                "created_at": r[8].isoformat() if r[8] else None,
+                "updated_at": r[9].isoformat() if r[9] else None,
+            }
+            for r in rows
+        ]
+
+    def list_product_category_examples(
+        self,
+        *,
+        q: str = "",
+        category: str = "",
+        source: str = "",
+        limit: int = 80,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        lim = max(1, min(300, int(limit or 80)))
+        off = max(0, int(offset or 0))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if (q or "").strip():
+            like = f"%{q.strip()}%"
+            clauses.append("(norm_name ILIKE %s OR sample_raw_name ILIKE %s OR sample_merchant ILIKE %s)")
+            params.extend([like, like, like])
+        if (category or "").strip():
+            clauses.append("category = %s")
+            params.append(category.strip().lower())
+        if (source or "").strip() in ("manual", "gemini", "seed"):
+            clauses.append("source = %s")
+            params.append(source.strip().lower())
+        where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+        with self._tx() as cur:
+            cur.execute(f"SELECT COUNT(*) FROM product_category_examples {where_sql}", tuple(params))
+            total = int(cur.fetchone()[0] or 0)
+            cur.execute(
+                f"""
+                SELECT norm_name, sample_raw_name, sample_merchant, category,
+                       source, confidence, model_name, seen_count, updated_at
+                FROM product_category_examples
+                {where_sql}
+                ORDER BY CASE WHEN source = 'manual' THEN 0 ELSE 1 END, seen_count DESC, updated_at DESC
+                LIMIT %s OFFSET %s
+                """,
+                (*params, lim, off),
+            )
+            rows = cur.fetchall()
+            cur.execute("SELECT source, COUNT(*) FROM product_category_examples GROUP BY source")
+            by_source = {str(r[0]): int(r[1]) for r in cur.fetchall()}
+        items = [
+            {
+                "norm_name": str(r[0]),
+                "sample_raw_name": str(r[1] or r[0]),
+                "sample_merchant": str(r[2] or ""),
+                "category": str(r[3]),
+                "source": str(r[4] or "gemini"),
+                "confidence": float(r[5] or 0.92),
+                "model_name": str(r[6] or ""),
+                "seen_count": int(r[7] or 1),
+                "updated_at": r[8].isoformat() if r[8] else None,
+            }
+            for r in rows
+        ]
+        return {
+            "items": items,
+            "total": total,
+            "limit": lim,
+            "offset": off,
+            "has_more": (off + len(items)) < total,
+            "by_source": by_source,
+        }
+
+    def delete_product_category_example(self, norm_name: str) -> bool:
+        key = str(norm_name or "").strip()
+        if not key:
+            return False
+        with self._tx() as cur:
+            cur.execute("DELETE FROM product_category_examples WHERE norm_name = %s", (key,))
+            return cur.rowcount > 0
 
     def save_sentiment_report(
         self,

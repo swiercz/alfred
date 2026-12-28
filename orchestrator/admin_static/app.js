@@ -105,6 +105,8 @@ const TRACKED_JOB_POST_PREFIXES = [
   "/api/system/schedule/trigger",
   "/api/expenses/ereceipts/sync",
   "/api/expenses/ereceipts/import",
+  "/api/shopping/classifier/train-gemini",
+  "/api/shopping/classifier/reclassify-local",
   "/api/safety/undo",
 ];
 let waPollTimer = null;

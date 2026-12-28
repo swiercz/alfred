@@ -939,6 +939,67 @@
         </div>
 
         <div id="subpanel-shopping-analytics" class="subpanel">
+          <div class="card mb-12" id="prod-clf-card">
+            <div class="card-header">
+              <div>
+                <h2>🧠 Klasyfikator produktów (Lokalny ML + Douczanie paczkami Gemini)</h2>
+                <div class="muted-note mt-4">Lokalny model (N-gramy znakowe + embeddingi E5) uczy się na paczkach unikalnych produktów odpytywanych w Gemini (50–150 produktów w 1 zapytaniu) oraz na Twoich ręcznych poprawkach. Zwykłe przeglądanie i kolejne paragony działają 100% lokalnie (0 zapytań Gemini).</div>
+              </div>
+              <div class="btn-row" style="flex-wrap:wrap;gap:6px;align-items:center">
+                <button type="button" id="btn-prod-clf-reclassify-local" class="btn btn-secondary btn-sm" title="Przelicz wszystkie paragony wyłącznie lokalnym modelem ML bez wysyłania zapytań do Gemini">⚡ Przelicz lokalnie (0 Gemini)</button>
+                <button type="button" id="btn-prod-clf-train-gemini" class="btn btn-primary btn-sm" title="Wyślij paczki unikalnych nierozpoznanych produktów do Gemini i dotrenuj lokalny klasyfikator">✨ Doucz paczkami Gemini</button>
+              </div>
+            </div>
+            <div id="prod-clf-kpis" class="dbg-pills mt-8">
+              <span class="pill pill-muted">Ładowanie statystyk klasyfikatora…</span>
+            </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;gap:8px;align-items:center">
+              <select id="prod-clf-mode" class="select-sm" title="Które unikalne produkty wysłać paczkami do Gemini">
+                <option value="uncertain_and_inne" selected>🎯 Niepewne i „Inne” (oszczędny)</option>
+                <option value="inne_only">📦 Tylko „Inne” (min. zapytań)</option>
+                <option value="all_unlearned">🌐 Wszystkie nieuczone (weryfikacja)</option>
+              </select>
+              <select id="prod-clf-batch-size" class="select-sm" title="Liczba unikalnych produktów w 1 zapytaniu Gemini">
+                <option value="50">50 prod. / zapytanie</option>
+                <option value="100" selected>100 prod. / zapytanie (zalecane)</option>
+                <option value="150">150 prod. / zapytanie (max)</option>
+              </select>
+              <select id="prod-clf-max-batches" class="select-sm" title="Maksymalna liczba zapytań API Gemini w jednym uruchomieniu">
+                <option value="2">Limit: 2 zapytania</option>
+                <option value="5">Limit: 5 zapytań</option>
+                <option value="10" selected>Limit: 10 zapytań</option>
+                <option value="20">Limit: 20 zapytań</option>
+                <option value="50">Limit: 50 zapytań</option>
+              </select>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="Po każdej paczce dotrenowuje lokalny ML i pomija kolejne produkty, które model rozpoznaje już pewnie lokalnie">
+                <input type="checkbox" id="prod-clf-active-learning" checked />
+                Active Learning (oszczędzaj zapytania)
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:5px;font-size:12px;cursor:pointer" title="Po automatycznej synchronizacji e-paragonów wyślij maks. 1 paczkę Gemini dopiero gdy uzbiera się min. 25 nowych nieznanych produktów">
+                <input type="checkbox" id="prod-clf-auto-teach" checked />
+                Auto-paczka po e-paragonach
+              </label>
+            </div>
+            <div id="prod-clf-estimate" class="muted-note mt-6" style="font-size:12px"></div>
+            <div id="prod-clf-result" class="mt-8"></div>
+            <details id="prod-clf-dict-details" class="mt-8">
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--accent)">📚 Słownik wyuczonych produktów (szukaj, poprawiaj ręcznie, usuwaj)</summary>
+              <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+                <input type="text" id="prod-clf-dict-q" class="input-sm" placeholder="Szukaj produktu (np. mleczko, kurczak, karma)…" style="min-width:210px;flex:1" />
+                <select id="prod-clf-dict-src" class="select-sm">
+                  <option value="">Wszystkie źródła</option>
+                  <option value="manual">📌 Ręczne korekty</option>
+                  <option value="gemini">✨ Wyuczone z Gemini</option>
+                </select>
+                <select id="prod-clf-dict-cat" class="select-sm">
+                  <option value="">Wszystkie kategorie</option>
+                </select>
+                <button type="button" id="btn-prod-clf-dict-search" class="btn btn-secondary btn-sm">🔍 Szukaj</button>
+              </div>
+              <div id="prod-clf-dict-list" class="mt-8" style="max-height:360px;overflow-y:auto"><div class="muted-note">Rozwiń, aby załadować wyuczone wzorce…</div></div>
+            </details>
+          </div>
+
           <div class="card">
             <div class="card-header">
               <div>

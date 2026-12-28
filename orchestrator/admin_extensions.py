@@ -4684,19 +4684,21 @@ class AdminExtensions:
         mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
         with self.ctx.pg._tx() as cur:
             cur.execute(
-                "SELECT expense_id, scope, items_json FROM expenses WHERE expense_id = %s",
+                "SELECT expense_id, scope, merchant, items_json FROM expenses WHERE expense_id = %s",
                 (eid,),
             )
             row = cur.fetchone()
         if not row:
             raise ValueError(f"Nie znaleziono wydatku #{eid}")
         sc = str(row[1] or "HOUSEHOLD")
+        merch = str(row[2] or "")
         if sc.startswith("PRIVATE:") and not inc_v:
             raise PermissionError("Edycja paragonów z sejfu wymaga trybu DEBUG")
-        raw_items = list(row[2]) if isinstance(row[2], list) else []
+        raw_items = list(row[3]) if isinstance(row[3], list) else []
         if idx < 0 or idx >= len(raw_items):
             raise ValueError(f"Pozycja #{idx} poza zakresem (liczba pozycji: {len(raw_items)})")
         target_it = dict(raw_items[idx]) if isinstance(raw_items[idx], dict) else {"name": str(raw_items[idx])}
+        item_name = str(target_it.get("name") or target_it.get("raw_name") or "").strip()
         if norm_cat is None:
             target_it.pop("item_category", None)
             target_it.pop("category", None)
@@ -4704,7 +4706,203 @@ class AdminExtensions:
             target_it["item_category"] = norm_cat
         raw_items[idx] = target_it
         updated = mgr.update_expense(eid, items=raw_items, include_vaults=inc_v)
-        return {"ok": True, "expense": updated, "item_index": idx, "item_category": norm_cat}
+
+        # Teach the local product classifier immediately when user assigns a manual category!
+        learned_rule: dict[str, Any] | None = None
+        if norm_cat is not None and item_name:
+            try:
+                clf = self._get_product_classifier()
+                learned_rule = clf.learn_manual(item_name, norm_cat, merchant=merch)
+            except Exception as exc:
+                log.debug("Could not teach product classifier from manual recategorization: %s", exc)
+        return {
+            "ok": True,
+            "expense": updated,
+            "item_index": idx,
+            "item_category": norm_cat,
+            "learned_rule": learned_rule,
+        }
+
+    # ------------------------------------------------------------------
+    # Receipt Product Classifier (Local ML + Quota-Saving Gemini Batches)
+    # ------------------------------------------------------------------
+
+    def _get_product_classifier(self) -> Any:
+        from .product_classifier import ReceiptProductClassifier  # noqa: PLC0415
+        from .purchase_categories import set_active_product_classifier  # noqa: PLC0415
+
+        clf = getattr(self.ctx, "product_classifier", None)
+        if clf is None:
+            r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+            clf = ReceiptProductClassifier(
+                pg=self.ctx.pg,
+                embedder=getattr(self.ctx, "embedder", None),
+                redis_client=r_cli,
+            )
+            self.ctx.product_classifier = clf
+            set_active_product_classifier(clf)
+        return clf
+
+    def get_product_classifier_status(self, *, batch_size: int | None = None) -> dict[str, Any]:
+        clf = self._get_product_classifier()
+        gemini_ready = bool(getattr(self.ctx, "gemini", None) and str(getattr(self.ctx.gemini, "api_key", "") or "").strip())
+        return clf.get_status(
+            self.ctx.pg,
+            include_vaults=bool(self.ctx.debug_mode),
+            batch_size=batch_size,
+            gemini_ready=gemini_ready,
+        )
+
+    def list_product_classifier_examples(
+        self,
+        *,
+        q: str = "",
+        category: str = "",
+        source: str = "",
+        limit: int = 80,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        from .purchase_categories import PURCHASE_ITEM_CATEGORIES, get_purchase_category_meta  # noqa: PLC0415
+
+        res = self.ctx.pg.list_product_category_examples(
+            q=q,
+            category=category,
+            source=source,
+            limit=limit,
+            offset=offset,
+        )
+        for it in res.get("items") or []:
+            meta = get_purchase_category_meta(str(it.get("category") or "inne"))
+            it["category_label"] = meta["label"]
+            it["category_icon"] = meta["icon"]
+            it["category_group"] = meta["group"]
+        res["categories"] = list(PURCHASE_ITEM_CATEGORIES)
+        return res
+
+    def train_product_classifier_gemini(self, body: dict[str, Any]) -> dict[str, Any]:
+        clf = self._get_product_classifier()
+        gemini = getattr(self.ctx, "gemini", None)
+        mode = str(body.get("mode") or "uncertain_and_inne").strip().lower()
+        batch_size = int(body.get("batch_size") or 100)
+        max_batches = int(body.get("max_batches") or 10)
+        active_learning = bool(body.get("active_learning", True))
+        apply_to_receipts = bool(body.get("apply_to_receipts", True))
+        inc_v = bool(self.ctx.debug_mode)
+
+        trk = getattr(self.ctx, "_job_tracker", None)
+        if callable(trk):
+            with trk().track(
+                kind="product_classifier_gemini",
+                label="Klasyfikator produktów (paczki Gemini + lokalny ML)",
+                detail=f"Tryb: {mode} • paczka {batch_size} • limit {max_batches} zap.",
+                tab="shopping",
+                subtab="analytics",
+                severity="purple",
+                model="Gemini Batch + Lokalny ML",
+                model_key="gemini",
+                unit="produktów",
+                stage="Przygotowanie paczek",
+            ) as jh:
+                res = clf.teach_with_gemini_batches(
+                    self.ctx.pg,
+                    gemini,
+                    mode=mode,
+                    batch_size=batch_size,
+                    max_batches=max_batches,
+                    active_learning=active_learning,
+                    apply_to_receipts=apply_to_receipts,
+                    include_vaults=inc_v,
+                    progress_cb=lambda p: jh.update(
+                        detail=p.get("detail"),
+                        done=p.get("done"),
+                        total=p.get("total"),
+                        unit=p.get("unit"),
+                        stage=p.get("stage"),
+                    ),
+                )
+                jh.finish_done = int(res.get("products_learned") or 0)
+                jh.finish_unit = "produktów"
+                jh.finish_detail = (
+                    f"Zapytania Gemini: {res.get('gemini_requests_sent', 0)} • "
+                    f"wyuczono: {res.get('products_learned', 0)} • "
+                    f"pominięto lokalnie ML: {res.get('skipped_by_active_learning', 0)} • "
+                    f"„Inne”: {res.get('inne_before_occurrences', 0)} → {res.get('inne_after_occurrences', 0)}"
+                )
+        else:
+            res = clf.teach_with_gemini_batches(
+                self.ctx.pg,
+                gemini,
+                mode=mode,
+                batch_size=batch_size,
+                max_batches=max_batches,
+                active_learning=active_learning,
+                apply_to_receipts=apply_to_receipts,
+                include_vaults=inc_v,
+            )
+        self._invalidate_ledger_caches()
+        return res
+
+    def reclassify_products_local(self, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        clf = self._get_product_classifier()
+        inc_v = bool(self.ctx.debug_mode)
+        warm_e5 = bool((body or {}).get("warm_e5", True))
+        trk = getattr(self.ctx, "_job_tracker", None)
+        if callable(trk):
+            with trk().track(
+                kind="product_classifier_local",
+                label="Przeliczenie kategorii produktów (100% lokalny ML)",
+                detail="Trening E5 + N-gram i przeliczenie paragonów (0 zapytań Gemini)…",
+                tab="shopping",
+                subtab="analytics",
+                severity="blue",
+                model="Lokalny ML (E5 + N-gram)",
+                model_key="cpu",
+                unit="paragonów",
+                stage="Lokalna klasyfikacja",
+            ) as jh:
+                res = clf.reclassify_receipts_local(
+                    self.ctx.pg,
+                    include_vaults=inc_v,
+                    warm_e5=warm_e5,
+                    progress_cb=lambda p: jh.update(
+                        detail=p.get("detail"),
+                        done=p.get("done"),
+                        total=p.get("total"),
+                        unit=p.get("unit"),
+                        stage=p.get("stage"),
+                    ),
+                )
+                jh.finish_done = int(res.get("items_updated") or 0)
+                jh.finish_unit = "pozycji"
+                jh.finish_detail = (
+                    f"Zaktualizowano {res.get('receipts_updated', 0)} par. ({res.get('items_updated', 0)} poz.) • "
+                    f"ML uogólnił: {res.get('ml_generalized_items', 0)} • „Inne”: {res.get('inne_after_occurrences', 0)}"
+                )
+        else:
+            res = clf.reclassify_receipts_local(self.ctx.pg, include_vaults=inc_v, warm_e5=warm_e5)
+        self._invalidate_ledger_caches()
+        return res
+
+    def upsert_product_classifier_example(self, body: dict[str, Any]) -> dict[str, Any]:
+        clf = self._get_product_classifier()
+        raw_name = str(body.get("raw_name") or body.get("norm_name") or "").strip()
+        cat = str(body.get("category") or "").strip()
+        merch = str(body.get("merchant") or "").strip()
+        row = clf.learn_manual(raw_name, cat, merchant=merch)
+        self._invalidate_ledger_caches()
+        return {"ok": True, "example": row}
+
+    def delete_product_classifier_example(self, body: dict[str, Any]) -> dict[str, Any]:
+        clf = self._get_product_classifier()
+        norm_name = str(body.get("norm_name") or "").strip()
+        deleted = clf.delete_example(norm_name)
+        self._invalidate_ledger_caches()
+        return {"ok": True, "deleted": deleted, "norm_name": norm_name}
+
+    def save_product_classifier_config(self, body: dict[str, Any]) -> dict[str, Any]:
+        clf = self._get_product_classifier()
+        cfg = clf.save_config(body or {})
+        return {"ok": True, "config": cfg}
 
     def save_receipt_ocr_settings(self, body: dict[str, Any]) -> dict[str, Any]:
         redis_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
@@ -6635,8 +6833,23 @@ class AdminExtensions:
                     jh.finish_done = int(res.get("saved_new") or 0)
                     jh.finish_unit = "paragonów"
                     jh.finish_detail = f"Nowe: {res.get('saved_new', 0)}, duplikaty pominięte: {res.get('skipped_duplicate', 0)}"
+                    if int(res.get("saved_new") or 0) > 0:
+                        try:
+                            res["product_classifier_auto"] = self._get_product_classifier().maybe_auto_teach_after_sync(
+                                self.ctx.pg, getattr(self.ctx, "gemini", None)
+                            )
+                        except Exception:
+                            pass
                     return res
-            return svc.sync_account(int(account_id), max_pages=max_pages, days=days)
+            res = svc.sync_account(int(account_id), max_pages=max_pages, days=days)
+            if int(res.get("saved_new") or 0) > 0:
+                try:
+                    res["product_classifier_auto"] = self._get_product_classifier().maybe_auto_teach_after_sync(
+                        self.ctx.pg, getattr(self.ctx, "gemini", None)
+                    )
+                except Exception:
+                    pass
+            return res
         finally:
             release_ereceipts_lock(r_cli, owner)
 
@@ -6692,8 +6905,23 @@ class AdminExtensions:
                     jh.finish_done = int(res.get("saved_new") or 0)
                     jh.finish_unit = "paragonów"
                     jh.finish_detail = f"Konta: {res.get('synced_accounts', 0)}, nowe e-paragony: {res.get('saved_new', 0)}, duplikaty: {res.get('skipped_duplicate', 0)}"
+                    if int(res.get("saved_new") or 0) > 0:
+                        try:
+                            res["product_classifier_auto"] = self._get_product_classifier().maybe_auto_teach_after_sync(
+                                self.ctx.pg, getattr(self.ctx, "gemini", None)
+                            )
+                        except Exception:
+                            pass
                     return res
-            return svc.sync_all_due(force=force, max_pages=max_pages, days=days, account_ids=clean_ids or None)
+            res = svc.sync_all_due(force=force, max_pages=max_pages, days=days, account_ids=clean_ids or None)
+            if int(res.get("saved_new") or 0) > 0:
+                try:
+                    res["product_classifier_auto"] = self._get_product_classifier().maybe_auto_teach_after_sync(
+                        self.ctx.pg, getattr(self.ctx, "gemini", None)
+                    )
+                except Exception:
+                    pass
+            return res
         finally:
             release_ereceipts_lock(r_cli, owner)
 

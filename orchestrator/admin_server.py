@@ -1560,6 +1560,25 @@ class AlfredAdminContext:
         if self.sentiment.analyzer.semantic_active:
             log.info("Admin startup: attached %s semantic index to PolishSentimentAnalyzer", type(self.embedder).__name__)
 
+        try:
+            from .product_classifier import ReceiptProductClassifier  # noqa: PLC0415
+            from .purchase_categories import set_active_product_classifier  # noqa: PLC0415
+
+            self.product_classifier = ReceiptProductClassifier(
+                pg=self.pg,
+                embedder=self.embedder,
+                redis_client=self.privacy_store._r,
+            )
+            set_active_product_classifier(self.product_classifier)
+            log.info(
+                "Admin startup: loaded ReceiptProductClassifier (%d learned examples, e5=%s)",
+                len(self.product_classifier._examples),
+                bool(self.product_classifier.model._W_e5 is not None),
+            )
+        except Exception as exc:
+            self.product_classifier = None
+            log.warning("Admin startup: could not initialize ReceiptProductClassifier: %s", exc)
+
         from orchestrator.admin_extensions import AdminExtensions  # noqa: PLC0415
 
         self.ext = AdminExtensions(self)
@@ -11577,6 +11596,23 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             merchant=(qs.get("merchant") or [""])[0],
                         )
                     )
+                elif path == "/api/shopping/classifier/status":
+                    raw_bs = (qs.get("batch_size") or [""])[0].strip()
+                    self._send_json(
+                        ctx.ext.get_product_classifier_status(
+                            batch_size=int(raw_bs) if raw_bs.isdigit() else None,
+                        )
+                    )
+                elif path == "/api/shopping/classifier/examples":
+                    self._send_json(
+                        ctx.ext.list_product_classifier_examples(
+                            q=(qs.get("q") or [""])[0],
+                            category=(qs.get("category") or [""])[0],
+                            source=(qs.get("source") or [""])[0],
+                            limit=int((qs.get("limit") or ["80"])[0] or 80),
+                            offset=int((qs.get("offset") or ["0"])[0] or 0),
+                        )
+                    )
                 elif path == "/api/expenses/overview":
                     self._send_json(
                         ctx.ext.get_expenses_overview(
@@ -13257,6 +13293,16 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.convert_shopping_to_expense(body))
                 elif path == "/api/shopping/sync-signal":
                     self._send_json(ctx.ext.sync_shopping_signal_board(force_new=bool(body.get("force_new", False))))
+                elif path == "/api/shopping/classifier/train-gemini":
+                    self._send_json(ctx.ext.train_product_classifier_gemini(body))
+                elif path == "/api/shopping/classifier/reclassify-local":
+                    self._send_json(ctx.ext.reclassify_products_local(body))
+                elif path == "/api/shopping/classifier/example/upsert":
+                    self._send_json(ctx.ext.upsert_product_classifier_example(body))
+                elif path == "/api/shopping/classifier/example/delete":
+                    self._send_json(ctx.ext.delete_product_classifier_example(body))
+                elif path == "/api/shopping/classifier/config":
+                    self._send_json(ctx.ext.save_product_classifier_config(body))
                 elif path == "/api/expenses/add":
                     self._send_json(ctx.ext.add_expense_entry(body))
                 elif path == "/api/expenses/update":

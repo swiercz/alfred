@@ -139,6 +139,13 @@ PURCHASE_ITEM_CATEGORIES: tuple[dict[str, str], ...] = (
         "color": "#10b981",
     },
     {
+        "id": "zwierzeta",
+        "label": "Zwierzęta i karma",
+        "icon": "🐾",
+        "group": "non_food",
+        "color": "#a3e635",
+    },
+    {
         "id": "kaucje_opakowania",
         "label": "Opakowania, torby i kaucje",
         "icon": "♻️",
@@ -169,8 +176,58 @@ def _fold_pl(text: str) -> str:
     return re.sub(r"\s+", " ", s.lower()).strip()
 
 
+_PAREN_NUM_RE = re.compile(r"\(\s*\d{2,}\s*\)")
+_LONG_SKU_RE = re.compile(r"\b\d{4,}\b")
+_MULTIPACK_RE = re.compile(r"\b\d+\s*[x×]\s*\d+(?:[.,]\d+)?\s*(?:g|kg|dag|mg|ml|l|cl|szt|op|opa|opak|pr|mb|cm|mm|m)?\b", re.IGNORECASE)
+_QTY_UNIT_RE = re.compile(
+    r"\b\d+(?:[.,]\d+)?\s*(?:kg|dag|mg|ml|cl|szt|opa|opak|pr|mb|cm|mm|g|l|%)\b",
+    re.IGNORECASE,
+)
+_TRAILING_NUM_RE = re.compile(r"(?:\s+\d+(?:[.,]\d+)?)+$")
+_PUNCT_SPACE_RE = re.compile(r"[^a-z0-9]+")
+
+
+def canonicalize_product_name(text: str) -> str:
+    """Normalize a Polish POS receipt product string to a canonical dedup key.
+
+    Strips packaging weights, volumes, SKU codes, and trailing variant indices so e.g.
+    `KarmMaxiNatMix400g` and `KarmMaxiNatMix 800g` or `Kaucja PET(8774)` map to one key.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    cleaned = _PAREN_NUM_RE.sub(" ", raw)
+    folded = _fold_pl(cleaned)
+    if not folded:
+        return ""
+    s = _MULTIPACK_RE.sub(" ", folded)
+    s = _QTY_UNIT_RE.sub(" ", s)
+    s = _LONG_SKU_RE.sub(" ", s)
+    s = _PUNCT_SPACE_RE.sub(" ", s).strip()
+    # Strip trailing standalone pack/line numbers (e.g. "lubella owsianka 1" -> "lubella owsianka"),
+    # while keeping brand tokens like "w 5" or "7 up" intact when short.
+    candidate = _TRAILING_NUM_RE.sub("", s).strip()
+    if len(candidate) >= 4:
+        s = candidate
+    return s or _PUNCT_SPACE_RE.sub(" ", folded).strip()
+
+
 def _rx(pat: str) -> re.Pattern[str]:
     return re.compile(pat, re.IGNORECASE)
+
+
+_ACTIVE_PRODUCT_CLASSIFIER: Any = None
+
+
+def set_active_product_classifier(classifier: Any) -> None:
+    """Attach (or clear with None) the process-wide trained ReceiptProductClassifier."""
+    global _ACTIVE_PRODUCT_CLASSIFIER
+    _ACTIVE_PRODUCT_CLASSIFIER = classifier
+
+
+def get_active_product_classifier() -> Any:
+    """Return the active trained ReceiptProductClassifier if attached, else None."""
+    return _ACTIVE_PRODUCT_CLASSIFIER
 
 
 # Ordered classification rules: most specific / disambiguating rules FIRST!
@@ -182,6 +239,16 @@ _RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"\b(?:kaucj\w*|reklamowk\w*|torb[aey]\s*(?:foli|papier|ekolog|zakup|t-shirt|na\s+zakup)?|"
             r"siatk[ai]\s*(?:zakup|foli)?|but(?:elk\w*)?\s*(?:plastik\w*|szklan\w*|zwrot\w*)\s*kaucj|"
             r"but\s+plastik\w*\s+kaucj|kaucja\s+pet|oplat\w*\s+recykl\w*|opakowani\w*\s+zwrot\w*)\b"
+        ),
+    ),
+    # 1b. Pet food & pet supplies (before food/meat/snacks so "karma", "snacki dla kota", "żwirek" match pets!)
+    (
+        "zwierzeta",
+        _rx(
+            r"\b(?:karm[ay]?\s*(?:dla|such|mokr|kot|ps|maxi|mini|junior|adult|kitty|bello|orlando|coshida)|"
+            r"zwirek\w*|dla\s+(?:kota|kotow|psa|psow)|koci\w*\s+przysmak|snack\w*\s+dla\s+(?:kota|psa)|"
+            r"whiskas|felix\b|sheba\b|purina|pedigree|chappi|friskies|gourmet\s+gold|cosma\b|"
+            r"coshida|orlando\b|kitty\s+karm|drapak\w*|kuwet[ay]\b)\b"
         ),
     ),
     # 2. Toys & games (before stationery/sweets/sets)
@@ -419,33 +486,24 @@ def normalize_purchase_category(raw: str | None) -> str:
         "dom i narzędzia": "dom_narzedzia_agd",
         "ubrania": "ubrania_obuwie",
         "apteka": "apteka_zdrowie",
+        "zwierzęta": "zwierzeta",
+        "zwierzeta": "zwierzeta",
+        "zwierzęta i karma": "zwierzeta",
+        "karma": "zwierzeta",
         "kaucje": "kaucje_opakowania",
         "inne": "inne",
     }
     return alias_map.get(s, "")
 
 
-def classify_purchase_item(
-    name: str,
-    *,
-    explicit: str = "",
-    expense_category: str = "",
-    merchant: str = "",
-) -> str:
-    """Classify a single receipt/shopping item into one of `PURCHASE_ITEM_CATEGORIES`."""
-    exp_norm = normalize_purchase_category(explicit)
-    if exp_norm:
-        return exp_norm
-
-    folded = _fold_pl(name)
-    if not folded:
-        return "inne"
-
+def _classify_by_rules_only(folded: str) -> str:
     for cat_id, pat in _RULES:
         if pat.search(folded):
             return cat_id
+    return ""
 
-    # Contextual fallback from merchant/expense category when item label is cryptic
+
+def _classify_by_merchant_fallback(*, merchant: str = "", expense_category: str = "") -> str:
     m_fold = _fold_pl(merchant)
     ec_fold = _fold_pl(expense_category)
     if any(k in m_fold for k in ("aptek", "doz", "gemini aptek", "ziaja")) or ec_fold == "zdrowie":
@@ -464,7 +522,138 @@ def classify_purchase_item(
         return "warzywa_owoce"
     if any(k in m_fold for k in ("miesny", "masarni", "wedlin")):
         return "mieso_wedliny"
-    return "inne"
+    if any(k in m_fold for k in ("maxi zoo", "zooplus", "kakadu", "zoolog")):
+        return "zwierzeta"
+    return ""
+
+
+def classify_purchase_item_detailed(
+    name: str,
+    *,
+    explicit: str = "",
+    expense_category: str = "",
+    merchant: str = "",
+    use_classifier: bool = True,
+    classifier: Any = None,
+    allow_embed: bool = False,
+) -> dict[str, Any]:
+    """Classify a single receipt/shopping item and return category + provenance + confidence.
+
+    Precedence:
+    1. Explicit per-item manual override (`item_category`)
+    2. Trained classifier exact canonical match (`manual` > `gemini`)
+    3. Deterministic Polish POS regex rules (`_RULES`)
+    4. Trained local ML classifier generalization (char/word TF-IDF Ridge+kNN + cached E5)
+    5. Contextual merchant / expense-category fallback
+    6. `inne`
+    """
+    norm_name = canonicalize_product_name(name)
+    exp_norm = normalize_purchase_category(explicit)
+    if exp_norm:
+        return {
+            "category": exp_norm,
+            "source": "manual_item",
+            "confidence": 1.0,
+            "norm_name": norm_name,
+        }
+
+    folded = _fold_pl(name)
+    if not folded:
+        return {
+            "category": "inne",
+            "source": "fallback",
+            "confidence": 0.0,
+            "norm_name": norm_name,
+        }
+
+    clf = classifier if classifier is not None else (_ACTIVE_PRODUCT_CLASSIFIER if use_classifier else None)
+
+    # Tier 1: Exact canonical learned dictionary (manual overrides & Gemini-taught catalog)
+    if clf is not None:
+        try:
+            exact = clf.lookup_exact(name, norm_name=norm_name)
+        except Exception:
+            exact = None
+        if exact is not None:
+            cat_e, conf_e, src_e = exact
+            cat_n = normalize_purchase_category(cat_e)
+            if cat_n:
+                return {
+                    "category": cat_n,
+                    "source": src_e,
+                    "confidence": float(conf_e),
+                    "norm_name": norm_name,
+                }
+
+    # Tier 2: High-precision deterministic Polish supermarket POS regex rules
+    rule_cat = _classify_by_rules_only(folded)
+    if rule_cat:
+        return {
+            "category": rule_cat,
+            "source": "rule",
+            "confidence": 0.92,
+            "norm_name": norm_name,
+        }
+
+    # Tier 3: Trained local ML classifier (char n-gram + word Ridge/kNN + E5 embeddings)
+    if clf is not None:
+        try:
+            ml_pred = clf.predict_ml(
+                name,
+                norm_name=norm_name,
+                merchant=merchant,
+                allow_embed=allow_embed,
+            )
+        except Exception:
+            ml_pred = None
+        if ml_pred is not None:
+            cat_m, conf_m, src_m = ml_pred
+            cat_n = normalize_purchase_category(cat_m)
+            if cat_n and cat_n != "inne":
+                return {
+                    "category": cat_n,
+                    "source": src_m,
+                    "confidence": float(conf_m),
+                    "norm_name": norm_name,
+                }
+
+    # Tier 4: Contextual merchant / expense-category fallback
+    merch_cat = _classify_by_merchant_fallback(merchant=merchant, expense_category=expense_category)
+    if merch_cat:
+        return {
+            "category": merch_cat,
+            "source": "merchant",
+            "confidence": 0.65,
+            "norm_name": norm_name,
+        }
+
+    return {
+        "category": "inne",
+        "source": "fallback",
+        "confidence": 0.0,
+        "norm_name": norm_name,
+    }
+
+
+def classify_purchase_item(
+    name: str,
+    *,
+    explicit: str = "",
+    expense_category: str = "",
+    merchant: str = "",
+    use_classifier: bool = True,
+    classifier: Any = None,
+) -> str:
+    """Classify a single receipt/shopping item into one of `PURCHASE_ITEM_CATEGORIES`."""
+    res = classify_purchase_item_detailed(
+        name,
+        explicit=explicit,
+        expense_category=expense_category,
+        merchant=merchant,
+        use_classifier=use_classifier,
+        classifier=classifier,
+    )
+    return str(res["category"])
 
 
 def get_purchase_category_meta(cat_id: str) -> dict[str, str]:
@@ -584,7 +773,8 @@ def build_receipt_items_analytics(
             if not nm:
                 continue
             explicit = str(it.get("item_category") or it.get("category") or "").strip()
-            cid = classify_purchase_item(nm, explicit=explicit, expense_category=exp_cat, merchant=merch)
+            det = classify_purchase_item_detailed(nm, explicit=explicit, expense_category=exp_cat, merchant=merch)
+            cid = str(det["category"])
             meta = PURCHASE_CATEGORY_MAP[cid]
             amt = _item_effective_amount(it)
 
@@ -633,6 +823,9 @@ def build_receipt_items_analytics(
                     "item_index": idx_it,
                     "category_id": cid,
                     "manual_category": bool(normalize_purchase_category(explicit)),
+                    "classification_source": str(det.get("source") or ""),
+                    "classification_confidence": round(float(det.get("confidence") or 0.0), 3),
+                    "norm_name": str(det.get("norm_name") or ""),
                 }
             )
         if matched_any_in_receipt:

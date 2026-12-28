@@ -675,10 +675,21 @@
         if (it.quantity_display) metaParts.push(it.quantity_display);
         if (it.merchant) metaParts.push(it.merchant);
         if (it.expense_date) metaParts.push(it.expense_date);
-        const manualMark = it.manual_category ? ' <span title="Ręcznie przypisana kategoria">📌</span>' : "";
+        const src = String(it.classification_source || "");
+        let srcBadge = "";
+        if (it.manual_category || src === "manual_item") {
+          srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Ręcznie przypisana kategoria tej pozycji">📌 ręcznie</span>';
+        } else if (src === "learned_manual") {
+          srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Wyuczone z Twojej ręcznej korekty">📌 wzorzec</span>';
+        } else if (src === "learned_gemini") {
+          srcBadge = ' <span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Wyuczone paczkowo z Gemini (zapisane lokalnie)">✨ Gemini</span>';
+        } else if (src === "ml_e5_ngram" || src === "ml_local") {
+          const pct = Math.round(Number(it.classification_confidence || 0) * 100);
+          srcBadge = ` <span class="pill pill-ok" style="font-size:10px;padding:0 5px" title="Sklasyfikowane lokalnym modelem ML (${esc(src)}) bez zapytań Gemini">🤖 ML ${pct}%</span>`;
+        }
         return `<div class="basket-item-line">
           <div style="min-width:0;flex:1">
-            <div style="font-weight:600;word-break:break-word">${esc(it.name)}${manualMark}</div>
+            <div style="font-weight:600;word-break:break-word">${esc(it.name)}${srcBadge}</div>
             <div class="muted-note" style="font-size:11px">${esc(metaParts.join(" • "))}</div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
@@ -935,8 +946,223 @@
         groupFilter: group,
         contextKey: "shopping",
       });
+      loadProductClassifierPanel();
     } catch (err) {
       box.innerHTML = `<div class="alert alert-err">Błąd ładowania analizy zakupów: ${esc(err.message)}</div>`;
+    }
+  }
+
+  let prodClfStatusCache = null;
+
+  function renderProductClassifierEstimate() {
+    const estEl = $("#prod-clf-estimate");
+    if (!estEl || !prodClfStatusCache) return;
+    const q = prodClfStatusCache.queue || {};
+    const mode = $("#prod-clf-mode")?.value || "uncertain_and_inne";
+    const bs = Math.max(20, Math.min(150, Number($("#prod-clf-batch-size")?.value || 100)));
+    const maxB = Math.max(1, Number($("#prod-clf-max-batches")?.value || 10));
+    let cnt = 0;
+    let modeLbl = "";
+    if (mode === "inne_only") {
+      cnt = Number(q.inne_only_count || 0);
+      modeLbl = "tylko „Inne”";
+    } else if (mode === "all_unlearned") {
+      cnt = Number(q.all_unlearned_count || 0);
+      modeLbl = "wszystkie nieuczone";
+    } else {
+      cnt = Number(q.uncertain_and_inne_count || 0);
+      modeLbl = "niepewne i „Inne”";
+    }
+    const reqNeeded = cnt > 0 ? Math.ceil(cnt / bs) : 0;
+    const reqRun = Math.min(reqNeeded, maxB);
+    const prodsRun = Math.min(cnt, reqRun * bs);
+    const alNote = $("#prod-clf-active-learning")?.checked && mode !== "all_unlearned"
+      ? " (Active Learning może obniżyć liczbę zapytań jeszcze bardziej)"
+      : "";
+    if (!cnt) {
+      estEl.innerHTML = `✅ Brak produktów w kolejce dla trybu <strong>${esc(modeLbl)}</strong> — 0 zapytań Gemini potrzebnych.`;
+    } else {
+      estEl.innerHTML = `Kolejka (${esc(modeLbl)}): <strong>${cnt}</strong> unikalnych produktów → maks. <strong>${reqRun}</strong> ${reqRun === 1 ? "zapytanie" : reqRun < 5 ? "zapytania" : "zapytań"} Gemini w tym przebiegu (do ${prodsRun} prod., łącznie na całość ~${reqNeeded})${alNote}.`;
+    }
+  }
+
+  async function loadProductClassifierPanel() {
+    const kpiBox = $("#prod-clf-kpis");
+    if (!kpiBox) return;
+    const bs = Number($("#prod-clf-batch-size")?.value || 100);
+    try {
+      const st = await apiJson(`/api/shopping/classifier/status?batch_size=${bs}`);
+      prodClfStatusCache = st;
+      if (Array.isArray(st.categories) && st.categories.length) {
+        purchaseCategoriesCatalog = st.categories;
+        const catSel = $("#prod-clf-dict-cat");
+        if (catSel && catSel.options.length <= 1) {
+          catSel.innerHTML =
+            '<option value="">Wszystkie kategorie</option>' +
+            st.categories.map((c) => `<option value="${esc(c.id)}">${c.icon} ${esc(c.label)}</option>`).join("");
+        }
+      }
+      const m = st.model || {};
+      const cov = st.coverage || {};
+      const cfg = st.config || {};
+      if ($("#prod-clf-auto-teach")) $("#prod-clf-auto-teach").checked = Boolean(cfg.auto_teach_enabled);
+      const mlLbl = m.trained
+        ? (m.e5_active ? `🤖 ML aktywny (E5 + N-gram)` : `🤖 ML aktywny (N-gram)`)
+        : `🤖 ML czeka na przykłady (${m.real_examples || 0}/8)`;
+      const cvPill = m.cv_accuracy_pct != null
+        ? `<span class="pill pill-ok" title="5-krotna walidacja krzyżowa na wyuczonych produktach (n=${m.cv_samples || 0})">🎯 Dokładność ML (CV): <strong>${m.cv_accuracy_pct}%</strong></span>`
+        : "";
+      const bySrc = cov.by_source_occurrences || {};
+      const mlOcc = Number(bySrc.ml_e5_ngram || 0) + Number(bySrc.ml_local || 0);
+      kpiBox.innerHTML = [
+        `<span class="pill pill-purple" title="Zapisane w PostgreSQL (przetrwają restart)">📚 Wyuczone wzorce: <strong>${st.learned_total || 0}</strong> (📌 ${st.learned_manual || 0} • ✨ ${st.learned_gemini || 0})</span>`,
+        `<span class="pill ${m.trained ? "pill-ok" : "pill-muted"}">${mlLbl}${mlOcc > 0 ? ` • uogólnił ${mlOcc} poz.` : ""}</span>`,
+        cvPill,
+        `<span class="pill pill-blue">✅ Rozpoznane: <strong>${cov.recognized_pct ?? 0}%</strong> pozycji (${cov.recognized_pln_pct ?? 0}% kwoty)</span>`,
+        `<span class="pill ${(cov.inne_occurrences || 0) > 0 ? "pill-warn" : "pill-ok"}">📦 „Inne”: <strong>${cov.inne_unique || 0}</strong> prod. (${cov.inne_occurrences || 0} poz. • ${fmtPln(cov.inne_pln || 0)})</span>`,
+        !st.gemini_ready ? `<span class="pill pill-err">⚠️ Brak GEMINI_API_KEY</span>` : "",
+      ]
+        .filter(Boolean)
+        .join("");
+      renderProductClassifierEstimate();
+      if ($("#prod-clf-dict-details")?.open) {
+        loadProductClassifierDictionary();
+      }
+    } catch (err) {
+      kpiBox.innerHTML = `<span class="pill pill-err">Błąd statusu klasyfikatora: ${esc(err.message)}</span>`;
+    }
+  }
+
+  async function loadProductClassifierDictionary() {
+    const listBox = $("#prod-clf-dict-list");
+    if (!listBox) return;
+    const qs = new URLSearchParams();
+    const q = ($("#prod-clf-dict-q")?.value || "").trim();
+    const src = $("#prod-clf-dict-src")?.value || "";
+    const cat = $("#prod-clf-dict-cat")?.value || "";
+    if (q) qs.set("q", q);
+    if (src) qs.set("source", src);
+    if (cat) qs.set("category", cat);
+    qs.set("limit", "100");
+    listBox.innerHTML = '<div class="muted-note">Ładowanie słownika wzorców…</div>';
+    try {
+      const data = await apiJson(`/api/shopping/classifier/examples?${qs.toString()}`);
+      const items = data.items || [];
+      if (!items.length) {
+        listBox.innerHTML = '<div class="muted-note">Brak wyuczonych wzorców spełniających filtr. Kliknij „✨ Doucz paczkami Gemini” lub popraw kategorię dowolnego produktu na liście poniżej.</div>';
+        return;
+      }
+      const head = `<div class="muted-note mb-6" style="font-size:11.5px">Pokazano <strong>${items.length}</strong> z <strong>${data.total || items.length}</strong> wyuczonych produktów (zmiana kategorii zamienia wpis w nadrzędny wzorzec ręczny i od razu dotrenowuje lokalny ML).</div>`;
+      listBox.innerHTML =
+        head +
+        items
+          .map((it) => {
+            const srcTag =
+              it.source === "manual"
+                ? '<span class="pill pill-blue" style="font-size:10px;padding:0 5px">📌 ręczny</span>'
+                : `<span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Model: ${esc(it.model_name || "Gemini")}">✨ Gemini</span>`;
+            const meta = [it.sample_merchant || "", `${it.seen_count || 1}× na paragonach`, `klucz: ${it.norm_name}`].filter(Boolean).join(" • ");
+            return `<div class="basket-item-line">
+              <div style="min-width:0;flex:1">
+                <div style="font-weight:600;word-break:break-word">${esc(it.sample_raw_name || it.norm_name)} ${srcTag}</div>
+                <div class="muted-note" style="font-size:11px">${esc(meta)}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <select class="select-sm prod-clf-dict-cat-edit" data-clf-raw="${esc(it.sample_raw_name || it.norm_name)}" data-clf-merch="${esc(it.sample_merchant || "")}" title="Popraw kategorię (uczy lokalny ML)">
+                  ${purchaseCatOptionsHtml(it.category, false)}
+                </select>
+                <button type="button" class="btn btn-secondary btn-xs prod-clf-dict-del" data-clf-del="${esc(it.norm_name)}" title="Usuń ten wzorzec ze słownika">🗑️</button>
+              </div>
+            </div>`;
+          })
+          .join("");
+    } catch (err) {
+      listBox.innerHTML = `<div class="alert alert-err">Błąd ładowania słownika: ${esc(err.message)}</div>`;
+    }
+  }
+
+  async function runProductClassifierGeminiTrain() {
+    const btn = $("#btn-prod-clf-train-gemini");
+    const resBox = $("#prod-clf-result");
+    if (!btn) return;
+    const mode = $("#prod-clf-mode")?.value || "uncertain_and_inne";
+    const batchSize = Number($("#prod-clf-batch-size")?.value || 100);
+    const maxBatches = Number($("#prod-clf-max-batches")?.value || 10);
+    const activeLearning = Boolean($("#prod-clf-active-learning")?.checked);
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ Douczanie paczkami…";
+    if (resBox) {
+      resBox.innerHTML = `<div class="muted-note">⏳ Wysyłam paczki po ${batchSize} unikalnych produktów do Gemini (limit: ${maxBatches} zap.) i trenuję lokalny model ML… Postęp widać też w oknie zadań w tle (⚙️).</div>`;
+    }
+    try {
+      const res = await apiJson("/api/shopping/classifier/train-gemini", {
+        method: "POST",
+        body: JSON.stringify({
+          mode,
+          batch_size: batchSize,
+          max_batches: maxBatches,
+          active_learning: activeLearning,
+          apply_to_receipts: true,
+        }),
+      });
+      const cvTxt = res.fit_stats?.cv_accuracy != null ? ` • Dokładność lokalnego ML (CV): <strong>${(res.fit_stats.cv_accuracy * 100).toFixed(1)}%</strong>` : "";
+      const errTxt = Array.isArray(res.errors) && res.errors.length ? `<div class="muted-note mt-4">⚠️ Uwagi: ${esc(res.errors.join(" | "))}</div>` : "";
+      const remTxt = Number(res.remaining_candidates || 0) > 0 ? ` • Pozostało w kolejce: <strong>${res.remaining_candidates}</strong>` : " • Kolejka pusta ✅";
+      if (resBox) {
+        resBox.innerHTML = `<div class="alert alert-ok">
+          <strong>✅ Zakończono douczanie klasyfikatora!</strong>
+          Wysłano zapytań Gemini: <strong>${res.gemini_requests_sent || 0}</strong> (${esc((res.models_used || []).join(", ") || "brak")}) •
+          Wyuczono: <strong>${res.products_learned || 0}</strong> produktów •
+          Pominięto lokalnie (Active Learning): <strong>${res.skipped_by_active_learning || 0}</strong> •
+          „Inne”: <strong>${res.inne_before_occurrences ?? 0} → ${res.inne_after_occurrences ?? 0}</strong> poz. (${fmtPln(res.inne_before_pln || 0)} → ${fmtPln(res.inne_after_pln || 0)})${cvTxt}${remTxt}
+          ${errTxt}
+        </div>`;
+      }
+      showToast(`✨ Wyuczono ${res.products_learned || 0} prod. w ${res.gemini_requests_sent || 0} zap. Gemini`);
+      await loadShoppingAnalyticsPanel();
+    } catch (err) {
+      if (resBox) resBox.innerHTML = `<div class="alert alert-err">Błąd douczania Gemini: ${esc(err.message)}</div>`;
+      showToast(err.message || "Błąd douczania klasyfikatora", true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
+    }
+  }
+
+  async function runProductClassifierLocalReclassify() {
+    const btn = $("#btn-prod-clf-reclassify-local");
+    const resBox = $("#prod-clf-result");
+    if (!btn) return;
+    const origTxt = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "⏳ Przeliczam lokalnie…";
+    if (resBox) {
+      resBox.innerHTML = '<div class="muted-note">⏳ Trening lokalnego modelu ML (E5 + N-gram) i przeliczenie wszystkich paragonów (0 zapytań Gemini)…</div>';
+    }
+    try {
+      const res = await apiJson("/api/shopping/classifier/reclassify-local", {
+        method: "POST",
+        body: JSON.stringify({ warm_e5: true }),
+      });
+      const cvTxt = res.cv_accuracy != null ? ` • CV ML: <strong>${(res.cv_accuracy * 100).toFixed(1)}%</strong>` : "";
+      if (resBox) {
+        resBox.innerHTML = `<div class="alert alert-ok">
+          <strong>⚡ Przeliczono 100% lokalnie (0 zapytań Gemini)!</strong>
+          Przeskanowano <strong>${res.receipts_scanned || 0}</strong> par. (${res.items_scanned || 0} poz.) •
+          Zaktualizowano <strong>${res.receipts_updated || 0}</strong> par. (${res.items_updated || 0} poz.) •
+          ML uogólnił: <strong>${res.ml_generalized_items || 0}</strong> poz. •
+          Pozostało w „Inne”: <strong>${res.inne_after_occurrences ?? 0}</strong> poz.${cvTxt}
+        </div>`;
+      }
+      showToast(`⚡ Przeliczono lokalnie (${res.items_updated || 0} zmian, 0 Gemini)`);
+      await loadShoppingAnalyticsPanel();
+    } catch (err) {
+      if (resBox) resBox.innerHTML = `<div class="alert alert-err">Błąd lokalnego przeliczenia: ${esc(err.message)}</div>`;
+      showToast(err.message || "Błąd lokalnego przeliczenia", true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = origTxt;
     }
   }
 
@@ -2991,6 +3217,75 @@
     });
     $("#btn-shop-an-refresh")?.addEventListener("click", () => loadShoppingAnalyticsPanel());
 
+    // Product Classifier (Local ML + Batched Gemini Teacher) events
+    ["#prod-clf-mode", "#prod-clf-batch-size", "#prod-clf-max-batches", "#prod-clf-active-learning"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => renderProductClassifierEstimate());
+    });
+    $("#prod-clf-auto-teach")?.addEventListener("change", async (e) => {
+      try {
+        await apiJson("/api/shopping/classifier/config", {
+          method: "POST",
+          body: JSON.stringify({
+            auto_teach_enabled: Boolean(e.target.checked),
+            default_batch_size: Number($("#prod-clf-batch-size")?.value || 100),
+          }),
+        });
+        showToast(e.target.checked ? "✅ Włączono auto-douczanie po e-paragonach" : "⏸️ Wyłączono auto-douczanie po e-paragonach");
+      } catch (err) {
+        showToast(err.message || "Nie udało się zapisać ustawienia", true);
+      }
+    });
+    $("#btn-prod-clf-train-gemini")?.addEventListener("click", () => runProductClassifierGeminiTrain());
+    $("#btn-prod-clf-reclassify-local")?.addEventListener("click", () => runProductClassifierLocalReclassify());
+    $("#prod-clf-dict-details")?.addEventListener("toggle", (e) => {
+      if (e.target.open) loadProductClassifierDictionary();
+    });
+    $("#btn-prod-clf-dict-search")?.addEventListener("click", () => loadProductClassifierDictionary());
+    $("#prod-clf-dict-q")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        loadProductClassifierDictionary();
+      }
+    });
+    ["#prod-clf-dict-src", "#prod-clf-dict-cat"].forEach((sel) => {
+      $(sel)?.addEventListener("change", () => loadProductClassifierDictionary());
+    });
+    document.addEventListener("change", async (e) => {
+      const sel = e.target?.closest?.(".prod-clf-dict-cat-edit");
+      if (!sel) return;
+      const rawName = sel.dataset.clfRaw || "";
+      const merch = sel.dataset.clfMerch || "";
+      const cat = sel.value || "";
+      if (!rawName || !cat) return;
+      try {
+        await apiJson("/api/shopping/classifier/example/upsert", {
+          method: "POST",
+          body: JSON.stringify({ raw_name: rawName, category: cat, merchant: merch }),
+        });
+        showToast("📌 Zapisano ręczny wzorzec i dotrenowano lokalny ML");
+        await loadShoppingAnalyticsPanel();
+      } catch (err) {
+        showToast(err.message || "Nie udało się zapisać wzorca", true);
+      }
+    });
+    document.addEventListener("click", async (e) => {
+      const btn = e.target?.closest?.(".prod-clf-dict-del");
+      if (!btn) return;
+      const normName = btn.dataset.clfDel || "";
+      if (!normName) return;
+      try {
+        await apiJson("/api/shopping/classifier/example/delete", {
+          method: "POST",
+          body: JSON.stringify({ norm_name: normName }),
+        });
+        showToast("🗑️ Usunięto wzorzec i przeliczono lokalny ML");
+        await loadProductClassifierDictionary();
+        await loadProductClassifierPanel();
+      } catch (err) {
+        showToast(err.message || "Nie udało się usunąć wzorca", true);
+      }
+    });
+
     // Inline 1-click item recategorization inside basket analytics (both Shopping & Expenses tabs)
     document.addEventListener("change", async (e) => {
       const sel = e.target?.closest?.(".basket-item-cat-sel");
@@ -3005,7 +3300,7 @@
           method: "POST",
           body: JSON.stringify({ expense_id: eid, item_index: idx, item_category: newCat }),
         });
-        showToast(newCat ? "✅ Zaktualizowano kategorię produktu" : "🤖 Przywrócono automatyczną kategorię");
+        showToast(newCat ? "✅ Zaktualizowano kategorię i douczono lokalny klasyfikator" : "🤖 Przywrócono automatyczną kategorię");
         if (ctxKey === "shopping") {
           await loadShoppingAnalyticsPanel();
         } else {

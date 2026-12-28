@@ -249,6 +249,15 @@ def run_daemon(
         log.warning("Orchestrator startup KG/temporal schema check skipped: %s", exc)
     hot_cache = HotMemoryCache(pg=pg, redis_client=tts_bus._r)
     try:
+        from .product_classifier import ReceiptProductClassifier  # noqa: PLC0415
+        from .purchase_categories import set_active_product_classifier  # noqa: PLC0415
+
+        prod_clf = ReceiptProductClassifier(pg=pg, embedder=embedder, redis_client=tts_bus._r)
+        set_active_product_classifier(prod_clf)
+        log.info("Orchestrator startup: attached ReceiptProductClassifier (%d examples)", len(prod_clf._examples))
+    except Exception as exc:
+        log.debug("Orchestrator startup: ReceiptProductClassifier skipped: %s", exc)
+    try:
         hot_cache.get_kg_index()
         hot_cache.get_l3_index()
         log.info("Warmed Redis/RAM hot KG + L3 memory indexes")
@@ -946,6 +955,14 @@ def run_daemon(
                                 )
                                 saved_n = int(res.get("saved_new") or 0)
                                 if saved_n > 0:
+                                    try:
+                                        from .purchase_categories import get_active_product_classifier  # noqa: PLC0415
+
+                                        _pclf = get_active_product_classifier()
+                                        if _pclf is not None:
+                                            _pclf.maybe_auto_teach_after_sync(pg, gemini)
+                                    except Exception as _exc:
+                                        log.debug("Scheduled e-receipts product auto-teach skipped: %s", _exc)
                                     jh.record_recent = True
                                     jh.finish_done = saved_n
                                     jh.finish_unit = "paragonów"
