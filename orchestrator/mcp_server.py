@@ -221,6 +221,43 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "alfred_shopping_list",
+        "description": "Odczytuje lub aktualizuje dedykowaną listę zakupów Alfreda (akcje: list, add, check, remove).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["list", "add", "check", "remove"], "default": "list"},
+                "item": {"type": "string", "default": ""},
+                "quantity": {"type": "string", "default": ""},
+                "store": {"type": "string", "default": ""},
+                "category": {"type": "string", "default": ""},
+                "priority": {"type": "string", "enum": ["normal", "urgent"], "default": "normal"},
+                "scope": {"type": "string", "default": "HOUSEHOLD"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "alfred_expenses",
+        "description": "Odczytuje podsumowanie/listę wydatków lub dodaje wydatek pojedynczy albo powtarzalny (akcje: summary, list, add, add_recurring, list_recurring).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["summary", "list", "add", "add_recurring", "list_recurring"], "default": "summary"},
+                "month": {"type": "string", "default": "", "description": "Miesiąc YYYY-MM"},
+                "title": {"type": "string", "default": ""},
+                "amount": {"type": "number"},
+                "currency": {"type": "string", "default": "PLN"},
+                "category": {"type": "string", "default": ""},
+                "merchant": {"type": "string", "default": ""},
+                "cadence": {"type": "string", "enum": ["daily", "weekly", "monthly", "quarterly", "yearly"], "default": "monthly"},
+                "day_of_month": {"type": "integer"},
+                "scope": {"type": "string", "default": "HOUSEHOLD"},
+            },
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "alfred_memory_stats",
         "description": "Zwraca aktualne statystyki pamięci Alfreda (L1, L2, L3, Graf Wiedzy, archiwum czatów i stan kolejek).",
         "inputSchema": {
@@ -704,6 +741,72 @@ class AlfredMemoryMCPServer:
                 pass
         return created
 
+    def _tool_shopping_list(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        from .household_ledger import ShoppingListManager  # noqa: PLC0415
+
+        act = str(args.get("action") or "list").strip().lower()
+        allow_v = self._effective_allow_vaults()
+        mgr = ShoppingListManager(self.ctx.pg)
+        if act == "list":
+            return mgr.list_items(status="open", include_vaults=allow_v)
+        cfg = self._get_config()
+        if cfg.get("read_only"):
+            raise PermissionError("Serwer MCP działa w trybie Read-Only — zapis do listy zakupów zablokowany")
+        sc = str(args.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not allow_v:
+            raise PermissionError("Brak dostępu MCP do prywatnego sejfu")
+        if act == "add":
+            return mgr.add_item(
+                str(args.get("item") or ""),
+                quantity=str(args.get("quantity") or ""),
+                store=str(args.get("store") or ""),
+                category=str(args.get("category") or ""),
+                priority=str(args.get("priority") or "normal"),
+                scope=sc,
+                source="mcp",
+            )
+        scopes = ["HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta"] if allow_v else ["HOUSEHOLD"]
+        return mgr.mark_by_name(str(args.get("item") or ""), action=("done" if act == "check" else "remove"), allowed_scopes=scopes)
+
+    def _tool_expenses(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        from .household_ledger import ExpenseManager  # noqa: PLC0415
+
+        act = str(args.get("action") or "summary").strip().lower()
+        allow_v = self._effective_allow_vaults()
+        mgr = ExpenseManager(self.ctx.pg)
+        if act == "summary":
+            return mgr.get_analytics(month=str(args.get("month") or ""), include_vaults=allow_v)
+        if act == "list":
+            return {"items": mgr.list_expenses(month=str(args.get("month") or ""), include_vaults=allow_v, limit=100)}
+        if act == "list_recurring":
+            return {"items": mgr.list_recurring(include_vaults=allow_v)}
+        cfg = self._get_config()
+        if cfg.get("read_only"):
+            raise PermissionError("Serwer MCP działa w trybie Read-Only — zapis wydatków zablokowany")
+        sc = str(args.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not allow_v:
+            raise PermissionError("Brak dostępu MCP do prywatnego sejfu")
+        if act == "add_recurring":
+            return mgr.add_recurring(
+                title=str(args.get("title") or ""),
+                amount=args.get("amount"),
+                currency=str(args.get("currency") or "PLN"),
+                category=str(args.get("category") or ""),
+                merchant=str(args.get("merchant") or ""),
+                cadence=str(args.get("cadence") or "monthly"),
+                day_of_month=args.get("day_of_month"),
+                scope=sc,
+            )
+        return mgr.add_expense(
+            title=str(args.get("title") or ""),
+            amount=args.get("amount"),
+            currency=str(args.get("currency") or "PLN"),
+            category=str(args.get("category") or ""),
+            merchant=str(args.get("merchant") or ""),
+            scope=sc,
+            source="mcp",
+        )
+
     def _tool_memory_stats(self, _args: Mapping[str, Any]) -> dict[str, Any]:
         if hasattr(self.ctx, "memory_stats"):
             return self.ctx.memory_stats()
@@ -721,6 +824,8 @@ class AlfredMemoryMCPServer:
             "alfred_get_sentiment_summary": self._tool_sentiment_summary,
             "alfred_remember_fact": self._tool_remember_fact,
             "alfred_create_calendar_event": self._tool_create_calendar_event,
+            "alfred_shopping_list": self._tool_shopping_list,
+            "alfred_expenses": self._tool_expenses,
             "alfred_memory_stats": self._tool_memory_stats,
         }
         fn = handlers.get(name)

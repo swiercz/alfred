@@ -538,8 +538,9 @@ class SignalConnector:
         is_group: bool = False,
         quote_timestamp: int | None = None,
         quote_author: str | None = None,
+        edit_timestamp: int | None = None,
     ) -> dict[str, Any]:
-        """Send a 1:1 message, Note-to-Self message, or Signal group message via `/v2/send`."""
+        """Send (or edit in-place via `edit_timestamp`) a 1:1, Note-to-Self, or Signal group message via `/v2/send`."""
         num = self.ensure_sender_number()
         target = (recipient or "").strip()
         if is_group or (target and not target.startswith("+") and not target.startswith("group.") and len(target) >= 24):
@@ -549,11 +550,13 @@ class SignalConnector:
             "number": num,
             "recipients": [target],
         }
+        if edit_timestamp is not None:
+            payload["edit_timestamp"] = int(edit_timestamp)
         if quote_timestamp is not None and quote_author:
             payload["quote_timestamp"] = int(quote_timestamp)
             payload["quote_author"] = str(quote_author)
         if self.dry_run or not num:
-            return {"status": "dry_run", "recipient": target, "message": message}
+            return {"status": "dry_run", "recipient": target, "message": message, "edited": bool(edit_timestamp)}
         req = urllib.request.Request(
             f"{self.base_url}/v2/send",
             data=json.dumps(payload).encode("utf-8"),
@@ -569,7 +572,13 @@ class SignalConnector:
                     ts_val = int(str(j["timestamp"]))
             except Exception:
                 pass
-            return {"status": "ok", "http": resp.status, "recipient": target, "timestamp": ts_val}
+            return {
+                "status": "ok",
+                "http": resp.status,
+                "recipient": target,
+                "timestamp": ts_val,
+                "edited": bool(edit_timestamp),
+            }
 
     def download_attachment(self, attachment_id: str, *, max_bytes: int = 12 * 1024 * 1024) -> bytes:
         """Download a Signal voice-note or image attachment locally from `signal-api`."""

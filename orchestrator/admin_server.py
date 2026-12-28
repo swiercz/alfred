@@ -168,7 +168,7 @@ from .turn_handler import (
 log = logging.getLogger("alfred.admin")
 
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
-_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "list_kit.js", "app.js", "extensions.js", "workspace.js")
+_VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "list_kit.js", "app.js", "extensions.js", "workspace.js", "ledger.js")
 
 
 def _static_asset_version() -> str:
@@ -2655,6 +2655,8 @@ class AlfredAdminContext:
             on_forget=lambda zone, secs: self.redis_l1.forget_last(zone, seconds=secs),
             on_private_mode=self.privacy_store.set_private,
             on_calendar_changed=self.hot_cache.invalidate_agenda,
+            on_shopping_changed=self.hot_cache.invalidate_l3,
+            on_expense_changed=self.hot_cache.invalidate_l3,
         )
 
     def _live_occupied_zones(self) -> dict[str, set[str]]:
@@ -4259,6 +4261,11 @@ class AlfredAdminContext:
         for g_item in groups_out:
             g_item["is_household_group"] = bool(eff_hh_id and eff_hh_id in (g_item["id"], g_item["internal_id"]))
 
+        from .household_ledger import SignalHouseholdBoard  # noqa: PLC0415
+
+        editable_boards = SignalHouseholdBoard(
+            signal_connector=conn_for_hh, pg=self.pg, redis_client=self.privacy_store._r
+        ).list_boards()
         return {
             "ok": bool(sig_st.get("ok")),
             "account": primary,
@@ -4273,6 +4280,7 @@ class AlfredAdminContext:
                 if hh_resolved
                 else None
             ),
+            "editable_boards": editable_boards,
             "worker": worker_status,
             "groups": groups_out,
             "groups_error": groups_error,
@@ -9935,6 +9943,67 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     return
                 elif path == "/api/assets/status":
                     self._send_json(ctx.get_assets_status())
+                elif path == "/api/assets/local":
+                    raw_uri = (qs.get("uri") or [""])[0].strip()
+                    thumb = (qs.get("thumb") or ["0"])[0].strip().lower() in ("1", "true", "yes")
+                    if not raw_uri.startswith(LOCAL_URI_PREFIX):
+                        self._send_json({"error": "Invalid local asset URI"}, 400)
+                        return
+                    # Vault isolation: block receipts belonging to PRIVATE:* expenses when debug_mode=False
+                    if not ctx.debug_mode and hasattr(ctx.pg, "_tx"):
+                        try:
+                            with ctx.pg._tx() as cur:
+                                cur.execute(
+                                    "SELECT scope FROM expenses WHERE receipt_asset_uri = %s LIMIT 1",
+                                    (raw_uri,),
+                                )
+                                er = cur.fetchone()
+                            if er and str(er[0] or "").startswith("PRIVATE:"):
+                                self._send_json({"error": "Dostęp do paragonu w sejfie zablokowany (wymagany tryb DEBUG)"}, 403)
+                                return
+                        except Exception:
+                            pass
+                    asset = ctx.asset_store.resolve_asset(raw_uri)
+                    if asset is None:
+                        self._send_json({"error": "Asset not found"}, 404)
+                        return
+                    data = asset.abs_path.read_bytes()
+                    mime = asset.mime
+                    if thumb and mime.startswith("image/"):
+                        data, mime = ctx.asset_store.get_or_create_thumbnail(data, mime, cache_key=asset.rel_path)
+                    self.send_response(200)
+                    self.send_header("Content-Type", mime)
+                    self.send_header("Content-Length", str(len(data)))
+                    self.send_header("X-Content-Type-Options", "nosniff")
+                    self.send_header("Cache-Control", "private, max-age=3600")
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
+                elif path == "/api/shopping":
+                    self._send_json(
+                        ctx.ext.get_shopping_overview(
+                            status=(qs.get("status") or ["all"])[0],
+                            scope=(qs.get("scope") or [""])[0],
+                            category=(qs.get("category") or [""])[0],
+                            store=(qs.get("store") or [""])[0],
+                            q=(qs.get("q") or [""])[0],
+                            date_from=(qs.get("date_from") or [""])[0],
+                            date_to=(qs.get("date_to") or [""])[0],
+                        )
+                    )
+                elif path == "/api/expenses/overview":
+                    self._send_json(
+                        ctx.ext.get_expenses_overview(
+                            month=(qs.get("month") or [""])[0],
+                            scope=(qs.get("scope") or [""])[0],
+                            category=(qs.get("category") or [""])[0],
+                            paid_by=(qs.get("paid_by") or [""])[0],
+                            source=(qs.get("source") or [""])[0],
+                            q=(qs.get("q") or [""])[0],
+                            date_from=(qs.get("date_from") or [""])[0],
+                            date_to=(qs.get("date_to") or [""])[0],
+                        )
+                    )
                 elif path == "/api/backup/export":
                     snap = ctx.ext.export_config_snapshot()
                     raw_b = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
@@ -11342,6 +11411,37 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     )
                 elif path == "/api/assets/sync":
                     self._send_json(ctx.sync_missing_chat_assets(limit=int(body.get("limit") or 200)))
+                elif path == "/api/shopping/add":
+                    self._send_json(ctx.ext.add_shopping_items(body))
+                elif path == "/api/shopping/update":
+                    self._send_json(ctx.ext.update_shopping_item(body))
+                elif path == "/api/shopping/bulk":
+                    self._send_json(ctx.ext.bulk_shopping_action(body))
+                elif path == "/api/shopping/to-expense":
+                    self._send_json(ctx.ext.convert_shopping_to_expense(body))
+                elif path == "/api/shopping/sync-signal":
+                    self._send_json(ctx.ext.sync_shopping_signal_board(force_new=bool(body.get("force_new", False))))
+                elif path == "/api/expenses/add":
+                    self._send_json(ctx.ext.add_expense_entry(body))
+                elif path == "/api/expenses/update":
+                    self._send_json(ctx.ext.update_expense_entry(body))
+                elif path == "/api/expenses/bulk":
+                    self._send_json(ctx.ext.bulk_expenses_action(body))
+                elif path == "/api/expenses/recurring/add":
+                    self._send_json(ctx.ext.add_recurring_expense(body))
+                elif path == "/api/expenses/recurring/update":
+                    self._send_json(ctx.ext.update_recurring_expense(body))
+                elif path == "/api/expenses/recurring/bulk":
+                    self._send_json(ctx.ext.bulk_recurring_action(body))
+                elif path == "/api/expenses/recurring/materialize":
+                    self._send_json(ctx.ext.materialize_recurring_now())
+                elif path == "/api/expenses/sync-signal":
+                    self._send_json(
+                        ctx.ext.sync_expenses_signal_board(
+                            month=str(body.get("month") or ""),
+                            force_new=bool(body.get("force_new", False)),
+                        )
+                    )
                 elif path == "/api/backup/archive/create":
                     self._send_json(ctx.ext.create_selective_backup_archive(body))
                 elif path == "/api/backup/archive/inspect":

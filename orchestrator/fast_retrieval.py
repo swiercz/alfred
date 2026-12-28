@@ -26,6 +26,7 @@ from .classifier import (
     is_math_calculation_query,
     needs_chat_archive_lookup,
 )
+from .household_ledger import ExpenseManager, ShoppingListManager
 from .memory_cache import (
     _CORE_HOUSEHOLD_NAMES,
     HotMemoryCache,
@@ -52,6 +53,19 @@ _VERBATIM_QUOTE_RE = re.compile(
 
 _DETAIL_ELABORATION_RE = re.compile(
     r"\b(opowiedz(?:\s+coś|\s+więcej)?\s+o|powiedz\s+(?:coś\s+)?więcej\s+o|co\s+wiesz\s+o|szczegół\w*\s+(?:o|na\s+temat|w\s+sprawie)|jak\s+wygląda\w*\s+sprawa)\b",
+    re.IGNORECASE,
+)
+
+_SHOPPING_READ_RE = re.compile(
+    r"\b(list[aęy]\s+zakup[óo]w|co\s+(?:mamy\s+)?kupi[ćc]|na\s+li[śs]cie\s+zakup|zakupy\s+do\s+zrobienia|czego\s+brakuje)\b",
+    re.IGNORECASE,
+)
+_EXPENSE_READ_RE = re.compile(
+    r"\b(wydat(?:ek|ki|k[óo]w)|ile\s+wydali[śs]my|ile\s+kosztuj\w*|bud[żz]et\w*|sta[łl]e\s+op[łl]at\w*|rachunk(?:i|[óo]w)|subskrypcj\w*|paragon\w*)\b",
+    re.IGNORECASE,
+)
+_LEDGER_ACTION_RE = re.compile(
+    r"\b(dodaj|dopisz|wpisz|zanotuj|zapisz|skre[śs]l|odhacz|usu[ńn]|kupili[śs]my)\b.*\b(list[aęy]\s+zakup|zakup|wydatek|wydatki|rachunek|op[łl]at[ęe]|paragon)\b",
     re.IGNORECASE,
 )
 
@@ -195,10 +209,26 @@ class FastMemoryRetriever:
             )
 
         is_agenda = is_daily_agenda_query(q)
+        is_shopping_read = bool(_SHOPPING_READ_RE.search(q)) and not bool(_LEDGER_ACTION_RE.search(q))
+        is_expense_read = bool(_EXPENSE_READ_RE.search(q)) and not bool(_LEDGER_ACTION_RE.search(q))
         explicit_chat = has_explicit_chat_cue(q)
         explicit_verbatim = bool(_VERBATIM_QUOTE_RE.search(q))
 
-        if not is_agenda and not explicit_chat and not explicit_verbatim and not _PAST_RECALL_LEXICAL_RE.search(q):
+        if _LEDGER_ACTION_RE.search(q):
+            t_rt0 = time.perf_counter()
+            ha_dec = RouteDecision(RouteTarget.LOCAL_HA, "shopping/expense ledger action", needs_house_context=False, allow_cloud=False)
+            timings["router_ms"] = round((time.perf_counter() - t_rt0) * 1000, 2)
+            return RetrievalBundle(
+                pre_decision=ha_dec,
+                allowed_scopes=allowed_scopes,
+                max_tier_reached="T0_FAST_HA",
+                stopped_early=True,
+                stop_reason="ledger_action_bypass",
+                cache_hits=cache_hits,
+                timings_ms=timings,
+            )
+
+        if not is_agenda and not is_shopping_read and not is_expense_read and not explicit_chat and not explicit_verbatim and not _PAST_RECALL_LEXICAL_RE.search(q):
             t_rt0 = time.perf_counter()
             if _HARD_LOCAL_HA_RE.search(q):
                 ha_dec = RouteDecision(RouteTarget.LOCAL_HA, "hard HA safety rule", needs_house_context=False, allow_cloud=False)
@@ -390,6 +420,43 @@ class FastMemoryRetriever:
             pre_decision.target != RouteTarget.GEMINI_GENERAL or person_registry.mentions_known_person(q)
         ):
             household_roster = person_registry.public_household_roster()
+
+        # Inject structured Shopping List / Expense Ledger context directly when asked (strictly scope-filtered!)
+        if allowed_scopes and self.pg is not None and hasattr(self.pg, "_tx"):
+            if is_shopping_read:
+                try:
+                    shop_txt = ShoppingListManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes)
+                    has_priv_scope = any(s.startswith("PRIVATE:") for s in allowed_scopes)
+                    syn_scope = f"PRIVATE:{requester_id}" if (has_priv_scope and channel == "private") else "HOUSEHOLD"
+                    syn_fact = L3Fact(
+                        fact_id=0,
+                        scope=syn_scope,
+                        owner_id=requester_id,
+                        category="shopping",
+                        content=shop_txt,
+                    )
+                    eff_allowed = [syn_fact, *eff_allowed]
+                    if syn_scope.startswith("PRIVATE:"):
+                        vault_used = True
+                except Exception as exc:
+                    log.debug("Shopping context injection skipped: %s", exc)
+            if is_expense_read:
+                try:
+                    exp_txt = ExpenseManager(self.pg).format_for_llm_context(allowed_scopes=allowed_scopes)
+                    has_priv_scope = any(s.startswith("PRIVATE:") for s in allowed_scopes)
+                    syn_scope = f"PRIVATE:{requester_id}" if (has_priv_scope and channel == "private") else "HOUSEHOLD"
+                    syn_fact = L3Fact(
+                        fact_id=0,
+                        scope=syn_scope,
+                        owner_id=requester_id,
+                        category="finance",
+                        content=exp_txt,
+                    )
+                    eff_allowed = [syn_fact, *eff_allowed]
+                    if syn_scope.startswith("PRIVATE:"):
+                        vault_used = True
+                except Exception as exc:
+                    log.debug("Expense context injection skipped: %s", exc)
 
         # Pure GEMINI_GENERAL fast-stop: if 0 KG hits, 0 L3 hits, not agenda, not explicit chat -> ZERO PG queries!
         if (

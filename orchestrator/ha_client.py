@@ -66,15 +66,48 @@ DEFAULT_HA_TOOLS_SCHEMA: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "update_shopping_list",
-            "description": "Zmienia wspólną listę zakupów. Jedno wywołanie na jeden produkt.",
+            "description": "Zmienia listę zakupów (wspólną domową lub prywatną). Jedno wywołanie na jeden produkt.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["add", "remove", "done", "dismiss"]},
-                    "item": {"type": "string"},
+                    "item": {"type": "string", "description": "Nazwa produktu (np. mleko, chleb, pampersy)"},
+                    "quantity": {"type": "string", "description": "Opcjonalna ilość (np. 2, 500 g, 1 karton)"},
+                    "store": {"type": "string", "description": "Opcjonalny sklep (np. Biedronka, Lidl, Rossmann, Apteka)"},
+                    "category": {"type": "string", "description": "Opcjonalna kategoria (nabiał, pieczywo, warzywa i owoce, chemia i dom, apteka, dziecko, inne)"},
+                    "priority": {"type": "string", "enum": ["normal", "urgent"]},
                     "private": {"type": "boolean"},
                 },
                 "required": ["action", "item"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "log_expense",
+            "description": (
+                "Zapisuje wydatek pojedynczy lub powtarzalny (stały rachunek / subskrypcja) w budżecie domowym lub prywatnym. "
+                "Używaj, gdy domownik prosi o zanotowanie/dodanie wydatku, paragonu lub stałej opłaty."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string", "description": "Krótki opis wydatku (np. Zakupy Biedronka, Przedszkole Romka)"},
+                    "amount": {"type": "number", "description": "Kwota wydatku (np. 145.50)"},
+                    "currency": {"type": "string", "description": "Waluta (domyślnie PLN)"},
+                    "category": {
+                        "type": "string",
+                        "description": "Kategoria: spożywcze, dom i rachunki, przedszkole i dziecko, zdrowie, transport i auto, rozrywka i wyjścia, ubrania, subskrypcje, inne",
+                    },
+                    "merchant": {"type": "string", "description": "Opcjonalny sklep / usługodawca"},
+                    "expense_date": {"type": "string", "description": "Opcjonalna data wydatku YYYY-MM-DD (domyślnie dzisiaj)"},
+                    "private": {"type": "boolean", "description": "True jeśli wydatek należy do prywatnego sejfu"},
+                    "recurring": {"type": "boolean", "description": "True jeśli to wydatek powtarzalny / stały rachunek"},
+                    "cadence": {"type": "string", "enum": ["daily", "weekly", "monthly", "quarterly", "yearly"]},
+                    "day_of_month": {"type": "integer", "description": "Dzień miesiąca płatności (1-31) dla wydatku powtarzalnego"},
+                },
+                "required": ["title", "amount"],
             },
         },
     },

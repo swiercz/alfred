@@ -2442,6 +2442,95 @@ class PostgresStore:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 );
                 CREATE INDEX IF NOT EXISTS idx_sentiment_reports_key ON sentiment_reports (filter_key, created_at DESC);
+
+                -- Dedicated Shopping List (tracked separately & linked with memory_l3 category='shopping')
+                CREATE TABLE IF NOT EXISTS shopping_items (
+                    item_id BIGSERIAL PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    norm_name TEXT NOT NULL,
+                    quantity TEXT NOT NULL DEFAULT '',
+                    unit TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'inne',
+                    store TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    status TEXT NOT NULL DEFAULT 'open',
+                    priority TEXT NOT NULL DEFAULT 'normal',
+                    estimated_price NUMERIC(10, 2),
+                    currency TEXT NOT NULL DEFAULT 'PLN',
+                    added_by TEXT NOT NULL DEFAULT 'przemek',
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    note TEXT NOT NULL DEFAULT '',
+                    l3_fact_id BIGINT,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    bought_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_shopping_status_scope ON shopping_items (status, scope, updated_at DESC);
+                CREATE INDEX IF NOT EXISTS idx_shopping_norm_name ON shopping_items (norm_name, status);
+
+                -- Recurring Household & Personal Expenses (subscriptions, bills, tuition)
+                CREATE TABLE IF NOT EXISTS recurring_expenses (
+                    recurring_id BIGSERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    amount NUMERIC(12, 2) NOT NULL,
+                    currency TEXT NOT NULL DEFAULT 'PLN',
+                    category TEXT NOT NULL DEFAULT 'dom i rachunki',
+                    merchant TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    paid_by TEXT NOT NULL DEFAULT 'household',
+                    cadence TEXT NOT NULL DEFAULT 'monthly',
+                    interval_count INTEGER NOT NULL DEFAULT 1,
+                    day_of_month INTEGER,
+                    start_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                    end_date DATE,
+                    next_due_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                    auto_log BOOLEAN NOT NULL DEFAULT TRUE,
+                    remind_days_before INTEGER NOT NULL DEFAULT 3,
+                    active BOOLEAN NOT NULL DEFAULT TRUE,
+                    notes TEXT NOT NULL DEFAULT '',
+                    last_generated_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_recurring_exp_due ON recurring_expenses (active, next_due_date ASC);
+
+                -- One-off & Materialized Recurring Expenses (linked to local receipts & memory_l3 category='finance')
+                CREATE TABLE IF NOT EXISTS expenses (
+                    expense_id BIGSERIAL PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    amount NUMERIC(12, 2) NOT NULL,
+                    currency TEXT NOT NULL DEFAULT 'PLN',
+                    category TEXT NOT NULL DEFAULT 'inne',
+                    merchant TEXT NOT NULL DEFAULT '',
+                    scope TEXT NOT NULL DEFAULT 'HOUSEHOLD',
+                    paid_by TEXT NOT NULL DEFAULT 'przemek',
+                    expense_date DATE NOT NULL DEFAULT CURRENT_DATE,
+                    source TEXT NOT NULL DEFAULT 'manual',
+                    receipt_asset_uri TEXT,
+                    recurring_id BIGINT REFERENCES recurring_expenses(recurring_id) ON DELETE SET NULL,
+                    recurring_period_key TEXT UNIQUE,
+                    items_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    l3_fact_id BIGINT,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
+                CREATE INDEX IF NOT EXISTS idx_expenses_date_scope ON expenses (expense_date DESC, scope);
+                CREATE INDEX IF NOT EXISTS idx_expenses_category ON expenses (category, expense_date DESC);
+
+                -- Persistent Signal In-Place Editable Message Anchors (zero spam on household Signal chat!)
+                CREATE TABLE IF NOT EXISTS signal_editable_messages (
+                    board_key TEXT PRIMARY KEY,
+                    target_chat TEXT NOT NULL,
+                    is_group BOOLEAN NOT NULL DEFAULT TRUE,
+                    original_timestamp BIGINT NOT NULL,
+                    last_timestamp BIGINT NOT NULL,
+                    edit_count INTEGER NOT NULL DEFAULT 0,
+                    content_text TEXT NOT NULL DEFAULT '',
+                    entries_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                );
                 """
             )
 

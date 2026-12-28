@@ -2272,6 +2272,187 @@
       ],
     });
 
+    // 29. Shopping List (#shopping-items-tbody)
+    enhanceList({
+      id: "shopping-items-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj produkty (nazwa, sklep, kategoria, notatka)…",
+      extractItem: (tr) => {
+        const id = Number(tr.dataset.shopId || 0);
+        return id ? { id: String(id), item_id: id } : null;
+      },
+      actions: [
+        {
+          key: "shop_bought_bulk",
+          label: "✅ Oznacz jako kupione",
+          variant: "btn-primary",
+          run: async (items) => {
+            await _apiJson("/api/shopping/bulk", {
+              method: "POST",
+              body: JSON.stringify({ item_ids: items.map((x) => x.item_id), action: "mark_bought" }),
+            });
+            _toast(`✅ Oznaczono jako kupione: ${items.length}`);
+            if (window.AlfredLedger?.loadShoppingTab) await window.AlfredLedger.loadShoppingTab();
+          },
+        },
+        {
+          key: "shop_open_bulk",
+          label: "↩️ Do kupienia",
+          variant: "btn-secondary",
+          run: async (items) => {
+            await _apiJson("/api/shopping/bulk", {
+              method: "POST",
+              body: JSON.stringify({ item_ids: items.map((x) => x.item_id), action: "mark_open" }),
+            });
+            _toast(`↩️ Przywrócono do kupienia: ${items.length}`);
+            if (window.AlfredLedger?.loadShoppingTab) await window.AlfredLedger.loadShoppingTab();
+          },
+        },
+        {
+          key: "shop_to_exp_bulk",
+          label: "💸 Kupione → Wydatek",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const amt = window.prompt(`Łączna kwota (PLN) za ${items.length} zaznaczonych pozycji:`, "");
+            if (!amt) return;
+            await _apiJson("/api/shopping/to-expense", {
+              method: "POST",
+              body: JSON.stringify({ item_ids: items.map((x) => x.item_id), amount: amt }),
+            });
+            _toast(`💸 Zapisano wydatek i odhaczono ${items.length} poz.`);
+            if (window.AlfredLedger?.loadShoppingTab) await window.AlfredLedger.loadShoppingTab();
+          },
+        },
+        {
+          key: "shop_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych pozycji z listy zakupów?`,
+          run: async (items) => {
+            await _apiJson("/api/shopping/bulk", {
+              method: "POST",
+              body: JSON.stringify({ item_ids: items.map((x) => x.item_id), action: "delete" }),
+            });
+            _toast(`🗑️ Usunięto z listy zakupów: ${items.length}`);
+            if (window.AlfredLedger?.loadShoppingTab) await window.AlfredLedger.loadShoppingTab();
+          },
+        },
+      ],
+    });
+
+    // 30. Single Expenses (#expenses-single-tbody)
+    enhanceList({
+      id: "expenses-single-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj wydatki (opis, sklep, kategoria, płatnik)…",
+      extractItem: (tr) => {
+        const id = Number(tr.dataset.expId || 0);
+        return id ? { id: String(id), expense_id: id } : null;
+      },
+      actions: [
+        {
+          key: "exp_cat_bulk",
+          label: "🏷️ Zmień kategorię",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const cat = window.prompt("Nowa kategoria (spożywcze / dom i rachunki / przedszkole i dziecko / zdrowie / transport i auto / rozrywka i wyjścia / ubrania / subskrypcje / inne):", "spożywcze");
+            if (!cat) return;
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "set_category", category: cat }),
+            });
+            _toast(`🏷️ Zmieniono kategorię dla ${items.length} wydatków`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "exp_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaznaczonych wydatków?`,
+          run: async (items) => {
+            await _apiJson("/api/expenses/bulk", {
+              method: "POST",
+              body: JSON.stringify({ expense_ids: items.map((x) => x.expense_id), action: "delete" }),
+            });
+            _toast(`🗑️ Usunięto wydatków: ${items.length}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+      ],
+    });
+
+    // 31. Recurring Expenses (#expenses-recurring-tbody)
+    enhanceList({
+      id: "expenses-recurring-tbody",
+      showSearch: true,
+      showDatePresets: false,
+      searchPlaceholder: "🔎 Filtruj stałe rachunki (nazwa, odbiorca, kategoria)…",
+      extractItem: (tr) => {
+        const id = Number(tr.dataset.recId || 0);
+        return id ? { id: String(id), recurring_id: id } : null;
+      },
+      actions: [
+        {
+          key: "rec_log_bulk",
+          label: "💸 Zaksięguj zaznaczone teraz",
+          variant: "btn-primary",
+          run: async (items) => {
+            await _apiJson("/api/expenses/recurring/bulk", {
+              method: "POST",
+              body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "log_now" }),
+            });
+            _toast(`💸 Zaksięgowano stałych wydatków: ${items.length}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "rec_pause_bulk",
+          label: "⏸️ Wstrzymaj",
+          variant: "btn-secondary",
+          run: async (items) => {
+            await _apiJson("/api/expenses/recurring/bulk", {
+              method: "POST",
+              body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "pause" }),
+            });
+            _toast(`⏸️ Wstrzymano: ${items.length}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "rec_act_bulk",
+          label: "▶️ Aktywuj",
+          variant: "btn-secondary",
+          run: async (items) => {
+            await _apiJson("/api/expenses/recurring/bulk", {
+              method: "POST",
+              body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "activate" }),
+            });
+            _toast(`▶️ Aktywowano: ${items.length}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+        {
+          key: "rec_del_bulk",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych reguł wydatków powtarzalnych?`,
+          run: async (items) => {
+            await _apiJson("/api/expenses/recurring/bulk", {
+              method: "POST",
+              body: JSON.stringify({ recurring_ids: items.map((x) => x.recurring_id), action: "delete" }),
+            });
+            _toast(`🗑️ Usunięto reguł: ${items.length}`);
+            if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+      ],
+    });
+
     // 24–27. Audit Tables (read-only unified search + 6 date presets)
     enhanceList({
       id: "audit-vault-tbody",

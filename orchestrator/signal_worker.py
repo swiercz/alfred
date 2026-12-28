@@ -40,6 +40,7 @@ from audio.stt import parse_wake_utterance
 from .asset_store import LocalAssetStore, StoredAsset, get_default_asset_store
 from .connectors import CalendarConnector, SignalConnector, encode_signal_api_group_id
 from .fast_retrieval import FastMemoryRetriever
+from .household_ledger import ExpenseManager, SignalHouseholdBoard, ShoppingListManager, format_pln
 from .message_bridges import decode_audio_bytes_to_pcm16, epoch_to_utc, parse_resident_phones, resolve_chat_scope
 from .persons import PersonProfile, PersonRegistry, default_household_registry
 from .privacy import HouseMode, PrivacyState
@@ -66,6 +67,8 @@ def default_signal_chat_config() -> dict[str, Any]:
         "note_to_self_enabled": True,
         "dm_mention_enabled": True,
         "archive_incoming": True,
+        "edit_in_place_enabled": True,
+        "sync_shopping_board_enabled": True,
         "reply_prefix": DEFAULT_REPLY_PREFIX,
         "household_group_id": "",  # empty = auto-detect residents-only Signal group (e.g. 'Dom (Alfred)')
         "group_modes": {},  # group_id (or internal_id) -> 'off' | 'archive_only' | 'mention' | 'always'
@@ -85,6 +88,8 @@ def load_signal_chat_config(redis_client: Any) -> dict[str, Any]:
                 cfg["note_to_self_enabled"] = bool(parsed.get("note_to_self_enabled", True))
                 cfg["dm_mention_enabled"] = bool(parsed.get("dm_mention_enabled", True))
                 cfg["archive_incoming"] = bool(parsed.get("archive_incoming", True))
+                cfg["edit_in_place_enabled"] = bool(parsed.get("edit_in_place_enabled", True))
+                cfg["sync_shopping_board_enabled"] = bool(parsed.get("sync_shopping_board_enabled", True))
                 if isinstance(parsed.get("reply_prefix"), str):
                     cfg["reply_prefix"] = parsed["reply_prefix"]
                 if isinstance(parsed.get("household_group_id"), str):
@@ -104,7 +109,14 @@ def load_signal_chat_config(redis_client: Any) -> dict[str, Any]:
 
 def save_signal_chat_config(redis_client: Any, updates: dict[str, Any]) -> dict[str, Any]:
     cfg = load_signal_chat_config(redis_client)
-    for bool_key in ("enabled", "note_to_self_enabled", "dm_mention_enabled", "archive_incoming"):
+    for bool_key in (
+        "enabled",
+        "note_to_self_enabled",
+        "dm_mention_enabled",
+        "archive_incoming",
+        "edit_in_place_enabled",
+        "sync_shopping_board_enabled",
+    ):
         if bool_key in updates and updates[bool_key] is not None:
             cfg[bool_key] = bool(updates[bool_key])
     if "reply_prefix" in updates and isinstance(updates["reply_prefix"], str):
@@ -319,6 +331,13 @@ class SignalChatWorker:
         self._stt_factory = stt_factory
         self._stt_backend: Any = None
         self.asset_store: LocalAssetStore = asset_store if asset_store is not None else get_default_asset_store()
+        self.signal_board = SignalHouseholdBoard(
+            signal_connector=signal_connector,
+            pg=pg,
+            redis_client=redis_client,
+        )
+        self.expense_mgr: ExpenseManager | None = ExpenseManager(pg) if hasattr(pg, "_tx") else None
+        self.shopping_mgr: ShoppingListManager | None = ShoppingListManager(pg) if hasattr(pg, "_tx") else None
         self.max_message_age_s = float(max_message_age_s)
 
         self._lock = threading.Lock()
@@ -525,6 +544,8 @@ class SignalChatWorker:
         att: dict[str, Any],
         *,
         out_asset: list[StoredAsset] | None = None,
+        scope: str = "HOUSEHOLD",
+        paid_by: str = "przemek",
     ) -> str | None:
         att_id = str(att.get("id") or "").strip()
         ctype = str(att.get("contentType") or "image/jpeg").split(";", 1)[0].strip().lower()
@@ -550,11 +571,34 @@ class SignalChatWorker:
                     self.asset_store.update_metadata(stored.local_uri, {"receipt": parsed})
                 except Exception:
                     pass
-            store = parsed.get("store") or parsed.get("merchant") or "Sklep"
+            store = str(parsed.get("store") or parsed.get("merchant") or "Sklep").strip()
             total = parsed.get("total") or parsed.get("total_amount") or "?"
-            date_str = parsed.get("date") or ""
+            currency = str(parsed.get("currency") or "PLN").strip().upper()
+            date_str = str(parsed.get("date") or "").strip()
             items = parsed.get("items") or []
-            lines = [f"🧾 Paragon odczytany lokalnie (Gemma-4-12B): {store} — suma: {total} {parsed.get('currency', 'PLN')}".strip()]
+
+            # Automatically log parsed receipt into structured Expenses table (linked to persistent local receipt photo!)
+            saved_exp_id: int | None = None
+            if self.expense_mgr is not None and total not in ("?", None, ""):
+                try:
+                    exp = self.expense_mgr.add_expense(
+                        title=f"Paragon: {store}",
+                        amount=total,
+                        currency=currency,
+                        merchant=store,
+                        scope=scope,
+                        paid_by=paid_by,
+                        expense_date=date_str or None,
+                        source="receipt",
+                        receipt_asset_uri=stored.local_uri if stored is not None else None,
+                        items=items if isinstance(items, list) else [],
+                        notes="Automatyczny odczyt paragonu (Gemma-4-12B)",
+                    )
+                    saved_exp_id = int(exp["expense_id"])
+                except Exception as exp_exc:
+                    log.debug("Auto-saving receipt expense skipped: %s", exp_exc)
+
+            lines = [f"🧾 Paragon odczytany lokalnie (Gemma-4-12B): {store} — suma: {total} {currency}".strip()]
             if date_str:
                 lines.append(f"Data: {date_str}")
             if isinstance(items, list) and items:
@@ -563,6 +607,8 @@ class SignalChatWorker:
                     for it in items[:8]
                 )
                 lines.append(f"Pozycje: {preview}")
+            if saved_exp_id is not None:
+                lines.append(f"💾 Zapisano automatycznie w Wydatkach (#{saved_exp_id}, zakres: {scope}).")
             return "\n".join(lines)
         except Exception as exc:
             log.warning("Local receipt parsing for Signal attachment %s failed: %s", att_id, exc)
@@ -673,6 +719,9 @@ class SignalChatWorker:
         is_group: bool,
         use_prefix: bool,
         prefix: str,
+        edit_in_place: bool = False,
+        board_key: str | None = None,
+        entry_key: str = "",
     ) -> dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
@@ -680,7 +729,26 @@ class SignalChatWorker:
         body = f"{prefix}{clean}" if (use_prefix and prefix) else clean
         # Pre-record hash BEFORE sending so an ultra-fast syncMessage echo is always caught!
         self._mark_sent(target, body, None)
-        res = self.signal.send_message(target, body, is_group=is_group)
+        if is_group and edit_in_place and self.signal_board is not None:
+            self.signal_board.signal = self.signal
+            if board_key:
+                res = self.signal_board.upsert_board_message(
+                    board_key=board_key,
+                    target_chat=target,
+                    text=body,
+                    is_group=True,
+                )
+            else:
+                res = self.signal_board.post_or_update_household_feed(
+                    target_chat=target,
+                    text=clean,
+                    entry_key=entry_key,
+                    icon="🤖",
+                    is_group=True,
+                    board_prefix="household:chat",
+                )
+        else:
+            res = self.signal.send_message(target, body, is_group=is_group)
         self._mark_sent(target, body, res.get("timestamp"))
         self._stats["replies_sent"] = int(self._stats.get("replies_sent") or 0) + 1
         self._stats["last_reply_at"] = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
@@ -761,7 +829,14 @@ class SignalChatWorker:
                 # Only auto-parse receipt in 1:1 private chat or when text mentions receipt/paragon
                 if is_nts or (not is_group and not is_linked_resident_phone) or _RECEIPT_RE.search(eff_text):
                     asset_holder: list[StoredAsset] = []
-                    receipt_reply = self._handle_receipt_attachment(att, out_asset=asset_holder)
+                    rec_scope = "HOUSEHOLD" if is_group else (f"PRIVATE:{sender.person_id}" if (is_nts and sender) else "HOUSEHOLD")
+                    rec_payer = sender.person_id if sender else owner_id
+                    receipt_reply = self._handle_receipt_attachment(
+                        att,
+                        out_asset=asset_holder,
+                        scope=rec_scope,
+                        paid_by=rec_payer,
+                    )
                     if asset_holder and not saved_media_url:
                         saved_media_url = asset_holder[0].local_uri
                         saved_media_mime = asset_holder[0].mime
@@ -945,6 +1020,7 @@ class SignalChatWorker:
             return {"action": "ignored"}
 
         # 5. Fast-path local receipt photo result (0 cloud egress)
+        edit_group = bool(is_group and cfg.get("edit_in_place_enabled", True))
         if receipt_reply and not question:
             send_res = self._send_reply(
                 target=reply_target,
@@ -952,6 +1028,8 @@ class SignalChatWorker:
                 is_group=is_group,
                 use_prefix=use_prefix,
                 prefix=prefix,
+                edit_in_place=edit_group,
+                entry_key=f"receipt:{msg.get('timestamp') or ''}",
             )
             return {"action": "replied_receipt", "recipient": reply_target, "send": send_res}
 
@@ -1062,12 +1140,26 @@ class SignalChatWorker:
         if not final_reply:
             return {"action": "no_reply_text", "route": res.route.value}
 
+        # On the household group, modify Alfred's existing message in-place (zero spam!)
+        used_tools = {str(t.get("tool") or "") for t in (res.tool_results or [])}
+        use_board_key: str | None = None
+        reply_to_send = final_reply
+        if edit_group and "update_shopping_list" in used_tools and self.shopping_mgr is not None and cfg.get("sync_shopping_board_enabled", True):
+            use_board_key = "household:shopping"
+            reply_to_send = self.shopping_mgr.format_signal_board(scope="HOUSEHOLD")
+        elif edit_group and "log_expense" in used_tools and self.expense_mgr is not None:
+            use_board_key = f"household:expenses:{dt.date.today().strftime('%Y-%m')}"
+            reply_to_send = self.expense_mgr.format_signal_board(scope="HOUSEHOLD")
+
         send_res = self._send_reply(
             target=reply_target,
-            text=final_reply,
+            text=reply_to_send,
             is_group=is_group,
-            use_prefix=use_prefix,
+            use_prefix=(use_prefix and not use_board_key),
             prefix=prefix,
+            edit_in_place=edit_group,
+            board_key=use_board_key,
+            entry_key=f"q:{sender.person_id}:{question[:32].lower()}",
         )
         return {
             "action": "replied",

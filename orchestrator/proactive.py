@@ -31,10 +31,11 @@ from audio.chimes import make_chime_confirm
 from audio.tts import StreamingTTSSynthesizer, SynthesisResult
 
 from .connectors import CalendarConnector, CalendarEvent, SignalConnector
+from .household_ledger import ExpenseManager, SignalHouseholdBoard, format_pln
 from .message_bridges import parse_resident_phones
 from .persons import PersonRegistry, default_household_registry
 from .privacy import HouseMode, PrivacyState
-from .signal_worker import record_signal_outbound_echo, resolve_household_signal_group
+from .signal_worker import load_signal_chat_config, record_signal_outbound_echo, resolve_household_signal_group
 
 log = logging.getLogger("alfred.proactive")
 
@@ -739,6 +740,11 @@ class NotificationBroker:
             lambda: os.environ.get("ALFRED_QUIET_HOURS", "22:00-07:00")
         )
         self.household_group_provider = household_group_provider
+        self.signal_board = SignalHouseholdBoard(
+            signal_connector=signal_connector,
+            pg=pg,
+            redis_client=redis_client,
+        )
         self._dedup_mem: dict[str, float] = {}
         self._lock = threading.Lock()
         self.stats = {
@@ -1050,10 +1056,22 @@ class NotificationBroker:
                     # Pre-record anti-loop echo in Redis so SignalChatWorker ignores Linked-Device sync echo on Dom (Alfred)!
                     record_signal_outbound_echo(self.redis_client, canonical_target, sig_msg, timestamp=None)
                     if is_group:
-                        try:
-                            res = self.signal_connector.send_message(canonical_target, sig_msg, is_group=True)
-                        except TypeError:
-                            res = self.signal_connector.send_message(canonical_target, sig_msg)
+                        sig_cfg = load_signal_chat_config(self.redis_client)
+                        if sig_cfg.get("edit_in_place_enabled", True) and self.signal_board is not None:
+                            self.signal_board.signal = self.signal_connector
+                            res = self.signal_board.post_or_update_household_feed(
+                                target_chat=canonical_target,
+                                text=sig_msg,
+                                entry_key=alert.dedup_key or f"{alert.source}:{alert.title[:30]}",
+                                title=alert.title,
+                                icon="🚨" if alert.severity == "urgent" else "🔔",
+                                is_group=True,
+                            )
+                        else:
+                            try:
+                                res = self.signal_connector.send_message(canonical_target, sig_msg, is_group=True)
+                            except TypeError:
+                                res = self.signal_connector.send_message(canonical_target, sig_msg)
                     else:
                         res = self.signal_connector.send_message(canonical_target, sig_msg)
                     if isinstance(res, dict) and res.get("timestamp") is not None:
@@ -1610,6 +1628,34 @@ class ProactiveMonitor:
                         dispatched.append({"source": "sentiment_weekly", "title": al.title, **res_w.to_dict()})
         except Exception as exc:
             log.debug("Weekly sentiment digest check skipped: %s", exc)
+
+        # 6. Recurring expenses materialization (auto_log) + upcoming bill reminders
+        if self.pg is not None and hasattr(self.pg, "_tx"):
+            try:
+                emgr = ExpenseManager(self.pg)
+                mat = emgr.materialize_due_recurring(today=ref.date())
+                for rem in mat.get("upcoming_reminders") or []:
+                    days_left = int(rem.get("days_until") or 0)
+                    when_s = "dzisiaj" if days_left == 0 else ("jutro" if days_left == 1 else f"za {days_left} dni ({rem['due_date']})")
+                    sc = str(rem.get("scope") or "HOUSEHOLD")
+                    rec_target = sc.split(":", 1)[1] if sc.startswith("PRIVATE:") else "household"
+                    amt_s = format_pln(rem["amount"], rem.get("currency", "PLN"))
+                    al_rec = ProactiveAlert(
+                        source="recurring_expense",
+                        title=f"Stały wydatek: {rem['title']}",
+                        spoken_text=f"Przypominam o stałej płatności {rem['title']} na kwotę {amt_s}, termin {when_s}.",
+                        signal_text=f"💳 Nadchodzący stały wydatek ({when_s}): {rem['title']} — {amt_s}",
+                        recipient=rec_target,
+                        scope=sc,
+                        severity="normal" if days_left > 1 else "urgent",
+                        dedup_key=f"rec_exp:{rem['recurring_id']}:{rem['due_date']}",
+                        dedup_hours=36,
+                    )
+                    res_r = self.broker.dispatch(al_rec, now=ref)
+                    if not res_r.deduplicated:
+                        dispatched.append({"source": "recurring_expense", "title": al_rec.title, **res_r.to_dict()})
+            except Exception as exc:
+                log.debug("Recurring expense check skipped: %s", exc)
 
         return {
             "checked": checked,

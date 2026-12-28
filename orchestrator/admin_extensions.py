@@ -46,6 +46,14 @@ from orchestrator.backup_manager import (
     restore_backup_archive,
 )
 from orchestrator.connectors import parse_calendar_feed_spec, parse_ics_events
+from orchestrator.household_ledger import (
+    EXPENSE_CATEGORIES,
+    RECURRING_CADENCES,
+    SHOPPING_CATEGORIES,
+    ExpenseManager,
+    ShoppingListManager,
+    SignalHouseholdBoard,
+)
 from orchestrator.privacy import HouseMode, L3Fact, PrivacyState, filter_l3_facts
 from orchestrator.proactive import parse_known_places_travel
 from orchestrator.router import RouteTarget
@@ -92,6 +100,7 @@ VALID_L3_CATEGORIES = (
     "household",
     "contact",
     "finance",
+    "shopping",
     "fact",
     "task",
     "note",
@@ -591,6 +600,7 @@ class AdminExtensions:
 
         badges = {
             "proactive": 0,
+            "shopping": 0,
             "memory": 0,
             "biometrics": 0,
             "bridges_down": 0,
@@ -625,6 +635,11 @@ class AdminExtensions:
                     )
                     rem_cnt = int((cur.fetchone() or (0,))[0] or 0)
                     badges["proactive"] = dig_cnt + rem_cnt
+                    try:
+                        cur.execute(f"SELECT COUNT(*) FROM shopping_items WHERE status = 'open' {simple_scope}")
+                        badges["shopping"] = int((cur.fetchone() or (0,))[0] or 0)
+                    except Exception:
+                        pass
             except Exception:
                 pass
 
@@ -3685,6 +3700,427 @@ class AdminExtensions:
             except Exception as exc:
                 errors.append(f"{fn}: {exc}")
         return {"ok": len(errors) == 0, "deleted": deleted, "freed_bytes": freed, "errors": errors}
+
+    # ------------------------------------------------------------------
+    # 15c. Dedicated Shopping List & Expenses (Single + Recurring)
+    # ------------------------------------------------------------------
+
+    def _invalidate_ledger_caches(self) -> None:
+        self._sidebar_badges_cache = None
+        if getattr(self.ctx, "hot_cache", None) is not None and hasattr(self.ctx.hot_cache, "invalidate_l3"):
+            try:
+                self.ctx.hot_cache.invalidate_l3()
+            except Exception:
+                pass
+
+    def _signal_board(self) -> tuple[SignalHouseholdBoard, tuple[str, str, str] | None]:
+        from orchestrator.signal_worker import resolve_household_signal_group  # noqa: PLC0415
+
+        conn = self.ctx._make_signal_connector() if hasattr(self.ctx, "_make_signal_connector") else None
+        r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        reg = self.ctx._effective_person_registry() if hasattr(self.ctx, "_effective_person_registry") else None
+        res_ph = self.ctx._resident_phones() if hasattr(self.ctx, "_resident_phones") else None
+        hh = resolve_household_signal_group(conn, redis_client=r_cli, person_registry=reg, resident_phones=res_ph) if conn else None
+        board = SignalHouseholdBoard(signal_connector=conn, pg=self.ctx.pg, redis_client=r_cli)
+        return board, hh
+
+    def _maybe_sync_shopping_signal_board(self, *, force: bool = False, force_new: bool = False) -> dict[str, Any] | None:
+        from orchestrator.signal_worker import load_signal_chat_config  # noqa: PLC0415
+
+        r_cli = getattr(getattr(self.ctx, "privacy_store", None), "_r", None)
+        cfg = load_signal_chat_config(r_cli)
+        if not force and not cfg.get("sync_shopping_board_enabled", True):
+            return None
+        board, hh = self._signal_board()
+        if hh is None or board.signal is None or getattr(board.signal, "dry_run", True):
+            return {"status": "no_household_group", "edited": False}
+        text = ShoppingListManager(self.ctx.pg).format_signal_board(scope="HOUSEHOLD")
+        return board.upsert_board_message(
+            board_key="household:shopping",
+            target_chat=hh[0],
+            text=text,
+            is_group=True,
+            force_new=force_new,
+        )
+
+    def get_shopping_overview(
+        self,
+        *,
+        status: str = "all",
+        scope: str = "",
+        category: str = "",
+        store: str = "",
+        q: str = "",
+        date_from: str = "",
+        date_to: str = "",
+    ) -> dict[str, Any]:
+        mgr = ShoppingListManager(self.ctx.pg)
+        data = mgr.list_items(
+            status=status,
+            scope=scope,
+            category=category,
+            store=store,
+            q=q,
+            date_from=date_from,
+            date_to=date_to,
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+        board, hh = self._signal_board()
+        sh_board = next((b for b in board.list_boards() if b.get("board_key") == "household:shopping"), None)
+        return {
+            **data,
+            "debug_mode": bool(self.ctx.debug_mode),
+            "household_group": {"id": hh[0], "name": hh[1]} if hh else None,
+            "signal_board": sh_board,
+        }
+
+    def add_shopping_items(self, body: dict[str, Any]) -> dict[str, Any]:
+        sc = str(body.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Dodawanie do prywatnego sejfu wymaga trybu DEBUG")
+        mgr = ShoppingListManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        items_text = str(body.get("items_text") or "").strip()
+        common = {
+            "quantity": str(body.get("quantity") or ""),
+            "unit": str(body.get("unit") or ""),
+            "category": str(body.get("category") or ""),
+            "store": str(body.get("store") or ""),
+            "scope": sc,
+            "priority": str(body.get("priority") or "normal"),
+            "estimated_price": body.get("estimated_price"),
+            "added_by": str(body.get("added_by") or "przemek"),
+            "source": "admin",
+            "note": str(body.get("note") or ""),
+        }
+        if items_text:
+            created = mgr.add_many(items_text, **common)
+        else:
+            created = [mgr.add_item(str(body.get("name") or ""), **common)]
+        sig_sync = None
+        if sc == "HOUSEHOLD" and body.get("sync_signal", True):
+            try:
+                sig_sync = self._maybe_sync_shopping_signal_board(force=False)
+            except Exception as exc:
+                log.debug("Signal shopping board auto-sync skipped: %s", exc)
+        return {"ok": True, "created": created, "count": len(created), "signal_sync": sig_sync}
+
+    def update_shopping_item(self, body: dict[str, Any]) -> dict[str, Any]:
+        iid = int(body.get("item_id") or 0)
+        if not iid:
+            raise ValueError("Wymagane item_id")
+        mgr = ShoppingListManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        upd = mgr.update_item(
+            iid,
+            name=body.get("name"),
+            quantity=body.get("quantity"),
+            unit=body.get("unit"),
+            category=body.get("category"),
+            store=body.get("store"),
+            scope=body.get("scope"),
+            status=body.get("status"),
+            priority=body.get("priority"),
+            estimated_price=body.get("estimated_price", ...),
+            note=body.get("note"),
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+        sig_sync = None
+        if upd.get("scope") == "HOUSEHOLD" and body.get("sync_signal", True):
+            try:
+                sig_sync = self._maybe_sync_shopping_signal_board(force=False)
+            except Exception:
+                pass
+        return {"ok": True, "item": upd, "signal_sync": sig_sync}
+
+    def bulk_shopping_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        raw_ids = body.get("item_ids") or []
+        ids = [int(x) for x in raw_ids if str(x).isdigit()]
+        if not ids:
+            raise ValueError("Zaznacz przynajmniej jedną pozycję")
+        action = str(body.get("action") or "").strip().lower()
+        mgr = ShoppingListManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        inc_v = bool(self.ctx.debug_mode)
+        changed = 0
+        if action == "delete":
+            res = mgr.delete_items(ids, include_vaults=inc_v)
+            changed = int(res.get("deleted") or 0)
+        elif action in ("mark_bought", "mark_open", "dismiss"):
+            st = "bought" if action == "mark_bought" else ("open" if action == "mark_open" else "dismissed")
+            for iid in ids:
+                try:
+                    mgr.update_item(iid, status=st, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif action == "set_scope":
+            target_sc = str(body.get("scope") or "HOUSEHOLD")
+            for iid in ids:
+                try:
+                    mgr.update_item(iid, scope=target_sc, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        else:
+            raise ValueError(f"Nieznana akcja masowa: {action!r}")
+        sig_sync = None
+        if changed > 0 and body.get("sync_signal", True):
+            try:
+                sig_sync = self._maybe_sync_shopping_signal_board(force=False)
+            except Exception:
+                pass
+        return {"ok": True, "action": action, "changed": changed, "signal_sync": sig_sync}
+
+    def convert_shopping_to_expense(self, body: dict[str, Any]) -> dict[str, Any]:
+        raw_ids = body.get("item_ids") or []
+        ids = [int(x) for x in raw_ids if str(x).isdigit()]
+        if not ids:
+            raise ValueError("Wybierz pozycje z listy zakupów")
+        smgr = ShoppingListManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        emgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        inc_v = bool(self.ctx.debug_mode)
+        names: list[str] = []
+        store_guess = ""
+        for iid in ids:
+            it = smgr.update_item(iid, status="bought", include_vaults=inc_v)
+            names.append(it["name"])
+            if not store_guess and it.get("store"):
+                store_guess = it["store"]
+        store = str(body.get("store") or store_guess or "").strip()
+        title = str(body.get("title") or "").strip() or (
+            f"Zakupy ({store}): {', '.join(names[:3])}" if store else f"Zakupy: {', '.join(names[:3])}"
+        )
+        if len(names) > 3 and not body.get("title"):
+            title += f" (+{len(names) - 3})"
+        exp = emgr.add_expense(
+            title=title,
+            amount=body.get("amount"),
+            currency=str(body.get("currency") or "PLN"),
+            category=str(body.get("category") or "spożywcze"),
+            merchant=store,
+            scope=str(body.get("scope") or "HOUSEHOLD"),
+            paid_by=str(body.get("paid_by") or "przemek"),
+            expense_date=body.get("expense_date") or None,
+            source="shopping",
+            items=[{"name": n} for n in names],
+            notes=f"Z listy zakupów ({len(names)} pozycji)",
+        )
+        if body.get("sync_signal", True):
+            try:
+                self._maybe_sync_shopping_signal_board(force=False)
+            except Exception:
+                pass
+        return {"ok": True, "marked_bought": len(names), "expense": exp}
+
+    def sync_shopping_signal_board(self, *, force_new: bool = False) -> dict[str, Any]:
+        res = self._maybe_sync_shopping_signal_board(force=True, force_new=force_new)
+        return {"ok": True, "result": res}
+
+    def get_expenses_overview(
+        self,
+        *,
+        month: str = "",
+        scope: str = "",
+        category: str = "",
+        paid_by: str = "",
+        source: str = "",
+        q: str = "",
+        date_from: str = "",
+        date_to: str = "",
+    ) -> dict[str, Any]:
+        mgr = ExpenseManager(self.ctx.pg)
+        inc_v = bool(self.ctx.debug_mode)
+        an = mgr.get_analytics(month=month, include_vaults=inc_v, scope=scope)
+        items = mgr.list_expenses(
+            month=(month if not (date_from or date_to) else ""),
+            date_from=date_from,
+            date_to=date_to,
+            category=category,
+            scope=scope,
+            paid_by=paid_by,
+            source=source,
+            q=q,
+            include_vaults=inc_v,
+            limit=500,
+        )
+        recs = mgr.list_recurring(include_vaults=inc_v)
+        board, hh = self._signal_board()
+        exp_board = next((b for b in board.list_boards() if str(b.get("board_key") or "").startswith("household:expenses:")), None)
+        return {
+            "analytics": an,
+            "expenses": items,
+            "recurring": recs,
+            "categories": list(EXPENSE_CATEGORIES),
+            "cadences": list(RECURRING_CADENCES),
+            "debug_mode": inc_v,
+            "household_group": {"id": hh[0], "name": hh[1]} if hh else None,
+            "signal_board": exp_board,
+        }
+
+    def add_expense_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        sc = str(body.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Dodawanie wydatku do sejfu wymaga trybu DEBUG")
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        exp = mgr.add_expense(
+            title=str(body.get("title") or ""),
+            amount=body.get("amount"),
+            currency=str(body.get("currency") or "PLN"),
+            category=str(body.get("category") or ""),
+            merchant=str(body.get("merchant") or ""),
+            scope=sc,
+            paid_by=str(body.get("paid_by") or "przemek"),
+            expense_date=body.get("expense_date") or None,
+            source=str(body.get("source") or "manual"),
+            notes=str(body.get("notes") or ""),
+        )
+        return {"ok": True, "expense": exp}
+
+    def update_expense_entry(self, body: dict[str, Any]) -> dict[str, Any]:
+        eid = int(body.get("expense_id") or 0)
+        if not eid:
+            raise ValueError("Wymagane expense_id")
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        exp = mgr.update_expense(
+            eid,
+            title=body.get("title"),
+            amount=body.get("amount"),
+            currency=body.get("currency"),
+            category=body.get("category"),
+            merchant=body.get("merchant"),
+            scope=body.get("scope"),
+            paid_by=body.get("paid_by"),
+            expense_date=body.get("expense_date"),
+            notes=body.get("notes"),
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+        return {"ok": True, "expense": exp}
+
+    def bulk_expenses_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        ids = [int(x) for x in (body.get("expense_ids") or []) if str(x).isdigit()]
+        if not ids:
+            raise ValueError("Zaznacz przynajmniej jeden wydatek")
+        act = str(body.get("action") or "").strip().lower()
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        inc_v = bool(self.ctx.debug_mode)
+        changed = 0
+        if act == "delete":
+            changed = int(mgr.delete_expenses(ids, include_vaults=inc_v).get("deleted") or 0)
+        elif act == "set_category":
+            cat = str(body.get("category") or "inne")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, category=cat, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "set_scope":
+            sc = str(body.get("scope") or "HOUSEHOLD")
+            for eid in ids:
+                try:
+                    mgr.update_expense(eid, scope=sc, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        else:
+            raise ValueError(f"Nieznana akcja masowa wydatków: {act!r}")
+        return {"ok": True, "action": act, "changed": changed}
+
+    def add_recurring_expense(self, body: dict[str, Any]) -> dict[str, Any]:
+        sc = str(body.get("scope") or "HOUSEHOLD")
+        if sc.startswith("PRIVATE:") and not self.ctx.debug_mode:
+            raise PermissionError("Dodawanie wydatku powtarzalnego do sejfu wymaga trybu DEBUG")
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        rec = mgr.add_recurring(
+            title=str(body.get("title") or ""),
+            amount=body.get("amount"),
+            currency=str(body.get("currency") or "PLN"),
+            category=str(body.get("category") or "dom i rachunki"),
+            merchant=str(body.get("merchant") or ""),
+            scope=sc,
+            paid_by=str(body.get("paid_by") or "household"),
+            cadence=str(body.get("cadence") or "monthly"),
+            interval_count=int(body.get("interval_count") or 1),
+            day_of_month=body.get("day_of_month"),
+            start_date=body.get("start_date") or None,
+            end_date=body.get("end_date") or None,
+            next_due_date=body.get("next_due_date") or None,
+            auto_log=bool(body.get("auto_log", True)),
+            remind_days_before=int(body.get("remind_days_before") if body.get("remind_days_before") is not None else 3),
+            notes=str(body.get("notes") or ""),
+        )
+        return {"ok": True, "recurring": rec}
+
+    def update_recurring_expense(self, body: dict[str, Any]) -> dict[str, Any]:
+        rid = int(body.get("recurring_id") or 0)
+        if not rid:
+            raise ValueError("Wymagane recurring_id")
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        rec = mgr.update_recurring(
+            rid,
+            title=body.get("title"),
+            amount=body.get("amount"),
+            currency=body.get("currency"),
+            category=body.get("category"),
+            merchant=body.get("merchant"),
+            scope=body.get("scope"),
+            paid_by=body.get("paid_by"),
+            cadence=body.get("cadence"),
+            interval_count=body.get("interval_count"),
+            day_of_month=body.get("day_of_month", ...),
+            next_due_date=body.get("next_due_date"),
+            auto_log=body.get("auto_log"),
+            remind_days_before=body.get("remind_days_before"),
+            active=body.get("active"),
+            notes=body.get("notes"),
+            include_vaults=bool(self.ctx.debug_mode),
+        )
+        return {"ok": True, "recurring": rec}
+
+    def bulk_recurring_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        ids = [int(x) for x in (body.get("recurring_ids") or []) if str(x).isdigit()]
+        if not ids:
+            raise ValueError("Zaznacz przynajmniej jeden wydatek powtarzalny")
+        act = str(body.get("action") or "").strip().lower()
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        inc_v = bool(self.ctx.debug_mode)
+        changed = 0
+        if act == "delete":
+            changed = int(mgr.delete_recurring(ids, include_vaults=inc_v).get("deleted") or 0)
+        elif act in ("activate", "pause"):
+            for rid in ids:
+                try:
+                    mgr.update_recurring(rid, active=(act == "activate"), include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        elif act == "log_now":
+            for rid in ids:
+                try:
+                    mgr.log_recurring_now(rid, include_vaults=inc_v)
+                    changed += 1
+                except Exception:
+                    continue
+        else:
+            raise ValueError(f"Nieznana akcja masowa wydatków powtarzalnych: {act!r}")
+        return {"ok": True, "action": act, "changed": changed}
+
+    def materialize_recurring_now(self) -> dict[str, Any]:
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        return {"ok": True, **mgr.materialize_due_recurring()}
+
+    def sync_expenses_signal_board(self, *, month: str = "", force_new: bool = False) -> dict[str, Any]:
+        board, hh = self._signal_board()
+        if hh is None or board.signal is None or getattr(board.signal, "dry_run", True):
+            return {"ok": False, "error": "Brak skonfigurowanej grupy domowej Signal"}
+        eff_m = month.strip() if (month and re.fullmatch(r"\d{4}-\d{2}", month.strip())) else dt.date.today().strftime("%Y-%m")
+        text = ExpenseManager(self.ctx.pg).format_signal_board(month=eff_m, scope="HOUSEHOLD")
+        res = board.upsert_board_message(
+            board_key=f"household:expenses:{eff_m}",
+            target_chat=hh[0],
+            text=text,
+            is_group=True,
+            force_new=force_new,
+        )
+        return {"ok": True, "result": res}
 
     # ------------------------------------------------------------------
     # 16. Executive Homepage Summary (Single fast call for #tab-home)

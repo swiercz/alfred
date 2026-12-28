@@ -186,6 +186,14 @@ BACKUP_COMPONENTS: tuple[BackupComponentSpec, ...] = (
         default_selected=True,
     ),
     BackupComponentSpec(
+        id="shopping_expenses",
+        label="Lista zakupów i wydatki (jednorazowe i powtarzalne)",
+        description="Pozycje listy zakupów, wydatki, stałe rachunki i kotwice edytowanych wiadomości Signal.",
+        group="knowledge",
+        pg_tables=("shopping_items", "recurring_expenses", "expenses", "signal_editable_messages"),
+        default_selected=True,
+    ),
+    BackupComponentSpec(
         id="biometrics",
         label="Biometria głosu (wzorce i próbki WAV)",
         description="Lokalne wektory głosowe domowników/Osoba#, progi biometrii i nagrania WAV z /data/voiceprints.",
@@ -229,8 +237,8 @@ BACKUP_PRESETS: dict[str, dict[str, Any]] = {
         "components": ["config", "integrations", "persons"],
     },
     "memory_and_chats": {
-        "label": "Pamięć L1–L3 + Czaty + Sentyment",
-        "components": ["persons", "memory_l1", "memory_l2", "memory_l3", "messages", "sentiment"],
+        "label": "Pamięć L1–L3 + Czaty + Zakupy/Wydatki",
+        "components": ["persons", "memory_l1", "memory_l2", "memory_l3", "messages", "sentiment", "shopping_expenses"],
     },
     "media_and_biometrics": {
         "label": "Tylko lokalne assety + biometria",

@@ -1,0 +1,322 @@
+"""Unit tests for Dedicated Shopping List, Single & Recurring Expenses, and Signal In-Place Editing."""
+
+from __future__ import annotations
+
+import datetime as dt
+import os
+import tempfile
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock
+
+from orchestrator.asset_store import LocalAssetStore
+from orchestrator.connectors import SignalConnector
+from orchestrator.household_ledger import (
+    SIGNAL_MAX_EDITS_PER_ANCHOR,
+    SignalHouseholdBoard,
+    advance_due_date,
+    guess_expense_category,
+    guess_shopping_category,
+    monthly_equivalent,
+    parse_decimal_amount,
+)
+from orchestrator.persons import default_household_registry
+from orchestrator.privacy import HouseMode, PrivacyState
+from orchestrator.proactive import NotificationBroker, ProactiveAlert
+from orchestrator.signal_worker import SignalChatWorker, save_signal_chat_config
+from orchestrator.turn_handler import TurnHandler
+
+
+class _FakeSignalConnector:
+    def __init__(self, *, fail_edit: bool = False) -> None:
+        self.dry_run = False
+        self.sender_number = "+48665763670"
+        self.account_aci = ""
+        self.calls: list[dict[str, Any]] = []
+        self._ts = 1798400000000
+        self.fail_edit = fail_edit
+
+    def ensure_sender_number(self) -> str:
+        return self.sender_number
+
+    def resolve_send_group_id(self, gid: str) -> str:
+        return gid if gid.startswith("group.") else f"group.{gid}"
+
+    def send_message(
+        self,
+        recipient: str,
+        message: str,
+        *,
+        is_group: bool = False,
+        quote_timestamp: int | None = None,
+        quote_author: str | None = None,
+        edit_timestamp: int | None = None,
+    ) -> dict[str, Any]:
+        if edit_timestamp is not None and self.fail_edit:
+            raise RuntimeError("HTTP 400: Cannot edit deleted message")
+        self._ts += 1000
+        rec = {
+            "recipient": recipient,
+            "message": message,
+            "is_group": is_group,
+            "edit_timestamp": edit_timestamp,
+            "returned_ts": self._ts,
+        }
+        self.calls.append(rec)
+        return {"status": "ok", "http": 201, "recipient": recipient, "timestamp": self._ts, "edited": bool(edit_timestamp)}
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.kv: dict[str, str] = {}
+
+    def get(self, k: str) -> str | None:
+        return self.kv.get(k)
+
+    def set(self, k: str, v: str, **kw: Any) -> bool:
+        if kw.get("nx") and k in self.kv:
+            return False
+        self.kv[k] = str(v)
+        return True
+
+    def setex(self, k: str, _ttl: int, v: str) -> bool:
+        self.kv[k] = str(v)
+        return True
+
+    def exists(self, k: str) -> int:
+        return 1 if k in self.kv else 0
+
+
+class TestLedgerHelpers(unittest.TestCase):
+    def test_polish_auto_categorization_and_amounts(self) -> None:
+        self.assertEqual(guess_shopping_category("Mleko 2%"), "nabiał")
+        self.assertEqual(guess_shopping_category("Pampersy rozmiar 4"), "dziecko")
+        self.assertEqual(guess_shopping_category("Ibuprom Sprint"), "apteka")
+        self.assertEqual(guess_shopping_category("Coś dziwnego", "pieczywo"), "pieczywo")
+
+        self.assertEqual(guess_expense_category("Zakupy tygodniowe", "Biedronka"), "spożywcze")
+        self.assertEqual(guess_expense_category("Czesne Romka", "Maple Bear"), "przedszkole i dziecko")
+        self.assertEqual(guess_expense_category("Netflix abonament", ""), "subskrypcje")
+
+        self.assertEqual(parse_decimal_amount("145,50 zł"), Decimal("145.50"))
+        self.assertEqual(parse_decimal_amount("1 250,00 PLN"), Decimal("1250.00"))
+        with self.assertRaises(ValueError):
+            parse_decimal_amount("-10")
+        with self.assertRaises(ValueError):
+            parse_decimal_amount("0")
+
+    def test_recurring_due_date_advance_and_monthly_equivalent(self) -> None:
+        # Month-end clamping: Jan 31 -> Feb 28 -> Mar 31!
+        d1 = advance_due_date(dt.date(2026, 1, 31), "monthly", day_of_month=31)
+        self.assertEqual(d1, dt.date(2026, 2, 28))
+        d2 = advance_due_date(d1, "monthly", day_of_month=31)
+        self.assertEqual(d2, dt.date(2026, 3, 31))
+
+        self.assertEqual(advance_due_date(dt.date(2026, 12, 1), "weekly", interval_count=2), dt.date(2026, 12, 15))
+        self.assertEqual(advance_due_date(dt.date(2026, 1, 15), "quarterly", day_of_month=15), dt.date(2026, 4, 15))
+        self.assertEqual(advance_due_date(dt.date(2026, 5, 10), "yearly", day_of_month=10), dt.date(2027, 5, 10))
+
+        self.assertAlmostEqual(monthly_equivalent(1200.0, "yearly"), 100.0, places=2)
+        self.assertAlmostEqual(monthly_equivalent(300.0, "quarterly"), 100.0, places=2)
+
+
+class TestSignalInPlaceEditing(unittest.TestCase):
+    def test_board_edits_original_anchor_then_rotates_cleanly(self) -> None:
+        sig = _FakeSignalConnector()
+        redis = _FakeRedis()
+        board = SignalHouseholdBoard(signal_connector=sig, pg=None, redis_client=redis)
+        t0 = dt.datetime(2026, 12, 28, 10, 0, tzinfo=dt.timezone.utc)
+
+        # 1st post -> fresh root message (no edit_timestamp)
+        r1 = board.upsert_board_message(
+            board_key="household:shopping",
+            target_chat="group.dom",
+            text="🛒 Lista: mleko",
+            is_group=True,
+            now=t0,
+        )
+        self.assertFalse(r1["edited"])
+        root_ts = r1["anchor_timestamp"]
+        self.assertIsNone(sig.calls[0]["edit_timestamp"])
+
+        # 2nd and 3rd updates MUST both target `root_ts` (Signal Protocol anchor rule!)
+        r2 = board.upsert_board_message(
+            board_key="household:shopping",
+            target_chat="group.dom",
+            text="🛒 Lista: mleko, chleb",
+            is_group=True,
+            now=t0 + dt.timedelta(minutes=5),
+        )
+        r3 = board.upsert_board_message(
+            board_key="household:shopping",
+            target_chat="group.dom",
+            text="🛒 Lista: mleko, chleb, masło",
+            is_group=True,
+            now=t0 + dt.timedelta(minutes=10),
+        )
+        self.assertTrue(r2["edited"])
+        self.assertTrue(r3["edited"])
+        self.assertEqual(sig.calls[1]["edit_timestamp"], root_ts)
+        self.assertEqual(sig.calls[2]["edit_timestamp"], root_ts)
+
+        # After SIGNAL_MAX_EDITS_PER_ANCHOR edits, cleanly sends a fresh anchor message
+        for i in range(SIGNAL_MAX_EDITS_PER_ANCHOR - 2):
+            board.upsert_board_message(
+                board_key="household:shopping",
+                target_chat="group.dom",
+                text=f"edit {i}",
+                is_group=True,
+                now=t0 + dt.timedelta(minutes=20 + i),
+            )
+        r_rot = board.upsert_board_message(
+            board_key="household:shopping",
+            target_chat="group.dom",
+            text="rotated fresh anchor",
+            is_group=True,
+            now=t0 + dt.timedelta(hours=1),
+        )
+        self.assertFalse(r_rot["edited"])
+        self.assertIsNone(sig.calls[-1]["edit_timestamp"])
+        self.assertNotEqual(r_rot["anchor_timestamp"], root_ts)
+
+        # After 23 hours -> rotates to fresh anchor even if edit_count < max
+        r_old = board.upsert_board_message(
+            board_key="household:shopping",
+            target_chat="group.dom",
+            text="next day fresh anchor",
+            is_group=True,
+            now=t0 + dt.timedelta(hours=25),
+        )
+        self.assertFalse(r_old["edited"])
+        self.assertIsNone(sig.calls[-1]["edit_timestamp"])
+
+    def test_failed_edit_falls_back_to_new_message(self) -> None:
+        sig = _FakeSignalConnector(fail_edit=True)
+        board = SignalHouseholdBoard(signal_connector=sig, pg=None, redis_client=_FakeRedis())
+        r1 = board.upsert_board_message(board_key="household:shopping", target_chat="group.dom", text="v1")
+        self.assertFalse(r1["edited"])
+        # 2nd update attempts edit -> fails -> seamlessly sends fresh message!
+        r2 = board.upsert_board_message(board_key="household:shopping", target_chat="group.dom", text="v2")
+        self.assertFalse(r2["edited"])
+        self.assertEqual(len(sig.calls), 2)
+        self.assertEqual(sig.calls[-1]["message"], "v2")
+
+    def test_proactive_broker_edits_household_group_message_instead_of_spamming(self) -> None:
+        sig = _FakeSignalConnector()
+        redis = _FakeRedis()
+        broker = NotificationBroker(
+            pg=None,
+            signal_connector=sig,
+            redis_client=redis,
+            privacy_provider=lambda _z=None: PrivacyState(mode=HouseMode.EMPTY, present_ids=frozenset()),
+            occupied_zones_provider=lambda: {},
+            household_group_provider=lambda: ("group.dom_alfred", "Dom (Alfred)", "config"),
+        )
+        now_t = dt.datetime(2026, 12, 28, 12, 0, tzinfo=dt.timezone.utc)
+        res1 = broker.dispatch(
+            ProactiveAlert(
+                source="calendar",
+                title="Przedszkole",
+                spoken_text="Odbiór Romka o 16:00.",
+                signal_text="Odbiór Romka o 16:00.",
+                recipient="household",
+                scope="HOUSEHOLD",
+                dedup_key="evt:romek:1600",
+            ),
+            now=now_t,
+        )
+        res2 = broker.dispatch(
+            ProactiveAlert(
+                source="recurring_expense",
+                title="Czynsz",
+                spoken_text="Przypomnienie o czynszu 2500 zł.",
+                signal_text="Przypomnienie o czynszu 2500 zł.",
+                recipient="household",
+                scope="HOUSEHOLD",
+                dedup_key="rec:czynsz:2026-12",
+            ),
+            now=now_t + dt.timedelta(minutes=30),
+        )
+        self.assertTrue(res1.delivered)
+        self.assertTrue(res2.delivered)
+        self.assertEqual(len(sig.calls), 2)
+        # 1st alert creates the daily message; 2nd alert EDITS it in-place containing BOTH entries!
+        self.assertIsNone(sig.calls[0]["edit_timestamp"])
+        self.assertEqual(sig.calls[1]["edit_timestamp"], sig.calls[0]["returned_ts"])
+        self.assertIn("Odbiór Romka", sig.calls[1]["message"])
+        self.assertIn("czynszu 2500", sig.calls[1]["message"])
+
+    def test_signal_connector_passes_edit_timestamp_in_dry_run_and_ui_wiring(self) -> None:
+        conn = SignalConnector(base_url="http://127.0.0.1:8080", sender_number="+48665763670", dry_run=True)
+        out = conn.send_message("group.dom", "Updated!", is_group=True, edit_timestamp=1798400001000)
+        self.assertEqual(out["status"], "dry_run")
+        self.assertTrue(out["edited"])
+
+        repo = Path(__file__).resolve().parent.parent.parent
+        html = (repo / "orchestrator" / "admin_static" / "index.html").read_text(encoding="utf-8")
+        ledger_js = (repo / "orchestrator" / "admin_static" / "ledger.js").read_text(encoding="utf-8")
+        list_js = (repo / "orchestrator" / "admin_static" / "list_kit.js").read_text(encoding="utf-8")
+
+        for tok in (
+            "tab-shopping",
+            "tab-expenses",
+            "shopping-items-tbody",
+            "expenses-single-tbody",
+            "expenses-recurring-tbody",
+            "sig-cfg-edit-in-place",
+            "sig-cfg-sync-shopping",
+            "ledger.js",
+        ):
+            self.assertIn(tok, html)
+        for tok in ("shopping-items-tbody", "expenses-single-tbody", "expenses-recurring-tbody"):
+            self.assertIn(tok, ledger_js)
+            self.assertIn(tok, list_js)
+
+
+class TestTurnHandlerExpenseSafety(unittest.TestCase):
+    def test_non_resident_blocked_from_logging_expenses(self) -> None:
+        from orchestrator.apartment import build_default_safety_policy
+
+        fake_llm = MagicMock()
+        fake_llm.run_skill.return_value = {
+            "choices": [
+                {
+                    "message": {
+                        "tool_calls": [
+                            {
+                                "function": {
+                                    "name": "log_expense",
+                                    "arguments": '{"title":"Piwo","amount":50}',
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        }
+        th = TurnHandler(
+            local_llm=fake_llm,
+            safety=build_default_safety_policy(),
+        )
+        res = th._handle_ha_turn(
+            question="Zanotuj wydatek 50 zł",
+            requester_id="guest",
+            speaker_name="Gość",
+            channel="public",
+            privacy=PrivacyState(mode=HouseMode.GUESTS, present_ids=frozenset({"guest"})),
+            voice_access="guest",
+            now_label="2026-12-28 10:00",
+            presence_label="Gość",
+            facts_text="",
+            device_state=None,
+            on_sentence=None,
+            private_note=None,
+        )
+        self.assertEqual(res.backend, "policy_block")
+        self.assertTrue(any("log_expense" in b for b in res.blocked_tools))
+
+
+if __name__ == "__main__":
+    unittest.main()

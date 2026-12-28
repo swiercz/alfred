@@ -1,0 +1,1889 @@
+"""Dedicated Household Shopping List, Expenses (Single & Recurring), and In-Place Editable Signal Boards.
+
+Design invariants:
+- Vault isolation: `PRIVATE:przemek` and `PRIVATE:marta` items/expenses are strictly hidden when
+  `include_vaults=False` (normal mode) or outside `allowed_scopes` during chat/voice turns.
+- Memory separation: shopping items synchronize with `memory_l3` under dedicated category `shopping`
+  (tag `shopping_list`), and expenses synchronize under category `finance` (tag `expense`), keeping
+  them cleanly separated from general household facts and tasks.
+- Anti-noise Signal messaging: Signal Protocol allows up to 10 in-place edits within 24 hours by
+  targeting the root/original message's `original_timestamp` (`edit_timestamp`). `SignalHouseholdBoard`
+  persists anchors in PostgreSQL (`signal_editable_messages`), safely refreshes before hitting 9 edits
+  or 22 hours, and falls back to a fresh message seamlessly if Signal rejects an edit.
+"""
+
+from __future__ import annotations
+
+import calendar
+import datetime as dt
+import json
+import logging
+import re
+import unicodedata
+from decimal import Decimal, InvalidOperation
+from typing import Any, Callable, Mapping, Sequence
+
+log = logging.getLogger("alfred.ledger")
+
+SHOPPING_CATEGORIES: tuple[str, ...] = (
+    "nabiał",
+    "pieczywo",
+    "warzywa i owoce",
+    "mięso i ryby",
+    "spiżarnia",
+    "napoje",
+    "chemia i dom",
+    "apteka",
+    "dziecko",
+    "inne",
+)
+
+EXPENSE_CATEGORIES: tuple[str, ...] = (
+    "spożywcze",
+    "dom i rachunki",
+    "przedszkole i dziecko",
+    "zdrowie",
+    "transport i auto",
+    "rozrywka i wyjścia",
+    "ubrania",
+    "subskrypcje",
+    "inne",
+)
+
+RECURRING_CADENCES: tuple[str, ...] = ("daily", "weekly", "monthly", "quarterly", "yearly")
+VALID_SCOPES: tuple[str, ...] = ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta")
+VALID_SHOPPING_STATUSES: tuple[str, ...] = ("open", "bought", "dismissed")
+
+# Signal Protocol edit constraints (10 edits / 24h -> use safe margin 9 edits / 22h)
+SIGNAL_MAX_EDITS_PER_ANCHOR = 9
+SIGNAL_MAX_EDIT_AGE_S = 22 * 3600
+
+_SHOPPING_CAT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "nabiał": ("mlek", "masl", "masł", "ser", "jogurt", "kefir", "smietan", "śmietan", "twarog", "twaróg", "jajk", "jaja", "kremowk"),
+    "pieczywo": ("chleb", "bulk", "bułk", "bagiet", "rogal", "pieczyw", "tost", "kajzerk"),
+    "warzywa i owoce": (
+        "pomidor", "ogor", "ogór", "ziemniak", "marchew", "cebul", "czosn", "salat", "sałat",
+        "jablk", "jabłk", "banan", "truskawk", "borowk", "borówk", "malin", "cytryn", "awokado",
+        "papryk", "brokul", "brokuł", "szpinak", "owoc", "warzyw", "gruszk", "mandarynk", "pomarancz",
+    ),
+    "mięso i ryby": ("kurczak", "indyk", "schab", "mielon", "szynk", "kielbas", "kiełbas", "losos", "łosoś", "ryb", "wedlin", "wędlin", "wolowin", "wieprz"),
+    "spiżarnia": ("makaron", "ryz", "ryż", "kasz", "mak", "mąk", "cukier", "sol", "sól", "olej", "oliw", "kaw", "herbat", "platk", "płatk", "konserw", "sos", "przypraw", "miod", "miód", "dzem", "dżem"),
+    "napoje": ("wod", "sok", "piw", "win", "napoj", "napój", "cola", "izotonik", "kompot"),
+    "chemia i dom": (
+        "papier toalet", "recznik", "ręcznik", "proszek", "plyn", "płyn", "kapsulk", "kapsułk",
+        "zmywark", "prani", "mydl", "mydł", "szampon", "pasta do zeb", "szczoteczk", "worki na smieci",
+        "folia", "bateri", "zarowk", "żarówk", "gąbk", "gabk", "chusteczk",
+    ),
+    "apteka": ("lek", "ibuprom", "paracetamol", "apap", "witamin", "syrop", "plastr", "bandaz", "bandaż", "aptek", "spray do nosa", "termometr"),
+    "dziecko": ("pieluch", "pampers", "mokre chusteczk", "krem dla dzieci", "romk", "przedszkol", "kredk", "zabawk", "smoczek", "kaszk"),
+}
+
+_EXPENSE_CAT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "spożywcze": (
+        "biedronk", "lidl", "auchan", "carrefour", "dino", "zabk", "żabk", "kaufland", "netto",
+        "lewiatan", "stokrotk", "piekarni", "warzywniak", "spożywcz", "spozywcz", "zakup", "jedzen", "market", "delikates",
+    ),
+    "dom i rachunki": (
+        "czynsz", "prad", "prąd", "energi", "gaz", "woda", "internet", "swiatlowod", "światłowód",
+        "media", "castorama", "leroy", "ikea", "obi", "remont", "kredyt", "hipotek", "ubezpieczen", "rachun", "opłat", "oplat",
+    ),
+    "przedszkole i dziecko": ("przedszkol", "maple bear", "czeszne", "czesne", "romek", "romk", "dzieck", "zajęci", "zajeci", "zabawk", "smyk"),
+    "zdrowie": ("aptek", "lekarz", "dentyst", "stomatolog", "badani", "alablaborat", "diagnostyk", "leki", "fizjo", "okulist", "recept"),
+    "transport i auto": ("paliw", "orlen", "bp ", "shell", "circle k", "moya", "mechanik", "warsztat", "opony", "myjni", "parking", "autostrad", "uber", "bolt", "bilet", "pkp", "mpk", "oc/ac"),
+    "rozrywka i wyjścia": ("restaurac", "kawiarni", "pizz", "sushi", "kino", "teatr", "koncert", "kregl", "kręgl", "wakacj", "hotel", "wycieczk", "bar ", "pub", "wolt", "pyszne", "glovo"),
+    "ubrania": ("ubrani", "buty", "zara", "hm", "h&m", "reserved", "ccc", "decathlon", "kurtk", "spodni", "koszul"),
+    "subskrypcje": ("netflix", "spotify", "youtube", "apple", "icloud", "google one", "amazon prime", "hbo", "max", "disney", "chatgpt", "openai", "abonament", "telefon", "orange", "play", "t-mobile", "plus"),
+}
+
+
+def _fold(text: str) -> str:
+    raw = (text or "").strip().lower().replace("ł", "l")
+    decomp = unicodedata.normalize("NFKD", raw)
+    return "".join(ch for ch in decomp if not unicodedata.combining(ch))
+
+
+def normalize_item_name(name: str) -> str:
+    s = re.sub(r"\s+", " ", _fold(name)).strip()
+    return re.sub(r"[^a-z0-9 ]+", "", s).strip()
+
+
+def guess_shopping_category(name: str, explicit: str = "") -> str:
+    exp = (explicit or "").strip().lower()
+    if exp in SHOPPING_CATEGORIES:
+        return exp
+    hay = _fold(name)
+    for cat, kws in _SHOPPING_CAT_KEYWORDS.items():
+        if any(_fold(kw) in hay for kw in kws):
+            return cat
+    return "inne"
+
+
+def guess_expense_category(title: str, merchant: str = "", explicit: str = "") -> str:
+    exp = (explicit or "").strip().lower()
+    if exp in EXPENSE_CATEGORIES:
+        return exp
+    hay = _fold(f"{merchant} {title}")
+    for cat, kws in _EXPENSE_CAT_KEYWORDS.items():
+        if any(_fold(kw) in hay for kw in kws):
+            return cat
+    return "inne"
+
+
+def parse_decimal_amount(raw: Any) -> Decimal:
+    if isinstance(raw, Decimal):
+        val = raw
+    elif isinstance(raw, (int, float)):
+        val = Decimal(str(raw))
+    else:
+        s = str(raw or "").strip()
+        s = re.sub(r"(?:pln|zł|zl|eur|usd|€|\$)", "", s, flags=re.IGNORECASE).strip()
+        s = s.replace("\u00a0", "").replace(" ", "")
+        # Handle Polish comma decimals ("45,90" or "1.234,50")
+        if "," in s and "." in s:
+            if s.rfind(",") > s.rfind("."):
+                s = s.replace(".", "").replace(",", ".")
+            else:
+                s = s.replace(",", "")
+        elif "," in s:
+            s = s.replace(",", ".")
+        m = re.search(r"-?\d+(?:\.\d+)?", s)
+        if not m:
+            raise ValueError(f"Nieprawidłowa kwota: {raw!r}")
+        val = Decimal(m.group(0))
+    val = val.quantize(Decimal("0.01"))
+    if val <= Decimal("0.00"):
+        raise ValueError("Kwota wydatku musi być większa od 0")
+    return val
+
+
+def parse_date_safe(raw: Any, default: dt.date | None = None) -> dt.date:
+    if isinstance(raw, dt.datetime):
+        return raw.date()
+    if isinstance(raw, dt.date):
+        return raw
+    s = str(raw or "").strip()
+    if not s:
+        return default or dt.date.today()
+    m_iso = re.search(r"(\d{4})-(\d{2})-(\d{2})", s)
+    if m_iso:
+        return dt.date(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3)))
+    m_pl = re.search(r"(\d{1,2})[./-](\d{1,2})[./-](\d{4})", s)
+    if m_pl:
+        return dt.date(int(m_pl.group(3)), int(m_pl.group(2)), int(m_pl.group(1)))
+    return default or dt.date.today()
+
+
+def normalize_scope(scope: str | None, *, private: bool = False, requester_id: str = "przemek") -> str:
+    sc = (scope or "").strip()
+    if sc in VALID_SCOPES:
+        return sc
+    if private:
+        req = (requester_id or "przemek").strip().lower()
+        return f"PRIVATE:{req}" if req in ("przemek", "marta") else "PRIVATE:przemek"
+    return "HOUSEHOLD"
+
+
+def advance_due_date(
+    current: dt.date,
+    cadence: str,
+    *,
+    interval_count: int = 1,
+    day_of_month: int | None = None,
+) -> dt.date:
+    """Compute the next due date for a recurring expense (handles 29-31 day months cleanly)."""
+    n = max(1, int(interval_count or 1))
+    cad = (cadence or "monthly").strip().lower()
+    if cad == "daily":
+        return current + dt.timedelta(days=n)
+    if cad == "weekly":
+        return current + dt.timedelta(weeks=n)
+    months_add = 1 * n if cad == "monthly" else (3 * n if cad == "quarterly" else 12 * n)
+    total_m = (current.year * 12 + (current.month - 1)) + months_add
+    ny, nm = divmod(total_m, 12)
+    nm += 1
+    target_day = int(day_of_month) if day_of_month else current.day
+    last_day = calendar.monthrange(ny, nm)[1]
+    return dt.date(ny, nm, min(max(1, target_day), last_day))
+
+
+def monthly_equivalent(amount: float, cadence: str, interval_count: int = 1) -> float:
+    """Normalize a recurring expense amount to its approximate monthly equivalent."""
+    n = max(1, int(interval_count or 1))
+    cad = (cadence or "monthly").strip().lower()
+    if cad == "daily":
+        return (amount * 30.4375) / n
+    if cad == "weekly":
+        return (amount * 4.345) / n
+    if cad == "quarterly":
+        return amount / (3.0 * n)
+    if cad == "yearly":
+        return amount / (12.0 * n)
+    return amount / n
+
+
+def format_pln(amount: float | Decimal, currency: str = "PLN") -> str:
+    cur = (currency or "PLN").strip().upper()
+    s = f"{float(amount):,.2f}".replace(",", " ").replace(".", ",")
+    return f"{s} zł" if cur == "PLN" else f"{s} {cur}"
+
+
+# ---------------------------------------------------------------------------
+# 1. ShoppingListManager (Dedicated Table + `memory_l3` category='shopping')
+# ---------------------------------------------------------------------------
+
+
+class ShoppingListManager:
+    """Manages structured household/private shopping items + dedicated `memory_l3` category='shopping'."""
+
+    def __init__(self, pg: Any, *, on_changed: Callable[[], None] | None = None) -> None:
+        self.pg = pg
+        self.on_changed = on_changed
+
+    def _notify_changed(self) -> None:
+        if self.on_changed is not None:
+            try:
+                self.on_changed()
+            except Exception:
+                pass
+
+    def _sync_l3_shopping_fact(
+        self,
+        cur: Any,
+        *,
+        item_id: int,
+        name: str,
+        quantity: str,
+        store: str,
+        category: str,
+        scope: str,
+        status: str,
+        priority: str,
+        added_by: str,
+        l3_fact_id: int | None,
+    ) -> int | None:
+        """Keep a matching `memory_l3` record under dedicated category='shopping' (tag 'shopping_list')."""
+        qty_s = f" ({quantity})" if quantity else ""
+        store_s = f" [{store}]" if store else ""
+        urg_s = " [PILNE]" if priority == "urgent" else ""
+        if status == "open":
+            content = f"Lista zakupów: {name}{qty_s}{store_s}{urg_s} — kategoria: {category}"
+            expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=45)
+        elif status == "bought":
+            content = f"Kupiono z listy zakupów: {name}{qty_s}{store_s}"
+            expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=14)
+        else:
+            # Dismissed -> remove linked L3 fact cleanly so it doesn't clutter memory
+            if l3_fact_id:
+                try:
+                    cur.execute("DELETE FROM memory_l3 WHERE fact_id = %s AND category = 'shopping'", (int(l3_fact_id),))
+                except Exception:
+                    pass
+            return None
+
+        owner_id = scope.split(":", 1)[1] if scope.startswith("PRIVATE:") else (added_by or "przemek")
+        try:
+            cur.execute("SAVEPOINT sp_l3_shop")
+            if l3_fact_id:
+                cur.execute(
+                    """
+                    UPDATE memory_l3
+                    SET content = %s,
+                        scope = %s,
+                        owner_id = %s,
+                        category = 'shopping',
+                        expires_at = %s,
+                        confirmed = TRUE
+                    WHERE fact_id = %s
+                    RETURNING fact_id
+                    """,
+                    (content, scope, owner_id, expires, int(l3_fact_id)),
+                )
+                row = cur.fetchone()
+                cur.execute("RELEASE SAVEPOINT sp_l3_shop")
+                if row:
+                    return int(row[0])
+                cur.execute("SAVEPOINT sp_l3_shop")
+            cur.execute(
+                """
+                INSERT INTO memory_l3 (
+                    scope, owner_id, category, content, source, confirmed,
+                    source_occurred_at, fact_date, fact_date_source, expires_at
+                )
+                VALUES (%s, %s, 'shopping', %s, 'shopping_list', TRUE, NOW(), CURRENT_DATE, 'shopping_list', %s)
+                RETURNING fact_id
+                """,
+                (scope, owner_id, content, expires),
+            )
+            row = cur.fetchone()
+            cur.execute("RELEASE SAVEPOINT sp_l3_shop")
+            return int(row[0]) if row else None
+        except Exception as exc:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_l3_shop")
+            except Exception:
+                pass
+            log.warning("L3 shopping fact sync skipped for item #%s: %s", item_id, exc)
+            return l3_fact_id
+
+    @staticmethod
+    def _row_to_dict(r: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "item_id": int(r[0]),
+            "name": str(r[1]),
+            "norm_name": str(r[2]),
+            "quantity": str(r[3] or ""),
+            "unit": str(r[4] or ""),
+            "category": str(r[5] or "inne"),
+            "store": str(r[6] or ""),
+            "scope": str(r[7] or "HOUSEHOLD"),
+            "status": str(r[8] or "open"),
+            "priority": str(r[9] or "normal"),
+            "estimated_price": float(r[10]) if r[10] is not None else None,
+            "currency": str(r[11] or "PLN"),
+            "added_by": str(r[12] or "przemek"),
+            "source": str(r[13] or "manual"),
+            "note": str(r[14] or ""),
+            "l3_fact_id": int(r[15]) if r[15] is not None else None,
+            "created_at": r[16].isoformat() if r[16] else None,
+            "bought_at": r[17].isoformat() if r[17] else None,
+            "updated_at": r[18].isoformat() if r[18] else None,
+        }
+
+    def add_item(
+        self,
+        name: str,
+        *,
+        quantity: str = "",
+        unit: str = "",
+        category: str = "",
+        store: str = "",
+        scope: str | None = None,
+        private: bool = False,
+        priority: str = "normal",
+        estimated_price: Any = None,
+        currency: str = "PLN",
+        added_by: str = "przemek",
+        source: str = "manual",
+        note: str = "",
+    ) -> dict[str, Any]:
+        clean_name = re.sub(r"\s+", " ", str(name or "").strip())
+        if not clean_name:
+            raise ValueError("Podaj nazwę produktu do dodania na listę zakupów")
+        norm = normalize_item_name(clean_name)
+        eff_scope = normalize_scope(scope, private=private, requester_id=added_by)
+        eff_cat = guess_shopping_category(clean_name, category)
+        eff_store = str(store or "").strip()[:60]
+        eff_qty = str(quantity or "").strip()[:40]
+        eff_unit = str(unit or "").strip()[:24]
+        eff_prio = "urgent" if str(priority or "").strip().lower() in ("urgent", "high", "pilne") else "normal"
+        eff_price = parse_decimal_amount(estimated_price) if estimated_price not in (None, "", 0, "0") else None
+        eff_cur = (str(currency or "PLN").strip().upper() or "PLN")[:8]
+        eff_note = str(note or "").strip()[:300]
+
+        merged = False
+        with self.pg._tx() as cur:
+            # Smart dedup: if an identical open item already exists in the same scope, merge cleanly!
+            cur.execute(
+                """
+                SELECT item_id, name, quantity, unit, category, store, priority, note, l3_fact_id, estimated_price
+                FROM shopping_items
+                WHERE norm_name = %s AND scope = %s AND status = 'open'
+                ORDER BY item_id DESC
+                LIMIT 1
+                """,
+                (norm, eff_scope),
+            )
+            existing = cur.fetchone()
+            if existing:
+                merged = True
+                eid = int(existing[0])
+                new_qty = eff_qty or str(existing[2] or "")
+                new_unit = eff_unit or str(existing[3] or "")
+                new_cat = category.strip().lower() if category.strip().lower() in SHOPPING_CATEGORIES else str(existing[4] or eff_cat)
+                new_store = eff_store or str(existing[5] or "")
+                new_prio = "urgent" if (eff_prio == "urgent" or existing[6] == "urgent") else "normal"
+                new_note = eff_note or str(existing[7] or "")
+                new_price = eff_price if eff_price is not None else existing[9]
+                l3_id = self._sync_l3_shopping_fact(
+                    cur,
+                    item_id=eid,
+                    name=str(existing[1]),
+                    quantity=f"{new_qty} {new_unit}".strip(),
+                    store=new_store,
+                    category=new_cat,
+                    scope=eff_scope,
+                    status="open",
+                    priority=new_prio,
+                    added_by=added_by,
+                    l3_fact_id=existing[8],
+                )
+                cur.execute(
+                    """
+                    UPDATE shopping_items
+                    SET quantity = %s, unit = %s, category = %s, store = %s, priority = %s,
+                        note = %s, estimated_price = %s, l3_fact_id = %s, updated_at = NOW()
+                    WHERE item_id = %s
+                    RETURNING item_id, name, norm_name, quantity, unit, category, store, scope, status,
+                              priority, estimated_price, currency, added_by, source, note, l3_fact_id,
+                              created_at, bought_at, updated_at
+                    """,
+                    (new_qty, new_unit, new_cat, new_store, new_prio, new_note, new_price, l3_id, eid),
+                )
+                item = self._row_to_dict(cur.fetchone())
+            else:
+                cur.execute(
+                    """
+                    INSERT INTO shopping_items (
+                        name, norm_name, quantity, unit, category, store, scope, status,
+                        priority, estimated_price, currency, added_by, source, note
+                    )
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, 'open', %s, %s, %s, %s, %s, %s)
+                    RETURNING item_id, name, norm_name, quantity, unit, category, store, scope, status,
+                              priority, estimated_price, currency, added_by, source, note, l3_fact_id,
+                              created_at, bought_at, updated_at
+                    """,
+                    (
+                        clean_name, norm, eff_qty, eff_unit, eff_cat, eff_store, eff_scope,
+                        eff_prio, eff_price, eff_cur, added_by, source, eff_note,
+                    ),
+                )
+                item = self._row_to_dict(cur.fetchone())
+                l3_id = self._sync_l3_shopping_fact(
+                    cur,
+                    item_id=item["item_id"],
+                    name=item["name"],
+                    quantity=f"{eff_qty} {eff_unit}".strip(),
+                    store=eff_store,
+                    category=eff_cat,
+                    scope=eff_scope,
+                    status="open",
+                    priority=eff_prio,
+                    added_by=added_by,
+                    l3_fact_id=None,
+                )
+                if l3_id is not None:
+                    cur.execute("UPDATE shopping_items SET l3_fact_id = %s WHERE item_id = %s", (l3_id, item["item_id"]))
+                    item["l3_fact_id"] = l3_id
+        self._notify_changed()
+        return {**item, "merged": merged}
+
+    def add_many(self, raw_text: str, **kwargs: Any) -> list[dict[str, Any]]:
+        parts = [p.strip() for p in re.split(r"[,;\n]+", str(raw_text or "")) if p.strip()]
+        if not parts:
+            raise ValueError("Podaj przynajmniej jeden produkt")
+        return [self.add_item(p, **kwargs) for p in parts[:40]]
+
+    def update_item(
+        self,
+        item_id: int,
+        *,
+        name: str | None = None,
+        quantity: str | None = None,
+        unit: str | None = None,
+        category: str | None = None,
+        store: str | None = None,
+        scope: str | None = None,
+        status: str | None = None,
+        priority: str | None = None,
+        estimated_price: Any = ...,
+        note: str | None = None,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT item_id, name, norm_name, quantity, unit, category, store, scope, status,
+                       priority, estimated_price, currency, added_by, source, note, l3_fact_id,
+                       created_at, bought_at, updated_at
+                FROM shopping_items WHERE item_id = %s
+                """,
+                (int(item_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Nie znaleziono produktu #{item_id}")
+            cur_item = self._row_to_dict(row)
+            if not include_vaults and cur_item["scope"].startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do produktu w sejfie (wymagany tryb DEBUG)")
+
+            new_name = re.sub(r"\s+", " ", name.strip()) if name is not None and name.strip() else cur_item["name"]
+            new_norm = normalize_item_name(new_name)
+            new_qty = quantity.strip()[:40] if quantity is not None else cur_item["quantity"]
+            new_unit = unit.strip()[:24] if unit is not None else cur_item["unit"]
+            new_cat = guess_shopping_category(new_name, category) if category is not None else cur_item["category"]
+            new_store = store.strip()[:60] if store is not None else cur_item["store"]
+            new_scope = scope if scope in VALID_SCOPES else cur_item["scope"]
+            new_status = status if status in VALID_SHOPPING_STATUSES else cur_item["status"]
+            new_prio = (
+                ("urgent" if priority.strip().lower() in ("urgent", "high", "pilne") else "normal")
+                if priority is not None
+                else cur_item["priority"]
+            )
+            if estimated_price is ...:
+                new_price = cur_item["estimated_price"]
+            elif estimated_price in (None, ""):
+                new_price = None
+            else:
+                new_price = parse_decimal_amount(estimated_price)
+            new_note = note.strip()[:300] if note is not None else cur_item["note"]
+
+            bought_sql = "NOW()" if (new_status == "bought" and cur_item["status"] != "bought") else (
+                "NULL" if new_status == "open" else "bought_at"
+            )
+            l3_id = self._sync_l3_shopping_fact(
+                cur,
+                item_id=int(item_id),
+                name=new_name,
+                quantity=f"{new_qty} {new_unit}".strip(),
+                store=new_store,
+                category=new_cat,
+                scope=new_scope,
+                status=new_status,
+                priority=new_prio,
+                added_by=cur_item["added_by"],
+                l3_fact_id=cur_item["l3_fact_id"],
+            )
+            cur.execute(
+                f"""
+                UPDATE shopping_items
+                SET name = %s, norm_name = %s, quantity = %s, unit = %s, category = %s, store = %s,
+                    scope = %s, status = %s, priority = %s, estimated_price = %s, note = %s,
+                    l3_fact_id = %s, bought_at = {bought_sql}, updated_at = NOW()
+                WHERE item_id = %s
+                RETURNING item_id, name, norm_name, quantity, unit, category, store, scope, status,
+                          priority, estimated_price, currency, added_by, source, note, l3_fact_id,
+                          created_at, bought_at, updated_at
+                """,
+                (
+                    new_name, new_norm, new_qty, new_unit, new_cat, new_store,
+                    new_scope, new_status, new_prio, new_price, new_note, l3_id, int(item_id),
+                ),
+            )
+            updated = self._row_to_dict(cur.fetchone())
+        self._notify_changed()
+        return updated
+
+    def mark_by_name(
+        self,
+        name: str,
+        *,
+        action: str = "done",
+        allowed_scopes: Sequence[str] = ("HOUSEHOLD",),
+    ) -> dict[str, Any]:
+        """Find the closest open shopping item by Polish fuzzy stem match and mark bought/removed/dismissed."""
+        q_norm = normalize_item_name(name)
+        if not q_norm:
+            return {"matched": False, "item": None}
+        act = (action or "done").strip().lower()
+        target_status = "bought" if act in ("done", "bought", "check") else "dismissed"
+        scopes = list(allowed_scopes) or ["HOUSEHOLD"]
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT item_id, name, norm_name
+                FROM shopping_items
+                WHERE status = 'open' AND scope = ANY(%s)
+                ORDER BY updated_at DESC
+                LIMIT 200
+                """,
+                (scopes,),
+            )
+            rows = cur.fetchall()
+        best_id: int | None = None
+        q_toks = [t for t in q_norm.split() if len(t) >= 2]
+        for r_id, _r_name, r_norm in rows:
+            rn = str(r_norm or "")
+            if rn == q_norm:
+                best_id = int(r_id)
+                break
+            if q_norm in rn or rn in q_norm:
+                best_id = int(r_id)
+                break
+            if q_toks and all(any(rt.startswith(qt[:4]) or qt.startswith(rt[:4]) for rt in rn.split()) for qt in q_toks):
+                best_id = int(r_id)
+                break
+        if best_id is None:
+            return {"matched": False, "item": None, "query": name}
+        if act == "remove":
+            self.delete_items([best_id], include_vaults=True)
+            return {"matched": True, "deleted": True, "item_id": best_id, "query": name}
+        updated = self.update_item(best_id, status=target_status, include_vaults=True)
+        return {"matched": True, "item": updated}
+
+    def delete_items(self, item_ids: Sequence[int], *, include_vaults: bool = False) -> dict[str, Any]:
+        ids = [int(x) for x in item_ids if str(x).isdigit()]
+        if not ids:
+            return {"deleted": 0}
+        with self.pg._tx() as cur:
+            scope_guard = "" if include_vaults else "AND scope = 'HOUSEHOLD'"
+            cur.execute(
+                f"SELECT item_id, l3_fact_id FROM shopping_items WHERE item_id = ANY(%s) {scope_guard}",
+                (ids,),
+            )
+            found = cur.fetchall()
+            del_ids = [int(r[0]) for r in found]
+            l3_ids = [int(r[1]) for r in found if r[1] is not None]
+            if l3_ids:
+                cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s) AND category = 'shopping'", (l3_ids,))
+            if del_ids:
+                cur.execute("DELETE FROM shopping_items WHERE item_id = ANY(%s)", (del_ids,))
+        if del_ids:
+            self._notify_changed()
+        return {"deleted": len(del_ids), "item_ids": del_ids}
+
+    def list_items(
+        self,
+        *,
+        status: str = "all",
+        scope: str = "",
+        category: str = "",
+        store: str = "",
+        q: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+        limit: int = 300,
+    ) -> dict[str, Any]:
+        conds: list[str] = []
+        params: list[Any] = []
+        if allowed_scopes is not None:
+            conds.append("scope = ANY(%s)")
+            params.append(list(allowed_scopes))
+        elif not include_vaults:
+            conds.append("scope = 'HOUSEHOLD'")
+        if scope and scope in VALID_SCOPES:
+            conds.append("scope = %s")
+            params.append(scope)
+        if status and status != "all":
+            conds.append("status = %s")
+            params.append(status)
+        if category and category != "all":
+            conds.append("category = %s")
+            params.append(category)
+        if store and store != "all":
+            conds.append("LOWER(store) = LOWER(%s)")
+            params.append(store)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            conds.append("(name ILIKE %s OR store ILIKE %s OR category ILIKE %s OR note ILIKE %s)")
+            params.extend([like, like, like, like])
+        if date_from and date_from.strip():
+            conds.append("created_at >= %s::date")
+            params.append(date_from.strip()[:10])
+        if date_to and date_to.strip():
+            conds.append("created_at < (%s::date + INTERVAL '1 day')")
+            params.append(date_to.strip()[:10])
+
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        lim = max(1, min(int(limit or 300), 1000))
+        with self.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT item_id, name, norm_name, quantity, unit, category, store, scope, status,
+                       priority, estimated_price, currency, added_by, source, note, l3_fact_id,
+                       created_at, bought_at, updated_at
+                FROM shopping_items
+                {where}
+                ORDER BY
+                    CASE status WHEN 'open' THEN 0 WHEN 'bought' THEN 1 ELSE 2 END,
+                    CASE priority WHEN 'urgent' THEN 0 ELSE 1 END,
+                    updated_at DESC
+                LIMIT %s
+                """,
+                (*params, lim),
+            )
+            items = [self._row_to_dict(r) for r in cur.fetchall()]
+
+            # Aggregate summary counts respecting vault visibility
+            vis_where = ""
+            vis_params: list[Any] = []
+            if allowed_scopes is not None:
+                vis_where = "WHERE scope = ANY(%s)"
+                vis_params.append(list(allowed_scopes))
+            elif not include_vaults:
+                vis_where = "WHERE scope = 'HOUSEHOLD'"
+            cur.execute(
+                f"""
+                SELECT
+                    COUNT(*) FILTER (WHERE status = 'open') AS open_cnt,
+                    COUNT(*) FILTER (WHERE status = 'open' AND priority = 'urgent') AS urgent_cnt,
+                    COUNT(*) FILTER (WHERE status = 'bought' AND bought_at >= NOW() - INTERVAL '7 days') AS bought_7d,
+                    COALESCE(SUM(estimated_price) FILTER (WHERE status = 'open'), 0) AS est_total
+                FROM shopping_items
+                {vis_where}
+                """,
+                tuple(vis_params),
+            )
+            sr = cur.fetchone() or (0, 0, 0, 0)
+            cur.execute(
+                f"""
+                SELECT DISTINCT store FROM shopping_items
+                {vis_where}
+                """,
+                tuple(vis_params),
+            )
+            stores = sorted({str(r[0]).strip() for r in cur.fetchall() if r[0] and str(r[0]).strip()})
+
+        return {
+            "items": items,
+            "summary": {
+                "open_count": int(sr[0] or 0),
+                "urgent_count": int(sr[1] or 0),
+                "bought_7d": int(sr[2] or 0),
+                "estimated_total_pln": round(float(sr[3] or 0), 2),
+            },
+            "categories": list(SHOPPING_CATEGORIES),
+            "stores": stores,
+        }
+
+    def format_for_llm_context(self, *, allowed_scopes: Sequence[str]) -> str:
+        res = self.list_items(status="open", allowed_scopes=allowed_scopes, limit=60)
+        items = res["items"]
+        if not items:
+            return "Lista zakupów jest obecnie pusta."
+        lines = [f"Otwarte pozycje na liście zakupów ({len(items)}):"]
+        for it in items[:40]:
+            qty = f" ({it['quantity']} {it['unit']})".replace(" )", ")").strip() if (it["quantity"] or it["unit"]) else ""
+            qty = f" {qty}" if qty else ""
+            st = f" [{it['store']}]" if it["store"] else ""
+            urg = " [PILNE]" if it["priority"] == "urgent" else ""
+            sc = f" (sejf {it['scope']})" if it["scope"] != "HOUSEHOLD" else ""
+            lines.append(f"- {it['name']}{qty}{st}{urg} — {it['category']}{sc}")
+        return "\n".join(lines)
+
+    def format_signal_board(self, *, scope: str = "HOUSEHOLD") -> str:
+        open_res = self.list_items(status="open", allowed_scopes=[scope], limit=80)
+        bought_res = self.list_items(status="bought", allowed_scopes=[scope], limit=10)
+        open_items = open_res["items"]
+        recent_bought = [
+            it for it in bought_res["items"]
+            if it.get("bought_at") and str(it["bought_at"])[:10] == dt.date.today().isoformat()
+        ][:6]
+
+        now_lbl = dt.datetime.now().astimezone().strftime("%d.%m %H:%M")
+        header = f"🛒 Lista zakupów (Dom) • {len(open_items)} do kupienia"
+        lines = [header, ""]
+        if not open_items:
+            lines.append("✨ Wszystko kupione — lista jest pusta.")
+        else:
+            grouped: dict[str, list[dict[str, Any]]] = {}
+            for it in open_items:
+                grp_key = f"🏪 {it['store']}" if it["store"] else f"• {it['category'].capitalize()}"
+                grouped.setdefault(grp_key, []).append(it)
+            for grp, gitems in grouped.items():
+                lines.append(grp)
+                for it in gitems:
+                    qty = f" ({(it['quantity'] + ' ' + it['unit']).strip()})" if (it["quantity"] or it["unit"]) else ""
+                    urg = " ⚡" if it["priority"] == "urgent" else ""
+                    lines.append(f"  ☐ {it['name']}{qty}{urg}")
+        if recent_bought:
+            lines.append("")
+            lines.append("Kupione dzisiaj:")
+            for it in recent_bought:
+                lines.append(f"  ☑ {it['name']}")
+        lines.append("")
+        lines.append(f"Aktualizacja: {now_lbl} (edytowane w miejscu)")
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 2. ExpenseManager (Single + Recurring + Receipt OCR Link + Analytics)
+# ---------------------------------------------------------------------------
+
+
+class ExpenseManager:
+    """Manages one-off & recurring household/private expenses + `memory_l3` category='finance'."""
+
+    def __init__(self, pg: Any, *, on_changed: Callable[[], None] | None = None) -> None:
+        self.pg = pg
+        self.on_changed = on_changed
+
+    def _notify_changed(self) -> None:
+        if self.on_changed is not None:
+            try:
+                self.on_changed()
+            except Exception:
+                pass
+
+    def _sync_l3_finance_fact(
+        self,
+        cur: Any,
+        *,
+        title: str,
+        amount: Decimal,
+        currency: str,
+        category: str,
+        merchant: str,
+        scope: str,
+        paid_by: str,
+        expense_date: dt.date,
+        source: str,
+        l3_fact_id: int | None,
+    ) -> int | None:
+        merch_s = f" w {merchant}" if merchant else ""
+        content = f"Wydatek ({expense_date.isoformat()}): {title}{merch_s} — {format_pln(amount, currency)} [{category}, płacił(a): {paid_by}]"
+        owner_id = scope.split(":", 1)[1] if scope.startswith("PRIVATE:") else (paid_by if paid_by in ("przemek", "marta") else "przemek")
+        try:
+            cur.execute("SAVEPOINT sp_l3_fin")
+            if l3_fact_id:
+                cur.execute(
+                    """
+                    UPDATE memory_l3
+                    SET content = %s, scope = %s, owner_id = %s, category = 'finance',
+                        fact_date = %s
+                    WHERE fact_id = %s
+                    RETURNING fact_id
+                    """,
+                    (content, scope, owner_id, expense_date, int(l3_fact_id)),
+                )
+                row = cur.fetchone()
+                cur.execute("RELEASE SAVEPOINT sp_l3_fin")
+                if row:
+                    return int(row[0])
+                cur.execute("SAVEPOINT sp_l3_fin")
+            cur.execute(
+                """
+                INSERT INTO memory_l3 (
+                    scope, owner_id, category, content, source, confirmed,
+                    source_occurred_at, fact_date, fact_date_source
+                )
+                VALUES (%s, %s, 'finance', %s, %s, TRUE, %s::date, %s, 'expense_ledger')
+                RETURNING fact_id
+                """,
+                (scope, owner_id, content, f"expense:{source}", expense_date, expense_date),
+            )
+            row = cur.fetchone()
+            cur.execute("RELEASE SAVEPOINT sp_l3_fin")
+            return int(row[0]) if row else None
+        except Exception as exc:
+            try:
+                cur.execute("ROLLBACK TO SAVEPOINT sp_l3_fin")
+            except Exception:
+                pass
+            log.warning("L3 finance fact sync skipped: %s", exc)
+            return l3_fact_id
+
+    @staticmethod
+    def _expense_row(r: tuple[Any, ...]) -> dict[str, Any]:
+        return {
+            "expense_id": int(r[0]),
+            "title": str(r[1]),
+            "amount": float(r[2]),
+            "currency": str(r[3] or "PLN"),
+            "category": str(r[4] or "inne"),
+            "merchant": str(r[5] or ""),
+            "scope": str(r[6] or "HOUSEHOLD"),
+            "paid_by": str(r[7] or "przemek"),
+            "expense_date": r[8].isoformat() if r[8] else None,
+            "source": str(r[9] or "manual"),
+            "receipt_asset_uri": str(r[10] or "") or None,
+            "recurring_id": int(r[11]) if r[11] is not None else None,
+            "recurring_period_key": str(r[12] or "") or None,
+            "items": list(r[13]) if isinstance(r[13], list) else [],
+            "l3_fact_id": int(r[14]) if r[14] is not None else None,
+            "notes": str(r[15] or ""),
+            "created_at": r[16].isoformat() if r[16] else None,
+            "updated_at": r[17].isoformat() if r[17] else None,
+        }
+
+    @staticmethod
+    def _recurring_row(r: tuple[Any, ...]) -> dict[str, Any]:
+        amt = float(r[2])
+        cad = str(r[8] or "monthly")
+        ic = int(r[9] or 1)
+        return {
+            "recurring_id": int(r[0]),
+            "title": str(r[1]),
+            "amount": amt,
+            "monthly_equivalent": round(monthly_equivalent(amt, cad, ic), 2),
+            "currency": str(r[3] or "PLN"),
+            "category": str(r[4] or "dom i rachunki"),
+            "merchant": str(r[5] or ""),
+            "scope": str(r[6] or "HOUSEHOLD"),
+            "paid_by": str(r[7] or "household"),
+            "cadence": cad,
+            "interval_count": ic,
+            "day_of_month": int(r[10]) if r[10] is not None else None,
+            "start_date": r[11].isoformat() if r[11] else None,
+            "end_date": r[12].isoformat() if r[12] else None,
+            "next_due_date": r[13].isoformat() if r[13] else None,
+            "auto_log": bool(r[14]),
+            "remind_days_before": int(r[15] or 0),
+            "active": bool(r[16]),
+            "notes": str(r[17] or ""),
+            "last_generated_at": r[18].isoformat() if r[18] else None,
+            "created_at": r[19].isoformat() if r[19] else None,
+            "updated_at": r[20].isoformat() if r[20] else None,
+        }
+
+    def add_expense(
+        self,
+        *,
+        title: str,
+        amount: Any,
+        currency: str = "PLN",
+        category: str = "",
+        merchant: str = "",
+        scope: str | None = None,
+        private: bool = False,
+        paid_by: str = "przemek",
+        expense_date: Any = None,
+        source: str = "manual",
+        receipt_asset_uri: str | None = None,
+        recurring_id: int | None = None,
+        recurring_period_key: str | None = None,
+        items: Sequence[Any] | None = None,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        clean_title = re.sub(r"\s+", " ", str(title or "").strip())
+        clean_merch = str(merchant or "").strip()[:120]
+        if not clean_title:
+            clean_title = f"Zakupy: {clean_merch}" if clean_merch else "Wydatek"
+        dec_amount = parse_decimal_amount(amount)
+        eff_cur = (str(currency or "PLN").strip().upper() or "PLN")[:8]
+        eff_cat = guess_expense_category(clean_title, clean_merch, category)
+        eff_payer = (str(paid_by or "przemek").strip().lower() or "przemek")[:40]
+        eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer)
+        eff_date = parse_date_safe(expense_date)
+        eff_items = list(items) if isinstance(items, (list, tuple)) else []
+        eff_notes = str(notes or "").strip()[:500]
+
+        with self.pg._tx() as cur:
+            if recurring_period_key:
+                cur.execute(
+                    """
+                    SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
+                           expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                           items_json, l3_fact_id, notes, created_at, updated_at
+                    FROM expenses WHERE recurring_period_key = %s
+                    """,
+                    (recurring_period_key,),
+                )
+                ex = cur.fetchone()
+                if ex is not None:
+                    return {**self._expense_row(ex), "duplicate": True}
+
+            cur.execute(
+                """
+                INSERT INTO expenses (
+                    title, amount, currency, category, merchant, scope, paid_by,
+                    expense_date, source, receipt_asset_uri, recurring_id,
+                    recurring_period_key, items_json, notes
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
+                          expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                          items_json, l3_fact_id, notes, created_at, updated_at
+                """,
+                (
+                    clean_title, dec_amount, eff_cur, eff_cat, clean_merch, eff_scope, eff_payer,
+                    eff_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                    json.dumps(eff_items, ensure_ascii=False), eff_notes,
+                ),
+            )
+            exp = self._expense_row(cur.fetchone())
+            l3_id = self._sync_l3_finance_fact(
+                cur,
+                title=clean_title,
+                amount=dec_amount,
+                currency=eff_cur,
+                category=eff_cat,
+                merchant=clean_merch,
+                scope=eff_scope,
+                paid_by=eff_payer,
+                expense_date=eff_date,
+                source=source,
+                l3_fact_id=None,
+            )
+            if l3_id is not None:
+                cur.execute("UPDATE expenses SET l3_fact_id = %s WHERE expense_id = %s", (l3_id, exp["expense_id"]))
+                exp["l3_fact_id"] = l3_id
+        self._notify_changed()
+        return exp
+
+    def update_expense(
+        self,
+        expense_id: int,
+        *,
+        title: str | None = None,
+        amount: Any = None,
+        currency: str | None = None,
+        category: str | None = None,
+        merchant: str | None = None,
+        scope: str | None = None,
+        paid_by: str | None = None,
+        expense_date: Any = None,
+        notes: str | None = None,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
+                       expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                       items_json, l3_fact_id, notes, created_at, updated_at
+                FROM expenses WHERE expense_id = %s
+                """,
+                (int(expense_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Nie znaleziono wydatku #{expense_id}")
+            cur_exp = self._expense_row(row)
+            if not include_vaults and cur_exp["scope"].startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
+
+            n_title = re.sub(r"\s+", " ", title.strip()) if title is not None and title.strip() else cur_exp["title"]
+            n_amt = parse_decimal_amount(amount) if amount is not None else Decimal(str(cur_exp["amount"])).quantize(Decimal("0.01"))
+            n_cur = (currency.strip().upper()[:8] if currency else cur_exp["currency"])
+            n_merch = merchant.strip()[:120] if merchant is not None else cur_exp["merchant"]
+            n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_exp["category"]
+            n_scope = scope if scope in VALID_SCOPES else cur_exp["scope"]
+            n_payer = paid_by.strip().lower()[:40] if paid_by else cur_exp["paid_by"]
+            n_date = parse_date_safe(expense_date, default=parse_date_safe(cur_exp["expense_date"]))
+            n_notes = notes.strip()[:500] if notes is not None else cur_exp["notes"]
+
+            l3_id = self._sync_l3_finance_fact(
+                cur,
+                title=n_title,
+                amount=n_amt,
+                currency=n_cur,
+                category=n_cat,
+                merchant=n_merch,
+                scope=n_scope,
+                paid_by=n_payer,
+                expense_date=n_date,
+                source=cur_exp["source"],
+                l3_fact_id=cur_exp["l3_fact_id"],
+            )
+            cur.execute(
+                """
+                UPDATE expenses
+                SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
+                    scope = %s, paid_by = %s, expense_date = %s, notes = %s, l3_fact_id = %s, updated_at = NOW()
+                WHERE expense_id = %s
+                RETURNING expense_id, title, amount, currency, category, merchant, scope, paid_by,
+                          expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                          items_json, l3_fact_id, notes, created_at, updated_at
+                """,
+                (n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_date, n_notes, l3_id, int(expense_id)),
+            )
+            out = self._expense_row(cur.fetchone())
+        self._notify_changed()
+        return out
+
+    def delete_expenses(self, expense_ids: Sequence[int], *, include_vaults: bool = False) -> dict[str, Any]:
+        ids = [int(x) for x in expense_ids if str(x).isdigit()]
+        if not ids:
+            return {"deleted": 0}
+        with self.pg._tx() as cur:
+            guard = "" if include_vaults else "AND scope = 'HOUSEHOLD'"
+            cur.execute(f"SELECT expense_id, l3_fact_id FROM expenses WHERE expense_id = ANY(%s) {guard}", (ids,))
+            found = cur.fetchall()
+            del_ids = [int(r[0]) for r in found]
+            l3_ids = [int(r[1]) for r in found if r[1] is not None]
+            if l3_ids:
+                cur.execute("DELETE FROM memory_l3 WHERE fact_id = ANY(%s) AND category = 'finance'", (l3_ids,))
+            if del_ids:
+                cur.execute("DELETE FROM expenses WHERE expense_id = ANY(%s)", (del_ids,))
+        if del_ids:
+            self._notify_changed()
+        return {"deleted": len(del_ids), "expense_ids": del_ids}
+
+    def list_expenses(
+        self,
+        *,
+        month: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        category: str = "",
+        scope: str = "",
+        paid_by: str = "",
+        source: str = "",
+        q: str = "",
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+        limit: int = 300,
+    ) -> list[dict[str, Any]]:
+        conds: list[str] = []
+        params: list[Any] = []
+        if allowed_scopes is not None:
+            conds.append("scope = ANY(%s)")
+            params.append(list(allowed_scopes))
+        elif not include_vaults:
+            conds.append("scope = 'HOUSEHOLD'")
+        if scope and scope in VALID_SCOPES:
+            conds.append("scope = %s")
+            params.append(scope)
+        if month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
+            y, m = map(int, month.strip().split("-"))
+            d0 = dt.date(y, m, 1)
+            d1 = dt.date(y, m, calendar.monthrange(y, m)[1])
+            conds.append("expense_date BETWEEN %s AND %s")
+            params.extend([d0, d1])
+        else:
+            if date_from and date_from.strip():
+                conds.append("expense_date >= %s::date")
+                params.append(date_from.strip()[:10])
+            if date_to and date_to.strip():
+                conds.append("expense_date <= %s::date")
+                params.append(date_to.strip()[:10])
+        if category and category != "all":
+            conds.append("category = %s")
+            params.append(category)
+        if paid_by and paid_by != "all":
+            conds.append("LOWER(paid_by) = LOWER(%s)")
+            params.append(paid_by)
+        if source and source != "all":
+            conds.append("source = %s")
+            params.append(source)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            conds.append("(title ILIKE %s OR merchant ILIKE %s OR category ILIKE %s OR notes ILIKE %s)")
+            params.extend([like, like, like, like])
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        lim = max(1, min(int(limit or 300), 1000))
+        with self.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT expense_id, title, amount, currency, category, merchant, scope, paid_by,
+                       expense_date, source, receipt_asset_uri, recurring_id, recurring_period_key,
+                       items_json, l3_fact_id, notes, created_at, updated_at
+                FROM expenses
+                {where}
+                ORDER BY expense_date DESC, expense_id DESC
+                LIMIT %s
+                """,
+                (*params, lim),
+            )
+            return [self._expense_row(r) for r in cur.fetchall()]
+
+    def add_recurring(
+        self,
+        *,
+        title: str,
+        amount: Any,
+        currency: str = "PLN",
+        category: str = "",
+        merchant: str = "",
+        scope: str | None = None,
+        private: bool = False,
+        paid_by: str = "household",
+        cadence: str = "monthly",
+        interval_count: int = 1,
+        day_of_month: int | None = None,
+        start_date: Any = None,
+        end_date: Any = None,
+        next_due_date: Any = None,
+        auto_log: bool = True,
+        remind_days_before: int = 3,
+        notes: str = "",
+    ) -> dict[str, Any]:
+        clean_title = re.sub(r"\s+", " ", str(title or "").strip())
+        if not clean_title:
+            raise ValueError("Podaj nazwę wydatku powtarzalnego")
+        dec_amt = parse_decimal_amount(amount)
+        cad = (cadence or "monthly").strip().lower()
+        if cad not in RECURRING_CADENCES:
+            raise ValueError(f"Nieobsługiwana częstotliwość: {cadence!r}")
+        ic = max(1, min(int(interval_count or 1), 24))
+        eff_merch = str(merchant or "").strip()[:120]
+        eff_cat = guess_expense_category(clean_title, eff_merch, category or "dom i rachunki")
+        eff_payer = (str(paid_by or "household").strip().lower() or "household")[:40]
+        eff_scope = normalize_scope(scope, private=private, requester_id=eff_payer if eff_payer in ("przemek", "marta") else "przemek")
+        sd = parse_date_safe(start_date, default=dt.date.today())
+        ed = parse_date_safe(end_date) if end_date else None
+        dom = max(1, min(31, int(day_of_month))) if day_of_month not in (None, "") else (sd.day if cad in ("monthly", "quarterly", "yearly") else None)
+        if next_due_date:
+            nd = parse_date_safe(next_due_date)
+        elif dom and cad in ("monthly", "quarterly", "yearly"):
+            last_d = calendar.monthrange(sd.year, sd.month)[1]
+            cand = dt.date(sd.year, sd.month, min(dom, last_d))
+            nd = cand if cand >= sd else advance_due_date(cand, cad, interval_count=ic, day_of_month=dom)
+        else:
+            nd = sd
+        rem_days = max(0, min(30, int(remind_days_before if remind_days_before is not None else 3)))
+
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                INSERT INTO recurring_expenses (
+                    title, amount, currency, category, merchant, scope, paid_by,
+                    cadence, interval_count, day_of_month, start_date, end_date,
+                    next_due_date, auto_log, remind_days_before, active, notes
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s)
+                RETURNING recurring_id, title, amount, currency, category, merchant, scope, paid_by,
+                          cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
+                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                """,
+                (
+                    clean_title, dec_amt, (currency or "PLN").strip().upper()[:8], eff_cat, eff_merch,
+                    eff_scope, eff_payer, cad, ic, dom, sd, ed, nd, bool(auto_log), rem_days, str(notes or "").strip()[:500],
+                ),
+            )
+            rec = self._recurring_row(cur.fetchone())
+        self._notify_changed()
+        return rec
+
+    def update_recurring(
+        self,
+        recurring_id: int,
+        *,
+        title: str | None = None,
+        amount: Any = None,
+        currency: str | None = None,
+        category: str | None = None,
+        merchant: str | None = None,
+        scope: str | None = None,
+        paid_by: str | None = None,
+        cadence: str | None = None,
+        interval_count: int | None = None,
+        day_of_month: Any = ...,
+        next_due_date: Any = None,
+        auto_log: bool | None = None,
+        remind_days_before: int | None = None,
+        active: bool | None = None,
+        notes: str | None = None,
+        include_vaults: bool = True,
+    ) -> dict[str, Any]:
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT recurring_id, title, amount, currency, category, merchant, scope, paid_by,
+                       cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
+                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                FROM recurring_expenses WHERE recurring_id = %s
+                """,
+                (int(recurring_id),),
+            )
+            row = cur.fetchone()
+            if row is None:
+                raise FileNotFoundError(f"Nie znaleziono wydatku powtarzalnego #{recurring_id}")
+            cur_r = self._recurring_row(row)
+            if not include_vaults and cur_r["scope"].startswith("PRIVATE:"):
+                raise PermissionError("Brak dostępu do wydatku w sejfie (wymagany tryb DEBUG)")
+
+            n_title = re.sub(r"\s+", " ", title.strip()) if title is not None and title.strip() else cur_r["title"]
+            n_amt = parse_decimal_amount(amount) if amount is not None else Decimal(str(cur_r["amount"])).quantize(Decimal("0.01"))
+            n_cur = currency.strip().upper()[:8] if currency else cur_r["currency"]
+            n_merch = merchant.strip()[:120] if merchant is not None else cur_r["merchant"]
+            n_cat = guess_expense_category(n_title, n_merch, category) if category is not None else cur_r["category"]
+            n_scope = scope if scope in VALID_SCOPES else cur_r["scope"]
+            n_payer = paid_by.strip().lower()[:40] if paid_by else cur_r["paid_by"]
+            n_cad = cadence.strip().lower() if (cadence and cadence.strip().lower() in RECURRING_CADENCES) else cur_r["cadence"]
+            n_ic = max(1, min(24, int(interval_count))) if interval_count is not None else cur_r["interval_count"]
+            if day_of_month is ...:
+                n_dom = cur_r["day_of_month"]
+            elif day_of_month in (None, ""):
+                n_dom = None
+            else:
+                n_dom = max(1, min(31, int(day_of_month)))
+            n_due = parse_date_safe(next_due_date, default=parse_date_safe(cur_r["next_due_date"]))
+            n_auto = bool(auto_log) if auto_log is not None else cur_r["auto_log"]
+            n_rem = max(0, min(30, int(remind_days_before))) if remind_days_before is not None else cur_r["remind_days_before"]
+            n_act = bool(active) if active is not None else cur_r["active"]
+            n_notes = notes.strip()[:500] if notes is not None else cur_r["notes"]
+
+            cur.execute(
+                """
+                UPDATE recurring_expenses
+                SET title = %s, amount = %s, currency = %s, category = %s, merchant = %s,
+                    scope = %s, paid_by = %s, cadence = %s, interval_count = %s, day_of_month = %s,
+                    next_due_date = %s, auto_log = %s, remind_days_before = %s, active = %s, notes = %s,
+                    updated_at = NOW()
+                WHERE recurring_id = %s
+                RETURNING recurring_id, title, amount, currency, category, merchant, scope, paid_by,
+                          cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
+                          auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                """,
+                (
+                    n_title, n_amt, n_cur, n_cat, n_merch, n_scope, n_payer, n_cad, n_ic,
+                    n_dom, n_due, n_auto, n_rem, n_act, n_notes, int(recurring_id),
+                ),
+            )
+            out = self._recurring_row(cur.fetchone())
+        self._notify_changed()
+        return out
+
+    def delete_recurring(self, recurring_ids: Sequence[int], *, include_vaults: bool = False) -> dict[str, Any]:
+        ids = [int(x) for x in recurring_ids if str(x).isdigit()]
+        if not ids:
+            return {"deleted": 0}
+        with self.pg._tx() as cur:
+            guard = "" if include_vaults else "AND scope = 'HOUSEHOLD'"
+            cur.execute(f"DELETE FROM recurring_expenses WHERE recurring_id = ANY(%s) {guard} RETURNING recurring_id", (ids,))
+            deleted = [int(r[0]) for r in cur.fetchall()]
+        if deleted:
+            self._notify_changed()
+        return {"deleted": len(deleted), "recurring_ids": deleted}
+
+    def list_recurring(
+        self,
+        *,
+        active_only: bool = False,
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+    ) -> list[dict[str, Any]]:
+        conds: list[str] = []
+        params: list[Any] = []
+        if allowed_scopes is not None:
+            conds.append("scope = ANY(%s)")
+            params.append(list(allowed_scopes))
+        elif not include_vaults:
+            conds.append("scope = 'HOUSEHOLD'")
+        if active_only:
+            conds.append("active = TRUE")
+        where = ("WHERE " + " AND ".join(conds)) if conds else ""
+        with self.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT recurring_id, title, amount, currency, category, merchant, scope, paid_by,
+                       cadence, interval_count, day_of_month, start_date, end_date, next_due_date,
+                       auto_log, remind_days_before, active, notes, last_generated_at, created_at, updated_at
+                FROM recurring_expenses
+                {where}
+                ORDER BY active DESC, next_due_date ASC, recurring_id ASC
+                """,
+                tuple(params),
+            )
+            return [self._recurring_row(r) for r in cur.fetchall()]
+
+    def log_recurring_now(self, recurring_id: int, *, as_of: dt.date | None = None, include_vaults: bool = True) -> dict[str, Any]:
+        """Materialize one occurrence of a recurring expense immediately and advance `next_due_date`."""
+        recs = self.list_recurring(include_vaults=include_vaults)
+        rec = next((r for r in recs if r["recurring_id"] == int(recurring_id)), None)
+        if rec is None:
+            raise FileNotFoundError(f"Nie znaleziono wydatku powtarzalnego #{recurring_id}")
+        due_d = as_of or parse_date_safe(rec["next_due_date"])
+        pkey = f"rec:{rec['recurring_id']}:{due_d.isoformat()}"
+        created = self.add_expense(
+            title=rec["title"],
+            amount=rec["amount"],
+            currency=rec["currency"],
+            category=rec["category"],
+            merchant=rec["merchant"],
+            scope=rec["scope"],
+            paid_by=rec["paid_by"],
+            expense_date=due_d,
+            source="recurring",
+            recurring_id=rec["recurring_id"],
+            recurring_period_key=pkey,
+            notes=rec["notes"],
+        )
+        next_d = advance_due_date(
+            due_d, rec["cadence"], interval_count=rec["interval_count"], day_of_month=rec["day_of_month"]
+        )
+        end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
+        still_active = False if (end_d and next_d > end_d) else True
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                UPDATE recurring_expenses
+                SET next_due_date = %s, last_generated_at = NOW(), active = %s, updated_at = NOW()
+                WHERE recurring_id = %s
+                """,
+                (next_d, still_active, rec["recurring_id"]),
+            )
+        self._notify_changed()
+        return {"expense": created, "next_due_date": next_d.isoformat(), "active": still_active}
+
+    def materialize_due_recurring(self, *, today: dt.date | None = None) -> dict[str, Any]:
+        """Idempotently materialize all due `auto_log=True` recurring expenses and return upcoming bills for reminders."""
+        ref_today = today or dt.date.today()
+        generated: list[dict[str, Any]] = []
+        upcoming_reminders: list[dict[str, Any]] = []
+        recs = self.list_recurring(active_only=True, include_vaults=True)
+        for rec in recs:
+            due = parse_date_safe(rec["next_due_date"])
+            end_d = parse_date_safe(rec["end_date"]) if rec.get("end_date") else None
+            if end_d and due > end_d:
+                continue
+            # Catch up at most 3 missed periods safely
+            loops = 0
+            while rec["auto_log"] and due <= ref_today and loops < 3:
+                if end_d and due > end_d:
+                    break
+                r = self.log_recurring_now(rec["recurring_id"], as_of=due, include_vaults=True)
+                generated.append(r["expense"])
+                due = parse_date_safe(r["next_due_date"])
+                loops += 1
+            rem_days = int(rec.get("remind_days_before") or 0)
+            days_until = (due - ref_today).days
+            if rem_days > 0 and 0 <= days_until <= rem_days:
+                upcoming_reminders.append(
+                    {
+                        "recurring_id": rec["recurring_id"],
+                        "title": rec["title"],
+                        "amount": rec["amount"],
+                        "currency": rec["currency"],
+                        "due_date": due.isoformat(),
+                        "days_until": days_until,
+                        "scope": rec["scope"],
+                        "paid_by": rec["paid_by"],
+                        "auto_log": rec["auto_log"],
+                    }
+                )
+        return {"generated": generated, "generated_count": len(generated), "upcoming_reminders": upcoming_reminders}
+
+    def get_analytics(
+        self,
+        *,
+        month: str = "",
+        months_back: int = 6,
+        include_vaults: bool = False,
+        allowed_scopes: Sequence[str] | None = None,
+        scope: str = "",
+    ) -> dict[str, Any]:
+        today = dt.date.today()
+        if month and re.fullmatch(r"\d{4}-\d{2}", month.strip()):
+            y, m = map(int, month.strip().split("-"))
+        else:
+            y, m = today.year, today.month
+        eff_month = f"{y:04d}-{m:02d}"
+
+        month_items = self.list_expenses(
+            month=eff_month,
+            scope=scope,
+            include_vaults=include_vaults,
+            allowed_scopes=allowed_scopes,
+            limit=1000,
+        )
+        total = round(sum(x["amount"] for x in month_items), 2)
+        recurring_actual = round(sum(x["amount"] for x in month_items if x.get("recurring_id") or x.get("source") == "recurring"), 2)
+        one_off = round(total - recurring_actual, 2)
+
+        by_cat: dict[str, dict[str, Any]] = {}
+        by_payer: dict[str, float] = {}
+        for x in month_items:
+            c = x["category"]
+            entry = by_cat.setdefault(c, {"category": c, "amount": 0.0, "count": 0})
+            entry["amount"] = round(entry["amount"] + x["amount"], 2)
+            entry["count"] += 1
+            pb = x["paid_by"] or "household"
+            by_payer[pb] = round(by_payer.get(pb, 0.0) + x["amount"], 2)
+        cat_list = sorted(by_cat.values(), key=lambda z: z["amount"], reverse=True)
+        for c in cat_list:
+            c["pct"] = round((c["amount"] / total) * 100.0, 1) if total > 0 else 0.0
+
+        # Active recurring commitment (normalized monthly equivalent) + upcoming 14 days
+        recs = self.list_recurring(
+            active_only=True,
+            include_vaults=include_vaults,
+            allowed_scopes=allowed_scopes,
+        )
+        if scope and scope in VALID_SCOPES:
+            recs = [r for r in recs if r["scope"] == scope]
+        monthly_commitment = round(sum(r["monthly_equivalent"] for r in recs), 2)
+        upcoming_14d = [
+            {**r, "days_until": (parse_date_safe(r["next_due_date"]) - today).days}
+            for r in recs
+            if -2 <= (parse_date_safe(r["next_due_date"]) - today).days <= 14
+        ]
+
+        # N-month trend (single grouped query)
+        trend_months: list[str] = []
+        base_m = y * 12 + (m - 1)
+        for delta in range(max(1, min(int(months_back), 12)) - 1, -1, -1):
+            ty, tm = divmod(base_m - delta, 12)
+            trend_months.append(f"{ty:04d}-{tm + 1:02d}")
+        trend_map = {mk: 0.0 for mk in trend_months}
+        start_trend = dt.date(int(trend_months[0][:4]), int(trend_months[0][5:7]), 1)
+        end_trend = dt.date(y, m, calendar.monthrange(y, m)[1])
+
+        conds = ["expense_date BETWEEN %s AND %s"]
+        params: list[Any] = [start_trend, end_trend]
+        if allowed_scopes is not None:
+            conds.append("scope = ANY(%s)")
+            params.append(list(allowed_scopes))
+        elif not include_vaults:
+            conds.append("scope = 'HOUSEHOLD'")
+        if scope and scope in VALID_SCOPES:
+            conds.append("scope = %s")
+            params.append(scope)
+        with self.pg._tx() as cur:
+            cur.execute(
+                f"""
+                SELECT TO_CHAR(expense_date, 'YYYY-MM') AS ym, COALESCE(SUM(amount), 0)
+                FROM expenses
+                WHERE {' AND '.join(conds)}
+                GROUP BY ym
+                """,
+                tuple(params),
+            )
+            for ym, val in cur.fetchall():
+                if str(ym) in trend_map:
+                    trend_map[str(ym)] = round(float(val or 0), 2)
+
+        return {
+            "month": eff_month,
+            "total_pln": total,
+            "one_off_pln": one_off,
+            "recurring_actual_pln": recurring_actual,
+            "recurring_monthly_commitment_pln": monthly_commitment,
+            "expenses_count": len(month_items),
+            "recurring_active_count": len(recs),
+            "by_category": cat_list,
+            "by_payer": [{"paid_by": k, "amount": v} for k, v in sorted(by_payer.items(), key=lambda kv: kv[1], reverse=True)],
+            "upcoming_14d": upcoming_14d,
+            "trend": [{"month": mk, "total_pln": trend_map[mk]} for mk in trend_months],
+            "categories": list(EXPENSE_CATEGORIES),
+        }
+
+    def format_for_llm_context(self, *, allowed_scopes: Sequence[str], month: str = "") -> str:
+        an = self.get_analytics(month=month, allowed_scopes=allowed_scopes)
+        lines = [
+            f"Wydatki za {an['month']}: łącznie {format_pln(an['total_pln'])} "
+            f"(jednorazowe: {format_pln(an['one_off_pln'])}, powtarzalne zaksięgowane: {format_pln(an['recurring_actual_pln'])}, "
+            f"liczba wpisów: {an['expenses_count']}).",
+            f"Stałe miesięczne zobowiązania (aktywnych reguł: {an['recurring_active_count']}): ok. {format_pln(an['recurring_monthly_commitment_pln'])}/mies.",
+        ]
+        if an["by_category"]:
+            top = ", ".join(f"{c['category']}: {format_pln(c['amount'])} ({c['pct']}%)" for c in an["by_category"][:6])
+            lines.append(f"Główne kategorie: {top}.")
+        if an["upcoming_14d"]:
+            ups = ", ".join(f"{u['title']} {format_pln(u['amount'])} ({u['next_due_date']})" for u in an["upcoming_14d"][:5])
+            lines.append(f"Najbliższe stałe rachunki (14 dni): {ups}.")
+        return "\n".join(lines)
+
+    def format_signal_board(self, *, month: str = "", scope: str = "HOUSEHOLD") -> str:
+        an = self.get_analytics(month=month, allowed_scopes=[scope])
+        recent = self.list_expenses(month=an["month"], allowed_scopes=[scope], limit=5)
+        now_lbl = dt.datetime.now().astimezone().strftime("%d.%m %H:%M")
+        lines = [
+            f"💰 Wydatki domu ({an['month']}) • łącznie: {format_pln(an['total_pln'])}",
+            f"Jednorazowe: {format_pln(an['one_off_pln'])} | Stałe: {format_pln(an['recurring_actual_pln'])} (plan/mies.: ~{format_pln(an['recurring_monthly_commitment_pln'])})",
+        ]
+        if an["by_category"]:
+            lines.append("")
+            lines.append("Kategorie:")
+            for c in an["by_category"][:5]:
+                lines.append(f"  • {c['category'].capitalize()}: {format_pln(c['amount'])} ({c['pct']}%)")
+        if recent:
+            lines.append("")
+            lines.append("Ostatnie wydatki:")
+            for r in recent[:4]:
+                merch = f" ({r['merchant']})" if r["merchant"] else ""
+                lines.append(f"  • {r['expense_date'][5:]} {r['title']}{merch} — {format_pln(r['amount'], r['currency'])}")
+        if an["upcoming_14d"]:
+            lines.append("")
+            lines.append("Nadchodzące rachunki:")
+            for u in an["upcoming_14d"][:3]:
+                lines.append(f"  ⏳ {u['next_due_date'][5:]} {u['title']} — {format_pln(u['amount'], u['currency'])}")
+        lines.append("")
+        lines.append(f"Aktualizacja: {now_lbl} (edytowane w miejscu)")
+        return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# 3. SignalHouseholdBoard (In-Place Editing via `edit_timestamp` — Zero Spam!)
+# ---------------------------------------------------------------------------
+
+
+class SignalHouseholdBoard:
+    """Sends & edits persistent in-place messages on the household Signal group to prevent message noise.
+
+    Follows Signal Protocol edit rules strictly:
+    - Always targets `original_timestamp` (root message anchor), never a subsequent edit timestamp.
+    - Rotates cleanly to a fresh message once `edit_count >= 9` or `age >= 22h` (or if Signal rejects edit).
+    - Records every outbound text + timestamp in Redis anti-loop cache so SignalChatWorker ignores sync echoes.
+    """
+
+    def __init__(
+        self,
+        *,
+        signal_connector: Any,
+        pg: Any = None,
+        redis_client: Any = None,
+        echo_recorder: Callable[[Any, str, str, int | None], None] | None = None,
+    ) -> None:
+        self.signal = signal_connector
+        self.pg = pg
+        self.redis = redis_client
+        self._echo_recorder = echo_recorder
+        self._mem_boards: dict[str, dict[str, Any]] = {}
+
+    def _record_echo(self, target: str, text: str, ts: int | None) -> None:
+        if self._echo_recorder is not None:
+            try:
+                self._echo_recorder(self.redis, target, text, ts)
+                return
+            except Exception:
+                pass
+        try:
+            from .signal_worker import record_signal_outbound_echo  # noqa: PLC0415
+
+            record_signal_outbound_echo(self.redis, target, text, timestamp=ts)
+        except Exception:
+            pass
+
+    def _load_board(self, board_key: str) -> dict[str, Any] | None:
+        if self.pg is not None and hasattr(self.pg, "_tx"):
+            try:
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT board_key, target_chat, is_group, original_timestamp, last_timestamp,
+                               edit_count, content_text, entries_json, created_at, updated_at
+                        FROM signal_editable_messages
+                        WHERE board_key = %s
+                        """,
+                        (board_key,),
+                    )
+                    r = cur.fetchone()
+                if r is not None:
+                    return {
+                        "board_key": str(r[0]),
+                        "target_chat": str(r[1]),
+                        "is_group": bool(r[2]),
+                        "original_timestamp": int(r[3]),
+                        "last_timestamp": int(r[4]),
+                        "edit_count": int(r[5] or 0),
+                        "content_text": str(r[6] or ""),
+                        "entries": list(r[7]) if isinstance(r[7], list) else [],
+                        "created_at": r[8],
+                        "updated_at": r[9],
+                    }
+            except Exception as exc:
+                log.debug("Could not load signal_editable_messages(%s): %s", board_key, exc)
+        return self._mem_boards.get(board_key)
+
+    def _save_board(
+        self,
+        *,
+        board_key: str,
+        target_chat: str,
+        is_group: bool,
+        original_timestamp: int,
+        last_timestamp: int,
+        edit_count: int,
+        content_text: str,
+        entries: list[dict[str, Any]],
+        created_at: dt.datetime | None = None,
+    ) -> None:
+        now_utc = dt.datetime.now(dt.timezone.utc)
+        rec = {
+            "board_key": board_key,
+            "target_chat": target_chat,
+            "is_group": bool(is_group),
+            "original_timestamp": int(original_timestamp),
+            "last_timestamp": int(last_timestamp),
+            "edit_count": int(edit_count),
+            "content_text": content_text,
+            "entries": list(entries),
+            "created_at": created_at or now_utc,
+            "updated_at": now_utc,
+        }
+        self._mem_boards[board_key] = rec
+        if self.pg is not None and hasattr(self.pg, "_tx"):
+            try:
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO signal_editable_messages (
+                            board_key, target_chat, is_group, original_timestamp, last_timestamp,
+                            edit_count, content_text, entries_json, created_at, updated_at
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, NOW())
+                        ON CONFLICT (board_key) DO UPDATE SET
+                            target_chat = EXCLUDED.target_chat,
+                            is_group = EXCLUDED.is_group,
+                            original_timestamp = EXCLUDED.original_timestamp,
+                            last_timestamp = EXCLUDED.last_timestamp,
+                            edit_count = EXCLUDED.edit_count,
+                            content_text = EXCLUDED.content_text,
+                            entries_json = EXCLUDED.entries_json,
+                            created_at = EXCLUDED.created_at,
+                            updated_at = NOW()
+                        """,
+                        (
+                            board_key, target_chat, bool(is_group), int(original_timestamp), int(last_timestamp),
+                            int(edit_count), content_text, json.dumps(entries, ensure_ascii=False),
+                            rec["created_at"],
+                        ),
+                    )
+            except Exception as exc:
+                log.debug("Could not persist signal_editable_messages(%s): %s", board_key, exc)
+
+    def list_boards(self) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        if self.pg is not None and hasattr(self.pg, "_tx"):
+            try:
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT board_key, target_chat, is_group, original_timestamp, last_timestamp,
+                               edit_count, content_text, created_at, updated_at
+                        FROM signal_editable_messages
+                        ORDER BY updated_at DESC
+                        LIMIT 30
+                        """
+                    )
+                    for r in cur.fetchall():
+                        out.append(
+                            {
+                                "board_key": str(r[0]),
+                                "target_chat": str(r[1]),
+                                "is_group": bool(r[2]),
+                                "original_timestamp": int(r[3]),
+                                "last_timestamp": int(r[4]),
+                                "edit_count": int(r[5] or 0),
+                                "preview": str(r[6] or "")[:180],
+                                "created_at": r[7].isoformat() if r[7] else None,
+                                "updated_at": r[8].isoformat() if r[8] else None,
+                            }
+                        )
+                    return out
+            except Exception:
+                pass
+        return out
+
+    def upsert_board_message(
+        self,
+        *,
+        board_key: str,
+        target_chat: str,
+        text: str,
+        is_group: bool = True,
+        entries: list[dict[str, Any]] | None = None,
+        force_new: bool = False,
+        now: dt.datetime | None = None,
+    ) -> dict[str, Any]:
+        """Edit an active Signal board message in-place via `edit_timestamp`, or post a fresh anchor if needed."""
+        if self.signal is None:
+            return {"status": "no_connector", "edited": False}
+        now_utc = now or dt.datetime.now(dt.timezone.utc)
+        canonical_target = (
+            self.signal.resolve_send_group_id(target_chat)
+            if is_group and hasattr(self.signal, "resolve_send_group_id")
+            else target_chat
+        )
+        prev = None if force_new else self._load_board(board_key)
+        can_edit = False
+        if prev is not None and prev.get("target_chat") == canonical_target and int(prev.get("original_timestamp") or 0) > 0:
+            created = prev.get("created_at")
+            if isinstance(created, dt.datetime):
+                age_s = (now_utc - (created if created.tzinfo else created.replace(tzinfo=dt.timezone.utc))).total_seconds()
+            else:
+                age_s = max(0.0, now_utc.timestamp() - (int(prev["original_timestamp"]) / 1000.0))
+            if age_s < SIGNAL_MAX_EDIT_AGE_S and int(prev.get("edit_count") or 0) < SIGNAL_MAX_EDITS_PER_ANCHOR:
+                can_edit = True
+
+        # Pre-record anti-loop echo BEFORE sending so ultra-fast syncMessage echo is always ignored
+        self._record_echo(canonical_target, text, None)
+
+        if can_edit and prev is not None:
+            anchor_ts = int(prev["original_timestamp"])
+            try:
+                res = self.signal.send_message(
+                    canonical_target,
+                    text,
+                    is_group=is_group,
+                    edit_timestamp=anchor_ts,
+                )
+                new_ts = int(res.get("timestamp") or int(now_utc.timestamp() * 1000)) if isinstance(res, dict) else int(now_utc.timestamp() * 1000)
+                self._record_echo(canonical_target, text, new_ts)
+                if isinstance(res, dict) and res.get("status") != "dry_run":
+                    self._save_board(
+                        board_key=board_key,
+                        target_chat=canonical_target,
+                        is_group=is_group,
+                        original_timestamp=anchor_ts,
+                        last_timestamp=new_ts,
+                        edit_count=int(prev.get("edit_count") or 0) + 1,
+                        content_text=text,
+                        entries=entries if entries is not None else list(prev.get("entries") or []),
+                        created_at=prev.get("created_at") if isinstance(prev.get("created_at"), dt.datetime) else now_utc,
+                    )
+                return {**(res if isinstance(res, dict) else {"status": "ok"}), "edited": True, "anchor_timestamp": anchor_ts}
+            except TypeError:
+                # Mock/legacy connector without `edit_timestamp` kwarg -> fall through cleanly
+                pass
+            except Exception as exc:
+                log.info("Signal in-place edit for %s (anchor=%s) failed (%s); falling back to new message", board_key, anchor_ts, exc)
+
+        # Fresh anchor message
+        try:
+            res = self.signal.send_message(canonical_target, text, is_group=is_group)
+        except TypeError:
+            res = self.signal.send_message(canonical_target, text)
+        sent_ts = int(res.get("timestamp") or int(now_utc.timestamp() * 1000)) if isinstance(res, dict) else int(now_utc.timestamp() * 1000)
+        self._record_echo(canonical_target, text, sent_ts)
+        if isinstance(res, dict) and res.get("status") != "dry_run":
+            self._save_board(
+                board_key=board_key,
+                target_chat=canonical_target,
+                is_group=is_group,
+                original_timestamp=sent_ts,
+                last_timestamp=sent_ts,
+                edit_count=0,
+                content_text=text,
+                entries=entries if entries is not None else [],
+                created_at=now_utc,
+            )
+        return {**(res if isinstance(res, dict) else {"status": "ok"}), "edited": False, "anchor_timestamp": sent_ts}
+
+    def post_or_update_household_feed(
+        self,
+        *,
+        target_chat: str,
+        text: str,
+        entry_key: str = "",
+        title: str = "",
+        icon: str = "🔔",
+        is_group: bool = True,
+        board_prefix: str = "household:feed",
+        max_entries: int = 10,
+        now: dt.datetime | None = None,
+    ) -> dict[str, Any]:
+        """Update ONE rolling daily household message in-place instead of posting separate messages one after another."""
+        now_loc = (now or dt.datetime.now().astimezone()).astimezone()
+        day_iso = now_loc.strftime("%Y-%m-%d")
+        day_pl = now_loc.strftime("%d.%m.%Y")
+        hm = now_loc.strftime("%H:%M")
+        board_key = f"{board_prefix}:{day_iso}"
+
+        prev = self._load_board(board_key)
+        entries: list[dict[str, Any]] = []
+        if prev is not None:
+            entries = [e for e in (prev.get("entries") or []) if isinstance(e, dict)]
+
+        clean_body = (text or "").strip()
+        # Strip redundant leading "🔔 " if already prepended by caller
+        if icon and clean_body.startswith(icon):
+            clean_body = clean_body[len(icon) :].strip()
+        ekey = (entry_key or f"e:{hm}:{clean_body[:40]}").strip()
+        new_entry = {"key": ekey, "time": hm, "icon": icon, "title": title.strip(), "body": clean_body}
+
+        replaced = False
+        for idx, existing in enumerate(entries):
+            if existing.get("key") == ekey:
+                entries[idx] = new_entry
+                replaced = True
+                break
+        if not replaced:
+            entries.append(new_entry)
+        entries = entries[-max(1, int(max_entries)) :]
+
+        # Render compact single household message
+        if len(entries) == 1:
+            e0 = entries[0]
+            rendered = f"{e0['icon']} {e0['body']}".strip() if e0.get("icon") else e0["body"]
+        else:
+            lines = [f"🏠 Alfred — Aktualności dnia ({day_pl})", ""]
+            for e in entries:
+                prefix = f"{e.get('icon') or '•'} [{e.get('time') or ''}]"
+                lines.append(f"{prefix} {e.get('body') or ''}".strip())
+            lines.append("")
+            lines.append(f"Ostatnia aktualizacja: {hm} (edytowane w miejscu)")
+            rendered = "\n".join(lines)
+
+        return self.upsert_board_message(
+            board_key=board_key,
+            target_chat=target_chat,
+            text=rendered,
+            is_group=is_group,
+            entries=entries,
+            now=now_loc.astimezone(dt.timezone.utc),
+        )

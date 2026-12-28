@@ -30,6 +30,7 @@ if str(REPO_ROOT / "prompts") not in sys.path:
 import loader as prompt_loader  # noqa: E402
 
 from .egress import sanitize_untrusted
+from .household_ledger import ExpenseManager, ShoppingListManager, format_pln
 from .llm_client import LocalLLMClient
 from .privacy import L3Fact, PrivacyState, allowed_scopes_for_turn, filter_l3_facts
 from .priority_guard import get_priority_guard
@@ -236,6 +237,8 @@ class TurnHandler:
         on_forget: Callable[[str, int], None] | None = None,
         on_private_mode: Callable[[str, bool], None] | None = None,
         on_calendar_changed: Callable[[], None] | None = None,
+        on_shopping_changed: Callable[[], None] | None = None,
+        on_expense_changed: Callable[[], None] | None = None,
     ) -> None:
         self.local_llm = local_llm
         self.safety = safety
@@ -247,6 +250,8 @@ class TurnHandler:
         self.on_forget = on_forget
         self.on_private_mode = on_private_mode
         self.on_calendar_changed = on_calendar_changed
+        self.on_shopping_changed = on_shopping_changed
+        self.on_expense_changed = on_expense_changed
 
     def handle_turn(
         self,
@@ -588,6 +593,9 @@ class TurnHandler:
                 elif name == "update_shopping_list":
                     if voice_access == "none":
                         raise SecurityViolationError("voice_access='none' cannot update shopping list")
+                elif name == "log_expense":
+                    if voice_access != "full":
+                        raise SecurityViolationError("Tylko domownicy mogą zapisywać wydatki")
                 elif name == "create_calendar_event":
                     if voice_access != "full":
                         raise SecurityViolationError("Tylko domownicy mogą dodawać wydarzenia do kalendarza")
@@ -596,6 +604,87 @@ class TurnHandler:
             except SecurityViolationError as exc:
                 blocked.append(f"{name}: {exc}")
                 self._log_action(requester_id, channel, name, args, str(exc), blocked=True)
+                continue
+
+            if name == "update_shopping_list" and self.pg is not None and hasattr(self.pg, "_tx"):
+                try:
+                    smgr = ShoppingListManager(self.pg, on_changed=self.on_shopping_changed)
+                    act = str(args.get("action") or "add").strip().lower()
+                    item_txt = str(args.get("item") or "").strip()
+                    is_priv = bool(args.get("private", False)) and channel == "private"
+                    allowed_sc = list(allowed_scopes_for_turn(privacy, channel=channel, requester_id=requester_id)) or ["HOUSEHOLD"]
+                    if act == "add":
+                        sres = smgr.add_item(
+                            item_txt,
+                            quantity=str(args.get("quantity") or ""),
+                            store=str(args.get("store") or ""),
+                            category=str(args.get("category") or ""),
+                            priority=str(args.get("priority") or "normal"),
+                            private=is_priv,
+                            added_by=requester_id,
+                            source="signal" if channel == "private" else "voice",
+                        )
+                        qty_s = f" ({sres['quantity']})" if sres.get("quantity") else ""
+                        st_s = f" [{sres['store']}]" if sres.get("store") else ""
+                        cal_confirmations.append(f"Dodałem „{sres['name']}{qty_s}{st_s}” do listy zakupów.")
+                    else:
+                        sres = smgr.mark_by_name(item_txt, action=act, allowed_scopes=allowed_sc)
+                        if sres.get("matched"):
+                            verb = "Odhaczyłem" if act == "done" else "Usunąłem"
+                            cal_confirmations.append(f"{verb} „{item_txt}” z listy zakupów.")
+                        else:
+                            cal_confirmations.append(f"Nie znalazłem „{item_txt}” na liście zakupów.")
+                    if self.tool_executor is not None:
+                        try:
+                            self.tool_executor(name, args)
+                        except Exception:
+                            pass
+                    executed.append({"tool": name, "args": args, "result": sres})
+                    self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                except Exception as exc:
+                    cal_errors.append(f"Błąd listy zakupów: {exc}")
+                    self._log_action(requester_id, channel, name, args, f"error: {exc}", blocked=False)
+                continue
+
+            if name == "log_expense" and self.pg is not None and hasattr(self.pg, "_tx"):
+                try:
+                    emgr = ExpenseManager(self.pg, on_changed=self.on_expense_changed)
+                    is_priv = bool(args.get("private", False)) and channel == "private"
+                    if bool(args.get("recurring", False)):
+                        eres = emgr.add_recurring(
+                            title=str(args.get("title") or "Stały wydatek"),
+                            amount=args.get("amount"),
+                            currency=str(args.get("currency") or "PLN"),
+                            category=str(args.get("category") or ""),
+                            merchant=str(args.get("merchant") or ""),
+                            private=is_priv,
+                            paid_by=requester_id,
+                            cadence=str(args.get("cadence") or "monthly"),
+                            day_of_month=args.get("day_of_month"),
+                        )
+                        cal_confirmations.append(
+                            f"Dodałem wydatek powtarzalny „{eres['title']}” — {format_pln(eres['amount'], eres['currency'])} ({eres['cadence']})."
+                        )
+                    else:
+                        eres = emgr.add_expense(
+                            title=str(args.get("title") or "Wydatek"),
+                            amount=args.get("amount"),
+                            currency=str(args.get("currency") or "PLN"),
+                            category=str(args.get("category") or ""),
+                            merchant=str(args.get("merchant") or ""),
+                            private=is_priv,
+                            paid_by=requester_id,
+                            expense_date=args.get("expense_date") or None,
+                            source="signal" if channel == "private" else "voice",
+                        )
+                        cal_confirmations.append(
+                            f"Zapisałem wydatek „{eres['title']}” — {format_pln(eres['amount'], eres['currency'])} ({eres['category']})."
+                        )
+                    executed.append({"tool": name, "args": args, "result": eres})
+                    self._log_action(requester_id, channel, name, args, "ok", blocked=False)
+                except Exception as exc:
+                    cal_errors.append(f"Błąd zapisu wydatku: {exc}")
+                    self._log_action(requester_id, channel, name, args, f"error: {exc}", blocked=False)
                 continue
 
             if name == "create_calendar_event":

@@ -8,6 +8,8 @@ const TAB_TITLES = {
   home: "Pulpit Alfreda — Najważniejsze informacje",
   chat: "Czat i Nasłuch — Pełny Flow Produkcyjny & Inspektor Debug",
   proactive: "Dzień i Proaktywność — Tryb Domu, Strefy Audio, Spotkania & Signal",
+  shopping: "Lista Zakupów — Dedykowana Pamięć (shopping) & Tablica Signal",
+  expenses: "Wydatki i Budżet — Jednorazowe, Paragony OCR & Powtarzalne",
   memory: "Wiedza i Pamięć — Skrzynka, Przeglądarka L1–L3, Graf KG, Dreaming & RAG",
   persons: "Ludzie i Głos — Katalog Osób, Odkrywanie, Biometria WAV & Osoba#",
   sentiment: "Analiza Sentymentu — Dom (L1), Czaty 1:1 Domowników, Grupy & Raporty",
@@ -18,6 +20,7 @@ const TAB_TITLES = {
 
 const SECTION_SUBTABS = {
   proactive: ["today", "zones", "places", "sim"],
+  expenses: ["overview", "single", "recurring"],
   memory: ["inbox", "browser", "kg", "dreaming", "rag"],
   persons: ["directory", "discovery", "voiceprints", "clusters", "quality"],
   sentiment: ["dashboard", "threads", "settings"],
@@ -434,6 +437,8 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
   // Lazy loaders per unified subtab
   if (tab === "proactive" && resolved === "zones") {
     window.AlfredExt?.loadAudioZones?.();
+  } else if (tab === "expenses") {
+    window.AlfredLedger?.loadExpensesTab?.(resolved);
   } else if (tab === "memory") {
     if (resolved === "kg") {
       loadKG().catch(() => {});
@@ -850,6 +855,10 @@ async function refreshActiveTab() {
       }
     } else if (activeTab === "proactive") {
       await loadProactiveTab(false);
+    } else if (activeTab === "shopping") {
+      await window.AlfredLedger?.loadShoppingTab?.();
+    } else if (activeTab === "expenses") {
+      await window.AlfredLedger?.loadExpensesTab?.(activeSubtabs.expenses || "overview");
     } else if (activeTab === "memory") {
       await loadMemory();
       const mSub = activeSubtabs.memory || "inbox";
@@ -7028,6 +7037,8 @@ function renderSignalChatPanel(chat) {
   if ($("#sig-cfg-nts")) $("#sig-cfg-nts").checked = cfg.note_to_self_enabled !== false;
   if ($("#sig-cfg-dm-mention")) $("#sig-cfg-dm-mention").checked = cfg.dm_mention_enabled !== false;
   if ($("#sig-cfg-archive")) $("#sig-cfg-archive").checked = cfg.archive_incoming !== false;
+  if ($("#sig-cfg-edit-in-place")) $("#sig-cfg-edit-in-place").checked = cfg.edit_in_place_enabled !== false;
+  if ($("#sig-cfg-sync-shopping")) $("#sig-cfg-sync-shopping").checked = cfg.sync_shopping_board_enabled !== false;
 
   const groups = chat.groups || [];
   const effHh = chat.effective_household_group || null;
@@ -8505,6 +8516,10 @@ function buildCommandPaletteItems(query) {
     { icon: "🏠", title: "Pulpit (Strona główna)", sub: "Dom na co dzień • Przegląd Alfreda, Nastrój 7d i Skrzynka decyzji", run: () => switchTab("home") },
     { icon: "💬", title: "Czat i Nasłuch (Split-View Debug + Replay)", sub: "Dom na co dzień • Pełny flow, STT/TTS, Biometria Auto", run: () => switchTab("chat") },
     { icon: "🔔", title: "Dzień i Proaktywność — Dzisiaj i Spotkania", sub: "Dom na co dzień • Tryb Domu (HA+HPS), Dojazd, Signal", run: () => switchTab("proactive", "today") },
+    { icon: "🛒", title: "Lista zakupów (kategoria pamięci shopping)", sub: "Dom na co dzień • Produkty, sklepy, edycja w miejscu na Signal", run: () => switchTab("shopping") },
+    { icon: "💰", title: "Wydatki i Budżet — Podsumowanie i Kategorie", sub: "Dom na co dzień • Miesięczne wydatki, paragony OCR, stałe rachunki", run: () => switchTab("expenses", "overview") },
+    { icon: "🧾", title: "Wydatki pojedyncze i paragony", sub: "Wydatki i Budżet → Pojedyncze", run: () => switchTab("expenses", "single") },
+    { icon: "🔁", title: "Wydatki powtarzalne (czynsz, rachunki, subskrypcje)", sub: "Wydatki i Budżet → Powtarzalne", run: () => switchTab("expenses", "recurring") },
     { icon: "🎙️", title: "Strefy domu i Audio (Dell Wyse)", sub: "Dzień i Proaktywność → Strefy domu", run: () => switchTab("proactive", "zones") },
     { icon: "📍", title: "Znane miejsca i kalendarze ICS", sub: "Dzień i Proaktywność → Miejsca i Kalendarze", run: () => switchTab("proactive", "places") },
     { icon: "📬", title: "Skrzynka wiedzy (L3 / Konflikty / KG / Higiena)", sub: "Wiedza i Pamięć → Skrzynka wiedzy", run: () => switchTab("memory", "inbox") },
@@ -11856,6 +11871,8 @@ document.addEventListener("DOMContentLoaded", () => {
           note_to_self_enabled: !!$("#sig-cfg-nts")?.checked,
           dm_mention_enabled: !!$("#sig-cfg-dm-mention")?.checked,
           archive_incoming: !!$("#sig-cfg-archive")?.checked,
+          edit_in_place_enabled: !!$("#sig-cfg-edit-in-place")?.checked,
+          sync_shopping_board_enabled: !!$("#sig-cfg-sync-shopping")?.checked,
           household_group_id: $("#sig-cfg-household-group")?.value ?? "",
         }),
       });

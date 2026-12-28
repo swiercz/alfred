@@ -31,6 +31,8 @@
         <button class="nav-btn active" data-tab="home"><span class="nav-lbl">🏠 Pulpit</span></button>
         <button class="nav-btn" data-tab="chat"><span class="nav-lbl">💬 Czat i Nasłuch</span></button>
         <button class="nav-btn" data-tab="proactive"><span class="nav-lbl">🔔 Dzień i Proaktywność</span><span class="nav-badge hidden" id="nav-badge-proactive">0</span></button>
+        <button class="nav-btn" data-tab="shopping"><span class="nav-lbl">🛒 Lista zakupów</span><span class="nav-badge hidden" id="nav-badge-shopping">0</span></button>
+        <button class="nav-btn" data-tab="expenses"><span class="nav-lbl">💰 Wydatki i Budżet</span></button>
 
         <div class="nav-group-label">Wiedza i Ludzie</div>
         <button class="nav-btn" data-tab="memory"><span class="nav-lbl">🧠 Wiedza i Pamięć</span><span class="nav-badge nav-badge-warn hidden" id="nav-badge-memory">0</span></button>
@@ -682,6 +684,299 @@
                   </tr>
                 </thead>
                 <tbody id="proactive-log-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3b: LISTA ZAKUPÓW (DEDYKOWANA KATEGORIA PAMIĘCI `shopping`)
+           ================================================================= -->
+      <section id="tab-shopping" class="tab-panel">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2>🛒 Lista zakupów (pamięć kategorii <code>shopping</code>)</h2>
+              <div class="muted-note mt-4">Dedykowany rejestr zakupów zsynchronizowany z pamięcią L3 (<code>category='shopping'</code>), głosem, czatem i <strong>edytowaną w miejscu</strong> wiadomością na grupie domowej Signal.</div>
+            </div>
+            <button type="button" id="btn-shop-sync-signal" class="btn btn-secondary btn-sm">📲 Odśwież na Signal (edycja w miejscu)</button>
+          </div>
+          <div id="shop-summary-pills" class="dbg-pills mt-4"></div>
+
+          <form id="shop-add-form" class="mt-12" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+            <input type="text" id="shop-add-name" placeholder="Produkt (lub lista po przecinku: mleko, chleb, pomidory)…" style="flex:2;min-width:220px" required />
+            <input type="text" id="shop-add-qty" placeholder="Ilość (np. 2 szt.)" style="width:120px" />
+            <input type="text" id="shop-add-store" placeholder="Sklep (np. Lidl)" style="width:130px" />
+            <select id="shop-add-cat" style="width:155px">
+              <option value="">Auto-kategoria</option>
+              <option value="nabiał">nabiał</option>
+              <option value="pieczywo">pieczywo</option>
+              <option value="warzywa i owoce">warzywa i owoce</option>
+              <option value="mięso i ryby">mięso i ryby</option>
+              <option value="spiżarnia">spiżarnia</option>
+              <option value="napoje">napoje</option>
+              <option value="chemia i dom">chemia i dom</option>
+              <option value="apteka">apteka</option>
+              <option value="dziecko">dziecko</option>
+              <option value="inne">inne</option>
+            </select>
+            <select id="shop-add-prio" style="width:110px">
+              <option value="normal">Zwykłe</option>
+              <option value="urgent">⚡ Pilne</option>
+            </select>
+            <input type="text" id="shop-add-price" placeholder="~PLN" style="width:80px" />
+            <select id="shop-add-scope" style="width:140px">
+              <option value="HOUSEHOLD">🏠 Dom</option>
+              <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+              <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+            </select>
+            <input type="text" id="shop-add-note" placeholder="Notatka…" style="width:140px" />
+            <button type="submit" class="btn btn-primary btn-sm">➕ Dodaj</button>
+          </form>
+
+          <div class="btn-row mt-12" style="flex-wrap:wrap;gap:8px">
+            <select id="shop-filter-status">
+              <option value="open">🛒 Tylko do kupienia</option>
+              <option value="all">🌐 Wszystkie (otwarte + kupione)</option>
+              <option value="bought">✅ Tylko kupione</option>
+            </select>
+            <select id="shop-filter-cat">
+              <option value="all">Wszystkie kategorie</option>
+              <option value="nabiał">nabiał</option>
+              <option value="pieczywo">pieczywo</option>
+              <option value="warzywa i owoce">warzywa i owoce</option>
+              <option value="mięso i ryby">mięso i ryby</option>
+              <option value="spiżarnia">spiżarnia</option>
+              <option value="napoje">napoje</option>
+              <option value="chemia i dom">chemia i dom</option>
+              <option value="apteka">apteka</option>
+              <option value="dziecko">dziecko</option>
+              <option value="inne">inne</option>
+            </select>
+            <select id="shop-filter-store"><option value="all">Wszystkie sklepy</option></select>
+            <select id="shop-filter-scope">
+              <option value="">Wszystkie widoczne zakresy</option>
+              <option value="HOUSEHOLD">🏠 HOUSEHOLD</option>
+              <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 PRIVATE:przemek</option>
+              <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 PRIVATE:marta</option>
+            </select>
+          </div>
+
+          <div class="table-wrap mt-12">
+            <table>
+              <thead>
+                <tr>
+                  <th>Dodano</th>
+                  <th>Produkt</th>
+                  <th>Ilość / Koszt</th>
+                  <th>Kategoria i Sklep</th>
+                  <th>Zakres / Źródło</th>
+                  <th>Status / Pamięć</th>
+                  <th>Akcje</th>
+                </tr>
+              </thead>
+              <tbody id="shopping-items-tbody">
+                <tr><td colspan="7" class="muted-note">Ładowanie listy zakupów…</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           TAB 3c: WYDATKI I BUDŻET (POJEDYNCZE + POWTARZALNE + PARAGONY)
+           ================================================================= -->
+      <section id="tab-expenses" class="tab-panel">
+        <div class="subtab-bar" data-subtab-group="expenses">
+          <button type="button" class="subtab-btn active" data-subtab="overview">📊 Podsumowanie i Kategorie</button>
+          <button type="button" class="subtab-btn" data-subtab="single">🧾 Wydatki pojedyncze</button>
+          <button type="button" class="subtab-btn" data-subtab="recurring">🔁 Wydatki powtarzalne</button>
+        </div>
+
+        <div id="subpanel-expenses-overview" class="subpanel active">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>💰 Przegląd wydatków i stałych zobowiązań</h2>
+                <div class="muted-note mt-4">Zbiorcze zestawienie wydatków jednorazowych, paragonów z Signala (Gemma OCR) oraz stałych rachunków powtarzalnych (kategoria pamięci <code>finance</code>).</div>
+              </div>
+              <div class="btn-row">
+                <input type="month" id="exp-month-picker" />
+                <select id="exp-filter-scope">
+                  <option value="">Wszystkie widoczne</option>
+                  <option value="HOUSEHOLD">🏠 Dom (HOUSEHOLD)</option>
+                  <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Sejf: Przemek</option>
+                  <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Sejf: Marta</option>
+                </select>
+                <button type="button" id="btn-exp-sync-signal" class="btn btn-secondary btn-sm">📲 Odśwież na Signal (edycja w miejscu)</button>
+              </div>
+            </div>
+            <div class="grid-4 mt-12" id="exp-kpi-cards"></div>
+          </div>
+
+          <div class="grid-2 mt-12">
+            <div class="card">
+              <h3>🏷️ Rozkład po kategoriach</h3>
+              <div id="exp-categories-bars" class="mt-8"></div>
+              <div id="exp-payers-box" class="dbg-pills mt-12"></div>
+            </div>
+            <div class="card">
+              <h3>📈 Trend miesięczny (ostatnie 6 miesięcy, PLN)</h3>
+              <div id="exp-trend-chart" class="mt-8"></div>
+              <h3 class="mt-12">⏳ Najbliższe stałe rachunki (14 dni)</h3>
+              <div id="exp-upcoming-list" class="kv-list mt-4"></div>
+            </div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-single" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🧾 Wydatki pojedyncze i paragony</h2>
+                <div class="muted-note mt-4">Dodawaj wydatki ręcznie, głosem („Alfred, zanotuj wydatek 145 zł w Biedronce”) albo wysyłając zdjęcie paragonu na Signalu (automatyczny OCR + lokalny plik paragonu).</div>
+              </div>
+            </div>
+
+            <form id="exp-add-form" class="mt-8" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <input type="text" id="exp-add-title" placeholder="Opis wydatku (np. Zakupy spożywcze)…" style="flex:2;min-width:190px" required />
+              <input type="text" id="exp-add-amount" placeholder="Kwota PLN (np. 145,50)" style="width:130px" required />
+              <select id="exp-add-cat" style="width:165px">
+                <option value="">Auto-kategoria</option>
+                <option value="spożywcze">spożywcze</option>
+                <option value="dom i rachunki">dom i rachunki</option>
+                <option value="przedszkole i dziecko">przedszkole i dziecko</option>
+                <option value="zdrowie">zdrowie</option>
+                <option value="transport i auto">transport i auto</option>
+                <option value="rozrywka i wyjścia">rozrywka i wyjścia</option>
+                <option value="ubrania">ubrania</option>
+                <option value="subskrypcje">subskrypcje</option>
+                <option value="inne">inne</option>
+              </select>
+              <input type="text" id="exp-add-merchant" placeholder="Sklep / Odbiorca" style="width:140px" />
+              <select id="exp-add-payer" style="width:120px">
+                <option value="przemek">Przemek</option>
+                <option value="marta">Marta</option>
+                <option value="household">Wspólne</option>
+              </select>
+              <input type="date" id="exp-add-date" style="width:145px" />
+              <select id="exp-add-scope" style="width:135px">
+                <option value="HOUSEHOLD">🏠 Dom</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
+              </select>
+              <input type="text" id="exp-add-notes" placeholder="Notatka…" style="width:140px" />
+              <button type="submit" class="btn btn-primary btn-sm">➕ Zapisz wydatek</button>
+            </form>
+
+            <div class="btn-row mt-12">
+              <select id="exp-filter-cat">
+                <option value="all">Wszystkie kategorie</option>
+                <option value="spożywcze">spożywcze</option>
+                <option value="dom i rachunki">dom i rachunki</option>
+                <option value="przedszkole i dziecko">przedszkole i dziecko</option>
+                <option value="zdrowie">zdrowie</option>
+                <option value="transport i auto">transport i auto</option>
+                <option value="rozrywka i wyjścia">rozrywka i wyjścia</option>
+                <option value="ubrania">ubrania</option>
+                <option value="subskrypcje">subskrypcje</option>
+                <option value="inne">inne</option>
+              </select>
+              <select id="exp-filter-payer">
+                <option value="all">Wszyscy płatnicy</option>
+                <option value="przemek">Przemek</option>
+                <option value="marta">Marta</option>
+                <option value="household">Wspólne</option>
+              </select>
+            </div>
+
+            <div id="exp-receipt-preview" class="mt-8"></div>
+
+            <div class="table-wrap mt-8">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Data</th>
+                    <th>Opis i Sklep</th>
+                    <th>Kwota</th>
+                    <th>Kategoria</th>
+                    <th>Płatnik / Źródło</th>
+                    <th>Zakres / Pamięć</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="expenses-single-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie wydatków…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div id="subpanel-expenses-recurring" class="subpanel">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2>🔁 Wydatki powtarzalne (stałe rachunki i subskrypcje)</h2>
+                <div class="muted-note mt-4">Czynsz, przedszkole, prąd, internet, subskrypcje. Alfred może księgować je automatycznie w dniu terminu oraz przypominać z wyprzedzeniem (z edycją wiadomości w miejscu na Signal).</div>
+              </div>
+              <button type="button" id="btn-rec-materialize" class="btn btn-secondary btn-sm">⚡ Nalicz należne teraz</button>
+            </div>
+
+            <form id="rec-add-form" class="mt-8" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+              <input type="text" id="rec-add-title" placeholder="Nazwa (np. Przedszkole Romka, Czynsz, Netflix)…" style="flex:2;min-width:190px" required />
+              <input type="text" id="rec-add-amount" placeholder="Kwota PLN" style="width:115px" required />
+              <select id="rec-add-cat" style="width:160px">
+                <option value="dom i rachunki">dom i rachunki</option>
+                <option value="przedszkole i dziecko">przedszkole i dziecko</option>
+                <option value="subskrypcje">subskrypcje</option>
+                <option value="transport i auto">transport i auto</option>
+                <option value="zdrowie">zdrowie</option>
+                <option value="spożywcze">spożywcze</option>
+                <option value="inne">inne</option>
+              </select>
+              <input type="text" id="rec-add-merchant" placeholder="Odbiorca" style="width:130px" />
+              <select id="rec-add-cadence" style="width:130px">
+                <option value="monthly">Co miesiąc</option>
+                <option value="weekly">Co tydzień</option>
+                <option value="quarterly">Co kwartał</option>
+                <option value="yearly">Co rok</option>
+                <option value="daily">Codziennie</option>
+              </select>
+              <input type="number" id="rec-add-dom" min="1" max="31" placeholder="Dzień (1-31)" style="width:105px" />
+              <select id="rec-add-payer" style="width:115px">
+                <option value="household">Wspólne</option>
+                <option value="przemek">Przemek</option>
+                <option value="marta">Marta</option>
+              </select>
+              <select id="rec-add-scope" style="width:130px">
+                <option value="HOUSEHOLD">🏠 Dom</option>
+                <option value="PRIVATE:przemek" class="ledger-vault-opt" hidden>🔐 Przemek</option>
+                <option value="PRIVATE:marta" class="ledger-vault-opt" hidden>🔐 Marta</option>
+              </select>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px"><input type="checkbox" id="rec-add-autolog" checked /> Auto-księguj</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px">Przypomnij <input type="number" id="rec-add-remind" value="3" min="0" max="30" style="width:52px" /> d przed</label>
+              <input type="text" id="rec-add-notes" placeholder="Notatka…" style="width:130px" />
+              <button type="submit" class="btn btn-primary btn-sm">➕ Dodaj stały wydatek</button>
+            </form>
+
+            <div class="table-wrap mt-12">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Następny termin</th>
+                    <th>Nazwa i Odbiorca</th>
+                    <th>Kwota / mies.</th>
+                    <th>Harmonogram</th>
+                    <th>Kategoria / Płatnik</th>
+                    <th>Zakres / Stan</th>
+                    <th>Akcje</th>
+                  </tr>
+                </thead>
+                <tbody id="expenses-recurring-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie wydatków powtarzalnych…</td></tr>
+                </tbody>
               </table>
             </div>
           </div>
@@ -2463,6 +2758,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <label class="chk" title="Gdy sparowano Twój własny telefon jako Linked Device, pisz do Alfreda w 'Notatka dla siebie' (Note to Self) — pełny tryb 1:1 z sejfem"><input type="checkbox" id="sig-cfg-nts" checked /> 📝 1:1 „Notatka dla siebie” (Note to Self)</label>
                 <label class="chk" title="W rozmowie 1:1 z drugim domownikiem (np. Marta) Alfred odpowiada TYLKO na hasło 'Alfred, ...' / '@Alfred'"><input type="checkbox" id="sig-cfg-dm-mention" checked /> 📣 Hasło „Alfred,” w DM z domownikiem</label>
                 <label class="chk"><input type="checkbox" id="sig-cfg-archive" checked /> 💾 Archiwizuj rozmowy Signal do pamięci</label>
+                <label class="chk" title="Na grupie domowej Alfred modyfikuje poprzednią wiadomość przez edit_timestamp zamiast wysyłać kolejne komunikaty jeden po drugim"><input type="checkbox" id="sig-cfg-edit-in-place" checked /> ✏️ Edytuj poprzednią wiadomość na czacie domowym (brak szumu)</label>
+                <label class="chk" title="Zmiany listy zakupów aktualizują jedną wspólną wiadomość na czacie domowym"><input type="checkbox" id="sig-cfg-sync-shopping" checked /> 🛒 Aktualizuj w miejscu tablicę listy zakupów</label>
               </div>
               <div class="mt-8" style="display:flex;flex-wrap:wrap;gap:10px;align-items:center">
                 <label style="font-size:12.5px;display:flex;align-items:center;gap:8px;flex:1;min-width:260px">
@@ -4268,7 +4565,8 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <option value="household">household (dom)</option>
               <option value="schedule">schedule (harmonogram)</option>
               <option value="contact">contact (kontakt)</option>
-              <option value="finance">finance (finanse)</option>
+              <option value="finance">finance (finanse / wydatki)</option>
+              <option value="shopping">shopping (lista zakupów)</option>
               <option value="note">note (notatka)</option>
             </select>
           </label>
@@ -4490,6 +4788,7 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
 
   <script src="/static/extensions.js"></script>
   <script src="/static/workspace.js"></script>
+  <script src="/static/ledger.js"></script>
   <script src="/static/list_kit.js"></script>
 </body>
 </html>

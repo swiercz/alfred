@@ -310,6 +310,26 @@ def run_daemon(
         store=pg,
     )
 
+    def _on_shopping_changed() -> None:
+        hot_cache.invalidate_l3()
+        try:
+            from .household_ledger import ShoppingListManager, SignalHouseholdBoard  # noqa: PLC0415
+            from .signal_worker import load_signal_chat_config, resolve_household_signal_group  # noqa: PLC0415
+
+            scfg = load_signal_chat_config(tts_bus._r)
+            if scfg.get("sync_shopping_board_enabled", True) and not getattr(signal_conn, "dry_run", True):
+                hh = resolve_household_signal_group(signal_conn, redis_client=tts_bus._r, person_registry=hps.registry)
+                if hh is not None:
+                    board = SignalHouseholdBoard(signal_connector=signal_conn, pg=pg, redis_client=tts_bus._r)
+                    board.upsert_board_message(
+                        board_key="household:shopping",
+                        target_chat=hh[0],
+                        text=ShoppingListManager(pg).format_signal_board(scope="HOUSEHOLD"),
+                        is_group=True,
+                    )
+        except Exception as exc:
+            log.debug("Auto Signal shopping board edit skipped: %s", exc)
+
     turn_handler = TurnHandler(
         local_llm=llm,
         safety=safety,
@@ -321,6 +341,8 @@ def run_daemon(
         on_forget=lambda zone, secs: redis_l1.forget_last(zone, seconds=secs),
         on_private_mode=hps.set_private_mode,
         on_calendar_changed=hot_cache.invalidate_agenda,
+        on_shopping_changed=_on_shopping_changed,
+        on_expense_changed=hot_cache.invalidate_l3,
     )
 
     filler_bank = FillerBank()

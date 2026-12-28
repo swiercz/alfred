@@ -31,6 +31,7 @@
       }
     };
     if ("proactive" in badges) setBadge("#nav-badge-proactive", badges.proactive);
+    if ("shopping" in badges) setBadge("#nav-badge-shopping", badges.shopping);
     if ("memory" in badges) setBadge("#nav-badge-memory", badges.memory);
     if ("biometrics" in badges || "persons" in badges) {
       const combined = Number(badges.biometrics || 0) + Number(badges.persons || 0);
