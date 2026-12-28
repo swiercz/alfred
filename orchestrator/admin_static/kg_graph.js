@@ -161,19 +161,27 @@
 
       this._rafId = null;
       this._destroyed = false;
+      this._dirty = true;
+      this._visCache = null;
       this._lastStatsSig = "";
 
       this._bindEvents();
       this._resizeObserver = new ResizeObserver(() => this.resize());
       this._resizeObserver.observe(this.canvas.parentElement || this.canvas);
+      this._onVisibilityChange = () => {
+        if (!document.hidden) this.wake();
+      };
+      document.addEventListener("visibilitychange", this._onVisibilityChange);
       this.resize();
-      this._startLoop();
+      this.requestRender();
     }
 
     resize() {
       const parent = this.canvas.parentElement;
       if (!parent) return;
       const rect = parent.getBoundingClientRect();
+      // Skip hidden containers (display:none tab/subtab -> 0x0 rect) to avoid pointless 320x320 churn
+      if (rect.width < 1 || rect.height < 1) return;
       const w = Math.max(320, Math.floor(rect.width));
       const h = Math.max(320, Math.floor(rect.height));
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -197,6 +205,7 @@
           this.cam.ty += (h - oldH) / 2;
         }
       }
+      this.requestRender();
     }
 
     getLodLevel() {
@@ -234,6 +243,7 @@
         dur: 300,
       };
       this._emitStats(true);
+      this.requestRender();
     }
 
     _nodeColor(n) {
@@ -419,6 +429,7 @@
       this.nodes = nodes;
       this.edges = rawEdges;
       this.nodeById = nodeMap;
+      this._visCache = null;
       this._computeCommunities();
 
       this.selectedNode = prevSelectedId ? (nodeMap.get(prevSelectedId) || null) : null;
@@ -429,15 +440,17 @@
 
       if (this.settings.layout === "force") {
         this.reheat(0.95);
-        for (let i = 0; i < 75; i++) this._stepForce(0.85);
+        for (let i = 0; i < 60; i++) this._stepForce(0.85);
       } else {
         this.applyLayout(this.settings.layout);
       }
       this.fitToView(false);
       this._emitStats(true);
+      this.requestRender();
     }
 
     _visibleNodesAndEdges() {
+      if (this._visCache) return this._visCache;
       const hidden = this.settings.hiddenKinds;
       const hideOrph = this.settings.hideOrphans;
       const visNodes = this.nodes.filter((n) => {
@@ -447,7 +460,8 @@
       });
       const visSet = new Set(visNodes.map((n) => n.id));
       const visEdges = this.edges.filter((e) => visSet.has(e.source) && visSet.has(e.target));
-      return { visNodes, visEdges, visSet };
+      this._visCache = { visNodes, visEdges, visSet };
+      return this._visCache;
     }
 
     _emitStats(force = false) {
@@ -480,8 +494,10 @@
       if (key === "toggleKind") {
         if (this.settings.hiddenKinds.has(val)) this.settings.hiddenKinds.delete(val);
         else this.settings.hiddenKinds.add(val);
+        this._visCache = null;
       } else {
         this.settings[key] = val;
+        if (key === "hideOrphans") this._visCache = null;
       }
       if (key === "layout") {
         this.applyLayout(val);
@@ -489,10 +505,12 @@
         this.reheat(0.75);
       }
       this._emitStats(true);
+      this.requestRender();
     }
 
     reheat(amount = 0.85) {
       this.alpha = Math.max(this.alpha, amount);
+      this.requestRender();
     }
 
     // --- Shortest Path Finder (BFS A -> B) ---
@@ -556,6 +574,7 @@
       const info = { found: true, from: startId, to: endId, hops: chain.length, steps: chain };
       this.onPathChange(info);
       this._emitStats(true);
+      this.requestRender();
       return info;
     }
 
@@ -566,6 +585,7 @@
       this.pathNodeIds.clear();
       this.pathEdgeIds.clear();
       this.pathSteps = [];
+      if (had) this.requestRender();
       if (emit && had) {
         this.onPathChange(null);
         this._emitStats(true);
@@ -678,6 +698,7 @@
       this.cam.scale = next;
       this._camAnim = null;
       this._emitStats();
+      this.requestRender();
     }
 
     zoomByCenter(factor) {
@@ -711,6 +732,7 @@
         this._camAnim = { from: { ...this.cam }, to: target, t0: performance.now(), dur: 320 };
       }
       this._emitStats(true);
+      this.requestRender();
     }
 
     fitToView(animate = true) {
@@ -731,6 +753,7 @@
         dur: 340,
       };
       this.selectNodeById(n.id, true);
+      this.requestRender();
       return true;
     }
 
@@ -744,6 +767,7 @@
       this.selectedEdge = e;
       this._fitNodes([u, v], true);
       this.onSelectEdge(e);
+      this.requestRender();
       return true;
     }
 
@@ -751,6 +775,7 @@
       const n = this.nodeById.get(nodeId) || null;
       this.selectedNode = n;
       this.selectedEdge = null;
+      this.requestRender();
       if (emit) {
         if (n) {
           const rels = this.edges.filter((e) => e.source === n.id || e.target === n.id);
@@ -765,12 +790,14 @@
     togglePinSelected() {
       if (!this.selectedNode) return false;
       this.selectedNode.pinned = !this.selectedNode.pinned;
+      this.requestRender();
       return this.selectedNode.pinned;
     }
 
     unpinAll() {
       for (const n of this.nodes) n.pinned = false;
       if (this.settings.layout === "force") this.reheat(0.8);
+      else this.requestRender();
     }
 
     exportPngDataUrl() {
@@ -933,6 +960,7 @@
       this.cam.tx = (this.width || 600) / 2 - wx * this.cam.scale;
       this.cam.ty = (this.height || 420) / 2 - wy * this.cam.scale;
       this._camAnim = null;
+      this.requestRender();
     }
 
     _drawGrid(ctx, w, h) {
@@ -1596,13 +1624,39 @@
       ctx.closePath();
     }
 
-    _startLoop() {
-      const tick = () => {
-        if (this._destroyed) return;
-        this._render();
-        this._rafId = requestAnimationFrame(tick);
-      };
-      this._rafId = requestAnimationFrame(tick);
+    _isCanvasVisible() {
+      if (this._destroyed || document.hidden) return false;
+      if (!this.canvas || this.canvas.offsetParent === null) return false;
+      return this.width > 0 && this.height > 0;
+    }
+
+    _needsContinuousLoop() {
+      return (this.settings.physics && this.alpha > 0) || !!this._camAnim || this.pathEdgeIds.size > 0;
+    }
+
+    requestRender() {
+      this._dirty = true;
+      if (this._destroyed || this._rafId !== null) return;
+      if (!this._isCanvasVisible()) return;
+      this._rafId = requestAnimationFrame(() => this._tick());
+    }
+
+    wake() {
+      this._dirty = true;
+      this.resize();
+      this.requestRender();
+    }
+
+    _tick() {
+      this._rafId = null;
+      if (!this._isCanvasVisible()) return;
+      const keepGoing = this._needsContinuousLoop();
+      if (!this._dirty && !keepGoing) return;
+      this._dirty = false;
+      this._render();
+      if (this._dirty || this._needsContinuousLoop()) {
+        this._rafId = requestAnimationFrame(() => this._tick());
+      }
     }
 
     _canvasXY(ev) {
@@ -1693,6 +1747,7 @@
           this.draggingNode.vx = 0;
           this.draggingNode.vy = 0;
           if (this.settings.physics) this.reheat(0.35);
+          else this.requestRender();
           return;
         }
 
@@ -1702,20 +1757,35 @@
           if (Math.hypot(dx, dy) > 3) this._dragMoved = true;
           this.cam.tx = this._panStart.tx + dx;
           this.cam.ty = this._panStart.ty + dy;
+          this.requestRender();
           return;
         }
 
         if (this._inMinimap(pt.x, pt.y)) {
+          const changed = this.hoveredNode !== null || this.hoveredEdge !== null;
           this.hoveredNode = null;
           this.hoveredEdge = null;
           c.style.cursor = "crosshair";
+          if (changed) this.requestRender();
           return;
         }
 
+        const prevHn = this.hoveredNode;
+        const prevHe = this.hoveredEdge;
         const hn = this._hitTestNodeScreen(pt.x, pt.y);
+        const he = hn ? null : this._hitTestEdgeScreen(pt.x, pt.y);
         this.hoveredNode = hn;
-        this.hoveredEdge = hn ? null : this._hitTestEdgeScreen(pt.x, pt.y);
-        c.style.cursor = hn || this.hoveredEdge ? "pointer" : "grab";
+        this.hoveredEdge = he;
+        c.style.cursor = hn || he ? "pointer" : "grab";
+        if (hn !== prevHn || he !== prevHe) this.requestRender();
+      });
+
+      c.addEventListener("pointerleave", () => {
+        if (this.hoveredNode || this.hoveredEdge) {
+          this.hoveredNode = null;
+          this.hoveredEdge = null;
+          this.requestRender();
+        }
       });
 
       const endPointer = (ev) => {
@@ -1734,6 +1804,9 @@
           this.draggingNode = null;
           if (this._dragMoved && ev.shiftKey) {
             node.pinned = true;
+          }
+          if (this._dragMoved) {
+            this.requestRender();
           }
           if (!this._dragMoved) {
             // Shift+Click on a second node computes shortest path from selectedNode -> node!
@@ -1767,6 +1840,7 @@
               this.selectedNode = null;
               this.selectedEdge = he;
               this.onSelectEdge(he);
+              this.requestRender();
             } else {
               const now = performance.now();
               if (this._lastClick.nodeId === "__bg__" && now - this._lastClick.time < 340) {
@@ -1778,6 +1852,7 @@
                 this.selectedNode = null;
                 this.selectedEdge = null;
                 this.onClearSelection();
+                this.requestRender();
               }
             }
           }
@@ -1792,6 +1867,7 @@
       this._destroyed = true;
       if (this._rafId) cancelAnimationFrame(this._rafId);
       if (this._resizeObserver) this._resizeObserver.disconnect();
+      if (this._onVisibilityChange) document.removeEventListener("visibilitychange", this._onVisibilityChange);
     }
   }
 

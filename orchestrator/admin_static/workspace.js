@@ -1003,11 +1003,6 @@
   ws.onTabLoad = function onTabLoad(tab, sub) {
     if (tab === "system" && sub === "models") {
       initTtsAbSelectors();
-      ws.loadSttConfig();
-    } else if (tab === "sentiment" && sub === "settings") {
-      ws.loadSentimentLearning();
-    } else if (tab === "calendars") {
-      ws.loadCalendarsTab(sub || "sources");
     }
   };
 

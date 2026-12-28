@@ -25,6 +25,17 @@ https://{$UI_HOST}:8443 {
 # Alfred Web Administration Console & Full-Flow Chat (VPN-only, ZERO vault access)
 https://{$UI_HOST}:8444 {
 	tls internal
+	# Compress HTML/CSS/JS/JSON/SVG (5-7x smaller transfers) while explicitly excluding text/event-stream (SSE chat)
+	encode zstd gzip {
+		match {
+			header Content-Type text/html*
+			header Content-Type text/css*
+			header Content-Type text/javascript*
+			header Content-Type application/javascript*
+			header Content-Type application/json*
+			header Content-Type image/svg+xml*
+		}
+	}
 	reverse_proxy admin-ui:8090 {
 		flush_interval -1
 	}

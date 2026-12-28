@@ -70,6 +70,13 @@ let activeTab = "home";
 let debugModeEnabled = false;
 let loadedAssetVersion = document.documentElement?.dataset?.assetVersion || null;
 let jobsFastPollTimer = null;
+let jobsPollInFlight = false;
+let headerPingInFlight = false;
+let lastHeaderPingMs = 0;
+let dreamingPollInFlight = false;
+let backfillPollInFlight = false;
+let sentimentPollInFlight = false;
+let chatHistoryRendered = false;
 const TRACKED_JOB_POST_PREFIXES = [
   "/api/sentiment/summary",
   "/api/sentiment/backfill",
@@ -347,21 +354,26 @@ function _isTrackedJobRequest(url, opts) {
 }
 
 async function pollActiveJobsNow() {
+  if (jobsPollInFlight) return;
+  jobsPollInFlight = true;
   try {
     const res = await fetch("/api/jobs/active", { headers: { Accept: "application/json" } });
     if (!res.ok) return;
     const aj = await res.json();
     window.AlfredExt?.renderJobsTray?.(aj);
     syncJobsFastPolling(Number(aj?.count || 0));
-  } catch {}
+  } catch {
+  } finally {
+    jobsPollInFlight = false;
+  }
 }
 
 function syncJobsFastPolling(activeCount) {
   if (activeCount > 0) {
     if (!jobsFastPollTimer) {
       jobsFastPollTimer = setInterval(() => {
-        if (!document.hidden) pollActiveJobsNow();
-      }, 2200);
+        if (!document.hidden && !jobsPollInFlight) pollActiveJobsNow();
+      }, 4000);
     }
   } else if (jobsFastPollTimer) {
     clearInterval(jobsFastPollTimer);
@@ -420,7 +432,7 @@ function _resolveDefaultSubtab(tab) {
   return list[0];
 }
 
-function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
+function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}) {
   const list = SECTION_SUBTABS[tab];
   if (!list || !list.length) return null;
   const resolved = list.includes(sub) ? sub : _resolveDefaultSubtab(tab);
@@ -433,16 +445,19 @@ function switchSectionSubtab(tab, sub, { syncHash = true } = {}) {
     p.classList.toggle("active", p.id === `subpanel-${tab}-${resolved}`)
   );
   if (syncHash && activeTab === tab) _syncUrlHash(tab, resolved);
+  if (!loadData) return resolved;
 
-  // Lazy loaders per unified subtab
-  if (tab === "proactive" && resolved === "zones") {
-    window.AlfredExt?.loadAudioZones?.();
+  // Lazy loaders per unified subtab (only run on direct subtab clicks; switchTab delegates initial load to refreshActiveTab)
+  if (tab === "proactive") {
+    if (resolved === "today") window.AlfredExt?.loadPresenceStatus?.();
+    else if (resolved === "zones") window.AlfredExt?.loadAudioZones?.();
+    else if (resolved === "places") window.AlfredExt?.loadPlacesAndCalendars?.();
   } else if (tab === "expenses") {
     window.AlfredLedger?.loadExpensesTab?.(resolved);
   } else if (tab === "memory") {
     if (resolved === "kg") {
       loadKG().catch(() => {});
-      setTimeout(() => kgExplorer?.resize(), 80);
+      setTimeout(() => kgExplorer?.wake?.(), 80);
     } else if (resolved === "inbox") {
       window.AlfredExt?.loadKnowledgeInbox?.();
       window.AlfredWorkspace?.loadHygieneRules?.();
@@ -514,7 +529,7 @@ function switchTab(tabSpec, explicitSub = null) {
   $("#page-title").textContent = TAB_TITLES[tab] || tab;
   stopBridgePolling();
   const chosenSub = SECTION_SUBTABS[tab]
-    ? switchSectionSubtab(tab, reqSub, { syncHash: false })
+    ? switchSectionSubtab(tab, reqSub, { syncHash: false, loadData: false })
     : null;
   _syncUrlHash(tab, chosenSub);
   refreshActiveTab();
@@ -862,7 +877,10 @@ async function refreshActiveTab() {
     } else if (activeTab === "memory") {
       await loadMemory();
       const mSub = activeSubtabs.memory || "inbox";
-      if (mSub === "kg") await loadKG();
+      if (mSub === "kg") {
+        await loadKG();
+        kgExplorer?.wake?.();
+      }
       if (mSub === "inbox") window.AlfredWorkspace?.loadHygieneRules?.();
     } else if (activeTab === "persons") {
       await loadPersonsTab();
@@ -881,10 +899,22 @@ async function refreshActiveTab() {
     } else if (activeTab === "sentiment") {
       await loadSentimentTab();
       if ((activeSubtabs.sentiment || "dashboard") === "settings") {
+        await loadSentimentModelConfig().catch(() => {});
         window.AlfredWorkspace?.loadSentimentLearning?.();
       }
     } else if (activeTab === "bridges") {
       await loadBridgesTab();
+      const bSub = activeSubtabs.bridges || "accounts";
+      if (bSub === "backfill" && !backfillCatalogAll.length) {
+        loadBackfillChatsCatalog(false).catch(() => {});
+      } else if (bSub === "signal" && !signalChatOverviewCache) {
+        apiJson("/api/bridges/signal/chat-config").then(renderSignalChatPanel).catch(() => {});
+      } else if (bSub === "scopes") {
+        renderBridgeChatScopesTable();
+      }
+    } else if (activeTab === "chat") {
+      ensureChatHistoryRendered();
+      await pingHeaderStatus({ silent: true });
     } else if (activeTab === "calendars") {
       await window.AlfredWorkspace?.loadCalendarsTab?.(activeSubtabs.calendars || "sources");
     } else if (activeTab === "system") {
@@ -964,9 +994,14 @@ function updateLiveStatusPill(data) {
   }
 }
 
-async function pingHeaderStatus({ silent = false } = {}) {
+async function pingHeaderStatus({ silent = false, force = false } = {}) {
+  if (headerPingInFlight) return;
+  const now = Date.now();
+  if (silent && !force && now - lastHeaderPingMs < 8000) return;
+  headerPingInFlight = true;
   try {
     const st = await apiJson("/api/status/header");
+    lastHeaderPingMs = Date.now();
     updateLiveStatusPill(st);
   } catch {
     if (silent) return;
@@ -975,6 +1010,8 @@ async function pingHeaderStatus({ silent = false } = {}) {
       pill.textContent = "Błąd połączenia z API";
       pill.className = "pill pill-err";
     }
+  } finally {
+    headerPingInFlight = false;
   }
 }
 
@@ -1064,26 +1101,35 @@ function restoreChatPrefsAndHistory() {
     // ignore
   }
   updateChatContextSummary();
+  // Defer rendering up to 100 chat bubbles + debug inspectors until the Chat tab is actually opened
+  chatHistoryRendered = false;
+}
 
+function ensureChatHistoryRendered() {
+  if (chatHistoryRendered) return;
+  chatHistoryRendered = true;
   const history = loadChatHistory();
   if (!history.length) return;
+  const wrap = $("#chat-messages");
   for (const item of history) {
     if (item.role === "user") {
-      appendUserBubble(item.text, item.ctxLabel || "");
+      appendUserBubble(item.text, item.ctxLabel || "", { skipScroll: true });
     } else if (item.role === "alfred" && item.res) {
-      const row = createAlfredBubble();
-      renderAlfredDone(row, item.res);
+      const row = createAlfredBubble({ skipScroll: true });
+      renderAlfredDone(row, item.res, { skipScroll: true, isHistoryRestore: true });
     } else if (item.role === "transcript") {
-      appendTranscriptLine(item, { persist: false });
+      appendTranscriptLine(item, { persist: false, skipScroll: true });
     } else if (item.role === "error") {
-      const row = createAlfredBubble();
+      const row = createAlfredBubble({ skipScroll: true });
       row.classList.add("denied");
       row.querySelector(".msg-bubble").textContent = item.text || "Błąd";
     }
   }
+  if (wrap) wrap.scrollTop = wrap.scrollHeight;
 }
 
 function clearChatHistory() {
+  chatHistoryRendered = true;
   localStorage.removeItem(CHAT_HISTORY_KEY);
   $("#chat-messages").innerHTML = `
     <div class="chat-empty">
@@ -1124,7 +1170,8 @@ function speakerAccentColor(speakerId) {
   return palette[h % palette.length];
 }
 
-function appendTranscriptLine(entry, { persist = false } = {}) {
+function appendTranscriptLine(entry, { persist = false, skipScroll = false } = {}) {
+  if (persist) ensureChatHistoryRendered();
   const wrap = $("#chat-messages");
   if (!wrap) return null;
   const empty = wrap.querySelector(".chat-empty");
@@ -1291,7 +1338,7 @@ function appendTranscriptLine(entry, { persist = false } = {}) {
     </div>
   `;
   wrap.appendChild(row);
-  wrap.scrollTop = wrap.scrollHeight;
+  if (!skipScroll) wrap.scrollTop = wrap.scrollHeight;
 
   if (entry.refine_pending && entry.refine_job_id) {
     trackSttRefinement(entry.refine_job_id, { rowEl: row, ts: entry.ts || Date.now(), uid, kind: "transcript" });
@@ -1451,7 +1498,7 @@ async function pollPendingSttRefines() {
   }
 }
 
-function appendUserBubble(text, ctxLabel) {
+function appendUserBubble(text, ctxLabel, { skipScroll = false } = {}) {
   const wrap = $("#chat-messages");
   const empty = wrap.querySelector(".chat-empty");
   if (empty) empty.remove();
@@ -1461,10 +1508,10 @@ function appendUserBubble(text, ctxLabel) {
   row.dataset.userQuestion = text;
   row.innerHTML = `<div class="msg-bubble">${esc(text)}</div><div class="msg-meta"><span class="pill pill-muted">${esc(ctxLabel)}</span><button type="button" class="btn-speak-msg" data-chat-replay-q="${esc(text)}" title="Uruchom to pytanie ponownie z obecnymi ustawieniami i porównaj wynik (Before/After Diff)">🔁 Replay</button></div>`;
   wrap.appendChild(row);
-  wrap.scrollTop = wrap.scrollHeight;
+  if (!skipScroll) wrap.scrollTop = wrap.scrollHeight;
 }
 
-function createAlfredBubble() {
+function createAlfredBubble({ skipScroll = false } = {}) {
   const wrap = $("#chat-messages");
   const row = document.createElement("div");
   row.className = "msg-row alfred";
@@ -1474,8 +1521,21 @@ function createAlfredBubble() {
     <div class="msg-extra"></div>
   `;
   wrap.appendChild(row);
-  wrap.scrollTop = wrap.scrollHeight;
+  if (!skipScroll) wrap.scrollTop = wrap.scrollHeight;
   return row;
+}
+
+function renderDebugInspectorLazyShell(dbg) {
+  if (!dbg) return "";
+  const tm = dbg.timings_ms || {};
+  const rt = dbg.router || {};
+  const ctx = dbg.context_injected || {};
+  const l3Allowed = ctx.l3_allowed || [];
+  const l3Withheld = ctx.l3_withheld || [];
+  const msgHits = ctx.messages_archive || [];
+  const pastL2Hits = dbg.past_l2_hits || [];
+  const summaryLabel = `🐛 Debug Inspector: ${esc(rt.final_route || dbg.router_target || "?")} • ${esc(tm.total_ms ?? "?")} ms • L3 ${l3Allowed.length}/${ctx.l3_candidates_total ?? l3Allowed.length}${l3Withheld.length ? ` (ukryte: ${l3Withheld.length})` : ""} • Czaty: ${msgHits.length} • L2: ${pastL2Hits.length}`;
+  return `<details class="debug-card" data-lazy-debug="1"><summary>${summaryLabel}</summary><div class="dbg-lazy-body muted-note mt-4">Rozwiń, aby wyrenderować szczegóły debugowania…</div></details>`;
 }
 
 function renderDebugInspector(dbg) {
@@ -1614,7 +1674,7 @@ function renderDebugInspector(dbg) {
   </details>`;
 }
 
-function renderAlfredDone(row, res) {
+function renderAlfredDone(row, res, { skipScroll = false, isHistoryRestore = false } = {}) {
   const bubble = row.querySelector(".msg-bubble");
   const meta = row.querySelector(".msg-meta");
   const extra = row.querySelector(".msg-extra");
@@ -1698,17 +1758,23 @@ function renderAlfredDone(row, res) {
     extras.push(`<div class="muted-note">Nota trybu prywatności: ${esc(res.private_channel_note)}</div>`);
   }
   if (res.debug_context) {
-    extras.push(renderDebugInspector(res.debug_context));
+    // Render lightweight shell; full HTML + JSON.stringify builds lazily only when user opens <details>
+    extras.push(renderDebugInspectorLazyShell(res.debug_context));
   }
   if (window.AlfredExt?.buildRouterFeedbackHtml && prevQForReplay && res.route && !res.denied) {
     extras.push(window.AlfredExt.buildRouterFeedbackHtml(prevQForReplay, res.route));
   }
   extra.innerHTML = extras.join("");
-  $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
-  window.AlfredWorkspace?.onChatReplyRendered?.(row, res, prevQForReplay);
+  if (!skipScroll) {
+    $("#chat-messages").scrollTop = $("#chat-messages").scrollHeight;
+  }
+  if (!isHistoryRestore) {
+    window.AlfredWorkspace?.onChatReplyRendered?.(row, res, prevQForReplay);
+  }
 }
 
 async function sendChatMessage(question, opts = {}) {
+  ensureChatHistoryRendered();
   const q = question.trim();
   if (!q) return;
   saveChatPrefs();
@@ -3170,13 +3236,17 @@ function renderDreamingStatus(data) {
 }
 
 async function loadDreamingStatus() {
+  if (dreamingPollInFlight) return;
+  dreamingPollInFlight = true;
   try {
     const data = await apiJson("/api/dreaming/status");
     const wasRunning = !!dreamingPollTimer;
     renderDreamingStatus(data);
     if (data.job?.running) {
       if (!dreamingPollTimer) {
-        dreamingPollTimer = setInterval(() => loadDreamingStatus(), 2500);
+        dreamingPollTimer = setInterval(() => {
+          if (!document.hidden && !dreamingPollInFlight) loadDreamingStatus();
+        }, 3000);
       }
     } else if (wasRunning) {
       clearInterval(dreamingPollTimer);
@@ -3194,6 +3264,8 @@ async function loadDreamingStatus() {
     }
   } catch (err) {
     if (dreamingPollTimer) { clearInterval(dreamingPollTimer); dreamingPollTimer = null; }
+  } finally {
+    dreamingPollInFlight = false;
   }
 }
 
@@ -3211,7 +3283,9 @@ async function triggerManualDreaming(endpoint, payload, confirmMsg = "") {
   });
   renderDreamingStatus(data);
   if (data.job?.running && !dreamingPollTimer) {
-    dreamingPollTimer = setInterval(() => loadDreamingStatus(), 2500);
+    dreamingPollTimer = setInterval(() => {
+      if (!document.hidden && !dreamingPollInFlight) loadDreamingStatus();
+    }, 3000);
   }
   showToast(`Uruchomiono dreaming: ${data.job?.action || endpoint}`);
 }
@@ -6797,7 +6871,9 @@ async function loadBridgesTab() {
   if (data.backfill_job) {
     renderBackfillStatus({ job: data.backfill_job });
     if (data.backfill_job.running && !backfillPollTimer) {
-      backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+      backfillPollTimer = setInterval(() => {
+        if (!document.hidden && !backfillPollInFlight) loadBackfillStatus();
+      }, 2500);
     }
   }
   bridgeChatsCache = data.chats || [];
@@ -7459,20 +7535,26 @@ async function runSelectiveBackfill(chats) {
   });
   renderBackfillStatus(data);
   if (data.job?.running && !backfillPollTimer) {
-    backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+    backfillPollTimer = setInterval(() => {
+      if (!document.hidden && !backfillPollInFlight) loadBackfillStatus();
+    }, 2500);
   }
   $("#bridges-backfill-result")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   showToast(`Uruchomiono backfill: ${chatLabel}`);
 }
 
 async function loadBackfillStatus() {
+  if (backfillPollInFlight) return;
+  backfillPollInFlight = true;
   try {
     const data = await apiJson("/api/bridges/backfill/status");
     const wasRunning = !!backfillPollTimer;
     renderBackfillStatus(data);
     if (data.job?.running) {
       if (!backfillPollTimer) {
-        backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+        backfillPollTimer = setInterval(() => {
+          if (!document.hidden && !backfillPollInFlight) loadBackfillStatus();
+        }, 2500);
       }
     } else if (wasRunning) {
       clearInterval(backfillPollTimer);
@@ -7486,6 +7568,8 @@ async function loadBackfillStatus() {
     }
   } catch {
     if (backfillPollTimer) { clearInterval(backfillPollTimer); backfillPollTimer = null; }
+  } finally {
+    backfillPollInFlight = false;
   }
 }
 
@@ -7531,7 +7615,9 @@ async function runBridgesBackfill(override = null) {
   });
   renderBackfillStatus(data);
   if (data.job?.running && !backfillPollTimer) {
-    backfillPollTimer = setInterval(() => loadBackfillStatus(), 2000);
+    backfillPollTimer = setInterval(() => {
+      if (!document.hidden && !backfillPollInFlight) loadBackfillStatus();
+    }, 2500);
   }
   const acctTxt = account && account !== "all" ? ` • ${account}` : "";
   showToast(`Uruchomiono ${force ? "wymuszony " : ""}backfill (${days === 0 ? "pełna historia" : days + " dni"}${acctTxt})`);
@@ -9758,13 +9844,17 @@ function resetSentimentBackfillScope() {
 }
 
 async function loadSentimentBackfillStatus() {
+  if (sentimentPollInFlight) return;
+  sentimentPollInFlight = true;
   try {
     const data = await apiJson("/api/sentiment/backfill/status");
     const wasRunning = !!sentimentPollTimer;
     renderSentimentBackfillState(data);
     if (data.job?.running) {
       if (!sentimentPollTimer) {
-        sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
+        sentimentPollTimer = setInterval(() => {
+          if (!document.hidden && !sentimentPollInFlight) loadSentimentBackfillStatus();
+        }, 2500);
       }
     } else if (wasRunning) {
       clearInterval(sentimentPollTimer);
@@ -9778,6 +9868,8 @@ async function loadSentimentBackfillStatus() {
     }
   } catch {
     if (sentimentPollTimer) { clearInterval(sentimentPollTimer); sentimentPollTimer = null; }
+  } finally {
+    sentimentPollInFlight = false;
   }
 }
 
@@ -9789,7 +9881,9 @@ async function runSentimentBackfill(overridePayload = null) {
   });
   renderSentimentBackfillState(data);
   if (data.job?.running && !sentimentPollTimer) {
-    sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
+    sentimentPollTimer = setInterval(() => {
+      if (!document.hidden && !sentimentPollInFlight) loadSentimentBackfillStatus();
+    }, 2500);
   }
   const scLbl = data.job?.scope_label ? ` (${data.job.scope_label})` : "";
   showToast(`Uruchomiono lokalny backfill sentymentu${scLbl}`);
@@ -9886,7 +9980,9 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
   if (data.backfill_job) {
     renderSentimentBackfillState({ job: data.backfill_job });
     if (data.backfill_job.running && !sentimentPollTimer) {
-      sentimentPollTimer = setInterval(() => loadSentimentBackfillStatus(), 1800);
+      sentimentPollTimer = setInterval(() => {
+        if (!document.hidden && !sentimentPollInFlight) loadSentimentBackfillStatus();
+      }, 2500);
     }
   }
 
@@ -10078,14 +10174,35 @@ async function loadSentimentTab({ skipSearchReset = false } = {}) {
 document.addEventListener("DOMContentLoaded", () => {
   initHeaderLinks();
   restoreChatPrefsAndHistory();
+  // Defer secondary background metadata fetches slightly so the active tab loads first without contention
   loadPersonsDirectorySilent();
-  loadBiometricsStatus({ silent: true });
-  loadGlobalTtsConfig({ silent: true });
+  setTimeout(() => {
+    loadBiometricsStatus({ silent: true });
+    loadGlobalTtsConfig({ silent: true });
+  }, 350);
+
+  // Lazy-hydrate Debug Inspector <details> only when user actually expands one (avoids 100x JSON.stringify on load)
+  $("#chat-messages")?.addEventListener("toggle", (e) => {
+    const det = e.target;
+    if (!det || det.tagName !== "DETAILS" || !det.open || det.dataset.lazyDebug !== "1") return;
+    const row = det.closest(".msg-row.alfred");
+    const dbg = row?._alfredRes?.debug_context;
+    det.dataset.lazyDebug = "done";
+    if (!dbg) return;
+    const fullHtml = renderDebugInspector(dbg);
+    const tmp = document.createElement("div");
+    tmp.innerHTML = fullHtml;
+    const fresh = tmp.firstElementChild;
+    if (fresh) {
+      fresh.open = true;
+      det.replaceWith(fresh);
+    }
+  }, true);
 
   // Always load topbar LLM & container status immediately on every tab (fixes stuck "Ładowanie…")
   pingHeaderStatus();
   setInterval(() => {
-    if (!document.hidden) pingHeaderStatus({ silent: true });
+    if (!document.hidden) pingHeaderStatus({ silent: true, force: true });
   }, 30000);
 
   // Restore persisted Audit Log & Memory Browse filter preferences in sessionStorage
@@ -10127,7 +10244,12 @@ document.addEventListener("DOMContentLoaded", () => {
   $("#btn-refresh").addEventListener("click", refreshActiveTab);
   $("#btn-ui-update-pill")?.addEventListener("click", () => window.location.reload());
   $("#jobs-tray")?.addEventListener("toggle", (e) => {
-    if (e.target?.open) pollActiveJobsNow();
+    if (e.target?.open) {
+      if (window.AlfredExt?._lastActiveJobs) {
+        window.AlfredExt.renderJobsTray(window.AlfredExt._lastActiveJobs, { forceRender: true });
+      }
+      pollActiveJobsNow();
+    }
   });
 
   // Core delegated click handler for all section subtabs (bridges, overview, memory, proactive, config, audit)
@@ -12651,7 +12773,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if ($("#log-autotail").checked) {
       loadDockerLogs().catch(() => {});
       logAutoTailTimer = setInterval(() => {
-        if (activeTab === "system" && activeSubtabs.system === "audit") loadDockerLogs().catch(() => {});
+        if (!document.hidden && activeTab === "system" && activeSubtabs.system === "audit") loadDockerLogs().catch(() => {});
       }, 3000);
     }
   });

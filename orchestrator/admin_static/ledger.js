@@ -600,7 +600,7 @@
         showToast(`🧾 Zapisano wydatek #${res.expense.expense_id}: ${res.expense.title} (${fmtPln(res.expense.amount, res.expense.currency)})`);
         if (statusBox) {
           statusBox.innerHTML = `<div class="alert alert-ok" style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-            <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:72px;max-height:96px;border-radius:6px;border:1px solid var(--border)" /></a>
+            <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:72px;max-height:96px;border-radius:6px;border:1px solid var(--border)" /></a>
             <div>
               <strong>✅ Automatycznie zapisano wydatek pojedynczy #${res.expense.expense_id}: ${esc(res.expense.title)} — ${fmtPln(res.expense.amount, res.expense.currency)}</strong> ${backendBadge}
               <div class="muted-note mt-4">Płatnik: ${esc(payerLbl(res.expense.paid_by))} • Dotyczy: ${esc(benLbl(res.expense.beneficiary, res.expense.beneficiary_label))} • Plik: <code>${esc(sug.receipt_asset_uri)}</code></div>
@@ -640,7 +640,7 @@
 
       if (statusBox) {
         statusBox.innerHTML = `<div class="alert alert-info" style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
-          <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:86px;max-height:115px;border-radius:6px;border:1px solid var(--border)" /></a>
+          <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:86px;max-height:115px;border-radius:6px;border:1px solid var(--border)" /></a>
           <div style="flex:1;min-width:220px">
             <div><strong>🧾 Paragon wczytany: ${esc(sug.merchant || sug.title || "Paragon")}</strong> ${sug.amount != null ? `— <strong>${fmtPln(sug.amount, sug.currency)}</strong>` : ""} ${backendBadge} ${sumBadge}</div>
             ${ocrWarn}
@@ -782,7 +782,7 @@
           .join("")}</ul>`
       : "";
     box.innerHTML = `<div class="alert alert-info" style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap">
-      <a href="${imgUrl}" target="_blank" rel="noopener"><img src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>
+      <a href="${imgUrl}" target="_blank" rel="noopener"><img loading="lazy" decoding="async" src="${imgUrl}&thumb=1" alt="Paragon" style="max-width:160px;max-height:220px;border-radius:8px;border:1px solid var(--border)" /></a>
       <div style="flex:1;min-width:200px">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <strong>🧾 ${esc(ex.title)} — ${fmtPln(ex.amount, ex.currency)} (${esc(ex.expense_date)})</strong>

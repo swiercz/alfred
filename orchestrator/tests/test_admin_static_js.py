@@ -336,6 +336,31 @@ class TestAdminStaticJs(unittest.TestCase):
         for asset in ("style.css", "kg_graph.js", "app.js", "extensions.js", "workspace.js", "ledger.js", "list_kit.js"):
             self.assertIn(f'"/static/{asset}?v=abc123"', rendered)
 
+    def test_performance_guards_no_runaway_loops_or_backdrop_blur(self) -> None:
+        kg_src = (STATIC_DIR / "kg_graph.js").read_text(encoding="utf-8")
+        css_src = (STATIC_DIR / "style.css").read_text(encoding="utf-8")
+        lk_src = (STATIC_DIR / "list_kit.js").read_text(encoding="utf-8")
+        app_src = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
+        ext_src = (STATIC_DIR / "extensions.js").read_text(encoding="utf-8")
+
+        # KG Explorer must use render-on-demand instead of unconditional 60fps loop
+        self.assertIn("requestRender()", kg_src)
+        self.assertIn("_isCanvasVisible()", kg_src)
+        self.assertNotIn("_startLoop()", kg_src)
+
+        # Sticky topbar & modals must not trigger heavy GPU backdrop-filter blur repaints
+        self.assertNotIn("backdrop-filter", css_src)
+
+        # ListKit must drain own MutationObserver records before resetting mutating flag
+        self.assertIn("takeRecords()", lk_src)
+
+        # Chat history & Debug Inspector must hydrate lazily instead of blocking initial load
+        self.assertIn("ensureChatHistoryRendered", app_src)
+        self.assertIn("renderDebugInspectorLazyShell", app_src)
+
+        # Closed background jobs popover must skip innerHTML rebuilds during polling
+        self.assertIn("!tray.open && !forceRender", ext_src)
+
 
 if __name__ == "__main__":
     unittest.main()

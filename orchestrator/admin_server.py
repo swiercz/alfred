@@ -172,6 +172,7 @@ log = logging.getLogger("alfred.admin")
 
 STATIC_DIR = Path(__file__).resolve().parent / "admin_static"
 _VERSIONED_STATIC_ASSETS = ("style.css", "kg_graph.js", "list_kit.js", "app.js", "extensions.js", "workspace.js", "ledger.js")
+_STATIC_FILE_CACHE: dict[str, tuple[int, int, str, bytes]] = {}
 
 
 def _static_asset_version() -> str:
@@ -9632,7 +9633,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 raise ValueError("JSON body must be an object")
             return data
 
-        def _serve_static(self, rel_path: str) -> None:
+        def _serve_static(self, rel_path: str, *, query_v: str = "", head_only: bool = False) -> None:
             clean = rel_path.lstrip("/") or "index.html"
             if ".." in clean or clean.startswith("/"):
                 self._send_json({"error": "Invalid path"}, 400)
@@ -9642,15 +9643,56 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 self._send_json({"error": "Not found"}, 404)
                 return
             ctype, _ = mimetypes.guess_type(str(target))
-            data = target.read_bytes()
-            if clean == "index.html":
-                data = _render_versioned_index_html(data)
+            st = target.stat()
+            asset_ver = _static_asset_version() if clean == "index.html" else ""
+            cache_key = f"{clean}:{asset_ver}" if clean == "index.html" else clean
+            cached = _STATIC_FILE_CACHE.get(cache_key)
+            if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                etag, data = cached[2], cached[3]
+            else:
+                raw = target.read_bytes()
+                data = _render_versioned_index_html(raw, asset_version=asset_ver) if clean == "index.html" else raw
+                etag = f'W/"{st.st_mtime_ns:x}-{len(data):x}"'
+                _STATIC_FILE_CACHE[cache_key] = (st.st_mtime_ns, st.st_size, etag, data)
+
+            is_versioned_asset = clean != "index.html" and bool(query_v) and query_v == _static_asset_version()
+            cache_hdr = (
+                "public, max-age=31536000, immutable"
+                if is_versioned_asset
+                else ("no-store, must-revalidate" if clean == "index.html" else "no-cache")
+            )
+            if clean != "index.html" and self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache_hdr)
+                self.end_headers()
+                return
+
             self.send_response(200)
             self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-store, must-revalidate")
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", cache_hdr)
             self.end_headers()
-            self.wfile.write(data)
+            if not head_only:
+                self.wfile.write(data)
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            parsed = urllib.parse.urlparse(self.path)
+            path = parsed.path
+            qs = urllib.parse.parse_qs(parsed.query)
+            if path in ("/", "/index.html"):
+                self._serve_static("index.html", head_only=True)
+            elif path.startswith("/static/"):
+                self._serve_static(path[len("/static/"):], query_v=(qs.get("v") or [""])[0], head_only=True)
+            elif path == "/health":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+            else:
+                self.send_response(404)
+                self.end_headers()
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urllib.parse.urlparse(self.path)
@@ -9686,7 +9728,7 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path in ("/", "/index.html"):
                     self._serve_static("index.html")
                 elif path.startswith("/static/"):
-                    self._serve_static(path[len("/static/") :])
+                    self._serve_static(path[len("/static/") :], query_v=(qs.get("v") or [""])[0])
                 elif path == "/api/status/header":
                     self._send_json(ctx.header_status())
                 elif path == "/api/jobs/active":

@@ -245,8 +245,7 @@ html, body {
 }
 
 .topbar {
-  background: rgba(17, 24, 39, 0.92);
-  backdrop-filter: blur(8px);
+  background: rgba(17, 24, 39, 0.97);
   border-bottom: 1px solid var(--border);
   padding: 11px 20px;
   display: flex;
@@ -257,6 +256,7 @@ html, body {
   position: sticky;
   top: 0;
   z-index: 20;
+  contain: layout style;
 }
 .topbar-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; flex: 1 1 320px; }
 .topbar-right { flex-shrink: 0; }
@@ -268,6 +268,7 @@ html, body {
   flex-direction: column;
   gap: 15px;
   min-width: 0;
+  contain: layout style;
 }
 .tab-panel.active { display: flex; }
 
@@ -277,6 +278,7 @@ html, body {
   border-radius: var(--radius);
   padding: 16px;
   min-width: 0;
+  contain: layout style;
 }
 .card-danger { border-color: rgba(244, 63, 94, 0.45); }
 .card-header {
@@ -929,7 +931,6 @@ code {
   cursor: pointer;
   display: grid;
   place-items: center;
-  backdrop-filter: blur(4px);
 }
 .kg-fab:hover { border-color: var(--primary); color: #fff; background: rgba(2, 132, 199, 0.35); }
 .kg-fab.active { border-color: var(--emerald); color: #6ee7b7; background: rgba(16, 185, 129, 0.18); }
@@ -982,8 +983,7 @@ code {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(4, 8, 18, 0.76);
-  backdrop-filter: blur(4px);
+  background: rgba(4, 8, 18, 0.80);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1088,11 +1088,12 @@ input[type="file"] {
   background: rgba(244, 63, 94, 0.28);
   border-color: #f43f5e;
   color: #fecdd3;
-  animation: micPulse 1.1s ease-in-out infinite;
+  box-shadow: 0 0 0 2px rgba(244, 63, 94, 0.35);
+  animation: micPulse 1.3s ease-in-out infinite;
 }
 @keyframes micPulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.45); }
-  50% { box-shadow: 0 0 0 7px rgba(244, 63, 94, 0.0); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
 }
 .mic-status-bar {
   display: flex;
@@ -1174,21 +1175,21 @@ input[type="file"] {
   height: 9px;
   border-radius: 50%;
   background: #10b981;
-  box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65);
-  animation: contPulseGreen 1.8s ease-in-out infinite;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.6);
+  animation: contPulseGreen 2.0s ease-in-out infinite;
   flex-shrink: 0;
 }
 .continuous-hud[data-state="speech"] .cont-dot { background: #38bdf8; animation: none; box-shadow: 0 0 8px #38bdf8; }
 .continuous-hud[data-state="stt"] .cont-dot { background: #a78bfa; animation: none; box-shadow: 0 0 8px #a78bfa; }
-.continuous-hud[data-state="armed"] .cont-dot { background: #f59e0b; animation: contPulseAmber 0.9s ease-in-out infinite; }
+.continuous-hud[data-state="armed"] .cont-dot { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.65); animation: contPulseAmber 1.0s ease-in-out infinite; }
 .continuous-hud[data-state="speaking"] .cont-dot { background: #818cf8; animation: none; box-shadow: 0 0 8px #818cf8; }
 @keyframes contPulseGreen {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.55); }
-  50% { box-shadow: 0 0 0 6px rgba(16, 185, 129, 0.0); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.48; }
 }
 @keyframes contPulseAmber {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.55); }
-  50% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0.0); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
 }
 .cont-hud-right {
   display: flex;
@@ -1735,9 +1736,8 @@ kbd {
   gap: 3px;
   padding: 3px;
   border-radius: 8px;
-  background: rgba(8, 14, 28, 0.84);
+  background: rgba(8, 14, 28, 0.92);
   border: 1px solid rgba(56, 189, 248, 0.28);
-  backdrop-filter: blur(4px);
   z-index: 4;
 }
 .kg-lod-btn {
@@ -2217,11 +2217,12 @@ tr.row-highlight {
   border-color: rgba(244, 63, 94, 0.45);
 }
 .jobs-pill-busy {
-  animation: jobsPulse 1.8s ease-in-out infinite;
+  box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.45);
+  animation: jobsPulse 2.4s ease-in-out infinite;
 }
 @keyframes jobsPulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.35); }
-  50% { box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.08); }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.72; }
 }
 .jobs-tray-item {
   display: flex;
@@ -2808,8 +2809,7 @@ mark.sent-hl {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 23, 0.68);
-  backdrop-filter: blur(4px);
+  background: rgba(2, 6, 23, 0.74);
   z-index: 1200;
   display: flex;
   justify-content: flex-end;
@@ -2943,10 +2943,9 @@ mark.sent-hl {
   gap: 8px;
   margin-top: 8px;
   padding: 8px 12px;
-  background: linear-gradient(90deg, rgba(14, 116, 144, 0.24), rgba(30, 41, 59, 0.94));
+  background: linear-gradient(90deg, rgba(14, 116, 144, 0.30), rgba(15, 23, 42, 0.97));
   border: 1px solid rgba(56, 189, 248, 0.45);
   border-radius: 10px;
-  backdrop-filter: blur(6px);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
 }
 

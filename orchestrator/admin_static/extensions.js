@@ -302,13 +302,24 @@
   // -------------------------------------------------------------------------
   // 1. Global Background Jobs Tray (Topbar — Active + Recent across all containers)
   // -------------------------------------------------------------------------
-  ext.renderJobsTray = function renderJobsTray(activeJobs) {
+  ext.renderJobsTray = function renderJobsTray(activeJobs, { forceRender = false } = {}) {
+    ext._lastActiveJobs = activeJobs || null;
     const pill = $("#jobs-tray-pill");
     const pop = $("#jobs-tray-pop");
+    const tray = $("#jobs-tray");
     if (!pill || !pop) return;
     const items = activeJobs?.items || [];
     const recent = activeJobs?.recent || [];
     const cnt = items.length;
+
+    const nextTxt = cnt > 0 ? `⚙️ ${cnt} w tle` : "✓ 0 w tle";
+    const nextCls = cnt > 0 ? "pill pill-blue jobs-pill-busy" : "pill pill-muted";
+    if (pill.textContent !== nextTxt) pill.textContent = nextTxt;
+    if (pill.className !== nextCls) pill.className = nextCls;
+
+    // Skip rebuilding popover DOM while the <details> tray is closed (huge win during 3-4s background polling)
+    if (tray && !tray.open && !forceRender) return;
+
     const srcLabel = (src) => {
       if (!src) return "";
       const map = {
@@ -320,14 +331,6 @@
       };
       return `<span class="jobs-src-tag">${esc(map[src] || src)}</span>`;
     };
-
-    if (cnt > 0) {
-      pill.textContent = `⚙️ ${cnt} w tle`;
-      pill.className = "pill pill-blue jobs-pill-busy";
-    } else {
-      pill.textContent = "✓ 0 w tle";
-      pill.className = "pill pill-muted";
-    }
 
     const activeHtml = cnt > 0
       ? `<div class="jobs-sec-hdr">⚙️ Aktywne teraz (${cnt})</div>` +
@@ -1572,13 +1575,16 @@
       else if (sub === "config") ext.loadBackupStatus();
       else if (sub === "audit") ext.loadAuditSummary();
     } else if (tab === "memory") {
-      ext.loadKnowledgeInbox();
+      const sub = (typeof activeSubtabs === "object" && activeSubtabs.memory) || "inbox";
+      if (sub === "inbox") ext.loadKnowledgeInbox();
     } else if (tab === "persons") {
-      ext.loadPersonMatchSuggestions();
+      const sub = (typeof activeSubtabs === "object" && activeSubtabs.persons) || "directory";
+      if (sub === "discovery") ext.loadPersonMatchSuggestions();
     } else if (tab === "proactive") {
-      ext.loadPresenceStatus();
-      ext.loadPlacesAndCalendars();
-      ext.loadAudioZones();
+      const sub = (typeof activeSubtabs === "object" && activeSubtabs.proactive) || "today";
+      if (sub === "today") ext.loadPresenceStatus();
+      else if (sub === "zones") ext.loadAudioZones();
+      else if (sub === "places") ext.loadPlacesAndCalendars();
     }
   };
 

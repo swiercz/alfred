@@ -241,9 +241,13 @@
 
   function populatePersonSelect(sel, placeholder) {
     if (!sel) return;
-    const prev = sel.value || "";
     const persons = (window.AlfredBridge && window.AlfredBridge.getPersonsCache && window.AlfredBridge.getPersonsCache()) || [];
-    const opts = [`<option value="">${_esc(placeholder || "Wybierz osobę…")}</option>`];
+    const ph = placeholder || "Wybierz osobę…";
+    const sig = `${ph}|${persons.length}|${persons.map((p) => `${p.person_id}:${p.display_name || ""}`).join(",")}`;
+    if (sel.dataset.uniPersonsSig === sig && sel.options.length > 0) return;
+    sel.dataset.uniPersonsSig = sig;
+    const prev = sel.value || "";
+    const opts = [`<option value="">${_esc(ph)}</option>`];
     for (const p of persons) {
       opts.push(`<option value="${_esc(p.person_id)}">${_esc(p.display_name || p.person_id)} (${_esc(p.relation || p.person_id)})</option>`);
     }
@@ -375,6 +379,7 @@
       activePreset: "all",
       busy: false,
       mutating: false,
+      wasFiltered: false,
     };
 
     // 1. Build unified toolbar (only if search, datePresets, or custom counter requested)
@@ -581,6 +586,13 @@
 
     // 4. Ensure table header checkbox column (idempotent, survives thead rewrites!)
     let headChkEl = null;
+    let obs = null;
+    let theadObs = null;
+
+    function flushSelfMutations() {
+      if (obs) obs.takeRecords();
+      if (theadObs) theadObs.takeRecords();
+    }
 
     function ensureHeaderCheckbox() {
       if (!isTable || !hasBulk || useNativeCheckboxes || !tableEl) return;
@@ -593,6 +605,7 @@
         headChkEl = existing.querySelector("input[type=checkbox]");
         return;
       }
+      const prevMut = state.mutating;
       state.mutating = true;
       try {
         const th = document.createElement("th");
@@ -607,7 +620,8 @@
         tr.insertBefore(th, tr.firstChild);
         headChkEl = inp;
       } finally {
-        state.mutating = false;
+        flushSelfMutations();
+        state.mutating = prevMut;
       }
     }
 
@@ -712,6 +726,7 @@
           if (!presentIds.has(id)) state.selected.delete(id);
         }
       } finally {
+        flushSelfMutations();
         state.mutating = false;
       }
 
@@ -724,33 +739,54 @@
       const q = (state.query || "").trim().toLowerCase();
       const fromStr = state.dateFrom || "";
       const toStr = state.dateTo || "";
+      const hasFilter = !!(q || fromStr || toStr);
       const nodes = getItemNodes();
       let total = 0;
       let visible = 0;
 
-      for (const el of nodes) {
-        if (isEmptyPlaceholder(el)) continue;
-        total += 1;
-        let show = true;
-        if (q) {
-          const hay = (el.textContent || "").toLowerCase();
-          if (!hay.includes(q)) show = false;
+      if (!hasFilter && !state.wasFiltered) {
+        for (const el of nodes) {
+          if (isEmptyPlaceholder(el)) continue;
+          total += 1;
         }
-        if (show && (fromStr || toStr)) {
-          const ms = getDateMs(el);
-          if (!matchesDateFilter(ms, fromStr, toStr)) show = false;
+        visible = total;
+      } else {
+        for (const el of nodes) {
+          if (isEmptyPlaceholder(el)) continue;
+          total += 1;
+          let show = true;
+          if (q) {
+            let hay = el._uniSearchText;
+            if (hay === undefined) {
+              hay = (el.textContent || "").toLowerCase();
+              el._uniSearchText = hay;
+            }
+            if (!hay.includes(q)) show = false;
+          }
+          if (show && (fromStr || toStr)) {
+            let ms = el._uniDateMs;
+            if (ms === undefined) {
+              ms = getDateMs(el);
+              el._uniDateMs = ms;
+            }
+            if (!matchesDateFilter(ms, fromStr, toStr)) show = false;
+          }
+          if (el.classList.contains("uni-row-hidden") !== !show) {
+            el.classList.toggle("uni-row-hidden", !show);
+          }
+          if (show) visible += 1;
         }
-        el.classList.toggle("uni-row-hidden", !show);
-        if (show) visible += 1;
       }
+      state.wasFiltered = hasFilter;
 
       if (countPill) {
-        const filtered = !!(q || fromStr || toStr);
-        countPill.textContent = filtered ? `${visible} / ${total}` : `${total} poz.`;
-        countPill.className = `pill ${filtered ? (visible > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} uni-count-pill`;
+        const nextText = hasFilter ? `${visible} / ${total}` : `${total} poz.`;
+        const nextCls = `pill ${hasFilter ? (visible > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} uni-count-pill`;
+        if (countPill.textContent !== nextText) countPill.textContent = nextText;
+        if (countPill.className !== nextCls) countPill.className = nextCls;
       }
       if (resetBtn) {
-        resetBtn.classList.toggle("hidden", !(q || fromStr || toStr));
+        resetBtn.classList.toggle("hidden", !hasFilter);
       }
       syncSelectAllState();
     }
@@ -874,7 +910,7 @@
         qTimer = setTimeout(() => {
           state.query = searchInput.value || "";
           applyClientFilters();
-        }, 90);
+        }, 150);
       });
     }
     if (dateFromEl) {
@@ -967,13 +1003,13 @@
       });
     };
 
-    const obs = new MutationObserver(scheduleSync);
+    obs = new MutationObserver(scheduleSync);
     obs.observe(container, { childList: true });
 
     if (isTable && cfg.observeThead && tableEl) {
       const thead = tableEl.querySelector("thead");
       if (thead) {
-        const theadObs = new MutationObserver(scheduleSync);
+        theadObs = new MutationObserver(scheduleSync);
         theadObs.observe(thead, { childList: true, subtree: true });
       }
     }
@@ -2561,9 +2597,16 @@
     initAllAdminLists,
   };
 
+  const scheduleInitLists = () => {
+    if (typeof window.requestIdleCallback === "function") {
+      window.requestIdleCallback(() => initAllAdminLists(), { timeout: 600 });
+    } else {
+      setTimeout(initAllAdminLists, 30);
+    }
+  };
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", () => setTimeout(initAllAdminLists, 0));
+    document.addEventListener("DOMContentLoaded", scheduleInitLists);
   } else {
-    setTimeout(initAllAdminLists, 0);
+    scheduleInitLists();
   }
 })();
