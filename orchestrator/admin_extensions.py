@@ -68,6 +68,8 @@ from orchestrator.household_ledger import (
     normalize_beneficiary,
     normalize_payer,
 )
+from orchestrator.job_tracker import compute_progress_metrics, infer_model_info
+from orchestrator.priority_guard import get_priority_guard
 from orchestrator.privacy import HouseMode, L3Fact, PrivacyState, filter_l3_facts
 from orchestrator.proactive import parse_known_places_travel
 from orchestrator.router import RouteTarget
@@ -452,47 +454,132 @@ class AdminExtensions:
         return out
 
     # ------------------------------------------------------------------
-    # 1. Global Background Jobs Tray (embedded into /api/status/header)
+    # 1. Global Background Jobs Tray + Live Model Slot Telemetry
     # ------------------------------------------------------------------
 
-    def get_active_jobs(self, *, llms: dict[str, Any] | None = None) -> dict[str, Any]:
+    def _resolve_sentiment_model_meta(self) -> tuple[str, str]:
+        try:
+            cfg = self.ctx.get_effective_sentiment_config() if hasattr(self.ctx, "get_effective_sentiment_config") else {}
+            mode = str(cfg.get("mode") or "fast").strip().lower()
+            if mode == "fast":
+                return "E5-Large (CPU)", "embedder"
+            prim = str(cfg.get("primary_model") or "gemma").strip().lower()
+            if prim == "bocian":
+                return "Bocian-S-1.01", "bocian"
+            if prim in ("qwen", "qwen-flash"):
+                return "Qwen3.8-Flash", "qwen-flash"
+            if prim == "gemma":
+                return "Gemma-4-12B", "gemma"
+            return "E5-Large (CPU)", "embedder"
+        except Exception:
+            return "E5-Large (CPU)", "embedder"
+
+    def get_active_jobs(
+        self,
+        *,
+        llms: dict[str, Any] | None = None,
+        recent_limit: int = 20,
+        force_slots: bool = False,
+    ) -> dict[str, Any]:
         jobs: list[dict[str, Any]] = []
-        # Dreaming
+        # Dreaming (manual in admin-ui)
         try:
             with self.ctx._dreaming_lock:
                 dj = dict(self.ctx._dreaming_state)
             if dj.get("running"):
-                elapsed = round(time.monotonic() - float(dj["started_mono"]), 1) if dj.get("started_mono") else float(dj.get("elapsed_s") or 0)
+                elapsed = (
+                    round(max(0.0, time.monotonic() - float(dj["started_mono"])), 1)
+                    if dj.get("started_mono")
+                    else float(dj.get("elapsed_s") or 0)
+                )
+                eng = str(dj.get("engine") or "gemma").strip().lower()
+                m_key = "qwen-flash" if eng == "qwen-flash" else "gemma"
+                m_lbl = "Qwen3.8-Flash" if m_key == "qwen-flash" else "Gemma-4-12B"
+                prog_raw = dj.get("progress") if isinstance(dj.get("progress"), dict) else {}
+                prog = compute_progress_metrics(
+                    done=prog_raw.get("done"),
+                    total=prog_raw.get("total"),
+                    elapsed_s=elapsed,
+                    rate_per_sec=prog_raw.get("rate_per_sec"),
+                )
+                raw_phase = str(dj.get("phase") or "").strip()
                 jobs.append(
                     {
-                        "id": "dreaming",
+                        "id": str(dj.get("job_id") or "dreaming"),
                         "kind": "dreaming",
                         "label": f"Dreaming: {dj.get('action') or 'przetwarzanie'}",
-                        "detail": f"{dj.get('phase') or ''} ({elapsed} s)",
+                        "detail": f"{raw_phase} ({elapsed} s)" if raw_phase else f"przetwarzanie ({elapsed} s)",
+                        "raw_detail": raw_phase,
+                        "stage": str(prog_raw.get("stage") or dj.get("action") or "dreaming"),
                         "tab": "memory",
                         "subtab": "dreaming",
                         "severity": "warn",
+                        "source": "admin-ui",
+                        "model": m_lbl,
+                        "model_key": m_key,
+                        "done": prog["done"],
+                        "total": prog["total"],
+                        "unit": str(prog_raw.get("unit") or "paczek"),
+                        "progress_pct": prog["progress_pct"],
+                        "rate_per_sec": prog["rate_per_sec"],
+                        "eta_s": prog["eta_s"],
+                        "elapsed_s": elapsed,
+                        "started_at": dj.get("started_at"),
+                        "status": "running",
                     }
                 )
         except Exception:
             pass
 
-        # Backfill
+        # Backfill czatów (bridges)
         try:
             with self.ctx._backfill_lock:
                 bj = dict(self.ctx._backfill_state)
             if bj.get("running"):
-                elapsed = round(time.monotonic() - float(bj["started_mono"]), 1) if bj.get("started_mono") else float(bj.get("elapsed_s") or 0)
+                elapsed = (
+                    round(max(0.0, time.monotonic() - float(bj["started_mono"])), 1)
+                    if bj.get("started_mono")
+                    else float(bj.get("elapsed_s") or 0)
+                )
                 plats = ", ".join(bj.get("platforms") or [])
+                prog_raw = bj.get("progress") if isinstance(bj.get("progress"), dict) else {}
+                rooms_done = prog_raw.get("room_index")
+                rooms_tot = prog_raw.get("rooms_total_candidate")
+                msgs_new = prog_raw.get("total_archived_new")
+                prog = compute_progress_metrics(
+                    done=rooms_done if rooms_tot else msgs_new,
+                    total=rooms_tot,
+                    elapsed_s=elapsed,
+                )
+                raw_phase = str(bj.get("phase") or "synchronizacja").strip()
                 jobs.append(
                     {
-                        "id": "backfill",
+                        "id": str(bj.get("job_id") or "backfill"),
                         "kind": "backfill",
                         "label": f"Backfill czatów ({plats or 'all'})",
-                        "detail": f"{bj.get('phase') or 'synchronizacja'} ({elapsed} s)",
+                        "detail": f"{raw_phase} ({elapsed} s)",
+                        "raw_detail": raw_phase,
+                        "stage": str(prog_raw.get("current_room") or "synchronizacja"),
                         "tab": "bridges",
                         "subtab": "backfill",
                         "severity": "blue",
+                        "source": "admin-ui",
+                        "model": "Matrix / PostgreSQL",
+                        "model_key": "cpu",
+                        "done": prog["done"],
+                        "total": prog["total"],
+                        "unit": "czatów" if rooms_tot else "wiad.",
+                        "progress_pct": prog["progress_pct"],
+                        "rate_per_sec": prog["rate_per_sec"],
+                        "eta_s": prog["eta_s"],
+                        "extra_rate_label": (
+                            f"{round(float(msgs_new) / elapsed, 1)} wiad./s"
+                            if (msgs_new and elapsed >= 0.5)
+                            else ""
+                        ),
+                        "elapsed_s": elapsed,
+                        "started_at": bj.get("started_at"),
+                        "status": "running",
                     }
                 )
         except Exception:
@@ -503,18 +590,57 @@ class AdminExtensions:
             with self.ctx._sentiment_lock:
                 sj = dict(self.ctx._sentiment_state)
             if sj.get("running"):
-                elapsed = round(time.monotonic() - float(sj["started_mono"]), 1) if sj.get("started_mono") else float(sj.get("elapsed_s") or 0)
+                elapsed = (
+                    round(max(0.0, time.monotonic() - float(sj["started_mono"])), 1)
+                    if sj.get("started_mono")
+                    else float(sj.get("elapsed_s") or 0)
+                )
                 sc_lbl = str(sj.get("scope_label") or "").strip()
+                m_lbl, m_key = self._resolve_sentiment_model_meta()
+                if sj.get("model"):
+                    m_lbl = str(sj["model"])
+                if sj.get("model_key"):
+                    m_key = str(sj["model_key"])
+                prog_raw = sj.get("progress") if isinstance(sj.get("progress"), dict) else {}
+                ch_tot = prog_raw.get("channels_total")
+                ch_done = prog_raw.get("channels_done")
+                scored = prog_raw.get("scored")
+                if ch_tot:
+                    prog = compute_progress_metrics(done=ch_done, total=ch_tot, elapsed_s=elapsed)
+                    unit = "kanałów"
+                else:
+                    prog = compute_progress_metrics(done=scored, total=prog_raw.get("scanned") or None, elapsed_s=elapsed)
+                    unit = "wiad."
+                raw_phase = str(sj.get("phase") or "analiza").strip()
+                is_paused = bool(prog_raw.get("paused_by"))
                 jobs.append(
                     {
-                        "id": "sentiment-backfill",
+                        "id": str(sj.get("job_id") or "sentiment-backfill"),
                         "kind": "sentiment",
                         "label": f"Backfill sentymentu{f': {sc_lbl}' if sc_lbl else ''}",
-                        "detail": f"{sj.get('phase') or 'analiza'} ({elapsed} s)",
+                        "detail": f"{raw_phase} ({elapsed} s)",
+                        "raw_detail": raw_phase,
+                        "stage": f"Wstrzymany ({prog_raw.get('paused_by')})" if is_paused else str(prog_raw.get("current_channel") or "analiza"),
                         "tab": "sentiment",
                         "subtab": None,
-                        "severity": "blue",
+                        "severity": "warn" if is_paused else "blue",
                         "source": "admin-ui",
+                        "model": m_lbl,
+                        "model_key": m_key,
+                        "done": prog["done"],
+                        "total": prog["total"],
+                        "unit": unit,
+                        "progress_pct": prog["progress_pct"],
+                        "rate_per_sec": prog["rate_per_sec"],
+                        "eta_s": prog["eta_s"],
+                        "extra_rate_label": (
+                            f"{round(float(scored) / elapsed, 1)} wiad./s"
+                            if (ch_tot and scored and elapsed >= 0.5)
+                            else ""
+                        ),
+                        "elapsed_s": elapsed,
+                        "started_at": sj.get("started_at"),
+                        "status": "paused" if is_paused else "running",
                     }
                 )
         except Exception:
@@ -530,46 +656,41 @@ class AdminExtensions:
                     if tj["id"] not in seen_ids:
                         jobs.append(tj)
                         seen_ids.add(tj["id"])
-                recent_jobs = tracker.list_recent(limit=6)
+                recent_jobs = tracker.list_recent(limit=max(1, min(50, int(recent_limit or 20))))
             except Exception:
                 pass
 
         # Local admin-ui Pass 2 STT worker queue
+        local_stt_cnt = 0
         try:
             local_q = self.ctx._stt_refine_q.qsize() if hasattr(self.ctx, "_stt_refine_q") else 0
             local_busy = bool(getattr(self.ctx, "_stt_refine_busy", False))
             if local_busy or local_q > 0:
-                cnt_loc = local_q + (1 if local_busy else 0)
+                local_stt_cnt = local_q + (1 if local_busy else 0)
                 jobs.append(
                     {
                         "id": "stt_pass2_local",
                         "kind": "stt_pass2",
-                        "label": f"Pass 2 STT (panel): {cnt_loc} w toku",
+                        "label": f"Pass 2 STT (panel): {local_stt_cnt} w toku",
                         "detail": "Dokładna korekta transkrypcji w tle",
+                        "raw_detail": "Dokładna korekta transkrypcji w tle",
+                        "stage": "Pass 2 STT",
                         "tab": "chat",
                         "severity": "purple",
                         "source": "admin-ui",
+                        "model": "STT Pass 2 (CPU)",
+                        "model_key": "stt",
+                        "done": 0,
+                        "total": local_stt_cnt,
+                        "unit": "wypow.",
+                        "progress_pct": None,
+                        "rate_per_sec": None,
+                        "eta_s": None,
+                        "status": "running",
                     }
                 )
         except Exception:
             pass
-
-        # Gemma / Bocian / Qwen busy
-        if llms:
-            for k, lbl in (("gemma", "Gemma-4-12B"), ("qwen-flash", "Qwen3.8-Flash"), ("bocian", "Bocian S")):
-                if (llms.get(k) or {}).get("busy"):
-                    jobs.append(
-                        {
-                            "id": f"llm:{k}",
-                            "kind": "llm_busy",
-                            "label": f"{lbl} pracuje",
-                            "detail": f"sloty zajęte: {(llms.get(k) or {}).get('slots_processing', 1)}",
-                            "tab": "overview",
-                            "subtab": "models",
-                            "severity": "blue",
-                            "source": "llm",
-                        }
-                    )
 
         # Pass 2 STT queue from AudioGateway
         gw = self._fetch_audio_gateway_status()
@@ -581,11 +702,107 @@ class AdminExtensions:
                     "kind": "stt_pass2",
                     "label": f"Pass 2 STT (Canary): {pending_stt} w kolejce",
                     "detail": "Dokładna transkrypcja w tle",
+                    "raw_detail": "Dokładna transkrypcja w tle",
+                    "stage": "AudioGateway Pass 2",
                     "tab": "chat",
                     "severity": "purple",
                     "source": "audio-gateway",
+                    "model": "STT Pass 2 (Canary)",
+                    "model_key": "stt",
+                    "done": 0,
+                    "total": pending_stt,
+                    "unit": "wypow.",
+                    "progress_pct": None,
+                    "rate_per_sec": None,
+                    "eta_s": None,
+                    "status": "running",
                 }
             )
+
+        # Live LLM slot telemetry (Bocian, Gemma, Qwen-Flash) + virtual Embedder & STT lanes
+        llm_models: list[dict[str, Any]] = []
+        if hasattr(self.ctx, "probe_llm_slots"):
+            try:
+                llm_models = self.ctx.probe_llm_slots(llms=llms, force=force_slots)
+            except Exception:
+                llm_models = []
+        if not llm_models and llms:
+            for k, lbl, def_s, def_ctx, role in (
+                ("bocian", "Bocian-S-1.01", 2, 32768, "Ścieżka krytyczna (Głos / Czat / HA)"),
+                ("gemma", "Gemma-4-12B", 1, 16384, "Tło (Dreaming / L2→L3 / Sentyment / Paragony)"),
+                ("qwen-flash", "Qwen3.8-Flash", 1, 32768, "Weekly 90 dni (ndz 03:30, on-demand)"),
+            ):
+                li = llms.get(k) or {}
+                is_stopped = li.get("status") == "stopped"
+                is_ok = bool(li.get("ok"))
+                bsy = int(li.get("slots_processing") or (1 if li.get("busy") else 0))
+                tot = max(def_s, bsy + int(li.get("slots_idle") or 0))
+                llm_models.append(
+                    {
+                        "key": k,
+                        "name": lbl,
+                        "role": role,
+                        "numa": SERVICE_NUMA_HINTS.get(k, ""),
+                        "kind": "llm",
+                        "status": "stopped" if is_stopped else ("processing" if bsy > 0 else ("ok" if is_ok else "offline")),
+                        "online": is_ok,
+                        "busy": bsy > 0,
+                        "slots_total": tot,
+                        "slots_busy": bsy,
+                        "slots_free": max(0, tot - bsy) if is_ok else 0,
+                        "n_ctx": def_ctx,
+                        "note": str(li.get("error") or ""),
+                        "slots": [
+                            {"id": i, "busy": i < bsy, "state": ("processing" if i < bsy else ("idle" if is_ok else "offline")), "n_ctx": def_ctx}
+                            for i in range(tot)
+                        ],
+                    }
+                )
+
+        # Ensure every busy LLM slot without an already-tracked job on that model is surfaced clearly
+        assigned_keys = {str(j.get("model_key") or "") for j in jobs}
+        for m in llm_models:
+            mk = str(m.get("key") or "")
+            if m.get("busy") and mk not in assigned_keys:
+                busy_slots = [s for s in (m.get("slots") or []) if s.get("busy")]
+                s0 = busy_slots[0] if busy_slots else {}
+                n_dec = int(s0.get("n_decoded") or 0)
+                m_tok = s0.get("max_tokens")
+                tok_s = s0.get("tok_s") or m.get("tok_s")
+                det_parts = [f"sloty: {m.get('slots_busy', 1)}/{m.get('slots_total', 1)}"]
+                if n_dec > 0:
+                    det_parts.append(f"{n_dec}/{m_tok} tok" if m_tok else f"{n_dec} tok")
+                elif s0.get("state") == "prefill":
+                    det_parts.append("prefill promptu")
+                if tok_s:
+                    det_parts.append(f"{tok_s} tok/s")
+                jobs.append(
+                    {
+                        "id": f"llm:{mk}",
+                        "kind": "llm_busy",
+                        "label": f"{m.get('name', mk)} — wnioskowanie",
+                        "detail": " • ".join(det_parts),
+                        "raw_detail": " • ".join(det_parts),
+                        "stage": str(s0.get("state") or "processing"),
+                        "tab": "system",
+                        "subtab": "jobs",
+                        "severity": "blue",
+                        "source": "llm",
+                        "model": str(m.get("name") or mk),
+                        "model_key": mk,
+                        "done": n_dec if n_dec > 0 else None,
+                        "total": int(m_tok) if m_tok else None,
+                        "unit": "tok" if n_dec > 0 else "",
+                        "progress_pct": s0.get("progress_pct"),
+                        "rate_per_sec": tok_s,
+                        "eta_s": (
+                            round(int(s0.get("n_remain")) / float(tok_s), 1)
+                            if (tok_s and s0.get("n_remain"))
+                            else None
+                        ),
+                        "status": "running",
+                    }
+                )
 
         # Active HPS presence override reminder
         ov = self.get_presence_override()
@@ -597,14 +814,100 @@ class AdminExtensions:
                     "kind": "presence_override",
                     "label": f"Nadpisanie obecności: {ov['mode']}",
                     "detail": f"pozostało ~{rem_m} min",
+                    "raw_detail": f"pozostało ~{rem_m} min",
+                    "stage": "HPS override",
                     "tab": "proactive",
                     "subtab": "today",
                     "severity": "warn",
                     "source": "hps",
+                    "model": "HPS / Obecność",
+                    "model_key": "cpu",
+                    "status": "running",
                 }
             )
 
-        return {"count": len(jobs), "items": jobs, "recent": recent_jobs}
+        # Add lightweight compute lanes (E5 Embedder + STT Pass 2) so all model assignments are visible
+        emb_jobs = [j for j in jobs if j.get("model_key") == "embedder"]
+        stt_jobs = [j for j in jobs if j.get("model_key") == "stt"]
+        emb_ready = getattr(self.ctx, "embedder", None) is not None
+        llm_models.append(
+            {
+                "key": "embedder",
+                "name": "E5-Large (ONNX)",
+                "role": "Wektory pgvector / Router / Sentyment (CPU)",
+                "numa": "NUMA 0 • CPU ONNX",
+                "kind": "compute",
+                "status": "processing" if emb_jobs else ("ok" if emb_ready else "offline"),
+                "online": emb_ready,
+                "busy": bool(emb_jobs),
+                "slots_total": 1,
+                "slots_busy": 1 if emb_jobs else 0,
+                "slots_free": 0 if emb_jobs else (1 if emb_ready else 0),
+                "n_ctx": 512,
+                "note": "",
+                "slots": [{"id": 0, "busy": bool(emb_jobs), "state": ("processing" if emb_jobs else ("idle" if emb_ready else "offline")), "n_ctx": 512}],
+            }
+        )
+        llm_models.append(
+            {
+                "key": "stt",
+                "name": "STT Pass 2 / Biometria",
+                "role": "Canary / Whisper (Pass 2) + CAM++",
+                "numa": SERVICE_NUMA_HINTS.get("audio-gateway", "Node 0 • AudioGW"),
+                "kind": "compute",
+                "status": "processing" if stt_jobs else ("ok" if gw.get("ok") else "ok"),
+                "online": True,
+                "busy": bool(stt_jobs),
+                "slots_total": 1,
+                "slots_busy": 1 if stt_jobs else 0,
+                "slots_free": 0 if stt_jobs else 1,
+                "n_ctx": 0,
+                "note": f"kolejka: {pending_stt + local_stt_cnt}" if (pending_stt + local_stt_cnt) > 0 else "",
+                "slots": [{"id": 0, "busy": bool(stt_jobs), "state": "processing" if stt_jobs else "idle", "n_ctx": 0}],
+            }
+        )
+
+        # Attach assigned active jobs directly onto each model card
+        by_model_key: dict[str, list[dict[str, Any]]] = {}
+        for j in jobs:
+            mk = str(j.get("model_key") or "cpu")
+            by_model_key.setdefault(mk, []).append(
+                {
+                    "id": j.get("id"),
+                    "kind": j.get("kind"),
+                    "label": j.get("label"),
+                    "source": j.get("source"),
+                    "stage": j.get("stage") or "",
+                    "raw_detail": j.get("raw_detail") or j.get("detail") or "",
+                    "done": j.get("done"),
+                    "total": j.get("total"),
+                    "unit": j.get("unit") or "",
+                    "progress_pct": j.get("progress_pct"),
+                    "rate_per_sec": j.get("rate_per_sec"),
+                    "eta_s": j.get("eta_s"),
+                    "elapsed_s": j.get("elapsed_s"),
+                    "status": j.get("status") or "running",
+                    "tab": j.get("tab") or "system",
+                    "subtab": j.get("subtab") or "",
+                }
+            )
+        for m in llm_models:
+            mk = str(m.get("key") or "")
+            m["assigned_jobs"] = by_model_key.get(mk, [])
+
+        try:
+            prio_dict = get_priority_guard().status().to_dict()
+        except Exception:
+            prio_dict = {}
+
+        return {
+            "count": len(jobs),
+            "items": jobs,
+            "recent": recent_jobs,
+            "models": llm_models,
+            "priority": prio_dict,
+            "server_ts": time.time(),
+        }
 
     def get_sidebar_badges(self, *, containers: list[dict[str, Any]] | None = None) -> dict[str, int]:
         """Lightweight cached (10s) badge counters for the grouped sidebar navigation."""
@@ -1395,6 +1698,10 @@ class AdminExtensions:
                 tab="memory",
                 subtab="inbox",
                 severity="blue",
+                model="E5-Large (ONNX)",
+                model_key="embedder",
+                unit="wektorów",
+                stage="Wektoryzacja E5",
             )
             if callable(trk)
             else None
@@ -1426,8 +1733,9 @@ class AdminExtensions:
                 )
                 l3_rows = cur.fetchall()
 
+            total_vecs = len(l2_rows) + len(l3_rows)
             if jh is not None:
-                jh.update(f"Przeliczam L2: {len(l2_rows)}, L3: {len(l3_rows)}…")
+                jh.update(f"Przeliczam L2: {len(l2_rows)}, L3: {len(l3_rows)}…", done=0, total=total_vecs, unit="wektorów")
 
             for sid, topic, summary in l2_rows:
                 text = f"{topic or ''} {summary or ''}".strip()
@@ -1439,6 +1747,12 @@ class AdminExtensions:
                     with self.ctx.pg._tx() as cur:
                         cur.execute("UPDATE memory_l2 SET embedding = %s::vector WHERE session_id = %s", (vec_lit, sid))
                     l2_updated += 1
+                    if jh is not None and ((l2_updated + l3_updated) % 5 == 0 or (l2_updated + l3_updated) == total_vecs):
+                        jh.update(
+                            f"L2: {l2_updated}/{len(l2_rows)}, L3: {l3_updated}/{len(l3_rows)}",
+                            done=l2_updated + l3_updated,
+                            total=total_vecs,
+                        )
 
             for fid, content in l3_rows:
                 if not content:
@@ -1449,8 +1763,17 @@ class AdminExtensions:
                     with self.ctx.pg._tx() as cur:
                         cur.execute("UPDATE memory_l3 SET embedding = %s::vector WHERE fact_id = %s", (vec_lit, fid))
                     l3_updated += 1
+                    if jh is not None and ((l2_updated + l3_updated) % 5 == 0 or (l2_updated + l3_updated) == total_vecs):
+                        jh.update(
+                            f"L2: {l2_updated}/{len(l2_rows)}, L3: {l3_updated}/{len(l3_rows)}",
+                            done=l2_updated + l3_updated,
+                            total=total_vecs,
+                        )
 
             if jh is not None:
+                jh.finish_done = l2_updated + l3_updated
+                jh.finish_total = total_vecs or (l2_updated + l3_updated)
+                jh.finish_unit = "wektorów"
                 jh.finish_detail = f"Zaktualizowano: L2={l2_updated}, L3={l3_updated}"
         except Exception:
             if job_cm is not None:
@@ -2438,16 +2761,25 @@ class AdminExtensions:
                 kind="smoke_tests",
                 label="Testy dymne (Golden Prompts)",
                 detail="8 sprawdzeń lokalnych (0 Gemini)…",
-                tab="overview",
-                subtab="smoke",
+                tab="system",
+                subtab="telemetry",
                 severity="blue",
+                model="Bocian + Gemma + E5",
+                model_key="cpu",
+                done=0,
+                total=8,
+                unit="testów",
+                stage="Testy dymne",
             ) as jh:
-                out = self._run_smoke_tests_impl()
+                out = self._run_smoke_tests_impl(progress_cb=lambda n, tot, title: jh.update(f"{n}/{tot}: {title}", done=n, total=tot))
+                jh.finish_done = int(out.get("total") or 8)
+                jh.finish_total = int(out.get("total") or 8)
+                jh.finish_unit = "testów"
                 jh.finish_detail = f"Wynik: {out.get('passed', 0)}/{out.get('total', 0)} OK ({out.get('elapsed_ms', 0)} ms)"
                 return out
         return self._run_smoke_tests_impl()
 
-    def _run_smoke_tests_impl(self) -> dict[str, Any]:
+    def _run_smoke_tests_impl(self, *, progress_cb: Any = None) -> dict[str, Any]:
         t_all = time.monotonic()
         checks: list[dict[str, Any]] = []
 
@@ -2461,6 +2793,11 @@ class AdminExtensions:
                     "latency_ms": round(ms, 1),
                 }
             )
+            if progress_cb is not None:
+                try:
+                    progress_cb(len(checks), 8, title)
+                except Exception:
+                    pass
 
         # 1. PostgreSQL + Redis + Redis L1
         t0 = time.monotonic()
@@ -2715,6 +3052,9 @@ class AdminExtensions:
                 tab="proactive",
                 subtab="today",
                 severity="blue",
+                model="Kalendarz + TTS" if speak else "Kalendarz / PG",
+                model_key="cpu",
+                stage="Poranny briefing",
             ) as jh:
                 out = self._generate_morning_briefing_impl(speaker=speaker, speak=speak)
                 jh.finish_detail = f"Spotkań: {out.get('upcoming_count', 0)}, spraw: {out.get('digests_count', 0)}"
@@ -3544,6 +3884,9 @@ class AdminExtensions:
                     tab="system",
                     subtab="config",
                     severity="blue",
+                    model="PG / Archiwum",
+                    model_key="cpu",
+                    stage="Backup .tar.gz",
                 ) as jh:
                     def _on_prog(msg: str) -> None:
                         with self._archive_backup_lock:
@@ -3697,6 +4040,9 @@ class AdminExtensions:
             tab="system",
             subtab="config",
             severity="warn",
+            model="PG / Archiwum",
+            model_key="cpu",
+            stage="Restore .tar.gz",
         ) as jh:
             res = restore_backup_archive(
                 arch,
@@ -5124,10 +5470,12 @@ class AdminExtensions:
             },
         ]
 
+        cached_hdr = getattr(self.ctx, "_header_status_cache", None)
+        llms_snap = cached_hdr[1].get("llms") if cached_hdr is not None else None
         return {
             "now": now.isoformat(),
             "priority": get_priority_guard().status().to_dict(),
-            "active_jobs": self.get_active_jobs(),
+            "active_jobs": self.get_active_jobs(llms=llms_snap, recent_limit=40),
             "schedules": schedules,
         }
 

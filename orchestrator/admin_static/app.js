@@ -353,14 +353,17 @@ function _isTrackedJobRequest(url, opts) {
   return TRACKED_JOB_POST_PREFIXES.some((p) => u.startsWith(p));
 }
 
-async function pollActiveJobsNow() {
+async function pollActiveJobsNow({ forceSlots = false } = {}) {
   if (jobsPollInFlight) return;
   jobsPollInFlight = true;
   try {
-    const res = await fetch("/api/jobs/active", { headers: { Accept: "application/json" } });
+    const onAdminJobs = activeTab === "system" && activeSubtabs.system === "jobs";
+    const qs = `?recent_limit=${onAdminJobs ? 40 : 20}${forceSlots ? "&force_slots=1" : ""}`;
+    const res = await fetch(`/api/jobs/active${qs}`, { headers: { Accept: "application/json" } });
     if (!res.ok) return;
     const aj = await res.json();
     window.AlfredExt?.renderJobsTray?.(aj);
+    if (onAdminJobs) window.AlfredWorkspace?.renderAdminJobsDashboard?.(aj);
     syncJobsFastPolling(Number(aj?.count || 0));
   } catch {
   } finally {
@@ -369,11 +372,12 @@ async function pollActiveJobsNow() {
 }
 
 function syncJobsFastPolling(activeCount) {
-  if (activeCount > 0) {
+  const modalOpen = !!$("#jobs-tray")?.open;
+  if (activeCount > 0 || modalOpen) {
     if (!jobsFastPollTimer) {
       jobsFastPollTimer = setInterval(() => {
         if (!document.hidden && !jobsPollInFlight) pollActiveJobsNow();
-      }, 4000);
+      }, 3500);
     }
   } else if (jobsFastPollTimer) {
     clearInterval(jobsFastPollTimer);
@@ -540,6 +544,7 @@ function switchSectionSubtab(tab, sub, { syncHash = true, loadData = true } = {}
     } else if (resolved === "cleanup") {
       loadCleanupTab().catch(() => {});
     }
+    window.AlfredWorkspace?.syncScheduleLivePolling?.(tab, resolved);
   }
   return resolved;
 }
@@ -553,6 +558,7 @@ function switchTab(tabSpec, explicitSub = null) {
   $$(".tab-panel").forEach((p) => p.classList.toggle("active", p.id === `tab-${tab}`));
   $("#page-title").textContent = TAB_TITLES[tab] || tab;
   stopBridgePolling();
+  window.AlfredWorkspace?.syncScheduleLivePolling?.(tab, activeSubtabs.system);
   const chosenSub = SECTION_SUBTABS[tab]
     ? switchSectionSubtab(tab, reqSub, { syncHash: false, loadData: false })
     : null;
@@ -10405,7 +10411,10 @@ document.addEventListener("DOMContentLoaded", () => {
       if (window.AlfredExt?._lastActiveJobs) {
         window.AlfredExt.renderJobsTray(window.AlfredExt._lastActiveJobs, { forceRender: true });
       }
-      pollActiveJobsNow();
+      pollActiveJobsNow({ forceSlots: true });
+      syncJobsFastPolling(Math.max(1, Number(window.AlfredExt?._lastActiveJobs?.count || 0)));
+    } else {
+      syncJobsFastPolling(Number(window.AlfredExt?._lastActiveJobs?.count || 0));
     }
   });
 

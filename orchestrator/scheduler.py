@@ -374,6 +374,7 @@ def run_daemon(
 
     # Warm Bocian's KV cache for both HA tools + plain voice prefixes so the first turn is fast
     job_tracker = BackgroundJobTracker(redis_client=tts_bus._r, source="orchestrator")
+    job_tracker.clear_stale_for_source()
 
     def _warmup_bocian_cache() -> None:
         try:
@@ -381,9 +382,12 @@ def run_daemon(
                 kind="bocian_warmup",
                 label="Rozgrzewanie KV-cache Bociana",
                 detail="Prompt systemowy + narzędzia HA",
-                tab="overview",
+                tab="system",
                 subtab="models",
                 severity="blue",
+                model="Bocian-S-1.01",
+                model_key="bocian",
+                stage="KV-cache warmup",
             ):
                 stats = llm.warmup_bocian_kv_cache(tools_schema=DEFAULT_HA_TOOLS_SCHEMA)
                 log.info("Bocian KV cache warmed up (house-control + local-voice): %s", stats)
@@ -432,6 +436,12 @@ def run_daemon(
                         tab="memory",
                         subtab="dreaming",
                         severity="blue",
+                        model="Gemma-4-12B",
+                        model_key="gemma",
+                        done=0,
+                        total=len(utts),
+                        unit="wypow.",
+                        stage=f"L1→L2 ({zone})",
                         record_recent=False,
                     ):
                         pipeline.process_chunk(
@@ -467,9 +477,24 @@ def run_daemon(
                             tab="memory",
                             subtab="dreaming",
                             severity="warn",
+                            model="Gemma-4-12B",
+                            model_key="gemma",
+                            stage="Cogodzinne L1→L2→L3",
                         ) as jh:
-                            r_h = dreaming.run_hourly_l3(lookback_hours=1)
-                            jh.finish_detail = f"Zakończono cogodzinne L3"
+                            r_h = dreaming.run_hourly_l3(
+                                lookback_hours=1,
+                                progress_cb=lambda p, _jh=jh: _jh.update(
+                                    detail=p.get("detail"),
+                                    done=p.get("done"),
+                                    total=p.get("total"),
+                                    unit=p.get("unit"),
+                                    stage=p.get("stage"),
+                                ),
+                            )
+                            jh.finish_done = int(r_h.get("l2_processed") or 0)
+                            jh.finish_total = int(r_h.get("l2_count") or jh.finish_done or 0) or None
+                            jh.finish_unit = "L2"
+                            jh.finish_detail = f"L2: {r_h.get('l2_processed', 0)} • nowe fakty: {r_h.get('new_facts', 0)}, encje: {r_h.get('entities', 0)}"
                             log.info("Hourly L3 done: %s", r_h)
                     elif job == "nightly":
                         log.info("Running scheduled nightly dreaming...")
@@ -480,8 +505,24 @@ def run_daemon(
                             tab="memory",
                             subtab="dreaming",
                             severity="warn",
-                        ):
-                            log.info("Nightly dreaming done: %s", dreaming.run_nightly())
+                            model="Gemma-4-12B",
+                            model_key="gemma",
+                            stage="Nocny Dreaming",
+                        ) as jh:
+                            r_n = dreaming.run_nightly(
+                                progress_cb=lambda p, _jh=jh: _jh.update(
+                                    detail=p.get("detail"),
+                                    done=p.get("done"),
+                                    total=p.get("total"),
+                                    unit=p.get("unit"),
+                                    stage=p.get("stage"),
+                                ),
+                            )
+                            jh.finish_done = int(r_n.get("l2_processed") or 0)
+                            jh.finish_total = int(r_n.get("l2_count") or jh.finish_done or 0) or None
+                            jh.finish_unit = "L2"
+                            jh.finish_detail = f"L2: {r_n.get('l2_processed', 0)} • fakty: {r_n.get('new_facts', 0)}, router: {r_n.get('router_labeled', 0)}"
+                            log.info("Nightly dreaming done: %s", r_n)
                     elif job == "weekly":
                         swap_cmd = os.environ.get("ALFRED_WEEKLY_SWAP_CMD", "").strip()
                         with job_tracker.track(
@@ -491,17 +532,45 @@ def run_daemon(
                             tab="memory",
                             subtab="dreaming",
                             severity="warn",
+                            model="Qwen3.8-Flash" if swap_cmd else "Gemma-4-12B",
+                            model_key="qwen-flash" if swap_cmd else "gemma",
+                            stage="Weekly 90d",
                             ttl_s=3600,
-                        ):
+                        ) as jh:
                             if swap_cmd:
                                 log.info("Running weekly 90-day dreaming via swap hook: %s", swap_cmd)
                                 res = subprocess.run(swap_cmd, shell=True, check=False)
                                 if res.returncode != 0:
                                     log.warning("Weekly swap hook exited %d -> falling back to Gemma", res.returncode)
-                                    log.info("Weekly fallback dreaming done: %s", dreaming.run_weekly_deep())
+                                    jh.update("Fallback na Gemma-4-12B…", model="Gemma-4-12B", model_key="gemma")
+                                    r_w = dreaming.run_weekly_deep(
+                                        progress_cb=lambda p, _jh=jh: _jh.update(
+                                            detail=p.get("detail"),
+                                            done=p.get("done"),
+                                            total=p.get("total"),
+                                            unit=p.get("unit"),
+                                            stage=p.get("stage"),
+                                        ),
+                                    )
+                                    jh.finish_done = int(r_w.get("l2_processed") or 0)
+                                    jh.finish_unit = "L2"
+                                    log.info("Weekly fallback dreaming done: %s", r_w)
                             else:
                                 log.info("Running scheduled weekly 90-day dreaming...")
-                                log.info("Weekly dreaming done: %s", dreaming.run_weekly_deep())
+                                r_w = dreaming.run_weekly_deep(
+                                    progress_cb=lambda p, _jh=jh: _jh.update(
+                                        detail=p.get("detail"),
+                                        done=p.get("done"),
+                                        total=p.get("total"),
+                                        unit=p.get("unit"),
+                                        stage=p.get("stage"),
+                                    ),
+                                )
+                                jh.finish_done = int(r_w.get("l2_processed") or 0)
+                                jh.finish_total = int(r_w.get("l2_count") or jh.finish_done or 0) or None
+                                jh.finish_unit = "L2"
+                                jh.finish_detail = f"Weekly L2: {r_w.get('l2_processed', 0)} • fakty: {r_w.get('new_facts', 0)}"
+                                log.info("Weekly dreaming done: %s", r_w)
                 except Exception as exc:
                     log.error("Scheduled job %s failed: %s", job, exc)
             stop.wait(15.0)
@@ -591,15 +660,56 @@ def run_daemon(
                 if not has_pending:
                     stop.wait(45.0)
                     continue
+                scfg = sentiment_engine.active_model_config() if hasattr(sentiment_engine, "active_model_config") else {}
+                s_mode = str(scfg.get("mode") or "fast").strip().lower()
+                s_prim = str(scfg.get("primary_model") or "gemma").strip().lower()
+                if s_mode == "fast":
+                    s_m_lbl, s_m_key = "E5-Large (CPU)", "embedder"
+                elif s_prim == "bocian":
+                    s_m_lbl, s_m_key = "Bocian-S-1.01", "bocian"
+                elif s_prim in ("qwen", "qwen-flash"):
+                    s_m_lbl, s_m_key = "Qwen3.8-Flash", "qwen-flash"
+                else:
+                    s_m_lbl, s_m_key = "Gemma-4-12B", "gemma"
+
                 with job_tracker.track(
                     kind="sentiment_live",
                     label="Bieżąca analiza sentymentu",
                     detail="Sprawdzanie nowych wiadomości i L1…",
                     tab="sentiment",
                     severity="blue",
+                    model=s_m_lbl,
+                    model_key=s_m_key,
+                    unit="wątków",
+                    stage="Live sentyment",
                     record_recent=False,
                 ) as jh:
-                    res = sentiment_engine.score_pending(limit=80, include_vaults=True)
+                    def _on_live_sent_prog(p: dict[str, Any], _jh=jh) -> None:
+                        ch_d = p.get("channels_done")
+                        ch_t = p.get("channels_total")
+                        sub_d = p.get("sub_done")
+                        sub_t = p.get("sub_total")
+                        cur_ch = str(p.get("current_channel") or "").strip()
+                        th_s = int(p.get("threads_scored") or 0)
+                        sc = int(p.get("scored") or 0)
+                        if sub_t:
+                            _jh.update(
+                                f"Kanał {int(ch_d or 0) + 1}/{ch_t or '?'}{f' ({cur_ch})' if cur_ch else ''} • wątek {sub_d}/{sub_t}",
+                                done=int(sub_d or 0),
+                                total=int(sub_t),
+                                unit="wątków",
+                                stage=cur_ch or "Live sentyment",
+                            )
+                        elif ch_t:
+                            _jh.update(
+                                f"Kanały {ch_d}/{ch_t} • oceniono {th_s} wątków ({sc} wiad.)",
+                                done=int(ch_d or 0),
+                                total=int(ch_t),
+                                unit="kanałów",
+                                stage=cur_ch or "Live sentyment",
+                            )
+
+                    res = sentiment_engine.score_pending(limit=80, include_vaults=True, progress_cb=_on_live_sent_prog)
                     if res.get("preempted"):
                         jh.finish_detail = f"Ustąpiło priorytetu ({res.get('preempted_by')})"
                         log.debug(
@@ -609,6 +719,8 @@ def run_daemon(
                         )
                     elif res.get("scored") or res.get("threads_scored"):
                         jh.record_recent = True
+                        jh.finish_done = int(res.get("scored") or 0)
+                        jh.finish_unit = "wiad."
                         jh.finish_detail = f"Oceniono {res.get('threads_scored', 0)} wątków / {res.get('scored', 0)} wiad."
                         log.info(
                             "Live sentiment scored %d thread(s) / %d item(s) (L1=%d, chats=%d, ctx_adj=%d, analyzer=%s)",

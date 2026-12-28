@@ -2724,6 +2724,18 @@ class SentimentEngine:
             adj_total = 0
             ch_done = 0
             preempted_by: str | None = None
+            if progress_cb is not None:
+                try:
+                    progress_cb(
+                        {
+                            "channels_done": 0,
+                            "channels_total": len(channels),
+                            "threads_scored": 0,
+                            "scored": 0,
+                        }
+                    )
+                except Exception:
+                    pass
 
             for ch in channels:
                 st_loop = self._preemption_status(cfg)
@@ -2744,7 +2756,25 @@ class SentimentEngine:
                 )
                 if not items:
                     continue
+                ch_lbl = str(ch.get("chat_name") or ch.get("channel_key") or ch.get("platform") or "")
                 try:
+                    def _on_live_sub(done_th: int, tot_th: int, _lbl: str = ch_lbl) -> None:
+                        if progress_cb is not None and tot_th > 0:
+                            try:
+                                progress_cb(
+                                    {
+                                        "channels_done": ch_done,
+                                        "channels_total": len(channels),
+                                        "current_channel": _lbl,
+                                        "sub_done": done_th,
+                                        "sub_total": tot_th,
+                                        "threads_scored": total_threads + done_th,
+                                        "scored": total_scored,
+                                    }
+                                )
+                            except Exception:
+                                pass
+
                     th_rows, rec_rows, n_l1, n_msg, n_adj = self._score_channel_threads(
                         items,
                         res_names=res_names,
@@ -2752,6 +2782,7 @@ class SentimentEngine:
                         reuse_existing_keys=not force_recompute,
                         cfg=cfg,
                         yield_fn=_live_yield_check,
+                        on_chunk=_on_live_sub,
                     )
                 except SentimentPreemptedError as pexc:
                     preempted_by = pexc.reason

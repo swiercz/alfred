@@ -300,8 +300,213 @@
   };
 
   // -------------------------------------------------------------------------
-  // 1. Global Background Jobs Tray (Topbar — Active + Recent across all containers)
+  // 1. Global Background Jobs Tray + Shared Model Slot Visualizers
   // -------------------------------------------------------------------------
+  const JOBS_MODAL_CLEARED_KEY = "alfred_jobs_modal_cleared_ts";
+
+  ext._getJobsModalClearedTs = function getJobsModalClearedTs() {
+    try {
+      const v = Number(localStorage.getItem(JOBS_MODAL_CLEARED_KEY) || "0");
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch {
+      return 0;
+    }
+  };
+
+  ext._clearJobsModalCompleted = function clearJobsModalCompleted() {
+    const aj = ext._lastActiveJobs || {};
+    const rec = Array.isArray(aj.recent) ? aj.recent : [];
+    const maxFinished = rec.reduce((mx, r) => Math.max(mx, Number(r.finished_ts || 0)), 0);
+    const serverTs = Number(aj.server_ts || 0);
+    const cutoff = Math.max(maxFinished, serverTs, Date.now() / 1000);
+    try {
+      localStorage.setItem(JOBS_MODAL_CLEARED_KEY, String(cutoff));
+    } catch {}
+    ext.renderJobsTray(ext._lastActiveJobs, { forceRender: true });
+  };
+
+  ext._restoreJobsModalCompleted = function restoreJobsModalCompleted() {
+    try {
+      localStorage.removeItem(JOBS_MODAL_CLEARED_KEY);
+    } catch {}
+    ext.renderJobsTray(ext._lastActiveJobs, { forceRender: true });
+  };
+
+  ext._jobsFmtElapsed = function jobsFmtElapsed(sec) {
+    const s = Number(sec);
+    if (!Number.isFinite(s) || s < 0) return "—";
+    if (s < 60) return `${s.toFixed(1)} s`;
+    const m = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    if (m < 60) return `${m}m ${rem}s`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  };
+
+  ext._jobsFmtEta = function jobsFmtEta(etaS) {
+    const s = Number(etaS);
+    if (!Number.isFinite(s) || s <= 0) return "";
+    if (s < 60) return `ETA ~${Math.max(1, Math.round(s))} s`;
+    const m = Math.floor(s / 60);
+    const rem = Math.round(s % 60);
+    if (m < 60) return `ETA ~${m}m ${rem}s`;
+    const h = Math.floor(m / 60);
+    return `ETA ~${h}h ${m % 60}m`;
+  };
+
+  ext._jobsFmtRate = function jobsFmtRate(ratePerSec, unit) {
+    const r = Number(ratePerSec);
+    if (!Number.isFinite(r) || r <= 0) return "";
+    const u = String(unit || "elem.").trim();
+    if (r >= 0.2) {
+      return `${r >= 10 ? r.toFixed(1) : r.toFixed(2)} ${u}/s`;
+    }
+    const perMin = r * 60;
+    return `${perMin >= 10 ? perMin.toFixed(1) : perMin.toFixed(2)} ${u}/min`;
+  };
+
+  ext._jobsSrcTag = function jobsSrcTag(src) {
+    if (!src) return "";
+    const map = {
+      "admin-ui": "Panel",
+      orchestrator: "Harmonogram",
+      "audio-gateway": "AudioGW",
+      llm: "LLM",
+      hps: "HPS",
+    };
+    return `<span class="jobs-src-tag">${esc(map[src] || src)}</span>`;
+  };
+
+  ext._jobsModelBadge = function jobsModelBadge(model, modelKey) {
+    const mk = String(modelKey || "cpu").toLowerCase();
+    const lbl = String(model || "System / PG").trim();
+    const icoMap = {
+      bocian: "⚡",
+      gemma: "🧠",
+      "qwen-flash": "🌌",
+      embedder: "📐",
+      stt: "🎙️",
+      gemini: "☁️",
+      cpu: "⚙️",
+    };
+    const ico = icoMap[mk] || "⚙️";
+    return `<span class="jobs-model-pill is-${esc(mk)}" title="Przypisany model / potok: ${esc(lbl)}">${ico} ${esc(lbl)}</span>`;
+  };
+
+  ext._renderModelSlotsVisual = function renderModelSlotsVisual(models, { compact = false } = {}) {
+    const list = Array.isArray(models) ? models : [];
+    if (!list.length) return "";
+    const filtered = compact
+      ? list.filter((m) => m.kind === "llm" || m.busy || (Array.isArray(m.assigned_jobs) && m.assigned_jobs.length > 0))
+      : list;
+    return filtered
+      .map((m) => {
+        const mk = String(m.key || "cpu");
+        const slots = Array.isArray(m.slots) ? m.slots : [];
+        const tot = Number(m.slots_total || slots.length || 1);
+        const bsy = Number(m.slots_busy || 0);
+        const st = String(m.status || "offline");
+        const isBusy = !!m.busy || bsy > 0;
+        const isOff = !m.online && st !== "loading";
+        const stPill =
+          st === "processing" || isBusy
+            ? `<span class="pill pill-warn">⚡ ${bsy}/${tot} zajęty</span>`
+            : st === "loading"
+            ? `<span class="pill pill-purple">⏳ Ładowanie</span>`
+            : m.online
+            ? `<span class="pill pill-ok">✓ ${bsy}/${tot} wolny</span>`
+            : `<span class="pill pill-muted">⏸ ${st === "stopped" ? "STOP" : "OFF"}</span>`;
+
+        const ctxLabel = m.n_ctx ? `${Math.round(Number(m.n_ctx) / 1024) || m.n_ctx}${Number(m.n_ctx) >= 1024 ? "k ctx" : " ctx"}` : "";
+        const tokLbl = m.tok_s ? `<span class="pill pill-blue">${Number(m.tok_s).toFixed(1)} tok/s</span>` : "";
+
+        const cellsHtml = slots
+          .map((s) => {
+            const sst = String(s.state || (s.busy ? "processing" : (m.online ? "idle" : "offline")));
+            const cCls =
+              sst === "prefill"
+                ? "is-prefill"
+                : s.busy || sst === "processing"
+                ? "is-busy"
+                : sst === "loading"
+                ? "is-loading"
+                : sst === "idle"
+                ? "is-free"
+                : "is-offline";
+            const stateTxt =
+              sst === "prefill"
+                ? "PREFILL"
+                : s.busy || sst === "processing"
+                ? "PRACUJE"
+                : sst === "loading"
+                ? "ŁADUJE"
+                : sst === "idle"
+                ? "WOLNY"
+                : "STOP";
+            const nDec = Number(s.n_decoded || 0);
+            const mTok = Number(s.max_tokens || 0);
+            const tokPart =
+              s.busy && nDec > 0
+                ? `${nDec}${mTok > 0 ? `/${mTok}` : ""} tok${s.tok_s ? ` • ${Number(s.tok_s).toFixed(1)} t/s` : ""}`
+                : s.busy && s.note
+                ? String(s.note)
+                : !compact && s.n_ctx
+                ? `ctx ${Math.round(Number(s.n_ctx) / 1024) || s.n_ctx}${Number(s.n_ctx) >= 1024 ? "k" : ""}`
+                : "";
+            const miniBar =
+              s.busy && s.progress_pct != null
+                ? `<div class="job-prog-track" style="height:4px;margin-top:2px"><div class="job-prog-fill is-warn" style="width:${Math.min(100, Math.max(4, Number(s.progress_pct)))}%"></div></div>`
+                : s.busy
+                ? `<div class="job-prog-track" style="height:4px;margin-top:2px"><div class="job-prog-fill is-indeterminate"></div></div>`
+                : "";
+            return `<div class="llm-slot-cell ${cCls} ${compact ? "is-compact" : ""}" title="Slot #${esc(s.id)} • ${esc(stateTxt)}${tokPart ? ` • ${esc(tokPart)}` : ""}">
+              <div class="llm-slot-cell-top">
+                <span>S${esc(s.id)}</span>
+                <span>${esc(stateTxt)}</span>
+              </div>
+              ${tokPart ? `<div class="muted-note" style="font-size:10px;line-height:1.25">${esc(tokPart)}</div>` : ""}
+              ${miniBar}
+            </div>`;
+          })
+          .join("");
+
+        const assigned = Array.isArray(m.assigned_jobs) ? m.assigned_jobs : [];
+        const assignedHtml = assigned.length
+          ? `<div class="llm-slot-assigned">${assigned
+              .map((aj) => {
+                const pTxt =
+                  aj.progress_pct != null
+                    ? `${Number(aj.progress_pct).toFixed(0)}%`
+                    : aj.done != null
+                    ? `${aj.done}${aj.total ? `/${aj.total}` : ""} ${aj.unit || ""}`.trim()
+                    : "";
+                const rTxt = ext._jobsFmtRate(aj.rate_per_sec, aj.unit);
+                const meta = [pTxt, rTxt, aj.elapsed_s != null ? ext._jobsFmtElapsed(aj.elapsed_s) : ""].filter(Boolean).join(" • ");
+                return `<div class="llm-slot-job-chip">
+                  <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">↳ <strong>${esc(aj.label)}</strong></span>
+                  ${meta ? `<span class="muted-note" style="white-space:nowrap">${esc(meta)}</span>` : ""}
+                </div>`;
+              })
+              .join("")}</div>`
+          : !compact
+          ? `<div class="muted-note" style="font-size:11px">${m.online ? "Brak przypisanych zadań — sloty gotowe." : esc(m.note || "Kontener zatrzymany.")}</div>`
+          : "";
+
+        return `<div class="llm-slot-card ${compact ? "is-compact" : ""} ${isBusy ? "is-busy" : ""} is-${esc(mk)} ${isOff ? "is-offline" : ""}">
+          <div class="llm-slot-head">
+            <div style="min-width:0">
+              <div class="jobs-item-title">${ext._jobsModelBadge(m.name, mk)} ${tokLbl}</div>
+              ${!compact ? `<div class="muted-note" style="font-size:11px;margin-top:2px">${esc(m.role || "")}${m.numa ? ` • ${esc(m.numa)}` : ""}${ctxLabel ? ` • ${esc(ctxLabel)}` : ""}</div>` : ""}
+            </div>
+            ${stPill}
+          </div>
+          <div class="llm-slot-cells">${cellsHtml}</div>
+          ${assignedHtml}
+        </div>`;
+      })
+      .join("");
+  };
+
   ext.renderJobsTray = function renderJobsTray(activeJobs, { forceRender = false } = {}) {
     ext._lastActiveJobs = activeJobs || null;
     const pill = $("#jobs-tray-pill");
@@ -309,10 +514,19 @@
     const tray = $("#jobs-tray");
     if (!pill || !pop) return;
     const items = activeJobs?.items || [];
-    const recent = activeJobs?.recent || [];
+    const recentAll = activeJobs?.recent || [];
+    const models = activeJobs?.models || [];
     const cnt = items.length;
 
-    const nextTxt = cnt > 0 ? `⚙️ ${cnt} w tle` : "✓ 0 w tle";
+    const busyLlmSlots = models
+      .filter((m) => m.kind === "llm")
+      .reduce((acc, m) => acc + Number(m.slots_busy || 0), 0);
+    const totalLlmSlots = models
+      .filter((m) => m.kind === "llm" && m.online)
+      .reduce((acc, m) => acc + Number(m.slots_total || 0), 0);
+
+    const slotHint = totalLlmSlots > 0 && busyLlmSlots > 0 ? ` • ${busyLlmSlots}/${totalLlmSlots} slot` : "";
+    const nextTxt = cnt > 0 ? `⚙️ ${cnt} w tle${slotHint}` : "✓ 0 w tle";
     const nextCls = cnt > 0 ? "pill pill-blue jobs-pill-busy" : "pill pill-muted";
     if (pill.textContent !== nextTxt) pill.textContent = nextTxt;
     if (pill.className !== nextCls) pill.className = nextCls;
@@ -320,54 +534,100 @@
     // Skip rebuilding popover DOM while the <details> tray is closed (huge win during 3-4s background polling)
     if (tray && !tray.open && !forceRender) return;
 
-    const srcLabel = (src) => {
-      if (!src) return "";
-      const map = {
-        "admin-ui": "Panel",
-        orchestrator: "Harmonogram",
-        "audio-gateway": "AudioGW",
-        llm: "LLM",
-        hps: "HPS",
-      };
-      return `<span class="jobs-src-tag">${esc(map[src] || src)}</span>`;
-    };
+    // Preserve scroll position across live background refreshes
+    const prevBody = pop.querySelector(".jobs-pop-body");
+    const prevScrollTop = prevBody ? prevBody.scrollTop : 0;
+
+    // Client-side modal-only cutoff for completed jobs (NEVER removes anything from Administration!)
+    const clearedTs = ext._getJobsModalClearedTs();
+    const recentVisible = recentAll.filter((r) => Number(r.finished_ts || 0) > clearedTs);
+    const hiddenRecentCount = Math.max(0, recentAll.length - recentVisible.length);
+
+    const headHtml = `<div class="jobs-pop-head">
+      <div class="jobs-pop-head-title">
+        <span>⚙️ Zadania i sloty modeli</span>
+        <span class="pill ${cnt > 0 ? "pill-blue" : "pill-muted"}">${cnt} akt.</span>
+      </div>
+      <div class="jobs-pop-head-actions">
+        ${recentVisible.length > 0 ? `<button type="button" class="btn btn-secondary btn-xs" data-jobs-modal-clear="1" title="Ukryj zakończone zadania tylko w tym oknie (pełna historia zostaje w Administracji)">🧹 Wyczyść wykonane</button>` : ""}
+        <button type="button" class="btn btn-secondary btn-xs" data-job-jump-tab="system" data-job-jump-subtab="jobs" title="Otwórz pełny panel Administracji z postępem i historią 24 h">📊 Administracja →</button>
+      </div>
+    </div>`;
+
+    const slotsHtml = models.length
+      ? `<div class="jobs-sec-hdr"><span>🧠 Zajętość slotów LLM</span><span class="muted-note" style="text-transform:none;font-weight:500">${busyLlmSlots}/${totalLlmSlots || 0} slotów LLM zajętych</span></div>
+         <div class="llm-slots-strip">${ext._renderModelSlotsVisual(models, { compact: true })}</div>`
+      : "";
 
     const activeHtml = cnt > 0
-      ? `<div class="jobs-sec-hdr">⚙️ Aktywne teraz (${cnt})</div>` +
+      ? `<div class="jobs-sec-hdr mt-4"><span>⚙️ Aktywne teraz (${cnt})</span></div>` +
         items
           .map((j) => {
             const sevCls = j.severity === "warn" ? "pill-warn" : (j.severity === "purple" ? "pill-purple" : "pill-blue");
-            return `<button type="button" class="jobs-tray-item is-running" data-job-jump-tab="${esc(j.tab || "overview")}" data-job-jump-subtab="${esc(j.subtab || "")}">
+            const pct = j.progress_pct != null ? Math.min(100, Math.max(0, Number(j.progress_pct))) : null;
+            const countTxt = j.done != null ? `${j.done}${j.total ? ` / ${j.total}` : ""} ${j.unit || ""}`.trim() : "";
+            const rateTxt = j.extra_rate_label || ext._jobsFmtRate(j.rate_per_sec, j.unit);
+            const etaTxt = ext._jobsFmtEta(j.eta_s);
+            const elTxt = j.elapsed_s != null ? ext._jobsFmtElapsed(j.elapsed_s) : "";
+            const metrics = [
+              pct != null ? `<strong>${pct.toFixed(0)}%</strong>` : "",
+              countTxt ? esc(countTxt) : "",
+              rateTxt ? `⚡ ${esc(rateTxt)}` : "",
+              etaTxt ? esc(etaTxt) : "",
+              elTxt ? `⏱ ${esc(elTxt)}` : "",
+            ].filter(Boolean);
+            const barHtml = `<div class="job-prog-wrap">
+              <div class="job-prog-track"><div class="job-prog-fill ${j.status === "paused" ? "is-warn" : ""} ${pct == null ? "is-indeterminate" : ""}" style="width:${pct != null ? Math.max(4, pct) : 38}%"></div></div>
+              ${metrics.length ? `<div class="job-metrics-row">${metrics.join("<span>•</span>")}</div>` : ""}
+            </div>`;
+            return `<button type="button" class="jobs-tray-item is-running" data-job-jump-tab="${esc(j.tab || "system")}" data-job-jump-subtab="${esc(j.subtab || "jobs")}">
               <div style="min-width:0;flex:1">
-                <div class="jobs-item-title"><strong>${esc(j.label)}</strong> ${srcLabel(j.source)}</div>
-                <div class="muted-note">${esc(j.detail || "")}</div>
+                <div class="jobs-item-title"><strong>${esc(j.label)}</strong> ${ext._jobsModelBadge(j.model, j.model_key)} ${ext._jobsSrcTag(j.source)}</div>
+                <div class="muted-note">${esc(j.raw_detail || j.detail || "")}</div>
+                ${barHtml}
               </div>
-              <span class="pill ${sevCls}">Przejdź →</span>
+              <span class="pill ${sevCls}">→</span>
             </button>`;
           })
           .join("")
-      : '<div class="muted-note">Brak aktywnych zadań w tle (Dreaming, Backfill, Raport AI, Embeddingi, Pass 2 STT, LLM).</div>';
+      : '<div class="muted-note" style="padding:4px 2px">✅ Brak aktywnych zadań w tle (Dreaming, Backfill, Raport AI, Embeddingi, Pass 2 STT).</div>';
 
-    const recentHtml = recent.length
-      ? `<div class="jobs-sec-hdr mt-4">🕒 Ostatnio zakończone (${recent.length})</div>` +
-        recent
+    let recentHtml = "";
+    if (recentVisible.length) {
+      recentHtml =
+        `<div class="jobs-sec-hdr mt-4"><span>🕒 Ostatnio zakończone (${recentVisible.length})</span></div>` +
+        recentVisible
           .map((r) => {
             const isErr = r.status === "error";
             const ico = isErr ? "❌" : "✅";
-            const elTxt = r.elapsed_s != null ? `${Number(r.elapsed_s).toFixed(1)} s` : "";
-            const detParts = [r.detail || "", elTxt].filter(Boolean).join(" • ");
-            return `<button type="button" class="jobs-tray-item is-recent ${isErr ? "is-err" : ""}" data-job-jump-tab="${esc(r.tab || "overview")}" data-job-jump-subtab="${esc(r.subtab || "")}">
+            const elTxt = r.elapsed_s != null ? ext._jobsFmtElapsed(r.elapsed_s) : "";
+            const rateTxt = ext._jobsFmtRate(r.rate_per_sec, r.unit);
+            const detParts = [r.detail || "", rateTxt ? `⚡ ${rateTxt}` : "", elTxt].filter(Boolean).join(" • ");
+            return `<button type="button" class="jobs-tray-item is-recent ${isErr ? "is-err" : ""}" data-job-jump-tab="${esc(r.tab || "system")}" data-job-jump-subtab="${esc(r.subtab || "jobs")}">
               <div style="min-width:0;flex:1">
-                <div class="jobs-item-title"><span>${ico} <strong>${esc(r.label)}</strong></span> ${srcLabel(r.source)}</div>
+                <div class="jobs-item-title"><span>${ico} <strong>${esc(r.label)}</strong></span> ${ext._jobsModelBadge(r.model, r.model_key)} ${ext._jobsSrcTag(r.source)}</div>
                 <div class="muted-note">${esc(detParts)}</div>
               </div>
               <span class="pill ${isErr ? "pill-err" : "pill-muted"}">${isErr ? "Błąd" : "Gotowe"}</span>
             </button>`;
           })
-          .join("")
+          .join("");
+    } else if (hiddenRecentCount > 0) {
+      recentHtml = `<div class="muted-note" style="font-size:11px;padding:4px 2px">🧹 Wyczyszczono ${hiddenRecentCount} zakończonych zadań z tego podglądu (pełna historia nadal w <strong>Administracji</strong>).</div>`;
+    }
+
+    const footHtml = hiddenRecentCount > 0
+      ? `<div class="jobs-pop-foot">
+          <span>Ukryto w modalu: ${hiddenRecentCount} (w Administracji: ${recentAll.length})</span>
+          <button type="button" class="btn btn-secondary btn-xs" data-jobs-modal-restore="1">👁️ Pokaż ukryte</button>
+        </div>`
       : "";
 
-    pop.innerHTML = activeHtml + recentHtml;
+    pop.innerHTML = `${headHtml}<div class="jobs-pop-body">${slotsHtml}${activeHtml}${recentHtml}</div>${footHtml}`;
+    const nextBody = pop.querySelector(".jobs-pop-body");
+    if (nextBody && prevScrollTop > 0) {
+      nextBody.scrollTop = prevScrollTop;
+    }
   };
 
   // -------------------------------------------------------------------------
@@ -2008,6 +2268,20 @@
         } catch (err) {
           showToast(err.message, true);
         }
+        return;
+      }
+
+      if (t.closest?.("[data-jobs-modal-clear]")) {
+        e.preventDefault();
+        e.stopPropagation();
+        ext._clearJobsModalCompleted();
+        showToast("🧹 Wyczyszczono wykonane zadania w modalu (historia w Administracji bez zmian)");
+        return;
+      }
+      if (t.closest?.("[data-jobs-modal-restore]")) {
+        e.preventDefault();
+        e.stopPropagation();
+        ext._restoreJobsModalCompleted();
         return;
       }
 

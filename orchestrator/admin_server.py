@@ -1667,6 +1667,7 @@ class AlfredAdminContext:
         if trk is None:
             r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
             trk = BackgroundJobTracker(redis_client=r_cli, source="admin-ui")
+            trk.clear_stale_for_source()
             self.jobs = trk
         return trk
 
@@ -2430,6 +2431,18 @@ class AlfredAdminContext:
             scope_parts.append("cała historia")
         scope_label = " • ".join(scope_parts) if scope_parts else "wszystkie kanały"
 
+        sent_cfg = self.get_effective_sentiment_config()
+        _s_mode = str(sent_cfg.get("mode") or "fast").strip().lower()
+        _s_prim = str(sent_cfg.get("primary_model") or "gemma").strip().lower()
+        if _s_mode == "fast":
+            _s_model_lbl, _s_model_key = "E5-Large (CPU)", "embedder"
+        elif _s_prim == "bocian":
+            _s_model_lbl, _s_model_key = "Bocian-S-1.01", "bocian"
+        elif _s_prim in ("qwen", "qwen-flash"):
+            _s_model_lbl, _s_model_key = "Qwen3.8-Flash", "qwen-flash"
+        else:
+            _s_model_lbl, _s_model_key = "Gemma-4-12B", "gemma"
+
         with self._sentiment_lock:
             if self._sentiment_state.get("running"):
                 raise RuntimeError("Backfill analizy sentymentu już działa — poczekaj na zakończenie.")
@@ -2441,6 +2454,8 @@ class AlfredAdminContext:
                 "job_id": job_id,
                 "phase": f"Uruchamianie analizy sentymentu [{scope_label}]…",
                 "status": "running",
+                "model": _s_model_lbl,
+                "model_key": _s_model_key,
                 "category": cat,
                 "platform": plat_f,
                 "chat_id": cid_f,
@@ -2546,6 +2561,10 @@ class AlfredAdminContext:
                     tab="sentiment",
                     status="done",
                     elapsed_s=el_s,
+                    model=_s_model_lbl,
+                    model_key=_s_model_key,
+                    done=int(res.get("scored") or 0),
+                    unit="wiad.",
                 )
             except Exception as exc:
                 log.exception("Sentiment backfill job %s failed", job_id)
@@ -2570,6 +2589,8 @@ class AlfredAdminContext:
                     tab="sentiment",
                     status="error",
                     elapsed_s=el_s,
+                    model=_s_model_lbl,
+                    model_key=_s_model_key,
                 )
 
         if sync:
@@ -2608,12 +2629,20 @@ class AlfredAdminContext:
         else:
             scope_bits.append("cała historia")
 
+        sent_cfg_pre = self.get_effective_sentiment_config()
+        chain_pre = resolve_sentiment_model_chain(sent_cfg_pre)
+        first_m = (chain_pre[0] if chain_pre else "gemma").lower()
+        nar_m_key = "bocian" if "bocian" in first_m else ("qwen-flash" if "qwen" in first_m else ("embedder" if "fast" in first_m or "e5" in first_m else "gemma"))
+        nar_m_lbl = {"bocian": "Bocian-S-1.01", "qwen-flash": "Qwen3.8-Flash", "embedder": "E5-Large (CPU)"}.get(nar_m_key, "Gemma-4-12B")
         with self._job_tracker().track(
             kind="sentiment_summary",
             label="Raport opisowy sentymentu (AI)",
             detail=f"Zbieranie danych ({' • '.join(scope_bits)})…",
             tab="sentiment",
             severity="purple",
+            model=nar_m_lbl,
+            model_key=nar_m_key,
+            stage="Analiza narracji AI",
         ) as jh:
             ov = self.get_sentiment_overview(
                 category=category,
@@ -3522,6 +3551,293 @@ class AlfredAdminContext:
                 res[k] = v
         return res
 
+    def probe_llm_slots(
+        self,
+        *,
+        llms: dict[str, Any] | None = None,
+        containers: list[dict[str, Any]] | None = None,
+        force: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Probe live per-slot telemetry from llama.cpp `/slots` for Bocian, Gemma, and Qwen (cached 2.5s)."""
+        from concurrent.futures import ThreadPoolExecutor  # noqa: PLC0415
+
+        now_m = time.monotonic()
+        cached = getattr(self, "_llm_slots_cache", None)
+        if not force and cached is not None and (now_m - float(cached[0])) < 2.5:
+            return [dict(m, slots=[dict(s) for s in (m.get("slots") or [])]) for m in cached[1]]
+
+        # Avoid blocking DNS lookup on stopped qwen-flash when container list wasn't provided
+        running_services: set[str] | None = None
+        if containers:
+            running_services = {
+                str(c.get("service") or "").strip().lower()
+                for c in containers
+                if str(c.get("state") or "").strip().lower() == "running"
+            }
+
+        specs = [
+            {
+                "key": "bocian",
+                "name": "Bocian-S-1.01",
+                "role": "Ścieżka krytyczna (Głos / Czat / HA)",
+                "numa": "NUMA 1 • 14 rdzeni (24–37)",
+                "url": self.llm.urls["continuous"],
+                "default_slots": 2,
+                "default_ctx": 32768,
+                "kind": "llm",
+            },
+            {
+                "key": "gemma",
+                "name": "Gemma-4-12B",
+                "role": "Tło (Dreaming / L2→L3 / Sentyment / Paragony)",
+                "numa": "NUMA 0 • 5 rdzeni (0–4)",
+                "url": self.llm.urls["night"],
+                "default_slots": 1,
+                "default_ctx": 16384,
+                "kind": "llm",
+            },
+            {
+                "key": "qwen-flash",
+                "name": "Qwen3.8-Flash",
+                "role": "Weekly 90 dni (ndz 03:30, on-demand)",
+                "numa": "NUMA 0+1 • 14 rdzeni (swap)",
+                "url": os.environ.get("QWEN_HEALTH_URL", "http://qwen-flash:8080"),
+                "default_slots": 1,
+                "default_ctx": 32768,
+                "kind": "llm",
+            },
+        ]
+
+        if not hasattr(self, "_slot_tok_samples"):
+            self._slot_tok_samples: dict[tuple[str, int], tuple[float, Any, int]] = {}
+        if not hasattr(self, "_slot_tok_lock"):
+            self._slot_tok_lock = threading.Lock()
+
+        def _parse_slot_item(model_key: str, idx: int, raw: dict[str, Any], def_ctx: int) -> dict[str, Any]:
+            sid = int(raw.get("id", idx))
+            raw_state = int(raw.get("state") or 0)
+            is_busy = bool(raw.get("is_processing")) or raw_state != 0
+            n_ctx = int(raw.get("n_ctx") or def_ctx)
+            task_id = raw.get("id_task")
+            max_tokens = int(raw.get("max_tokens") or 0)
+            nxt = raw.get("next_token") if isinstance(raw.get("next_token"), dict) else {}
+            n_decoded = int(nxt.get("n_decoded") or 0) if nxt else 0
+            n_remain = int(nxt.get("n_remain") or 0) if nxt else 0
+            # Fallback for newer llama.cpp where next_token is a list
+            if isinstance(raw.get("next_token"), list) and raw["next_token"]:
+                nt0 = raw["next_token"][0]
+                if isinstance(nt0, dict):
+                    n_decoded = int(nt0.get("n_decoded") or 0)
+                    n_remain = int(nt0.get("n_remain") or 0)
+
+            tok_s: float | None = None
+            timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else {}
+            if timings.get("predicted_per_second"):
+                try:
+                    tok_s = round(float(timings["predicted_per_second"]), 1)
+                except (TypeError, ValueError):
+                    tok_s = None
+
+            # Estimate live tok/s from delta n_decoded across polls for the same active task_id
+            if is_busy and task_id is not None and n_decoded > 0:
+                sample_key = (model_key, sid)
+                ts_now = time.monotonic()
+                with self._slot_tok_lock:
+                    prev = self._slot_tok_samples.get(sample_key)
+                    if prev is not None:
+                        p_ts, p_task, p_dec = prev
+                        dt_s = ts_now - p_ts
+                        if p_task == task_id and n_decoded > p_dec and dt_s >= 0.35:
+                            if tok_s is None:
+                                tok_s = round((n_decoded - p_dec) / dt_s, 1)
+                            self._slot_tok_samples[sample_key] = (ts_now, task_id, n_decoded)
+                        elif p_task != task_id:
+                            self._slot_tok_samples[sample_key] = (ts_now, task_id, n_decoded)
+                    else:
+                        self._slot_tok_samples[sample_key] = (ts_now, task_id, n_decoded)
+            elif not is_busy:
+                with self._slot_tok_lock:
+                    self._slot_tok_samples.pop((model_key, sid), None)
+
+            slot_pct: float | None = None
+            if is_busy and max_tokens > 0 and n_decoded > 0:
+                slot_pct = round(min(100.0, (100.0 * n_decoded) / max_tokens), 1)
+            elif is_busy and n_decoded > 0 and n_remain > 0:
+                slot_pct = round(min(100.0, (100.0 * n_decoded) / (n_decoded + n_remain)), 1)
+
+            state_lbl = "processing" if is_busy else "idle"
+            if is_busy and n_decoded == 0:
+                state_lbl = "prefill"
+
+            return {
+                "id": sid,
+                "busy": is_busy,
+                "state": state_lbl,
+                "n_ctx": n_ctx,
+                "task_id": task_id if is_busy else None,
+                "n_decoded": n_decoded if is_busy else 0,
+                "n_remain": n_remain if is_busy else 0,
+                "max_tokens": max_tokens if (is_busy and max_tokens > 0) else None,
+                "progress_pct": slot_pct,
+                "tok_s": tok_s,
+            }
+
+        def _probe_spec(sp: dict[str, Any]) -> dict[str, Any]:
+            key = sp["key"]
+            base = str(sp["url"] or "").rstrip("/")
+            def_slots = int(sp["default_slots"])
+            def_ctx = int(sp["default_ctx"])
+            llm_info = (llms or {}).get(key) if isinstance(llms, dict) else None
+
+            if isinstance(llm_info, dict) and llm_info.get("status") == "stopped":
+                return {
+                    **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                    "status": "stopped",
+                    "online": False,
+                    "busy": False,
+                    "slots_total": def_slots,
+                    "slots_busy": 0,
+                    "slots_free": 0,
+                    "n_ctx": def_ctx,
+                    "note": llm_info.get("error") or "wyłączony (on-demand)",
+                    "slots": [{"id": i, "busy": False, "state": "offline", "n_ctx": def_ctx} for i in range(def_slots)],
+                }
+
+            if key == "qwen-flash" and running_services is not None and "qwen-flash" not in running_services:
+                return {
+                    **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                    "status": "stopped",
+                    "online": False,
+                    "busy": False,
+                    "slots_total": def_slots,
+                    "slots_busy": 0,
+                    "slots_free": 0,
+                    "n_ctx": def_ctx,
+                    "note": "wyłączony (harmonogram ndz 03:30)",
+                    "slots": [{"id": i, "busy": False, "state": "offline", "n_ctx": def_ctx} for i in range(def_slots)],
+                }
+
+            if isinstance(llm_info, dict) and llm_info.get("loading"):
+                return {
+                    **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                    "status": "loading",
+                    "online": False,
+                    "busy": True,
+                    "slots_total": def_slots,
+                    "slots_busy": 0,
+                    "slots_free": 0,
+                    "n_ctx": def_ctx,
+                    "note": llm_info.get("error") or "ładowanie modelu do RAM",
+                    "slots": [{"id": i, "busy": False, "state": "loading", "n_ctx": def_ctx} for i in range(def_slots)],
+                }
+
+            # Skip probing qwen-flash if llm_info already proved it unreachable/stopped to avoid DNS delay
+            if key == "qwen-flash" and isinstance(llm_info, dict) and not llm_info.get("ok"):
+                return {
+                    **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                    "status": "stopped",
+                    "online": False,
+                    "busy": False,
+                    "slots_total": def_slots,
+                    "slots_busy": 0,
+                    "slots_free": 0,
+                    "n_ctx": def_ctx,
+                    "note": llm_info.get("error") or "wyłączony (harmonogram ndz 03:30)",
+                    "slots": [{"id": i, "busy": False, "state": "offline", "n_ctx": def_ctx} for i in range(def_slots)],
+                }
+
+            try:
+                req = urllib.request.Request(f"{base}/slots", method="GET")
+                with urllib.request.urlopen(req, timeout=0.75, context=self.llm._ssl_context(base)) as r:
+                    raw_slots = json.loads(r.read().decode("utf-8"))
+                if isinstance(raw_slots, list) and raw_slots:
+                    parsed = [_parse_slot_item(key, i, s, def_ctx) for i, s in enumerate(raw_slots) if isinstance(s, dict)]
+                    tot = len(parsed)
+                    bsy = sum(1 for s in parsed if s["busy"])
+                    fre = max(0, tot - bsy)
+                    max_ctx = max((int(s.get("n_ctx") or def_ctx) for s in parsed), default=def_ctx)
+                    tok_rates = [float(s["tok_s"]) for s in parsed if s.get("tok_s")]
+                    return {
+                        **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                        "status": "processing" if bsy > 0 else "ok",
+                        "online": True,
+                        "busy": bsy > 0,
+                        "slots_total": tot,
+                        "slots_busy": bsy,
+                        "slots_free": fre,
+                        "n_ctx": max_ctx,
+                        "tok_s": round(sum(tok_rates), 1) if tok_rates else None,
+                        "note": "",
+                        "slots": parsed,
+                    }
+            except Exception as exc:
+                # ik_llama.cpp on -np 1 can stall /slots briefly during heavy prompt prefill; fall back to /health snapshot
+                is_timeout = "timed out" in str(exc).lower() or isinstance(exc, (TimeoutError, socket.timeout))
+                if isinstance(llm_info, dict) and (llm_info.get("ok") or llm_info.get("busy") or is_timeout):
+                    tot = max(
+                        def_slots,
+                        int(llm_info.get("slots_processing") or 0) + int(llm_info.get("slots_idle") or 0),
+                    )
+                    bsy = max(1 if (is_timeout or llm_info.get("busy")) else 0, int(llm_info.get("slots_processing") or 0))
+                    bsy = min(tot, bsy)
+                    fre = max(0, tot - bsy)
+                    synth_slots = [
+                        {
+                            "id": i,
+                            "busy": i < bsy,
+                            "state": "prefill" if i < bsy else "idle",
+                            "n_ctx": def_ctx,
+                            "note": "prefill / wnioskowanie" if i < bsy else "",
+                        }
+                        for i in range(tot)
+                    ]
+                    return {
+                        **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                        "status": "processing" if bsy > 0 else "ok",
+                        "online": True,
+                        "busy": bsy > 0,
+                        "slots_total": tot,
+                        "slots_busy": bsy,
+                        "slots_free": fre,
+                        "n_ctx": def_ctx,
+                        "note": "prefill (wysokie obciążenie)" if is_timeout else "",
+                        "slots": synth_slots,
+                    }
+                return {
+                    **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                    "status": "stopped" if key == "qwen-flash" else "offline",
+                    "online": False,
+                    "busy": False,
+                    "slots_total": def_slots,
+                    "slots_busy": 0,
+                    "slots_free": 0,
+                    "n_ctx": def_ctx,
+                    "note": "wyłączony (harmonogram ndz 03:30)" if key == "qwen-flash" else str(exc)[:90],
+                    "slots": [{"id": i, "busy": False, "state": "offline", "n_ctx": def_ctx} for i in range(def_slots)],
+                }
+
+            return {
+                **{k: sp[k] for k in ("key", "name", "role", "numa", "kind")},
+                "status": "offline",
+                "online": False,
+                "busy": False,
+                "slots_total": def_slots,
+                "slots_busy": 0,
+                "slots_free": 0,
+                "n_ctx": def_ctx,
+                "note": "brak odpowiedzi /slots",
+                "slots": [{"id": i, "busy": False, "state": "offline", "n_ctx": def_ctx} for i in range(def_slots)],
+            }
+
+        out: list[dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=len(specs)) as pool:
+            futs = [pool.submit(_probe_spec, sp) for sp in specs]
+            for fut in futs:
+                out.append(fut.result())
+
+        self._llm_slots_cache = (now_m, out)
+        return [dict(m, slots=[dict(s) for s in (m.get("slots") or [])]) for m in out]
+
     def header_status(self) -> dict[str, Any]:
         """Ultra-fast topbar status payload (containers + parallel LLM health cached 12s; active_jobs ALWAYS fresh)."""
         now = time.monotonic()
@@ -4182,6 +4498,12 @@ class AlfredAdminContext:
             tab="system",
             subtab="config",
             severity="blue",
+            model="Matrix / Dysk",
+            model_key="cpu",
+            done=0,
+            total=len(batch),
+            unit="zdjęć",
+            stage="Buforowanie mediów",
         ) as jh:
             for idx, (mid, mxc_url, mime_hint, owner, platform, chat_name) in enumerate(batch, start=1):
                 ordered_tokens = [tok for u, tok in accounts if u.lower() == owner.lower()] + [
@@ -4211,8 +4533,15 @@ class AlfredAdminContext:
                         continue
                 if not ok:
                     failed += 1
-                if idx % 10 == 0 or idx == len(batch):
-                    jh.update(detail=f"{idx}/{len(batch)} • zapisano: {downloaded}, błędów: {failed}")
+                if idx % 5 == 0 or idx == len(batch):
+                    jh.update(
+                        detail=f"{idx}/{len(batch)} • zapisano: {downloaded}, błędów: {failed}",
+                        done=idx,
+                        total=len(batch),
+                    )
+            jh.finish_done = downloaded
+            jh.finish_total = len(batch)
+            jh.finish_unit = "zdjęć"
             jh.finish_detail = f"Zapisano lokalnie: {downloaded} ({round(total_bytes / (1024 * 1024), 2)} MiB), już obecne: {already_cached}, błędów: {failed}"
 
         return {
@@ -5801,6 +6130,10 @@ class AlfredAdminContext:
                     subtab="backfill",
                     status="done",
                     elapsed_s=el_s,
+                    model="Matrix / PostgreSQL",
+                    model_key="cpu",
+                    done=int(res.get("total_archived_new") or 0),
+                    unit="wiad.",
                 )
             except Exception as exc:
                 log.exception("Bridge backfill job %s failed", job_id)
@@ -5840,6 +6173,7 @@ class AlfredAdminContext:
         max_batches: int = 8,
         platform: str | None = None,
         run_l3: bool = True,
+        progress_cb: Any = None,
     ) -> dict[str, Any]:
         """On-demand compression of archived WA/Messenger/Signal chats -> L2 (Gemma + pgvector) -> L3 + KG."""
         job = DreamingJob(
@@ -5851,6 +6185,7 @@ class AlfredAdminContext:
         chat_l2 = job.compress_chat_messages_to_l2(
             max_batches=max(1, min(int(max_batches), 40)),
             platform=platform or None,
+            progress_cb=progress_cb,
         )
         l3_stats: dict[str, Any] = {
             "new_facts": 0,
@@ -5860,7 +6195,7 @@ class AlfredAdminContext:
             "skipped": True,
         }
         if run_l3 and chat_l2.get("l2_sessions_created", 0) > 0:
-            l3_stats = job.run_consolidation(kind="manual", lookback_days=1, lookback_hours=1)
+            l3_stats = job.run_consolidation(kind="manual", lookback_days=1, lookback_hours=1, progress_cb=progress_cb)
         chat_stats = self.pg.admin_chat_apps_stats(include_vaults=self.debug_mode)
         remaining = sum(int(v.get("uncompressed_count") or 0) for v in chat_stats.values())
         return {
@@ -6103,11 +6438,18 @@ class AlfredAdminContext:
             tab="bridges",
             subtab="backfill",
             severity="blue",
+            model="Parser / PostgreSQL",
+            model_key="cpu",
+            unit="wątków",
+            stage="Import Messengera",
         ) as jh:
             def _on_prog(p: dict[str, Any]) -> None:
                 jh.update(
                     f"Wątek {p.get('threads_done', 0)}/{p.get('threads_total', '?')} ({p.get('current_chat', '')}) • "
-                    f"nowe: {p.get('saved_new', 0)}, duplikaty: {p.get('duplicates_skipped', 0)}"
+                    f"nowe: {p.get('saved_new', 0)}, duplikaty: {p.get('duplicates_skipped', 0)}",
+                    done=p.get("threads_done"),
+                    total=p.get("threads_total"),
+                    unit="wątków",
                 )
 
             res = import_messenger_export(
@@ -6130,6 +6472,8 @@ class AlfredAdminContext:
                 existing_chats_lookup=existing_chats,
                 progress_cb=_on_prog,
             )
+            jh.finish_done = int(res.get("saved_new") or 0)
+            jh.finish_unit = "wiad."
             jh.finish_detail = (
                 f"Czaty: {res.get('chats_matched', 0)} • zapisano: {res.get('saved_new', 0)} "
                 f"(pominięto duplikatów: {res.get('duplicates_skipped', 0)})"
@@ -6199,6 +6543,15 @@ class AlfredAdminContext:
             with self._dreaming_lock:
                 self._dreaming_state["phase"] = txt
 
+        def _on_dream_prog(prog: dict[str, Any]) -> None:
+            with self._dreaming_lock:
+                self._dreaming_state["progress"] = dict(prog)
+                if prog.get("detail"):
+                    self._dreaming_state["phase"] = str(prog["detail"])
+
+        _d_model_lbl = "Qwen3.8-Flash" if eng == "qwen-flash" else "Gemma-4-12B"
+        _d_model_key = "qwen-flash" if eng == "qwen-flash" else "gemma"
+
         def _runner() -> None:
             try:
                 job = DreamingJob(
@@ -6215,7 +6568,11 @@ class AlfredAdminContext:
                         include_chats=bool(include_chats),
                         max_chat_batches=max(1, min(int(max_batches), 40)),
                         record_job=True,
+                        progress_cb=_on_dream_prog,
                     )
+                    fin_done = int(res.get("voice_l2_created") or 0) + int(res.get("chat_l2_created") or 0) + int(res.get("recompressed_l2") or 0)
+                    fin_unit = "L2"
+                    fin_det = f"Utworzono L2: {fin_done} (głos: {res.get('voice_l2_created', 0)}, czaty: {res.get('chat_l2_created', 0)})"
                 elif act == "l2_to_l3":
                     days_val = max(1, min(int(lookback_days), 365))
                     _set_phase(
@@ -6226,7 +6583,11 @@ class AlfredAdminContext:
                         kind="manual",
                         lookback_days=days_val,
                         only_pending=not bool(force),
+                        progress_cb=_on_dream_prog,
                     )
+                    fin_done = int(res.get("l2_processed") or 0)
+                    fin_unit = "L2"
+                    fin_det = f"L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, encje KG: {res.get('entities', 0)}"
                 else:  # weekly
                     days_val = max(7, min(int(lookback_days or 90), 365))
                     if eng == "qwen-flash":
@@ -6234,12 +6595,19 @@ class AlfredAdminContext:
                             "Swap Bocian → Qwen3.8-Flash-Next (ładowanie ~5–6 min) i 90-dniowe Weekly Dreaming…"
                         )
                         res = self.docker.run_weekly_qwen_swap()
+                        fin_done = None
+                        fin_unit = "L2"
+                        fin_det = "Zakończono Weekly Swap (Qwen3.8-Flash)"
                     else:
                         _set_phase(f"Głębokie Weekly Dreaming ({days_val} dni) na lokalnej Gemmie-4-12B…")
                         res = job.run_weekly_deep(
                             lookback_days=days_val,
                             only_pending=bool(only_pending),
+                            progress_cb=_on_dream_prog,
                         )
+                        fin_done = int(res.get("l2_processed") or 0)
+                        fin_unit = "L2"
+                        fin_det = f"Weekly L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, scalenia KG: {res.get('entity_merges', 0)}"
 
                 with self._dreaming_lock:
                     mono = self._dreaming_state.get("started_mono")
@@ -6247,7 +6615,7 @@ class AlfredAdminContext:
                     self._dreaming_state.update(
                         {
                             "running": False,
-                            "phase": "Zakończono pomyślnie",
+                            "phase": fin_det or "Zakończono pomyślnie",
                             "status": "done",
                             "finished_at": dt.datetime.now().astimezone().isoformat(),
                             "elapsed_s": el_s,
@@ -6259,11 +6627,15 @@ class AlfredAdminContext:
                     job_id=job_id,
                     kind="dreaming",
                     label=f"Dreaming: {act}",
-                    detail="Zakończono pomyślnie",
+                    detail=fin_det or "Zakończono pomyślnie",
                     tab="memory",
                     subtab="dreaming",
                     status="done",
                     elapsed_s=el_s,
+                    model=_d_model_lbl,
+                    model_key=_d_model_key,
+                    done=fin_done,
+                    unit=fin_unit,
                 )
             except Exception as exc:
                 log.exception("Manual dreaming job %s (%s) failed", job_id, act)
@@ -6289,6 +6661,8 @@ class AlfredAdminContext:
                     subtab="dreaming",
                     status="error",
                     elapsed_s=el_s,
+                    model=_d_model_lbl,
+                    model_key=_d_model_key,
                 )
 
         if sync:
@@ -10067,7 +10441,9 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                 elif path == "/api/jobs/active":
                     cached = getattr(ctx, "_header_status_cache", None)
                     llms_snap = cached[1].get("llms") if cached is not None else None
-                    self._send_json(ctx.ext.get_active_jobs(llms=llms_snap))
+                    rec_lim = max(1, min(50, int((qs.get("recent_limit") or ["20"])[0])))
+                    force_slots = (qs.get("force_slots") or ["0"])[0] in ("1", "true", "yes")
+                    self._send_json(ctx.ext.get_active_jobs(llms=llms_snap, recent_limit=rec_lim, force_slots=force_slots))
                 elif path == "/api/home":
                     self._send_json(ctx.ext.get_home_summary())
                 elif path == "/api/overview":
@@ -11108,9 +11484,28 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         tab="bridges",
                         subtab="accounts",
                         severity="warn",
+                        model="Gemma-4-12B",
+                        model_key="gemma",
+                        done=0,
+                        total=max_b,
+                        unit="paczek",
+                        stage="Kompresja czatów → L2/L3",
                     ) as jh:
-                        res_c = ctx.compress_chat_archives(max_batches=max_b, platform=plat, run_l3=run_l3)
-                        jh.finish_detail = f"Paczek: {max_b} • L3: {'tak' if run_l3 else 'nie'}"
+                        res_c = ctx.compress_chat_archives(
+                            max_batches=max_b,
+                            platform=plat,
+                            run_l3=run_l3,
+                            progress_cb=lambda p, _jh=jh: _jh.update(
+                                detail=p.get("detail"),
+                                done=p.get("done"),
+                                total=p.get("total"),
+                                unit=p.get("unit"),
+                                stage=p.get("stage"),
+                            ),
+                        )
+                        jh.finish_done = int(res_c.get("batches_processed") or 0)
+                        jh.finish_unit = "paczek"
+                        jh.finish_detail = f"Paczek: {res_c.get('batches_processed', 0)} • L2: {res_c.get('l2_sessions_created', 0)} • L3: {'tak' if run_l3 else 'nie'}"
                     self._send_json(res_c)
                 elif path in ("/api/dreaming/l1-to-l2", "/api/dreaming/l2-to-l3", "/api/dreaming/weekly"):
                     act_map = {

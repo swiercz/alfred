@@ -23,7 +23,7 @@ import re
 import socket
 import time
 import urllib.error
-from typing import Any, Sequence
+from typing import Any, Callable, Sequence
 
 from .classifier import AdaptiveQueryClassifier
 from .egress import sanitize_untrusted
@@ -352,6 +352,7 @@ class DreamingJob:
         include_chats: bool = True,
         max_chat_batches: int = 12,
         record_job: bool = False,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Compress unlinked voice/web-chat L1 (`session_id IS NULL`), Whisper-refined L2, and optionally chat archives -> L2."""
         stats: dict[str, Any] = {
@@ -506,6 +507,19 @@ class DreamingJob:
                 stats["voice_batches"] += 1
                 stats["voice_utterances_compressed"] += len(utt_ids)
                 stats["voice_l2_created"] += 1
+                if progress_cb is not None:
+                    try:
+                        progress_cb(
+                            {
+                                "stage": "Kompresja L1 → L2 (głos)",
+                                "done": stats["voice_batches"],
+                                "total": max_batches,
+                                "unit": "paczek",
+                                "detail": f"Głos L1→L2: {stats['voice_l2_created']} wątków ({stats['voice_utterances_compressed']} wypow.)",
+                            }
+                        )
+                    except Exception:
+                        pass
 
         # 3. Optionally compress pending WhatsApp/Messenger/Signal chat archives into L2 too
         chat_stats: dict[str, Any] = {
@@ -516,7 +530,10 @@ class DreamingJob:
             "errors": 0,
         }
         if include_chats:
-            chat_stats = self.compress_chat_messages_to_l2(max_batches=max_chat_batches)
+            chat_stats = self.compress_chat_messages_to_l2(
+                max_batches=max_chat_batches,
+                progress_cb=progress_cb,
+            )
             stats["chat_batches"] = chat_stats["batches_processed"]
             stats["chat_messages_compressed"] = chat_stats["messages_compressed"]
             stats["chat_l2_created"] = chat_stats["l2_sessions_created"]
@@ -541,6 +558,7 @@ class DreamingJob:
         max_batches: int = 12,
         max_msgs_per_batch: int = 30,
         platform: str | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Compress uncompressed WhatsApp/Messenger/Signal archive batches into searchable L2 threads (Gemma + pgvector).
 
@@ -563,6 +581,20 @@ class DreamingJob:
             max_msgs_per_batch=max_msgs_per_batch,
             platform=platform,
         )
+        total_batches = len(batches)
+        if progress_cb is not None and total_batches > 0:
+            try:
+                progress_cb(
+                    {
+                        "stage": "Kompresja czatów → L2",
+                        "done": 0,
+                        "total": total_batches,
+                        "unit": "paczek",
+                        "detail": f"Przygotowano {total_batches} paczek czatów do kompresji L2…",
+                    }
+                )
+            except Exception:
+                pass
         person_reg = None
         lid_map: dict[str, str] = {}
         if hasattr(self.pg, "load_persons"):
@@ -718,6 +750,19 @@ class DreamingJob:
             stats["batches_processed"] += 1
             stats["messages_compressed"] += len(msg_ids)
             stats["l2_sessions_created"] += 1
+            if progress_cb is not None:
+                try:
+                    progress_cb(
+                        {
+                            "stage": "Kompresja czatów → L2",
+                            "done": stats["batches_processed"],
+                            "total": total_batches,
+                            "unit": "paczek",
+                            "detail": f"Paczka {stats['batches_processed']}/{total_batches} ({chat_name}) • {stats['messages_compressed']} wiad. → {stats['l2_sessions_created']} L2",
+                        }
+                    )
+                except Exception:
+                    pass
 
         return stats
 
@@ -767,6 +812,7 @@ class DreamingJob:
         max_batch_chars: int = 1200,
         max_l2: int = 100,
         adaptive_split: bool = True,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Run `knowledge-consolidation` on Gemma-4-12B in small resumable, KV-cache-friendly batches.
 
@@ -812,6 +858,19 @@ class DreamingJob:
         if not l2_rows:
             self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="skipped_empty")
             return stats
+        if progress_cb is not None:
+            try:
+                progress_cb(
+                    {
+                        "stage": f"L2 → L3 + KG ({kind})",
+                        "done": 0,
+                        "total": len(l2_rows),
+                        "unit": "L2",
+                        "detail": f"Konsolidacja {len(l2_rows)} wątków L2 w {len(initial_chunks)} paczkach…",
+                    }
+                )
+            except Exception:
+                pass
 
         today = date_label or time.strftime("%Y-%m-%d")
         existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
@@ -1059,14 +1118,33 @@ class DreamingJob:
                 self.pg.mark_l2_consolidated(list(idx_to_sid.values()), deep=False)
             stats["batches"] += 1
             stats["l2_processed"] += len(chunk)
+            if progress_cb is not None:
+                try:
+                    progress_cb(
+                        {
+                            "stage": f"L2 → L3 + KG ({kind})",
+                            "done": stats["l2_processed"],
+                            "total": len(l2_rows),
+                            "unit": "L2",
+                            "detail": f"Przetworzono {stats['l2_processed']}/{len(l2_rows)} L2 • nowe fakty: {stats['new_facts']}, encje KG: {stats['entities']}",
+                        }
+                    )
+                except Exception:
+                    pass
 
         self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="done")
         return stats
 
     @_with_dreaming_lease("hourly_l3")
-    def run_hourly_l3(self, *, lookback_hours: int = 1, date_label: str | None = None) -> dict[str, Any]:
+    def run_hourly_l3(
+        self,
+        *,
+        lookback_hours: int = 1,
+        date_label: str | None = None,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Hourly daytime job on Gemma-4-12B: compress unlinked L1 + chats -> L2, then extract L3 in safe resumable chunks."""
-        l1_l2 = self.compress_l1_to_l2(max_batches=6, include_chats=True, max_chat_batches=6)
+        l1_l2 = self.compress_l1_to_l2(max_batches=6, include_chats=True, max_chat_batches=6, progress_cb=progress_cb)
         cons = self.run_consolidation(
             kind="hourly",
             lookback_days=1,
@@ -1076,14 +1154,19 @@ class DreamingJob:
             batch_size=2,
             max_batch_chars=1200,
             max_l2=12,
+            progress_cb=progress_cb,
         )
         return {"l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
     @_with_dreaming_lease("nightly_dreaming")
-    def run_nightly(self) -> dict[str, Any]:
+    def run_nightly(
+        self,
+        *,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         """Nightly dreaming: train router classifier, compress pending L1 + chats -> L2, consolidate pending L2 -> L3 in batches."""
         labeled = self.train_classifier_from_queue()
-        l1_l2 = self.compress_l1_to_l2(max_batches=16, include_chats=True, max_chat_batches=16)
+        l1_l2 = self.compress_l1_to_l2(max_batches=16, include_chats=True, max_chat_batches=16, progress_cb=progress_cb)
         cons = self.run_consolidation(
             kind="nightly",
             lookback_days=1,
@@ -1091,6 +1174,7 @@ class DreamingJob:
             batch_size=2,
             max_batch_chars=1200,
             max_l2=48,
+            progress_cb=progress_cb,
         )
         return {"router_labeled": labeled, "l1_to_l2": l1_l2, "chat_l2": l1_l2["chat_l2"], **cons}
 
@@ -1102,6 +1186,7 @@ class DreamingJob:
         batch_size: int | None = None,
         only_pending: bool = False,
         adaptive_split: bool = True,
+        progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Weekly deep dreaming: 90-day lookback in resumable batches using `weekly-dreaming` (Qwen3.8-Flash / Gemma fallback)."""
         has_fast_weekly = bool(getattr(self.llm, "weekly_url", None))
@@ -1306,6 +1391,19 @@ class DreamingJob:
 
                 if hasattr(self.pg, "mark_l2_consolidated") and batch_sids:
                     self.pg.mark_l2_consolidated(batch_sids, deep=True)
+                if progress_cb is not None:
+                    try:
+                        progress_cb(
+                            {
+                                "stage": f"Weekly Deep ({lookback_days} dni)",
+                                "done": stats["l2_processed"],
+                                "total": len(l2_rows),
+                                "unit": "L2",
+                                "detail": f"Weekly: {stats['l2_processed']}/{len(l2_rows)} L2 • fakty: {stats['new_facts']}, scalenia KG: {stats['entity_merges']}",
+                            }
+                        )
+                    except Exception:
+                        pass
         except Exception as exc:
             stats["error"] = str(exc)
             if stats["batches"] > 0:

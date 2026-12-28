@@ -64,9 +64,9 @@
           <h1 id="page-title">Pulpit Alfreda — Najważniejsze informacje</h1>
           <span id="live-status-pill" class="pill pill-muted">Ładowanie…</span>
           <details id="jobs-tray" class="jobs-tray">
-            <summary id="jobs-tray-pill" class="pill pill-muted" title="Aktywne zadania w tle (Dreaming, Backfill, Pass 2 STT, LLM, Nadpisania HPS)">⚙️ 0 w tle</summary>
+            <summary id="jobs-tray-pill" class="pill pill-muted" title="Aktywne zadania w tle, przypisanie do modeli LLM i wizualna zajętość slotów">⚙️ 0 w tle</summary>
             <div id="jobs-tray-pop" class="jobs-tray-pop">
-              <div class="muted-note">Brak aktywnych zadań w tle.</div>
+              <div class="jobs-pop-body"><div class="muted-note">Brak aktywnych zadań w tle.</div></div>
             </div>
           </details>
           <button type="button" id="continuous-topbar-pill" class="pill pill-ok cont-topbar-pill hidden" title="Tryb ciągłego nasłuchu domowego jest aktywny — kliknij, aby przejść do czatu">🏠 Nasłuch: ON</button>
@@ -3743,12 +3743,86 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>⏱️ Centrum Kolejek, Harmonogramu (Cron) i Priorytetów</h2>
-                <div class="muted-note mt-4">Podgląd wszystkich cyklicznych zadań Alfreda, najbliższych terminów uruchomienia, ostatnich wyników <code>kb_jobs</code> oraz aktywnych blokad priorytetu <strong>P0 Krytyczna (Głos/Czat) &gt; P1 Dreaming &gt; P2 Sentyment</strong>.</div>
+                <h2>🧠 Modele LLM i wizualna zajętość slotów (Live)</h2>
+                <div class="muted-note mt-4">Bieżący podgląd zajętości slotów <code>llama.cpp</code> (Bocian, Gemma, Qwen) oraz potoków CPU (E5-Large, Pass 2 STT) wraz z przypisanymi zadaniami i prędkością generowania (<code>tok/s</code>).</div>
+              </div>
+              <div class="btn-row">
+                <span id="admin-jobs-live-pill" class="pill pill-ok">🟢 Live co 2,5 s</span>
+                <button type="button" id="btn-admin-jobs-live-toggle" class="btn btn-secondary btn-sm">⏸️ Pauza</button>
+                <button type="button" id="btn-admin-jobs-refresh" class="btn btn-secondary btn-sm">↻ Odśwież teraz</button>
+              </div>
+            </div>
+            <div id="schedule-priority-banner" class="dbg-pills mt-8"></div>
+            <div id="admin-models-slots-grid" class="llm-slots-grid mt-12">
+              <div class="muted-note">Ładowanie slotów modeli…</div>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>⚙️ Trwające zadania w tle — status, postęp i szybkość przetwarzania</h2>
+                <div class="muted-note mt-4">Wszystkie uruchomione operacje w kontenerach <code>admin-ui</code>, <code>orchestrator</code> i <code>audio-gateway</code> z postępem, szybkością (<code>elem./s</code> lub <code>tok/s</code>), szacowanym ETA i przypisaniem do modelu.</div>
+              </div>
+              <span id="admin-active-jobs-count" class="pill pill-muted">0 aktywnych</span>
+            </div>
+            <div id="admin-active-jobs-live" class="kv-list mt-8">
+              <div class="muted-note">Sprawdzanie aktywnych zadań…</div>
+            </div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>🕒 Pełna historia wykonanych zadań (Administracja — ost. 24 h)</h2>
+                <div class="muted-note mt-4">Pełny rejestr zadań zapisany w Redis (do 40 wpisów / 24 h). <strong>Czyszczenie wykonanych w górnym modalu nie usuwa wpisów z tego widoku.</strong></div>
+              </div>
+              <div class="btn-row">
+                <select id="admin-jobs-hist-filter" style="min-width:125px">
+                  <option value="all">Status: Wszystkie</option>
+                  <option value="done">✅ Zakończone</option>
+                  <option value="error">❌ Tylko błędy</option>
+                </select>
+                <select id="admin-jobs-hist-model" style="min-width:140px">
+                  <option value="all">Model: Wszystkie</option>
+                  <option value="bocian">Bocian-S-1.01</option>
+                  <option value="gemma">Gemma-4-12B</option>
+                  <option value="qwen-flash">Qwen3.8-Flash</option>
+                  <option value="embedder">E5-Large (ONNX)</option>
+                  <option value="stt">STT / Biometria</option>
+                  <option value="cpu">System / PG</option>
+                </select>
+              </div>
+            </div>
+            <div class="table-wrap mt-8">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Zakończono</th>
+                    <th>Zadanie i wynik</th>
+                    <th>Model</th>
+                    <th>Źródło</th>
+                    <th>Przetworzono / Szybkość</th>
+                    <th>Czas</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="admin-recent-jobs-tbody">
+                  <tr><td colspan="7" class="muted-note">Ładowanie historii…</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div id="schedule-active-jobs-list" class="hidden"></div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>⏱️ Harmonogram (Cron) i Kolejki Cykliczne</h2>
+                <div class="muted-note mt-4">Wszystkie cykliczne zadania Alfreda, najbliższe terminy uruchomienia, ostatnie wyniki <code>kb_jobs</code> oraz ręczne wyzwalanie.</div>
               </div>
               <button type="button" id="btn-schedule-refresh" class="btn btn-secondary btn-sm">↻ Odśwież harmonogram</button>
             </div>
-            <div id="schedule-priority-banner" class="dbg-pills mt-8"></div>
             <div class="table-wrap mt-12">
               <table class="data-table">
                 <thead>
@@ -3757,12 +3831,6 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
                 <tbody id="schedule-tbody"></tbody>
               </table>
             </div>
-          </div>
-          <div class="card mt-12">
-            <div class="card-header">
-              <h2>⚙️ Aktywne i ostatnio zakończone zadania w tle (wszystkie kontenery)</h2>
-            </div>
-            <div id="schedule-active-jobs-list" class="kv-list mt-8"></div>
           </div>
         </div>
 

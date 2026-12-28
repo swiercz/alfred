@@ -556,29 +556,207 @@
   };
 
   // =========================================================================
-  // 5. QUEUE, CRON SCHEDULE & PRIORITY LEASES CENTER
+  // 5. QUEUE, CRON SCHEDULE, LIVE MODEL SLOTS & ADMIN JOBS TELEMETRY
   // =========================================================================
+
+  let _adminJobsLiveTimer = null;
+  let _adminJobsLivePaused = false;
+  let _adminJobsPollInFlight = false;
+  let _adminJobsLastPayload = null;
+
+  function _renderPriorityBanner(prio) {
+    const banner = $("#schedule-priority-banner");
+    if (!banner || !prio) return;
+    const critOn = !!prio.critical_active;
+    const drmOn = !!prio.dreaming_active;
+    const sentPre = !!(prio.preempted ?? prio.sentiment_preempted);
+    const critLbl = Array.isArray(prio.critical_labels) && prio.critical_labels.length ? prio.critical_labels.join(", ") : "Aktywna";
+    const drmLbl = Array.isArray(prio.dreaming_labels) && prio.dreaming_labels.length ? prio.dreaming_labels.join(", ") : "Aktywny";
+    banner.innerHTML = [
+      `<span class="pill ${critOn ? "pill-warn" : "pill-ok"}">🔴 P0 Krytyczna (Głos/Czat): <strong>${critOn ? esc(critLbl) : "Wolna"}</strong></span>`,
+      `<span class="pill ${drmOn ? "pill-blue" : "pill-muted"}">🟣 P1 Dreaming (L1→L2→L3): <strong>${drmOn ? esc(drmLbl) : "Bezczynny"}</strong></span>`,
+      `<span class="pill ${sentPre ? "pill-warn" : "pill-ok"}">🟢 P2 Sentyment: <strong>${sentPre ? `Wstrzymany (${esc(prio.reason || "priorytet")})` : "Gotowy"}</strong></span>`,
+      `<span class="pill pill-muted">Sloty blokujące: ${Array.isArray(prio.blocking_slots) ? prio.blocking_slots.length : 0}</span>`,
+    ].join("");
+  }
+
+  ws.renderAdminJobsDashboard = function renderAdminJobsDashboard(aj) {
+    if (!aj) return;
+    _adminJobsLastPayload = aj;
+    const ext = window.AlfredExt || {};
+    const fmtElapsed = ext._jobsFmtElapsed || ((s) => `${Number(s || 0).toFixed(1)} s`);
+    const fmtRate = ext._jobsFmtRate || ((r, u) => (r ? `${Number(r).toFixed(2)} ${u || "elem."}/s` : ""));
+    const fmtEta = ext._jobsFmtEta || ((s) => (s ? `ETA ~${Math.round(s)} s` : ""));
+    const modelBadge = ext._jobsModelBadge || ((m) => `<span class="pill pill-muted">${esc(m || "System")}</span>`);
+    const srcTag = ext._jobsSrcTag || ((s) => `<span class="pill pill-muted">${esc(s || "system")}</span>`);
+
+    if (aj.priority && Object.keys(aj.priority).length) {
+      _renderPriorityBanner(aj.priority);
+    }
+
+    // 1. Visual Model Slots Grid
+    const slotsGrid = $("#admin-models-slots-grid");
+    if (slotsGrid && typeof ext._renderModelSlotsVisual === "function") {
+      const html = ext._renderModelSlotsVisual(aj.models || [], { compact: false });
+      slotsGrid.innerHTML = html || '<div class="muted-note">Brak danych o slotach modeli.</div>';
+    }
+
+    // 2. Active Running Jobs with rich progress, speed & ETA
+    const running = Array.isArray(aj.items) ? aj.items : [];
+    const cntPill = $("#admin-active-jobs-count");
+    if (cntPill) {
+      cntPill.textContent = `${running.length} aktywnych`;
+      cntPill.className = running.length > 0 ? "pill pill-blue jobs-pill-busy" : "pill pill-muted";
+    }
+    const activeBox = $("#admin-active-jobs-live");
+    if (activeBox) {
+      if (!running.length) {
+        activeBox.innerHTML = '<div class="muted-note">✅ Brak trwających zadań w tle — wszystkie potoki i kolejki są bezczynne.</div>';
+      } else {
+        activeBox.innerHTML = running
+          .map((j) => {
+            const pct = j.progress_pct != null ? Math.min(100, Math.max(0, Number(j.progress_pct))) : null;
+            const isPaused = j.status === "paused";
+            const progTxt =
+              pct != null
+                ? `${pct.toFixed(1)}%${j.done != null ? ` (${j.done}/${j.total} ${j.unit || ""})` : ""}`
+                : j.done != null
+                ? `${j.done}${j.total ? ` / ${j.total}` : ""} ${j.unit || ""}`.trim()
+                : "w toku…";
+            const rateTxt = j.extra_rate_label || fmtRate(j.rate_per_sec, j.unit) || "—";
+            const etaTxt = fmtEta(j.eta_s) || (pct != null && pct >= 99 ? "kończenie…" : "—");
+            const elTxt = j.elapsed_s != null ? fmtElapsed(j.elapsed_s) : "—";
+            const stBadge = isPaused
+              ? '<span class="pill pill-warn">⏸️ Wstrzymane (priorytet)</span>'
+              : '<span class="pill pill-blue">⚡ Przetwarza</span>';
+            return `<div class="admin-job-card ${isPaused ? "is-paused" : ""}">
+              <div class="admin-job-head">
+                <div style="min-width:0;flex:1">
+                  <div class="jobs-item-title">
+                    <strong>${esc(j.label)}</strong>
+                    ${modelBadge(j.model, j.model_key)}
+                    ${srcTag(j.source)}
+                    ${j.stage ? `<span class="pill pill-muted">${esc(j.stage)}</span>` : ""}
+                  </div>
+                  <div class="muted-note mt-4">${esc(j.raw_detail || j.detail || "")}</div>
+                </div>
+                <div class="btn-row">
+                  ${stBadge}
+                  <button type="button" class="btn btn-secondary btn-xs" data-job-jump-tab="${esc(j.tab || "system")}" data-job-jump-subtab="${esc(j.subtab || "jobs")}">Otwórz →</button>
+                </div>
+              </div>
+              <div class="job-prog-track" style="height:8px">
+                <div class="job-prog-fill ${isPaused ? "is-warn" : ""} ${pct == null ? "is-indeterminate" : ""}" style="width:${pct != null ? Math.max(3, pct) : 38}%"></div>
+              </div>
+              <div class="admin-job-stats">
+                <div><div class="admin-job-stat-lbl">Postęp</div><div class="admin-job-stat-val">${esc(progTxt)}</div></div>
+                <div><div class="admin-job-stat-lbl">Szybkość</div><div class="admin-job-stat-val">${esc(rateTxt)}</div></div>
+                <div><div class="admin-job-stat-lbl">Czas trwania</div><div class="admin-job-stat-val">${esc(elTxt)}</div></div>
+                <div><div class="admin-job-stat-lbl">Szac. pozostało</div><div class="admin-job-stat-val">${esc(etaTxt)}</div></div>
+              </div>
+            </div>`;
+          })
+          .join("");
+      }
+    }
+
+    // 3. Full persistent 24h completed history (NEVER affected by modal clearing!)
+    const histTbody = $("#admin-recent-jobs-tbody");
+    if (histTbody) {
+      const recentAll = Array.isArray(aj.recent) ? aj.recent : [];
+      const stFilter = $("#admin-jobs-hist-filter")?.value || "all";
+      const mFilter = $("#admin-jobs-hist-model")?.value || "all";
+      const rows = recentAll.filter((r) => {
+        if (stFilter !== "all" && String(r.status || "done") !== stFilter) return false;
+        if (mFilter !== "all" && String(r.model_key || "cpu") !== mFilter) return false;
+        return true;
+      });
+      if (!rows.length) {
+        histTbody.innerHTML = `<tr><td colspan="7" class="muted-note">${recentAll.length ? "Brak wpisów pasujących do filtra." : "Brak zapisanych wykonanych zadań w ostatnich 24 h."}</td></tr>`;
+      } else {
+        histTbody.innerHTML = rows
+          .map((r) => {
+            const isErr = r.status === "error";
+            const cntTxt = r.done != null ? `${r.done}${r.total ? `/${r.total}` : ""} ${r.unit || ""}`.trim() : "";
+            const rateTxt = fmtRate(r.rate_per_sec, r.unit);
+            const perfHtml = [cntTxt ? `<strong>${esc(cntTxt)}</strong>` : "", rateTxt ? `<span class="muted-note">⚡ ${esc(rateTxt)}</span>` : ""]
+              .filter(Boolean)
+              .join("<br/>") || '<span class="muted-note">—</span>';
+            return `<tr>
+              <td class="muted-note" style="white-space:nowrap">${_fmtDateShort(r.finished_at)}</td>
+              <td>
+                <div><strong>${esc(r.label)}</strong></div>
+                <div class="muted-note" style="font-size:11px;max-width:380px;word-break:break-word">${esc(r.detail || "")}</div>
+              </td>
+              <td>${modelBadge(r.model, r.model_key)}</td>
+              <td>${srcTag(r.source)}</td>
+              <td>${perfHtml}</td>
+              <td style="white-space:nowrap">${r.elapsed_s != null ? esc(fmtElapsed(r.elapsed_s)) : "—"}</td>
+              <td><span class="pill ${isErr ? "pill-err" : "pill-ok"}">${isErr ? "❌ Błąd" : "✅ Gotowe"}</span></td>
+            </tr>`;
+          })
+          .join("");
+      }
+    }
+  };
+
+  async function _pollAdminJobsLiveOnce({ forceSlots = false } = {}) {
+    if (_adminJobsPollInFlight) return;
+    _adminJobsPollInFlight = true;
+    try {
+      const qs = forceSlots ? "?recent_limit=40&force_slots=1" : "?recent_limit=40";
+      const aj = await apiJson(`/api/jobs/active${qs}`, { noDedup: true });
+      ws.renderAdminJobsDashboard(aj);
+      window.AlfredExt?.renderJobsTray?.(aj);
+    } catch {
+    } finally {
+      _adminJobsPollInFlight = false;
+    }
+  }
+
+  function _updateAdminLivePill() {
+    const pill = $("#admin-jobs-live-pill");
+    const btn = $("#btn-admin-jobs-live-toggle");
+    if (pill) {
+      pill.textContent = _adminJobsLivePaused ? "⏸️ Live wstrzymany" : "🟢 Live co 2,5 s";
+      pill.className = _adminJobsLivePaused ? "pill pill-muted" : "pill pill-ok";
+    }
+    if (btn) {
+      btn.textContent = _adminJobsLivePaused ? "▶ Wznów Live" : "⏸️ Pauza";
+    }
+  }
+
+  ws.stopScheduleLivePolling = function stopScheduleLivePolling() {
+    if (_adminJobsLiveTimer) {
+      clearInterval(_adminJobsLiveTimer);
+      _adminJobsLiveTimer = null;
+    }
+  };
+
+  ws.syncScheduleLivePolling = function syncScheduleLivePolling(tab, sub) {
+    const onJobsView = tab === "system" && sub === "jobs";
+    if (!onJobsView || _adminJobsLivePaused) {
+      ws.stopScheduleLivePolling();
+      _updateAdminLivePill();
+      return;
+    }
+    _updateAdminLivePill();
+    if (!_adminJobsLiveTimer) {
+      _adminJobsLiveTimer = setInterval(() => {
+        if (!document.hidden && !_adminJobsLivePaused) {
+          _pollAdminJobsLiveOnce();
+        }
+      }, 2500);
+    }
+  };
 
   ws.loadSchedulePanel = async function loadSchedulePanel() {
     const tbody = $("#schedule-tbody");
     if (!tbody) return;
+    ws.syncScheduleLivePolling("system", "jobs");
     try {
       const data = await apiJson("/api/system/schedule");
-      const prio = data.priority || {};
-      const banner = $("#schedule-priority-banner");
-      if (banner) {
-        const critOn = !!prio.critical_active;
-        const drmOn = !!prio.dreaming_active;
-        const sentPre = !!(prio.preempted ?? prio.sentiment_preempted);
-        const critLbl = Array.isArray(prio.critical_labels) && prio.critical_labels.length ? prio.critical_labels.join(", ") : "Aktywna";
-        const drmLbl = Array.isArray(prio.dreaming_labels) && prio.dreaming_labels.length ? prio.dreaming_labels.join(", ") : "Aktywny";
-        banner.innerHTML = [
-          `<span class="pill ${critOn ? "pill-warn" : "pill-ok"}">🔴 P0 Krytyczna (Głos/Czat): <strong>${critOn ? esc(critLbl) : "Wolna"}</strong></span>`,
-          `<span class="pill ${drmOn ? "pill-blue" : "pill-muted"}">🟣 P1 Dreaming (L1→L2→L3): <strong>${drmOn ? esc(drmLbl) : "Bezczynny"}</strong></span>`,
-          `<span class="pill ${sentPre ? "pill-warn" : "pill-ok"}">🟢 P2 Sentyment: <strong>${sentPre ? `Wstrzymany (${esc(prio.reason || "priorytet")})` : "Gotowy"}</strong></span>`,
-          `<span class="pill pill-muted">Sloty blokujące: ${Array.isArray(prio.blocking_slots) ? prio.blocking_slots.length : 0}</span>`,
-        ].join("");
-      }
+      _renderPriorityBanner(data.priority || {});
 
       const scheds = data.schedules || [];
       tbody.innerHTML = scheds
@@ -601,32 +779,8 @@
         })
         .join("");
 
-      const jobsBox = $("#schedule-active-jobs-list");
-      const aj = data.active_jobs || {};
-      if (jobsBox) {
-        const running = aj.items || [];
-        const recent = aj.recent || [];
-        const parts = [];
-        if (running.length) {
-          parts.push(`<div class="kv-key"><strong>⚙️ Aktywne teraz (${running.length}):</strong></div>`);
-          for (const j of running) {
-            parts.push(`<div class="home-att-row">
-              <div><strong>${esc(j.label)}</strong> <span class="pill pill-blue">${esc(j.source || "system")}</span><div class="muted-note">${esc(j.detail || "")}</div></div>
-              <span class="pill pill-warn">W trakcie…</span>
-            </div>`);
-          }
-        }
-        if (recent.length) {
-          parts.push(`<div class="kv-key mt-8"><strong>🕒 Ostatnio zakończone (${recent.length}):</strong></div>`);
-          for (const j of recent.slice(0, 12)) {
-            parts.push(`<div class="home-att-row">
-              <div><strong>${esc(j.label)}</strong> <span class="muted-note">(${esc(j.source || "system")})</span><div class="muted-note">${esc(j.detail || "")}</div></div>
-              <span class="pill ${j.status === "error" ? "pill-err" : "pill-ok"}">${esc(j.status || "ok")}</span>
-            </div>`);
-          }
-        }
-        jobsBox.innerHTML = parts.length ? parts.join("") : '<div class="muted-note">✅ Brak aktywnych zadań w tle.</div>';
-      }
+      ws.renderAdminJobsDashboard(data.active_jobs || {});
+      window.AlfredExt?.renderJobsTray?.(data.active_jobs || {});
     } catch (err) {
       tbody.innerHTML = `<tr><td colspan="6" class="alert alert-err">${esc(err.message)}</td></tr>`;
     }
@@ -2196,8 +2350,20 @@
     });
     $("#router-ex-label")?.addEventListener("change", () => ws.loadRouterExamples());
 
-    // Schedule & Priority Center
+    // Schedule, Live Model Slots & Priority Center
     $("#btn-schedule-refresh")?.addEventListener("click", () => ws.loadSchedulePanel());
+    $("#btn-admin-jobs-refresh")?.addEventListener("click", () => _pollAdminJobsLiveOnce({ forceSlots: true }));
+    $("#btn-admin-jobs-live-toggle")?.addEventListener("click", () => {
+      _adminJobsLivePaused = !_adminJobsLivePaused;
+      ws.syncScheduleLivePolling(activeTab, activeSubtabs?.system);
+      if (!_adminJobsLivePaused) _pollAdminJobsLiveOnce({ forceSlots: true });
+    });
+    $("#admin-jobs-hist-filter")?.addEventListener("change", () => {
+      if (_adminJobsLastPayload) ws.renderAdminJobsDashboard(_adminJobsLastPayload);
+    });
+    $("#admin-jobs-hist-model")?.addEventListener("change", () => {
+      if (_adminJobsLastPayload) ws.renderAdminJobsDashboard(_adminJobsLastPayload);
+    });
 
     // Knowledge Inbox Hygiene Rules
     $("#btn-hygiene-save")?.addEventListener("click", () => saveHygieneRules().catch((e) => showToast(e.message, true)));
