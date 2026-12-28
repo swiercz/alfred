@@ -2019,19 +2019,28 @@
       }
 
       const trips = (data.presence_forecast || {}).trips || [];
+      const vacPol = data.vacation_policy || {};
       const tBan = $("#pantry-trips-banner");
       if (tBan) {
-        tBan.innerHTML = trips.length
-          ? `<div class="alert alert-info" style="padding:8px 12px;font-size:12.2px">
-              <strong>✈️ Wyjazdy wykryte przez Agenta Kalendarza (korygują tempo zużycia):</strong>
-              ${trips
-                .map(
-                  (t) =>
-                    `<span class="pill pill-warn" style="margin-left:6px">${esc(t.title)} (${esc(t.date_short || `${t.start_date}–${t.end_date}`)} • zużycie ${Math.round((t.factor ?? 1) * 100)}%)</span>`
-                )
-                .join("")}
-            </div>`
-          : '<div class="muted-note" style="font-size:12px">📅 Agent Kalendarza: brak wykrytych wyjazdów w ciągu najbliższych 30 dni (pełne tempo zużycia 100%).</div>';
+        const vacAlert =
+          vacPol.block_all || vacPol.block_perishables
+            ? `<div class="alert alert-warn mb-8" style="padding:8px 12px;font-size:12.2px">
+                <strong>🏖️ Blokada wakacyjna zakupów aktywna:</strong> ${esc(vacPol.reason || "")}
+              </div>`
+            : "";
+        tBan.innerHTML =
+          vacAlert +
+          (trips.length
+            ? `<div class="alert alert-info" style="padding:8px 12px;font-size:12.2px">
+                <strong>✈️ Wyjazdy wykryte przez Agenta Kalendarza (korygują tempo zużycia):</strong>
+                ${trips
+                  .map(
+                    (t) =>
+                      `<span class="pill pill-warn" style="margin-left:6px">${esc(t.title)} (${esc(t.date_short || `${t.start_date}–${t.end_date}`)} • zużycie ${Math.round((t.factor ?? 1) * 100)}%)</span>`
+                  )
+                  .join("")}
+              </div>`
+            : '<div class="muted-note" style="font-size:12px">📅 Agent Kalendarza: brak wykrytych wyjazdów w ciągu najbliższych 30 dni (pełne tempo zużycia 100%).</div>');
       }
 
       const pBox = $("#pantry-proposals-box");

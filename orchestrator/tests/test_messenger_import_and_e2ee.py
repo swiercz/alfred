@@ -11,7 +11,14 @@ import zipfile
 from typing import Any
 
 from orchestrator.admin_server import BridgePairingController
-from orchestrator.message_bridges import fix_meta_mojibake, import_messenger_export
+from orchestrator.message_bridges import (
+    fix_meta_mojibake,
+    import_messenger_export,
+    import_whatsapp_export,
+    preview_messenger_export,
+    preview_whatsapp_export,
+    resolve_explicit_chat_target,
+)
 from orchestrator.persons import PersonProfile, PersonRegistry
 
 
@@ -262,6 +269,148 @@ class MessengerArchiveImporterTests(unittest.TestCase):
         self.assertEqual(store.rows[0]["canonical_chat_id"], "dm:messenger:marta+przemek")
         self.assertEqual(store.rows[0]["chat_name"], "Marta")
         self.assertEqual(store.rows[0]["scope"], "HOUSEHOLD")
+
+    def test_explicit_chat_target_picker_existing_single_person_and_multi_person_group(self) -> None:
+        reg = self._build_registry()
+        existing_live = [
+            {
+                "platform": "messenger",
+                "chat_id": "dm:messenger:marta+przemek",
+                "canonical_chat_id": "dm:messenger:marta+przemek",
+                "room_id": "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw",
+                "chat_name": "Marta",
+                "is_group": False,
+                "scope": "HOUSEHOLD",
+            }
+        ]
+        # 1) Explicit merge into existing live chat
+        r_exist = resolve_explicit_chat_target(
+            {"mode": "existing", "canonical_chat_id": "dm:messenger:marta+przemek", "room_id": "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw"},
+            platform="messenger",
+            owner_user_id="przemek",
+            default_chat_id="fb_export:abc",
+            default_canon_id="fb_export:abc",
+            default_name="Marta Świercz_15",
+            default_is_group=False,
+            default_scope="PRIVATE:przemek",
+            person_registry=reg,
+            existing_chats_lookup=existing_live,
+        )
+        self.assertEqual(r_exist["chat_id"], "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw")
+        self.assertEqual(r_exist["canonical_chat_id"], "dm:messenger:marta+przemek")
+        self.assertEqual(r_exist["chat_name"], "Marta")
+        self.assertEqual(r_exist["scope"], "HOUSEHOLD")
+        self.assertTrue(r_exist["merged_into_live"])
+
+        # 2) Explicit 1:1 person from Persons Directory (spouse -> HOUSEHOLD + reuses live spouse room)
+        r_marta = resolve_explicit_chat_target(
+            {"mode": "person", "person_ids": ["marta"]},
+            platform="messenger",
+            owner_user_id="przemek",
+            default_chat_id="fb_export:xyz",
+            default_canon_id="fb_export:xyz",
+            default_name="Unknown_99",
+            default_is_group=False,
+            default_scope="PRIVATE:przemek",
+            person_registry=reg,
+            existing_chats_lookup=existing_live,
+        )
+        self.assertEqual(r_marta["canonical_chat_id"], "dm:messenger:marta+przemek")
+        self.assertEqual(r_marta["chat_id"], "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw")
+        self.assertEqual(r_marta["scope"], "HOUSEHOLD")
+        self.assertEqual(r_marta["target_person_id"], "marta")
+
+        # 3) Explicit 1:1 non-spouse person -> PRIVATE:przemek
+        r_michal = resolve_explicit_chat_target(
+            {"mode": "person", "person_ids": ["michal"]},
+            platform="whatsapp",
+            owner_user_id="przemek",
+            default_chat_id="wa_export:1",
+            default_canon_id="wa_export:1",
+            default_name="Export 1",
+            default_is_group=False,
+            default_scope="PRIVATE:przemek",
+            person_registry=reg,
+            existing_chats_lookup=[],
+        )
+        self.assertEqual(r_michal["canonical_chat_id"], "dm:whatsapp:przemek:michal")
+        self.assertEqual(r_michal["chat_name"], "Michał Stańczyk")
+        self.assertEqual(r_michal["scope"], "PRIVATE:przemek")
+        self.assertFalse(r_michal["is_group"])
+
+        # 4) Multi-person selection -> group chat; owner (przemek) + marta -> HOUSEHOLD
+        r_grp = resolve_explicit_chat_target(
+            {"mode": "persons", "person_ids": ["marta", "michal"], "chat_name": "Ekipa weekendowa"},
+            platform="messenger",
+            owner_user_id="przemek",
+            default_chat_id="fb_export:g1",
+            default_canon_id="fb_export:g1",
+            default_name="Chat 1",
+            default_is_group=False,
+            default_scope="PRIVATE:przemek",
+            person_registry=reg,
+            existing_chats_lookup=[],
+        )
+        self.assertTrue(r_grp["is_group"])
+        self.assertEqual(r_grp["chat_name"], "Ekipa weekendowa")
+        self.assertEqual(r_grp["scope"], "HOUSEHOLD")
+        self.assertTrue(r_grp["canonical_chat_id"].startswith("grp:messenger:"))
+
+        # 5) End-to-end preview_messenger_export + import_messenger_export + import_whatsapp_export honoring chat_targets
+        ts_ms = int(dt.datetime(2026, 7, 1, 12, 0, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        doc = {
+            "participants": ["Ktoś Inny", "Przemysław Świercz"],
+            "threadName": "Tajemniczy wątek_42",
+            "messages": [{"senderName": "Ktoś Inny", "timestamp": ts_ms, "text": "Cześć, wpadamy jutro!"}],
+        }
+        doc_bytes = json.dumps(doc, ensure_ascii=False).encode("utf-8")
+        prev = preview_messenger_export(
+            raw_bytes=doc_bytes,
+            filename="tajemniczy.json",
+            owner_user_id="przemek",
+            person_registry=reg,
+            existing_chats_lookup=existing_live,
+        )
+        self.assertEqual(len(prev["chats"]), 1)
+        prev_ckey = prev["chats"][0]["chat_key"]
+        store = _FakeArchiveStore()
+        res = import_messenger_export(
+            raw_bytes=doc_bytes,
+            filename="tajemniczy.json",
+            owner_user_id="przemek",
+            store=store,
+            person_registry=reg,
+            existing_chats_lookup=existing_live,
+            chat_targets={
+                prev_ckey: {
+                    "mode": "existing",
+                    "canonical_chat_id": "dm:messenger:marta+przemek",
+                    "room_id": "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw",
+                }
+            },
+        )
+        self.assertEqual(res["saved_new"], 1)
+        self.assertEqual(store.rows[0]["chat_id"], "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw")
+        self.assertEqual(store.rows[0]["chat_name"], "Marta")
+        self.assertEqual(store.rows[0]["scope"], "HOUSEHOLD")
+
+        wa_txt = "01.07.2026, 14:15 - Michał: Cześć, jedziemy?\n".encode("utf-8")
+        wa_prev = preview_whatsapp_export(raw_bytes=wa_txt, filename="WhatsApp Chat - Nieznany.txt", owner_user_id="przemek")
+        self.assertEqual(len(wa_prev["chats"]), 1)
+        wa_ckey = wa_prev["chats"][0]["chat_key"]
+        wa_store = _FakeArchiveStore()
+        wa_res = import_whatsapp_export(
+            raw_bytes=wa_txt,
+            filename="WhatsApp Chat - Nieznany.txt",
+            owner_user_id="przemek",
+            store=wa_store,
+            person_registry=reg,
+            chat_targets={wa_ckey: {"mode": "person", "person_ids": ["michal"]}},
+        )
+        self.assertEqual(wa_res["saved_new"], 1)
+        self.assertEqual(wa_store.rows[0]["canonical_chat_id"], "dm:whatsapp:przemek:michal")
+        self.assertEqual(wa_store.rows[0]["chat_name"], "Michał Stańczyk")
+        self.assertEqual(wa_store.rows[0]["scope"], "PRIVATE:przemek")
 
     def test_mautrix_meta_e2ee_pin_prompt_detection_and_pin_masking(self) -> None:
         ctrl = object.__new__(BridgePairingController)

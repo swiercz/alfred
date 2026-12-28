@@ -11,10 +11,13 @@ from orchestrator.connectors import CalendarEvent
 from orchestrator.domain_agents import (
     DEFAULT_AGENT_CLASSES,
     build_household_presence_forecast,
+    evaluate_vacation_shopping_policy,
+    extract_chat_calendar_cue,
     extract_chat_shopping_items,
 )
 from orchestrator.mcp_server import AlfredMemoryMCPServer, normalize_mcp_config
 from orchestrator.pantry_agent import canonicalize_grocery_item, forecast_product_runout
+from prompts import loader as prompt_loader
 
 
 class PantryCanonicalizerAndForecasterTests(unittest.TestCase):
@@ -230,11 +233,78 @@ class CalendarPresenceAndCommsIntentTests(unittest.TestCase):
         )
         self.assertEqual(extract_chat_shopping_items("O której będziesz dzisiaj w domu?"), [])
 
+    def test_vacation_shopping_policy_blocks_active_and_imminent_family_vacations(self) -> None:
+        active_pf = {
+            "baseline_residents": 3,
+            "daily_factors": {"2027-07-10": 0.0, "2027-07-11": 0.0, "2027-07-12": 0.0},
+            "trips": [
+                {"title": "Wakacje w Chorwacji", "start_date": "2027-07-10", "end_date": "2027-07-17", "days": 8, "factor": 0.0}
+            ],
+        }
+        pol_active = evaluate_vacation_shopping_policy(active_pf, today=dt.date(2027, 7, 11))
+        self.assertTrue(pol_active["block_all"])
+        self.assertTrue(pol_active["block_perishables"])
+        self.assertIn("Chorwacji", pol_active["reason"])
+
+        # 2 days before family vacation -> blocks perishables, keeps non-perishable dry goods allowed
+        pol_pre = evaluate_vacation_shopping_policy(active_pf, today=dt.date(2027, 7, 8))
+        self.assertFalse(pol_pre["block_all"])
+        self.assertTrue(pol_pre["block_perishables"])
+        self.assertIn("świeżych", pol_pre["reason"])
+
+        # Solo trip never blocks family shopping
+        solo_pf = {
+            "baseline_residents": 3,
+            "daily_factors": {"2027-07-10": 0.67, "2027-07-11": 0.67},
+            "trips": [
+                {"title": "Przemek: Warszawa", "start_date": "2027-07-10", "end_date": "2027-07-11", "days": 2, "factor": 0.67}
+            ],
+        }
+        pol_solo = evaluate_vacation_shopping_policy(solo_pf, today=dt.date(2027, 7, 10))
+        self.assertFalse(pol_solo["block_all"])
+        self.assertFalse(pol_solo["block_perishables"])
+
+    def test_comms_extracts_calendar_appointment_cues(self) -> None:
+        cue1 = extract_chat_calendar_cue("Wizyta u dentysty jutro o 15:00 z Romkiem")
+        self.assertIsNotNone(cue1)
+        assert cue1 is not None
+        self.assertEqual(cue1["keyword"], "wizyta")
+        self.assertIn("jutro", cue1["date_cue"])
+        cue2 = extract_chat_calendar_cue("Zebranie w przedszkolu 14.01 o 17:30")
+        self.assertIsNotNone(cue2)
+        self.assertIsNone(extract_chat_calendar_cue("Jak minął dzień w pracy?"))
+
+    def test_prompts_skills_organized_by_agent_directory_and_backward_compatible(self) -> None:
+        by_agent = prompt_loader.list_skills_by_agent()
+        expected_agents = {
+            "concierge",
+            "home_ops",
+            "calendar",
+            "finance",
+            "pantry_shopping",
+            "comms",
+            "sentiment",
+            "memory_curator",
+        }
+        self.assertEqual(set(by_agent.keys()), expected_agents)
+        all_skills = prompt_loader.list_skills()
+        self.assertEqual(len(all_skills), 19)
+        self.assertEqual(sum(len(v) for v in by_agent.values()), 19)
+
+        # Both short name and agent-qualified name resolve identically
+        sk_short = prompt_loader.load_skill("house-control")
+        sk_full = prompt_loader.load_skill("home_ops/house-control")
+        self.assertEqual(sk_short.name, "house-control")
+        self.assertEqual(sk_short.agent, "home_ops")
+        self.assertEqual(sk_short.path, sk_full.path)
+        self.assertEqual(prompt_loader.load_skill("receipt-reading").agent, "finance")
+        self.assertEqual(prompt_loader.load_skill("gemini-voice-answer").agent, "concierge")
+
     def test_mcp_exposes_agents_and_pantry_tools_with_readonly_guard(self) -> None:
-        self.assertEqual(len(DEFAULT_AGENT_CLASSES), 6)
+        self.assertEqual(len(DEFAULT_AGENT_CLASSES), 7)
         ctx = MagicMock()
         ctx.debug_mode = False
-        ctx.ext.run_domain_agent.return_value = {"ok": True, "agent_name": "calendar"}
+        ctx.ext.run_domain_agent.return_value = {"ok": True, "agent_name": "home_ops"}
         ctx.ext._domain_agents_coordinator.return_value.get_overview.return_value = {"ok": True, "agents": []}
 
         cfg_ro = normalize_mcp_config({"enabled": True, "read_only": True, "allow_vaults": False, "token": "t1"})
@@ -243,12 +313,12 @@ class CalendarPresenceAndCommsIntentTests(unittest.TestCase):
         self.assertIn("alfred_pantry_forecast", listed_ro)
         self.assertIn("alfred_agents_status", listed_ro)
         self.assertNotIn("alfred_run_agent", listed_ro)
-        res_ro = mcp_ro.call_tool("alfred_run_agent", {"agent_name": "calendar"})
+        res_ro = mcp_ro.call_tool("alfred_run_agent", {"agent_name": "home_ops"})
         self.assertTrue(res_ro["isError"])
 
         cfg_rw = normalize_mcp_config({"enabled": True, "read_only": False, "allow_vaults": False, "token": "t1"})
         mcp_rw = AlfredMemoryMCPServer(ctx, config_provider=lambda: cfg_rw)
-        res_rw = mcp_rw.call_tool("alfred_run_agent", {"agent_name": "calendar"})
+        res_rw = mcp_rw.call_tool("alfred_run_agent", {"agent_name": "home_ops"})
         self.assertFalse(res_rw["isError"])
 
     def test_admin_ui_agents_and_pantry_dom_wired(self) -> None:
@@ -259,7 +329,14 @@ class CalendarPresenceAndCommsIntentTests(unittest.TestCase):
         app_js = (base / "app.js").read_text(encoding="utf-8")
 
         self.assertIn('shopping: ["list", "pantry"]', app_js)
-        for dom_id in ("domain-agents-grid", "agent-proposals-list", "agent-events-tbody", "agent-runs-tbody", "btn-agents-refresh"):
+        for dom_id in (
+            "domain-agents-grid",
+            "agent-cross-workflows-box",
+            "agent-proposals-list",
+            "agent-events-tbody",
+            "agent-runs-tbody",
+            "btn-agents-refresh",
+        ):
             self.assertIn(f'id="{dom_id}"', html)
             self.assertIn(f"#{dom_id}", ws_js)
         for dom_id in (

@@ -77,6 +77,95 @@ _CHAT_SHOPPING_STOP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# Explicit Polish calendar/appointment cues in household chats (CommsAgent -> CalendarAgent)
+_CHAT_CALENDAR_INTENT_RE = re.compile(
+    r"\b(?:wizyt[aeuy]|dentyst[aey]|lekarz\w*|pediatr\w*|zebrani[ae]|spotkani[ae]|urodzin[ay]|"
+    r"wyjazd\w*|urlop\w*|wakacj\w*|ferie|termin\b|umowil[ae]m|zarezerwowal[ae]m)\b",
+    re.IGNORECASE,
+)
+_CHAT_DATE_CUE_RE = re.compile(
+    r"\b(?:\d{1,2}\.\d{1,2}(?:\.\d{2,4})?|\d{4}-\d{2}-\d{2}|jutro|pojutrze|"
+    r"w\s+(?:poniedzialek|wtorek|srode|czwartek|piatek|sobote|niedziele)|"
+    r"o\s+\d{1,2}[:.]\d{2})\b",
+    re.IGNORECASE,
+)
+
+
+def extract_chat_calendar_cue(text: str) -> dict[str, str] | None:
+    """Detect concrete unscheduled appointment/trip mentions in household chats."""
+    raw = str(text or "").strip()
+    if not raw or len(raw) < 12 or len(raw) > 260:
+        return None
+    folded = _fold_ascii(raw)
+    ev_m = _CHAT_CALENDAR_INTENT_RE.search(folded)
+    dt_m = _CHAT_DATE_CUE_RE.search(folded)
+    if not (ev_m and dt_m):
+        return None
+    return {
+        "keyword": ev_m.group(0),
+        "date_cue": dt_m.group(0),
+        "snippet": raw[:180],
+    }
+
+
+def evaluate_vacation_shopping_policy(
+    presence_forecast: Mapping[str, Any] | None,
+    *,
+    today: dt.date | None = None,
+) -> dict[str, Any]:
+    """Cross-agent policy (CalendarAgent -> PantryShoppingAgent):
+    - Whole family currently away (`factor <= 0.15` today) -> block ALL routine shopping planning!
+    - Family vacation (`factor <= 0.15`, >= 2 days) starts within 0..3 days -> block perishable shopping suggestions!
+    - Solo trip active/upcoming -> scale down, never block family staples.
+    """
+    ref_day = today or dt.date.today()
+    pf = presence_forecast or {}
+    daily_factors = pf.get("daily_factors") or {}
+    trips = list(pf.get("trips") or [])
+
+    today_factor = float(daily_factors.get(ref_day.isoformat(), 1.0))
+    if today_factor <= 0.15:
+        active_trip = next(
+            (t for t in trips if str(t.get("start_date") or "")[:10] <= ref_day.isoformat() <= str(t.get("end_date") or "")[:10]),
+            None,
+        )
+        t_name = active_trip.get("title", "Wyjazd rodzinny") if active_trip else "Wyjazd rodzinny"
+        return {
+            "block_all": True,
+            "block_perishables": True,
+            "active_vacation": active_trip,
+            "upcoming_vacation": None,
+            "reason": f"Rodzina jest teraz na wyjeździe („{t_name}”) — wstrzymano planowanie bieżących zakupów.",
+        }
+
+    for tr in trips:
+        if float(tr.get("factor", 1.0)) > 0.15 or int(tr.get("days") or 1) < 2:
+            continue
+        try:
+            t_start = dt.date.fromisoformat(str(tr["start_date"])[:10])
+        except Exception:
+            continue
+        days_until = (t_start - ref_day).days
+        if 0 <= days_until <= 3:
+            return {
+                "block_all": False,
+                "block_perishables": True,
+                "active_vacation": None,
+                "upcoming_vacation": tr,
+                "reason": (
+                    f"Wyjazd rodzinny „{tr.get('title')}” za {days_until} dn. ({t_start.strftime('%d.%m')}) — "
+                    "wstrzymano planowanie zakupów świeżych produktów (nabiał/pieczywo/owoce/mięso)."
+                ),
+            }
+
+    return {
+        "block_all": False,
+        "block_perishables": False,
+        "active_vacation": None,
+        "upcoming_vacation": None,
+        "reason": "",
+    }
+
 
 def _fold_ascii(text: str) -> str:
     s = (text or "").replace("ł", "l").replace("Ł", "L")
@@ -517,6 +606,15 @@ class ProactiveGatekeeper:
                 note=str(payload.get("note") or row[4] or "")[:180],
             )
             exec_result = {"shopping_item": added}
+        elif act == "accept" and kind == "ha_mode_suggestion":
+            # Optional Home Assistant mode switch proposed by HomeOpsAgent before a family vacation
+            target_mode = str(payload.get("target_mode") or "holiday").strip().lower()
+            if self.proactive_broker is not None and hasattr(self.proactive_broker, "set_ha_house_mode"):
+                try:
+                    self.proactive_broker.set_ha_house_mode(target_mode)
+                    exec_result = {"ha_mode_set": target_mode}
+                except Exception as exc:
+                    exec_result = {"ha_mode_error": str(exc)}
 
         new_status = "accepted" if act == "accept" else "dismissed"
         with self.pg._tx() as cur:
@@ -589,7 +687,47 @@ class CalendarAgent(BaseDomainAgent):
     priority = 1
     default_interval_minutes = 30
     uses_llm = "CPU / E5 (0 LLM)"
-    subscribes = ()
+    subscribes = ("calendar_intent_detected",)
+
+    def handle_event(self, ctx: AgentContext, event: Mapping[str, Any]) -> AgentRunResult:
+        if str(event.get("event_type") or "") == "calendar_intent_detected":
+            payload = event.get("payload") or {}
+            snippet = str(payload.get("snippet") or "").strip()
+            kw = str(payload.get("keyword") or "wydarzenie")
+            dcue = str(payload.get("date_cue") or "")
+            chat = str(payload.get("chat_name") or "czat")
+            scope = str(event.get("scope") or "HOUSEHOLD")
+            # Cross-check against existing 30-day calendar events to avoid duplicate suggestions
+            cal = ctx.calendar or (getattr(ctx.proactive_monitor, "calendar", None) if ctx.proactive_monitor else None)
+            existing_titles = []
+            if cal is not None:
+                try:
+                    existing_titles = [_fold_ascii(e.summary) for e in cal.upcoming_events(days=30, include_vaults=True)]
+                except Exception:
+                    existing_titles = []
+            kw_fold = _fold_ascii(kw)
+            already = any(kw_fold and kw_fold in t for t in existing_titles)
+            proposals = 0
+            if not already and snippet:
+                pid = ctx.gatekeeper.create_proposal(
+                    agent_name=self.name,
+                    kind="calendar_suggestion",
+                    title=f"Nieplanowany termin z czatu ({chat}): {kw} ({dcue})",
+                    detail=f"Wykryto na {chat}: „{snippet}”. Dodaj do kalendarza, jeśli jeszcze nie zapisano.",
+                    scope=scope,
+                    recipient="household" if scope == "HOUSEHOLD" else scope.split(":", 1)[-1],
+                    priority=2,
+                    dedup_key=f"chat_cal:{scope}:{kw_fold}:{_fold_ascii(dcue)}:{dt.date.today().isoformat()}",
+                    dedup_hours=72,
+                    payload=dict(payload),
+                )
+                if pid is not None:
+                    proposals = 1
+            return AgentRunResult(
+                summary=f"Zweryfikowano termin z czatu ({chat}): {'już w kalendarzu' if already else f'propozycji: {proposals}'}.",
+                proposals_created=proposals,
+            )
+        return self.run_periodic(ctx, force=True)
 
     def run_periodic(self, ctx: AgentContext, *, force: bool = False) -> AgentRunResult:
         cal = ctx.calendar
@@ -699,13 +837,23 @@ class PantryShoppingAgent(BaseDomainAgent):
 
     def run_periodic(self, ctx: AgentContext, *, force: bool = False) -> AgentRunResult:
         pf = self._load_presence_forecast(ctx)
+        vac_pol = evaluate_vacation_shopping_policy(pf)
         forecaster = PantryForecaster(ctx.pg)
         ing = forecaster.ingest_from_expenses(include_vaults=True, limit=500, presence_forecast=pf)
         rec = forecaster.recompute_forecasts(presence_forecast=pf)
         open_names = self._open_shopping_names_folded(ctx.pg)
 
         proposals = 0
+        suppressed_vacation = 0
         for item in rec.get("running_out_soon") or []:
+            # Cross-agent Calendar -> Pantry policy: NEVER plan routine groceries during family vacation,
+            # and suppress perishable replenishment within 3 days before departure!
+            if vac_pol["block_all"]:
+                suppressed_vacation += 1
+                continue
+            if vac_pol["block_perishables"] and bool(item.get("perishable", False)):
+                suppressed_vacation += 1
+                continue
             d_fold = _fold_ascii(item["display_name"])
             c_fold = item["canonical_name"].replace("_", " ")
             # Skip if already on open shopping list!
@@ -749,15 +897,17 @@ class PantryShoppingAgent(BaseDomainAgent):
                     "products_updated": rec["updated"],
                     "new_purchases": ing["ingested_purchases"],
                     "running_out_soon": len(rec.get("running_out_soon") or []),
+                    "suppressed_by_vacation": suppressed_vacation,
                     "proposals_created": proposals,
                 },
             )
             emitted = 1
 
+        vac_note = f" • wstrzymane (wakacje/wyjazd): {suppressed_vacation}" if suppressed_vacation else ""
         return AgentRunResult(
             summary=(
                 f"Produkty spiżarni: {rec['updated']} • nowe zakupy z paragonów: {ing['ingested_purchases']} "
-                f"• kończy się wkrótce: {len(rec.get('running_out_soon') or [])} • nowe propozycje: {proposals}."
+                f"• kończy się wkrótce: {len(rec.get('running_out_soon') or [])} • nowe propozycje: {proposals}{vac_note}."
             ),
             events_emitted=emitted,
             proposals_created=proposals,
@@ -765,8 +915,10 @@ class PantryShoppingAgent(BaseDomainAgent):
                 "products_tracked": rec["updated"],
                 "running_out_soon": len(rec.get("running_out_soon") or []),
                 "trips_applied": int(pf.get("trips_count") or 0),
+                "vacation_policy": vac_pol,
+                "suppressed_by_vacation": suppressed_vacation,
             },
-            details={**ing, "updated": rec["updated"], "running_out_soon": len(rec.get("running_out_soon") or [])},
+            details={**ing, "updated": rec["updated"], "running_out_soon": len(rec.get("running_out_soon") or []), "suppressed_by_vacation": suppressed_vacation},
         )
 
     def handle_event(self, ctx: AgentContext, event: Mapping[str, Any]) -> AgentRunResult:
@@ -830,7 +982,26 @@ class FinanceAgent(BaseDomainAgent):
     priority = 2
     default_interval_minutes = 60
     uses_llm = "CPU (0 LLM)"
-    subscribes = ()
+    subscribes = ("trip_detected", "household_presence_forecast_updated")
+
+    def _load_trips(self, ctx: AgentContext) -> list[dict[str, Any]]:
+        if ctx.redis_client is not None:
+            try:
+                raw = ctx.redis_client.get(REDIS_PRESENCE_FORECAST_KEY)
+                if raw:
+                    data = json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw))
+                    return list(data.get("trips") or [])
+            except Exception:
+                pass
+        try:
+            with ctx.pg._tx() as cur:
+                cur.execute("SELECT state_json FROM agent_configs WHERE agent_name = 'calendar'")
+                row = cur.fetchone()
+                if row and row[0]:
+                    return list((_parse_jsonb(row[0], {}).get("presence_forecast") or {}).get("trips") or [])
+        except Exception:
+            pass
+        return []
 
     def run_periodic(self, ctx: AgentContext, *, force: bool = False) -> AgentRunResult:
         emgr = ExpenseManager(ctx.pg)
@@ -916,11 +1087,47 @@ class FinanceAgent(BaseDomainAgent):
                     if pid is not None:
                         proposals += 1
 
+        # 3. Cross-agent Calendar -> Finance policy: flag bills whose due date falls DURING an upcoming trip!
+        trip_bills = 0
+        trips = self._load_trips(ctx)
+        for tr in trips:
+            if int(tr.get("days") or 1) < 2:
+                continue
+            try:
+                t_st = dt.date.fromisoformat(str(tr["start_date"])[:10])
+                t_en = dt.date.fromisoformat(str(tr["end_date"])[:10])
+            except Exception:
+                continue
+            if not (0 <= (t_st - today).days <= 10):
+                continue
+            for rec in cur_sum.get("upcoming_14d") or []:
+                try:
+                    d_due = dt.date.fromisoformat(str(rec.get("next_due_date") or "")[:10])
+                except Exception:
+                    continue
+                if t_st <= d_due <= t_en:
+                    amt_s = format_pln(rec["amount"], rec.get("currency", "PLN")) if rec.get("amount") is not None else "kwota zmienna"
+                    pid = ctx.gatekeeper.create_proposal(
+                        agent_name=self.name,
+                        kind="finance_alert",
+                        title=f"Opłać przed wyjazdem („{tr.get('title')}”): {rec['title']} ({amt_s})",
+                        detail=f"Termin płatności ({d_due.isoformat()}) przypada w trakcie wyjazdu ({t_st.strftime('%d.%m')}–{t_en.strftime('%d.%m')}).",
+                        scope=str(rec.get("scope") or "HOUSEHOLD"),
+                        recipient="household",
+                        priority=1,
+                        dedup_key=f"trip_bill:{rec['recurring_id']}:{d_due.isoformat()}",
+                        dedup_hours=120,
+                        payload={"recurring_id": rec["recurring_id"], "trip": tr.get("title")},
+                    )
+                    if pid is not None:
+                        proposals += 1
+                        trip_bills += 1
+
         cur_tot = float(cur_sum.get("total_pln") or 0.0)
         return AgentRunResult(
             summary=(
                 f"Wydatki {cur_ym}: {cur_tot:.2f} PLN • nadchodzące/zaległe stałe: {len(due_rec)} "
-                f"• nowe paragony do spiżarni: {unindexed}"
+                f"• rachunki w trakcie wyjazdów: {trip_bills} • nowe paragony do spiżarni: {unindexed}"
                 + (f" • skoki: {', '.join(anomalies)}" if anomalies else "")
             ),
             events_emitted=emitted,
@@ -974,6 +1181,7 @@ class CommsAgent(BaseDomainAgent):
         max_seen = last_id
         emitted = 0
         intents_found = 0
+        cal_intents_found = 0
         for msg_id, platform, chat_name, sender_name, content, scope, sent_at in rows:
             mid = int(msg_id)
             if mid > max_seen:
@@ -996,12 +1204,29 @@ class CommsAgent(BaseDomainAgent):
                     },
                 )
                 emitted += 1
+            cal_cue = extract_chat_calendar_cue(str(content or ""))
+            if cal_cue and str(scope or "HOUSEHOLD") == "HOUSEHOLD":
+                cal_intents_found += 1
+                ctx.event_bus.emit(
+                    "calendar_intent_detected",
+                    source_agent=self.name,
+                    scope="HOUSEHOLD",
+                    payload={
+                        "msg_id": mid,
+                        "platform": str(platform or ""),
+                        "chat_name": str(chat_name or ""),
+                        "sender_name": str(sender_name or ""),
+                        **cal_cue,
+                        "sent_at": sent_at.isoformat() if sent_at else None,
+                    },
+                )
+                emitted += 1
 
         return AgentRunResult(
-            summary=f"Przeskanowano {len(rows)} nowych wiadomości • wykryto próśb zakupowych: {intents_found}.",
+            summary=f"Przeskanowano {len(rows)} nowych wiadomości • prośby zakupowe: {intents_found} • terminy/kalendarz: {cal_intents_found}.",
             events_emitted=emitted,
             state_update={"last_msg_id": max_seen, "last_batch_count": len(rows)},
-            details={"scanned": len(rows), "intents_found": intents_found},
+            details={"scanned": len(rows), "intents_found": intents_found, "calendar_intents_found": cal_intents_found},
         )
 
 
@@ -1105,7 +1330,20 @@ class MemoryCuratorAgent(BaseDomainAgent):
                 pass
 
         proposals = 0
-        if counts["unconfirmed_l3"] >= 10:
+        # Cross-agent Sentiment -> MemoryCurator tactful guard: defer P3 housekeeping nudges when house mood dropped!
+        tense_mood = False
+        try:
+            with ctx.pg._tx() as cur:
+                cur.execute("SELECT state_json FROM agent_configs WHERE agent_name = 'sentiment'")
+                srow = cur.fetchone()
+                if srow and srow[0]:
+                    q7 = (_parse_jsonb(srow[0], {}).get("quick_7d") or {})
+                    if q7.get("trend_delta") is not None and float(q7["trend_delta"]) <= -0.18:
+                        tense_mood = True
+        except Exception:
+            pass
+
+        if counts["unconfirmed_l3"] >= 10 and not tense_mood:
             pid = ctx.gatekeeper.create_proposal(
                 agent_name=self.name,
                 kind="memory_curation",
@@ -1130,16 +1368,94 @@ class MemoryCuratorAgent(BaseDomainAgent):
         return AgentRunResult(
             summary=(
                 f"L3 do zatwierdzenia: {counts['unconfirmed_l3']} • czaty na L2: {counts['uncompressed_chats']} "
-                f"• L2 na L3: {counts['l2_pending_l3']} • brak wektorów: {counts['missing_vec']}."
+                f"• L2 na L3: {counts['l2_pending_l3']} • brak wektorów: {counts['missing_vec']}"
+                + (" (taktownie wstrzymano przypomnienia P3 — spadek nastroju)." if tense_mood else ".")
             ),
             events_emitted=1,
             proposals_created=proposals,
-            state_update={"queues": counts},
+            state_update={"queues": counts, "tactful_quiet": tense_mood},
+        )
+
+
+class HomeOpsAgent(BaseDomainAgent):
+    name = "home_ops"
+    display_name = "Agent Domu, Trybów HA i Infrastruktury"
+    icon = "🏠"
+    description = "Nadzoruje tryby domu (HA/HPS), proponuje tryb Wakacje/Wyjście przed rodzinnym wyjazdem z kalendarza oraz pilnuje stanu mostków i stref audio."
+    priority = 1
+    default_interval_minutes = 30
+    uses_llm = "CPU (0 LLM)"
+    subscribes = ("trip_detected", "household_presence_forecast_updated")
+
+    def run_periodic(self, ctx: AgentContext, *, force: bool = False) -> AgentRunResult:
+        today = dt.date.today()
+        trips: list[dict[str, Any]] = []
+        if ctx.redis_client is not None:
+            try:
+                raw = ctx.redis_client.get(REDIS_PRESENCE_FORECAST_KEY)
+                if raw:
+                    trips = list(json.loads(raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else str(raw)).get("trips") or [])
+            except Exception:
+                trips = []
+        if not trips:
+            try:
+                with ctx.pg._tx() as cur:
+                    cur.execute("SELECT state_json FROM agent_configs WHERE agent_name = 'calendar'")
+                    row = cur.fetchone()
+                    if row and row[0]:
+                        trips = list((_parse_jsonb(row[0], {}).get("presence_forecast") or {}).get("trips") or [])
+            except Exception:
+                trips = []
+
+        cur_ha_mode = "day"
+        if ctx.proactive_monitor is not None and hasattr(ctx.proactive_monitor, "broker"):
+            try:
+                pol = ctx.proactive_monitor.broker.current_policy_snapshot()
+                cur_ha_mode = str(pol.get("ha_house_mode") or "day").lower()
+            except Exception:
+                pass
+
+        proposals = 0
+        imminent_family_trips = 0
+        for tr in trips:
+            if float(tr.get("factor", 1.0)) > 0.15 or int(tr.get("days") or 1) < 2:
+                continue
+            try:
+                t_start = dt.date.fromisoformat(str(tr["start_date"])[:10])
+            except Exception:
+                continue
+            days_until = (t_start - today).days
+            if 0 <= days_until <= 1:
+                imminent_family_trips += 1
+                if cur_ha_mode not in ("holiday", "away"):
+                    pid = ctx.gatekeeper.create_proposal(
+                        agent_name=self.name,
+                        kind="ha_mode_suggestion",
+                        title=f"Wyjazd rodzinny („{tr.get('title')}”): przełącz dom w tryb Wakacje",
+                        detail=(
+                            f"Wykryto wyjazd całej rodziny ({tr.get('start_date')}–{tr.get('end_date')}). "
+                            f"Obecny tryb HA to „{cur_ha_mode}” — 1 kliknięcie przełączy na „holiday” (ciche powiadomienia na Signal)."
+                        ),
+                        scope="HOUSEHOLD",
+                        recipient="household",
+                        priority=1,
+                        dedup_key=f"ha_vacation:{tr.get('start_date')}:{tr.get('title')}",
+                        dedup_hours=48,
+                        payload={"target_mode": "holiday", "trip": tr},
+                    )
+                    if pid is not None:
+                        proposals += 1
+
+        return AgentRunResult(
+            summary=f"Tryb HA: {cur_ha_mode} • nadchodzące wyjazdy rodzinne (≤24h): {imminent_family_trips} • propozycje: {proposals}.",
+            proposals_created=proposals,
+            state_update={"ha_mode": cur_ha_mode, "imminent_family_trips": imminent_family_trips},
         )
 
 
 DEFAULT_AGENT_CLASSES: tuple[type[BaseDomainAgent], ...] = (
     CalendarAgent,
+    HomeOpsAgent,
     PantryShoppingAgent,
     FinanceAgent,
     CommsAgent,
@@ -1489,6 +1805,15 @@ class DomainAgentCoordinator:
 
     def get_overview(self, *, include_vaults: bool = False) -> dict[str, Any]:
         self.ensure_defaults()
+        skills_by_agent: dict[str, list[str]] = {}
+        try:
+            from prompts import loader as prompt_loader  # noqa: PLC0415
+
+            if hasattr(prompt_loader, "list_skills_by_agent"):
+                skills_by_agent = prompt_loader.list_skills_by_agent()
+        except Exception:
+            skills_by_agent = {}
+
         agents_list: list[dict[str, Any]] = []
         for ag in sorted(self.agents.values(), key=lambda a: (a.priority, a.name)):
             cfg = self._load_config(ag.name)
@@ -1503,6 +1828,7 @@ class DomainAgentCoordinator:
                     "priority_label": f"P{int(cfg['priority'])}",
                     "uses_llm": ag.uses_llm,
                     "subscribes": list(ag.subscribes),
+                    "skills": list(skills_by_agent.get(ag.name) or ()),
                     "enabled": bool(cfg["enabled"]),
                     "interval_minutes": int(cfg["interval_minutes"]),
                     "last_run_at": last_at.isoformat() if last_at else None,
@@ -1514,6 +1840,53 @@ class DomainAgentCoordinator:
                     "llm_calls_count": int(cfg["llm_calls_count"]),
                 }
             )
+
+        pf = self.get_presence_forecast()
+        vac_pol = evaluate_vacation_shopping_policy(pf)
+        cross_workflows = [
+            {
+                "id": "vacation_blocks_shopping",
+                "flow": "📅 CalendarAgent → 🥫 PantryShoppingAgent",
+                "title": "Blokada zakupów podczas / tuż przed wakacjami",
+                "status": "active" if (vac_pol["block_all"] or vac_pol["block_perishables"]) else "armed",
+                "detail": vac_pol["reason"] or "Uzbrojona — wyjazd rodzinny (0% obecności) wstrzymuje planowanie zakupów, a ≤3 dni przed wyjazdem blokuje świeże produkty.",
+            },
+            {
+                "id": "vacation_ha_mode",
+                "flow": "📅 CalendarAgent → 🏠 HomeOpsAgent",
+                "title": "Tryb domu „Wakacje” przed wyjazdem rodzinnym",
+                "status": "armed",
+                "detail": "Gdy wyjazd całej rodziny zaczyna się w ciągu 24 h, proponuje 1 kliknięciem przełączenie HA w tryb holiday.",
+            },
+            {
+                "id": "trip_bills_ahead",
+                "flow": "📅 CalendarAgent → 💳 FinanceAgent",
+                "title": "Rachunki stałe przypadające w trakcie wyjazdu",
+                "status": "armed",
+                "detail": "Wykrywa rachunki z terminem w oknie nadchodzącego wyjazdu (≤10 dn.) i przypomina o opłaceniu przed wyjazdem.",
+            },
+            {
+                "id": "receipt_to_pantry",
+                "flow": "💳 FinanceAgent / Paragony → 🥫 PantryShoppingAgent",
+                "title": "Paragon (ilość/waga) → prognoza spiżarni → lista zakupów",
+                "status": "armed",
+                "detail": "Każdy nowy paragon (Lidl/Biedronka/Signal) aktualizuje tempo zużycia z korektą o wyjazdy z kalendarza.",
+            },
+            {
+                "id": "comms_to_shopping_and_calendar",
+                "flow": "💬 CommsAgent → 🥫 PantryShoppingAgent + 📅 CalendarAgent",
+                "title": "Prośby zakupowe i nieplanowane terminy z czatów",
+                "status": "armed",
+                "detail": "Wyłapuje prośby zakupowe i nieujęte terminy w czatach bez naruszania izolacji sejfów PRIVATE:*.",
+            },
+            {
+                "id": "sentiment_tactful_quiet",
+                "flow": "💚 SentimentAgent → 🛡️ ProactiveGatekeeper + 🧠 MemoryCurator",
+                "title": "Taktowna cisza przy spadku nastroju w domu",
+                "status": "armed",
+                "detail": "Przy wyraźnym spadku atmosfery (trend ≤ -0.18) wstrzymuje niepilne przypomnienia porządkowe P3.",
+            },
+        ]
 
         proposals = self.gatekeeper.list_proposals(status="pending", include_vaults=include_vaults, limit=40)
         events = self.event_bus.list_recent(limit=35, include_vaults=include_vaults)
@@ -1548,9 +1921,13 @@ class DomainAgentCoordinator:
         return {
             "ok": True,
             "agents": agents_list,
+            "concierge_skills": list(skills_by_agent.get("concierge") or ()),
+            "skills_by_agent": skills_by_agent,
+            "cross_agent_workflows": cross_workflows,
+            "vacation_policy": vac_pol,
             "proposals": proposals,
             "pending_proposals_count": len(proposals),
             "events": events,
             "runs": runs,
-            "presence_forecast": self.get_presence_forecast(),
+            "presence_forecast": pf,
         }

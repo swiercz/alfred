@@ -6632,10 +6632,12 @@ class AdminExtensions:
         )
 
     def get_pantry_overview(self) -> dict[str, Any]:
+        from .domain_agents import evaluate_vacation_shopping_policy  # noqa: PLC0415
         from .pantry_agent import PantryForecaster  # noqa: PLC0415
 
         coord = self._domain_agents_coordinator()
         pf = coord.get_presence_forecast()
+        vac_pol = evaluate_vacation_shopping_policy(pf)
         forecaster = PantryForecaster(self.ctx.pg)
         prods = forecaster.list_products(include_vaults=bool(self.ctx.debug_mode), only_tracked=False, limit=160)
         proposals = [
@@ -6679,6 +6681,7 @@ class AdminExtensions:
             "proposals": proposals,
             "aliases": aliases,
             "presence_forecast": pf,
+            "vacation_policy": vac_pol,
             "summary": {
                 "total_products": len(prods),
                 "tracked_count": len(tracked),

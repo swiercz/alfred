@@ -6408,14 +6408,37 @@ class AlfredAdminContext:
         except Exception:
             pass
         existing_chats: list[dict[str, Any]] = []
-        if plat == "messenger":
-            try:
-                if hasattr(self.pg, "list_archived_chats_with_scopes"):
-                    existing_chats = self.pg.list_archived_chats_with_scopes(include_vaults=True)
-                elif hasattr(self.pg, "admin_list_archived_chats"):
-                    existing_chats = self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
-            except Exception:
-                existing_chats = []
+        try:
+            if hasattr(self.pg, "list_archived_chats_with_scopes"):
+                existing_chats = [
+                    c for c in self.pg.list_archived_chats_with_scopes(include_vaults=True)
+                    if str(c.get("platform") or "").lower() == plat
+                ]
+            elif hasattr(self.pg, "admin_list_archived_chats"):
+                existing_chats = [
+                    c for c in self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
+                    if str(c.get("platform") or "").lower() == plat
+                ]
+        except Exception:
+            existing_chats = []
+
+        persons_catalog: list[dict[str, Any]] = []
+        try:
+            if reg is not None and hasattr(reg, "all"):
+                role_rank = {"resident": 0, "child": 1, "family": 2, "friend": 3}
+                for p in sorted(
+                    reg.all(),
+                    key=lambda x: (role_rank.get(str(getattr(x, "role", "")).lower(), 9), str(getattr(x, "display_name", "")).lower()),
+                ):
+                    persons_catalog.append(
+                        {
+                            "person_id": str(p.person_id),
+                            "display_name": str(p.display_name or p.person_id),
+                            "role": str(getattr(p, "role", "") or ""),
+                        }
+                    )
+        except Exception:
+            persons_catalog = []
 
         if plat == "messenger":
             preview = preview_messenger_export(
@@ -6473,7 +6496,24 @@ class AlfredAdminContext:
                 "size_bytes": total_sz,
                 "created_mono": time.monotonic(),
             }
-        return {**preview, "staging_id": sid, "size_bytes": total_sz}
+        return {
+            **preview,
+            "staging_id": sid,
+            "size_bytes": total_sz,
+            "existing_chats": [
+                {
+                    "chat_id": str(c.get("chat_id") or ""),
+                    "canonical_chat_id": str(c.get("canonical_chat_id") or c.get("chat_id") or ""),
+                    "room_id": str(c.get("room_id") or ""),
+                    "chat_name": str(c.get("chat_name") or c.get("chat_id") or ""),
+                    "is_group": bool(c.get("is_group", False)),
+                    "scope": str(c.get("scope") or "HOUSEHOLD"),
+                    "messages_count": int(c.get("messages_count") or 0),
+                }
+                for c in existing_chats[:120]
+            ],
+            "persons_catalog": persons_catalog,
+        }
 
     def import_staged_chat_archive(
         self,
@@ -6482,6 +6522,7 @@ class AlfredAdminContext:
         staging_id: str,
         selected_chat_keys: Sequence[str] | None = None,
         chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
+        chat_targets: Mapping[str, Mapping[str, Any]] | None = None,
         chat_filter: str = "",
         chat_name_override: str = "",
         owner_user_id: str = "przemek",
@@ -6515,6 +6556,7 @@ class AlfredAdminContext:
                 chat_filter=chat_filter,
                 selected_chat_keys=selected_chat_keys,
                 chat_date_ranges=chat_date_ranges,
+                chat_targets=chat_targets,
                 chat_name_override=chat_name_override,
                 owner_user_id=owner_user_id,
                 scope=scope,
@@ -6525,6 +6567,19 @@ class AlfredAdminContext:
 
         if not raw_bytes:
             raise ValueError("Brak danych pliku WhatsApp")
+        reg = self.hps.registry
+        try:
+            db_reg = self.pg.load_persons()
+            if db_reg and db_reg.all():
+                reg = db_reg
+        except Exception:
+            pass
+        wa_existing: list[dict[str, Any]] = []
+        try:
+            if hasattr(self.pg, "list_archived_chats_with_scopes"):
+                wa_existing = self.pg.list_archived_chats_with_scopes(include_vaults=True)
+        except Exception:
+            wa_existing = []
         with self._job_tracker().track(
             kind="wa_import",
             label="Import archiwum WhatsApp (wybrane czaty)",
@@ -6544,6 +6599,9 @@ class AlfredAdminContext:
                 date_to=date_to,
                 selected_chat_keys=selected_chat_keys,
                 chat_date_ranges=chat_date_ranges,
+                chat_targets=chat_targets,
+                person_registry=reg,
+                existing_chats_lookup=wa_existing,
                 store=self.pg,
             )
             jh.finish_detail = f"Zaimportowano: {res.get('saved_new', 0)} (duplikaty: {res.get('duplicates_skipped', 0)})"
@@ -6558,6 +6616,7 @@ class AlfredAdminContext:
         chat_filter: str = "",
         selected_chat_keys: Sequence[str] | None = None,
         chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
+        chat_targets: Mapping[str, Mapping[str, Any]] | None = None,
         chat_name_override: str = "",
         owner_user_id: str = "przemek",
         scope: str = "",
@@ -6617,6 +6676,7 @@ class AlfredAdminContext:
                 chat_filter=chat_filter,
                 selected_chat_keys=selected_chat_keys,
                 chat_date_ranges=chat_date_ranges,
+                chat_targets=chat_targets,
                 chat_name_override=chat_name_override,
                 owner_user_id=owner_user_id or "przemek",
                 scope=scope.strip() or None,
@@ -11805,12 +11865,14 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     if sel_keys is not None and not isinstance(sel_keys, list):
                         sel_keys = None
                     cd_ranges = body.get("chat_date_ranges") if isinstance(body.get("chat_date_ranges"), dict) else None
+                    c_targets = body.get("chat_targets") if isinstance(body.get("chat_targets"), dict) else None
                     self._send_json(
                         ctx.import_staged_chat_archive(
                             platform=plat,
                             staging_id=str(body.get("staging_id") or ""),
                             selected_chat_keys=sel_keys,
                             chat_date_ranges=cd_ranges,
+                            chat_targets=c_targets,
                             chat_filter=str(body.get("chat_filter") or ""),
                             chat_name_override=str(body.get("chat_name") or ""),
                             owner_user_id=str(body.get("owner_user_id") or "przemek"),

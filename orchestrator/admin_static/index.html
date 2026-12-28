@@ -4218,16 +4218,17 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
             <div class="card-header">
               <div>
                 <h2>🤖 Agenci domenowi Alfreda (Event-Driven, w tle)</h2>
-                <div class="muted-note mt-4">Niezależni agenci domenowi (Kalendarz, Spiżarnia/Zakupy, Wydatki, Komunikatory, Sentyment, Pamięć) współpracujący przez wspólną szynę zdarzeń i bramkę proaktywną — zero narzutu na ścieżkę głosową (&lt; 2 s).</div>
+                <div class="muted-note mt-4">7 wyspecjalizowanych agentów w tle (Kalendarz, Dom / HA, Komunikatory, Spiżarnia / Zakupy, Wydatki, Pamięć, Sentyment) + szybki Concierge na ścieżce głosowej (&lt; 2 s). Skille pogrupowane katalogami w <code>prompts/skills/&lt;agent&gt;/</code>.</div>
               </div>
               <div class="btn-row">
-                <span id="domain-agents-summary-pill" class="pill pill-blue">6 agentów</span>
+                <span id="domain-agents-summary-pill" class="pill pill-blue">7 agentów</span>
                 <button type="button" id="btn-agents-refresh" class="btn btn-secondary btn-sm">↻ Odśwież agentów</button>
               </div>
             </div>
             <div id="domain-agents-grid" class="grid-3 mt-12" style="gap:10px">
               <div class="muted-note">Ładowanie agentów domenowych…</div>
             </div>
+            <div id="agent-cross-workflows-box" class="mt-12"></div>
           </div>
 
           <div class="card mt-12">

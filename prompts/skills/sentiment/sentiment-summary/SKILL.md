@@ -9,7 +9,7 @@ metadata:
   inputs: [scope_label, period_label, stats_block, breakdown_block, positive_samples, negative_samples, recent_samples]
   max_tokens: 680
   temperature: 0.20
-  status: active
+  status: tested
 ---
 
 # Zbiorczy opisowy raport analizy sentymentu
@@ -17,6 +17,14 @@ metadata:
 ## Kiedy
 
 Na żądanie w panelu administracyjnym (sekcja Analiza sentymentu) dla dowolnie przefiltrowanego zakresu (czaty 1:1 domowników, wypowiedzi w domu L1, czaty grupowe). Wykonywana w 100% lokalnie (0 chmury).
+
+## Wejście
+
+- `scope_label` — opis wybranego zakresu (np. czat 1:1 domowników, domowe L1, czat grupowy)
+- `period_label` — zakres dat analizy
+- `stats_block` — statystyki zbiorcze po wątkach rozmów
+- `breakdown_block` — rozkład według osób i czatów
+- `positive_samples`, `negative_samples`, `recent_samples` — wybrane próbki całych wątków rozmów
 
 ## Prompt
 

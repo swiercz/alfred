@@ -850,6 +850,11 @@
           const subs = (a.subscribes || []).length
             ? `<div class="muted-note mt-4" style="font-size:11px">Subskrybuje: ${a.subscribes.map((s) => `<code>${esc(s)}</code>`).join(", ")}</div>`
             : "";
+          const sks = (a.skills || []).length
+            ? `<div class="dbg-pills mt-4" title="prompts/skills/${esc(a.agent_name)}/">${a.skills
+                .map((sk) => `<span class="pill pill-muted" style="font-size:10.5px">🧩 ${esc(sk)}</span>`)
+                .join("")}</div>`
+            : "";
           const ivOpts = [15, 30, 60, 120, 360]
             .map((m) => `<option value="${m}" ${Number(a.interval_minutes) === m ? "selected" : ""}>co ${m} min</option>`)
             .join("");
@@ -866,6 +871,7 @@
             </div>
             <div class="muted-note" style="font-size:11.8px;line-height:1.4">${esc(a.description || "")}</div>
             ${subs}
+            ${sks}
             ${a.last_summary ? `<div style="font-size:11.8px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,.5);border:1px solid var(--border)">${esc(a.last_summary)}</div>` : ""}
             ${a.last_error ? `<div class="alert alert-err" style="padding:5px 8px;font-size:11px;margin:0">${esc(a.last_error)}</div>` : ""}
             <div class="muted-note" style="font-size:11px">
@@ -880,6 +886,43 @@
           </div>`;
         })
         .join("");
+
+      const wfBox = $("#agent-cross-workflows-box");
+      if (wfBox) {
+        const wfs = data.cross_agent_workflows || [];
+        const cSkills = data.concierge_skills || [];
+        const wfCards = wfs
+          .map((w) => {
+            const isAct = w.status === "active";
+            const badge = isAct
+              ? '<span class="pill pill-warn">⚡ Aktywna teraz</span>'
+              : '<span class="pill pill-ok">🛡️ Uzbrojona</span>';
+            return `<div class="subcard" style="padding:8px 10px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap">
+                <span class="muted-note" style="font-size:11px;font-weight:600">${esc(w.flow || "")}</span>
+                ${badge}
+              </div>
+              <div style="font-size:12.5px;font-weight:600;margin-top:4px">${esc(w.title || "")}</div>
+              <div class="muted-note mt-4" style="font-size:11.5px;line-height:1.38">${esc(w.detail || "")}</div>
+            </div>`;
+          })
+          .join("");
+        const conciergeRow = cSkills.length
+          ? `<div class="subcard mt-8" style="padding:8px 10px;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <div>
+                <strong>🎙️ Concierge — szybka ścieżka live (&lt; 2 s, Voice / Signal / Admin Chat)</strong>
+                <div class="muted-note" style="font-size:11.5px">Korzysta ze stanu wszystkich agentów przez Redis + MCP bez opóźniania odpowiedzi głosowej.</div>
+              </div>
+              <div class="dbg-pills" title="prompts/skills/concierge/">${cSkills
+                .map((sk) => `<span class="pill pill-blue" style="font-size:10.5px">🧩 ${esc(sk)}</span>`)
+                .join("")}</div>
+            </div>`
+          : "";
+        wfBox.innerHTML = wfs.length
+          ? `<div class="dbg-sec-title" style="margin-bottom:8px">🔀 Złożone procesy między-agentowe (${wfs.length})</div>
+             <div class="grid-3" style="gap:8px">${wfCards}</div>${conciergeRow}`
+          : conciergeRow;
+      }
 
       const pBox = $("#agent-proposals-list");
       if (pBox) {

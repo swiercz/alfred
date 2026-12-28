@@ -19,6 +19,7 @@ SKILL_MODELS = MODELS - {"any"}
 STATUSES = {"tested", "draft"}
 OUTPUTS = {"json", "text", "tool_calls"}
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+AGENT_DIR_RE = re.compile(r"^[a-z0-9]+(_[a-z0-9]+)*$")
 SKILL_SECTIONS = ["## Kiedy", "## Wejście", "## Prompt", "## Wynik"]
 
 errors = []
@@ -139,16 +140,42 @@ def check_skill(skill_dir):
 
 def main():
     texts = sorted((ROOT / "system").glob("*.md")) + sorted((ROOT / "fragments").glob("*.md"))
-    skills = sorted(p for p in (ROOT / "skills").iterdir() if p.is_dir())
     for path in texts:
         check_text_file(path)
-    for skill_dir in skills:
+
+    skills_root = ROOT / "skills"
+    skill_entries = []
+    agent_groups = set()
+    seen_names = {}
+    for entry in sorted(p for p in skills_root.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "__pycache__"):
+        if (entry / "SKILL.md").exists():
+            skill_entries.append(("", entry))
+            continue
+        if not AGENT_DIR_RE.match(entry.name):
+            errors.append(f"{entry.relative_to(ROOT)}: agent directory name must be lowercase snake_case")
+        children = sorted(c for c in entry.iterdir() if c.is_dir() and not c.name.startswith("."))
+        if not children:
+            errors.append(f"{entry.relative_to(ROOT)}: empty agent skills directory")
+            continue
+        agent_groups.add(entry.name)
+        for child in children:
+            skill_entries.append((entry.name, child))
+
+    for _agent_name, skill_dir in skill_entries:
+        if skill_dir.name in seen_names:
+            errors.append(
+                f"{skill_dir.relative_to(ROOT)}: duplicate skill name {skill_dir.name!r} "
+                f"(already defined in {seen_names[skill_dir.name].relative_to(ROOT)})"
+            )
+        else:
+            seen_names[skill_dir.name] = skill_dir
         check_skill(skill_dir)
+
     if errors:
         print("\n".join(errors))
         print(f"{len(errors)} problem(s)")
         return 1
-    print(f"OK: {len(texts)} prompts and fragments, {len(skills)} skills")
+    print(f"OK: {len(texts)} prompts and fragments, {len(skill_entries)} skills ({len(agent_groups)} agents)")
     return 0
 
 

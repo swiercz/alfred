@@ -97,6 +97,7 @@ class Skill:
     schema: dict | None
     grammar: str | None
     path: Path
+    agent: str = ""
 
 
 def load_text(kind, name):
@@ -105,17 +106,64 @@ def load_text(kind, name):
     return fields.get("metadata", {}), body.strip()
 
 
+def _discover_skill_dirs() -> dict[str, tuple[str, Path]]:
+    """Map skill name -> (agent_name, skill_dir) across nested per-agent dirs and flat fallback."""
+    skills_root = ROOT / "skills"
+    found: dict[str, tuple[str, Path]] = {}
+    if not skills_root.exists():
+        return found
+    for entry in sorted(skills_root.iterdir()):
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name == "__pycache__":
+            continue
+        if (entry / "SKILL.md").exists():
+            if entry.name in found:
+                raise ValueError(f"duplicate skill name: {entry.name}")
+            found[entry.name] = ("", entry)
+            continue
+        for child in sorted(entry.iterdir()):
+            if not child.is_dir() or child.name.startswith("."):
+                continue
+            if (child / "SKILL.md").exists():
+                if child.name in found:
+                    raise ValueError(f"duplicate skill name: {child.name}")
+                found[child.name] = (entry.name, child)
+    return found
+
+
 def load_skill(name):
-    skill_dir = ROOT / "skills" / name
+    """Load a skill by short name ('house-control') or agent-qualified name ('home_ops/house-control')."""
+    if "/" in name:
+        agent_name, skill_name = name.split("/", 1)
+        skill_dir = ROOT / "skills" / agent_name / skill_name
+        if not (skill_dir / "SKILL.md").exists():
+            raise FileNotFoundError(f"skill not found: {name}")
+    else:
+        discovered = _discover_skill_dirs()
+        if name not in discovered:
+            raise FileNotFoundError(f"skill not found: {name}")
+        agent_name, skill_dir = discovered[name]
+        skill_name = name
     fields, body = parse_front_matter((skill_dir / "SKILL.md").read_text(encoding="utf-8"))
     meta = fields.get("metadata", {})
     blocks = PROMPT_BLOCK_RE.findall(section(body, "## Prompt"))
     if len(blocks) != 1:
-        raise ValueError(f"{name}: the '## Prompt' section needs exactly one ```text block")
+        raise ValueError(f"{skill_name}: the '## Prompt' section needs exactly one ```text block")
     schema = json.loads((skill_dir / meta["schema"]).read_text(encoding="utf-8")) if meta.get("schema") else None
     grammar = (skill_dir / meta["grammar"]).read_text(encoding="utf-8") if meta.get("grammar") else None
-    return Skill(name, fields.get("description", ""), meta, blocks[0], schema, grammar, skill_dir)
+    return Skill(skill_name, fields.get("description", ""), meta, blocks[0], schema, grammar, skill_dir, agent=agent_name)
 
 
-def list_skills():
-    return sorted(p.name for p in (ROOT / "skills").iterdir() if (p / "SKILL.md").exists())
+def list_skills(agent=None):
+    """Return sorted skill names (optionally filtered to a single agent directory)."""
+    discovered = _discover_skill_dirs()
+    if agent is None:
+        return sorted(discovered)
+    return sorted(name for name, (ag, _) in discovered.items() if ag == agent)
+
+
+def list_skills_by_agent() -> dict[str, list[str]]:
+    """Return {agent_dir: [sorted skill names]} across prompts/skills/<agent>/<skill>/."""
+    grouped: dict[str, list[str]] = {}
+    for name, (ag, _) in _discover_skill_dirs().items():
+        grouped.setdefault(ag or "_shared", []).append(name)
+    return {ag: sorted(names) for ag, names in sorted(grouped.items())}

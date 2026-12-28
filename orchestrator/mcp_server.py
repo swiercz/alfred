@@ -293,13 +293,13 @@ MCP_TOOLS_SCHEMA: list[dict[str, Any]] = [
     },
     {
         "name": "alfred_run_agent",
-        "description": "Uruchamia natychmiast wskazanego agenta domenowego (calendar, pantry_shopping, finance, comms, sentiment, memory_curator). Zablokowane w trybie Read-Only.",
+        "description": "Uruchamia natychmiast wskazanego agenta domenowego (calendar, home_ops, pantry_shopping, finance, comms, sentiment, memory_curator). Zablokowane w trybie Read-Only.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "agent_name": {
                     "type": "string",
-                    "enum": ["calendar", "pantry_shopping", "finance", "comms", "sentiment", "memory_curator"],
+                    "enum": ["calendar", "home_ops", "pantry_shopping", "finance", "comms", "sentiment", "memory_curator"],
                 },
             },
             "required": ["agent_name"],

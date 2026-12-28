@@ -7858,10 +7858,22 @@ function renderStagedChatPicker(plat) {
     ? `${fmtDateOnly(st.oldest_sent_at)} → ${fmtDateOnly(st.newest_sent_at)}`
     : "—";
 
+  const existingChats = st.existing_chats || [];
+  const personsCatalog = st.persons_catalog || [];
+
   const rowsHtml = visible.length
     ? visible.map((c) => {
         const checked = st.selectedKeys.has(c.chat_key);
         const per = st.perChatDates[c.chat_key] || {};
+        const tgt = st.perChatTargets[c.chat_key] || { mode: "auto", person_ids: [], chat_name: "" };
+        const curSelVal =
+          tgt.mode === "existing"
+            ? `existing:${tgt.canonical_chat_id || ""}`
+            : tgt.mode === "person"
+            ? `person:${(tgt.person_ids && tgt.person_ids[0]) || ""}`
+            : tgt.mode === "persons"
+            ? "persons_multi"
+            : "auto";
         const span = c.oldest && c.newest ? `${fmtDateOnly(c.oldest)} → ${fmtDateOnly(c.newest)}` : "—";
         const typeTag = c.is_group ? '<span class="pill pill-purple" style="font-size:10px;padding:1px 5px">👥 Grupa</span>' : '<span class="pill pill-muted" style="font-size:10px;padding:1px 5px">👤 1:1</span>';
         const scopeTag = scopePillHtml(c.auto_scope || "HOUSEHOLD");
@@ -7870,11 +7882,50 @@ function renderStagedChatPicker(plat) {
         const photosTag = c.photos_count > 0 ? ` • 🖼️ ${c.photos_count}` : "";
         const partsPrev = (c.participants || []).slice(0, 4).join(", ") + ((c.participants_count || 0) > 4 ? ` (+${c.participants_count - 4})` : "");
         const ckAttr = esc(c.chat_key);
+
+        const existingOpts = existingChats
+          .map((ec) => {
+            const val = `existing:${ec.canonical_chat_id || ec.chat_id}`;
+            const lbl = `${ec.is_group ? "👥" : "👤"} ${ec.chat_name} (${ec.messages_count || 0} wiad. • ${ec.scope || "HOUSEHOLD"})`;
+            return `<option value="${esc(val)}" ${curSelVal === val ? "selected" : ""}>${esc(lbl)}</option>`;
+          })
+          .join("");
+        const personOpts = personsCatalog
+          .map((p) => {
+            const val = `person:${p.person_id}`;
+            const lbl = `👤 ${p.display_name}${p.role ? ` (${p.role})` : ""}`;
+            return `<option value="${esc(val)}" ${curSelVal === val ? "selected" : ""}>${esc(lbl)}</option>`;
+          })
+          .join("");
+        const multiHtml =
+          curSelVal === "persons_multi"
+            ? `<div class="mt-4" style="padding:6px;border:1px solid var(--border);border-radius:6px;background:rgba(15,23,42,.5)">
+                <div style="display:flex;flex-wrap:wrap;gap:4px">
+                  ${personsCatalog
+                    .map((p) => {
+                      const on = (tgt.person_ids || []).includes(p.person_id);
+                      return `<label class="chk" style="font-size:11px;margin:0"><input type="checkbox" class="staged-chat-person-cb" data-plat="${plat}" data-ckey="${ckAttr}" value="${esc(p.person_id)}" ${on ? "checked" : ""} /> ${esc(p.display_name)}</label>`;
+                    })
+                    .join("")}
+                </div>
+                <input type="text" class="select-sm staged-chat-custom-name mt-4" data-plat="${plat}" data-ckey="${ckAttr}" value="${esc(tgt.chat_name || "")}" placeholder="Opcjonalna nazwa grupy…" style="width:100%;font-size:11px;padding:2px 6px" />
+              </div>`
+            : "";
+
         return `<tr style="${checked ? "" : "opacity:.6"}">
           <td style="width:28px;text-align:center"><input type="checkbox" class="staged-chat-cb" data-plat="${plat}" data-ckey="${ckAttr}" ${checked ? "checked" : ""} /></td>
           <td>
             <div style="font-weight:600">${esc(c.title)} ${typeTag} ${scopeTag}${liveTag}${ignTag}</div>
             ${partsPrev ? `<div class="muted-note" style="font-size:11px">${esc(partsPrev)}</div>` : ""}
+          </td>
+          <td>
+            <select class="select-sm staged-chat-target" data-plat="${plat}" data-ckey="${ckAttr}" style="max-width:230px;font-size:11.5px" title="Wybierz istniejący czat do scalenia albo osoby z Katalogu osób">
+              <option value="auto" ${curSelVal === "auto" ? "selected" : ""}>✨ Auto (wg pliku / wykrycia)</option>
+              ${existingOpts ? `<optgroup label="🔗 Połącz z istniejącym czatem">${existingOpts}</optgroup>` : ""}
+              ${personOpts ? `<optgroup label="👤 Nowy czat 1:1 — osoba z Katalogu">${personOpts}</optgroup>` : ""}
+              ${personsCatalog.length ? `<optgroup label="👥 Nowa grupa — kilka osób"><option value="persons_multi" ${curSelVal === "persons_multi" ? "selected" : ""}>👥 Wybierz kilka osób z Katalogu…</option></optgroup>` : ""}
+            </select>
+            ${multiHtml}
           </td>
           <td style="white-space:nowrap"><strong>${c.messages_count ?? 0}</strong>${photosTag}</td>
           <td style="white-space:nowrap;font-size:12px">${esc(span)}</td>
@@ -7887,7 +7938,7 @@ function renderStagedChatPicker(plat) {
           </td>
         </tr>`;
       }).join("")
-    : `<tr><td colspan="5" class="muted-note">Brak czatów pasujących do filtra.</td></tr>`;
+    : `<tr><td colspan="6" class="muted-note">Brak czatów pasujących do filtra.</td></tr>`;
 
   box.innerHTML = `<div class="subcard" style="border:1px solid var(--accent);padding:12px">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
@@ -7921,6 +7972,7 @@ function renderStagedChatPicker(plat) {
           <tr>
             <th style="width:28px"></th>
             <th>Czat / Uczestnicy / Zakres</th>
+            <th>Docelowy czat / Osoby</th>
             <th>Wiad.</th>
             <th>Zakres w pliku</th>
             <th>Własne daty Od–Do (opcj.)</th>
@@ -7985,10 +8037,31 @@ async function previewChatImportFile(plat) {
   }
 
   const defaultSelected = new Set((r.chats || []).filter((c) => !c.ignored).map((c) => c.chat_key));
+  const defaultTargets = {};
+  for (const c of r.chats || []) {
+    if (c.matched_canonical_chat_id) {
+      const hit = (r.existing_chats || []).find(
+        (ec) => (ec.canonical_chat_id || ec.chat_id) === c.matched_canonical_chat_id
+      );
+      if (hit) {
+        defaultTargets[c.chat_key] = {
+          mode: "existing",
+          canonical_chat_id: hit.canonical_chat_id || hit.chat_id,
+          chat_id: hit.room_id || hit.chat_id,
+          room_id: hit.room_id || "",
+          chat_name: hit.chat_name || c.title,
+          is_group: !!hit.is_group,
+          scope: hit.scope || c.auto_scope || "HOUSEHOLD",
+          person_ids: [],
+        };
+      }
+    }
+  }
   stagedFileImports[plat] = {
     ...r,
     selectedKeys: defaultSelected,
     perChatDates: {},
+    perChatTargets: defaultTargets,
     filterQ: "",
     filterType: "all",
   };
@@ -8001,6 +8074,16 @@ function _collectPerChatDateRanges(st) {
   for (const [ck, rng] of Object.entries(st?.perChatDates || {})) {
     if (st.selectedKeys.has(ck) && (rng?.date_from || rng?.date_to)) {
       out[ck] = { date_from: rng.date_from || "", date_to: rng.date_to || "" };
+    }
+  }
+  return out;
+}
+
+function _collectPerChatTargets(st) {
+  const out = {};
+  for (const [ck, tgt] of Object.entries(st?.perChatTargets || {})) {
+    if (st.selectedKeys.has(ck) && tgt && tgt.mode && tgt.mode !== "auto") {
+      out[ck] = tgt;
     }
   }
   return out;
@@ -8036,6 +8119,7 @@ async function runWhatsAppImport(e) {
           staging_id: st.staging_id,
           selected_chat_keys: Array.from(st.selectedKeys),
           chat_date_ranges: _collectPerChatDateRanges(st),
+          chat_targets: _collectPerChatTargets(st),
           chat_name: chatName,
           owner_user_id: owner,
           scope,
@@ -8126,6 +8210,7 @@ async function runMessengerImport(e) {
           staging_id: st.staging_id,
           selected_chat_keys: Array.from(st.selectedKeys),
           chat_date_ranges: _collectPerChatDateRanges(st),
+          chat_targets: _collectPerChatTargets(st),
           chat_filter: chatFilter,
           owner_user_id: owner,
           scope,
@@ -12601,10 +12686,58 @@ document.addEventListener("DOMContentLoaded", () => {
         st.perChatDates[ck] = st.perChatDates[ck] || { date_from: "", date_to: "" };
         if (t.classList.contains("staged-chat-df")) st.perChatDates[ck].date_from = t.value || "";
         else st.perChatDates[ck].date_to = t.value || "";
+      } else if (t.classList.contains("staged-chat-target")) {
+        const ck = t.dataset.ckey;
+        const val = String(t.value || "auto");
+        st.perChatTargets = st.perChatTargets || {};
+        if (val === "auto") {
+          delete st.perChatTargets[ck];
+        } else if (val.startsWith("existing:")) {
+          const canon = val.slice("existing:".length);
+          const hit = (st.existing_chats || []).find((ec) => (ec.canonical_chat_id || ec.chat_id) === canon);
+          st.perChatTargets[ck] = hit
+            ? {
+                mode: "existing",
+                canonical_chat_id: hit.canonical_chat_id || hit.chat_id,
+                chat_id: hit.room_id || hit.chat_id,
+                room_id: hit.room_id || "",
+                chat_name: hit.chat_name || "",
+                is_group: !!hit.is_group,
+                scope: hit.scope || "HOUSEHOLD",
+                person_ids: [],
+              }
+            : { mode: "existing", canonical_chat_id: canon, person_ids: [] };
+        } else if (val.startsWith("person:")) {
+          const pid = val.slice("person:".length);
+          st.perChatTargets[ck] = { mode: "person", person_ids: [pid], chat_name: "" };
+        } else if (val === "persons_multi") {
+          const prev = st.perChatTargets[ck] || {};
+          st.perChatTargets[ck] = { mode: "persons", person_ids: Array.isArray(prev.person_ids) ? prev.person_ids : [], chat_name: prev.chat_name || "" };
+        }
+        renderStagedChatPicker(plat);
+      } else if (t.classList.contains("staged-chat-person-cb")) {
+        const ck = t.dataset.ckey;
+        st.perChatTargets = st.perChatTargets || {};
+        const cur = st.perChatTargets[ck] || { mode: "persons", person_ids: [], chat_name: "" };
+        const set = new Set(cur.person_ids || []);
+        if (t.checked) set.add(t.value);
+        else set.delete(t.value);
+        cur.mode = "persons";
+        cur.person_ids = Array.from(set);
+        st.perChatTargets[ck] = cur;
       }
     });
     $(boxId)?.addEventListener("input", (e) => {
       const t = e.target;
+      if (t?.classList?.contains("staged-chat-custom-name")) {
+        const plat = t.dataset.plat;
+        const ck = t.dataset.ckey;
+        const st = stagedFileImports[plat];
+        if (st && st.perChatTargets?.[ck]) {
+          st.perChatTargets[ck].chat_name = t.value || "";
+        }
+        return;
+      }
       if (t?.classList?.contains("staged-filter-q")) {
         const plat = t.dataset.plat;
         const st = stagedFileImports[plat];

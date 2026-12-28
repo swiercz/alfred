@@ -2380,6 +2380,161 @@ def preview_whatsapp_export(
     }
 
 
+def resolve_explicit_chat_target(
+    target: Mapping[str, Any] | None,
+    *,
+    platform: str,
+    owner_user_id: str,
+    default_chat_id: str,
+    default_canon_id: str,
+    default_name: str,
+    default_is_group: bool,
+    default_scope: str,
+    explicit_scope: str | None = None,
+    person_registry: Any | None = None,
+    existing_chats_lookup: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Resolve user-selected import target (existing chat OR 1+ persons from Persons Directory).
+
+    Returns `{chat_id, canonical_chat_id, chat_name, is_group, scope, merged_into_live, target_person_id}`.
+    """
+    base = {
+        "chat_id": default_chat_id,
+        "canonical_chat_id": default_canon_id,
+        "chat_name": default_name,
+        "is_group": default_is_group,
+        "scope": default_scope,
+        "merged_into_live": False,
+        "target_person_id": None,
+    }
+    if not isinstance(target, Mapping):
+        return base
+    mode = str(target.get("mode") or "auto").strip().lower()
+    if mode in ("", "auto"):
+        return base
+
+    plat = (platform or "messenger").strip().lower()
+    owner = (owner_user_id or "przemek").strip().lower()
+
+    if mode == "existing":
+        req_canon = str(target.get("canonical_chat_id") or target.get("chat_id") or "").strip()
+        req_room = str(target.get("room_id") or target.get("chat_id") or "").strip()
+        # Look up canonical metadata from live existing chats when available
+        matched_ec: Mapping[str, Any] | None = None
+        for ec in existing_chats_lookup or ():
+            if str(ec.get("platform") or "").lower() != plat:
+                continue
+            ec_c = str(ec.get("canonical_chat_id") or ec.get("chat_id") or "").strip()
+            ec_r = str(ec.get("room_id") or "").strip()
+            if req_canon and (ec_c == req_canon or ec_r == req_canon):
+                matched_ec = ec
+                break
+            if req_room and (ec_r == req_room or ec_c == req_room):
+                matched_ec = ec
+                break
+        if matched_ec is not None:
+            ec_canon = str(matched_ec.get("canonical_chat_id") or matched_ec.get("chat_id") or req_canon)
+            ec_room = str(matched_ec.get("room_id") or "").strip()
+            eff_cid = ec_room or (req_room if req_room else ec_canon)
+            eff_name = str(matched_ec.get("chat_name") or target.get("chat_name") or default_name).strip()
+            eff_grp = bool(matched_ec.get("is_group", default_is_group))
+            eff_sc = explicit_scope or str(matched_ec.get("scope") or default_scope)
+            return {
+                "chat_id": eff_cid,
+                "canonical_chat_id": ec_canon,
+                "chat_name": eff_name,
+                "is_group": eff_grp,
+                "scope": eff_sc,
+                "merged_into_live": True,
+                "target_person_id": None,
+            }
+        if req_canon or req_room:
+            eff_cid = req_room or req_canon
+            eff_canon = req_canon or req_room
+            return {
+                "chat_id": eff_cid,
+                "canonical_chat_id": eff_canon,
+                "chat_name": str(target.get("chat_name") or default_name).strip(),
+                "is_group": bool(target["is_group"]) if "is_group" in target else default_is_group,
+                "scope": explicit_scope or str(target.get("scope") or default_scope),
+                "merged_into_live": True,
+                "target_person_id": None,
+            }
+        return base
+
+    if mode in ("person", "persons"):
+        raw_pids = target.get("person_ids")
+        if isinstance(raw_pids, list):
+            pids = [str(x).strip().lower() for x in raw_pids if str(x).strip()]
+        else:
+            one = str(target.get("person_id") or "").strip().lower()
+            pids = [one] if one else []
+        # Deduplicate preserving order
+        pids = list(dict.fromkeys(pids))
+        if not pids:
+            return base
+
+        # Resolve display names from PersonRegistry
+        pid_names: dict[str, str] = {}
+        if person_registry is not None and hasattr(person_registry, "all"):
+            try:
+                for prof in person_registry.all():
+                    pid_names[str(prof.person_id).lower()] = str(prof.display_name or prof.person_id)
+            except Exception:
+                pass
+
+        other_pids = [p for p in pids if p != owner]
+        if len(pids) == 1 or len(other_pids) == 1 and len(pids) <= 2 and owner in pids:
+            # 1:1 DM with a specific person from Persons Directory
+            other_pid = other_pids[0] if other_pids else pids[0]
+            disp = str(target.get("chat_name") or "").strip() or pid_names.get(other_pid) or other_pid.capitalize()
+            is_spouse = {owner, other_pid} == {"przemek", "marta"}
+            canon = f"dm:{plat}:marta+przemek" if is_spouse else f"dm:{plat}:{owner}:{other_pid}"
+            eff_sc = explicit_scope or ("HOUSEHOLD" if is_spouse else f"PRIVATE:{owner}")
+            # If an existing live chat ALREADY has this canonical_chat_id, reuse its live room_id!
+            live_cid = canon
+            merged = False
+            for ec in existing_chats_lookup or ():
+                if str(ec.get("platform") or "").lower() == plat and str(ec.get("canonical_chat_id") or ec.get("chat_id") or "") == canon:
+                    if ec.get("room_id"):
+                        live_cid = str(ec["room_id"])
+                        merged = True
+                    break
+            return {
+                "chat_id": live_cid,
+                "canonical_chat_id": canon,
+                "chat_name": disp,
+                "is_group": False,
+                "scope": eff_sc,
+                "merged_into_live": merged,
+                "target_person_id": other_pid,
+            }
+
+        # Group chat with 2+ selected persons from catalog
+        sorted_key = "+".join(sorted(pids))
+        canon = f"grp:{plat}:{hashlib.sha256(sorted_key.encode('utf-8')).hexdigest()[:16]}"
+        custom_nm = str(target.get("chat_name") or "").strip()
+        disp = custom_nm or ", ".join(pid_names.get(p, p.capitalize()) for p in pids[:4])
+        if len(pids) > 4 and not custom_nm:
+            disp += f" (+{len(pids) - 4})"
+        participants_with_owner = set(pids) | ({owner} if owner else set())
+        has_both_spouses = ("przemek" in participants_with_owner and "marta" in participants_with_owner) or (
+            "romek" in participants_with_owner
+        )
+        eff_sc = explicit_scope or ("HOUSEHOLD" if has_both_spouses else f"PRIVATE:{owner}")
+        return {
+            "chat_id": canon,
+            "canonical_chat_id": canon,
+            "chat_name": disp,
+            "is_group": True,
+            "scope": eff_sc,
+            "merged_into_live": False,
+            "target_person_id": None,
+        }
+
+    return base
+
+
 def import_whatsapp_export(
     *,
     raw_bytes: bytes,
@@ -2393,6 +2548,9 @@ def import_whatsapp_export(
     date_to: str = "",
     selected_chat_keys: Sequence[str] | None = None,
     chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
+    chat_targets: Mapping[str, Mapping[str, Any]] | None = None,
+    person_registry: Any | None = None,
+    existing_chats_lookup: Sequence[Mapping[str, Any]] | None = None,
     store: MessageArchiveStore,
 ) -> dict[str, Any]:
     """Import a WhatsApp `.txt` or `.zip` export cleanly into `messages_archive` (idempotent, selective chats & dates)."""
@@ -2435,12 +2593,37 @@ def import_whatsapp_export(
             eff_start, eff_end = global_start, global_end
 
         eff_group = msgs[0].is_group if msgs else bool(is_group)
+        explicit_sc = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None
         eff_scope = resolve_chat_scope(
             owner_user_id=owner_user_id,
             chat_name=cname,
             is_group=eff_group,
-            override_scope=scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None,
+            override_scope=explicit_sc,
         )
+        raw_target = None
+        if isinstance(chat_targets, Mapping):
+            raw_target = chat_targets.get(ckey) or chat_targets.get(cname)
+        default_cid = msgs[0].chat_id if msgs else f"wa_export:{ckey}"
+        default_canon = "dm:whatsapp:marta+przemek" if (eff_scope == "HOUSEHOLD" and not eff_group) else default_cid
+        resolved_t = resolve_explicit_chat_target(
+            raw_target,
+            platform="whatsapp",
+            owner_user_id=owner_user_id,
+            default_chat_id=default_cid,
+            default_canon_id=default_canon,
+            default_name=cname,
+            default_is_group=eff_group,
+            default_scope=eff_scope,
+            explicit_scope=explicit_sc,
+            person_registry=person_registry,
+            existing_chats_lookup=existing_chats_lookup,
+        )
+        eff_chat_id = resolved_t["chat_id"]
+        eff_canon_cid = resolved_t["canonical_chat_id"]
+        eff_chat_name = resolved_t["chat_name"]
+        eff_group = resolved_t["is_group"]
+        eff_scope = resolved_t["scope"]
+
         saved_here = 0
         parsed_here = 0
         for m in msgs:
@@ -2456,14 +2639,13 @@ def import_whatsapp_export(
                 oldest_all = m.sent_at
             if newest_all is None or m.sent_at > newest_all:
                 newest_all = m.sent_at
-            eff_canon_cid = "dm:whatsapp:marta+przemek" if (eff_scope == "HOUSEHOLD" and not eff_group) else m.chat_id
             mid = store.save_archived_message(
                 platform=m.platform,
                 external_event_id=m.external_event_id,
-                chat_id=m.chat_id,
+                chat_id=eff_chat_id,
                 canonical_chat_id=eff_canon_cid,
-                chat_name=m.chat_name,
-                is_group=m.is_group,
+                chat_name=eff_chat_name,
+                is_group=eff_group,
                 sender_name=m.sender_name,
                 owner_user_id=m.owner_user_id,
                 scope=eff_scope,
@@ -2475,7 +2657,7 @@ def import_whatsapp_export(
                 saved_here += 1
         total_saved += saved_here
         if parsed_here > 0 or not msgs:
-            chats_imported.append(cname)
+            chats_imported.append(eff_chat_name)
 
     return {
         "chats": chats_imported,
@@ -2957,6 +3139,7 @@ def preview_messenger_export(
             {
                 "chat_key": gkey,
                 "title": eff_title,
+                "raw_title": cname,
                 "is_group": is_group,
                 "participants": all_members[:12],
                 "participants_count": len(all_members),
@@ -2966,6 +3149,8 @@ def preview_messenger_export(
                 "newest": c_new.isoformat() if c_new else None,
                 "auto_scope": eff_scope,
                 "merged_into_live": bool(matched_canon),
+                "matched_canonical_chat_id": matched_canon or "",
+                "matched_room_id": _matched_room or "",
                 "ignored": is_ign,
             }
         )
@@ -2990,6 +3175,7 @@ def import_messenger_export(
     chat_filter: str = "",
     selected_chat_keys: Sequence[str] | None = None,
     chat_date_ranges: Mapping[str, Mapping[str, str]] | None = None,
+    chat_targets: Mapping[str, Mapping[str, Any]] | None = None,
     chat_name_override: str = "",
     owner_user_id: str = "przemek",
     scope: str | None = None,
@@ -3168,6 +3354,45 @@ def import_messenger_export(
             if (chat_name_override and len(threads) == 1)
             else (matched_live_name or cname)
         )
+
+        db_ov = None
+        if explicit_scope is None and scope_override_lookup is not None:
+            db_ov = scope_override_lookup("messenger", canon_cid) or scope_override_lookup("messenger", base_chat_id)
+        eff_scope = resolve_chat_scope(
+            owner_user_id=eff_owner,
+            member_ids=all_members,
+            chat_name=eff_chat_name,
+            is_group=is_group,
+            resident_identifiers=resident_identifiers,
+            override_scope=explicit_scope or db_ov,
+        )
+
+        # User-selected explicit target (existing live chat OR person(s) from Persons Directory) takes top precedence!
+        raw_target = None
+        if isinstance(chat_targets, Mapping):
+            raw_target = chat_targets.get(gkey) or chat_targets.get(cname) or chat_targets.get(eff_chat_name)
+        resolved_t = resolve_explicit_chat_target(
+            raw_target,
+            platform="messenger",
+            owner_user_id=eff_owner,
+            default_chat_id=eff_chat_id,
+            default_canon_id=canon_cid,
+            default_name=eff_chat_name,
+            default_is_group=is_group,
+            default_scope=eff_scope,
+            explicit_scope=explicit_scope,
+            person_registry=person_registry,
+            existing_chats_lookup=existing_chats_lookup,
+        )
+        eff_chat_id = resolved_t["chat_id"]
+        canon_cid = resolved_t["canonical_chat_id"]
+        eff_chat_name = resolved_t["chat_name"]
+        is_group = resolved_t["is_group"]
+        eff_scope = resolved_t["scope"]
+        target_person_id = resolved_t.get("target_person_id")
+        if resolved_t.get("merged_into_live"):
+            matched_canon = canon_cid
+
         if hasattr(store, "is_chat_ignored") and store.is_chat_ignored(
             "messenger",
             chat_id=eff_chat_id,
@@ -3177,18 +3402,6 @@ def import_messenger_export(
             continue
         if matched_canon:
             merged_existing_cnt += 1
-
-        db_ov = None
-        if explicit_scope is None and scope_override_lookup is not None:
-            db_ov = scope_override_lookup("messenger", canon_cid) or scope_override_lookup("messenger", base_chat_id)
-        eff_scope = resolve_chat_scope(
-            owner_user_id=eff_owner,
-            member_ids=all_members,
-            chat_name=cname,
-            is_group=is_group,
-            resident_identifiers=resident_identifiers,
-            override_scope=explicit_scope or db_ov,
-        )
 
         # Cache sender -> PersonProfile resolution per thread for speed
         sender_cache: dict[str, tuple[str | None, str]] = {}
@@ -3212,6 +3425,11 @@ def import_messenger_export(
                         disp = prof.display_name
                 except Exception:
                     pass
+            if pid is None and target_person_id and key:
+                # In a user-mapped 1:1 DM with `target_person_id`, map the non-owner sender cleanly
+                owner_ids = (resident_identifiers or {}).get(eff_owner) or {eff_owner}
+                if _fold_match(key) not in {_fold_match(x) for x in owner_ids}:
+                    pid = target_person_id
             sender_cache[key] = (pid, disp)
             return pid, disp
 
