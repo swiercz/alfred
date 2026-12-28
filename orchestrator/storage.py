@@ -3908,6 +3908,39 @@ class PostgresStore:
                     if same_sender:
                         existing = cand[:5]
                         break
+            if existing is None and eff_hash and eff_canon and (
+                external_event_id.startswith("fb_export:") or external_event_id.startswith("wa_export:")
+            ):
+                # Offline ZIP/JSON import overlapping with live Matrix/bridge messages from the SAME owner:
+                # deduplicate tightly (±15s + exact content_hash + same sender) against live non-export rows!
+                sender_key = (sender_person_id or "").strip().lower()
+                sender_nm_low = strip_bridge_suffix(sender_name or "").lower()
+                cur.execute(
+                    """
+                    SELECT msg_id, scope, seen_by_owners, COALESCE(canonical_chat_id, chat_id), chat_id,
+                           COALESCE(LOWER(sender_person_id), ''), LOWER(sender_name)
+                    FROM messages_archive
+                    WHERE platform = %s
+                      AND COALESCE(canonical_chat_id, chat_id) = %s
+                      AND content_hash = %s
+                      AND external_event_id NOT LIKE 'fb_export:%%'
+                      AND external_event_id NOT LIKE 'wa_export:%%'
+                      AND ABS(EXTRACT(EPOCH FROM (sent_at - %s))) <= 15
+                    ORDER BY ABS(EXTRACT(EPOCH FROM (sent_at - %s))) ASC, msg_id ASC
+                    LIMIT 5
+                    """,
+                    (platform, eff_canon, eff_hash, eff_sent, eff_sent),
+                )
+                for cand in cur.fetchall():
+                    c_pid, c_sname = str(cand[5] or ""), strip_bridge_suffix(str(cand[6] or "")).lower()
+                    same_sender = (
+                        (bool(sender_key) and bool(c_pid) and sender_key == c_pid)
+                        or (bool(sender_nm_low) and bool(c_sname) and sender_nm_low == c_sname)
+                        or (not sender_key and not c_pid and not sender_nm_low)
+                    )
+                    if same_sender:
+                        existing = cand[:5]
+                        break
 
             if existing is not None:
                 ex_mid, ex_scope, ex_seen, ex_canon, ex_cid = existing
@@ -5659,8 +5692,15 @@ class PostgresStore:
                 WITH grouped AS (
                     SELECT ma.platform,
                            COALESCE(ma.canonical_chat_id, ma.chat_id) AS eff_chat_id,
-                           ARRAY_AGG(DISTINCT ma.chat_id) AS room_ids,
-                           MAX(ma.chat_name) AS chat_name,
+                           ARRAY_AGG(DISTINCT ma.chat_id ORDER BY ma.chat_id) AS room_ids,
+                           COALESCE(
+                               MAX(ma.chat_id) FILTER (WHERE ma.chat_id LIKE '!%%'),
+                               MIN(ma.chat_id)
+                           ) AS preferred_room_id,
+                           COALESCE(
+                               MAX(ma.chat_name) FILTER (WHERE ma.chat_id LIKE '!%%' AND ma.chat_name !~ '_[0-9]+$'),
+                               MAX(ma.chat_name)
+                           ) AS chat_name,
                            BOOL_OR(ma.is_group) AS is_group,
                            MAX(ma.owner_user_id) AS owner_user_id,
                            MIN(CASE WHEN ma.scope = 'HOUSEHOLD' THEN '0' ELSE '1' || ma.scope END) AS scope_sort,
@@ -5701,7 +5741,7 @@ class PostgresStore:
                                OR ic.room_id = ANY(g.room_ids)
                              )
                        ) AS is_ignored,
-                       g.room_ids[1] AS sample_room_id
+                       g.preferred_room_id AS sample_room_id
                 FROM grouped g
                 ORDER BY g.msg_count DESC, g.latest DESC
                 LIMIT 120
@@ -12308,7 +12348,7 @@ class PostgresStore:
                     f"""
                     SELECT st.category,
                            st.platform,
-                           st.chat_id,
+                           COALESCE(NULLIF(BTRIM(st.canonical_chat_id), ''), st.chat_id) AS eff_chat_id,
                            MAX(st.chat_name) AS chat_name,
                            BOOL_OR(st.is_group) AS is_group,
                            COUNT(*) AS threads_cnt,
@@ -12320,7 +12360,7 @@ class PostgresStore:
                            MAX(st.ended_at) AS latest_at
                     FROM sentiment_threads st
                     WHERE {where_st}
-                    GROUP BY st.category, st.platform, st.chat_id
+                    GROUP BY st.category, st.platform, COALESCE(NULLIF(BTRIM(st.canonical_chat_id), ''), st.chat_id)
                     ORDER BY threads_cnt DESC, msgs_cnt DESC
                     LIMIT 35
                     """,

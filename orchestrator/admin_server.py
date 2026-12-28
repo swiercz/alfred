@@ -6400,10 +6400,20 @@ class AlfredAdminContext:
             else None
         )
         override_fn = getattr(self.pg, "get_chat_scope_override", None)
+        reg = self.hps.registry
+        try:
+            db_reg = self.pg.load_persons()
+            if db_reg and db_reg.all():
+                reg = db_reg
+        except Exception:
+            pass
         existing_chats: list[dict[str, Any]] = []
-        if plat == "messenger" and hasattr(self.pg, "admin_list_archived_chats"):
+        if plat == "messenger":
             try:
-                existing_chats = self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
+                if hasattr(self.pg, "list_archived_chats_with_scopes"):
+                    existing_chats = self.pg.list_archived_chats_with_scopes(include_vaults=True)
+                elif hasattr(self.pg, "admin_list_archived_chats"):
+                    existing_chats = self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
             except Exception:
                 existing_chats = []
 
@@ -6415,6 +6425,7 @@ class AlfredAdminContext:
                 owner_user_id=owner_user_id or "przemek",
                 scope=scope.strip() or None,
                 store=self.pg,
+                person_registry=reg,
                 resident_identifiers=res_ids,
                 scope_override_lookup=override_fn,
                 existing_chats_lookup=existing_chats,
@@ -6570,7 +6581,9 @@ class AlfredAdminContext:
         override_fn = getattr(self.pg, "get_chat_scope_override", None)
         existing_chats: list[dict[str, Any]] = []
         try:
-            if hasattr(self.pg, "admin_list_archived_chats"):
+            if hasattr(self.pg, "list_archived_chats_with_scopes"):
+                existing_chats = self.pg.list_archived_chats_with_scopes(include_vaults=True)
+            elif hasattr(self.pg, "admin_list_archived_chats"):
                 existing_chats = self.pg.admin_list_archived_chats(include_vaults=True, limit=400)
         except Exception:
             existing_chats = []

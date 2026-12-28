@@ -222,6 +222,47 @@ class MessengerArchiveImporterTests(unittest.TestCase):
         self.assertEqual(store.rows[0]["kind"], "image")
         self.assertIn("Odebrałam Romka", store.rows[0]["content"])
 
+    def test_e2ee_numeric_suffix_stripped_and_merged_into_live_matrix_room_id(self) -> None:
+        ts_ms = int(dt.datetime(2026, 6, 15, 11, 20, tzinfo=dt.timezone.utc).timestamp() * 1000)
+        e2ee_doc = {
+            "participants": ["Przemysław Świercz", "Marta Świercz"],
+            "threadName": "Marta Świercz_15",
+            "messages": [
+                {
+                    "senderName": "Marta Świercz",
+                    "timestamp": ts_ms,
+                    "text": "Hej, o której wracasz?",
+                }
+            ],
+        }
+        store = _FakeArchiveStore()
+        existing_live = [
+            {
+                "platform": "messenger",
+                "chat_id": "dm:messenger:marta+przemek",
+                "canonical_chat_id": "dm:messenger:marta+przemek",
+                "room_id": "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw",
+                "chat_name": "Marta",
+                "is_group": False,
+            }
+        ]
+        res = import_messenger_export(
+            raw_bytes=json.dumps(e2ee_doc, ensure_ascii=False).encode("utf-8"),
+            filename="marta_15.json",
+            owner_user_id="przemek",
+            store=store,
+            person_registry=self._build_registry(),
+            resident_identifiers={"przemek": {"przemysław świercz"}, "marta": {"marta świercz"}},
+            existing_chats_lookup=existing_live,
+        )
+        self.assertEqual(res["saved_new"], 1)
+        self.assertEqual(res["merged_into_existing_chats"], 1)
+        # MUST merge into the live Matrix room_id AND clean live chat_name (NOT fb_export:... / Marta Świercz_15!)
+        self.assertEqual(store.rows[0]["chat_id"], "!EmzW85s8At2E0unUOQr7KBL0HPD3NM9xT54yg7xPdUw")
+        self.assertEqual(store.rows[0]["canonical_chat_id"], "dm:messenger:marta+przemek")
+        self.assertEqual(store.rows[0]["chat_name"], "Marta")
+        self.assertEqual(store.rows[0]["scope"], "HOUSEHOLD")
+
     def test_mautrix_meta_e2ee_pin_prompt_detection_and_pin_masking(self) -> None:
         ctrl = object.__new__(BridgePairingController)
         ctrl._bot_meta = lambda _b: ("@facebookbot:alfred.local", "!meta")

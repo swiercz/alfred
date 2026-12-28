@@ -2624,6 +2624,121 @@ def _extract_meta_message_content(msg: Mapping[str, Any]) -> tuple[str, str]:
     return kind, combined
 
 
+def _clean_messenger_export_title(raw_title: str) -> str:
+    """Strip Facebook/Meta E2EE export numeric suffixes (e.g. `Marta Świercz_15` -> `Marta Świercz`)."""
+    s = sanitize_untrusted(fix_meta_mojibake(str(raw_title or "")).strip())
+    if not s:
+        return ""
+    cleaned = re.sub(r"_\d{1,20}$", "", s).strip()
+    return cleaned or s
+
+
+def _build_messenger_existing_lookup(
+    existing_chats_lookup: Sequence[Mapping[str, Any]] | None,
+    *,
+    person_registry: Any | None = None,
+) -> dict[str, Any]:
+    """Index live Messenger chats by canonical_chat_id, folded name, and resolved person_id so exports merge cleanly."""
+    by_canon: dict[str, tuple[str, str, str]] = {}  # canon -> (canon, live_chat_id, live_chat_name)
+    by_name_group: dict[tuple[str, bool], tuple[str, str, str]] = {}
+    by_person_dm: dict[str, tuple[str, str, str]] = {}
+    by_first_token_dm: dict[str, list[tuple[str, str, str]]] = {}
+
+    for ec in existing_chats_lookup or ():
+        if str(ec.get("platform") or "").lower() != "messenger":
+            continue
+        ec_canon = str(ec.get("canonical_chat_id") or ec.get("chat_id") or "").strip()
+        ec_room = str(ec.get("room_id") or ec.get("chat_id") or "").strip()
+        if not ec_canon:
+            continue
+        is_grp = bool(ec.get("is_group", False))
+        ec_name_raw = _clean_messenger_export_title(str(ec.get("chat_name") or ""))
+        # Prefer real live Matrix room_id (`!...`) over synthetic `fb_export:` IDs
+        live_cid = ec_room if (ec_room and not ec_room.startswith("fb_export:")) else (
+            ec_canon if not ec_canon.startswith("fb_export:") else ec_room
+        )
+        rec = (ec_canon, live_cid, ec_name_raw)
+        prev = by_canon.get(ec_canon)
+        if prev is None or (live_cid.startswith("!") and not prev[1].startswith("!")):
+            by_canon[ec_canon] = rec
+        ec_fold = _fold_match(ec_name_raw)
+        if ec_fold:
+            prev_ng = by_name_group.get((ec_fold, is_grp))
+            if prev_ng is None or (live_cid.startswith("!") and not prev_ng[1].startswith("!")):
+                by_name_group[(ec_fold, is_grp)] = rec
+            if not is_grp:
+                first_tok = ec_fold.split()[0] if ec_fold.split() else ""
+                if len(first_tok) >= 3:
+                    by_first_token_dm.setdefault(first_tok, []).append(rec)
+                if person_registry is not None:
+                    try:
+                        prof = person_registry.resolve_contact(
+                            platform="messenger", sender_id="", sender_name=ec_name_raw, phone=""
+                        )
+                        if prof is not None and prof.person_id:
+                            prev_p = by_person_dm.get(prof.person_id)
+                            if prev_p is None or (live_cid.startswith("!") and not prev_p[1].startswith("!")):
+                                by_person_dm[prof.person_id] = rec
+                    except Exception:
+                        pass
+    return {
+        "by_canon": by_canon,
+        "by_name_group": by_name_group,
+        "by_person_dm": by_person_dm,
+        "by_first_token_dm": by_first_token_dm,
+    }
+
+
+def _match_existing_messenger_chat(
+    *,
+    lookup: Mapping[str, Any],
+    cname: str,
+    is_group: bool,
+    auto_scope: str,
+    person_registry: Any | None = None,
+) -> tuple[str | None, str | None, str | None]:
+    """Return `(canonical_chat_id, live_chat_id, live_chat_name)` when an imported thread matches a live chat."""
+    by_canon = lookup.get("by_canon") or {}
+    by_name_group = lookup.get("by_name_group") or {}
+    by_person_dm = lookup.get("by_person_dm") or {}
+    by_first_token_dm = lookup.get("by_first_token_dm") or {}
+
+    if not is_group and auto_scope == "HOUSEHOLD":
+        hit = by_canon.get("dm:messenger:marta+przemek")
+        if hit is not None:
+            return hit[0], hit[1], (hit[2] or cname)
+        # Fallback: match Marta live DM by person_id or first name even if canonical_chat_id wasn't normalized yet
+        hit_m = by_person_dm.get("marta")
+        if hit_m is not None:
+            return "dm:messenger:marta+przemek", hit_m[1], (hit_m[2] or cname)
+        m_cands = by_first_token_dm.get("marta") or []
+        if len(m_cands) == 1:
+            return "dm:messenger:marta+przemek", m_cands[0][1], (m_cands[0][2] or cname)
+        return "dm:messenger:marta+przemek", None, cname
+
+    c_fold = _fold_match(cname)
+    hit = by_name_group.get((c_fold, is_group))
+    if hit is not None:
+        return hit[0], hit[1], (hit[2] or cname)
+
+    if not is_group and person_registry is not None and cname:
+        try:
+            prof = person_registry.resolve_contact(platform="messenger", sender_id="", sender_name=cname, phone="")
+            if prof is not None and prof.person_id in by_person_dm:
+                h = by_person_dm[prof.person_id]
+                return h[0], h[1], (h[2] or cname)
+        except Exception:
+            pass
+
+    if not is_group and c_fold:
+        first_tok = c_fold.split()[0]
+        cands = by_first_token_dm.get(first_tok) or []
+        if len(cands) == 1:
+            return cands[0][0], cands[0][1], (cands[0][2] or cname)
+
+    return None, None, None
+
+
 def _collect_messenger_json_threads(
     *,
     raw_bytes: bytes | None = None,
@@ -2685,14 +2800,14 @@ def _collect_messenger_json_threads(
                     participants.append(sanitize_untrusted(fix_meta_mojibake(p).strip()))
 
         raw_title = doc.get("title") or doc.get("threadName") or ""
-        title = sanitize_untrusted(fix_meta_mojibake(str(raw_title)).strip())
+        title = _clean_messenger_export_title(str(raw_title))
         tpath = fix_meta_mojibake(str(doc.get("thread_path") or "")).strip()
         norm_ep = entry_path.replace("\\", "/").strip("/")
         parent_dir = str(Path(norm_ep).parent) if "/" in norm_ep else Path(norm_ep).stem
         group_key = tpath or parent_dir or title or norm_ep
 
         if not title:
-            title = Path(parent_dir).name.split("_")[0].strip() or "Messenger Import"
+            title = _clean_messenger_export_title(Path(parent_dir).name.split("_")[0].strip()) or "Messenger Import"
 
         ttype = str(doc.get("thread_type") or "").strip().lower()
         is_group_hint: bool | None = None
@@ -2732,6 +2847,7 @@ def preview_messenger_export(
     owner_user_id: str = "przemek",
     scope: str | None = None,
     store: Any | None = None,
+    person_registry: Any | None = None,
     resident_identifiers: Mapping[str, set[str]] | None = None,
     scope_override_lookup: Callable[[str, str], str | None] | None = None,
     existing_chats_lookup: Sequence[Mapping[str, Any]] | None = None,
@@ -2753,14 +2869,7 @@ def preview_messenger_export(
             "Upewnij się, że eksport z Facebooka / Messengera został pobrany w formacie JSON (nie HTML)."
         )
 
-    existing_by_name_group: dict[tuple[str, bool], str] = {}
-    for ec in existing_chats_lookup or ():
-        if str(ec.get("platform") or "").lower() != "messenger":
-            continue
-        ec_name = _fold_match(str(ec.get("chat_name") or ""))
-        ec_canon = str(ec.get("canonical_chat_id") or ec.get("chat_id") or "").strip()
-        if ec_name and ec_canon:
-            existing_by_name_group[(ec_name, bool(ec.get("is_group", False)))] = ec_canon
+    existing_lookup = _build_messenger_existing_lookup(existing_chats_lookup, person_registry=person_registry)
 
     eff_owner = (owner_user_id or "przemek").strip().lower()
     explicit_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None
@@ -2818,12 +2927,15 @@ def preview_messenger_export(
             resident_identifiers=resident_identifiers,
             override_scope=None,
         )
-        matched_canon = (
-            "dm:messenger:marta+przemek"
-            if (not is_group and auto_scope == "HOUSEHOLD")
-            else existing_by_name_group.get((_fold_match(cname), is_group))
+        matched_canon, _matched_room, matched_live_name = _match_existing_messenger_chat(
+            lookup=existing_lookup,
+            cname=cname,
+            is_group=is_group,
+            auto_scope=auto_scope,
+            person_registry=person_registry,
         )
         canon_cid = matched_canon or base_chat_id
+        eff_title = matched_live_name or cname
         db_ov = None
         if explicit_scope is None and scope_override_lookup is not None:
             db_ov = scope_override_lookup("messenger", canon_cid) or scope_override_lookup("messenger", base_chat_id)
@@ -2844,7 +2956,7 @@ def preview_messenger_export(
         chats_out.append(
             {
                 "chat_key": gkey,
-                "title": cname,
+                "title": eff_title,
                 "is_group": is_group,
                 "participants": all_members[:12],
                 "participants_count": len(all_members),
@@ -2975,15 +3087,8 @@ def import_messenger_export(
     )
     selected_set = {str(k) for k in selected_chat_keys if str(k).strip()} if selected_chat_keys is not None else None
 
-    # Build normalized lookup of existing live Messenger chats so imported history merges into the same threads!
-    existing_by_name_group: dict[tuple[str, bool], str] = {}
-    for ec in existing_chats_lookup or ():
-        if str(ec.get("platform") or "").lower() != "messenger":
-            continue
-        ec_name = _fold_match(str(ec.get("chat_name") or ""))
-        ec_canon = str(ec.get("canonical_chat_id") or ec.get("chat_id") or "").strip()
-        if ec_name and ec_canon:
-            existing_by_name_group[(ec_name, bool(ec.get("is_group", False)))] = ec_canon
+    # Build normalized lookup of existing live Messenger chats so imported history merges into the same room & name!
+    existing_lookup = _build_messenger_existing_lookup(existing_chats_lookup, person_registry=person_registry)
 
     eff_owner = (owner_user_id or "przemek").strip().lower()
     explicit_scope = scope if scope in ("HOUSEHOLD", "PRIVATE:przemek", "PRIVATE:marta") else None
@@ -3048,18 +3153,26 @@ def import_messenger_export(
             resident_identifiers=resident_identifiers,
             override_scope=None,
         )
-        matched_canon: str | None = None
-        if not is_group and auto_scope == "HOUSEHOLD":
-            matched_canon = "dm:messenger:marta+przemek"
-        else:
-            matched_canon = existing_by_name_group.get((_fold_match(cname), is_group))
+        matched_canon, matched_live_cid, matched_live_name = _match_existing_messenger_chat(
+            lookup=existing_lookup,
+            cname=cname,
+            is_group=is_group,
+            auto_scope=auto_scope,
+            person_registry=person_registry,
+        )
 
         canon_cid = matched_canon or base_chat_id
+        eff_chat_id = matched_live_cid or base_chat_id
+        eff_chat_name = (
+            cname
+            if (chat_name_override and len(threads) == 1)
+            else (matched_live_name or cname)
+        )
         if hasattr(store, "is_chat_ignored") and store.is_chat_ignored(
             "messenger",
-            chat_id=base_chat_id,
+            chat_id=eff_chat_id,
             canonical_chat_id=canon_cid,
-            chat_name=cname,
+            chat_name=eff_chat_name,
         ):
             continue
         if matched_canon:
@@ -3150,9 +3263,9 @@ def import_messenger_export(
             mid = store.save_archived_message(
                 platform="messenger",
                 external_event_id=ext_id,
-                chat_id=base_chat_id,
+                chat_id=eff_chat_id,
                 canonical_chat_id=canon_cid,
-                chat_name=cname,
+                chat_name=eff_chat_name,
                 is_group=is_group,
                 sender_name=sender_disp,
                 sender_person_id=sender_pid,
