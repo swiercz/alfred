@@ -4723,6 +4723,101 @@ class AdminExtensions:
             "learned_rule": learned_rule,
         }
 
+    def bulk_recategorize_expense_items(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Bulk-override (or reset to auto) product categories across many receipt line items and retrain ML once."""
+        from .purchase_categories import canonicalize_product_name, normalize_purchase_category  # noqa: PLC0415
+
+        raw_targets = body.get("items") if isinstance(body.get("items"), list) else []
+        if not raw_targets:
+            raise ValueError("Zaznacz co najmniej jedną pozycję paragonu")
+
+        raw_cat = str(body.get("item_category") or "").strip().lower()
+        if raw_cat in ("", "auto", "none", "null"):
+            norm_cat: str | None = None
+        else:
+            norm_cat = normalize_purchase_category(raw_cat)
+            if not norm_cat:
+                raise ValueError(f"Nieznana kategoria produktu: {raw_cat!r}")
+
+        by_exp: dict[int, set[int]] = {}
+        for t in raw_targets[:500]:
+            if not isinstance(t, Mapping):
+                continue
+            eid = int(t.get("expense_id") or 0)
+            if eid <= 0 or t.get("item_index") is None:
+                continue
+            by_exp.setdefault(eid, set()).add(int(t["item_index"]))
+        if not by_exp:
+            raise ValueError("Brak poprawnych identyfikatorów pozycji (expense_id, item_index)")
+
+        inc_v = bool(self.ctx.debug_mode)
+        mgr = ExpenseManager(self.ctx.pg, on_changed=self._invalidate_ledger_caches)
+        updated_items = 0
+        updated_receipts = 0
+        learned_rows: dict[str, dict[str, Any]] = {}
+
+        for eid, idx_set in by_exp.items():
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    "SELECT expense_id, scope, merchant, items_json FROM expenses WHERE expense_id = %s",
+                    (eid,),
+                )
+                row = cur.fetchone()
+            if not row:
+                continue
+            sc = str(row[1] or "HOUSEHOLD")
+            merch = str(row[2] or "")
+            if sc.startswith("PRIVATE:") and not inc_v:
+                continue
+            raw_items = list(row[3]) if isinstance(row[3], list) else []
+            changed_this = False
+            for idx in sorted(idx_set):
+                if idx < 0 or idx >= len(raw_items):
+                    continue
+                target_it = dict(raw_items[idx]) if isinstance(raw_items[idx], dict) else {"name": str(raw_items[idx])}
+                item_name = str(target_it.get("name") or target_it.get("raw_name") or "").strip()
+                if norm_cat is None:
+                    target_it.pop("item_category", None)
+                    target_it.pop("category", None)
+                else:
+                    target_it["item_category"] = norm_cat
+                    norm_k = canonicalize_product_name(item_name)
+                    if norm_k:
+                        learned_rows[norm_k] = {
+                            "norm_name": norm_k,
+                            "sample_raw_name": item_name,
+                            "sample_merchant": merch,
+                            "category": norm_cat,
+                            "source": "manual",
+                            "confidence": 1.0,
+                            "model_name": "manual",
+                            "seen_count": 1,
+                        }
+                raw_items[idx] = target_it
+                changed_this = True
+                updated_items += 1
+            if changed_this:
+                mgr.update_expense(eid, items=raw_items, include_vaults=inc_v)
+                updated_receipts += 1
+
+        if learned_rows:
+            try:
+                clf = self._get_product_classifier()
+                rows_list = list(learned_rows.values())
+                self.ctx.pg.upsert_product_category_examples(rows_list)
+                clf.learn_examples_in_memory(rows_list, refit=True, warm_e5=False)
+                clf._bump_redis_ver()
+            except Exception as exc:
+                log.debug("Could not batch-teach product classifier: %s", exc)
+
+        return {
+            "ok": True,
+            "updated_items": updated_items,
+            "updated_receipts": updated_receipts,
+            "learned_rules_count": len(learned_rows),
+            "item_category": norm_cat,
+        }
+
     # ------------------------------------------------------------------
     # Receipt Product Classifier (Local ML + Quota-Saving Gemini Batches)
     # ------------------------------------------------------------------
@@ -4759,6 +4854,9 @@ class AdminExtensions:
         q: str = "",
         category: str = "",
         source: str = "",
+        merchant: str = "",
+        date_from: str = "",
+        date_to: str = "",
         limit: int = 80,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -4768,6 +4866,9 @@ class AdminExtensions:
             q=q,
             category=category,
             source=source,
+            merchant=merchant,
+            date_from=date_from,
+            date_to=date_to,
             limit=limit,
             offset=offset,
         )
@@ -4777,6 +4878,25 @@ class AdminExtensions:
             it["category_icon"] = meta["icon"]
             it["category_group"] = meta["group"]
         res["categories"] = list(PURCHASE_ITEM_CATEGORIES)
+        return res
+
+    def bulk_product_classifier_examples(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .purchase_categories import normalize_purchase_category  # noqa: PLC0415
+
+        action = str(body.get("action") or "").strip().lower()
+        norm_names = [str(x).strip() for x in (body.get("norm_names") or []) if str(x).strip()]
+        if not norm_names:
+            raise ValueError("Zaznacz co najmniej jeden wzorzec produktu")
+        cat = ""
+        if action == "set_category":
+            cat = normalize_purchase_category(str(body.get("category") or ""))
+            if not cat:
+                raise ValueError("Wybierz prawidłową docelową kategorię produktu")
+        res = self.ctx.pg.bulk_update_product_category_examples(norm_names, action=action, category=cat)
+        clf = self._get_product_classifier()
+        clf.reload_from_pg(warm_e5=False, compute_cv=True)
+        clf._bump_redis_ver()
+        self._invalidate_ledger_caches()
         return res
 
     def train_product_classifier_gemini(self, body: dict[str, Any]) -> dict[str, Any]:
@@ -6793,6 +6913,30 @@ class AdminExtensions:
     def delete_ereceipt_account(self, account_id: int) -> dict[str, Any]:
         return self.ctx.pg.delete_receipt_provider_account(int(account_id))
 
+    def bulk_ereceipt_accounts_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        action = str(body.get("action") or "").strip().lower()
+        raw_ids = body.get("account_ids") if isinstance(body.get("account_ids"), list) else []
+        ids = [int(x) for x in raw_ids if str(x).strip().isdigit()]
+        if not ids:
+            raise ValueError("Zaznacz co najmniej jedno konto e-paragonów")
+        changed = 0
+        if action in ("enable", "disable"):
+            flag = action == "enable"
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    "UPDATE receipt_provider_accounts SET enabled = %s, updated_at = NOW() WHERE account_id = ANY(%s)",
+                    (flag, ids),
+                )
+                changed = int(cur.rowcount or 0)
+        elif action == "delete":
+            for aid in ids:
+                res = self.ctx.pg.delete_receipt_provider_account(aid)
+                if res.get("deleted"):
+                    changed += 1
+        else:
+            raise ValueError(f"Nieznana akcja masowa kont e-paragonów: {action!r}")
+        return {"ok": True, "action": action, "changed": changed}
+
     def sync_ereceipt_account(self, account_id: int, *, max_pages: int | None = None, days: int = 90) -> dict[str, Any]:
         from orchestrator.ereceipts import release_ereceipts_lock, try_acquire_ereceipts_lock  # noqa: PLC0415
 
@@ -7168,3 +7312,57 @@ class AdminExtensions:
             raw_text=str(body.get("raw_text") or "").strip(),
             product_id=int(body.get("product_id") or 0),
         )
+
+    def bulk_pantry_products_action(self, body: dict[str, Any]) -> dict[str, Any]:
+        from .pantry_agent import PantryForecaster  # noqa: PLC0415
+
+        action = str(body.get("action") or "").strip().lower()
+        raw_ids = body.get("product_ids") if isinstance(body.get("product_ids"), list) else []
+        ids = [int(x) for x in raw_ids if str(x).strip().isdigit()]
+        if not ids:
+            raise ValueError("Zaznacz co najmniej jeden produkt w spiżarni")
+        changed = 0
+        recompute = False
+        if action == "add_to_shopping":
+            for pid in ids:
+                try:
+                    self.add_pantry_product_to_shopping({"product_id": pid})
+                    changed += 1
+                except Exception:
+                    continue
+        elif action == "set_pattern":
+            pat = str(body.get("purchase_pattern") or "auto").strip().lower()
+            if pat not in ("auto", "recurring", "rare", "one_off"):
+                raise ValueError(f"Nieprawidłowy wzorzec zakupu: {pat!r}")
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    "UPDATE pantry_products SET purchase_pattern = %s, updated_at = NOW() WHERE product_id = ANY(%s)",
+                    (pat, ids),
+                )
+                changed = int(cur.rowcount or 0)
+            recompute = True
+        elif action in ("mute", "unmute"):
+            track = action == "unmute"
+            with self.ctx.pg._tx() as cur:
+                cur.execute(
+                    "UPDATE pantry_products SET track_consumption = %s, updated_at = NOW() WHERE product_id = ANY(%s)",
+                    (track, ids),
+                )
+                changed = int(cur.rowcount or 0)
+            recompute = True
+        elif action == "delete":
+            with self.ctx.pg._tx() as cur:
+                cur.execute("DELETE FROM pantry_products WHERE product_id = ANY(%s)", (ids,))
+                changed = int(cur.rowcount or 0)
+            recompute = True
+        else:
+            raise ValueError(f"Nieznana akcja masowa spiżarni: {action!r}")
+
+        if recompute and changed > 0:
+            try:
+                forecaster = PantryForecaster(self.ctx.pg)
+                coord = self._domain_agents_coordinator()
+                forecaster.recompute_forecasts(presence_forecast=coord.get_presence_forecast())
+            except Exception as exc:
+                log.debug("Pantry recompute after bulk skipped: %s", exc)
+        return {"ok": True, "action": action, "changed": changed}

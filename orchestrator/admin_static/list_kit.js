@@ -535,6 +535,23 @@
         bulkTargetSelEl.title = cfg.targetPickerTitle || "Wybierz docelową osobę z katalogu";
         populatePersonSelect(bulkTargetSelEl, cfg.targetPickerPlaceholder || "Wybierz osobę…");
         rightGroup.appendChild(bulkTargetSelEl);
+      } else if (cfg.targetPicker === "purchase_category") {
+        bulkTargetSelEl = document.createElement("select");
+        bulkTargetSelEl.className = "select-sm uni-target-select";
+        bulkTargetSelEl.title = cfg.targetPickerTitle || "Wybierz docelową kategorię produktu";
+        bulkTargetSelEl.innerHTML = '<option value="">Wybierz kategorię…</option>';
+        rightGroup.appendChild(bulkTargetSelEl);
+      } else if (cfg.targetPicker === "pantry_pattern") {
+        bulkTargetSelEl = document.createElement("select");
+        bulkTargetSelEl.className = "select-sm uni-target-select";
+        bulkTargetSelEl.title = cfg.targetPickerTitle || "Wybierz typ zakupu (cykliczny / rzadki / jednorazowy)";
+        bulkTargetSelEl.innerHTML = [
+          '<option value="auto">✨ Auto (z historii)</option>',
+          '<option value="recurring">🔄 Cykliczny</option>',
+          '<option value="rare">🗓️ Rzadki / okazjonalny</option>',
+          '<option value="one_off">🎯 Jednorazowy</option>',
+        ].join("");
+        rightGroup.appendChild(bulkTargetSelEl);
       }
 
       for (const act of actions) {
@@ -909,6 +926,18 @@
       const items = Array.from(state.selected.values());
       const n = items.length;
       bulkBarEl.classList.toggle("hidden", n === 0);
+      if (n > 0 && bulkTargetSelEl && cfg.targetPicker === "purchase_category") {
+        const cats = (window.AlfredLedger && window.AlfredLedger.getPurchaseCategories && window.AlfredLedger.getPurchaseCategories()) || [];
+        const sig = cats.map((c) => c.id).join(",");
+        if (cats.length && bulkTargetSelEl.dataset.uniCatSig !== sig) {
+          const prev = bulkTargetSelEl.value || "";
+          bulkTargetSelEl.dataset.uniCatSig = sig;
+          bulkTargetSelEl.innerHTML =
+            '<option value="">Wybierz kategorię…</option>' +
+            cats.map((c) => `<option value="${_esc(c.id)}">${c.icon || ""} ${_esc(c.label)}</option>`).join("");
+          if (prev && cats.some((c) => c.id === prev)) bulkTargetSelEl.value = prev;
+        }
+      }
       if (bulkCountEl) {
         bulkCountEl.innerHTML = `Zaznaczono: <strong>${n}</strong>`;
       }
@@ -2590,6 +2619,167 @@
             });
             _toast(`🗑️ Usunięto reguł: ${items.length}`);
             if (window.AlfredLedger?.loadExpensesTab) await window.AlfredLedger.loadExpensesTab();
+          },
+        },
+      ],
+    });
+
+    // 32. Learned Product Classifier Dictionary (#prod-clf-dict-tbody)
+    attachServerDatePresets({
+      mountEl: $id("prod-clf-dict-date-presets"),
+      fromEl: $id("prod-clf-dict-date-from"),
+      toEl: $id("prod-clf-dict-date-to"),
+      onChange: () => window.AlfredLedger?.loadProductClassifierDictionary?.(),
+    });
+    enhanceList({
+      id: "prod-clf-dict-tbody",
+      showSearch: false,
+      showDatePresets: false,
+      targetPicker: "purchase_category",
+      targetPickerTitle: "Docelowa kategoria dla zaznaczonych wzorców",
+      extractItem: (tr) => {
+        const norm = tr.dataset.normName || "";
+        return norm ? { id: norm, norm_name: norm, raw_name: tr.dataset.rawName || norm } : null;
+      },
+      actions: [
+        {
+          key: "prod_clf_set_cat",
+          label: "📌 Zmień kategorię",
+          variant: "btn-primary",
+          requireTarget: true,
+          requireTargetMsg: "Wybierz docelową kategorię produktu na liście obok",
+          run: async (items, { targetValue }) => {
+            const r = await _apiJson("/api/shopping/classifier/examples/bulk", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "set_category",
+                category: targetValue,
+                norm_names: items.map((x) => x.norm_name),
+              }),
+            });
+            _toast(`📌 Zmieniono kategorię i dotrenowano ML dla ${r.changed ?? items.length} wzorców`);
+            if (window.AlfredLedger?.loadShoppingAnalyticsPanel) await window.AlfredLedger.loadShoppingAnalyticsPanel();
+          },
+        },
+        {
+          key: "prod_clf_mark_manual",
+          label: "🔒 Zatwierdź jako ręczne",
+          variant: "btn-secondary",
+          title: "Oznacza wzorce jako ręczne (chroni przed nadpisaniem przez Gemini)",
+          run: async (items) => {
+            const r = await _apiJson("/api/shopping/classifier/examples/bulk", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "mark_manual",
+                norm_names: items.map((x) => x.norm_name),
+              }),
+            });
+            _toast(`🔒 Oznaczono jako ręczne: ${r.changed ?? items.length}`);
+            if (window.AlfredLedger?.loadProductClassifierDictionary) await window.AlfredLedger.loadProductClassifierDictionary();
+            if (window.AlfredLedger?.loadProductClassifierPanel) await window.AlfredLedger.loadProductClassifierPanel();
+          },
+        },
+        {
+          key: "prod_clf_del",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych wzorców ze słownika i przetrenować lokalny klasyfikator?`,
+          run: async (items) => {
+            const r = await _apiJson("/api/shopping/classifier/examples/bulk", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "delete",
+                norm_names: items.map((x) => x.norm_name),
+              }),
+            });
+            _toast(`🗑️ Usunięto wzorców: ${r.changed ?? items.length}`);
+            if (window.AlfredLedger?.loadShoppingAnalyticsPanel) await window.AlfredLedger.loadShoppingAnalyticsPanel();
+          },
+        },
+      ],
+    });
+
+    // 33. Pantry & Consumption Forecasting (#pantry-products-tbody)
+    enhanceList({
+      id: "pantry-products-tbody",
+      showSearch: false,
+      showDatePresets: true,
+      dateCol: 2, // Ostatni zakup
+      targetPicker: "pantry_pattern",
+      targetPickerTitle: "Docelowy typ zakupu dla zaznaczonych produktów spiżarni",
+      extractItem: (tr) => {
+        const id = Number(tr.dataset.pantryId || 0);
+        return id ? { id: String(id), product_id: id } : null;
+      },
+      actions: [
+        {
+          key: "pantry_add_shop",
+          label: "🛒 +Lista zakupów",
+          variant: "btn-primary",
+          run: async (items) => {
+            const r = await _apiJson("/api/pantry/products/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "add_to_shopping", product_ids: items.map((x) => x.product_id) }),
+            });
+            _toast(`🛒 Dodano na Listę zakupów: ${r.changed ?? items.length}`);
+          },
+        },
+        {
+          key: "pantry_set_pat",
+          label: "💾 Zmień typ zakupu",
+          variant: "btn-secondary",
+          requireTarget: true,
+          run: async (items, { targetValue }) => {
+            const r = await _apiJson("/api/pantry/products/bulk", {
+              method: "POST",
+              body: JSON.stringify({
+                action: "set_pattern",
+                purchase_pattern: targetValue,
+                product_ids: items.map((x) => x.product_id),
+              }),
+            });
+            _toast(`💾 Zmieniono typ zakupu dla ${r.changed ?? items.length} produktów`);
+            if (window.AlfredLedger?.loadPantryPanel) await window.AlfredLedger.loadPantryPanel();
+          },
+        },
+        {
+          key: "pantry_mute",
+          label: "🔕 Wycisz",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const r = await _apiJson("/api/pantry/products/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "mute", product_ids: items.map((x) => x.product_id) }),
+            });
+            _toast(`🔕 Wyciszono: ${r.changed ?? items.length}`);
+            if (window.AlfredLedger?.loadPantryPanel) await window.AlfredLedger.loadPantryPanel();
+          },
+        },
+        {
+          key: "pantry_unmute",
+          label: "🔔 Wznów",
+          variant: "btn-secondary",
+          run: async (items) => {
+            const r = await _apiJson("/api/pantry/products/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "unmute", product_ids: items.map((x) => x.product_id) }),
+            });
+            _toast(`🔔 Wznowiono śledzenie: ${r.changed ?? items.length}`);
+            if (window.AlfredLedger?.loadPantryPanel) await window.AlfredLedger.loadPantryPanel();
+          },
+        },
+        {
+          key: "pantry_del",
+          label: "🗑️ Usuń zaznaczone",
+          variant: "btn-danger",
+          confirm: (items) => `Usunąć ${items.length} zaznaczonych produktów z prognozy spiżarni?`,
+          run: async (items) => {
+            const r = await _apiJson("/api/pantry/products/bulk", {
+              method: "POST",
+              body: JSON.stringify({ action: "delete", product_ids: items.map((x) => x.product_id) }),
+            });
+            _toast(`🗑️ Usunięto ze spiżarni: ${r.changed ?? items.length}`);
+            if (window.AlfredLedger?.loadPantryPanel) await window.AlfredLedger.loadPantryPanel();
           },
         },
       ],

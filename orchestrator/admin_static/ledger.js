@@ -667,6 +667,15 @@
     renderExpensesBasketSection(an.items_analytics || null, periodLabel);
   }
 
+  function _basketSrcGroup(it) {
+    const src = String(it.classification_source || "");
+    if (it.manual_category || src === "manual_item" || src === "learned_manual") return "manual";
+    if (src === "learned_gemini") return "gemini";
+    if (src === "ml_e5_ngram" || src === "ml_local") return "ml";
+    if (src === "rule") return "rule";
+    return "fallback";
+  }
+
   function renderBasketCategoryCardHtml(cat, contextKey) {
     const items = Array.isArray(cat.top_items) ? cat.top_items : [];
     const itemsHtml = items
@@ -676,6 +685,7 @@
         if (it.merchant) metaParts.push(it.merchant);
         if (it.expense_date) metaParts.push(it.expense_date);
         const src = String(it.classification_source || "");
+        const srcGrp = _basketSrcGroup(it);
         let srcBadge = "";
         if (it.manual_category || src === "manual_item") {
           srcBadge = ' <span class="pill pill-blue" style="font-size:10px;padding:0 5px" title="Ręcznie przypisana kategoria tej pozycji">📌 ręcznie</span>';
@@ -687,7 +697,10 @@
           const pct = Math.round(Number(it.classification_confidence || 0) * 100);
           srcBadge = ` <span class="pill pill-ok" style="font-size:10px;padding:0 5px" title="Sklasyfikowane lokalnym modelem ML (${esc(src)}) bez zapytań Gemini">🤖 ML ${pct}%</span>`;
         }
-        return `<div class="basket-item-line">
+        const hay = `${it.name || ""} ${it.merchant || ""} ${it.expense_date || ""} ${cat.label || ""}`.toLowerCase();
+        const itemKey = `${it.expense_id}:${it.item_index}`;
+        return `<div class="basket-item-line uni-card-item" data-basket-hay="${esc(hay)}" data-basket-src="${esc(srcGrp)}" data-basket-cat="${esc(cat.id)}">
+          <input type="checkbox" class="basket-item-chk" value="${esc(itemKey)}" data-exp-id="${it.expense_id}" data-item-idx="${it.item_index}" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" style="width:15px;height:15px;flex-shrink:0;margin-right:6px" title="Zaznacz do masowej zmiany kategorii (Shift+klik zaznacza zakres)" />
           <div style="min-width:0;flex:1">
             <div style="font-weight:600;word-break:break-word">${esc(it.name)}${srcBadge}</div>
             <div class="muted-note" style="font-size:11px">${esc(metaParts.join(" • "))}</div>
@@ -701,7 +714,16 @@
         </div>`;
       })
       .join("");
-    return `<details class="basket-cat-details">
+    const selAllHdr = items.length
+      ? `<div style="display:flex;justify-content:space-between;align-items:center;padding:4px 0 6px;border-bottom:1px solid var(--border);margin-bottom:4px;font-size:11.5px">
+          <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin:0">
+            <input type="checkbox" class="basket-cat-selall" data-basket-ctx="${esc(contextKey)}" data-basket-cat="${esc(cat.id)}" />
+            <span>Zaznacz wszystkie widoczne w tej kategorii (${items.length})</span>
+          </label>
+          <span class="muted-note">Shift+klik zaznacza zakres</span>
+        </div>`
+      : "";
+    return `<details class="basket-cat-details" data-basket-cat-card="${esc(cat.id)}">
       <summary>
         <div class="basket-cat-head">
           <span><strong>${cat.icon} ${esc(cat.label)}</strong> <span class="muted-note">(${cat.items_count} poz. • ${cat.receipts_count} par.)</span></span>
@@ -712,6 +734,7 @@
         </div>
       </summary>
       <div class="basket-items-list">
+        ${selAllHdr}
         ${itemsHtml || '<div class="muted-note">Brak pozycji.</div>'}
       </div>
     </details>`;
@@ -841,7 +864,95 @@
         </div>
       </div>`;
     }
-    containerEl.innerHTML = splitHtml + bodyHtml;
+    const filterAndBulkHtml = `<div class="btn-row mt-10" style="flex-wrap:wrap;gap:6px;align-items:center" data-basket-filter-bar="${esc(contextKey)}">
+      <input type="text" class="input-sm basket-items-filter-q" data-basket-ctx="${esc(contextKey)}" placeholder="🔎 Filtruj pozycje paragonowe (nazwa produktu, sklep, data)…" style="min-width:210px;flex:1" />
+      <select class="select-sm basket-items-filter-src" data-basket-ctx="${esc(contextKey)}" title="Filtruj po źródle klasyfikacji">
+        <option value="">Wszystkie źródła</option>
+        <option value="manual">📌 Ręczne / wzorce</option>
+        <option value="gemini">✨ Wyuczone z Gemini</option>
+        <option value="ml">🤖 Lokalny ML</option>
+        <option value="rule">📏 Reguła słownikowa</option>
+        <option value="fallback">📦 Inne / bez reguły</option>
+      </select>
+      <span class="pill pill-muted basket-items-filter-count" data-basket-ctx="${esc(contextKey)}">Rozwiń kategorię lub wpisz frazę</span>
+    </div>
+    <div class="uni-bulk-bar hidden mt-8" data-basket-bulk-bar="${esc(contextKey)}">
+      <div class="uni-bulk-left">
+        <span class="uni-bulk-count" data-basket-bulk-count="${esc(contextKey)}">Zaznaczono: <strong>0</strong></span>
+      </div>
+      <div class="uni-bulk-actions">
+        <select class="select-sm uni-target-select basket-bulk-cat-sel" data-basket-ctx="${esc(contextKey)}" title="Docelowa kategoria dla zaznaczonych pozycji">
+          <option value="">Wybierz kategorię…</option>
+          ${purchaseCatOptionsHtml("", false)}
+        </select>
+        <button type="button" class="btn btn-primary btn-xs basket-bulk-apply" data-basket-ctx="${esc(contextKey)}">📌 Zmień kategorię zaznaczonym</button>
+        <button type="button" class="btn btn-secondary btn-xs basket-bulk-auto" data-basket-ctx="${esc(contextKey)}">🤖 Przywróć Auto</button>
+        <button type="button" class="btn btn-ghost btn-xs basket-bulk-clear" data-basket-ctx="${esc(contextKey)}">Odznacz</button>
+      </div>
+    </div>`;
+
+    containerEl.innerHTML = splitHtml + filterAndBulkHtml + bodyHtml;
+    if (window.AlfredListKit?.wireShiftSelect) {
+      window.AlfredListKit.wireShiftSelect(containerEl, ".basket-item-chk", () => syncBasketBulkBar(containerEl, contextKey));
+    }
+  }
+
+  function syncBasketBulkBar(containerEl, contextKey) {
+    if (!containerEl) return;
+    const bar = containerEl.querySelector(`[data-basket-bulk-bar="${contextKey}"]`);
+    if (!bar) return;
+    const checked = Array.from(containerEl.querySelectorAll(`.basket-item-chk[data-basket-ctx="${contextKey}"]:checked`));
+    const n = checked.length;
+    bar.classList.toggle("hidden", n === 0);
+    const cnt = bar.querySelector(`[data-basket-bulk-count="${contextKey}"]`);
+    if (cnt) cnt.innerHTML = `Zaznaczono: <strong>${n}</strong>`;
+    containerEl.querySelectorAll(`.basket-cat-selall[data-basket-ctx="${contextKey}"]`).forEach((selAll) => {
+      const cat = selAll.dataset.basketCat;
+      const box = selAll.closest(".basket-items-list");
+      if (!box) return;
+      const vis = Array.from(box.querySelectorAll(`.basket-item-chk[data-basket-cat="${cat}"]`)).filter(
+        (c) => !c.closest(".basket-item-line")?.classList.contains("uni-row-hidden")
+      );
+      const visOn = vis.filter((c) => c.checked).length;
+      selAll.checked = vis.length > 0 && visOn === vis.length;
+      selAll.indeterminate = visOn > 0 && visOn < vis.length;
+    });
+  }
+
+  function applyBasketItemsFilter(containerEl, contextKey) {
+    if (!containerEl) return;
+    const q = (containerEl.querySelector(`.basket-items-filter-q[data-basket-ctx="${contextKey}"]`)?.value || "").trim().toLowerCase();
+    const src = containerEl.querySelector(`.basket-items-filter-src[data-basket-ctx="${contextKey}"]`)?.value || "";
+    const active = Boolean(q || src);
+    let totalVis = 0;
+    let totalAll = 0;
+    containerEl.querySelectorAll(".basket-cat-details").forEach((det) => {
+      let catVis = 0;
+      const lines = det.querySelectorAll(".basket-item-line");
+      lines.forEach((ln) => {
+        totalAll += 1;
+        const okQ = !q || String(ln.dataset.basketHay || "").includes(q);
+        const okS = !src || ln.dataset.basketSrc === src;
+        const show = okQ && okS;
+        ln.classList.toggle("uni-row-hidden", !show);
+        if (show) {
+          catVis += 1;
+          totalVis += 1;
+        }
+      });
+      if (active) {
+        det.classList.toggle("uni-row-hidden", catVis === 0);
+        if (catVis > 0) det.open = true;
+      } else {
+        det.classList.remove("uni-row-hidden");
+      }
+    });
+    const pill = containerEl.querySelector(`.basket-items-filter-count[data-basket-ctx="${contextKey}"]`);
+    if (pill) {
+      pill.textContent = active ? `Dopasowano: ${totalVis} / ${totalAll} poz.` : `${totalAll} poz. w podglądzie`;
+      pill.className = `pill ${active ? (totalVis > 0 ? "pill-blue" : "pill-warn") : "pill-muted"} basket-items-filter-count`;
+    }
+    syncBasketBulkBar(containerEl, contextKey);
   }
 
   function populateMerchantFilterSelect(selEl, merchants) {
@@ -1034,50 +1145,62 @@
   }
 
   async function loadProductClassifierDictionary() {
-    const listBox = $("#prod-clf-dict-list");
-    if (!listBox) return;
+    const tbody = $("#prod-clf-dict-tbody");
+    const metaEl = $("#prod-clf-dict-meta");
+    if (!tbody) return;
     const qs = new URLSearchParams();
     const q = ($("#prod-clf-dict-q")?.value || "").trim();
     const src = $("#prod-clf-dict-src")?.value || "";
     const cat = $("#prod-clf-dict-cat")?.value || "";
+    const merch = ($("#prod-clf-dict-merch")?.value || "").trim();
+    const dateFrom = ($("#prod-clf-dict-date-from")?.value || "").trim();
+    const dateTo = ($("#prod-clf-dict-date-to")?.value || "").trim();
     if (q) qs.set("q", q);
     if (src) qs.set("source", src);
     if (cat) qs.set("category", cat);
-    qs.set("limit", "100");
-    listBox.innerHTML = '<div class="muted-note">Ładowanie słownika wzorców…</div>';
+    if (merch) qs.set("merchant", merch);
+    if (dateFrom) qs.set("date_from", dateFrom);
+    if (dateTo) qs.set("date_to", dateTo);
+    qs.set("limit", "150");
+    tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Ładowanie słownika wzorców…</td></tr>';
     try {
       const data = await apiJson(`/api/shopping/classifier/examples?${qs.toString()}`);
       const items = data.items || [];
+      if (metaEl) {
+        metaEl.innerHTML = `Pokazano <strong>${items.length}</strong> z <strong>${data.total || items.length}</strong> wzorców (📌 ręczne: ${data.by_source?.manual || 0} • ✨ Gemini: ${data.by_source?.gemini || 0}). Zaznacz wiersze, aby masowo zmienić kategorię, zablokować jako ręczne lub usunąć.`;
+      }
       if (!items.length) {
-        listBox.innerHTML = '<div class="muted-note">Brak wyuczonych wzorców spełniających filtr. Kliknij „✨ Doucz paczkami Gemini” lub popraw kategorię dowolnego produktu na liście poniżej.</div>';
+        tbody.innerHTML = '<tr><td colspan="5" class="muted-note">Brak wyuczonych wzorców spełniających filtr.</td></tr>';
         return;
       }
-      const head = `<div class="muted-note mb-6" style="font-size:11.5px">Pokazano <strong>${items.length}</strong> z <strong>${data.total || items.length}</strong> wyuczonych produktów (zmiana kategorii zamienia wpis w nadrzędny wzorzec ręczny i od razu dotrenowuje lokalny ML).</div>`;
-      listBox.innerHTML =
-        head +
-        items
-          .map((it) => {
-            const srcTag =
-              it.source === "manual"
-                ? '<span class="pill pill-blue" style="font-size:10px;padding:0 5px">📌 ręczny</span>'
-                : `<span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Model: ${esc(it.model_name || "Gemini")}">✨ Gemini</span>`;
-            const meta = [it.sample_merchant || "", `${it.seen_count || 1}× na paragonach`, `klucz: ${it.norm_name}`].filter(Boolean).join(" • ");
-            return `<div class="basket-item-line">
-              <div style="min-width:0;flex:1">
-                <div style="font-weight:600;word-break:break-word">${esc(it.sample_raw_name || it.norm_name)} ${srcTag}</div>
-                <div class="muted-note" style="font-size:11px">${esc(meta)}</div>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+      tbody.innerHTML = items
+        .map((it) => {
+          const srcTag =
+            it.source === "manual"
+              ? '<span class="pill pill-blue" style="font-size:10px;padding:0 5px">📌 ręczny</span>'
+              : `<span class="pill pill-purple" style="font-size:10px;padding:0 5px" title="Model: ${esc(it.model_name || "Gemini")}">✨ Gemini</span>`;
+          const upd = it.updated_at ? fmtTime(it.updated_at) : "—";
+          return `<tr data-norm-name="${esc(it.norm_name)}" data-raw-name="${esc(it.sample_raw_name || it.norm_name)}" data-updated-at="${esc(it.updated_at || "")}">
+            <td>
+              <div style="font-weight:600;word-break:break-word">${esc(it.sample_raw_name || it.norm_name)} ${srcTag}</div>
+              <div class="muted-note" style="font-size:11px">klucz: <code>${esc(it.norm_name)}</code></div>
+            </td>
+            <td style="white-space:nowrap">${esc(it.sample_merchant || "—")}</td>
+            <td style="white-space:nowrap"><strong>${it.seen_count || 1}×</strong></td>
+            <td style="white-space:nowrap;font-size:11.5px">${esc(upd)}</td>
+            <td style="white-space:nowrap">
+              <div class="btn-row" style="gap:4px">
                 <select class="select-sm prod-clf-dict-cat-edit" data-clf-raw="${esc(it.sample_raw_name || it.norm_name)}" data-clf-merch="${esc(it.sample_merchant || "")}" title="Popraw kategorię (uczy lokalny ML)">
                   ${purchaseCatOptionsHtml(it.category, false)}
                 </select>
                 <button type="button" class="btn btn-secondary btn-xs prod-clf-dict-del" data-clf-del="${esc(it.norm_name)}" title="Usuń ten wzorzec ze słownika">🗑️</button>
               </div>
-            </div>`;
-          })
-          .join("");
+            </td>
+          </tr>`;
+        })
+        .join("");
     } catch (err) {
-      listBox.innerHTML = `<div class="alert alert-err">Błąd ładowania słownika: ${esc(err.message)}</div>`;
+      tbody.innerHTML = `<tr><td colspan="5" class="alert alert-err">Błąd ładowania słownika: ${esc(err.message)}</td></tr>`;
     }
   }
 
@@ -2405,13 +2528,141 @@
     $("#btn-ereceipts-refresh")?.addEventListener("click", () => loadEReceiptsPanel());
     $("#btn-er-form-reset")?.addEventListener("click", () => resetEReceiptForm());
 
-    // E-Paragony per-account backfill selection presets & checkboxes
-    $("#er-backfill-toolbar")?.addEventListener("click", (e) => {
+    // E-Paragony per-account filters, selection presets, Shift+Click & bulk actions
+    function getFilteredEReceiptAccounts() {
+      const q = ($("#er-filter-q")?.value || "").trim().toLowerCase();
+      const prov = $("#er-filter-provider")?.value || "";
+      const st = $("#er-filter-status")?.value || "";
+      return (eReceiptAccountsCache || []).filter((a) => {
+        if (prov && a.provider !== prov) return false;
+        if (st === "disabled" && a.enabled !== false) return false;
+        if (st && st !== "disabled" && a.status !== st) return false;
+        if (q) {
+          const cm = a.credentials_meta || {};
+          const hay = `${a.label || ""} ${a.provider || ""} ${a.owner_id || ""} ${payerLbl(a.owner_id)} ${a.auth_mode || ""} ${cm.imap_user || ""} ${a.status || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderFilteredEReceiptAccounts() {
+      const listBox = $("#ereceipts-accounts-list");
+      if (!listBox) return;
+      const all = eReceiptAccountsCache || [];
+      const filtered = getFilteredEReceiptAccounts();
+      const cntEl = $("#er-filter-count");
+      if (cntEl) {
+        const isFilt = Boolean(($("#er-filter-q")?.value || "").trim() || $("#er-filter-provider")?.value || $("#er-filter-status")?.value);
+        cntEl.textContent = isFilt ? `${filtered.length} / ${all.length} kont` : `${all.length} kont`;
+        cntEl.className = `pill ${isFilt ? (filtered.length ? "pill-blue" : "pill-warn") : "pill-muted"}`;
+      }
+      if (!all.length) {
+        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong> lub <strong>Moja Biedronka</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
+        syncEReceiptSelectionUi();
+        return;
+      }
+      if (!filtered.length) {
+        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak kont pasujących do aktywnych filtrów.</div>';
+        syncEReceiptSelectionUi();
+        return;
+      }
+      const modeLbl = { oauth_token: "🔐 OAuth2 / Token", session_token: "🔑 Sesja API", imap_email: "📧 IMAP E-mail" };
+      listBox.innerHTML = filtered
+        .map((a) => {
+          const aid = Number(a.account_id);
+          const isChecked = eReceiptSelectedIds.has(aid);
+          const ico = a.provider === "lidl" ? "🟡" : "🐞";
+          const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
+          const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
+          const cm = a.credentials_meta || {};
+          const authDetail = a.auth_mode === "imap_email"
+            ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
+            : (cm.has_refresh_token ? "refresh_token zapisany" : (cm.has_access_token ? "access_token zapisany" : "brak tokenu"));
+          return `<div class="subcard er-acc-card uni-card-item" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
+              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
+                <input type="checkbox" class="er-acc-chk" value="${aid}" ${isChecked ? "checked" : ""} style="margin-top:3px;width:16px;height:16px;flex-shrink:0" title="Zaznacz konto do akcji masowej / backfillu (Shift+klik zaznacza zakres)" />
+                <div style="min-width:0">
+                  <strong>${ico} ${esc(a.label)}</strong>
+                  <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
+                </div>
+              </label>
+              <span class="pill ${stCls}">${stTxt}</span>
+            </div>
+            <div class="dbg-pills">
+              <span class="pill pill-blue">👤 ${esc(payerLbl(a.owner_id))}</span>
+              <span class="pill pill-purple">→ ${esc(benLbl(a.default_beneficiary))}</span>
+              ${scopePillHtml(a.default_scope)}
+              <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
+              <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
+            </div>
+            ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
+            ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
+            <div class="btn-row mt-4">
+              <button type="button" class="btn btn-primary btn-xs" data-er-sync="${aid}">🔄 Synchronizuj</button>
+              <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${aid}">✏️ Edytuj / Odnów</button>
+              <button type="button" class="btn btn-danger btn-xs" data-er-del="${aid}">🗑️ Usuń</button>
+            </div>
+          </div>`;
+        })
+        .join("");
+      syncEReceiptSelectionUi();
+      if (window.AlfredListKit?.wireShiftSelect) {
+        window.AlfredListKit.wireShiftSelect(listBox, ".er-acc-chk", () => {
+          listBox.querySelectorAll(".er-acc-chk").forEach((c) => {
+            const aid = Number(c.value);
+            if (c.checked) eReceiptSelectedIds.add(aid);
+            else eReceiptSelectedIds.delete(aid);
+          });
+          syncEReceiptSelectionUi();
+        });
+      }
+    }
+    window._renderFilteredEReceiptAccounts = renderFilteredEReceiptAccounts;
+
+    ["#er-filter-provider", "#er-filter-status"].forEach((sel) => {
+      $(sel)?.addEventListener("change", renderFilteredEReceiptAccounts);
+    });
+    $("#er-filter-q")?.addEventListener("input", typeof _debounce === "function" ? _debounce(renderFilteredEReceiptAccounts, 140) : renderFilteredEReceiptAccounts);
+
+    $("#er-backfill-toolbar")?.addEventListener("click", async (e) => {
+      const bulkBtn = e.target.closest?.("[data-er-bulk-act]");
+      if (bulkBtn) {
+        const act = bulkBtn.getAttribute("data-er-bulk-act");
+        const selIds = Array.from(eReceiptSelectedIds).filter((id) =>
+          (eReceiptAccountsCache || []).some((a) => Number(a.account_id) === id)
+        );
+        if (!selIds.length) {
+          showToast("Zaznacz przynajmniej jedno konto e-paragonów", true);
+          return;
+        }
+        if (act === "delete" && !window.confirm(`Usunąć ${selIds.length} zaznaczonych kont e-paragonów? Dotychczas pobrane wydatki zostaną zachowane.`)) {
+          return;
+        }
+        bulkBtn.disabled = true;
+        try {
+          const r = await apiJson("/api/expenses/ereceipts/accounts/bulk", {
+            method: "POST",
+            body: JSON.stringify({ action: act, account_ids: selIds }),
+          });
+          const lblMap = { enable: "▶️ Włączono auto-sync", disable: "⏸️ Wyłączono auto-sync", delete: "🗑️ Usunięto konta" };
+          showToast(`${lblMap[act] || "Zaktualizowano"}: ${r.changed ?? selIds.length}`);
+          if (act === "delete") selIds.forEach((id) => eReceiptSelectedIds.delete(id));
+          await loadEReceiptsPanel();
+        } catch (err) {
+          showToast(err.message || "Błąd akcji masowej kont", true);
+        } finally {
+          bulkBtn.disabled = false;
+        }
+        return;
+      }
       const btn = e.target.closest?.("[data-er-sel-preset]");
       if (!btn) return;
       const preset = btn.getAttribute("data-er-sel-preset");
       eReceiptSelectedIds.clear();
-      for (const a of eReceiptAccountsCache || []) {
+      const targetList = preset === "all" ? getFilteredEReceiptAccounts() : (eReceiptAccountsCache || []);
+      for (const a of targetList) {
         const aid = Number(a.account_id);
         if (preset === "all") eReceiptSelectedIds.add(aid);
         else if (preset === "lidl" && a.provider === "lidl") eReceiptSelectedIds.add(aid);
@@ -2694,6 +2945,9 @@
       btn.disabled = selCnt === 0;
       btn.textContent = selCnt > 0 ? `🔄 Backfill zaznaczonych (${selCnt})` : "🔄 Backfill zaznaczonych (0)";
     }
+    document.querySelectorAll("[data-er-bulk-act]").forEach((b) => {
+      b.disabled = selCnt === 0;
+    });
     document.querySelectorAll(".er-acc-chk").forEach((el) => {
       const aid = Number(el.value);
       const on = eReceiptSelectedIds.has(aid);
@@ -2772,57 +3026,17 @@
       });
       if (!eReceiptAccountsCache.length) {
         eReceiptSelectedIds.clear();
-        syncEReceiptSelectionUi();
-        listBox.innerHTML = '<div class="muted-note" style="grid-column:1/-1">Brak podłączonych kont e-paragonów. Dodaj konto <strong>Lidl Plus</strong> lub <strong>Moja Biedronka</strong> w formularzu poniżej albo zaimportuj pliki JSON/HTML.</div>';
-        return;
-      }
-      if (!eReceiptSelectionInitialized) {
+      } else if (!eReceiptSelectionInitialized) {
         eReceiptSelectionInitialized = true;
         for (const a of eReceiptAccountsCache) {
           if (a.enabled !== false) eReceiptSelectedIds.add(Number(a.account_id));
         }
       }
-      const modeLbl = { oauth_token: "🔐 OAuth2 / Token", session_token: "🔑 Sesja API", imap_email: "📧 IMAP E-mail" };
-      listBox.innerHTML = eReceiptAccountsCache
-        .map((a) => {
-          const aid = Number(a.account_id);
-          const isChecked = eReceiptSelectedIds.has(aid);
-          const ico = a.provider === "lidl" ? "🟡" : "🐞";
-          const stCls = a.status === "connected" ? "pill-ok" : (a.status === "needs_reauth" ? "pill-warn" : (a.status === "error" ? "pill-err" : "pill-muted"));
-          const stTxt = a.status === "connected" ? "🟢 Połączono" : (a.status === "needs_reauth" ? "🟡 Wymaga odnowienia" : (a.status === "error" ? "🔴 Błąd" : "⏳ Oczekuje"));
-          const cm = a.credentials_meta || {};
-          const authDetail = a.auth_mode === "imap_email"
-            ? `${cm.imap_user || "?"} @ ${cm.imap_host || "?"} (${cm.imap_folder || "INBOX"})`
-            : (cm.has_refresh_token ? "refresh_token zapisany" : (cm.has_access_token ? "access_token zapisany" : "brak tokenu"));
-          return `<div class="subcard er-acc-card" style="display:flex;flex-direction:column;gap:6px;${isChecked ? "border-color:rgba(56,189,248,0.65)" : ""}">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap">
-              <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer;margin:0;flex:1;min-width:0">
-                <input type="checkbox" class="er-acc-chk" value="${aid}" ${isChecked ? "checked" : ""} style="margin-top:3px;width:16px;height:16px;flex-shrink:0" title="Zaznacz konto do backfillu" />
-                <div style="min-width:0">
-                  <strong>${ico} ${esc(a.label)}</strong>
-                  <div class="muted-note mt-4" style="font-size:11.5px">${esc(modeLbl[a.auth_mode] || a.auth_mode)} • ${esc(authDetail)}</div>
-                </div>
-              </label>
-              <span class="pill ${stCls}">${stTxt}</span>
-            </div>
-            <div class="dbg-pills">
-              <span class="pill pill-blue">👤 ${esc(payerLbl(a.owner_id))}</span>
-              <span class="pill pill-purple">→ ${esc(benLbl(a.default_beneficiary))}</span>
-              ${scopePillHtml(a.default_scope)}
-              <span class="pill pill-muted">⏱ co ${a.auto_sync_interval_minutes || 60} min${a.enabled ? "" : " (WYŁ.)"}</span>
-              <span class="pill pill-muted">🧾 ${a.receipts_synced_count || 0} pobranych</span>
-            </div>
-            ${a.last_sync_at ? `<div class="muted-note" style="font-size:11px">Ostatni sync: ${esc(fmtTime(a.last_sync_at))}</div>` : ""}
-            ${a.last_error ? `<div class="alert alert-warn" style="padding:5px 8px;font-size:11.5px;margin:0">⚠️ ${esc(a.last_error)}</div>` : ""}
-            <div class="btn-row mt-4">
-              <button type="button" class="btn btn-primary btn-xs" data-er-sync="${aid}">🔄 Synchronizuj</button>
-              <button type="button" class="btn btn-secondary btn-xs" data-er-edit="${aid}">✏️ Edytuj / Odnów</button>
-              <button type="button" class="btn btn-danger btn-xs" data-er-del="${aid}">🗑️ Usuń</button>
-            </div>
-          </div>`;
-        })
-        .join("");
-      syncEReceiptSelectionUi();
+      if (typeof window._renderFilteredEReceiptAccounts === "function") {
+        window._renderFilteredEReceiptAccounts();
+      } else {
+        syncEReceiptSelectionUi();
+      }
     } catch (err) {
       listBox.innerHTML = `<div class="alert alert-err" style="grid-column:1/-1">Błąd ładowania kont e-paragonów: ${esc(err.message)}</div>`;
     }
@@ -2905,7 +3119,7 @@
         ]
           .map(([v, lbl]) => `<option value="${v}" ${curPat === v ? "selected" : ""}>${lbl}</option>`)
           .join("");
-        return `<tr>
+        return `<tr data-pantry-id="${p.product_id}">
           <td>
             <strong>${esc(p.display_name)}</strong> ${p.perishable ? '<span title="Produkt świeży">🥬</span>' : ""}
             <div class="dbg-pills mt-4">${patBadge(p)}</div>
@@ -2985,7 +3199,15 @@
       const props = data.proposals || [];
       if (pBox) {
         pBox.innerHTML = props.length
-          ? `<div class="subcard"><div class="dbg-sec-title">🤖 Sugestie zakupów do zatwierdzenia (${props.length})</div><div class="kv-list mt-8">` +
+          ? `<div class="subcard">
+              <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px">
+                <div class="dbg-sec-title" style="margin:0">🤖 Sugestie zakupów do zatwierdzenia (${props.length})</div>
+                <div class="btn-row" style="gap:6px">
+                  <button type="button" class="btn btn-primary btn-xs" data-pan-prop-bulk="accept">🛒 Zatwierdź wszystkie (${props.length})</button>
+                  <button type="button" class="btn btn-secondary btn-xs" data-pan-prop-bulk="dismiss">✖ Pomiń wszystkie</button>
+                </div>
+              </div>
+              <div class="kv-list mt-8">` +
             props
               .map(
                 (pr) => `<div class="home-att-row">
@@ -3048,6 +3270,27 @@
     $("#pantry-filter-q")?.addEventListener("input", _debouncedRenderPantry);
 
     $("#pantry-proposals-box")?.addEventListener("click", async (e) => {
+      const bulkBtn = e.target.closest("[data-pan-prop-bulk]");
+      if (bulkBtn && pantryOverviewCache) {
+        const act = bulkBtn.dataset.panPropBulk;
+        const props = pantryOverviewCache.proposals || [];
+        if (!props.length) return;
+        bulkBtn.disabled = true;
+        try {
+          for (const pr of props) {
+            await apiJson("/api/agents/proposals/resolve", {
+              method: "POST",
+              body: JSON.stringify({ proposal_id: Number(pr.proposal_id), action: act }),
+            });
+          }
+          showToast(act === "accept" ? `🛒 Zatwierdzono wszystkie sugestie (${props.length})` : `✖ Pominięto wszystkie sugestie (${props.length})`);
+          await loadPantryPanel();
+        } catch (err) {
+          showToast(err.message, true);
+          bulkBtn.disabled = false;
+        }
+        return;
+      }
       const btn = e.target.closest("[data-pan-prop-id]");
       if (!btn) return;
       btn.disabled = true;
@@ -3247,8 +3490,112 @@
         loadProductClassifierDictionary();
       }
     });
-    ["#prod-clf-dict-src", "#prod-clf-dict-cat"].forEach((sel) => {
+    ["#prod-clf-dict-src", "#prod-clf-dict-cat", "#prod-clf-dict-date-from", "#prod-clf-dict-date-to"].forEach((sel) => {
       $(sel)?.addEventListener("change", () => loadProductClassifierDictionary());
+    });
+    $("#prod-clf-dict-merch")?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        loadProductClassifierDictionary();
+      }
+    });
+
+    // Basket items live filter + multi-select + bulk recategorization (Shopping & Expenses tabs)
+    document.addEventListener("input", (e) => {
+      const inp = e.target?.closest?.(".basket-items-filter-q");
+      if (!inp) return;
+      const ctxKey = inp.dataset.basketCtx || "shopping";
+      const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+      applyBasketItemsFilter(containerEl, ctxKey);
+    });
+    document.addEventListener("change", (e) => {
+      const srcSel = e.target?.closest?.(".basket-items-filter-src");
+      if (srcSel) {
+        const ctxKey = srcSel.dataset.basketCtx || "shopping";
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        applyBasketItemsFilter(containerEl, ctxKey);
+        return;
+      }
+      const catSelAll = e.target?.closest?.(".basket-cat-selall");
+      if (catSelAll) {
+        const ctxKey = catSelAll.dataset.basketCtx || "shopping";
+        const cat = catSelAll.dataset.basketCat || "";
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        const box = catSelAll.closest(".basket-items-list");
+        if (box) {
+          box.querySelectorAll(`.basket-item-chk[data-basket-cat="${cat}"]`).forEach((c) => {
+            if (!c.closest(".basket-item-line")?.classList.contains("uni-row-hidden")) {
+              c.checked = catSelAll.checked;
+            }
+          });
+        }
+        syncBasketBulkBar(containerEl, ctxKey);
+        return;
+      }
+      const itemChk = e.target?.closest?.(".basket-item-chk");
+      if (itemChk) {
+        const ctxKey = itemChk.dataset.basketCtx || "shopping";
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        syncBasketBulkBar(containerEl, ctxKey);
+      }
+    });
+    document.addEventListener("click", async (e) => {
+      const clearBtn = e.target?.closest?.(".basket-bulk-clear");
+      if (clearBtn) {
+        const ctxKey = clearBtn.dataset.basketCtx || "shopping";
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        containerEl?.querySelectorAll(`.basket-item-chk[data-basket-ctx="${ctxKey}"]`).forEach((c) => {
+          c.checked = false;
+        });
+        syncBasketBulkBar(containerEl, ctxKey);
+        return;
+      }
+      const applyBtn = e.target?.closest?.(".basket-bulk-apply, .basket-bulk-auto");
+      if (applyBtn) {
+        const ctxKey = applyBtn.dataset.basketCtx || "shopping";
+        const isAuto = applyBtn.classList.contains("basket-bulk-auto");
+        const containerEl = ctxKey === "shopping" ? $("#shop-an-content") : $("#exp-basket-analytics-box");
+        if (!containerEl) return;
+        const checked = Array.from(containerEl.querySelectorAll(`.basket-item-chk[data-basket-ctx="${ctxKey}"]:checked`));
+        if (!checked.length) {
+          showToast("Zaznacz przynajmniej jedną pozycję paragonu", true);
+          return;
+        }
+        const catSel = containerEl.querySelector(`.basket-bulk-cat-sel[data-basket-ctx="${ctxKey}"]`);
+        const targetCat = isAuto ? "" : (catSel?.value || "");
+        if (!isAuto && !targetCat) {
+          showToast("Wybierz docelową kategorię z listy obok przycisku", true);
+          catSel?.focus();
+          return;
+        }
+        applyBtn.disabled = true;
+        try {
+          const r = await apiJson("/api/expenses/items/recategorize-bulk", {
+            method: "POST",
+            body: JSON.stringify({
+              item_category: targetCat,
+              items: checked.map((c) => ({
+                expense_id: Number(c.dataset.expId),
+                item_index: Number(c.dataset.itemIdx),
+              })),
+            }),
+          });
+          showToast(
+            isAuto
+              ? `🤖 Przywrócono automatyczną kategorię dla ${r.updated_items || checked.length} pozycji`
+              : `📌 Zmieniono kategorię dla ${r.updated_items || checked.length} pozycji i douczono lokalny ML (${r.learned_rules_count || 0} wzorców)`
+          );
+          if (ctxKey === "shopping") {
+            await loadShoppingAnalyticsPanel();
+          } else {
+            await loadExpensesOverviewOnly();
+          }
+        } catch (err) {
+          showToast(err.message || "Nie udało się masowo zmienić kategorii", true);
+        } finally {
+          applyBtn.disabled = false;
+        }
+      }
     });
     document.addEventListener("change", async (e) => {
       const sel = e.target?.closest?.(".prod-clf-dict-cat-edit");
@@ -3315,6 +3662,9 @@
   window.AlfredLedger = {
     loadShoppingTab,
     loadShoppingAnalyticsPanel,
+    loadProductClassifierPanel,
+    loadProductClassifierDictionary,
+    getPurchaseCategories: () => purchaseCategoriesCatalog,
     loadPantryPanel,
     loadExpensesTab,
     loadEReceiptsPanel,

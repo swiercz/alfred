@@ -849,7 +849,7 @@ def build_receipt_items_analytics(
                 "items_count": b["items_count"],
                 "receipts_count": len(cat_receipt_sets.get(cid) or ()),
                 "avg_item_pln": round(b["amount_pln"] / b["items_count"], 2) if b["items_count"] > 0 else 0.0,
-                "top_items": sorted_items[:40],
+                "top_items": sorted_items[:150],
             }
         )
 

@@ -983,20 +983,41 @@
             <div id="prod-clf-estimate" class="muted-note mt-6" style="font-size:12px"></div>
             <div id="prod-clf-result" class="mt-8"></div>
             <details id="prod-clf-dict-details" class="mt-8">
-              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--accent)">📚 Słownik wyuczonych produktów (szukaj, poprawiaj ręcznie, usuwaj)</summary>
+              <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--accent)">📚 Słownik wyuczonych produktów (filtruj, poprawiaj pojedynczo lub masowo, usuwaj)</summary>
               <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
-                <input type="text" id="prod-clf-dict-q" class="input-sm" placeholder="Szukaj produktu (np. mleczko, kurczak, karma)…" style="min-width:210px;flex:1" />
-                <select id="prod-clf-dict-src" class="select-sm">
+                <input type="text" id="prod-clf-dict-q" class="input-sm" placeholder="🔎 Szukaj produktu, klucza lub sklepu…" style="min-width:190px;flex:1" />
+                <select id="prod-clf-dict-src" class="select-sm" title="Źródło wzorca">
                   <option value="">Wszystkie źródła</option>
                   <option value="manual">📌 Ręczne korekty</option>
                   <option value="gemini">✨ Wyuczone z Gemini</option>
                 </select>
-                <select id="prod-clf-dict-cat" class="select-sm">
+                <select id="prod-clf-dict-cat" class="select-sm" title="Filtruj po kategorii">
                   <option value="">Wszystkie kategorie</option>
                 </select>
-                <button type="button" id="btn-prod-clf-dict-search" class="btn btn-secondary btn-sm">🔍 Szukaj</button>
+                <input type="text" id="prod-clf-dict-merch" class="input-sm" placeholder="🏪 Sklep (np. Lidl)…" style="width:130px" title="Filtruj po sklepie" />
+                <input type="date" id="prod-clf-dict-date-from" class="input-sm" style="width:130px" title="Zaktualizowano od" />
+                <span class="muted-note">–</span>
+                <input type="date" id="prod-clf-dict-date-to" class="input-sm" style="width:130px" title="Zaktualizowano do" />
+                <button type="button" id="btn-prod-clf-dict-search" class="btn btn-secondary btn-sm">🔍 Filtruj</button>
               </div>
-              <div id="prod-clf-dict-list" class="mt-8" style="max-height:360px;overflow-y:auto"><div class="muted-note">Rozwiń, aby załadować wyuczone wzorce…</div></div>
+              <div id="prod-clf-dict-date-presets" class="btn-row mt-6" style="flex-wrap:wrap;gap:4px;align-items:center"></div>
+              <div id="prod-clf-dict-meta" class="muted-note mt-6" style="font-size:11.5px"></div>
+              <div class="table-wrap mt-6" style="max-height:400px;overflow-y:auto">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Produkt / Źródło</th>
+                      <th>Sklep</th>
+                      <th>Wystąpień</th>
+                      <th>Zaktualizowano</th>
+                      <th>Kategoria i Akcje</th>
+                    </tr>
+                  </thead>
+                  <tbody id="prod-clf-dict-tbody">
+                    <tr><td colspan="5" class="muted-note">Rozwiń, aby załadować wyuczone wzorce…</td></tr>
+                  </tbody>
+                </table>
+              </div>
             </details>
           </div>
 
@@ -1459,15 +1480,36 @@
                 <button type="button" id="btn-ereceipts-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
               </div>
             </div>
+            <div class="btn-row mt-8" style="flex-wrap:wrap;gap:6px;align-items:center">
+              <input type="text" id="er-filter-q" class="input-sm" placeholder="🔎 Filtruj konta (nazwa, domownik, tryb, e-mail)…" style="min-width:200px;flex:1" />
+              <select id="er-filter-provider" class="select-sm" title="Filtruj po sieci sklepów">
+                <option value="">🏪 Wszystkie sieci</option>
+                <option value="lidl">🟡 Lidl Plus</option>
+                <option value="biedronka">🐞 Moja Biedronka</option>
+              </select>
+              <select id="er-filter-status" class="select-sm" title="Filtruj po statusie konta">
+                <option value="">Wszystkie statusy</option>
+                <option value="connected">🟢 Połączono</option>
+                <option value="needs_reauth">🟡 Wymaga odnowienia</option>
+                <option value="error">🔴 Błąd</option>
+                <option value="disabled">⏸️ Auto-sync wyłączony</option>
+              </select>
+              <span id="er-filter-count" class="pill pill-muted">0 kont</span>
+            </div>
             <div id="er-backfill-toolbar" class="quick-prompts mt-8 hidden" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px">
-              <div class="quick-prompts" style="gap:6px">
-                <span class="muted-note" style="font-size:12px">Wybierz konta do backfillu:</span>
-                <button type="button" class="chip" data-er-sel-preset="all">☑️ Wszystkie</button>
+              <div class="quick-prompts" style="gap:6px;flex-wrap:wrap">
+                <span class="muted-note" style="font-size:12px">Zaznacz:</span>
+                <button type="button" class="chip" data-er-sel-preset="all">☑️ Wszystkie widoczne</button>
                 <button type="button" class="chip" data-er-sel-preset="lidl">🟡 Tylko Lidl</button>
                 <button type="button" class="chip" data-er-sel-preset="biedronka">🐞 Tylko Biedronka</button>
                 <button type="button" class="chip" data-er-sel-preset="none">☐ Odznacz</button>
+                <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
               </div>
-              <span id="er-selected-count-pill" class="pill pill-blue">Zaznaczono: 0</span>
+              <div class="btn-row" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="btn btn-secondary btn-xs" data-er-bulk-act="enable" title="Włącz automatyczną synchronizację dla zaznaczonych kont">▶️ Włącz auto-sync</button>
+                <button type="button" class="btn btn-secondary btn-xs" data-er-bulk-act="disable" title="Wyłącz automatyczną synchronizację dla zaznaczonych kont">⏸️ Wyłącz auto-sync</button>
+                <button type="button" class="btn btn-danger btn-xs" data-er-bulk-act="delete" title="Usuń zaznaczone konta e-paragonów (pobrane wydatki pozostaną)">🗑️ Usuń zaznaczone</button>
+              </div>
             </div>
             <div id="ereceipts-sync-banner" class="mt-8"></div>
             <div id="ereceipts-accounts-list" class="grid-2 mt-12" style="gap:10px">

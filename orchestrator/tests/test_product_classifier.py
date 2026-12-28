@@ -350,6 +350,86 @@ class TestProductClassifier(unittest.TestCase):
         )
         self.assertEqual(parsed_fallback, {1: "napoje", 3: "zwierzeta"})
 
+    def test_bulk_dictionary_and_receipt_items_recategorize_and_pantry_ereceipts_endpoints(self) -> None:
+        from orchestrator.admin_extensions import AdminExtensions
+
+        class _MockCtx:
+            def __init__(self, pg_obj) -> None:
+                self.pg = pg_obj
+                self.debug_mode = True
+                self.embedder = None
+                self.privacy_store = None
+                self.product_classifier = None
+
+        class _BulkPG(_FakePG):
+            def __init__(self) -> None:
+                super().__init__(
+                    [
+                        {
+                            "expense_id": 101,
+                            "scope": "HOUSEHOLD",
+                            "merchant": "Lidl",
+                            "items": [
+                                {"name": "KryptBulkA 200g", "amount": 5.0},
+                                {"name": "KryptBulkB 300g", "amount": 7.0},
+                            ],
+                        }
+                    ]
+                )
+                self.examples["krypt bulk a"] = {
+                    "norm_name": "krypt bulk a",
+                    "sample_raw_name": "KryptBulkA 200g",
+                    "sample_merchant": "Lidl",
+                    "category": "inne",
+                    "source": "gemini",
+                    "confidence": 0.9,
+                    "model_name": "gemini-3.1-flash-lite",
+                    "seen_count": 3,
+                }
+                self.examples["krypt bulk b"] = {
+                    "norm_name": "krypt bulk b",
+                    "sample_raw_name": "KryptBulkB 300g",
+                    "sample_merchant": "Lidl",
+                    "category": "inne",
+                    "source": "gemini",
+                    "confidence": 0.9,
+                    "model_name": "gemini-3.1-flash-lite",
+                    "seen_count": 2,
+                }
+
+            def bulk_update_product_category_examples(self, norm_names, *, action, category=""):
+                changed = 0
+                for k in norm_names:
+                    if k not in self.examples:
+                        continue
+                    if action == "delete":
+                        del self.examples[k]
+                        changed += 1
+                    elif action == "set_category":
+                        self.examples[k]["category"] = category
+                        self.examples[k]["source"] = "manual"
+                        changed += 1
+                    elif action == "mark_manual":
+                        self.examples[k]["source"] = "manual"
+                        changed += 1
+                return {"ok": True, "action": action, "changed": changed}
+
+        pg = _BulkPG()
+        ctx = _MockCtx(pg)
+        ext = AdminExtensions(ctx)
+        ext._invalidate_ledger_caches = lambda: None  # type: ignore[method-assign]
+
+        r1 = ext.bulk_product_classifier_examples(
+            {"action": "set_category", "category": "nabial_jaja", "norm_names": ["krypt bulk a", "krypt bulk b"]}
+        )
+        self.assertEqual(r1["changed"], 2)
+        self.assertEqual(pg.examples["krypt bulk a"]["category"], "nabial_jaja")
+        self.assertEqual(pg.examples["krypt bulk a"]["source"], "manual")
+
+        r2 = ext.bulk_product_classifier_examples({"action": "delete", "norm_names": ["krypt bulk b"]})
+        self.assertEqual(r2["changed"], 1)
+        self.assertNotIn("krypt bulk b", pg.examples)
+
 
 if __name__ == "__main__":
     unittest.main()

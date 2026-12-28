@@ -11609,7 +11609,10 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             q=(qs.get("q") or [""])[0],
                             category=(qs.get("category") or [""])[0],
                             source=(qs.get("source") or [""])[0],
-                            limit=int((qs.get("limit") or ["80"])[0] or 80),
+                            merchant=(qs.get("merchant") or [""])[0],
+                            date_from=(qs.get("date_from") or [""])[0],
+                            date_to=(qs.get("date_to") or [""])[0],
+                            limit=int((qs.get("limit") or ["120"])[0] or 120),
                             offset=int((qs.get("offset") or ["0"])[0] or 0),
                         )
                     )
@@ -13301,6 +13304,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.upsert_product_classifier_example(body))
                 elif path == "/api/shopping/classifier/example/delete":
                     self._send_json(ctx.ext.delete_product_classifier_example(body))
+                elif path == "/api/shopping/classifier/examples/bulk":
+                    self._send_json(ctx.ext.bulk_product_classifier_examples(body))
                 elif path == "/api/shopping/classifier/config":
                     self._send_json(ctx.ext.save_product_classifier_config(body))
                 elif path == "/api/expenses/add":
@@ -13309,6 +13314,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.update_expense_entry(body))
                 elif path == "/api/expenses/item/recategorize":
                     self._send_json(ctx.ext.recategorize_expense_item(body))
+                elif path == "/api/expenses/items/recategorize-bulk":
+                    self._send_json(ctx.ext.bulk_recategorize_expense_items(body))
                 elif path == "/api/expenses/receipt/parse":
                     self._send_json(ctx.ext.parse_uploaded_receipt(body))
                 elif path == "/api/expenses/receipt/ocr-config":
@@ -13340,6 +13347,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.save_ereceipt_account(body))
                 elif path == "/api/expenses/ereceipts/accounts/delete":
                     self._send_json(ctx.ext.delete_ereceipt_account(int(body.get("account_id") or 0)))
+                elif path == "/api/expenses/ereceipts/accounts/bulk":
+                    self._send_json(ctx.ext.bulk_ereceipt_accounts_action(body))
                 elif path == "/api/expenses/ereceipts/sync":
                     aid_raw = body.get("account_id")
                     aids_raw = body.get("account_ids")
@@ -13394,6 +13403,8 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.save_pantry_product(body))
                 elif path == "/api/pantry/product/add_to_shopping":
                     self._send_json(ctx.ext.add_pantry_product_to_shopping(body))
+                elif path == "/api/pantry/products/bulk":
+                    self._send_json(ctx.ext.bulk_pantry_products_action(body))
                 elif path == "/api/pantry/alias/save":
                     self._send_json(ctx.ext.save_pantry_alias(body))
                 elif path == "/api/backup/archive/create":

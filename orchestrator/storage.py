@@ -13990,6 +13990,9 @@ class PostgresStore:
         q: str = "",
         category: str = "",
         source: str = "",
+        merchant: str = "",
+        date_from: str = "",
+        date_to: str = "",
         limit: int = 80,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -14007,6 +14010,15 @@ class PostgresStore:
         if (source or "").strip() in ("manual", "gemini", "seed"):
             clauses.append("source = %s")
             params.append(source.strip().lower())
+        if (merchant or "").strip():
+            clauses.append("sample_merchant ILIKE %s")
+            params.append(f"%{merchant.strip()}%")
+        if (date_from or "").strip():
+            clauses.append("updated_at::date >= %s::date")
+            params.append(date_from.strip()[:10])
+        if (date_to or "").strip():
+            clauses.append("updated_at::date <= %s::date")
+            params.append(date_to.strip()[:10])
         where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
         with self._tx() as cur:
             cur.execute(f"SELECT COUNT(*) FROM product_category_examples {where_sql}", tuple(params))
@@ -14055,6 +14067,47 @@ class PostgresStore:
         with self._tx() as cur:
             cur.execute("DELETE FROM product_category_examples WHERE norm_name = %s", (key,))
             return cur.rowcount > 0
+
+    def bulk_update_product_category_examples(
+        self,
+        norm_names: Sequence[str],
+        *,
+        action: str,
+        category: str = "",
+    ) -> dict[str, Any]:
+        keys = [str(k).strip() for k in (norm_names or []) if str(k).strip()]
+        if not keys:
+            return {"ok": True, "action": action, "changed": 0}
+        act = (action or "").strip().lower()
+        with self._tx() as cur:
+            if act == "delete":
+                cur.execute("DELETE FROM product_category_examples WHERE norm_name = ANY(%s)", (keys,))
+                changed = int(cur.rowcount or 0)
+            elif act == "set_category":
+                if not category:
+                    raise ValueError("Wymagana docelowa kategoria")
+                cur.execute(
+                    """
+                    UPDATE product_category_examples
+                    SET category = %s, source = 'manual', confidence = 1.0, model_name = 'manual', updated_at = NOW()
+                    WHERE norm_name = ANY(%s)
+                    """,
+                    (category.strip().lower(), keys),
+                )
+                changed = int(cur.rowcount or 0)
+            elif act == "mark_manual":
+                cur.execute(
+                    """
+                    UPDATE product_category_examples
+                    SET source = 'manual', confidence = 1.0, model_name = 'manual', updated_at = NOW()
+                    WHERE norm_name = ANY(%s)
+                    """,
+                    (keys,),
+                )
+                changed = int(cur.rowcount or 0)
+            else:
+                raise ValueError(f"Nieznana akcja masowa: {action!r}")
+        return {"ok": True, "action": act, "changed": changed}
 
     def save_sentiment_report(
         self,
