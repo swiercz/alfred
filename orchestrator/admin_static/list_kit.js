@@ -2243,6 +2243,35 @@
       ],
     });
 
+    // 28. Host Backup Archives (#backup-archives-tbody)
+    enhanceList({
+      id: "backup-archives-tbody",
+      showSearch: true,
+      showDatePresets: true,
+      dateCol: 0,
+      searchPlaceholder: "🔎 Filtruj archiwa (nazwa, tag, komponent)…",
+      extractItem: (tr) => {
+        const fn = tr.dataset.bkFile || tr.querySelector("[data-bk-delete]")?.dataset?.bkDelete || "";
+        return fn ? { id: fn, filename: fn } : null;
+      },
+      actions: [
+        {
+          key: "backup_archive_del_bulk",
+          label: "🗑️ Usuń zaznaczone archiwa",
+          variant: "btn-danger",
+          confirm: (items) => `Trwale usunąć ${items.length} zaznaczonych archiwów backupu z hosta?`,
+          run: async (items) => {
+            await _apiJson("/api/backup/archive/delete", {
+              method: "POST",
+              body: JSON.stringify({ filenames: items.map((x) => x.filename) }),
+            });
+            _toast(`🗑️ Usunięto archiwów backupu: ${items.length}`);
+            if (window.AlfredExt?.loadBackupStatus) await window.AlfredExt.loadBackupStatus();
+          },
+        },
+      ],
+    });
+
     // 24–27. Audit Tables (read-only unified search + 6 date presets)
     enhanceList({
       id: "audit-vault-tbody",

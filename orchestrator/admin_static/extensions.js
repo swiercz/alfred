@@ -1287,26 +1287,204 @@
   }
 
   // -------------------------------------------------------------------------
-  // 14. Backup & Restore Status + JSON Import Preview/Confirm (Config Tab)
+  // 14. Local Assets + Selective Single-Archive Backup & Restore (Config Tab)
   // -------------------------------------------------------------------------
+  let backupOverviewCache = null;
+  let backupJobPollTimer = null;
+
+  function _getSelectedBackupComponents() {
+    const boxes = Array.from(document.querySelectorAll("input.bk-comp-cb"));
+    return boxes.filter((b) => b.checked).map((b) => b.value);
+  }
+
+  function _updateBackupCliPreview() {
+    const pre = $("#bk-cli-preview");
+    if (!pre) return;
+    const comps = _getSelectedBackupComponents();
+    const parts = ["./deploy/alfred-vm/tools/alfred_backup.sh", "create"];
+    if (comps.length) parts.push("--include", comps.join(","));
+    if ($("#bk-opt-secrets") && !$("#bk-opt-secrets").checked) parts.push("--no-secrets");
+    if ($("#bk-opt-bridges") && !$("#bk-opt-bridges").checked) parts.push("--no-bridge-state");
+    if ($("#bk-opt-thumbs")?.checked) parts.push("--include-thumbs");
+    const tag = ($("#bk-opt-tag")?.value || "").trim().replace(/[^a-zA-Z0-9_-]+/g, "-");
+    if (tag) parts.push("--tag", tag);
+    pre.textContent = parts.join(" ");
+  }
+
+  function _renderAssetsSummary(assets) {
+    const pill = $("#assets-status-pill");
+    const bar = $("#assets-stats-bar");
+    if (!assets || !bar) return;
+    const cats = assets.categories || {};
+    const cached = assets.archived_media_cached ?? 0;
+    const unique = assets.archived_media_unique ?? 0;
+    const pending = assets.archived_media_pending ?? 0;
+    if (pill) {
+      pill.textContent = `${assets.total_files ?? 0} plików • ${assets.total_mib ?? 0} MiB`;
+      pill.className = pending > 0 ? "pill pill-warn" : "pill pill-ok";
+    }
+    bar.innerHTML = [
+      `<span class="pill pill-blue">🖼️ Zdjęcia czatów: ${cats.chats?.files ?? 0} (${cats.chats?.size_mib ?? 0} MiB)</span>`,
+      `<span class="pill pill-ok">🧾 Paragony: ${cats.receipts?.files ?? 0} (${cats.receipts?.size_mib ?? 0} MiB)</span>`,
+      `<span class="pill pill-muted">🎙️ Głosówki: ${cats.voice?.files ?? 0} (${cats.voice?.size_mib ?? 0} MiB)</span>`,
+      `<span class="pill pill-muted">🔍 Miniatury: ${cats.thumbs?.files ?? 0} (${cats.thumbs?.size_mib ?? 0} MiB)</span>`,
+      `<span class="pill ${pending > 0 ? "pill-warn" : "pill-ok"}">📦 Pokrycie zdjęć archiwum: ${cached}/${unique}${pending > 0 ? ` (brak: ${pending})` : " (100%)"}</span>`,
+    ].join("");
+  }
+
+  function _renderBackupComponentsGrid(components) {
+    const grid = $("#backup-components-grid");
+    if (!grid) return;
+    const prevChecked = new Set(_getSelectedBackupComponents());
+    const usePrev = prevChecked.size > 0;
+    grid.innerHTML = (components || [])
+      .map((c) => {
+        const checked = usePrev ? prevChecked.has(c.id) : !!c.default_selected;
+        const sizeLbl = c.size_mib >= 0.05 ? `${c.size_mib} MiB` : `${Math.round((c.size_bytes || 0) / 1024)} KB`;
+        const secTag = c.contains_secrets ? ' <span class="pill pill-warn" style="font-size:10px;padding:1px 5px">🔐 sekrety</span>' : "";
+        return `<label class="card" style="padding:8px 10px;margin:0;cursor:pointer;display:flex;gap:8px;align-items:flex-start;border:1px solid var(--border)">
+          <input type="checkbox" class="bk-comp-cb" value="${esc(c.id)}" ${checked ? "checked" : ""} style="margin-top:3px" />
+          <div style="min-width:0;flex:1">
+            <div style="font-weight:600;font-size:13px">${esc(c.label)}${secTag}</div>
+            <div class="muted-note" style="font-size:11px;margin-top:2px">${esc(c.description)}</div>
+            <div class="muted-note" style="font-size:11px;margin-top:4px;color:var(--accent)">Elementów: <strong>${c.items_count ?? 0}</strong> • ~${sizeLbl}</div>
+          </div>
+        </label>`;
+      })
+      .join("");
+    _updateBackupCliPreview();
+  }
+
+  function _renderHostArchivesTable(archives) {
+    const tbody = $("#backup-archives-tbody");
+    if (!tbody) return;
+    if (!archives || !archives.length) {
+      tbody.innerHTML = `<tr><td colspan="5" class="muted-note">Brak zapisanych archiwów na hoście. Utwórz pierwszy backup powyżej lub z terminala (<code>alfred_backup.sh create</code>).</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = archives
+      .map((a) => {
+        const comps = (a.components || []).map((c) => `<span class="pill pill-muted" style="font-size:11px;padding:1px 6px">${esc(c)}</span>`).join(" ");
+        const secBadge = a.includes_secrets ? ' <span class="pill pill-warn" style="font-size:10px;padding:1px 5px" title="Zawiera sekrety / sesje">🔐</span>' : "";
+        const tagBadge = a.tag ? ` <span class="pill pill-blue" style="font-size:10px;padding:1px 5px">${esc(a.tag)}</span>` : "";
+        const fn = esc(a.filename);
+        const dlUrl = `/api/backup/archive/download?file=${encodeURIComponent(a.filename)}`;
+        return `<tr data-bk-file="${fn}">
+          <td style="white-space:nowrap">${fmtTime(a.created_at || a.mtime)}</td>
+          <td><code>${fn}</code>${tagBadge}${secBadge}<div class="muted-note" style="font-size:11px">${a.total_payload_files ?? 0} plików</div></td>
+          <td><div class="dbg-pills">${comps || '<span class="muted-note">—</span>'}</div></td>
+          <td style="white-space:nowrap"><strong>${a.size_mib ?? 0} MiB</strong></td>
+          <td style="white-space:nowrap">
+            <div class="btn-row" style="gap:4px">
+              <a href="${dlUrl}" class="btn btn-secondary btn-sm" download title="Pobierz archiwum .tar.gz">⬇️</a>
+              <button type="button" class="btn btn-secondary btn-sm" data-bk-inspect="${fn}" title="Zweryfikuj sumy SHA-256">🔍</button>
+              <button type="button" class="btn btn-primary btn-sm" data-bk-restore-open="${fn}" title="Przywróć selektywnie">♻️ Przywróć</button>
+              <button type="button" class="btn btn-danger btn-sm" data-bk-delete="${fn}" title="Usuń archiwum z hosta">🗑️</button>
+            </div>
+          </td>
+        </tr>`;
+      })
+      .join("");
+  }
+
+  function _openArchiveRestoreDrawer(filename) {
+    const panel = $("#bk-restore-panel");
+    if (!panel) return;
+    const arch = (backupOverviewCache?.archives || []).find((x) => x.filename === filename);
+    const comps = arch?.components || [];
+    const compLabels = Object.fromEntries((backupOverviewCache?.components || []).map((c) => [c.id, c.label]));
+    const checks = comps
+      .map(
+        (cid) => `<label style="display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border:1px solid var(--border);border-radius:6px;cursor:pointer">
+          <input type="checkbox" class="bk-restore-cb" value="${esc(cid)}" checked />
+          <span>${esc(compLabels[cid] || cid)}</span>
+        </label>`
+      )
+      .join("");
+    panel.innerHTML = `<div class="alert alert-info" data-restore-file="${esc(filename)}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong>♻️ Selektywne przywracanie z archiwum: <code>${esc(filename)}</code></strong>
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-restore-close">✕ Zamknij</button>
+      </div>
+      <div class="mt-8">Wybierz komponenty do przywrócenia:</div>
+      <div class="dbg-pills mt-4" style="gap:6px">${checks || '<span class="muted-note">Brak komponentów</span>'}</div>
+      <div class="btn-row mt-8" style="flex-wrap:wrap;gap:10px;align-items:center">
+        <label>Tryb:
+          <select id="bk-restore-mode">
+            <option value="merge">Scal (merge — bezpiecznie dopisuje brakujące, nie kasuje istniejących)</option>
+            <option value="replace">Nadpisz (replace — zastępuje wyłącznie wybrane komponenty)</option>
+          </select>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          <input type="checkbox" id="bk-restore-secrets" />
+          <span>🔐 Przywróć sekrety (.env)</span>
+        </label>
+        <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer">
+          <input type="checkbox" id="bk-restore-bridges" checked />
+          <span>🔌 Odtwórz sesje mostków</span>
+        </label>
+      </div>
+      <div class="btn-row mt-8">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-bk-restore-preview">🔎 Podgląd (dry-run)</button>
+        <button type="button" class="btn btn-danger btn-sm" id="btn-bk-restore-apply">⚠️ Przywróć wybrane komponenty</button>
+      </div>
+      <div id="bk-restore-result" class="mt-8"></div>
+    </div>`;
+  }
+
+  async function _pollBackupJob() {
+    if (backupJobPollTimer) clearTimeout(backupJobPollTimer);
+    const box = $("#bk-create-status");
+    try {
+      const j = await apiJson("/api/backup/archive/status");
+      if (j.running) {
+        if (box) box.innerHTML = `<div class="alert alert-info">⏳ ${esc(j.detail || "Tworzenie archiwum…")}</div>`;
+        backupJobPollTimer = setTimeout(_pollBackupJob, 1200);
+        return;
+      }
+      if (j.status === "done" && j.result) {
+        const r = j.result;
+        if (box) {
+          box.innerHTML = `<div class="alert alert-ok">✅ Zapisano na hoście: <code>${esc(r.filename)}</code> (${r.size_mib} MiB • ${(r.components || []).length} komponentów).
+            <a href="/api/backup/archive/download?file=${encodeURIComponent(r.filename)}" class="btn btn-secondary btn-sm" style="margin-left:8px" download>⬇️ Pobierz</a></div>`;
+        }
+        showToast(`Utworzono backup: ${r.filename}`);
+        ext.loadBackupStatus();
+      } else if (j.status === "error") {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ Błąd tworzenia backupu: ${esc(j.error || j.detail || "nieznany błąd")}</div>`;
+      }
+    } catch {}
+  }
+
   ext.loadBackupStatus = async function loadBackupStatus() {
     const pill = $("#backup-status-pill");
     const bar = $("#backup-stats-bar");
     if (!bar) return;
     try {
-      const st = await apiJson("/api/backup/status");
+      const [st, ov] = await Promise.all([
+        apiJson("/api/backup/status"),
+        apiJson("/api/backup/components").catch(() => null),
+      ]);
       const c = st.counts || {};
       if (pill) {
-        pill.textContent = `PG: ${st.postgres_size_mib} MiB • Biometria: ${(st.voiceprints_size_bytes / 1024).toFixed(0)} KB`;
+        pill.textContent = `PG: ${st.postgres_size_mib} MiB • Assety: ${st.assets_size_mib ?? 0} MiB • Archiwa: ${st.host_archives_count ?? 0}`;
         pill.className = "pill pill-ok";
       }
       bar.innerHTML = [
         `<span class="pill pill-blue">👥 Osoby: ${c.persons ?? 0}</span>`,
-        `<span class="pill pill-muted">🔐 Nadpisania zakresów: ${c.chat_scope_overrides ?? 0}</span>`,
-        `<span class="pill pill-muted">L1: ${c.memory_l1 ?? 0} • L2: ${c.memory_l2 ?? 0} • L3: ${c.memory_l3 ?? 0}</span>`,
+        `<span class="pill pill-muted">🔐 Zakresy: ${c.chat_scope_overrides ?? 0}</span>`,
+        `<span class="pill pill-muted">🧠 L1: ${c.memory_l1 ?? 0} • L2: ${c.memory_l2 ?? 0} • L3: ${c.memory_l3 ?? 0}</span>`,
         `<span class="pill pill-muted">💬 Wiadomości: ${c.messages_archive ?? 0}</span>`,
-        `<span class="pill pill-ok">🔒 Eksport JSON nie zawiera sekretów</span>`,
+        `<span class="pill pill-muted">🎙️ Biometria: ${((st.voiceprints_size_bytes || 0) / 1024).toFixed(0)} KB</span>`,
+        `<span class="pill pill-ok">🗄️ Archiwa na hoście: ${st.host_archives_count ?? 0}</span>`,
       ].join("");
+      if (ov) {
+        backupOverviewCache = ov;
+        _renderAssetsSummary(ov.assets);
+        _renderBackupComponentsGrid(ov.components);
+        _renderHostArchivesTable(ov.archives);
+        if (ov.job?.running) _pollBackupJob();
+      }
     } catch {}
   };
 
@@ -1634,6 +1812,96 @@
     });
     $("#btn-proactive-briefing")?.addEventListener("click", () => runMorningBriefing(false));
     $("#btn-proactive-briefing-speak")?.addEventListener("click", () => runMorningBriefing(true));
+
+    // Selective Backup & Local Assets handlers
+    const _runAssetsSync = async (limit) => {
+      const box = $("#assets-sync-status");
+      if (box) box.innerHTML = `<div class="alert alert-info">⏳ Pobieranie brakujących zdjęć z czatów na dysk lokalny (limit: ${limit})…</div>`;
+      try {
+        const r = await apiJson("/api/assets/sync", { method: "POST", body: JSON.stringify({ limit }) });
+        if (box) {
+          box.innerHTML = `<div class="alert alert-ok">✅ Zbuforowano lokalnie: <strong>${r.downloaded}</strong> nowych zdjęć (${r.downloaded_mib} MiB), już obecne na dysku: ${r.already_cached}, pozostało: ${r.remaining}, błędów: ${r.failed}.</div>`;
+        }
+        if (r.assets) _renderAssetsSummary(r.assets);
+        showToast(`Zbuforowano lokalnie zdjęć: ${r.downloaded}`);
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ Błąd synchronizacji assetów: ${esc(err.message)}</div>`;
+      }
+    };
+    $("#btn-assets-sync-200")?.addEventListener("click", () => _runAssetsSync(200));
+    $("#btn-assets-sync-all")?.addEventListener("click", () => _runAssetsSync(2000));
+    $("#btn-assets-refresh")?.addEventListener("click", () => ext.loadBackupStatus());
+    $("#btn-bk-archives-refresh")?.addEventListener("click", () => ext.loadBackupStatus());
+
+    $("#backup-components-grid")?.addEventListener("change", (e) => {
+      if (e.target?.classList?.contains("bk-comp-cb")) _updateBackupCliPreview();
+    });
+    $("#bk-opt-secrets")?.addEventListener("change", _updateBackupCliPreview);
+    $("#bk-opt-bridges")?.addEventListener("change", _updateBackupCliPreview);
+    $("#bk-opt-thumbs")?.addEventListener("change", _updateBackupCliPreview);
+    $("#bk-opt-tag")?.addEventListener("input", _updateBackupCliPreview);
+
+    $("#btn-bk-copy-cli")?.addEventListener("click", async () => {
+      const cmd = $("#bk-cli-preview")?.textContent || "";
+      if (!cmd) return;
+      try {
+        await navigator.clipboard.writeText(cmd);
+        showToast("Skopiowano polecenie CLI do schowka");
+      } catch {
+        showToast("Nie udało się skopiować polecenia", true);
+      }
+    });
+
+    $("#btn-bk-create-archive")?.addEventListener("click", async () => {
+      const comps = _getSelectedBackupComponents();
+      const box = $("#bk-create-status");
+      if (!comps.length) {
+        showToast("Zaznacz przynajmniej jeden komponent backupu", true);
+        return;
+      }
+      if (box) box.innerHTML = `<div class="alert alert-info">⏳ Uruchamianie tworzenia archiwum (${comps.length} komponentów)…</div>`;
+      try {
+        const res = await apiJson("/api/backup/archive/create", {
+          method: "POST",
+          body: JSON.stringify({
+            components: comps,
+            tag: ($("#bk-opt-tag")?.value || "").trim(),
+            include_secrets: !!$("#bk-opt-secrets")?.checked,
+            include_bridge_state: !!$("#bk-opt-bridges")?.checked,
+            include_thumbs: !!$("#bk-opt-thumbs")?.checked,
+          }),
+        });
+        if (res.already_running) {
+          showToast("Tworzenie backupu już trwa w tle");
+        }
+        _pollBackupJob();
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+      }
+    });
+
+    $("#bk-upload-archive-file")?.addEventListener("change", async (e) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      const box = $("#bk-create-status");
+      if (box) box.innerHTML = `<div class="alert alert-info">⏳ Przesyłanie i weryfikacja SHA-256 archiwum <code>${esc(f.name)}</code>…</div>`;
+      try {
+        const resp = await fetch(`/api/backup/archive/upload?filename=${encodeURIComponent(f.name)}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/gzip" },
+          body: f,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        if (box) box.innerHTML = `<div class="alert alert-ok">✅ Wgrano i zweryfikowano archiwum: <code>${esc(data.filename)}</code> (${data.size_mib} MiB).</div>`;
+        showToast(`Wgrano archiwum: ${data.filename}`);
+        await ext.loadBackupStatus();
+        _openArchiveRestoreDrawer(data.filename);
+      } catch (err) {
+        if (box) box.innerHTML = `<div class="alert alert-err">❌ Błąd przesyłania archiwum: ${esc(err.message)}</div>`;
+      }
+    });
 
     // Backup JSON Import (Dry-run preview -> Confirm)
     $("#backup-import-file")?.addEventListener("change", async (e) => {
@@ -2017,6 +2285,117 @@
           out.innerHTML = `<div class="alert alert-ok">✅ Kalendarz OK (${r.latency_ms} ms): sparsowano <strong>${r.total_parsed}</strong> wydarzeń, nadchodzących: <strong>${r.upcoming_count}</strong>.${prevLines ? `<div class="mt-4">${prevLines}</div>` : ""}</div>`;
         } catch (err) {
           if (out) out.innerHTML = `<div class="alert alert-err">Błąd testu kalendarza: ${esc(err.message)}</div>`;
+        }
+        return;
+      }
+
+      const bkPresetBtn = t.closest("[data-bk-preset]");
+      if (bkPresetBtn) {
+        const pkey = bkPresetBtn.dataset.bkPreset;
+        const pset = new Set(backupOverviewCache?.presets?.[pkey]?.components || []);
+        if (pset.size) {
+          document.querySelectorAll("input.bk-comp-cb").forEach((cb) => {
+            cb.checked = pset.has(cb.value);
+          });
+          _updateBackupCliPreview();
+        }
+        return;
+      }
+
+      const bkInspBtn = t.closest("[data-bk-inspect]");
+      if (bkInspBtn) {
+        const fn = bkInspBtn.dataset.bkInspect;
+        const panel = $("#bk-restore-panel");
+        if (panel) panel.innerHTML = `<div class="alert alert-info">🔍 Weryfikowanie sum kontrolnych SHA-256 dla <code>${esc(fn)}</code>…</div>`;
+        try {
+          const r = await apiJson("/api/backup/archive/inspect", {
+            method: "POST",
+            body: JSON.stringify({ filename: fn, verify_checksums: true }),
+          });
+          const man = r.manifest || {};
+          if (panel) {
+            panel.innerHTML = `<div class="alert ${r.ok ? "alert-ok" : "alert-err"}">
+              <strong>${r.ok ? "✅ Archiwum spójne (SHA-256 OK)" : "❌ Błąd sum kontrolnych"}: <code>${esc(r.filename)}</code></strong> (${r.size_mib} MiB)
+              <div class="mt-4">Zweryfikowano plików: <strong>${r.verified_files}/${man.total_payload_files ?? 0}</strong> • Komponenty: ${(man.components || []).map(esc).join(", ")} • Sekrety: ${man.includes_secrets ? "TAK" : "NIE"}</div>
+              ${(r.checksum_errors || []).length ? `<div class="mt-4">${r.checksum_errors.map(esc).join("<br/>")}</div>` : ""}
+            </div>`;
+          }
+        } catch (err) {
+          if (panel) panel.innerHTML = `<div class="alert alert-err">❌ ${esc(err.message)}</div>`;
+        }
+        return;
+      }
+
+      const bkRestOpen = t.closest("[data-bk-restore-open]");
+      if (bkRestOpen) {
+        _openArchiveRestoreDrawer(bkRestOpen.dataset.bkRestoreOpen);
+        return;
+      }
+
+      if (t.id === "btn-bk-restore-close") {
+        const panel = $("#bk-restore-panel");
+        if (panel) panel.innerHTML = "";
+        return;
+      }
+
+      if (t.id === "btn-bk-restore-preview" || t.id === "btn-bk-restore-apply") {
+        const wrap = $("#bk-restore-panel")?.querySelector("[data-restore-file]");
+        const fn = wrap?.dataset?.restoreFile;
+        const out = $("#bk-restore-result");
+        if (!fn || !out) return;
+        const comps = Array.from(wrap.querySelectorAll("input.bk-restore-cb:checked")).map((x) => x.value);
+        if (!comps.length) {
+          showToast("Zaznacz przynajmniej jeden komponent do przywrócenia", true);
+          return;
+        }
+        const mode = $("#bk-restore-mode")?.value || "merge";
+        const include_secrets = !!$("#bk-restore-secrets")?.checked;
+        const restore_bridge_state = !!$("#bk-restore-bridges")?.checked;
+        const isConfirm = t.id === "btn-bk-restore-apply";
+        if (isConfirm && !window.confirm(`Przywrócić komponenty (${comps.join(", ")}) z ${fn} w trybie "${mode}"?`)) {
+          return;
+        }
+        out.innerHTML = `<div class="alert alert-info">⏳ ${isConfirm ? "Przywracanie wybranych komponentów…" : "Weryfikacja SHA-256 i podgląd (dry-run)…"}</div>`;
+        try {
+          const r = await apiJson("/api/backup/archive/restore", {
+            method: "POST",
+            body: JSON.stringify({
+              filename: fn,
+              components: comps,
+              mode,
+              include_secrets,
+              restore_bridge_state,
+              confirm: isConfirm,
+            }),
+          });
+          if (r.dry_run) {
+            const lines = (r.plan || []).map((p) => `• <strong>${esc(p.label)}</strong> (pliki: ${p.files}, tabele: ${(p.tables || []).length}${p.will_restore_secrets ? ", 🔐 +sekrety .env" : ""})`).join("<br/>");
+            out.innerHTML = `<div class="alert alert-ok"><strong>🔎 Podgląd (dry-run) OK — SHA-256 zweryfikowane (${r.verified_files} plików):</strong><div class="mt-4">${lines}</div></div>`;
+          } else {
+            const rest = (r.restart_recommended || []).length ? `<div class="mt-4">Zalecany restart usług: <code>${esc(r.restart_recommended.join(", "))}</code></div>` : "";
+            out.innerHTML = `<div class="alert alert-ok">✅ Przywrócono (${esc(r.mode)}): <strong>${esc((r.components || []).join(", "))}</strong>.${rest}</div>`;
+            showToast(`Przywrócono backup: ${fn}`);
+            ext.loadBackupStatus();
+          }
+        } catch (err) {
+          out.innerHTML = `<div class="alert alert-err">❌ Błąd przywracania: ${esc(err.message)}</div>`;
+        }
+        return;
+      }
+
+      const bkDelBtn = t.closest("[data-bk-delete]");
+      if (bkDelBtn) {
+        const fn = bkDelBtn.dataset.bkDelete;
+        if (!window.confirm(`Trwale usunąć archiwum backupu "${fn}" z hosta?`)) return;
+        try {
+          await apiJson("/api/backup/archive/delete", {
+            method: "POST",
+            body: JSON.stringify({ filenames: [fn] }),
+          });
+          showToast(`Usunięto archiwum: ${fn}`);
+          ext.loadBackupStatus();
+        } catch (err) {
+          showToast(err.message, true);
         }
         return;
       }

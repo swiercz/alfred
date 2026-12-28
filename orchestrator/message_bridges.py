@@ -42,6 +42,7 @@ from zoneinfo import ZoneInfo
 from audio.stt import PolishHouseDictionary, STTBackend
 
 from .egress import sanitize_untrusted
+from .asset_store import LocalAssetStore, get_default_asset_store
 from .llm_client import LocalLLMClient
 from .persons import PersonRegistry, strip_bridge_suffix
 
@@ -654,6 +655,7 @@ class MatrixReadOnlyIngestor:
         lid_map_provider: Callable[[], dict[str, str]] | None = None,
         bridge_ts_lookup: Callable[[str, str], dt.datetime | None] | None = None,
         bridge_identity_lookup: Callable[..., dict[str, str | None]] | None = None,
+        asset_store: LocalAssetStore | None = None,
     ) -> None:
         self.client = client
         self.accounts = list(accounts)
@@ -673,6 +675,7 @@ class MatrixReadOnlyIngestor:
         self._lid_map_provider = lid_map_provider
         self._bridge_ts_lookup = bridge_ts_lookup
         self._bridge_identity_lookup = bridge_identity_lookup
+        self.asset_store: LocalAssetStore = asset_store if asset_store is not None else get_default_asset_store()
         self._persons_cache: tuple[float, PersonRegistry | None, dict[str, str]] = (0.0, None, {})
         self._orig_event_ts_cache: dict[str, dt.datetime | None] = {}
 
@@ -682,6 +685,8 @@ class MatrixReadOnlyIngestor:
             "messages_archived": 0,
             "replacements_merged": 0,
             "voice_notes_transcribed": 0,
+            "assets_saved_local": 0,
+            "assets_cache_hits": 0,
             "digests_saved": 0,
             "urgent_alerts": 0,
             "skipped_management": 0,
@@ -759,7 +764,23 @@ class MatrixReadOnlyIngestor:
         raw_bytes: bytes | None = None
         pcm16: bytes | None = None
         try:
-            raw_bytes = self.client.download_mxc(mxc_url, token=token)
+            cached = self.asset_store.find_by_source(mxc_url, categories=("voice",))
+            if cached is not None:
+                raw_bytes = cached.abs_path.read_bytes()
+                self.stats["assets_cache_hits"] += 1
+            else:
+                raw_bytes = self.client.download_mxc(mxc_url, token=token)
+                if raw_bytes:
+                    try:
+                        self.asset_store.save_bytes(
+                            raw_bytes,
+                            category="voice",
+                            mime="audio/ogg",
+                            source_ref=mxc_url,
+                        )
+                        self.stats["assets_saved_local"] += 1
+                    except Exception as exc:
+                        log.debug("Could not persist voice note locally (%s): %s", mxc_url, exc)
             pcm16 = self.audio_decoder(raw_bytes)
             if not pcm16:
                 return "[Pusta wiadomość głosowa]", 0.0
@@ -770,9 +791,45 @@ class MatrixReadOnlyIngestor:
             self.stats["voice_notes_transcribed"] += 1
             return text, float(res.confidence)
         finally:
-            # F25 invariant: discard audio bytes immediately after local transcription
             raw_bytes = None
             pcm16 = None
+
+    def _ensure_local_image_asset(
+        self,
+        mxc_url: str,
+        *,
+        token: str,
+        media_mime: str | None = None,
+        metadata: Mapping[str, Any] | None = None,
+    ) -> None:
+        """Persist a bridged chat photo onto local disk once so it is never re-downloaded from Synapse."""
+        if not mxc_url.startswith("mxc://"):
+            return
+        try:
+            if self.asset_store.find_by_source(mxc_url, categories=("chats",)) is not None:
+                self.stats["assets_cache_hits"] += 1
+                return
+            if not hasattr(self.client, "download_mxc_media"):
+                return
+            img_bytes, dl_mime = self.client.download_mxc_media(
+                mxc_url,
+                token=token,
+                thumbnail=False,
+                max_bytes=12 * 1024 * 1024,
+            )
+            if not img_bytes:
+                return
+            eff_mime = (dl_mime or media_mime or "image/jpeg").split(";", 1)[0].strip().lower()
+            self.asset_store.save_bytes(
+                img_bytes,
+                category="chats",
+                mime=eff_mime,
+                source_ref=mxc_url,
+                metadata=metadata,
+            )
+            self.stats["assets_saved_local"] += 1
+        except Exception as exc:
+            log.debug("Local chat image cache skipped for %s: %s", mxc_url, exc)
 
     def _resolve_original_event_timestamp(
         self,
@@ -911,11 +968,17 @@ class MatrixReadOnlyIngestor:
             caption = str(eff_content.get("body") or "").strip()
             raw_text = f"[Zdjęcie: {caption}]" if caption else "[Zdjęcie]"
             raw_mxc = str(eff_content.get("url") or "").strip()
-            if raw_mxc.startswith("mxc://"):
-                media_url = raw_mxc
             info_obj = eff_content.get("info")
             if isinstance(info_obj, dict) and info_obj.get("mimetype"):
                 media_mime = str(info_obj.get("mimetype")).strip()[:80]
+            if raw_mxc.startswith("mxc://"):
+                media_url = raw_mxc
+                self._ensure_local_image_asset(
+                    raw_mxc,
+                    token=token,
+                    media_mime=media_mime,
+                    metadata={"platform": platform, "chat_id": room_id, "event_id": target_event_id},
+                )
         else:
             return None, None
 
@@ -2267,6 +2330,7 @@ def import_messenger_export(
     scope_override_lookup: Callable[[str, str], str | None] | None = None,
     existing_chats_lookup: Sequence[Mapping[str, Any]] | None = None,
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
+    asset_store: LocalAssetStore | None = None,
 ) -> dict[str, Any]:
     """Import offline Facebook / Messenger `.zip` or `.json` exports (standard DYI + E2EE) into `messages_archive`.
 
@@ -2280,6 +2344,59 @@ def import_messenger_export(
         raise ValueError("Wybierz plik .zip lub .json z eksportem Messengera")
     if raw_bytes and len(raw_bytes) > 250 * 1024 * 1024:
         raise ValueError("Plik archiwum Messengera przekracza limit 250 MiB")
+
+    # Open ZIP once (if provided) so any referenced photos inside the archive are also persisted locally
+    zip_media_handle: zipfile.ZipFile | None = None
+    zip_media_index: dict[str, str] = {}
+    eff_asset_store = asset_store if asset_store is not None else get_default_asset_store()
+    if raw_bytes and (filename.lower().endswith(".zip") or raw_bytes[:4] == b"PK\x03\x04"):
+        try:
+            zip_media_handle = zipfile.ZipFile(io.BytesIO(raw_bytes))
+            for zi in zip_media_handle.infolist():
+                if not zi.is_dir():
+                    norm_z = zi.filename.lstrip("./")
+                    zip_media_index[norm_z] = zi.filename
+        except Exception:
+            zip_media_handle = None
+
+    def _extract_zip_photo_asset(msg_obj: Mapping[str, Any]) -> tuple[str | None, str | None]:
+        if zip_media_handle is None:
+            return None, None
+        candidates: list[str] = []
+        for p in (msg_obj.get("photos") or []):
+            if isinstance(p, Mapping) and p.get("uri"):
+                candidates.append(str(p["uri"]))
+        for p in (msg_obj.get("media") or []):
+            if isinstance(p, Mapping) and p.get("uri"):
+                u = str(p["uri"])
+                if u.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+                    candidates.append(u)
+        for uri in candidates:
+            norm_u = uri.lstrip("./")
+            zname = zip_media_index.get(norm_u)
+            if not zname:
+                continue
+            try:
+                src_ref = f"fb_export:{norm_u}"
+                existing = eff_asset_store.find_by_source(src_ref, categories=("chats",))
+                if existing is not None:
+                    return existing.local_uri, existing.mime
+                blob = zip_media_handle.read(zname)
+                if not blob or len(blob) > 12 * 1024 * 1024:
+                    continue
+                low_u = norm_u.lower()
+                mime = "image/png" if low_u.endswith(".png") else ("image/webp" if low_u.endswith(".webp") else ("image/gif" if low_u.endswith(".gif") else "image/jpeg"))
+                saved = eff_asset_store.save_bytes(
+                    blob,
+                    category="chats",
+                    mime=mime,
+                    source_ref=src_ref,
+                    metadata={"platform": "messenger", "source": "zip_export", "uri": norm_u},
+                )
+                return saved.local_uri, saved.mime
+            except Exception:
+                continue
+        return None, None
 
     threads = _collect_messenger_json_threads(
         raw_bytes=raw_bytes,
@@ -2469,6 +2586,7 @@ def import_messenger_export(
             if newest_overall is None or sent_at > newest_overall:
                 newest_overall = sent_at
 
+            img_uri, img_mime = _extract_zip_photo_asset(m) if kind == "image" else (None, None)
             mid = store.save_archived_message(
                 platform="messenger",
                 external_event_id=ext_id,
@@ -2483,6 +2601,8 @@ def import_messenger_export(
                 kind=kind,
                 content=body,
                 sent_at=sent_at,
+                media_url=img_uri,
+                media_mime=img_mime,
             )
             if mid is not None:
                 th_saved += 1
@@ -2521,6 +2641,11 @@ def import_messenger_export(
             except Exception:
                 pass
 
+    if zip_media_handle is not None:
+        try:
+            zip_media_handle.close()
+        except Exception:
+            pass
     chat_reports.sort(key=lambda c: (c["saved_new"], c["parsed"]), reverse=True)
     return {
         "chats_matched": len(chat_reports),

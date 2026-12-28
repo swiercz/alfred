@@ -84,6 +84,7 @@ from audio.tts import (
 )
 
 from .apartment import build_default_safety_policy
+from .asset_store import LOCAL_URI_PREFIX, LocalAssetStore, get_default_asset_store
 from .connectors import CalendarConnector, SignalConnector, normalize_signal_accounts_list
 from .dreaming import DreamingJob
 from .egress import EgressGuard
@@ -1267,10 +1268,12 @@ class AlfredAdminContext:
         audio_gateway_token: str | None = None,
         enable_embedder: bool = True,
         debug_mode: bool | None = None,
+        asset_store: LocalAssetStore | None = None,
     ) -> None:
         if debug_mode is None:
             debug_mode = os.environ.get("ALFRED_ADMIN_DEBUG", "").strip().lower() in ("1", "true", "yes", "on")
         self.debug_mode = bool(debug_mode)
+        self.asset_store: LocalAssetStore = asset_store if asset_store is not None else get_default_asset_store()
         self.audio_gateway_url = (
             audio_gateway_url
             if audio_gateway_url is not None
@@ -3833,14 +3836,45 @@ class AlfredAdminContext:
         width: int = 320,
         height: int = 320,
     ) -> tuple[bytes, str]:
-        """Read-only, vault-isolated proxy for archived chat image thumbnails & full photos via Synapse RO gateway."""
+        """Vault-isolated media loader: checks persistent local disk (`/data/assets`) FIRST, downloading from Synapse at most once."""
         _SAFE_IMAGE_MIMES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"})
         meta = self.pg.get_archived_message_media(int(msg_id), include_vaults=self.debug_mode)
         if meta is None or not meta.get("media_url"):
             raise FileNotFoundError(f"Brak zapisanego zdjęcia dla wiadomości #{msg_id}")
-        mxc_url = str(meta["media_url"])
-        if not mxc_url.startswith("mxc://"):
+        raw_url = str(meta["media_url"]).strip()
+
+        # 1. Persistent local:// asset (Signal receipts/photos, Messenger ZIP exports, migrated media)
+        if raw_url.startswith(LOCAL_URI_PREFIX):
+            asset = self.asset_store.resolve_asset(raw_url)
+            if asset is None:
+                raise FileNotFoundError(f"Brak lokalnego pliku zdjęcia dla wiadomości #{msg_id}")
+            eff_mime = (asset.mime or meta.get("media_mime") or "image/jpeg").split(";", 1)[0].strip().lower()
+            if eff_mime not in _SAFE_IMAGE_MIMES:
+                raise PermissionError(f"Zablokowany typ MIME media: {eff_mime!r}")
+            raw_bytes = asset.abs_path.read_bytes()
+            if thumbnail:
+                return self.asset_store.get_or_create_thumbnail(
+                    raw_bytes, eff_mime, cache_key=asset.rel_path, width=width, height=height
+                )
+            return raw_bytes, eff_mime
+
+        if not raw_url.startswith("mxc://"):
             raise FileNotFoundError(f"Nieobsługiwany adres media dla wiadomości #{msg_id}")
+
+        # 2. Check persistent local cache by deterministic source_key(mxc_url) -> ZERO Synapse network traffic!
+        cached = self.asset_store.find_by_source(raw_url, categories=("chats", "receipts", "media"))
+        if cached is not None:
+            eff_mime = (cached.mime or meta.get("media_mime") or "image/jpeg").split(";", 1)[0].strip().lower()
+            if eff_mime not in _SAFE_IMAGE_MIMES:
+                raise PermissionError(f"Zablokowany typ MIME media: {eff_mime!r}")
+            raw_bytes = cached.abs_path.read_bytes()
+            if thumbnail:
+                return self.asset_store.get_or_create_thumbnail(
+                    raw_bytes, eff_mime, cache_key=raw_url, width=width, height=height
+                )
+            return raw_bytes, eff_mime
+
+        # 3. Cache miss -> download full photo ONCE from Synapse RO gateway, persist permanently to /data/assets!
         if self.matrix_ro_client is None:
             raise RuntimeError("Brak skonfigurowanego klienta MATRIX_RO_URL")
         accounts = parse_matrix_sync_accounts(os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
@@ -3854,11 +3888,9 @@ class AlfredAdminContext:
         for tok in ordered_tokens:
             try:
                 data, mime = self.matrix_ro_client.download_mxc_media(
-                    mxc_url,
+                    raw_url,
                     token=tok,
-                    thumbnail=thumbnail,
-                    width=width,
-                    height=height,
+                    thumbnail=False,
                     max_bytes=12 * 1024 * 1024,
                 )
                 eff_mime = (mime or meta.get("media_mime") or "image/jpeg").split(";", 1)[0].strip().lower()
@@ -3868,14 +3900,187 @@ class AlfredAdminContext:
                         eff_mime = stored_mime
                     else:
                         raise PermissionError(f"Zablokowany typ MIME media: {eff_mime!r}")
+                try:
+                    self.asset_store.save_bytes(
+                        data,
+                        category="chats",
+                        mime=eff_mime,
+                        source_ref=raw_url,
+                        metadata={
+                            "msg_id": int(msg_id),
+                            "platform": meta.get("platform"),
+                            "chat_name": meta.get("chat_name"),
+                        },
+                    )
+                except Exception as save_exc:
+                    log.debug("Could not cache chat photo #%s locally: %s", msg_id, save_exc)
+                if thumbnail:
+                    return self.asset_store.get_or_create_thumbnail(
+                        data, eff_mime, cache_key=raw_url, width=width, height=height
+                    )
                 return data, eff_mime
             except (PermissionError, FileNotFoundError):
                 raise
             except Exception as exc:
                 last_exc = exc
+                if thumbnail:
+                    # Graceful fallback to Synapse thumbnail if full download failed
+                    try:
+                        tdata, tmime = self.matrix_ro_client.download_mxc_media(
+                            raw_url,
+                            token=tok,
+                            thumbnail=True,
+                            width=width,
+                            height=height,
+                            max_bytes=4 * 1024 * 1024,
+                        )
+                        teff = (tmime or meta.get("media_mime") or "image/jpeg").split(";", 1)[0].strip().lower()
+                        if teff in _SAFE_IMAGE_MIMES and tdata:
+                            try:
+                                self.asset_store.save_bytes(
+                                    tdata,
+                                    category="chats",
+                                    mime=teff,
+                                    source_ref=raw_url,
+                                    metadata={"msg_id": int(msg_id), "fallback_thumbnail": True},
+                                )
+                            except Exception:
+                                pass
+                            return tdata, teff
+                    except Exception:
+                        pass
         if last_exc is not None:
             raise FileNotFoundError(f"Nie udało się pobrać zdjęcia z Synapse: {last_exc}") from last_exc
         raise FileNotFoundError(f"Brak dostępu do zdjęcia #{msg_id}")
+
+    def get_assets_status(self) -> dict[str, Any]:
+        """Return persistent local asset storage summary + count of archived chat photos cached vs pending."""
+        summary = self.asset_store.summary()
+        media_total = 0
+        media_local_uri = 0
+        media_cached = 0
+        media_pending = 0
+        if hasattr(self.pg, "_tx"):
+            try:
+                with self.pg._tx() as cur:
+                    cur.execute(
+                        """
+                        SELECT DISTINCT media_url
+                        FROM messages_archive
+                        WHERE media_url IS NOT NULL AND media_url <> ''
+                        """
+                    )
+                    urls = [str(r[0]).strip() for r in cur.fetchall() if r[0]]
+                media_total = len(urls)
+                for u in urls:
+                    if u.startswith(LOCAL_URI_PREFIX):
+                        media_local_uri += 1
+                        if self.asset_store.resolve_asset(u) is not None:
+                            media_cached += 1
+                        else:
+                            media_pending += 1
+                    elif u.startswith("mxc://"):
+                        if self.asset_store.find_by_source(u, categories=("chats", "receipts", "media")) is not None:
+                            media_cached += 1
+                        else:
+                            media_pending += 1
+            except Exception as exc:
+                log.debug("Could not compute archived media cache coverage: %s", exc)
+        return {
+            **summary,
+            "archived_media_unique": media_total,
+            "archived_media_local_uri": media_local_uri,
+            "archived_media_cached": media_cached,
+            "archived_media_pending": media_pending,
+            "receipts_recent": self.asset_store.list_receipts(limit=10),
+        }
+
+    def sync_missing_chat_assets(self, *, limit: int = 200) -> dict[str, Any]:
+        """Download any uncached `mxc://` chat photos into `/data/assets/chats/` once so they survive container/bridge rebuilds."""
+        lim = max(1, min(int(limit or 200), 2000))
+        if self.matrix_ro_client is None:
+            raise RuntimeError("Brak skonfigurowanego klienta MATRIX_RO_URL")
+        accounts = parse_matrix_sync_accounts(os.environ.get("MATRIX_SYNC_ACCOUNTS", ""))
+        if not accounts:
+            raise RuntimeError("Brak tokenów MATRIX_SYNC_ACCOUNTS")
+
+        rows: list[tuple[int, str, str, str, str, str]] = []
+        with self.pg._tx() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT ON (media_url)
+                       msg_id, media_url, COALESCE(media_mime, 'image/jpeg'),
+                       COALESCE(owner_user_id, 'przemek'), COALESCE(platform, ''), COALESCE(chat_name, '')
+                FROM messages_archive
+                WHERE media_url LIKE 'mxc://%%'
+                ORDER BY media_url, sent_at DESC
+                """
+            )
+            rows = [(int(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]), str(r[5])) for r in cur.fetchall()]
+
+        already_cached = 0
+        downloaded = 0
+        failed = 0
+        total_bytes = 0
+        pending_rows: list[tuple[int, str, str, str, str, str]] = []
+        for row in rows:
+            if self.asset_store.find_by_source(row[1], categories=("chats", "receipts", "media")) is not None:
+                already_cached += 1
+            else:
+                pending_rows.append(row)
+
+        batch = pending_rows[:lim]
+        with self._job_tracker().track(
+            kind="assets_sync",
+            label="Lokalne buforowanie zdjęć z czatów",
+            detail=f"Do pobrania: {len(batch)} (już na dysku: {already_cached})",
+            tab="system",
+            subtab="config",
+            severity="blue",
+        ) as jh:
+            for idx, (mid, mxc_url, mime_hint, owner, platform, chat_name) in enumerate(batch, start=1):
+                ordered_tokens = [tok for u, tok in accounts if u.lower() == owner.lower()] + [
+                    tok for u, tok in accounts if u.lower() != owner.lower()
+                ]
+                ok = False
+                for tok in ordered_tokens:
+                    try:
+                        data, dl_mime = self.matrix_ro_client.download_mxc_media(
+                            mxc_url, token=tok, thumbnail=False, max_bytes=12 * 1024 * 1024
+                        )
+                        if not data:
+                            continue
+                        eff_mime = (dl_mime or mime_hint or "image/jpeg").split(";", 1)[0].strip().lower()
+                        self.asset_store.save_bytes(
+                            data,
+                            category="chats",
+                            mime=eff_mime,
+                            source_ref=mxc_url,
+                            metadata={"msg_id": mid, "platform": platform, "chat_name": chat_name},
+                        )
+                        downloaded += 1
+                        total_bytes += len(data)
+                        ok = True
+                        break
+                    except Exception:
+                        continue
+                if not ok:
+                    failed += 1
+                if idx % 10 == 0 or idx == len(batch):
+                    jh.update(detail=f"{idx}/{len(batch)} • zapisano: {downloaded}, błędów: {failed}")
+            jh.finish_detail = f"Zapisano lokalnie: {downloaded} ({round(total_bytes / (1024 * 1024), 2)} MiB), już obecne: {already_cached}, błędów: {failed}"
+
+        return {
+            "ok": True,
+            "total_mxc_unique": len(rows),
+            "already_cached": already_cached,
+            "attempted": len(batch),
+            "downloaded": downloaded,
+            "failed": failed,
+            "remaining": max(0, len(pending_rows) - len(batch)),
+            "downloaded_mib": round(total_bytes / (1024 * 1024), 2),
+            "assets": self.get_assets_status(),
+        }
 
     def bridges_accounts_summary(self) -> dict[str, Any]:
         """Unified visual summary of paired WhatsApp, Messenger, and Signal accounts + archive stats & chat scopes."""
@@ -9707,6 +9912,29 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                     self._send_json(ctx.ext.get_person_match_suggestions(limit=lim))
                 elif path == "/api/backup/status":
                     self._send_json(ctx.ext.get_backup_status())
+                elif path == "/api/backup/components":
+                    self._send_json(ctx.ext.get_backup_overview())
+                elif path == "/api/backup/archive/status":
+                    self._send_json(ctx.ext.get_archive_backup_job_status())
+                elif path == "/api/backup/archive/download":
+                    fname = (qs.get("file") or qs.get("filename") or [""])[0].strip()
+                    arch_path = ctx.ext.resolve_host_archive_path(fname)
+                    fsize = arch_path.stat().st_size
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/gzip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{arch_path.name}"')
+                    self.send_header("Content-Length", str(fsize))
+                    self.send_header("Cache-Control", "no-store")
+                    self.end_headers()
+                    with arch_path.open("rb") as fh:
+                        while True:
+                            chunk = fh.read(512 * 1024)
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                    return
+                elif path == "/api/assets/status":
+                    self._send_json(ctx.get_assets_status())
                 elif path == "/api/backup/export":
                     snap = ctx.ext.export_config_snapshot()
                     raw_b = json.dumps(snap, ensure_ascii=False, indent=2).encode("utf-8")
@@ -9803,6 +10031,21 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             self.end_headers()
                         else:
                             self._send_json(resp)
+                    return
+
+                if path == "/api/backup/archive/upload":
+                    qs = urllib.parse.parse_qs(parsed.query)
+                    length = int(self.headers.get("Content-Length", "0") or 0)
+                    if length <= 0:
+                        raise ValueError("Przesłany plik archiwum jest pusty")
+                    if length > 500 * 1024 * 1024:
+                        raise ValueError("Archiwum przekracza limit 500 MiB dla przesyłania przez przeglądarkę (dla większych użyj CLI alfred_backup.sh)")
+                    raw_arch = self.rfile.read(length)
+                    res = ctx.ext.save_uploaded_archive(
+                        raw_arch,
+                        filename=(qs.get("filename") or ["uploaded-backup.tar.gz"])[0],
+                    )
+                    self._send_json(res)
                     return
 
                 if path == "/api/bridges/messenger/import-file":
@@ -11097,6 +11340,20 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                             speak=bool(body.get("speak", False)),
                         )
                     )
+                elif path == "/api/assets/sync":
+                    self._send_json(ctx.sync_missing_chat_assets(limit=int(body.get("limit") or 200)))
+                elif path == "/api/backup/archive/create":
+                    self._send_json(ctx.ext.create_selective_backup_archive(body))
+                elif path == "/api/backup/archive/inspect":
+                    self._send_json(ctx.ext.inspect_selective_archive(body))
+                elif path == "/api/backup/archive/restore":
+                    self._send_json(ctx.ext.restore_selective_archive(body))
+                elif path == "/api/backup/archive/delete":
+                    fnames = body.get("filenames")
+                    if not isinstance(fnames, list):
+                        one = str(body.get("filename") or body.get("file") or "").strip()
+                        fnames = [one] if one else []
+                    self._send_json(ctx.ext.delete_host_archives([str(x) for x in fnames]))
                 elif path == "/api/backup/import":
                     snap = body.get("snapshot") if isinstance(body.get("snapshot"), dict) else body
                     self._send_json(

@@ -286,6 +286,8 @@ services:
       ALFRED_BACKFILL_DAYS: ${ALFRED_BACKFILL_DAYS:-90}
       ALFRED_STT_MODELS_DIR: /models/stt
       ALFRED_STT_GUARD_MODE: ${ALFRED_STT_GUARD_MODE:-guarded}
+      ALFRED_ASSETS_DIR: /data/assets
+      ALFRED_BACKUPS_DIR: /data/backups
       ALFRED_ENV_FILE: /config/.env
       HF_HUB_OFFLINE: "1"
       ALFRED_CALENDAR_ICS_URLS: ${ALFRED_CALENDAR_ICS_URLS:-}
@@ -293,6 +295,8 @@ services:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
       - ${ALFRED_VOICEPRINTS_DIR:-./data/voiceprints}:/data/voiceprints
+      - ${ALFRED_ASSETS_DIR_HOST:-./data/assets}:/data/assets
+      - ${ALFRED_BACKUPS_DIR_HOST:-./data/backups}:/data/backups
       - ./.env:/config/.env:ro
     depends_on:
       redis:
@@ -419,10 +423,16 @@ services:
       ALFRED_RESIDENT_PHONES: ${ALFRED_RESIDENT_PHONES:-przemek:+48665763670,marta:+48517459221}
       ALFRED_HOUSEHOLD_CHAT_KEYWORDS: ${ALFRED_HOUSEHOLD_CHAT_KEYWORDS:-}
       ALFRED_BACKFILL_DAYS: ${ALFRED_BACKFILL_DAYS:-90}
+      ALFRED_ASSETS_DIR: /data/assets
+      ALFRED_BACKUPS_DIR: /data/backups
+      POSTGRES_USER: ${POSTGRES_USER:-alfred}
+      POSTGRES_DB: ${POSTGRES_DB:-alfred}
     volumes:
       - ../..:/app:ro
       - ${MODELS_DIR:-/srv/models}:/models:ro
       - ${ALFRED_VOICEPRINTS_DIR:-./data/voiceprints}:/data/voiceprints
+      - ${ALFRED_ASSETS_DIR_HOST:-./data/assets}:/data/assets
+      - ${ALFRED_BACKUPS_DIR_HOST:-./data/backups}:/data/backups
       - ./.env:/config/.env
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:

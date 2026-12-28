@@ -3317,21 +3317,109 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
           <div class="card">
             <div class="card-header">
               <div>
-                <h2>💾 Backup i odtwarzanie konfiguracji (Snapshoty)</h2>
-                <div class="muted-note mt-4">Eksportuj lub przywróć <strong>Katalog osób</strong>, <strong>zakresy czatów</strong> i niepoufne ustawienia <code>.env</code> (nigdy nie eksportuje kluczy API ani tokenów), albo pobierz pełny dump SQL bazy PostgreSQL.</div>
+                <h2>🖼️ Lokalne assety (zdjęcia czatów, paragony, głosówki)</h2>
+                <div class="muted-note mt-4">Wszystkie pobrane media i paragony zapisują się trwale na hoście (<code>deploy/alfred-vm/data/assets</code> ↔ <code>/data/assets</code>), przetrwają restart i przebudowę kontenera i nie są pobierane ponownie z mostków.</div>
+              </div>
+              <span id="assets-status-pill" class="pill pill-muted">Sprawdzanie…</span>
+            </div>
+            <div id="assets-stats-bar" class="dbg-pills mt-4"></div>
+            <div class="btn-row mt-8">
+              <button type="button" id="btn-assets-sync-200" class="btn btn-secondary btn-sm">📥 Zbuforuj lokalnie brakujące zdjęcia z czatów (do 200)</button>
+              <button type="button" id="btn-assets-sync-all" class="btn btn-secondary btn-sm">📥 Zbuforuj wszystkie (do 2000)</button>
+              <button type="button" id="btn-assets-refresh" class="btn btn-secondary btn-sm">↻ Odśwież</button>
+            </div>
+            <div id="assets-sync-status" class="mt-8"></div>
+          </div>
+
+          <div class="card mt-12">
+            <div class="card-header">
+              <div>
+                <h2>📦 Selektywny backup Alfreda (pojedyncze archiwum <code>.tar.gz</code> na hoście)</h2>
+                <div class="muted-note mt-4">Wybierz dokładne komponenty (konfiguracja, integracje, pamięć L1–L3, historia czatów, biometria, lokalne assety itd.) i zapisz jako pojedyncze archiwum <code>.tar.gz</code> z weryfikacją SHA-256 w <code>deploy/alfred-vm/data/backups/</code> — z panelu admina lub z terminala.</div>
               </div>
               <span id="backup-status-pill" class="pill pill-muted">Sprawdzanie…</span>
             </div>
             <div id="backup-stats-bar" class="dbg-pills mt-4"></div>
-            <div class="btn-row mt-12">
-              <a href="/api/backup/export" class="btn btn-primary btn-sm" download>⬇️ Pobierz snapshot JSON (bez sekretów)</a>
-              <a href="/api/backup/pg-dump" class="btn btn-secondary btn-sm" download>🐘 Pobierz pełny dump PostgreSQL (.sql)</a>
-              <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
-                ⬆️ Wczytaj snapshot JSON (Podgląd / Import)
-                <input type="file" id="backup-import-file" accept=".json,application/json" style="display:none" />
-              </label>
+
+            <div class="btn-row mt-12" id="backup-presets-bar">
+              <span class="muted-note" style="margin-right:4px">Presety:</span>
+              <button type="button" class="btn btn-secondary btn-sm" data-bk-preset="full">📦 Pełny (wszystko)</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-bk-preset="core_no_media">⚡ Lekki (bez mediów)</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-bk-preset="config_and_integrations">⚙️ Konfiguracja + Integracje</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-bk-preset="memory_and_chats">🧠 Pamięć L1–L3 + Czaty</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-bk-preset="media_and_biometrics">🖼️ Assety + Biometria</button>
             </div>
-            <div id="backup-import-preview" class="mt-8"></div>
+
+            <div id="backup-components-grid" class="grid-3 mt-12" style="gap:8px"></div>
+
+            <div class="btn-row mt-12" style="flex-wrap:wrap;gap:12px;align-items:center">
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="bk-opt-secrets" checked />
+                <span>🔐 Dołącz sekrety (<code>.env</code>)</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="bk-opt-bridges" checked />
+                <span>🔌 Dołącz sesje i bazy mostków (WA / Messenger / Signal)</span>
+              </label>
+              <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer">
+                <input type="checkbox" id="bk-opt-thumbs" />
+                <span>🖼️ Dołącz miniatury (<code>thumbs/</code>)</span>
+              </label>
+              <input type="text" id="bk-opt-tag" placeholder="Opcjonalny tag (np. przed-zmiana)" style="max-width:230px" />
+              <button type="button" id="btn-bk-create-archive" class="btn btn-primary btn-sm">📦 Utwórz archiwum na hoście</button>
+            </div>
+            <div id="bk-create-status" class="mt-8"></div>
+
+            <div class="mt-12" style="padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:rgba(15,23,42,.45)">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="muted-note">💻 Odpowiednik z terminala na hoście (działa także gdy <code>admin-ui</code> jest zatrzymany):</span>
+                <button type="button" id="btn-bk-copy-cli" class="btn btn-secondary btn-sm">📋 Kopiuj polecenie</button>
+              </div>
+              <pre id="bk-cli-preview" style="margin:6px 0 0;white-space:pre-wrap;word-break:break-all;font-size:12px;color:var(--accent)"></pre>
+            </div>
+
+            <div class="mt-12">
+              <div class="card-header" style="padding:0;margin-bottom:8px;border:none">
+                <h3 style="margin:0">🗄️ Archiwa zapisane na hoście (<code>deploy/alfred-vm/data/backups/</code>)</h3>
+                <div class="btn-row">
+                  <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
+                    ⬆️ Wgraj archiwum <code>.tar.gz</code>
+                    <input type="file" id="bk-upload-archive-file" accept=".tar.gz,.tgz,application/gzip" style="display:none" />
+                  </label>
+                  <button type="button" id="btn-bk-archives-refresh" class="btn btn-secondary btn-sm">↻ Odśwież listę</button>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Data</th>
+                      <th>Archiwum</th>
+                      <th>Komponenty</th>
+                      <th>Rozmiar</th>
+                      <th>Akcje</th>
+                    </tr>
+                  </thead>
+                  <tbody id="backup-archives-tbody">
+                    <tr><td colspan="5" class="muted-note">Ładowanie listy archiwów…</td></tr>
+                  </tbody>
+                </table>
+              </div>
+              <div id="bk-restore-panel" class="mt-8"></div>
+            </div>
+
+            <details class="mt-12" style="border-top:1px solid var(--border);padding-top:10px">
+              <summary style="cursor:pointer;font-weight:600">⚙️ Klasyczny eksport lekki: Snapshot JSON (bez sekretów) i surowy pg_dump (.sql)</summary>
+              <div class="btn-row mt-8">
+                <a href="/api/backup/export" class="btn btn-secondary btn-sm" download>⬇️ Pobierz snapshot JSON (bez sekretów)</a>
+                <a href="/api/backup/pg-dump" class="btn btn-secondary btn-sm" download>🐘 Pobierz pełny dump PostgreSQL (.sql)</a>
+                <label class="btn btn-secondary btn-sm" style="cursor:pointer;margin:0">
+                  ⬆️ Wczytaj snapshot JSON (Podgląd / Import)
+                  <input type="file" id="backup-import-file" accept=".json,application/json" style="display:none" />
+                </label>
+              </div>
+              <div id="backup-import-preview" class="mt-8"></div>
+            </details>
           </div>
         
           <div class="card mt-12">

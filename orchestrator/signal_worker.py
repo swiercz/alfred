@@ -37,6 +37,7 @@ from typing import Any, Callable
 
 from audio.stt import parse_wake_utterance
 
+from .asset_store import LocalAssetStore, StoredAsset, get_default_asset_store
 from .connectors import CalendarConnector, SignalConnector, encode_signal_api_group_id
 from .fast_retrieval import FastMemoryRetriever
 from .message_bridges import decode_audio_bytes_to_pcm16, epoch_to_utc, parse_resident_phones, resolve_chat_scope
@@ -305,6 +306,7 @@ class SignalChatWorker:
         person_registry_provider: Callable[[], PersonRegistry] | None = None,
         calendar_connector: CalendarConnector | None = None,
         stt_factory: Callable[[], Any] | None = None,
+        asset_store: LocalAssetStore | None = None,
         max_message_age_s: float = 180.0,
     ) -> None:
         self.signal = signal_connector
@@ -316,6 +318,7 @@ class SignalChatWorker:
         self.calendar = calendar_connector
         self._stt_factory = stt_factory
         self._stt_backend: Any = None
+        self.asset_store: LocalAssetStore = asset_store if asset_store is not None else get_default_asset_store()
         self.max_message_age_s = float(max_message_age_s)
 
         self._lock = threading.Lock()
@@ -457,12 +460,53 @@ class SignalChatWorker:
             pass
         return None
 
+    def _download_or_load_attachment(
+        self,
+        att: dict[str, Any],
+        *,
+        category: str,
+        default_mime: str,
+        metadata: dict[str, Any] | None = None,
+    ) -> tuple[bytes, StoredAsset | None]:
+        """Download a Signal attachment ONCE and persist it permanently in LocalAssetStore."""
+        att_id = str(att.get("id") or "").strip()
+        if not att_id:
+            return b"", None
+        ctype = str(att.get("contentType") or default_mime).split(";", 1)[0].strip().lower() or default_mime
+        src_ref = f"signal:{att_id}"
+        cached = self.asset_store.find_by_source(src_ref, categories=(category, "receipts", "chats", "voice"))
+        if cached is not None:
+            try:
+                return cached.abs_path.read_bytes(), cached
+            except OSError:
+                pass
+        raw = self.signal.download_attachment(att_id)
+        if not raw:
+            return b"", None
+        stored: StoredAsset | None = None
+        try:
+            meta = dict(metadata or {})
+            if att.get("filename"):
+                meta["filename"] = str(att.get("filename"))[:160]
+            stored = self.asset_store.save_bytes(
+                raw,
+                category=category,
+                mime=ctype,
+                source_ref=src_ref,
+                metadata=meta,
+            )
+        except Exception as exc:
+            log.debug("Could not persist Signal attachment %s locally: %s", att_id, exc)
+        return raw, stored
+
     def _transcribe_voice_attachment(self, att: dict[str, Any]) -> str:
         att_id = str(att.get("id") or "").strip()
         if not att_id:
             return ""
         try:
-            raw = self.signal.download_attachment(att_id)
+            raw, _stored = self._download_or_load_attachment(att, category="voice", default_mime="audio/aac")
+            if not raw:
+                return ""
             pcm16 = decode_audio_bytes_to_pcm16(raw, timeout_s=20.0)
             if len(pcm16) < 640:
                 return ""
@@ -476,17 +520,36 @@ class SignalChatWorker:
             log.warning("Signal voice attachment %s transcription failed: %s", att_id, exc)
             return ""
 
-    def _handle_receipt_attachment(self, att: dict[str, Any]) -> str | None:
+    def _handle_receipt_attachment(
+        self,
+        att: dict[str, Any],
+        *,
+        out_asset: list[StoredAsset] | None = None,
+    ) -> str | None:
         att_id = str(att.get("id") or "").strip()
         ctype = str(att.get("contentType") or "image/jpeg").split(";", 1)[0].strip().lower()
         if not att_id or not ctype.startswith("image/"):
             return None
         try:
-            raw = self.signal.download_attachment(att_id)
+            raw, stored = self._download_or_load_attachment(
+                att,
+                category="receipts",
+                default_mime=ctype,
+                metadata={"platform": "signal", "kind": "receipt"},
+            )
+            if stored is not None and out_asset is not None:
+                out_asset.append(stored)
+            if not raw:
+                return None
             b64 = base64.b64encode(raw).decode("ascii")
             parsed = SignalConnector.parse_receipt_locally(self.turn_handler.local_llm, b64, mime=ctype)
             if not isinstance(parsed, dict) or not parsed:
                 return None
+            if stored is not None:
+                try:
+                    self.asset_store.update_metadata(stored.local_uri, {"receipt": parsed})
+                except Exception:
+                    pass
             store = parsed.get("store") or parsed.get("merchant") or "Sklep"
             total = parsed.get("total") or parsed.get("total_amount") or "?"
             date_str = parsed.get("date") or ""
@@ -515,8 +578,11 @@ class SignalChatWorker:
         group_info: dict[str, Any] | None,
         text: str,
         kind: str = "text",
+        media_url: str | None = None,
+        media_mime: str | None = None,
     ) -> None:
-        if not hasattr(self.pg, "save_archived_message") or not text.strip():
+        eff_content = (text or "").strip() or ("[Zdjęcie]" if media_url else "")
+        if not hasattr(self.pg, "save_archived_message") or not eff_content:
             return
         try:
             ts_raw = msg.get("timestamp")
@@ -591,8 +657,10 @@ class SignalChatWorker:
                 owner_user_id=owner_id,
                 scope=scope,
                 kind=kind,
-                content=text,
+                content=eff_content,
                 sent_at=sent_at,
+                media_url=media_url,
+                media_mime=media_mime,
             )
         except Exception as exc:
             log.debug("Signal message archive skipped: %s", exc)
@@ -673,14 +741,16 @@ class SignalChatWorker:
                     self._archive_message(msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=group_info, text=raw_text)
                 return {"action": "archived_stale", "age_s": round(age_s, 1)}
 
-        # 3. Handle audio/image attachments locally if present
+        # 3. Handle audio/image attachments locally if present (and persist every asset locally!)
         eff_text = raw_text
         msg_kind = "text"
         receipt_reply: str | None = None
+        saved_media_url: str | None = None
+        saved_media_mime: str | None = None
         for att in attachments:
             if not isinstance(att, dict):
                 continue
-            ct = str(att.get("contentType") or "").lower()
+            ct = str(att.get("contentType") or "").split(";", 1)[0].strip().lower()
             if ct.startswith("audio/") and not eff_text:
                 transcribed = self._transcribe_voice_attachment(att)
                 if transcribed:
@@ -690,9 +760,26 @@ class SignalChatWorker:
                 msg_kind = "image"
                 # Only auto-parse receipt in 1:1 private chat or when text mentions receipt/paragon
                 if is_nts or (not is_group and not is_linked_resident_phone) or _RECEIPT_RE.search(eff_text):
-                    receipt_reply = self._handle_receipt_attachment(att)
+                    asset_holder: list[StoredAsset] = []
+                    receipt_reply = self._handle_receipt_attachment(att, out_asset=asset_holder)
+                    if asset_holder and not saved_media_url:
+                        saved_media_url = asset_holder[0].local_uri
+                        saved_media_mime = asset_holder[0].mime
+                else:
+                    try:
+                        _raw_img, stored_img = self._download_or_load_attachment(
+                            att,
+                            category="chats",
+                            default_mime=ct or "image/jpeg",
+                            metadata={"platform": "signal", "group_id": gid or None},
+                        )
+                        if stored_img is not None and not saved_media_url:
+                            saved_media_url = stored_img.local_uri
+                            saved_media_mime = stored_img.mime
+                    except Exception as exc:
+                        log.debug("Signal image local persistence skipped: %s", exc)
 
-        if not eff_text and not receipt_reply:
+        if not eff_text and not receipt_reply and not saved_media_url:
             return {"action": "ignored_empty"}
 
         # 4. Determine channel, trigger rules, and privacy mode
@@ -717,7 +804,15 @@ class SignalChatWorker:
                 return {"action": "ignored_group_off", "group_id": api_gid}
             if cfg.get("archive_incoming", True):
                 self._archive_message(
-                    msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=group_info, text=eff_text, kind=msg_kind
+                    msg=msg,
+                    sender=sender,
+                    owner_id=owner_id,
+                    reg=reg,
+                    group_info=group_info,
+                    text=eff_text or (receipt_reply or ""),
+                    kind=msg_kind,
+                    media_url=saved_media_url,
+                    media_mime=saved_media_mime,
                 )
             if gmode == "archive_only":
                 return {"action": "archived_only", "group_id": api_gid}
@@ -768,7 +863,15 @@ class SignalChatWorker:
                 return {"action": "ignored_non_resident"}
             if cfg.get("archive_incoming", True):
                 self._archive_message(
-                    msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=None, text=eff_text, kind=msg_kind
+                    msg=msg,
+                    sender=sender,
+                    owner_id=owner_id,
+                    reg=reg,
+                    group_info=None,
+                    text=eff_text or (receipt_reply or ""),
+                    kind=msg_kind,
+                    media_url=saved_media_url,
+                    media_mime=saved_media_mime,
                 )
             mentioned, stripped = strip_signal_mention(eff_text)
             question = stripped if (mentioned and stripped) else eff_text
@@ -784,7 +887,15 @@ class SignalChatWorker:
                 # Linked to Przemek's own phone -> NEVER interrupt normal 1:1 chats unless explicitly invoked with "Alfred, ..."!
                 if cfg.get("archive_incoming", True):
                     self._archive_message(
-                        msg=msg, sender=sender, owner_id=owner_id, reg=reg, group_info=None, text=eff_text, kind=msg_kind
+                        msg=msg,
+                        sender=sender,
+                        owner_id=owner_id,
+                        reg=reg,
+                        group_info=None,
+                        text=eff_text or (receipt_reply or ""),
+                        kind=msg_kind,
+                        media_url=saved_media_url,
+                        media_mime=saved_media_mime,
                     )
                 if not cfg.get("dm_mention_enabled", True):
                     return {"action": "archived_dm_only"}
@@ -812,7 +923,15 @@ class SignalChatWorker:
                     return {"action": "ignored_non_resident_dm"}
                 if cfg.get("archive_incoming", True):
                     self._archive_message(
-                        msg=msg, sender=sender, owner_id=sender.person_id, reg=reg, group_info=None, text=eff_text, kind=msg_kind
+                        msg=msg,
+                        sender=sender,
+                        owner_id=sender.person_id,
+                        reg=reg,
+                        group_info=None,
+                        text=eff_text or (receipt_reply or ""),
+                        kind=msg_kind,
+                        media_url=saved_media_url,
+                        media_mime=saved_media_mime,
                     )
                 mentioned, stripped = strip_signal_mention(eff_text)
                 question = stripped if (mentioned and stripped) else eff_text

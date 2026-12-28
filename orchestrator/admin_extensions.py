@@ -21,6 +21,7 @@ import math
 import os
 import re
 import sys
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -32,6 +33,18 @@ from pathlib import Path
 from typing import Any
 
 from audio.speaker_id import cosine_similarity
+from orchestrator.backup_manager import (
+    BACKUP_PRESETS,
+    DockerBackupTransport,
+    _sanitize_archive_filename,
+    create_backup_archive,
+    delete_host_archive,
+    get_components_inventory,
+    inspect_backup_archive,
+    list_host_archives,
+    resolve_default_backups_dir,
+    restore_backup_archive,
+)
 from orchestrator.connectors import parse_calendar_feed_spec, parse_ics_events
 from orchestrator.privacy import HouseMode, L3Fact, PrivacyState, filter_l3_facts
 from orchestrator.proactive import parse_known_places_travel
@@ -347,6 +360,18 @@ class AdminExtensions:
         self._telemetry_cache: tuple[float, dict[str, Any]] | None = None
         self._gw_status_cache: tuple[float, dict[str, Any]] | None = None
         self._sidebar_badges_cache: tuple[float, dict[str, int]] | None = None
+        self._archive_backup_lock = threading.Lock()
+        self._archive_backup_state: dict[str, Any] = {
+            "running": False,
+            "action": None,
+            "phase": "idle",
+            "status": "idle",
+            "detail": "",
+            "started_at": None,
+            "finished_at": None,
+            "result": None,
+            "error": None,
+        }
 
     # ------------------------------------------------------------------
     # Telemetry Recording Hook (lightweight Redis ring buffer, max 400)
@@ -3060,6 +3085,8 @@ class AdminExtensions:
             except Exception:
                 pass
         bio_sum = self.ctx.biometrics_storage_summary()
+        assets_sum = self.ctx.asset_store.summary() if hasattr(self.ctx, "asset_store") else {"total_files": 0, "total_bytes": 0, "total_mib": 0.0}
+        host_archives = list_host_archives()
         return {
             "timestamp": dt.datetime.now().astimezone().isoformat(),
             "postgres_size_bytes": db_bytes,
@@ -3067,6 +3094,11 @@ class AdminExtensions:
             "counts": counts,
             "voiceprints_size_bytes": int(bio_sum.get("size_bytes") or 0),
             "voiceprints_samples": int(bio_sum.get("wav_samples") or 0),
+            "assets_size_bytes": int(assets_sum.get("total_bytes") or 0),
+            "assets_size_mib": float(assets_sum.get("total_mib") or 0.0),
+            "assets_files": int(assets_sum.get("total_files") or 0),
+            "host_archives_count": len(host_archives),
+            "host_archives_bytes": sum(int(a.get("size_bytes") or 0) for a in host_archives),
             "secrets_excluded_from_json_export": True,
         }
 
@@ -3349,6 +3381,310 @@ class AdminExtensions:
             raise RuntimeError(stderr_buf.getvalue().decode("utf-8", errors="replace")[:250])
         fname = f"alfred-pg-backup-{dt.datetime.now().strftime('%Y%m%d-%H%M%S')}.sql"
         return sql_bytes, fname
+
+    # ------------------------------------------------------------------
+    # 15b. Selective Single-Archive Host Backups (.tar.gz) & Local Assets
+    # ------------------------------------------------------------------
+
+    def _backup_transport(self) -> DockerBackupTransport:
+        sock = getattr(getattr(self.ctx, "docker", None), "socket_path", "/var/run/docker.sock")
+        return DockerBackupTransport(
+            socket_path=sock,
+            pg_user=os.environ.get("POSTGRES_USER", "alfred"),
+            pg_db=os.environ.get("POSTGRES_DB", "alfred"),
+        )
+
+    def _backup_paths(self) -> dict[str, Path]:
+        env_path = getattr(getattr(self.ctx, "env_mgr", None), "path", None)
+        assets_root = getattr(getattr(self.ctx, "asset_store", None), "root", None)
+        sroot = self.ctx._voiceprint_samples_root() if hasattr(self.ctx, "_voiceprint_samples_root") else None
+        vp_dir = sroot.parent if sroot is not None else None
+        return {
+            "backups_dir": resolve_default_backups_dir(),
+            "env_file": Path(env_path) if env_path else Path(os.environ.get("ALFRED_ENV_FILE", "/config/.env")),
+            "assets_dir": Path(assets_root) if assets_root else Path(os.environ.get("ALFRED_ASSETS_DIR", "/data/assets")),
+            "voiceprints_dir": Path(vp_dir) if vp_dir else Path(os.environ.get("ALFRED_VOICEPRINTS_FILE", "/data/voiceprints/profiles.json")).parent,
+        }
+
+    def get_backup_overview(self) -> dict[str, Any]:
+        """Return all 12 selectable backup components with live counts/sizes, presets, host archives, and local assets status."""
+        paths = self._backup_paths()
+        tr = self._backup_transport()
+        inv = get_components_inventory(
+            pg=self.ctx.pg,
+            assets_dir=paths["assets_dir"],
+            voiceprints_dir=paths["voiceprints_dir"],
+            env_file=paths["env_file"],
+            transport=tr,
+        )
+        archives = list_host_archives(paths["backups_dir"])
+        assets_status = self.ctx.get_assets_status() if hasattr(self.ctx, "get_assets_status") else {}
+        with self._archive_backup_lock:
+            job_state = dict(self._archive_backup_state)
+        return {
+            "components": inv,
+            "presets": BACKUP_PRESETS,
+            "archives": archives,
+            "assets": assets_status,
+            "backups_dir": str(paths["backups_dir"]),
+            "host_backups_dir_hint": "deploy/alfred-vm/data/backups",
+            "cli_command_prefix": "./deploy/alfred-vm/tools/alfred_backup.sh",
+            "job": job_state,
+        }
+
+    def get_archive_backup_job_status(self) -> dict[str, Any]:
+        with self._archive_backup_lock:
+            return dict(self._archive_backup_state)
+
+    def create_selective_backup_archive(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Create a selective `.tar.gz` backup archive on the host (async by default, or sync when `sync=True`)."""
+        components = body.get("components")
+        if isinstance(components, str):
+            components = [components]
+        elif components is not None:
+            components = [str(x) for x in components]
+        preset = str(body.get("preset") or "").strip() or None
+        exclude = body.get("exclude")
+        if isinstance(exclude, str):
+            exclude = [exclude]
+        tag = str(body.get("tag") or "").strip()
+        include_secrets = bool(body.get("include_secrets", True))
+        include_bridge_state = bool(body.get("include_bridge_state", True))
+        include_thumbs = bool(body.get("include_thumbs", False))
+        sync_mode = bool(body.get("sync", False))
+
+        paths = self._backup_paths()
+        tr = self._backup_transport()
+
+        with self._archive_backup_lock:
+            if self._archive_backup_state.get("running"):
+                return {"ok": False, "already_running": True, "job": dict(self._archive_backup_state)}
+            self._archive_backup_state.update(
+                {
+                    "running": True,
+                    "action": "create",
+                    "phase": "running",
+                    "status": "running",
+                    "detail": "Przygotowywanie archiwum…",
+                    "started_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                    "finished_at": None,
+                    "result": None,
+                    "error": None,
+                }
+            )
+
+        def _execute() -> dict[str, Any]:
+            try:
+                with self.ctx._job_tracker().track(
+                    kind="selective_backup",
+                    label="Tworzenie selektywnego backupu (.tar.gz)",
+                    detail="Pakowanie wybranych komponentów…",
+                    tab="system",
+                    subtab="config",
+                    severity="blue",
+                ) as jh:
+                    def _on_prog(msg: str) -> None:
+                        with self._archive_backup_lock:
+                            self._archive_backup_state["detail"] = msg
+                        jh.update(detail=msg)
+
+                    res = create_backup_archive(
+                        components=components,
+                        preset=preset,
+                        exclude=exclude,
+                        backups_dir=paths["backups_dir"],
+                        tag=tag,
+                        include_secrets=include_secrets,
+                        include_bridge_state=include_bridge_state,
+                        include_thumbs=include_thumbs,
+                        env_file=paths["env_file"],
+                        assets_dir=paths["assets_dir"],
+                        voiceprints_dir=paths["voiceprints_dir"],
+                        transport=tr,
+                        progress_cb=_on_prog,
+                    )
+                    jh.finish_detail = f"{res['filename']} ({res['size_mib']} MiB • {len(res['components'])} komp.)"
+                with self._archive_backup_lock:
+                    self._archive_backup_state.update(
+                        {
+                            "running": False,
+                            "phase": "done",
+                            "status": "done",
+                            "detail": f"Gotowe: {res['filename']} ({res['size_mib']} MiB)",
+                            "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                            "result": {k: v for k, v in res.items() if k != "manifest"},
+                            "error": None,
+                        }
+                    )
+                return res
+            except Exception as exc:
+                log.exception("Selective backup archive creation failed")
+                with self._archive_backup_lock:
+                    self._archive_backup_state.update(
+                        {
+                            "running": False,
+                            "phase": "error",
+                            "status": "error",
+                            "detail": str(exc),
+                            "finished_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
+                            "error": str(exc),
+                        }
+                    )
+                if sync_mode:
+                    raise
+                return {"ok": False, "error": str(exc)}
+
+        if sync_mode:
+            return _execute()
+
+        t = threading.Thread(target=_execute, name="alfred-selective-backup", daemon=True)
+        t.start()
+        return {"ok": True, "started": True, "job": self.get_archive_backup_job_status()}
+
+    def resolve_host_archive_path(self, filename: str) -> Path:
+        safe = _sanitize_archive_filename(filename)
+        b_dir = self._backup_paths()["backups_dir"].resolve()
+        target = (b_dir / safe).resolve()
+        if target.parent != b_dir or not target.is_file():
+            raise FileNotFoundError(f"Nie znaleziono archiwum na hoście: {safe}")
+        return target
+
+    def save_uploaded_archive(self, raw_bytes: bytes, *, filename: str = "uploaded-backup.tar.gz") -> dict[str, Any]:
+        """Store an uploaded `.tar.gz` archive safely in `/data/backups` after validating its manifest & SHA-256."""
+        if not raw_bytes:
+            raise ValueError("Przesłany plik archiwum jest pusty")
+        clean_base = Path(str(filename or "uploaded-backup.tar.gz")).name
+        if not clean_base.endswith(".tar.gz"):
+            clean_base = re.sub(r"[^A-Za-z0-9._-]+", "-", clean_base) + ".tar.gz"
+        clean_base = re.sub(r"[^A-Za-z0-9._-]+", "-", clean_base)
+        b_dir = self._backup_paths()["backups_dir"]
+        b_dir.mkdir(parents=True, exist_ok=True)
+        dest = b_dir / clean_base
+        if dest.exists():
+            stem = clean_base[:-7]
+            dest = b_dir / f"{stem}-{dt.datetime.now().strftime('%H%M%S')}.tar.gz"
+        tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_bytes(raw_bytes)
+            insp = inspect_backup_archive(tmp, verify_checksums=True)
+            if not insp["ok"]:
+                raise ValueError(f"Nieprawidłowe sumy kontrolne archiwum: {'; '.join(insp['checksum_errors'][:3])}")
+            os.replace(tmp, dest)
+            try:
+                os.chmod(dest, 0o600)
+            except OSError:
+                pass
+        finally:
+            if tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        return {
+            "ok": True,
+            "filename": dest.name,
+            "size_bytes": dest.stat().st_size,
+            "size_mib": round(dest.stat().st_size / (1024 * 1024), 2),
+            "manifest": insp["manifest"],
+        }
+
+    def inspect_selective_archive(self, body: dict[str, Any]) -> dict[str, Any]:
+        fname = str(body.get("filename") or body.get("file") or "").strip()
+        if not fname:
+            raise ValueError("Wymagana nazwa pliku archiwum (filename)")
+        arch = self.resolve_host_archive_path(fname)
+        verify = bool(body.get("verify_checksums", True))
+        return inspect_backup_archive(arch, verify_checksums=verify)
+
+    def restore_selective_archive(self, body: dict[str, Any]) -> dict[str, Any]:
+        fname = str(body.get("filename") or body.get("file") or "").strip()
+        if not fname:
+            raise ValueError("Wymagana nazwa pliku archiwum (filename)")
+        arch = self.resolve_host_archive_path(fname)
+        components = body.get("components")
+        if isinstance(components, str):
+            components = [components]
+        elif components is not None:
+            components = [str(x) for x in components]
+        mode = str(body.get("mode") or "merge").strip().lower()
+        dry_run = not bool(body.get("confirm", False))
+        include_secrets = bool(body.get("include_secrets", False))
+        restore_bridge_state = bool(body.get("restore_bridge_state", True))
+
+        paths = self._backup_paths()
+        tr = self._backup_transport()
+
+        if dry_run:
+            return restore_backup_archive(
+                arch,
+                components=components,
+                mode=mode,
+                dry_run=True,
+                include_secrets=include_secrets,
+                restore_bridge_state=restore_bridge_state,
+                env_file=paths["env_file"],
+                assets_dir=paths["assets_dir"],
+                voiceprints_dir=paths["voiceprints_dir"],
+                transport=tr,
+            )
+
+        with self.ctx._job_tracker().track(
+            kind="selective_restore",
+            label=f"Przywracanie backupu ({arch.name})",
+            detail=f"Tryb: {mode} • komponenty: {', '.join(components or ['wszystkie'])}",
+            tab="system",
+            subtab="config",
+            severity="warn",
+        ) as jh:
+            res = restore_backup_archive(
+                arch,
+                components=components,
+                mode=mode,
+                dry_run=False,
+                include_secrets=include_secrets,
+                restore_bridge_state=restore_bridge_state,
+                env_file=paths["env_file"],
+                assets_dir=paths["assets_dir"],
+                voiceprints_dir=paths["voiceprints_dir"],
+                transport=tr,
+                progress_cb=lambda m: jh.update(detail=m),
+            )
+            jh.finish_detail = f"Przywrócono ({mode}): {', '.join(res.get('components') or [])}"
+
+        # Refresh live in-memory & Redis caches after restore
+        try:
+            if hasattr(self.ctx, "hot_cache") and self.ctx.hot_cache is not None:
+                self.ctx.hot_cache.invalidate_all()
+        except Exception:
+            pass
+        try:
+            if "config" in (res.get("components") or []):
+                for k, v in self.ctx.env_mgr._read_raw_map().items():
+                    os.environ[k] = v
+                if hasattr(self.ctx, "travel"):
+                    self.ctx.travel.reload_from_env()
+        except Exception:
+            pass
+        try:
+            if "biometrics" in (res.get("components") or []) and hasattr(self.ctx, "_bump_biometrics_version"):
+                self.ctx._bump_biometrics_version()
+        except Exception:
+            pass
+        return res
+
+    def delete_host_archives(self, filenames: list[str]) -> dict[str, Any]:
+        paths = self._backup_paths()
+        deleted: list[str] = []
+        freed = 0
+        errors: list[str] = []
+        for fn in filenames or []:
+            try:
+                r = delete_host_archive(str(fn), backups_dir=paths["backups_dir"])
+                deleted.append(r["filename"])
+                freed += int(r["freed_bytes"])
+            except Exception as exc:
+                errors.append(f"{fn}: {exc}")
+        return {"ok": len(errors) == 0, "deleted": deleted, "freed_bytes": freed, "errors": errors}
 
     # ------------------------------------------------------------------
     # 16. Executive Homepage Summary (Single fast call for #tab-home)
