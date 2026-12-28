@@ -493,8 +493,13 @@ class AdminExtensions:
                     else float(dj.get("elapsed_s") or 0)
                 )
                 eng = str(dj.get("engine") or "gemma").strip().lower()
-                m_key = "qwen-flash" if eng == "qwen-flash" else "gemma"
-                m_lbl = "Qwen3.8-Flash" if m_key == "qwen-flash" else "Gemma-4-12B"
+                from .dreaming import dreaming_engine_meta  # noqa: PLC0415
+
+                m_lbl, m_key = dreaming_engine_meta(eng)
+                if dj.get("model_label"):
+                    m_lbl = str(dj["model_label"])
+                rng_lbl = str(dj.get("range_label") or "").strip()
+                act_lbl = f"Dreaming: {dj.get('action') or 'przetwarzanie'}" + (f" ({rng_lbl})" if rng_lbl else "")
                 prog_raw = dj.get("progress") if isinstance(dj.get("progress"), dict) else {}
                 prog = compute_progress_metrics(
                     done=prog_raw.get("done"),
@@ -508,7 +513,7 @@ class AdminExtensions:
                     {
                         "id": str(dj.get("job_id") or "dreaming"),
                         "kind": "dreaming",
-                        "label": f"Dreaming: {dj.get('action') or 'przetwarzanie'}",
+                        "label": act_lbl,
                         "detail": f"{raw_phase} ({elapsed} s)" if raw_phase else f"przetwarzanie ({elapsed} s)",
                         "raw_detail": raw_phase,
                         "stage": str(prog_raw.get("stage") or dj.get("action") or "dreaming"),

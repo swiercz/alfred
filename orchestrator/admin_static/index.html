@@ -1994,21 +1994,60 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               </div>
             </div>
             <div id="dreaming-queues-bar" class="quick-prompts mt-4"></div>
+
+            <div class="dream-runner-bar mt-12">
+              <div class="dream-runner-row">
+                <div class="dream-runner-group dream-runner-model">
+                  <label class="dream-runner-label" for="dream-model-select">🤖 Model wykonawczy</label>
+                  <select id="dream-model-select" class="select-sm" title="Wybierz model wykonawczy dla ręcznego Dreamingu">
+                    <option value="gemma" selected>🏠 Gemma-4-12B (lokalny, domyślny, 0 pauzy Bociana)</option>
+                    <option value="bocian">⚡ Bocian S 1.01 (lokalny, szybki)</option>
+                    <option value="qwen-flash">🧠 Qwen3.8-Flash-Next (lokalny, głęboki — swap Bociana)</option>
+                    <option value="gemini">✨ Gemini API (chmura — tylko L2 HOUSEHOLD; sejfy i L1 lokalnie)</option>
+                  </select>
+                  <div id="dream-model-note" class="muted-note mt-4">100% lokalnie (HOUSEHOLD + sejfy PRIVATE:*), bez pauzy Bociana.</div>
+                </div>
+
+                <div class="dream-runner-group dream-runner-range">
+                  <div class="dream-runner-label-row">
+                    <label class="dream-runner-label">📅 Zakres dat dla Dreamingu</label>
+                    <span id="dream-range-summary" class="pill pill-blue">Ostatnie 7 dni</span>
+                  </div>
+                  <div id="dream-range-presets" class="dream-preset-row">
+                    <button type="button" class="btn btn-secondary btn-xs dream-preset-btn is-active" data-preset="7d" data-days="7">7 dni</button>
+                    <button type="button" class="btn btn-secondary btn-xs dream-preset-btn" data-preset="30d" data-days="30">30 dni</button>
+                    <button type="button" class="btn btn-secondary btn-xs dream-preset-btn" data-preset="90d" data-days="90">90 dni</button>
+                    <button type="button" class="btn btn-secondary btn-xs dream-preset-btn" data-preset="180d" data-days="180">6 miesięcy</button>
+                    <button type="button" class="btn btn-secondary btn-xs dream-preset-btn" data-preset="365d" data-days="365">12 miesięcy</button>
+                    <button type="button" class="btn btn-secondary btn-xs dream-preset-btn" data-preset="all" data-days="0">Wszystko</button>
+                  </div>
+                  <div class="dream-custom-dates mt-6">
+                    <label class="dream-date-field"><span>Od:</span> <input type="date" id="dream-date-from" class="input-sm" /></label>
+                    <label class="dream-date-field"><span>Do:</span> <input type="date" id="dream-date-to" class="input-sm" /></label>
+                    <button type="button" id="btn-dream-full" class="btn btn-primary btn-sm" title="Uruchom kolejno L1 → L2 oraz L2 → L3 + KG dla wybranego modelu i zakresu dat">🚀 Pełny (L1 → L2 → L3)</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             <div class="dream-grid mt-12">
               <div class="kpi-card dream-card">
                 <div class="card-header">
                   <div class="kpi-title">⚡ 1. Kompresja L1 → L2</div>
-                  <span class="pill pill-blue">Gemma-4-12B</span>
+                  <span class="pill pill-blue dream-card-model-badge" data-stage="l1_to_l2">Gemma-4-12B</span>
                 </div>
-                <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>), przelicza wątki po poprawce Pass 2 STT (Canary <code>refined</code>) i kompresuje czaty do L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
+                <div class="kpi-sub">Grupuje nieprzypisane L1 (<code>session_id IS NULL</code>) i czaty z wybranego zakresu dat, przelicza wątki po poprawce Pass 2 STT (Canary <code>refined</code>) i zapisuje wątki L2 (<code>pgvector</code>) z zachowaniem sejfów <code>PRIVATE:*</code>.</div>
                 <div class="controls-toggles mt-8">
                   <label class="chk"><input type="checkbox" id="dream-l1-chats" checked /> Z czatami WA/Msg/Signal</label>
                 </div>
                 <div class="dream-card-actions">
                   <select id="dream-l1-batches" class="select-sm" title="Maksymalna liczba paczek">
-                    <option value="4" selected>Do 4 paczek</option>
-                    <option value="8">Do 8 paczek</option>
+                    <option value="4">Do 4 paczek</option>
+                    <option value="8" selected>Do 8 paczek</option>
                     <option value="16">Do 16 paczek</option>
+                    <option value="40">Do 40 paczek</option>
+                    <option value="100">Do 100 paczek</option>
+                    <option value="250">Do 250 paczek (backfill)</option>
                   </select>
                   <button type="button" id="btn-dream-l1-l2" class="btn btn-primary btn-sm">⚡ Uruchom L1 → L2</button>
                 </div>
@@ -2017,37 +2056,29 @@ bash deploy/alfred-vm/tools/admin_debug.sh off</pre>
               <div class="kpi-card dream-card">
                 <div class="card-header">
                   <div class="kpi-title">🧠 2. Konsolidacja L2 → L3 + KG</div>
-                  <span class="pill pill-blue">Gemma-4-12B</span>
+                  <span class="pill pill-blue dream-card-model-badge" data-stage="l2_to_l3">Gemma-4-12B</span>
                 </div>
-                <div class="kpi-sub">Wydobywa fakty L3 (<code>HOUSEHOLD</code> oraz <code>PRIVATE:*</code> dla wątków sejfowych), encje i relacje KG oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code>.</div>
+                <div class="kpi-sub">Wydobywa fakty L3 (<code>HOUSEHOLD</code> oraz <code>PRIVATE:*</code> dla wątków sejfowych), encje i relacje KG z wybranego zakresu dat oraz zapisuje powiązania źródłowe <code>memory_l3_sources</code>.</div>
                 <div class="controls-toggles mt-8">
                   <label class="chk"><input type="checkbox" id="dream-l2-force" /> Wymuś ponownie (także skonsolidowane)</label>
                 </div>
                 <div class="dream-card-actions">
-                  <select id="dream-l2-days" class="select-sm" title="Zakres dni wstecz">
-                    <option value="1">Ostatnie 24 h</option>
-                    <option value="7" selected>Ostatnie 7 dni</option>
-                    <option value="30">Ostatnie 30 dni</option>
-                    <option value="90">Ostatnie 90 dni</option>
-                  </select>
+                  <span class="muted-note dream-card-range-hint">Zakres: <strong>Ostatnie 7 dni</strong></span>
                   <button type="button" id="btn-dream-l2-l3" class="btn btn-primary btn-sm">🧠 Uruchom L2 → L3</button>
                 </div>
               </div>
 
               <div class="kpi-card dream-card">
                 <div class="card-header">
-                  <div class="kpi-title">🌙 3. Weekly Dreaming (90 dni)</div>
-                  <span class="pill pill-purple">Głębokie łączenie</span>
+                  <div class="kpi-title">🌙 3. Głębokie Weekly Dreaming</div>
+                  <span class="pill pill-purple dream-card-model-badge" data-stage="weekly">Gemma-4-12B</span>
                 </div>
-                <div class="kpi-sub">Łączy fakty z wielu tygodni, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3 (z ochroną sejfów).</div>
+                <div class="kpi-sub">Łączy fakty z wybranego okresu, wykrywa sprzeczności, duplikaty i aliasy encji w grafie wiedzy oraz aktualizuje powiązania L2 ↔ L3 (z ochroną sejfów).</div>
                 <div class="controls-toggles mt-8">
                   <label class="chk"><input type="checkbox" id="dream-weekly-only-pending" /> Tylko nowe/zmienione L2 (szybciej)</label>
                 </div>
                 <div class="dream-card-actions">
-                  <select id="dream-weekly-engine" class="select-sm" title="Wybierz model wykonawczy">
-                    <option value="gemma" selected>Gemma-4-12B (od razu, bez pauzy Bociana)</option>
-                    <option value="qwen-flash">Qwen3.8-Flash (swap Bociana ~8 min)</option>
-                  </select>
+                  <span class="muted-note dream-card-range-hint">Zakres: <strong>Ostatnie 7 dni</strong></span>
                   <button type="button" id="btn-dream-weekly" class="btn btn-primary btn-sm">🌙 Uruchom Weekly</button>
                 </div>
               </div>

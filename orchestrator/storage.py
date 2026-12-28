@@ -1705,6 +1705,52 @@ class PostgresStore:
                 updated += int(cur.rowcount)
         return updated
 
+    @staticmethod
+    def _coerce_iso_date(val: Any) -> str | None:
+        if val is None or val == "":
+            return None
+        if isinstance(val, dt.datetime):
+            return val.date().isoformat()
+        if isinstance(val, dt.date):
+            return val.isoformat()
+        s = str(val).strip()[:10]
+        if not s:
+            return None
+        return dt.date.fromisoformat(s).isoformat()
+
+    def _append_date_window_clauses(
+        self,
+        clauses: list[str],
+        params: list[Any],
+        col_sql: str,
+        *,
+        days: int | None = None,
+        hours: int | None = None,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        all_time: bool = False,
+    ) -> bool:
+        """Append date-window SQL filters on `col_sql`. Returns True if an explicit date_from/date_to was applied."""
+        d_from = self._coerce_iso_date(date_from)
+        d_to = self._coerce_iso_date(date_to)
+        if d_from or d_to:
+            if d_from:
+                clauses.append(f"{col_sql} >= %s::date")
+                params.append(d_from)
+            if d_to:
+                clauses.append(f"{col_sql} < (%s::date + INTERVAL '1 day')")
+                params.append(d_to)
+            return True
+        if all_time:
+            return False
+        if hours is not None:
+            clauses.append(f"{col_sql} >= NOW() - (%s * INTERVAL '1 hour')")
+            params.append(max(1, int(hours)))
+        elif days is not None and int(days) > 0:
+            clauses.append(f"{col_sql} >= NOW() - (%s * INTERVAL '1 day')")
+            params.append(int(days))
+        return False
+
     def fetch_uncompressed_l1_batches(
         self,
         *,
@@ -1712,6 +1758,9 @@ class PostgresStore:
         max_utts_per_batch: int = 30,
         zone: str | None = None,
         gap_minutes: int = 30,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        days: int | None = None,
     ) -> list[dict[str, Any]]:
         """Group memory_l1 utterances without an L2 session (`session_id IS NULL`) into per-zone time batches."""
         clauses = ["session_id IS NULL"]
@@ -1719,6 +1768,14 @@ class PostgresStore:
         if zone:
             clauses.append("zone = %s")
             params.append(zone)
+        self._append_date_window_clauses(
+            clauses,
+            params,
+            "ts",
+            days=days,
+            date_from=date_from,
+            date_to=date_to,
+        )
         row_limit = max(100, int(max_batches) * int(max_utts_per_batch) * 2)
         params.append(row_limit)
         with self._tx() as cur:
@@ -1763,18 +1820,36 @@ class PostgresStore:
             last_ts = utt["ts"]
         return batches
 
-    def fetch_l2_needing_recompress(self, *, limit: int = 8) -> list[dict[str, Any]]:
+    def fetch_l2_needing_recompress(
+        self,
+        *,
+        limit: int = 8,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        days: int | None = None,
+    ) -> list[dict[str, Any]]:
         """Return L2 sessions flagged `needs_recompress = TRUE` (e.g. after 2nd-pass Whisper refinement) with their L1 lines."""
+        clauses = ["needs_recompress = TRUE"]
+        params: list[Any] = []
+        self._append_date_window_clauses(
+            clauses,
+            params,
+            "updated_at",
+            days=days,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        params.append(max(1, int(limit)))
         with self._tx() as cur:
             cur.execute(
-                """
+                f"""
                 SELECT session_id, zone, participants, active_topic
                 FROM memory_l2
-                WHERE needs_recompress = TRUE
+                WHERE {' AND '.join(clauses)}
                 ORDER BY updated_at ASC
                 LIMIT %s
                 """,
-                (max(1, int(limit)),),
+                tuple(params),
             )
             sess_rows = cur.fetchall()
             out: list[dict[str, Any]] = []
@@ -1964,41 +2039,43 @@ class PostgresStore:
     def recent_l2_summaries(
         self,
         *,
-        days: int = 1,
+        days: int | None = 1,
         hours: int | None = None,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        all_time: bool = False,
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        eff_all = bool(all_time) or (hours is None and not date_from and not date_to and (days is None or int(days) <= 0))
+        self._append_date_window_clauses(
+            clauses,
+            params,
+            "updated_at",
+            days=days,
+            hours=hours,
+            date_from=date_from,
+            date_to=date_to,
+            all_time=eff_all,
+        )
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, int(limit)))
         with self._tx() as cur:
-            if hours is not None:
-                cur.execute(
-                    """
+            cur.execute(
+                f"""
+                SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
+                FROM (
                     SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
-                    FROM (
-                        SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
-                        FROM memory_l2
-                        WHERE updated_at >= NOW() - (%s * INTERVAL '1 hour')
-                        ORDER BY updated_at DESC
-                        LIMIT %s
-                    ) sub
-                    ORDER BY updated_at ASC
-                    """,
-                    (int(hours), int(limit)),
-                )
-            else:
-                cur.execute(
-                    """
-                    SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
-                    FROM (
-                        SELECT session_id, zone, active_topic, rolling_summary, updated_at, scope
-                        FROM memory_l2
-                        WHERE updated_at >= NOW() - (%s * INTERVAL '1 day')
-                        ORDER BY updated_at DESC
-                        LIMIT %s
-                    ) sub
-                    ORDER BY updated_at ASC
-                    """,
-                    (int(days), int(limit)),
-                )
+                    FROM memory_l2
+                    {where_sql}
+                    ORDER BY updated_at DESC
+                    LIMIT %s
+                ) sub
+                ORDER BY updated_at ASC
+                """,
+                tuple(params),
+            )
             return [
                 {
                     "session_id": r[0],
@@ -2014,8 +2091,12 @@ class PostgresStore:
     def fetch_l2_for_consolidation(
         self,
         *,
-        days: int = 1,
+        days: int | None = 1,
         hours: int | None = None,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        all_time: bool = False,
+        strict_date_window: bool = False,
         limit: int = 100,
         only_pending: bool = True,
         deep: bool = False,
@@ -2023,9 +2104,23 @@ class PostgresStore:
         """Fetch L2 threads eligible for L2->L3 consolidation (incremental by default via watermark columns)."""
         clauses: list[str] = []
         params: list[Any] = []
-        if only_pending and not deep:
-            # Never-consolidated threads (e.g. freshly backfilled historical chats whose `updated_at`
-            # reflects the true past conversation date) must always be eligible for L2->L3 extraction.
+        d_from = self._coerce_iso_date(date_from)
+        d_to = self._coerce_iso_date(date_to)
+        eff_all = bool(all_time) or (hours is None and not d_from and not d_to and (days is None or int(days) <= 0))
+        if d_from or d_to:
+            self._append_date_window_clauses(clauses, params, "updated_at", date_from=d_from, date_to=d_to)
+            if only_pending:
+                col = "deep_consolidated_at" if deep else "consolidated_at"
+                clauses.append(f"({col} IS NULL OR updated_at > {col})")
+        elif eff_all:
+            if only_pending:
+                col = "deep_consolidated_at" if deep else "consolidated_at"
+                clauses.append(f"({col} IS NULL OR updated_at > {col})")
+            else:
+                clauses.append("TRUE")
+        elif only_pending and not deep and not strict_date_window:
+            # Automatic hourly/nightly cron: never-consolidated threads (e.g. freshly backfilled
+            # historical chats whose `updated_at` reflects past date) remain eligible.
             if hours is not None:
                 clauses.append(
                     "(consolidated_at IS NULL OR (updated_at > consolidated_at AND updated_at >= NOW() - (%s * INTERVAL '1 hour')))"
@@ -2035,17 +2130,14 @@ class PostgresStore:
                 clauses.append(
                     "(consolidated_at IS NULL OR (updated_at > consolidated_at AND updated_at >= NOW() - (%s * INTERVAL '1 day')))"
                 )
-                params.append(int(days))
+                params.append(int(days or 1))
         else:
-            if hours is not None:
-                clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 hour')")
-                params.append(int(hours))
-            else:
-                clauses.append("updated_at >= NOW() - (%s * INTERVAL '1 day')")
-                params.append(int(days))
+            self._append_date_window_clauses(clauses, params, "updated_at", days=days, hours=hours)
             if only_pending:
                 col = "deep_consolidated_at" if deep else "consolidated_at"
                 clauses.append(f"({col} IS NULL OR updated_at > {col})")
+        if not clauses:
+            clauses.append("TRUE")
         params.append(max(1, int(limit)))
         with self._tx() as cur:
             cur.execute(
@@ -2202,28 +2294,49 @@ class PostgresStore:
             "recent_jobs": jobs,
         }
 
-    def recent_l3_facts(self, *, days: int = 90, limit: int = 200) -> list[L3Fact]:
+    def recent_l3_facts(self, *, days: int | None = 90, all_time: bool = False, limit: int = 200) -> list[L3Fact]:
+        eff_all = bool(all_time) or (days is None or int(days) <= 0)
         with self._tx() as cur:
-            cur.execute(
-                """
-                SELECT f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags, f.known_to, f.hidden_from,
-                       COALESCE(
-                           f.fact_date,
-                           f.source_occurred_at::date,
-                           (SELECT MAX(l2.updated_at)::date
-                            FROM memory_l3_sources s
-                            JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
-                            WHERE s.fact_id = f.fact_id),
-                           f.created_at::date
-                       ) AS source_date
-                FROM memory_l3 f
-                WHERE f.created_at >= NOW() - (%s * INTERVAL '1 day')
-                   OR f.fact_date >= (NOW() - (%s * INTERVAL '1 day'))::date
-                ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
-                LIMIT %s
-                """,
-                (int(days), int(days), int(limit)),
-            )
+            if eff_all:
+                cur.execute(
+                    """
+                    SELECT f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags, f.known_to, f.hidden_from,
+                           COALESCE(
+                               f.fact_date,
+                               f.source_occurred_at::date,
+                               (SELECT MAX(l2.updated_at)::date
+                                FROM memory_l3_sources s
+                                JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id),
+                               f.created_at::date
+                           ) AS source_date
+                    FROM memory_l3 f
+                    ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
+                    LIMIT %s
+                    """,
+                    (max(1, int(limit)),),
+                )
+            else:
+                cur.execute(
+                    """
+                    SELECT f.fact_id, f.scope, f.content, f.owner_id, f.category, f.flags, f.known_to, f.hidden_from,
+                           COALESCE(
+                               f.fact_date,
+                               f.source_occurred_at::date,
+                               (SELECT MAX(l2.updated_at)::date
+                                FROM memory_l3_sources s
+                                JOIN memory_l2 l2 ON l2.session_id = s.l2_session_id
+                                WHERE s.fact_id = f.fact_id),
+                               f.created_at::date
+                           ) AS source_date
+                    FROM memory_l3 f
+                    WHERE f.created_at >= NOW() - (%s * INTERVAL '1 day')
+                       OR f.fact_date >= (NOW() - (%s * INTERVAL '1 day'))::date
+                    ORDER BY COALESCE(f.fact_date, f.source_occurred_at::date, f.created_at::date) DESC, f.created_at DESC
+                    LIMIT %s
+                    """,
+                    (int(days), int(days), max(1, int(limit))),
+                )
             return [
                 L3Fact(
                     fact_id=int(r[0]),
@@ -3582,6 +3695,9 @@ class PostgresStore:
         max_msgs_per_batch: int = 30,
         platform: str | None = None,
         gap_days: int = 7,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        days: int | None = None,
     ) -> list[dict[str, Any]]:
         """Group uncompressed messages_archive rows (HOUSEHOLD + PRIVATE:* isolated per scope!) into chronological batches."""
         clauses = ["compressed_to_l2 = FALSE"]
@@ -3589,6 +3705,14 @@ class PostgresStore:
         if platform in ("whatsapp", "messenger", "signal"):
             clauses.append("platform = %s")
             params.append(platform)
+        self._append_date_window_clauses(
+            clauses,
+            params,
+            "sent_at",
+            days=days,
+            date_from=date_from,
+            date_to=date_to,
+        )
         row_limit = max(100, int(max_batches) * int(max_msgs_per_batch) * 2)
         params.append(row_limit)
         with self._tx() as cur:

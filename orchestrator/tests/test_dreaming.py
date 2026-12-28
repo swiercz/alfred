@@ -434,6 +434,223 @@ class TestDreamingJob(unittest.TestCase):
         self.assertEqual(s_stats["new_facts"], 2)
         self.assertEqual(pg3.jobs[-1]["status"], "done")
 
+    def test_resolve_dreaming_date_window_presets_custom_and_validation(self) -> None:
+        from orchestrator.dreaming import resolve_dreaming_date_window  # noqa: PLC0415
+
+        w7 = resolve_dreaming_date_window(lookback_days=7)
+        self.assertEqual(w7["lookback_days"], 7)
+        self.assertFalse(w7["all_time"])
+        self.assertIn("7 dni", w7["label"])
+
+        w180 = resolve_dreaming_date_window(lookback_days=180)
+        self.assertEqual(w180["lookback_days"], 180)
+        self.assertIn("6 miesięcy", w180["label"])
+
+        w365 = resolve_dreaming_date_window(lookback_days=365)
+        self.assertEqual(w365["lookback_days"], 365)
+        self.assertIn("12 miesięcy", w365["label"])
+
+        w_all = resolve_dreaming_date_window(all_time=True)
+        self.assertTrue(w_all["all_time"])
+        self.assertEqual(w_all["lookback_days"], 0)
+        self.assertIn("Wszystko", w_all["label"])
+
+        w_zero = resolve_dreaming_date_window(lookback_days=0)
+        self.assertTrue(w_zero["all_time"])
+
+        w_cust = resolve_dreaming_date_window(date_from="2026-01-10", date_to="2026-03-15")
+        self.assertEqual(w_cust["date_from"], "2026-01-10")
+        self.assertEqual(w_cust["date_to"], "2026-03-15")
+        self.assertFalse(w_cust["all_time"])
+        self.assertTrue(w_cust["strict_date_window"])
+        self.assertEqual(w_cust["lookback_days"], 65)
+
+        with self.assertRaises(ValueError):
+            resolve_dreaming_date_window(date_from="2026-05-01", date_to="2026-04-01")
+
+    def test_manual_model_routing_bocian_qwen_and_gemini_vault_privacy_guard(self) -> None:
+        from orchestrator.llm_client import LocalLLMClient  # noqa: PLC0415
+
+        # 1. LocalLLMClient honors explicit slot_override for bocian/gemma/qwen-flash
+        called: list[tuple[str, str]] = []
+        cli = LocalLLMClient(
+            continuous_url="http://bocian:8080",
+            vision_url="http://gemma:8080",
+            weekly_url="http://qwen-flash:8080",
+        )
+
+        def fake_post(url: str, body, *, lock_key: str, timeout=None):
+            called.append((url, lock_key))
+            return {"choices": [{"message": {"content": "{}"}}]}
+
+        cli._post_chat = fake_post  # type: ignore[method-assign]
+        cli.run_skill("knowledge-consolidation", {"date": "2026-12-28", "l2_summaries": "x", "existing_facts": "brak"}, slot_override="continuous")
+        cli.run_skill("knowledge-consolidation", {"date": "2026-12-28", "l2_summaries": "x", "existing_facts": "brak"}, slot_override="weekly")
+        cli.run_skill("weekly-dreaming", {"window": "30d", "l2_history": "x", "existing_facts": "brak", "existing_entities": "brak"}, slot_override="night")
+        self.assertEqual(
+            called,
+            [
+                ("http://bocian:8080", "continuous"),
+                ("http://qwen-flash:8080", "weekly"),
+                ("http://gemma:8080", "night"),
+            ],
+        )
+
+        # 2. Gemini engine isolates PRIVATE:* vaults to local Gemma and strips PRIVATE:* from Gemini existing_facts!
+        class _SpyLLM:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, str | None, dict]] = []
+
+            def run_skill(self, skill_name, inputs, *, slot_override=None, **_kw):
+                self.calls.append((skill_name, slot_override, dict(inputs)))
+                if skill_name == "l2-update":
+                    out = {
+                        "zone": "biuro",
+                        "participants": ["Przemek"],
+                        "topic": "Test",
+                        "decisions": ["Zapisano"],
+                        "tasks": [],
+                        "open_questions": [],
+                        "positions": [],
+                    }
+                    return {"choices": [{"message": {"content": json.dumps(out)}}]}
+                payload = {
+                    "new_facts": [
+                        {
+                            "content": "Prywatna notatka z sejfu Przemka.",
+                            "about": "przemek",
+                            "category": "work",
+                            "scope": "PRIVATE:przemek",
+                            "secret_cue": None,
+                            "source_l2_refs": [1],
+                        }
+                    ],
+                    "updates": [],
+                    "entities": [],
+                    "relations": [],
+                }
+                return {"choices": [{"message": {"content": json.dumps(payload)}}]}
+
+        class _SpyGemini:
+            api_key = "AIza-test-key"
+            last_used_model = "gemini-3.8-flash"
+
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, dict]] = []
+
+            def run_skill(self, skill_name, inputs, **_kw):
+                self.calls.append((skill_name, dict(inputs)))
+                return {
+                    "new_facts": [
+                        {
+                            "content": "Wspólny wyjazd nad morze w lipcu.",
+                            "about": "wakacje",
+                            "category": "events",
+                            "scope": "HOUSEHOLD",
+                            "secret_cue": None,
+                            "source_l2_refs": [1],
+                        }
+                    ],
+                    "updates": [],
+                    "entities": [],
+                    "relations": [],
+                }
+
+        pg = _FakePG()
+        seen_fetch_kwargs: list[dict] = []
+
+        def _fetch_l2(**kw):
+            seen_fetch_kwargs.append(dict(kw))
+            return [
+                {
+                    "session_id": "l2:salon:pub1",
+                    "zone": "salon",
+                    "scope": "HOUSEHOLD",
+                    "topic": "Wakacje",
+                    "summary": "Planujemy wyjazd nad morze w lipcu.",
+                    "updated_at": "2026-06-15T12:00:00+00:00",
+                },
+                {
+                    "session_id": "l2:chat:wa:priv1",
+                    "zone": "chat:whatsapp",
+                    "scope": "PRIVATE:przemek",
+                    "topic": "Tajna niespodzianka",
+                    "summary": "Prezent dla Marty — nie mówić nikomu!",
+                    "updated_at": "2026-06-16T12:00:00+00:00",
+                },
+            ]
+
+        pg.fetch_l2_for_consolidation = _fetch_l2  # type: ignore[method-assign]
+        pg.recent_l3_facts = lambda **_kw: [  # type: ignore[method-assign]
+            L3Fact(101, "HOUSEHOLD", "Romek chodzi na basen we wtorki.", "marta"),
+            L3Fact(202, "PRIVATE:przemek", "Sekretny kod do sejfu Przemka.", "przemek"),
+        ]
+
+        spy_llm = _SpyLLM()
+        spy_gem = _SpyGemini()
+        job = DreamingJob(llm=spy_llm, pg=pg, gemini=spy_gem, model_engine="gemini")
+
+        stats = job.run_consolidation(
+            kind="manual",
+            date_from="2026-06-01",
+            date_to="2026-06-30",
+            model_engine="gemini",
+            only_pending=False,
+        )
+        self.assertEqual(stats["engine"], "gemini")
+        self.assertEqual(stats["gemini_calls"], 1)
+        self.assertEqual(stats["local_calls"], 1)
+        self.assertEqual(stats["local_vault_calls"], 1)
+        self.assertEqual(stats["date_from"], "2026-06-01")
+        self.assertEqual(stats["date_to"], "2026-06-30")
+        self.assertEqual(seen_fetch_kwargs[-1]["date_from"], "2026-06-01")
+        self.assertEqual(seen_fetch_kwargs[-1]["date_to"], "2026-06-30")
+        # Gemini saw ONLY HOUSEHOLD thread and ONLY HOUSEHOLD existing_facts — NEVER PRIVATE:przemek!
+        self.assertEqual(len(spy_gem.calls), 1)
+        gem_inputs = spy_gem.calls[0][1]
+        self.assertIn("Wakacje", gem_inputs["l2_summaries"])
+        self.assertNotIn("PRIVATE:przemek", gem_inputs["l2_summaries"])
+        self.assertNotIn("Tajna niespodzianka", gem_inputs["l2_summaries"])
+        self.assertNotIn("Sekretny kod do sejfu", gem_inputs["existing_facts"])
+        # Local Gemma handled the PRIVATE:przemek thread on slot "night"
+        self.assertEqual(len(spy_llm.calls), 1)
+        self.assertEqual(spy_llm.calls[0][1], "night")
+        self.assertIn("Tajna niespodzianka", spy_llm.calls[0][2]["l2_summaries"])
+
+        # 3. Raw L1 -> L2 ALWAYS stays local even if engine="gemini"
+        pg.unlinked_l1_batches = [
+            {
+                "zone": "biuro",
+                "utterances": [
+                    {"utterance_id": 777, "zone": "biuro", "speaker": "przemek", "text": "Prywatna rozmowa L1.", "ts": "2026-06-15T10:00:00+00:00"},
+                ],
+            }
+        ]
+        gem_before = len(spy_gem.calls)
+        l1_st = job.compress_l1_to_l2(include_chats=False, model_engine="gemini", date_from="2026-06-01", date_to="2026-06-30")
+        self.assertEqual(len(spy_gem.calls), gem_before)
+        self.assertTrue(l1_st["local_privacy_enforced"])
+        self.assertEqual(l1_st["engine"], "gemma")
+
+        # 4. Bocian engine routes L1->L2 and Weekly to slot "continuous"
+        pg.unlinked_l1_batches = [
+            {
+                "zone": "salon",
+                "utterances": [
+                    {"utterance_id": 778, "zone": "salon", "speaker": "marta", "text": "Kupimy nowy dywan.", "ts": "2026-06-15T11:00:00+00:00"},
+                ],
+            }
+        ]
+        job.compress_l1_to_l2(include_chats=False, model_engine="bocian", all_time=True)
+        self.assertEqual(spy_llm.calls[-1][0], "l2-update")
+        self.assertEqual(spy_llm.calls[-1][1], "continuous")
+
+        wk = job.run_weekly_deep(all_time=True, model_engine="bocian")
+        self.assertEqual(wk["engine"], "bocian")
+        self.assertTrue(wk["all_time"])
+        self.assertEqual(spy_llm.calls[-1][0], "weekly-dreaming")
+        self.assertEqual(spy_llm.calls[-1][1], "continuous")
+
 
 if __name__ == "__main__":
     unittest.main()

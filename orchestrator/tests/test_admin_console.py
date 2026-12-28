@@ -804,10 +804,38 @@ class TestAdminConsoleUnit(unittest.TestCase):
                     self.assertEqual(r_wk["job"]["status"], "done")
                     self.assertEqual(r_wk["job"]["engine"], "gemma")
 
-                with patch.object(ctx.docker, "run_weekly_qwen_swap", return_value={"exit_code": 0, "engine": "qwen-flash", "output_tail": "ok"}):
-                    r_qwen = post_json("/api/dreaming/weekly", {"lookback_days": 90, "engine": "qwen-flash", "sync": True})
+                with patch.object(ctx.docker, "run_weekly_qwen_swap", return_value={"exit_code": 0, "engine": "qwen-flash", "output_tail": "ok"}) as mock_swap:
+                    r_qwen = post_json(
+                        "/api/dreaming/weekly",
+                        {"date_from": "2026-01-01", "date_to": "2026-06-30", "engine": "qwen-flash", "sync": True},
+                    )
                     self.assertEqual(r_qwen["job"]["status"], "done")
                     self.assertEqual(r_qwen["job"]["engine"], "qwen-flash")
+                    self.assertEqual(r_qwen["job"]["date_from"], "2026-01-01")
+                    self.assertEqual(r_qwen["job"]["date_to"], "2026-06-30")
+                    sw_env = mock_swap.call_args.kwargs.get("env_overrides") or {}
+                    self.assertEqual(sw_env.get("DREAMING_ACTION"), "weekly")
+                    self.assertEqual(sw_env.get("DREAMING_DATE_FROM"), "2026-01-01")
+                    self.assertEqual(sw_env.get("DREAMING_DATE_TO"), "2026-06-30")
+                    self.assertEqual(sw_env.get("DREAMING_SKIP_LOCK"), "1")
+
+                # Verify /api/dreaming/status exposes model catalog + /api/dreaming/full & custom date validation
+                d_stat = get_json("/api/dreaming/status")
+                model_ids = [m["id"] for m in d_stat.get("models") or []]
+                self.assertEqual(model_ids, ["gemma", "bocian", "qwen-flash", "gemini"])
+                with patch.object(ctx.llm, "run_skill", side_effect=_fake_dreaming_skill) as mock_run:
+                    r_full = post_json(
+                        "/api/dreaming/full",
+                        {"all_time": True, "engine": "bocian", "include_chats": False, "force": True, "sync": True},
+                    )
+                    self.assertEqual(r_full["job"]["status"], "done")
+                    self.assertEqual(r_full["job"]["engine"], "bocian")
+                    self.assertTrue(r_full["job"]["all_time"])
+                    self.assertIn("Wszystko", r_full["job"]["range_label"])
+                    self.assertTrue(any(c.kwargs.get("slot_override") == "continuous" for c in mock_run.call_args_list))
+                with self.assertRaises(urllib.error.HTTPError) as bad_dt:
+                    post_json("/api/dreaming/l2-to-l3", {"date_from": "2026-10-01", "date_to": "2026-09-01", "sync": True})
+                self.assertEqual(bad_dt.exception.code, 400)
 
                 # 2a. Vault usage in Admin Web Chat MUST follow real HouseMode & channel rules!
                 #     - SOLO_PRZEMEK + public: unlocks PRIVATE:przemek, forces LOCAL Bocian (0 Gemini!),

@@ -3221,23 +3221,166 @@ async function loadMemory({ subtab = null } = {}) {
   }
 }
 
+let dreamingModelsMeta = [];
+let dreamingSelectedPreset = "7d";
+
+function _fmtIsoDateLocal(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function getDreamingRangeLabel() {
+  if (dreamingSelectedPreset === "all") return "Wszystko (cała historia)";
+  const presetLabels = {
+    "7d": "Ostatnie 7 dni",
+    "30d": "Ostatnie 30 dni",
+    "90d": "Ostatnie 90 dni",
+    "180d": "Ostatnie 6 miesięcy (180 dni)",
+    "365d": "Ostatnie 12 miesięcy (365 dni)",
+  };
+  if (dreamingSelectedPreset && presetLabels[dreamingSelectedPreset]) {
+    return presetLabels[dreamingSelectedPreset];
+  }
+  const df = ($("#dream-date-from")?.value || "").trim();
+  const dtVal = ($("#dream-date-to")?.value || "").trim();
+  if (df && dtVal) return `${df} → ${dtVal}`;
+  if (df) return `Od ${df}`;
+  if (dtVal) return `Do ${dtVal}`;
+  return "Wszystko (cała historia)";
+}
+
+function updateDreamingControlHints() {
+  const engine = ($("#dream-model-select")?.value || "gemma").trim();
+  const rangeLbl = getDreamingRangeLabel();
+  const meta = (dreamingModelsMeta || []).find((m) => m.id === engine);
+  const fallbackMeta = {
+    gemma: { short_label: "Gemma-4-12B", note: "100% lokalnie (HOUSEHOLD + sejfy PRIVATE:*), bez pauzy Bociana." },
+    bocian: { short_label: "Bocian S 1.01", note: "100% lokalnie na węźle 1 (HOUSEHOLD + sejfy PRIVATE:*); dzieli slot z głosem/HA." },
+    "qwen-flash": { short_label: "Qwen3.8-Flash", note: "Najgłębsza analiza 100% lokalnie; pauzuje Bociana na ~6–10 min i automatycznie go przywraca." },
+    gemini: { short_label: "Gemini API", note: "Szybka chmura dla L2 HOUSEHOLD (z maskowaniem PII); surowe L1/czaty i sejfy PRIVATE:* zawsze pozostają lokalnie na Gemmie." },
+  }[engine] || { short_label: engine, note: "" };
+  const shortLbl = meta?.short_label || fallbackMeta.short_label;
+  const noteEl = $("#dream-model-note");
+  if (noteEl) noteEl.textContent = meta?.note || fallbackMeta.note;
+
+  const sumEl = $("#dream-range-summary");
+  if (sumEl) sumEl.textContent = rangeLbl;
+
+  $$(".dream-card-model-badge").forEach((el) => {
+    const stg = el.dataset.stage || "";
+    if (stg === "l1_to_l2" && engine === "gemini") {
+      el.textContent = "Gemma-4-12B (ochrona L1)";
+      el.className = "pill pill-blue dream-card-model-badge";
+    } else if (engine === "gemini") {
+      el.textContent = `${shortLbl} (+Gemma sejfy)`;
+      el.className = "pill pill-ok dream-card-model-badge";
+    } else if (engine === "qwen-flash") {
+      el.textContent = shortLbl;
+      el.className = "pill pill-purple dream-card-model-badge";
+    } else if (engine === "bocian") {
+      el.textContent = shortLbl;
+      el.className = "pill pill-warn dream-card-model-badge";
+    } else {
+      el.textContent = shortLbl;
+      el.className = "pill pill-blue dream-card-model-badge";
+    }
+  });
+  $$(".dream-card-range-hint").forEach((el) => {
+    el.innerHTML = `Zakres: <strong>${esc(rangeLbl)}</strong>`;
+  });
+}
+
+function applyDreamingRangePreset(preset, days) {
+  dreamingSelectedPreset = preset;
+  const fromEl = $("#dream-date-from");
+  const toEl = $("#dream-date-to");
+  if (preset === "all" || Number(days) <= 0) {
+    if (fromEl) fromEl.value = "";
+    if (toEl) toEl.value = "";
+  } else {
+    const today = new Date();
+    const start = new Date(today.getFullYear(), today.getMonth(), today.getDate() - Math.max(0, Number(days) - 1));
+    if (fromEl) fromEl.value = _fmtIsoDateLocal(start);
+    if (toEl) toEl.value = _fmtIsoDateLocal(today);
+  }
+  $$(".dream-preset-btn").forEach((b) => {
+    b.classList.toggle("is-active", b.dataset.preset === preset);
+  });
+  updateDreamingControlHints();
+}
+
+function buildDreamingCommonPayload() {
+  const engine = ($("#dream-model-select")?.value || "gemma").trim();
+  const df = ($("#dream-date-from")?.value || "").trim();
+  const dtVal = ($("#dream-date-to")?.value || "").trim();
+  if (dreamingSelectedPreset === "all") {
+    return { engine, all_time: true, lookback_days: 0, range_preset: "all" };
+  }
+  const presetDaysMap = { "7d": 7, "30d": 30, "90d": 90, "180d": 180, "365d": 365 };
+  if (dreamingSelectedPreset && presetDaysMap[dreamingSelectedPreset]) {
+    return {
+      engine,
+      all_time: false,
+      lookback_days: presetDaysMap[dreamingSelectedPreset],
+      range_preset: dreamingSelectedPreset,
+    };
+  }
+  if (!df && !dtVal) {
+    return { engine, all_time: true, lookback_days: 0, range_preset: "all" };
+  }
+  return {
+    engine,
+    all_time: false,
+    date_from: df || null,
+    date_to: dtVal || null,
+    range_preset: "custom",
+  };
+}
+
+function syncDreamingModelsSelect(models) {
+  if (!Array.isArray(models) || !models.length) return;
+  dreamingModelsMeta = models;
+  const sel = $("#dream-model-select");
+  if (!sel) return;
+  const cur = sel.value || "gemma";
+  const icons = { gemma: "🏠", bocian: "⚡", "qwen-flash": "🧠", gemini: "✨" };
+  sel.innerHTML = models
+    .map((m) => {
+      const icon = icons[m.id] || "🤖";
+      const dis = m.available ? "" : " disabled";
+      const suffix = m.available ? "" : " [niedostępny]";
+      return `<option value="${esc(m.id)}"${dis}>${icon} ${esc(m.label || m.id)}${suffix}</option>`;
+    })
+    .join("");
+  const curObj = models.find((m) => m.id === cur && m.available);
+  sel.value = curObj ? cur : "gemma";
+  updateDreamingControlHints();
+}
+
 function renderDreamingStatus(data) {
   const job = data.job || {};
   const q = data.queues || {};
   const running = !!job.running;
+  if (Array.isArray(data.models) && data.models.length) {
+    syncDreamingModelsSelect(data.models);
+  }
+  const mLbl = job.model_label || job.engine || "gemma";
+  const rLbl = job.range_label ? ` • ${job.range_label}` : "";
 
   const pill = $("#dreaming-state-pill");
   if (pill) {
     if (running) {
       pill.textContent = job.cancel_requested
         ? `⏹️ Zatrzymywanie: ${job.action}…`
-        : `⏳ Działa: ${job.action} (${job.engine}) • ${job.elapsed_s ?? 0} s`;
+        : `⏳ Działa: ${job.action} (${mLbl}${rLbl}) • ${job.elapsed_s ?? 0} s`;
       pill.className = "pill pill-warn";
     } else if (job.status === "cancelled") {
-      pill.textContent = `⏹️ Zatrzymano: ${job.action} (${job.elapsed_s ?? 0} s)`;
+      pill.textContent = `⏹️ Zatrzymano: ${job.action} (${mLbl}${rLbl}, ${job.elapsed_s ?? 0} s)`;
       pill.className = "pill pill-warn";
     } else if (job.status === "done") {
-      pill.textContent = `✅ Ostatnie: ${job.action} (${job.elapsed_s ?? 0} s)`;
+      pill.textContent = `✅ Ostatnie: ${job.action} (${mLbl}${rLbl}, ${job.elapsed_s ?? 0} s)`;
       pill.className = "pill pill-ok";
     } else if (job.status === "error") {
       pill.textContent = `❌ Błąd: ${job.action}`;
@@ -3254,7 +3397,7 @@ function renderDreamingStatus(data) {
     dreamCancelBtn.textContent = job.cancel_requested ? "⏹️ Zatrzymywanie…" : "⏹️ Przerwij";
   }
 
-  ["#btn-dream-l1-l2", "#btn-dream-l2-l3", "#btn-dream-weekly"].forEach((sel) => {
+  ["#btn-dream-l1-l2", "#btn-dream-l2-l3", "#btn-dream-weekly", "#btn-dream-full"].forEach((sel) => {
     const b = $(sel);
     if (b) b.disabled = running;
   });
@@ -3274,14 +3417,16 @@ function renderDreamingStatus(data) {
   const box = $("#dreaming-job-status");
   if (box) {
     if (running) {
-      box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Przetwarzanie…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s, silnik: <code>${esc(job.engine || "gemma")}</code>)</div>`;
+      box.innerHTML = `<div class="alert alert-info">⏳ <strong>${esc(job.phase || "Przetwarzanie…")}</strong> (czas: ${esc(job.elapsed_s ?? 0)} s • model: <code>${esc(mLbl)}</code>${job.range_label ? ` • zakres: <strong>${esc(job.range_label)}</strong>` : ""})</div>`;
     } else if (job.status === "done" && job.result) {
       box.innerHTML = `<div class="alert alert-ok">
-        ✅ Zakończono <strong>${esc(job.action)}</strong> (${esc(job.engine)}, ${esc(job.elapsed_s ?? 0)} s):
-        <pre class="log-pre mt-8" style="max-height:140px">${esc(JSON.stringify(job.result, null, 2))}</pre>
+        ✅ Zakończono <strong>${esc(job.action)}</strong> (<code>${esc(mLbl)}</code>${job.range_label ? ` • ${esc(job.range_label)}` : ""}, ${esc(job.elapsed_s ?? 0)} s):
+        <pre class="log-pre mt-8" style="max-height:160px">${esc(JSON.stringify(job.result, null, 2))}</pre>
       </div>`;
+    } else if (job.status === "cancelled") {
+      box.innerHTML = `<div class="alert alert-warn">⏹️ Zatrzymano <strong>${esc(job.action)}</strong> (${esc(mLbl)}${rLbl}, ${esc(job.elapsed_s ?? 0)} s): ${esc(job.phase || "")}</div>`;
     } else if (job.status === "error") {
-      box.innerHTML = `<div class="alert alert-err">❌ Błąd zadania <strong>${esc(job.action)}</strong>: ${esc(job.error || job.phase)}</div>`;
+      box.innerHTML = `<div class="alert alert-err">❌ Błąd zadania <strong>${esc(job.action)}</strong> (${esc(mLbl)}${rLbl}): ${esc(job.error || job.phase)}</div>`;
     } else {
       box.innerHTML = "";
     }
@@ -11848,33 +11993,74 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Memory & Manual Dreaming Triggers
+  // Memory & Manual Dreaming Triggers (Model + Date Range + Presets)
   $("#btn-dreaming-refresh").addEventListener("click", () => loadDreamingStatus().catch((e) => showToast(e.message, true)));
-  $("#btn-dream-l1-l2").addEventListener("click", () =>
-    triggerManualDreaming("/api/dreaming/l1-to-l2", {
-      max_batches: Number($("#dream-l1-batches").value || 4),
-      include_chats: $("#dream-l1-chats").checked,
-    }).catch((e) => showToast(e.message, true))
-  );
-  $("#btn-dream-l2-l3").addEventListener("click", () =>
-    triggerManualDreaming("/api/dreaming/l2-to-l3", {
-      lookback_days: Number($("#dream-l2-days").value || 7),
-      force: $("#dream-l2-force").checked,
-    }).catch((e) => showToast(e.message, true))
-  );
+  $("#dream-model-select")?.addEventListener("change", () => updateDreamingControlHints());
+  $$(".dream-preset-btn").forEach((btn) => {
+    btn.addEventListener("click", () => applyDreamingRangePreset(btn.dataset.preset || "7d", Number(btn.dataset.days || 0)));
+  });
+  ["#dream-date-from", "#dream-date-to"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => {
+      dreamingSelectedPreset = "custom";
+      $$(".dream-preset-btn").forEach((b) => b.classList.remove("is-active"));
+      updateDreamingControlHints();
+    });
+  });
+  applyDreamingRangePreset("7d", 7);
+
+  const _dreamConfirmMsg = (stageLabel, common) => {
+    const rng = getDreamingRangeLabel();
+    if (common.engine === "qwen-flash") {
+      return `Uruchomić ${stageLabel} (${rng}) na Qwen3.8-Flash-Next? Bocian zostanie zatrzymany na ok. 7–10 min i automatycznie przywrócony po zakończeniu.`;
+    }
+    return "";
+  };
+
+  $("#btn-dream-l1-l2").addEventListener("click", () => {
+    const common = buildDreamingCommonPayload();
+    triggerManualDreaming(
+      "/api/dreaming/l1-to-l2",
+      {
+        ...common,
+        max_batches: Number($("#dream-l1-batches")?.value || 8),
+        include_chats: !!$("#dream-l1-chats")?.checked,
+      },
+      _dreamConfirmMsg("kompresję L1 → L2", common)
+    ).catch((e) => showToast(e.message, true));
+  });
+  $("#btn-dream-l2-l3").addEventListener("click", () => {
+    const common = buildDreamingCommonPayload();
+    triggerManualDreaming(
+      "/api/dreaming/l2-to-l3",
+      {
+        ...common,
+        force: !!$("#dream-l2-force")?.checked,
+      },
+      _dreamConfirmMsg("konsolidację L2 → L3 + KG", common)
+    ).catch((e) => showToast(e.message, true));
+  });
   $("#btn-dream-weekly").addEventListener("click", () => {
-    const engine = $("#dream-weekly-engine").value;
-    const msg = engine === "qwen-flash"
-      ? "Uruchomić Weekly Dreaming 90 dni na Qwen3.8-Flash-Next? Bocian zostanie zatrzymany na ok. 7–10 min i automatycznie przywrócony po zakończeniu."
-      : "";
+    const common = buildDreamingCommonPayload();
     triggerManualDreaming(
       "/api/dreaming/weekly",
       {
-        lookback_days: 90,
-        engine,
-        only_pending: $("#dream-weekly-only-pending").checked,
+        ...common,
+        only_pending: !!$("#dream-weekly-only-pending")?.checked,
       },
-      msg
+      _dreamConfirmMsg("Weekly Dreaming", common)
+    ).catch((e) => showToast(e.message, true));
+  });
+  $("#btn-dream-full")?.addEventListener("click", () => {
+    const common = buildDreamingCommonPayload();
+    triggerManualDreaming(
+      "/api/dreaming/full",
+      {
+        ...common,
+        max_batches: Number($("#dream-l1-batches")?.value || 8),
+        include_chats: !!$("#dream-l1-chats")?.checked,
+        force: !!$("#dream-l2-force")?.checked,
+      },
+      _dreamConfirmMsg("Pełny Dreaming (L1 → L2 → L3)", common)
     ).catch((e) => showToast(e.message, true));
   });
   $$(".preset-range").forEach((b) => b.addEventListener("click", () => setPresetRange(Number(b.dataset.mins))));

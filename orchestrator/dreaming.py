@@ -56,6 +56,162 @@ _TRIVIAL_MEDIA_RE = re.compile(
     re.IGNORECASE,
 )
 
+DREAMING_ENGINES = ("gemma", "bocian", "qwen-flash", "gemini")
+
+_ENGINE_ALIASES: dict[str, str] = {
+    "gemma": "gemma",
+    "gemma-4-12b": "gemma",
+    "night": "gemma",
+    "bocian": "bocian",
+    "bocian-s": "bocian",
+    "continuous": "bocian",
+    "qwen-flash": "qwen-flash",
+    "qwen": "qwen-flash",
+    "weekly": "qwen-flash",
+    "gemini": "gemini",
+    "cloud": "gemini",
+}
+
+_ENGINE_META: dict[str, tuple[str, str]] = {
+    "gemma": ("Gemma-4-12B", "gemma"),
+    "bocian": ("Bocian S 1.01", "bocian"),
+    "qwen-flash": ("Qwen3.8-Flash", "qwen-flash"),
+    "gemini": ("Gemini API", "gemini"),
+}
+
+
+def normalize_dreaming_engine(raw: str | None) -> str:
+    key = (raw or "").strip().lower()
+    return _ENGINE_ALIASES.get(key, "gemma")
+
+
+def dreaming_engine_meta(engine: str | None) -> tuple[str, str]:
+    eng = normalize_dreaming_engine(engine)
+    return _ENGINE_META[eng]
+
+
+def _parse_iso_date_opt(raw: Any) -> dt.date | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, dt.datetime):
+        return raw.date()
+    if isinstance(raw, dt.date):
+        return raw
+    s = str(raw).strip()[:10]
+    if not s:
+        return None
+    try:
+        return dt.date.fromisoformat(s)
+    except ValueError as exc:
+        raise ValueError(f"Nieprawidłowy format daty (wymagane RRRR-MM-DD): {raw!r}") from exc
+
+
+def resolve_dreaming_date_window(
+    *,
+    lookback_days: int | None = None,
+    date_from: dt.date | dt.datetime | str | None = None,
+    date_to: dt.date | dt.datetime | str | None = None,
+    all_time: bool = False,
+    default_days: int = 7,
+) -> dict[str, Any]:
+    """Resolve manual dreaming date filters into a normalized window dict."""
+    today = dt.date.today()
+    d_from = _parse_iso_date_opt(date_from)
+    d_to = _parse_iso_date_opt(date_to)
+    if d_from and d_to and d_from > d_to:
+        raise ValueError(f"Data 'Od' ({d_from.isoformat()}) nie może być późniejsza niż data 'Do' ({d_to.isoformat()}).")
+
+    if d_from or d_to:
+        eff_from_s = d_from.isoformat() if d_from else None
+        eff_to_s = d_to.isoformat() if d_to else None
+        if d_from and d_to:
+            span_days = max(1, (d_to - d_from).days + 1)
+            lbl = f"{eff_from_s} → {eff_to_s}"
+            win_txt = f"od {eff_from_s} do {eff_to_s}"
+        elif d_from:
+            span_days = max(1, (today - d_from).days + 1)
+            lbl = f"Od {eff_from_s}"
+            win_txt = f"od {eff_from_s} do {today.isoformat()}"
+        else:
+            span_days = 0
+            lbl = f"Do {eff_to_s}"
+            win_txt = f"cała historia do {eff_to_s}"
+        return {
+            "date_from": eff_from_s,
+            "date_to": eff_to_s,
+            "lookback_days": span_days,
+            "all_time": False,
+            "strict_date_window": True,
+            "label": lbl,
+            "window_text": win_txt,
+        }
+
+    is_all = bool(all_time) or (lookback_days is not None and int(lookback_days) <= 0)
+    if is_all:
+        return {
+            "date_from": None,
+            "date_to": None,
+            "lookback_days": 0,
+            "all_time": True,
+            "strict_date_window": False,
+            "label": "Wszystko (cała historia)",
+            "window_text": f"cała historia (do {today.isoformat()})",
+        }
+
+    days_val = max(1, min(int(lookback_days if lookback_days is not None else default_days), 3650))
+    if days_val == 180:
+        lbl = "Ostatnie 6 miesięcy (180 dni)"
+    elif days_val == 365:
+        lbl = "Ostatnie 12 miesięcy (365 dni)"
+    else:
+        lbl = f"Ostatnie {days_val} dni"
+    return {
+        "date_from": None,
+        "date_to": None,
+        "lookback_days": days_val,
+        "all_time": False,
+        "strict_date_window": True,
+        "label": lbl,
+        "window_text": f"ostatnie {days_val} dni (do {today.isoformat()})",
+    }
+
+
+def _call_with_supported_kwargs(fn: Callable[..., Any], /, **kwargs: Any) -> Any:
+    """Invoke `fn(**filtered_kwargs)` forwarding only parameters accepted by `fn` (keeps unit-test mocks safe)."""
+    try:
+        sig = inspect.signature(fn)
+        has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+        if has_varkw:
+            return fn(**kwargs)
+        allowed = {k: v for k, v in kwargs.items() if k in sig.parameters}
+        return fn(**allowed)
+    except (TypeError, ValueError):
+        return fn(**kwargs)
+
+
+def _chunk_l2_rows_by_privacy(
+    rows: Sequence[dict[str, Any]],
+    *,
+    isolate_private: bool,
+    max_items: int,
+    max_chars: int,
+    max_summary_chars: int = 600,
+) -> list[list[dict[str, Any]]]:
+    """Chunk L2 rows while guaranteeing PRIVATE:* vaults never share a chunk with HOUSEHOLD when using cloud Gemini."""
+    if not rows:
+        return []
+    if not isolate_private:
+        return _chunk_l2_rows(rows, max_items=max_items, max_chars=max_chars, max_summary_chars=max_summary_chars)
+    household_rows = [r for r in rows if not str(r.get("scope") or "HOUSEHOLD").startswith("PRIVATE:")]
+    private_rows = [r for r in rows if str(r.get("scope") or "HOUSEHOLD").startswith("PRIVATE:")]
+    chunks: list[list[dict[str, Any]]] = []
+    if household_rows:
+        chunks.extend(_chunk_l2_rows(household_rows, max_items=max_items, max_chars=max_chars, max_summary_chars=max_summary_chars))
+    if private_rows:
+        # Vault chunks always run locally on Gemma, so keep them Gemma-sized (<=2 items / 1200 chars)
+        chunks.extend(_chunk_l2_rows(private_rows, max_items=min(max_items, 2), max_chars=min(max_chars, 1200), max_summary_chars=max_summary_chars))
+    return chunks
+
 
 def _norm_fact_key(text: str) -> str:
     return re.sub(r"\s+", " ", (text or "").strip().lower()).rstrip(".!?")
@@ -234,11 +390,15 @@ class DreamingJob:
         pg: PostgresStore,
         classifier: AdaptiveQueryClassifier | None = None,
         embedder: Embedder | None = None,
+        gemini: Any = None,
+        model_engine: str = "gemma",
     ) -> None:
         self.llm = llm
         self.pg = pg
         self.classifier = classifier or AdaptiveQueryClassifier()
         self.embedder: Embedder = embedder or HashingPolishEmbedder()
+        self.gemini = gemini
+        self.model_engine = normalize_dreaming_engine(model_engine)
 
     def _index_fact_embedding(self, fact_id: int | None, content: str) -> None:
         if fact_id and hasattr(self.pg, "set_l3_embedding"):
@@ -351,11 +511,39 @@ class DreamingJob:
         zone: str | None = None,
         include_chats: bool = True,
         max_chat_batches: int = 12,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        lookback_days: int | None = None,
+        all_time: bool = False,
+        model_engine: str | None = None,
         record_job: bool = False,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Compress unlinked voice/web-chat L1 (`session_id IS NULL`), Whisper-refined L2, and optionally chat archives -> L2."""
+        eff_engine = normalize_dreaming_engine(model_engine or self.model_engine)
+        # Raw L1 transcripts & raw chat messages are STRICT_LOCAL (DESIGN.md 1.2): never send to cloud Gemini!
+        eff_local_engine = "gemma" if eff_engine == "gemini" else eff_engine
+        has_explicit_range = bool(date_from or date_to or (lookback_days is not None and int(lookback_days) > 0))
+        win = (
+            resolve_dreaming_date_window(
+                lookback_days=lookback_days,
+                date_from=date_from,
+                date_to=date_to,
+                all_time=all_time,
+                default_days=0,
+            )
+            if (has_explicit_range or all_time)
+            else None
+        )
+        q_days = None if (win is None or win["all_time"] or win["date_from"] or win["date_to"]) else win["lookback_days"]
+        q_from = win["date_from"] if win else None
+        q_to = win["date_to"] if win else None
+
         stats: dict[str, Any] = {
+            "engine": eff_local_engine,
+            "requested_engine": eff_engine,
+            "local_privacy_enforced": eff_engine == "gemini",
+            "date_range": win["label"] if win else "Wszystko (oczekujące)",
             "voice_batches": 0,
             "voice_utterances_compressed": 0,
             "voice_l2_created": 0,
@@ -371,7 +559,14 @@ class DreamingJob:
 
         # 1. Re-compress any L2 threads whose L1 utterances were refined by 2nd-pass Whisper
         if hasattr(self.pg, "fetch_l2_needing_recompress"):
-            for item in self.pg.fetch_l2_needing_recompress(limit=max_batches):
+            recomp_items = _call_with_supported_kwargs(
+                self.pg.fetch_l2_needing_recompress,
+                limit=max_batches,
+                date_from=q_from,
+                date_to=q_to,
+                days=q_days,
+            )
+            for item in recomp_items:
                 check_current_job_cancelled()
                 sid = item["session_id"]
                 z = item["zone"]
@@ -401,11 +596,13 @@ class DreamingJob:
                     "positions": [],
                 }
                 try:
-                    resp = self.llm.run_skill(
+                    resp = self._call_skill(
                         "l2-update",
                         {"l2_state": json.dumps(init_state, ensure_ascii=False), "transcript": "\n".join(lines)},
+                        engine=eff_local_engine,
+                        is_raw_local=True,
                     )
-                    new_l2 = json.loads(resp["choices"][0]["message"]["content"])
+                    new_l2 = _parse_json_object(resp["choices"][0]["message"]["content"])
                     new_l2["zone"] = z
                     if not new_l2.get("participants"):
                         new_l2["participants"] = participants
@@ -430,10 +627,14 @@ class DreamingJob:
 
         # 2. Compress unlinked voice/web-chat memory_l1 batches (`WHERE session_id IS NULL`)
         if hasattr(self.pg, "fetch_uncompressed_l1_batches"):
-            batches = self.pg.fetch_uncompressed_l1_batches(
+            batches = _call_with_supported_kwargs(
+                self.pg.fetch_uncompressed_l1_batches,
                 max_batches=max_batches,
                 max_utts_per_batch=max_utts_per_batch,
                 zone=zone,
+                date_from=q_from,
+                date_to=q_to,
+                days=q_days,
             )
             for batch in batches:
                 check_current_job_cancelled()
@@ -472,11 +673,13 @@ class DreamingJob:
                     "positions": [],
                 }
                 try:
-                    resp = self.llm.run_skill(
+                    resp = self._call_skill(
                         "l2-update",
                         {"l2_state": json.dumps(init_state, ensure_ascii=False), "transcript": "\n".join(clean_lines)},
+                        engine=eff_local_engine,
+                        is_raw_local=True,
                     )
-                    new_l2 = json.loads(resp["choices"][0]["message"]["content"])
+                    new_l2 = _parse_json_object(resp["choices"][0]["message"]["content"])
                     if not isinstance(new_l2, dict):
                         raise ValueError("l2-update returned non-object")
                 except JobCancelledError:
@@ -519,7 +722,7 @@ class DreamingJob:
                     try:
                         progress_cb(
                             {
-                                "stage": "Kompresja L1 → L2 (głos)",
+                                "stage": f"Kompresja L1 → L2 ({dreaming_engine_meta(eff_local_engine)[0]})",
                                 "done": stats["voice_batches"],
                                 "total": max_batches,
                                 "unit": "paczek",
@@ -540,6 +743,11 @@ class DreamingJob:
         if include_chats:
             chat_stats = self.compress_chat_messages_to_l2(
                 max_batches=max_chat_batches,
+                date_from=q_from,
+                date_to=q_to,
+                lookback_days=q_days,
+                all_time=bool(win["all_time"]) if win else False,
+                model_engine=eff_local_engine,
                 progress_cb=progress_cb,
             )
             stats["chat_batches"] = chat_stats["batches_processed"]
@@ -551,9 +759,10 @@ class DreamingJob:
 
         if record_job and hasattr(self.pg, "record_kb_job"):
             total_done = stats["voice_l2_created"] + stats["recompressed_l2"] + stats["chat_l2_created"]
+            rec_days = int(win["lookback_days"]) if win else 1
             self.pg.record_kb_job(
                 kind="manual",
-                lookback_days=1,
+                lookback_days=rec_days,
                 stats={"stage": "l1_to_l2", **{k: v for k, v in stats.items() if k != "chat_l2"}},
                 status="done" if total_done > 0 or stats["skipped_trivial"] > 0 else "skipped_empty",
             )
@@ -566,15 +775,24 @@ class DreamingJob:
         max_batches: int = 12,
         max_msgs_per_batch: int = 30,
         platform: str | None = None,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        lookback_days: int | None = None,
+        all_time: bool = False,
+        model_engine: str | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Compress uncompressed WhatsApp/Messenger/Signal archive batches into searchable L2 threads (Gemma + pgvector).
+        """Compress uncompressed WhatsApp/Messenger/Signal archive batches into searchable L2 threads (local LLM + pgvector).
 
         Idempotent: every processed message is marked `compressed_to_l2 = TRUE` with its `l2_session_id`.
         The resulting `memory_l2` rows (`zone = 'chat:<platform>'`) are automatically picked up by hourly/nightly
-        and 90-day weekly consolidation to extract durable L3 facts (`pgvector`) and KG entities/relations.
+        and weekly consolidation to extract durable L3 facts (`pgvector`) and KG entities/relations.
         """
+        eff_engine = normalize_dreaming_engine(model_engine or self.model_engine)
+        eff_local_engine = "gemma" if eff_engine == "gemini" else eff_engine
+        q_days = None if (all_time or date_from or date_to or lookback_days is None or int(lookback_days) <= 0) else int(lookback_days)
         stats: dict[str, Any] = {
+            "engine": eff_local_engine,
             "batches_processed": 0,
             "messages_compressed": 0,
             "l2_sessions_created": 0,
@@ -584,10 +802,14 @@ class DreamingJob:
         if not hasattr(self.pg, "fetch_uncompressed_chat_batches"):
             return stats
 
-        batches = self.pg.fetch_uncompressed_chat_batches(
+        batches = _call_with_supported_kwargs(
+            self.pg.fetch_uncompressed_chat_batches,
             max_batches=max_batches,
             max_msgs_per_batch=max_msgs_per_batch,
             platform=platform,
+            date_from=date_from,
+            date_to=date_to,
+            days=q_days,
         )
         total_batches = len(batches)
         if progress_cb is not None and total_batches > 0:
@@ -695,14 +917,17 @@ class DreamingJob:
             session_id = f"l2:chat:{plat}:{chat_hash}:{first_day}:{msg_ids[0]}"
 
             try:
-                resp = self.llm.run_skill(
+                resp = self._call_skill(
                     "l2-update",
                     {
                         "l2_state": json.dumps(init_state, ensure_ascii=False),
                         "transcript": transcript,
                     },
+                    engine=eff_local_engine,
+                    contains_private=batch_scope.startswith("PRIVATE:"),
+                    is_raw_local=True,
                 )
-                new_l2 = json.loads(resp["choices"][0]["message"]["content"])
+                new_l2 = _parse_json_object(resp["choices"][0]["message"]["content"])
                 if not isinstance(new_l2, dict):
                     raise ValueError("l2-update did not return a JSON object")
             except JobCancelledError:
@@ -796,10 +1021,47 @@ class DreamingJob:
         skill_name: str,
         inputs: dict[str, Any],
         *,
+        engine: str | None = None,
+        contains_private: bool = False,
+        is_raw_local: bool = False,
         extra_body: dict[str, Any] | None = None,
         timeout: int | None = None,
     ) -> dict[str, Any]:
-        """Invoke `self.llm.run_skill` forwarding `extra_body`/`timeout` only when supported (mock-safe)."""
+        """Invoke a dreaming skill on the selected engine while strictly keeping PRIVATE:* and raw L1/chat local."""
+        eff_engine = normalize_dreaming_engine(engine or self.model_engine)
+
+        # Hard privacy invariant (DESIGN.md 1.2 / 3.3.B):
+        # PRIVATE:* vaults and raw L1 transcripts / raw chat messages NEVER leave the local host.
+        if eff_engine == "gemini" and (contains_private or is_raw_local):
+            eff_engine = "gemma"
+
+        if eff_engine == "gemini":
+            if self.gemini is None or not str(getattr(self.gemini, "api_key", "") or "").strip():
+                raise RuntimeError("Wybrano Gemini API, ale klucz GEMINI_API_KEY nie jest skonfigurowany.")
+            max_tok = int((extra_body or {}).get("max_tokens") or 2048)
+            gem_timeout = min(max(30, int(timeout or 90)), 120)
+            gem_res = self.gemini.run_skill(
+                skill_name,
+                inputs,
+                data_classes=frozenset(),
+                use_google_search=False,
+                max_output_tokens=max_tok,
+                timeout=gem_timeout,
+            )
+            content_str = json.dumps(gem_res, ensure_ascii=False) if isinstance(gem_res, (dict, list)) else str(gem_res)
+            used_m = str(getattr(self.gemini, "last_used_model", "") or "gemini")
+            return {
+                "choices": [{"message": {"content": content_str}}],
+                "_dreaming_backend": "gemini",
+                "_dreaming_model": used_m,
+            }
+
+        slot_map = {
+            "gemma": "night",
+            "bocian": "continuous",
+            "qwen-flash": "weekly",
+        }
+        slot_override = slot_map.get(eff_engine, "night")
         kwargs: dict[str, Any] = {}
         try:
             sig = inspect.signature(self.llm.run_skill)
@@ -808,51 +1070,116 @@ class DreamingJob:
                 kwargs["extra_body"] = extra_body
             if timeout is not None and (has_varkw or "timeout" in sig.parameters):
                 kwargs["timeout"] = timeout
+            if has_varkw or "slot_override" in sig.parameters:
+                kwargs["slot_override"] = slot_override
         except (TypeError, ValueError):
             pass
-        return self.llm.run_skill(skill_name, inputs, **kwargs)
+        resp = self.llm.run_skill(skill_name, inputs, **kwargs)
+        if isinstance(resp, dict) and "_dreaming_backend" not in resp:
+            resp = {**resp, "_dreaming_backend": eff_engine, "_dreaming_model": dreaming_engine_meta(eff_engine)[0]}
+        return resp
 
     @_with_dreaming_lease("consolidation_l2_l3")
     def run_consolidation(
         self,
         *,
         kind: str,
-        lookback_days: int = 1,
+        lookback_days: int | None = 1,
         lookback_hours: int | None = None,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        all_time: bool = False,
+        strict_date_window: bool = False,
+        model_engine: str | None = None,
         date_label: str | None = None,
         only_pending: bool = True,
-        batch_size: int = 2,
-        max_batch_chars: int = 1200,
+        batch_size: int | None = None,
+        max_batch_chars: int | None = None,
         max_l2: int = 100,
         adaptive_split: bool = True,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Run `knowledge-consolidation` on Gemma-4-12B in small resumable, KV-cache-friendly batches.
+        """Run `knowledge-consolidation` in small resumable, KV-cache-friendly batches on the selected model."""
+        eff_engine = normalize_dreaming_engine(model_engine or self.model_engine)
+        use_custom_window = bool(date_from or date_to or all_time or strict_date_window or (lookback_days is not None and int(lookback_days) <= 0))
+        if use_custom_window:
+            win = resolve_dreaming_date_window(
+                lookback_days=lookback_days,
+                date_from=date_from,
+                date_to=date_to,
+                all_time=all_time,
+                default_days=7,
+            )
+            eff_days = win["lookback_days"]
+            eff_all_time = win["all_time"]
+            eff_from = win["date_from"]
+            eff_to = win["date_to"]
+            eff_strict = win["strict_date_window"]
+            range_lbl = win["label"]
+        else:
+            eff_days = max(1, int(lookback_days if lookback_days is not None else 1))
+            eff_all_time = False
+            eff_from = None
+            eff_to = None
+            eff_strict = False
+            range_lbl = f"Ostatnie {lookback_hours} h" if lookback_hours is not None else f"Ostatnie {eff_days} dni"
 
-        Each batch is bounded by item count (`batch_size=2`) and character budget (`max_batch_chars=1200`)
-        so Gemma on 5 CPU cores completes well under the HTTP timeout (~80–150s vs 480s timeout).
-        If an unusually dense batch still hits a timeout or JSON parse error, `adaptive_split` automatically
-        bisects it into smaller halves (down to a compact single-row retry) before failing, and every
-        completed batch commits its L3 facts, KG entities/relations, M:N lineage links, and `consolidated_at`
-        watermark immediately.
-        """
+        if batch_size is None:
+            eff_batch_size = {"gemini": 8, "qwen-flash": 10, "bocian": 4, "gemma": 2}[eff_engine]
+        else:
+            eff_batch_size = max(1, int(batch_size))
+        if max_batch_chars is None:
+            eff_max_chars = {"gemini": 5000, "qwen-flash": 6000, "bocian": 2400, "gemma": 1200}[eff_engine]
+        else:
+            eff_max_chars = max(400, int(max_batch_chars))
+
         l2_limit = max(1, int(max_l2))
         if hasattr(self.pg, "fetch_l2_for_consolidation"):
-            l2_rows = self.pg.fetch_l2_for_consolidation(
-                days=lookback_days,
+            l2_rows = _call_with_supported_kwargs(
+                self.pg.fetch_l2_for_consolidation,
+                days=eff_days,
                 hours=lookback_hours,
+                date_from=eff_from,
+                date_to=eff_to,
+                all_time=eff_all_time,
+                strict_date_window=eff_strict,
                 limit=l2_limit,
                 only_pending=only_pending,
                 deep=False,
             )
         elif lookback_hours is not None:
-            l2_rows = self.pg.recent_l2_summaries(hours=lookback_hours, limit=l2_limit)
+            l2_rows = _call_with_supported_kwargs(self.pg.recent_l2_summaries, hours=lookback_hours, limit=l2_limit)
         else:
-            l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=l2_limit)
-        l3_rows = list(self.pg.recent_l3_facts(days=max(lookback_days, 90)))
-        initial_chunks = _chunk_l2_rows(l2_rows, max_items=batch_size, max_chars=max_batch_chars)
+            l2_rows = _call_with_supported_kwargs(
+                self.pg.recent_l2_summaries,
+                days=eff_days,
+                date_from=eff_from,
+                date_to=eff_to,
+                all_time=eff_all_time,
+                limit=l2_limit,
+            )
+        l3_days = 0 if eff_all_time else max(eff_days, 90)
+        l3_rows = list(
+            _call_with_supported_kwargs(
+                self.pg.recent_l3_facts,
+                days=l3_days,
+                all_time=eff_all_time,
+                limit=400 if eff_all_time or eff_days >= 180 else 200,
+            )
+        )
+        initial_chunks = _chunk_l2_rows_by_privacy(
+            l2_rows,
+            isolate_private=(eff_engine == "gemini"),
+            max_items=eff_batch_size,
+            max_chars=eff_max_chars,
+        )
         stats: dict[str, Any] = {
             "stage": "l2_to_l3",
+            "engine": eff_engine,
+            "date_range": range_lbl,
+            "date_from": eff_from,
+            "date_to": eff_to,
+            "all_time": eff_all_time,
             "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
             "l2_processed": 0,
@@ -867,19 +1194,22 @@ class DreamingJob:
             "updates": 0,
             "entities": 0,
             "relations": 0,
+            "gemini_calls": 0,
+            "local_calls": 0,
+            "local_vault_calls": 0,
         }
         if not l2_rows:
-            self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="skipped_empty")
+            self.pg.record_kb_job(kind=kind, lookback_days=eff_days, stats=stats, status="skipped_empty")
             return stats
         if progress_cb is not None:
             try:
                 progress_cb(
                     {
-                        "stage": f"L2 → L3 + KG ({kind})",
+                        "stage": f"L2 → L3 + KG ({dreaming_engine_meta(eff_engine)[0]} • {range_lbl})",
                         "done": 0,
                         "total": len(l2_rows),
                         "unit": "L2",
-                        "detail": f"Konsolidacja {len(l2_rows)} wątków L2 w {len(initial_chunks)} paczkach…",
+                        "detail": f"Konsolidacja {len(l2_rows)} wątków L2 w {len(initial_chunks)} paczkach ({range_lbl})…",
                     }
                 )
             except Exception:
@@ -925,19 +1255,44 @@ class DreamingJob:
                     summ = summ[:400] + "…"
                 l2_lines.append(f"[L2#{idx}] ({r['zone']}, {day or 'dziś'}, {r_scope}): {r['topic']} — {summ}")
             l2_text = "\n".join(l2_lines)
-            l3_text = "brak" if minimal_mode else _select_existing_l3_context(l3_rows, chunk, max_facts=16, max_chars=1100)
+            chunk_has_private = any(str(r.get("scope") or "HOUSEHOLD").startswith("PRIVATE:") for r in chunk)
+            will_use_gemini = (eff_engine == "gemini") and (not chunk_has_private)
+            ctx_l3_pool = (
+                [f for f in l3_rows if not str(getattr(f, "scope", "HOUSEHOLD") or "").startswith("PRIVATE:")]
+                if will_use_gemini
+                else l3_rows
+            )
+            l3_text = (
+                "brak"
+                if minimal_mode
+                else _select_existing_l3_context(
+                    ctx_l3_pool,
+                    chunk,
+                    max_facts=40 if (will_use_gemini or eff_engine == "qwen-flash") else 16,
+                    max_chars=3000 if (will_use_gemini or eff_engine == "qwen-flash") else 1100,
+                )
+            )
+            max_out_tokens = 2000 if (will_use_gemini or eff_engine == "qwen-flash") else (800 if minimal_mode else 1200)
 
             try:
                 resp = self._call_skill(
                     "knowledge-consolidation",
                     {"date": today, "l2_summaries": l2_text, "existing_facts": l3_text},
-                    extra_body={"max_tokens": 800 if minimal_mode else 1200, "cache_prompt": True},
-                    timeout=480,
+                    engine=eff_engine,
+                    contains_private=chunk_has_private,
+                    extra_body={"max_tokens": max_out_tokens, "cache_prompt": True},
+                    timeout=120 if will_use_gemini else 480,
                 )
+                if resp.get("_dreaming_backend") == "gemini":
+                    stats["gemini_calls"] += 1
+                else:
+                    stats["local_calls"] += 1
+                    if eff_engine == "gemini" and chunk_has_private:
+                        stats["local_vault_calls"] += 1
                 parsed = _parse_json_object(resp["choices"][0]["message"]["content"])
             except JobCancelledError:
                 stats["cancelled"] = True
-                self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="cancelled")
+                self.pg.record_kb_job(kind=kind, lookback_days=eff_days, stats=stats, status="cancelled")
                 raise
             except Exception as exc:
                 if adaptive_split and _is_retriable_batch_error(exc):
@@ -978,9 +1333,9 @@ class DreamingJob:
                     exc,
                 )
                 if stats["batches"] == 0:
-                    self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="error")
+                    self.pg.record_kb_job(kind=kind, lookback_days=eff_days, stats=stats, status="error")
                     raise
-                self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="partial")
+                self.pg.record_kb_job(kind=kind, lookback_days=eff_days, stats=stats, status="partial")
                 return stats
 
             batch_l3_records: list[tuple[int, str, str]] = []  # (fact_id, scope, content_low)
@@ -1142,7 +1497,7 @@ class DreamingJob:
                 try:
                     progress_cb(
                         {
-                            "stage": f"L2 → L3 + KG ({kind})",
+                            "stage": f"L2 → L3 + KG ({dreaming_engine_meta(eff_engine)[0]} • {range_lbl})",
                             "done": stats["l2_processed"],
                             "total": len(l2_rows),
                             "unit": "L2",
@@ -1152,7 +1507,7 @@ class DreamingJob:
                 except Exception:
                     pass
 
-        self.pg.record_kb_job(kind=kind, lookback_days=lookback_days, stats=stats, status="done")
+        self.pg.record_kb_job(kind=kind, lookback_days=eff_days, stats=stats, status="done")
         return stats
 
     @_with_dreaming_lease("hourly_l3")
@@ -1202,28 +1557,92 @@ class DreamingJob:
     def run_weekly_deep(
         self,
         *,
-        lookback_days: int = 90,
+        lookback_days: int | None = 90,
+        date_from: dt.date | dt.datetime | str | None = None,
+        date_to: dt.date | dt.datetime | str | None = None,
+        all_time: bool = False,
+        model_engine: str | None = None,
         batch_size: int | None = None,
         only_pending: bool = False,
         adaptive_split: bool = True,
+        max_l2: int | None = None,
         progress_cb: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        """Weekly deep dreaming: 90-day lookback in resumable batches using `weekly-dreaming` (Qwen3.8-Flash / Gemma fallback)."""
+        """Weekly deep dreaming over a configurable lookback/date window using the chosen model (Gemma/Bocian/Qwen-Flash/Gemini)."""
         has_fast_weekly = bool(getattr(self.llm, "weekly_url", None))
-        eff_batch_size = int(batch_size) if batch_size is not None else (20 if has_fast_weekly else 2)
-        eff_max_chars = 10000 if has_fast_weekly else 1200
+        if model_engine is not None:
+            eff_engine = normalize_dreaming_engine(model_engine)
+        elif has_fast_weekly:
+            eff_engine = "qwen-flash"
+        else:
+            eff_engine = self.model_engine
+
+        win = resolve_dreaming_date_window(
+            lookback_days=lookback_days,
+            date_from=date_from,
+            date_to=date_to,
+            all_time=all_time,
+            default_days=90,
+        )
+        eff_days = win["lookback_days"]
+        eff_all_time = win["all_time"]
+        eff_from = win["date_from"]
+        eff_to = win["date_to"]
+        range_lbl = win["label"]
+
+        is_high_cap = eff_engine in ("qwen-flash", "gemini") and (eff_engine == "gemini" or has_fast_weekly)
+        if batch_size is not None:
+            eff_batch_size = max(1, int(batch_size))
+        elif eff_engine == "qwen-flash" and has_fast_weekly:
+            eff_batch_size = 20
+        elif eff_engine == "gemini":
+            eff_batch_size = 12
+        elif eff_engine == "bocian":
+            eff_batch_size = 4
+        else:
+            eff_batch_size = 2
+
+        eff_max_chars = 10000 if (eff_engine == "qwen-flash" and has_fast_weekly) else (
+            7000 if eff_engine == "gemini" else (2400 if eff_engine == "bocian" else 1200)
+        )
+        eff_l2_limit = int(max_l2) if max_l2 is not None else (1200 if (eff_all_time or eff_days >= 180) else 400)
+
         if hasattr(self.pg, "fetch_l2_for_consolidation"):
-            l2_rows = self.pg.fetch_l2_for_consolidation(
-                days=lookback_days,
-                limit=400,
+            l2_rows = _call_with_supported_kwargs(
+                self.pg.fetch_l2_for_consolidation,
+                days=eff_days,
+                date_from=eff_from,
+                date_to=eff_to,
+                all_time=eff_all_time,
+                strict_date_window=win["strict_date_window"],
+                limit=eff_l2_limit,
                 only_pending=only_pending,
                 deep=True,
             )
         else:
-            l2_rows = self.pg.recent_l2_summaries(days=lookback_days, limit=400)
-        l3_rows = list(self.pg.recent_l3_facts(days=lookback_days, limit=300))
+            l2_rows = _call_with_supported_kwargs(
+                self.pg.recent_l2_summaries,
+                days=eff_days,
+                date_from=eff_from,
+                date_to=eff_to,
+                all_time=eff_all_time,
+                limit=eff_l2_limit,
+            )
+        l3_rows = list(
+            _call_with_supported_kwargs(
+                self.pg.recent_l3_facts,
+                days=0 if eff_all_time else max(eff_days, 90),
+                all_time=eff_all_time,
+                limit=600 if (eff_all_time or eff_days >= 180) else 300,
+            )
+        )
         stats: dict[str, Any] = {
             "stage": "weekly_deep",
+            "engine": eff_engine,
+            "date_range": range_lbl,
+            "date_from": eff_from,
+            "date_to": eff_to,
+            "all_time": eff_all_time,
             "only_pending": bool(only_pending),
             "l2_count": len(l2_rows),
             "l2_processed": 0,
@@ -1237,15 +1656,26 @@ class DreamingJob:
             "updates": 0,
             "entity_merges": 0,
             "relations": 0,
+            "gemini_calls": 0,
+            "local_calls": 0,
+            "local_vault_calls": 0,
         }
         if not l2_rows and not l3_rows:
-            self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="skipped_empty")
+            self.pg.record_kb_job(kind="weekly", lookback_days=eff_days, stats=stats, status="skipped_empty")
             return stats
 
-        existing_ent_rows = self.pg.list_kg_entities(limit=200) if hasattr(self.pg, "list_kg_entities") else []
+        existing_ent_rows = self.pg.list_kg_entities(limit=250) if hasattr(self.pg, "list_kg_entities") else []
         existing_by_key = {_norm_fact_key(f.content): f.fact_id for f in l3_rows}
-        window = f"ostatnie {lookback_days} dni (do {time.strftime('%Y-%m-%d')})"
-        initial_batches = _chunk_l2_rows(l2_rows, max_items=eff_batch_size, max_chars=eff_max_chars) or [[]]
+        window = win["window_text"]
+        initial_batches = (
+            _chunk_l2_rows_by_privacy(
+                l2_rows,
+                isolate_private=(eff_engine == "gemini"),
+                max_items=eff_batch_size,
+                max_chars=eff_max_chars,
+            )
+            or [[]]
+        )
         queue: collections.deque[tuple[list[dict[str, Any]], bool]] = collections.deque(
             (b, False) for b in initial_batches
         )
@@ -1279,14 +1709,21 @@ class DreamingJob:
                         f"[L2#{idx} | {day_s} | {r['zone']} | {r_scope}] {r['topic']}: {summ}"
                     )
                 l2_text = "\n".join(b_lines) if b_lines else "brak nowych rozmów"
+                batch_has_private = any(str(r.get("scope") or "HOUSEHOLD").startswith("PRIVATE:") for r in batch)
+                will_use_gemini = (eff_engine == "gemini") and (not batch_has_private)
+                ctx_l3_pool = (
+                    [f for f in l3_rows if not str(getattr(f, "scope", "HOUSEHOLD") or "").startswith("PRIVATE:")]
+                    if will_use_gemini
+                    else l3_rows
+                )
                 l3_text = (
                     "brak"
                     if minimal_mode
                     else _select_existing_l3_context(
-                        l3_rows,
+                        ctx_l3_pool,
                         batch,
-                        max_facts=100 if has_fast_weekly else 18,
-                        max_chars=8000 if has_fast_weekly else 1200,
+                        max_facts=100 if (is_high_cap and not batch_has_private) else 18,
+                        max_chars=8000 if (is_high_cap and not batch_has_private) else 1200,
                     )
                 )
                 existing_ent_text = (
@@ -1295,8 +1732,8 @@ class DreamingJob:
                     else _select_existing_kg_entities(
                         existing_ent_rows,
                         batch,
-                        max_entities=120 if has_fast_weekly else 40,
-                        max_chars=2800 if has_fast_weekly else 800,
+                        max_entities=120 if (is_high_cap and not batch_has_private) else 40,
+                        max_chars=2800 if (is_high_cap and not batch_has_private) else 800,
                     )
                 )
                 try:
@@ -1308,12 +1745,20 @@ class DreamingJob:
                             "existing_facts": l3_text,
                             "existing_entities": existing_ent_text,
                         },
+                        engine=eff_engine,
+                        contains_private=batch_has_private,
                         extra_body={
-                            "max_tokens": 2000 if has_fast_weekly else (800 if minimal_mode else 1200),
+                            "max_tokens": 2000 if (is_high_cap and not batch_has_private) else (800 if minimal_mode else 1200),
                             "cache_prompt": True,
                         },
-                        timeout=600 if has_fast_weekly else 480,
+                        timeout=120 if will_use_gemini else (600 if (eff_engine == "qwen-flash" and has_fast_weekly) else 480),
                     )
+                    if resp.get("_dreaming_backend") == "gemini":
+                        stats["gemini_calls"] += 1
+                    else:
+                        stats["local_calls"] += 1
+                        if eff_engine == "gemini" and batch_has_private:
+                            stats["local_vault_calls"] += 1
                     parsed = _parse_json_object(resp["choices"][0]["message"]["content"])
                 except JobCancelledError:
                     raise
@@ -1420,7 +1865,7 @@ class DreamingJob:
                     try:
                         progress_cb(
                             {
-                                "stage": f"Weekly Deep ({lookback_days} dni)",
+                                "stage": f"Weekly Deep ({dreaming_engine_meta(eff_engine)[0]} • {range_lbl})",
                                 "done": stats["l2_processed"],
                                 "total": len(l2_rows),
                                 "unit": "L2",
@@ -1431,15 +1876,15 @@ class DreamingJob:
                         pass
         except JobCancelledError:
             stats["cancelled"] = True
-            self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="cancelled")
+            self.pg.record_kb_job(kind="weekly", lookback_days=eff_days, stats=stats, status="cancelled")
             raise
         except Exception as exc:
             stats["error"] = str(exc)
             if stats["batches"] > 0:
-                self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="partial")
+                self.pg.record_kb_job(kind="weekly", lookback_days=eff_days, stats=stats, status="partial")
                 return stats
-            self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="error")
+            self.pg.record_kb_job(kind="weekly", lookback_days=eff_days, stats=stats, status="error")
             raise
 
-        self.pg.record_kb_job(kind="weekly", lookback_days=lookback_days, stats=stats, status="done")
+        self.pg.record_kb_job(kind="weekly", lookback_days=eff_days, stats=stats, status="done")
         return stats

@@ -87,7 +87,12 @@ from audio.tts import (
 from .apartment import build_default_safety_policy
 from .asset_store import LOCAL_URI_PREFIX, LocalAssetStore, get_default_asset_store
 from .connectors import CalendarConnector, SignalConnector, describe_event_timing, normalize_signal_accounts_list
-from .dreaming import DreamingJob
+from .dreaming import (
+    DreamingJob,
+    dreaming_engine_meta,
+    normalize_dreaming_engine,
+    resolve_dreaming_date_window,
+)
 from .egress import EgressGuard
 from .embeddings import create_default_embedder
 from .fast_retrieval import FastMemoryRetriever
@@ -486,23 +491,29 @@ class DockerUnixClient:
         # Strip Docker multiplexed 8-byte stream framing headers when present
         return self._demux_docker_logs(raw)
 
-    def run_weekly_qwen_swap(self, *, timeout: float = 1800.0) -> dict[str, Any]:
+    def run_weekly_qwen_swap(
+        self,
+        *,
+        timeout: float = 3600.0,
+        env_overrides: Mapping[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Strictly whitelisted exec inside `alfred-weekly-scheduler-1` running `run_weekly_qwen_flash.sh`."""
         if not self.available():
             raise RuntimeError("Docker socket niedostępny — nie można uruchomić swapa Qwen3.8-Flash-Next")
         cname = "alfred-weekly-scheduler-1"
-        exec_payload = json.dumps(
-            {
-                "AttachStdout": True,
-                "AttachStderr": True,
-                "Tty": False,
-                "Cmd": [
-                    "sh",
-                    "-c",
-                    'sh "${HOST_REPO_ROOT:-/home/swiercz/git/alfred}/deploy/alfred-vm/tools/run_weekly_qwen_flash.sh"',
-                ],
-            }
-        ).encode("utf-8")
+        exec_cfg: dict[str, Any] = {
+            "AttachStdout": True,
+            "AttachStderr": True,
+            "Tty": False,
+            "Cmd": [
+                "sh",
+                "-c",
+                'sh "${HOST_REPO_ROOT:-/home/swiercz/git/alfred}/deploy/alfred-vm/tools/run_weekly_qwen_flash.sh"',
+            ],
+        }
+        if env_overrides:
+            exec_cfg["Env"] = [f"{k}={v}" for k, v in env_overrides.items()]
+        exec_payload = json.dumps(exec_cfg).encode("utf-8")
         st, raw = self._request(
             "POST",
             f"/containers/{urllib.parse.quote(cname)}/exec",
@@ -537,7 +548,21 @@ class DockerUnixClient:
             pass
         if exit_code != 0:
             raise RuntimeError(f"run_weekly_qwen_flash.sh zakończył się kodem {exit_code}: {output[-500:]}")
-        return {"exit_code": exit_code, "engine": "qwen-flash", "output_tail": output[-2000:]}
+        worker_result: dict[str, Any] | None = None
+        for line in reversed(output.splitlines()):
+            s_ln = line.strip()
+            if s_ln.startswith("DREAMING_RESULT_JSON:"):
+                try:
+                    parsed = json.loads(s_ln[len("DREAMING_RESULT_JSON:") :])
+                    if isinstance(parsed, dict):
+                        worker_result = parsed
+                        break
+                except ValueError:
+                    pass
+        res_out: dict[str, Any] = {"exit_code": exit_code, "engine": "qwen-flash", "output_tail": output[-2000:]}
+        if worker_result is not None:
+            res_out["worker_result"] = worker_result
+        return res_out
 
     def configure_bridge_backfill(self, bridge: str, *, days_limit: int) -> dict[str, Any]:
         """Safely update backfill & history_sync limits inside mautrix-whatsapp / mautrix-meta /data/config.yaml."""
@@ -6708,13 +6733,61 @@ class AlfredAdminContext:
             st["elapsed_s"] = round(max(0.0, time.monotonic() - float(mono)), 1)
         return st
 
+    def _dreaming_available_models(self) -> list[dict[str, Any]]:
+        gemini_ready = bool(getattr(self, "gemini", None) and str(getattr(self.gemini, "api_key", "") or "").strip())
+        gemini_chain = list(self.gemini_router.profiles.get("deep_async", ())) if hasattr(self, "gemini_router") else []
+        qwen_ready = bool(getattr(self.llm, "weekly_url", None) or (hasattr(self, "docker") and self.docker.available()))
+        return [
+            {
+                "id": "gemma",
+                "label": "Gemma-4-12B (lokalny, domyślny)",
+                "short_label": "Gemma-4-12B",
+                "available": True,
+                "local": True,
+                "swap_required": False,
+                "note": "100% lokalnie (HOUSEHOLD + sejfy PRIVATE:*), bez pauzy Bociana.",
+            },
+            {
+                "id": "bocian",
+                "label": "Bocian S 1.01 (lokalny, szybki)",
+                "short_label": "Bocian S 1.01",
+                "available": True,
+                "local": True,
+                "swap_required": False,
+                "note": "100% lokalnie na węźle 1 (HOUSEHOLD + sejfy PRIVATE:*); uwaga: dzieli slot z głosem/HA.",
+            },
+            {
+                "id": "qwen-flash",
+                "label": "Qwen3.8-Flash-Next (lokalny, głęboki — swap Bociana)",
+                "short_label": "Qwen3.8-Flash",
+                "available": qwen_ready,
+                "local": True,
+                "swap_required": not bool(getattr(self.llm, "weekly_url", None)),
+                "note": "Najwyższa jakość łączenia wątków 100% lokalnie; pauzuje Bociana na ~6–10 min i automatycznie go przywraca.",
+            },
+            {
+                "id": "gemini",
+                "label": f"Gemini API (chmura — {', '.join(gemini_chain[:2]) or 'deep_async'})",
+                "short_label": "Gemini API",
+                "available": gemini_ready,
+                "local": False,
+                "swap_required": False,
+                "models": gemini_chain,
+                "note": "Szybka analiza L2→L3/Weekly dla HOUSEHOLD (z maskowaniem PII); surowe L1/czaty oraz sejfy PRIVATE:* zawsze pozostają lokalnie na Gemmie!",
+            },
+        ]
+
     def get_dreaming_status(self) -> dict[str, Any]:
         queues = (
             self.pg.dreaming_queue_summary(include_vaults=self.debug_mode)
             if hasattr(self.pg, "dreaming_queue_summary")
             else {}
         )
-        return {"job": self._dreaming_state_snapshot(), "queues": queues}
+        return {
+            "job": self._dreaming_state_snapshot(),
+            "queues": queues,
+            "models": self._dreaming_available_models(),
+        }
 
     def start_dreaming_job(
         self,
@@ -6723,17 +6796,40 @@ class AlfredAdminContext:
         max_batches: int = 8,
         include_chats: bool = True,
         zone: str | None = None,
-        lookback_days: int = 7,
+        lookback_days: int | None = None,
+        date_from: str | None = None,
+        date_to: str | None = None,
+        all_time: bool = False,
+        range_preset: str | None = None,
         force: bool = False,
         only_pending: bool = False,
         engine: str = "gemma",
         sync: bool = False,
     ) -> dict[str, Any]:
-        """Start a tracked manual dreaming job (`l1_to_l2`, `l2_to_l3`, or `weekly`) asynchronously (or sync for tests)."""
+        """Start a tracked manual dreaming job (`l1_to_l2`, `l2_to_l3`, `weekly`, or `full`) with chosen model & date range."""
         act = action.strip().lower()
-        if act not in ("l1_to_l2", "l2_to_l3", "weekly"):
+        if act not in ("l1_to_l2", "l2_to_l3", "weekly", "full"):
             raise ValueError(f"Nieznany etap dreaming: {action!r}")
-        eng = "qwen-flash" if (act == "weekly" and str(engine or "").strip().lower() == "qwen-flash") else "gemma"
+
+        eng = normalize_dreaming_engine(engine)
+        if eng == "gemini" and not (getattr(self, "gemini", None) and str(getattr(self.gemini, "api_key", "") or "").strip()):
+            raise ValueError("Wybrano Gemini API, ale brak skonfigurowanego klucza GEMINI_API_KEY.")
+
+        default_days = 90 if act == "weekly" else (0 if act == "l1_to_l2" else 7)
+        eff_all_flag = bool(all_time) or (str(range_preset or "").strip().lower() == "all")
+        win = resolve_dreaming_date_window(
+            lookback_days=lookback_days,
+            date_from=date_from,
+            date_to=date_to,
+            all_time=eff_all_flag,
+            default_days=default_days,
+        )
+        range_label = str(win["label"])
+        eff_days = int(win["lookback_days"])
+        eff_all = bool(win["all_time"])
+        eff_from = win["date_from"]
+        eff_to = win["date_to"]
+        eff_batches = max(1, min(int(max_batches or 8), 500))
 
         from .job_tracker import (  # noqa: PLC0415
             get_schedule_lock_owner,
@@ -6743,8 +6839,12 @@ class AlfredAdminContext:
         )
 
         r_cli = getattr(getattr(self, "privacy_store", None), "_r", None)
-        sched_type = {"l2_to_l3": "hourly_l3", "l1_to_l2": "nightly", "weekly": "weekly"}[act]
-        sched_ttl = 14400 if act == "weekly" else 3600
+        sched_type = {"l2_to_l3": "hourly_l3", "l1_to_l2": "nightly", "weekly": "weekly", "full": "nightly"}[act]
+        sched_ttl = 14400 if (act == "weekly" or eng == "qwen-flash" or eff_all or eff_days >= 180) else 3600
+        _d_model_lbl, _d_model_key = dreaming_engine_meta(eng)
+        if act == "l1_to_l2" and eng == "gemini":
+            _d_model_lbl = "Gemma-4-12B (ochrona L1)"
+            _d_model_key = "gemma"
 
         with self._dreaming_lock:
             if self._dreaming_state.get("running"):
@@ -6766,7 +6866,14 @@ class AlfredAdminContext:
                 "job_id": job_id,
                 "action": act,
                 "engine": eng,
-                "phase": "Uruchamianie zadania…",
+                "model_label": _d_model_lbl,
+                "date_from": eff_from,
+                "date_to": eff_to,
+                "lookback_days": eff_days,
+                "all_time": eff_all,
+                "range_label": range_label,
+                "range_preset": (range_preset or "").strip() or None,
+                "phase": f"Uruchamianie ({_d_model_lbl} • {range_label})…",
                 "status": "running",
                 "cancel_requested": False,
                 "started_at": now_iso,
@@ -6788,69 +6895,142 @@ class AlfredAdminContext:
                 if prog.get("detail"):
                     self._dreaming_state["phase"] = str(prog["detail"])
 
-        _d_model_lbl = "Qwen3.8-Flash" if eng == "qwen-flash" else "Gemma-4-12B"
-        _d_model_key = "qwen-flash" if eng == "qwen-flash" else "gemma"
-
         def _runner() -> None:
             from .job_tracker import JobCancelledError, bind_job_cancel_check  # noqa: PLC0415
 
             cancel_ev = self._get_dreaming_cancel_event()
             try:
                 with bind_job_cancel_check(lambda: cancel_ev.is_set() or self._job_tracker().is_cancelled(job_id)):
-                    job = DreamingJob(
-                        llm=self.llm,
-                        pg=self.pg,
-                        classifier=self.classifier,
-                        embedder=self.embedder,
-                    )
-                    if act == "l1_to_l2":
-                        _set_phase("Kompresja L1 (głos/czat) i archiwów komunikatorów → L2 (Gemma + pgvector)…")
-                        res = job.compress_l1_to_l2(
-                            max_batches=max(1, min(int(max_batches), 40)),
-                            zone=(zone or "").strip() or None,
-                            include_chats=bool(include_chats),
-                            max_chat_batches=max(1, min(int(max_batches), 40)),
-                            record_job=True,
-                            progress_cb=_on_dream_prog,
-                        )
-                        fin_done = int(res.get("voice_l2_created") or 0) + int(res.get("chat_l2_created") or 0) + int(res.get("recompressed_l2") or 0)
-                        fin_unit = "L2"
-                        fin_det = f"Utworzono L2: {fin_done} (głos: {res.get('voice_l2_created', 0)}, czaty: {res.get('chat_l2_created', 0)})"
-                    elif act == "l2_to_l3":
-                        days_val = max(1, min(int(lookback_days), 365))
+                    if eng == "qwen-flash" and not getattr(self.llm, "weekly_url", None):
                         _set_phase(
-                            f"Konsolidacja L2 → L3 + Graf Wiedzy (Gemma, okno {days_val} dni, "
-                            f"{'wszystkie wątki' if force else 'tylko oczekujące'})…"
+                            f"Swap Bocian → Qwen3.8-Flash-Next (ładowanie ~5–6 min) i Dreaming {act} ({range_label})…"
                         )
-                        res = job.run_consolidation(
-                            kind="manual",
-                            lookback_days=days_val,
-                            only_pending=not bool(force),
-                            progress_cb=_on_dream_prog,
+                        env_ov = {
+                            "DREAMING_ACTION": act,
+                            "DREAMING_ENGINE": "qwen-flash",
+                            "DREAMING_DATE_FROM": eff_from or "",
+                            "DREAMING_DATE_TO": eff_to or "",
+                            "DREAMING_LOOKBACK_DAYS": str(eff_days),
+                            "DREAMING_ALL_TIME": "1" if eff_all else "0",
+                            "DREAMING_ONLY_PENDING": "1" if only_pending else "0",
+                            "DREAMING_FORCE": "1" if force else "0",
+                            "DREAMING_MAX_BATCHES": str(eff_batches),
+                            "DREAMING_INCLUDE_CHATS": "1" if include_chats else "0",
+                            "DREAMING_ZONE": (zone or "").strip(),
+                            "DREAMING_SKIP_LOCK": "1",
+                        }
+                        res = self.docker.run_weekly_qwen_swap(env_overrides=env_ov)
+                        w_res = res.get("worker_result") if isinstance(res, dict) else None
+                        fin_done = (
+                            int(w_res.get("l2_processed") or w_res.get("voice_l2_created", 0) + w_res.get("chat_l2_created", 0))
+                            if isinstance(w_res, dict)
+                            else None
                         )
-                        fin_done = int(res.get("l2_processed") or 0)
                         fin_unit = "L2"
-                        fin_det = f"L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, encje KG: {res.get('entities', 0)}"
-                    else:  # weekly
-                        days_val = max(7, min(int(lookback_days or 90), 365))
-                        if eng == "qwen-flash":
-                            _set_phase(
-                                "Swap Bocian → Qwen3.8-Flash-Next (ładowanie ~5–6 min) i 90-dniowe Weekly Dreaming…"
+                        fin_det = f"Zakończono {act} na Qwen3.8-Flash ({range_label})"
+                    else:
+                        job = DreamingJob(
+                            llm=self.llm,
+                            pg=self.pg,
+                            classifier=self.classifier,
+                            embedder=self.embedder,
+                            gemini=getattr(self, "gemini", None),
+                            model_engine=eng,
+                        )
+                        max_l2_cap = 1200 if (eff_all or eff_days >= 180 or eff_from) else 300
+                        if act == "l1_to_l2":
+                            priv_note = " (surowe L1/czaty zawsze lokalnie na Gemmie)" if eng == "gemini" else ""
+                            _set_phase(f"Kompresja L1 → L2 ({_d_model_lbl} • {range_label}){priv_note}…")
+                            res = job.compress_l1_to_l2(
+                                max_batches=eff_batches,
+                                zone=(zone or "").strip() or None,
+                                include_chats=bool(include_chats),
+                                max_chat_batches=eff_batches,
+                                date_from=eff_from,
+                                date_to=eff_to,
+                                lookback_days=eff_days,
+                                all_time=eff_all,
+                                model_engine=eng,
+                                record_job=True,
+                                progress_cb=_on_dream_prog,
                             )
-                            res = self.docker.run_weekly_qwen_swap()
-                            fin_done = None
+                            fin_done = int(res.get("voice_l2_created") or 0) + int(res.get("chat_l2_created") or 0) + int(res.get("recompressed_l2") or 0)
                             fin_unit = "L2"
-                            fin_det = "Zakończono Weekly Swap (Qwen3.8-Flash)"
-                        else:
-                            _set_phase(f"Głębokie Weekly Dreaming ({days_val} dni) na lokalnej Gemmie-4-12B…")
-                            res = job.run_weekly_deep(
-                                lookback_days=days_val,
-                                only_pending=bool(only_pending),
+                            fin_det = f"L1→L2 ({_d_model_lbl}, {range_label}): utworzono {fin_done} L2 (głos: {res.get('voice_l2_created', 0)}, czaty: {res.get('chat_l2_created', 0)})"
+                        elif act == "l2_to_l3":
+                            _set_phase(
+                                f"Konsolidacja L2 → L3 + KG ({_d_model_lbl} • {range_label} • "
+                                f"{'wszystkie wątki' if force else 'tylko oczekujące'})…"
+                            )
+                            res = job.run_consolidation(
+                                kind="manual",
+                                lookback_days=eff_days,
+                                date_from=eff_from,
+                                date_to=eff_to,
+                                all_time=eff_all,
+                                strict_date_window=True,
+                                model_engine=eng,
+                                only_pending=not bool(force),
+                                max_l2=max_l2_cap,
                                 progress_cb=_on_dream_prog,
                             )
                             fin_done = int(res.get("l2_processed") or 0)
                             fin_unit = "L2"
-                            fin_det = f"Weekly L2: {fin_done} • nowe fakty: {res.get('new_facts', 0)}, scalenia KG: {res.get('entity_merges', 0)}"
+                            fin_det = f"L2→L3 ({_d_model_lbl}, {range_label}): {fin_done} L2 • fakty: {res.get('new_facts', 0)}, encje KG: {res.get('entities', 0)}"
+                        elif act == "full":
+                            _set_phase(f"Pełny Dreaming 1/2: L1 → L2 ({range_label})…")
+                            l1_res = job.compress_l1_to_l2(
+                                max_batches=eff_batches,
+                                zone=(zone or "").strip() or None,
+                                include_chats=bool(include_chats),
+                                max_chat_batches=eff_batches,
+                                date_from=eff_from,
+                                date_to=eff_to,
+                                lookback_days=eff_days,
+                                all_time=eff_all,
+                                model_engine=eng,
+                                record_job=True,
+                                progress_cb=_on_dream_prog,
+                            )
+                            _set_phase(f"Pełny Dreaming 2/2: L2 → L3 + KG ({_d_model_lbl} • {range_label})…")
+                            l2_res = job.run_consolidation(
+                                kind="manual",
+                                lookback_days=eff_days,
+                                date_from=eff_from,
+                                date_to=eff_to,
+                                all_time=eff_all,
+                                strict_date_window=True,
+                                model_engine=eng,
+                                only_pending=not bool(force),
+                                max_l2=max_l2_cap,
+                                progress_cb=_on_dream_prog,
+                            )
+                            res = {
+                                "stage": "full",
+                                "engine": eng,
+                                "date_range": range_label,
+                                "l1_to_l2": {k: v for k, v in l1_res.items() if k != "chat_l2"},
+                                "l2_to_l3": l2_res,
+                            }
+                            l1_cnt = int(l1_res.get("voice_l2_created") or 0) + int(l1_res.get("chat_l2_created") or 0)
+                            fin_done = int(l2_res.get("l2_processed") or 0)
+                            fin_unit = "L2"
+                            fin_det = f"Pełny ({_d_model_lbl}, {range_label}): +{l1_cnt} L2, skonsolidowano {fin_done} L2 → {l2_res.get('new_facts', 0)} faktów"
+                        else:  # weekly
+                            _set_phase(f"Głębokie Weekly Dreaming ({_d_model_lbl} • {range_label})…")
+                            res = job.run_weekly_deep(
+                                lookback_days=eff_days,
+                                date_from=eff_from,
+                                date_to=eff_to,
+                                all_time=eff_all,
+                                model_engine=eng,
+                                only_pending=bool(only_pending),
+                                max_l2=max_l2_cap,
+                                progress_cb=_on_dream_prog,
+                            )
+                            fin_done = int(res.get("l2_processed") or 0)
+                            fin_unit = "L2"
+                            fin_det = f"Weekly ({_d_model_lbl}, {range_label}): {fin_done} L2 • fakty: {res.get('new_facts', 0)}, scalenia KG: {res.get('entity_merges', 0)}"
 
                 with self._dreaming_lock:
                     mono = self._dreaming_state.get("started_mono")
@@ -6870,7 +7050,7 @@ class AlfredAdminContext:
                 self._job_tracker().record_completed(
                     job_id=job_id,
                     kind="dreaming",
-                    label=f"Dreaming: {act}",
+                    label=f"Dreaming: {act} ({range_label})",
                     detail=fin_det or "Zakończono pomyślnie",
                     tab="memory",
                     subtab="dreaming",
@@ -6903,7 +7083,7 @@ class AlfredAdminContext:
                 self._job_tracker().record_completed(
                     job_id=job_id,
                     kind="dreaming",
-                    label=f"Dreaming: {act}",
+                    label=f"Dreaming: {act} ({range_label})",
                     detail=phase_c,
                     tab="memory",
                     subtab="dreaming",
@@ -6932,7 +7112,7 @@ class AlfredAdminContext:
                 self._job_tracker().record_completed(
                     job_id=job_id,
                     kind="dreaming",
-                    label=f"Dreaming: {act}",
+                    label=f"Dreaming: {act} ({range_label})",
                     detail=str(exc)[:160],
                     tab="memory",
                     subtab="dreaming",
@@ -11802,27 +11982,37 @@ def make_admin_handler(ctx: AlfredAdminContext) -> type[BaseHTTPRequestHandler]:
                         jh.finish_unit = "paczek"
                         jh.finish_detail = f"Paczek: {res_c.get('batches_processed', 0)} • L2: {res_c.get('l2_sessions_created', 0)} • L3: {'tak' if run_l3 else 'nie'}"
                     self._send_json(res_c)
-                elif path in ("/api/dreaming/l1-to-l2", "/api/dreaming/l2-to-l3", "/api/dreaming/weekly"):
+                elif path in ("/api/dreaming/l1-to-l2", "/api/dreaming/l2-to-l3", "/api/dreaming/weekly", "/api/dreaming/full"):
                     act_map = {
                         "/api/dreaming/l1-to-l2": "l1_to_l2",
                         "/api/dreaming/l2-to-l3": "l2_to_l3",
                         "/api/dreaming/weekly": "weekly",
+                        "/api/dreaming/full": "full",
                     }
                     act = act_map[path]
                     try:
                         sync_mode = bool(body.get("sync", False))
+                        raw_lb = body.get("lookback_days")
+                        lb_val = int(raw_lb) if raw_lb not in (None, "") else None
+                        raw_eng = body.get("engine") or body.get("model") or "gemma"
                         st = ctx.start_dreaming_job(
                             act,
                             max_batches=int(body.get("max_batches") or 8),
                             include_chats=bool(body.get("include_chats", True)),
                             zone=str(body.get("zone") or "") or None,
-                            lookback_days=int(body.get("lookback_days") or (90 if act == "weekly" else 7)),
+                            lookback_days=lb_val,
+                            date_from=str(body.get("date_from") or "").strip() or None,
+                            date_to=str(body.get("date_to") or "").strip() or None,
+                            all_time=bool(body.get("all_time", False)),
+                            range_preset=str(body.get("range_preset") or "").strip() or None,
                             force=bool(body.get("force", False)),
                             only_pending=bool(body.get("only_pending", False)),
-                            engine=str(body.get("engine") or "gemma"),
+                            engine=str(raw_eng),
                             sync=sync_mode,
                         )
                         self._send_json(st, status=200 if sync_mode else 202)
+                    except ValueError as val_exc:
+                        self._send_json({"error": str(val_exc)}, status=400)
                     except RuntimeError as conflict_exc:
                         self._send_json({"error": str(conflict_exc), **ctx.get_dreaming_status()}, status=409)
                 elif path == "/api/bridges/whatsapp/preview":

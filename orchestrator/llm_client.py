@@ -379,7 +379,8 @@ class LocalLLMClient:
         call_kw: dict[str, Any] = {}
         if timeout is not None:
             call_kw["timeout"] = timeout
-        if skill_name == "weekly-dreaming" and self.weekly_url:
+        use_weekly = (slot_override == "weekly") or (slot_override is None and skill_name == "weekly-dreaming")
+        if use_weekly and self.weekly_url:
             try:
                 return self._post_chat(self.weekly_url, body, lock_key="weekly", **call_kw)
             except JobCancelledError:

@@ -242,6 +242,10 @@ _PURPOSE_TO_PROFILE: dict[str, str] = {
     "receipt_ocr": "research",
     "deep_async": "deep_async",
     "signal_deep": "deep_async",
+    "dreaming": "deep_async",
+    "skill:knowledge-consolidation": "deep_async",
+    "skill:weekly-dreaming": "deep_async",
+    "skill:l2-update": "deep_async",
 }
 
 _RETRY_DELAY_RE = re.compile(r'retry in (\d+(?:\.\d+)?)s|"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', re.IGNORECASE)
@@ -492,12 +496,18 @@ class GeminiClient:
         response_schema: Mapping[str, Any] | None = None,
         thinking_level: str | None = ...,  # type: ignore[assignment]
         use_google_search: bool | None = None,
+        timeout: int | None = None,
     ) -> Iterator[str]:
         """Scrub Polish PII, check EgressGuard, route via GeminiModelRouter, stream SSE & deanonymize."""
+        from .job_tracker import check_current_job_cancelled  # noqa: PLC0415
+
+        check_current_job_cancelled()
         assert self.router is not None
         candidates = self._resolve_candidates(purpose=purpose, explicit_model=model)
         if not candidates:
             raise RuntimeError(f"All Gemini models for purpose={purpose!r} are currently in cooldown/exhausted")
+
+        eff_timeout = max(5, int(timeout)) if timeout is not None else self.timeout
 
         mapping = PiiMapping()
         safe_user_prompt = user_prompt
@@ -558,8 +568,9 @@ class GeminiClient:
                     "x-goog-api-key": key,
                 },
             )
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:
                 for raw_line in resp:
+                    check_current_job_cancelled()
                     line = raw_line.decode("utf-8", errors="replace").strip()
                     if not line.startswith("data:"):
                         continue
@@ -601,7 +612,7 @@ class GeminiClient:
                     return
                 except TimeoutError:
                     cooldown_s, reason = self.router.record_failure(target_model, is_timeout=True)
-                    last_err = f"Gemini timeout after {self.timeout}s ({target_model})"
+                    last_err = f"Gemini timeout after {eff_timeout}s ({target_model})"
                     log.warning("%s -> cooldown %.0fs (%s)", last_err, cooldown_s, reason)
                     if emitted_any:
                         raise RuntimeError(last_err) from None
@@ -641,12 +652,15 @@ class GeminiClient:
         data_classes: set[str] | frozenset[str] = frozenset(),
         model: str | None = None,
         use_google_search: bool | None = None,
+        max_output_tokens: int | None = None,
+        timeout: int | None = None,
     ) -> Iterator[str]:
         """Run a Gemini skill through PolishPiiScrubber + EgressGuard and stream deanonymized tokens."""
         skill = prompt_loader.load_skill(skill_name)
         system = prompt_loader.load_text("system", skill.meta.get("system", "gemini-voice"))[1]
         user = prompt_loader.render(skill.prompt, inputs)
         schema = skill.schema if skill.meta.get("output") == "json" else None
+        out_tokens = int(max_output_tokens) if max_output_tokens is not None else int(skill.meta.get("max_tokens", 300))
         yield from self.stream_answer(
             system_prompt=system,
             user_prompt=user,
@@ -654,9 +668,10 @@ class GeminiClient:
             data_classes=data_classes,
             model=model,
             temperature=float(skill.meta.get("temperature", 0.3)),
-            max_output_tokens=int(skill.meta.get("max_tokens", 300)),
+            max_output_tokens=out_tokens,
             response_schema=schema,
             use_google_search=use_google_search,
+            timeout=timeout,
         )
 
     def run_skill(
@@ -667,6 +682,8 @@ class GeminiClient:
         data_classes: set[str] | frozenset[str] = frozenset(),
         model: str | None = None,
         use_google_search: bool | None = None,
+        max_output_tokens: int | None = None,
+        timeout: int | None = None,
     ) -> Any:
         """Execute a Gemini skill synchronously and return parsed JSON (for `output: json`) or text."""
         skill = prompt_loader.load_skill(skill_name)
@@ -677,6 +694,8 @@ class GeminiClient:
                 data_classes=data_classes,
                 model=model,
                 use_google_search=use_google_search,
+                max_output_tokens=max_output_tokens,
+                timeout=timeout,
             )
         ).strip()
         if skill.meta.get("output") == "json":
